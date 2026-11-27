@@ -6,7 +6,11 @@
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QTimer>
+
+class QMediaPlayer;
+class QAudioOutput;
 #include <QtCore/QPointer>
 
 namespace Ui {
@@ -38,6 +42,8 @@ public:
 	void showEmojiPanel();
 	// "Forward" chosen in a message menu: (chat, message id).
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
+	// A photo or video to show in the media viewer.
+	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const;
 	// Debug: the context menu of the newest message, at its bubble.
 	void debugShowMenuForLast();
 	void debugReplyToLast();
@@ -66,6 +72,9 @@ private:
 	void setBar(bool edit, const QString &id, const QString &title, const QString &text);
 	void jumpToMessage(const QString &id);
 	void openMedia(const QString &id);
+	void toggleVoice(const QString &id);
+	void stopVoice();
+	void updatePlayback();
 	[[nodiscard]] int barHeight() const;
 
 	const not_null<Bridge::Core*> _core;
@@ -92,6 +101,12 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	// Reply or edit bar above the field: the target message id, or empty.
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
+	rpl::event_stream<Bridge::Message> _viewRequests;
+	// Voice/audio playback inside the chat, from decrypted bytes in memory.
+	std::unique_ptr<QMediaPlayer> _voicePlayer;
+	QAudioOutput *_voiceOutput = nullptr;
+	QBuffer _voiceBuffer;
+	QString _voiceId;
 	// Media clicked before it was downloaded: opened once it arrives.
 	std::set<QString> _openWhenReady;
 	QString _replyTo;

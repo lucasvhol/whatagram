@@ -38,6 +38,7 @@ public:
 	void debugShowMessageMenu();
 	void debugReplyToLast();
 	void debugShowArchive();
+	void debugViewMedia(const QString &id);
 	void debugForwardLast();
 
 protected:

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::history_sync::HistorySyncStream;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
@@ -161,6 +161,8 @@ enum Input {
     /// The server accepted an action; apply it locally.
     Applied(Applied),
     Downloaded { chat: String, id: String, name: String, error: Option<String> },
+    /// The phone re-uploaded expired media: keep the new download path.
+    MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
     ActionFailed(String),
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
@@ -464,13 +466,23 @@ impl Worker {
                     }
                 }
                 Input::ActionFailed(message) => self.emit(Event::Error(message)),
+                Input::MediaRefreshed { chat, id, raw } => {
+                    if let Err(e) = self.store.batch(|b| b.set_raw(&chat, &id, &raw)) {
+                        log::warn!("saving refreshed media path failed: {e:#}");
+                    }
+                }
                 Input::Downloaded { chat, id, name, error } => {
                     self.downloading.remove(&name);
                     match error {
                         None => self.emit(Event::MessagesChanged { chat, ids: vec![id] }),
                         Some(e) => {
                             log::warn!("media download failed: {e}");
-                            self.emit(Event::Error("Could not download the file. Try again later.".into()));
+                            let text = if e.contains("no longer has") {
+                                "This file is no longer available on WhatsApp or on your phone."
+                            } else {
+                                "Could not download the file. Try again later."
+                            };
+                            self.emit(Event::Error(text.into()));
                         }
                     }
                 }
@@ -1285,15 +1297,57 @@ impl Worker {
                     return Ok(());
                 };
                 use whatsapp_rust::waproto::buffa::Message as _;
-                let message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
+                let mut message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
                 let cache = self.media.clone();
                 let tx = self.tx.clone();
                 let name = meta.cache_name;
+                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+                let message_id = id.parse::<MessageId>().map_err(|e| anyhow!("bad message id: {e:?}"))?;
+                let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
+                let from_me = info.from_me;
+                let (refresh_chat, refresh_id) = (chat.clone(), id.clone());
                 self.runtime.spawn(async move {
                     let result = async {
-                        let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
                         let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
-                        let bytes = client.download(source, limits).await.map_err(|e| anyhow!("{e:?}"))?;
+                        let first = {
+                            let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
+                            client.download(source, limits).await
+                        };
+                        let bytes = match first {
+                            Ok(bytes) => bytes,
+                            Err(whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_)) => {
+                                // The server dropped the file (WhatsApp expires
+                                // media after a few weeks). Ask the phone, which
+                                // still has it, to upload it again.
+                                let media_key: [u8; 32] = media::downloadable(&message)
+                                    .and_then(|d| d.media_key())
+                                    .and_then(|k| k.try_into().ok())
+                                    .ok_or_else(|| anyhow!("no media key"))?;
+                                let target = MessageRef::new(&jid, message_id, sender.as_ref(), from_me)
+                                    .map_err(|e| anyhow!("{e:?}"))?;
+                                let request = whatsapp_rust::features::MediaReuploadRequest {
+                                    target,
+                                    media_key: &media_key,
+                                };
+                                let retry = client
+                                    .media_reupload()
+                                    .request(&request)
+                                    .await
+                                    .map_err(|e| anyhow!("phone re-upload failed: {e:?}"))?;
+                                let whatsapp_rust::features::MediaRetryResult::Success { direct_path } = retry else {
+                                    bail!("the phone no longer has this file ({retry:?})");
+                                };
+                                media::set_direct_path(&mut message, direct_path)?;
+                                let _ = tx.send(Input::MediaRefreshed {
+                                    chat: refresh_chat,
+                                    id: refresh_id,
+                                    raw: message.encode_to_vec(),
+                                });
+                                let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
+                                client.download(source, limits).await.map_err(|e| anyhow!("after re-upload: {e:?}"))?
+                            }
+                            Err(e) => return Err(anyhow!("{e:?}")),
+                        };
                         cache.put(&name, &bytes)
                     }
                     .await;

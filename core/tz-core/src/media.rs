@@ -60,6 +60,21 @@ pub fn downloadable(message: &wa::Message) -> Option<&dyn whatsapp_rust::wacore:
     None
 }
 
+/// Points a message's media at a new server path (after the phone
+/// re-uploaded it).
+pub fn set_direct_path(message: &mut wa::Message, path: String) -> Result<()> {
+    macro_rules! try_field {
+        ($($name:ident),*) => {
+            $(if let Some(m) = message.$name.as_option_mut() {
+                m.direct_path = Some(path);
+                return Ok(());
+            })*
+        };
+    }
+    try_field!(image_message, video_message, ptv_message, audio_message, document_message, sticker_message);
+    bail!("no media to update")
+}
+
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut s = String::with_capacity(bytes.len() * 2);

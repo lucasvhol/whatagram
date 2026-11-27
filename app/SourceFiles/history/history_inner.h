@@ -41,6 +41,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> downloadRequests() const;
 	// Reads a message's cached media (decrypted bytes).
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
+	// The voice/audio message being played and how far (0..1).
+	void setPlayback(const QString &id, double progress, bool playing);
 
 	[[nodiscard]] const Bridge::Message *find(const QString &id) const;
 	// Top of the message's bubble, if it is loaded.
@@ -158,6 +160,9 @@ private:
 	mutable rpl::event_stream<QString> _downloadRequests;
 	mutable std::set<QString> _requested;
 	Fn<QByteArray(const QString &id)> _mediaLoader;
+	QString _playingId;
+	double _playProgress = 0.;
+	bool _playing = false;
 };
 
 } // namespace History

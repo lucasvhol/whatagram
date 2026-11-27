@@ -11,6 +11,7 @@
 #include "ui/widgets/popup_menu.h"
 #include "ui/toast/toast.h"
 #include "window/forward_box.h"
+#include "window/media_view.h"
 #include "ui/qt_object_factory.h"
 
 #include <QtCore/QDateTime>
@@ -52,6 +53,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_dialogs->contextRequests() | rpl::on_next([=](Dialogs::ChatContextRequest request) {
 		showChatMenu(request.chat, request.globalPosition);
+	}, lifetime());
+	_history->viewRequests() | rpl::on_next([=](Bridge::Message message) {
+		Ui::CreateChild<MediaView>(this, _core, _history->chat(), message);
 	}, lifetime());
 	_history->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> what) {
 		forwardMessage(what.first, what.second);
@@ -228,6 +232,14 @@ void MainWindow::forwardMessage(const QString &chat, const QString &id) {
 		_core->forward(chat, id, { target });
 		openChat(target);
 	}, box->lifetime());
+}
+
+void MainWindow::debugViewMedia(const QString &id) {
+	const auto chat = _history->chat();
+	const auto rows = _core->messagesById(chat, { id });
+	if (!rows.empty()) {
+		Ui::CreateChild<MediaView>(this, _core, chat, rows.front());
+	}
 }
 
 void MainWindow::debugShowArchive() {

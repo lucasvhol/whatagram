@@ -13,6 +13,7 @@
 #include "ui/widgets/menu/menu.h"
 #include "ui/widgets/menu/menu_item_base.h"
 #include "ui/qt_object_factory.h"
+#include "ui/toast/toast.h"
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -21,6 +22,8 @@
 #include <QtCore/QLocale>
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
+#include <QtMultimedia/QAudioOutput>
+#include <QtMultimedia/QMediaPlayer>
 #include <QtCore/QUrl>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QtEvents>
@@ -237,6 +240,10 @@ void Widget::debugReplyToLast() {
 	}
 }
 
+rpl::producer<Bridge::Message> Widget::viewRequests() const {
+	return _viewRequests.events();
+}
+
 rpl::producer<std::pair<QString, QString>> Widget::forwardRequests() const {
 	return _forwardRequests.events();
 }
@@ -383,12 +390,88 @@ void Widget::openMedia(const QString &id) {
 		_core->downloadMedia(_chat, id);
 		return;
 	}
-	// The system's viewer/player opens a plaintext copy (cleared on the
-	// next start). An in-app viewer comes later (tdesktop's media view).
+	switch (message->media->kind) {
+	case Bridge::Kind::Image:
+	case Bridge::Kind::Video:
+	case Bridge::Kind::Sticker:
+		_viewRequests.fire_copy(*message);
+		return;
+	case Bridge::Kind::Voice:
+	case Bridge::Kind::Audio:
+		toggleVoice(id);
+		return;
+	default:
+		break;
+	}
+	// Documents open in their app from a plaintext copy (cleared on the
+	// next start).
 	const auto path = _core->openMedia(_chat, id);
 	if (!path.isEmpty()) {
 		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 	}
+}
+
+void Widget::toggleVoice(const QString &id) {
+	if (_voicePlayer && _voiceId == id) {
+		if (_voicePlayer->playbackState() == QMediaPlayer::PlayingState) {
+			_voicePlayer->pause();
+		} else {
+			_voicePlayer->play();
+		}
+		return;
+	}
+	stopVoice();
+	const auto message = _inner->find(id);
+	const auto bytes = _core->mediaBytes(_chat, id);
+	if (!message || bytes.isEmpty()) {
+		return;
+	}
+	if (!_voicePlayer) {
+		_voicePlayer = std::make_unique<QMediaPlayer>();
+		_voiceOutput = new QAudioOutput(_voicePlayer.get());
+		_voicePlayer->setAudioOutput(_voiceOutput);
+		connect(_voicePlayer.get(), &QMediaPlayer::positionChanged, this, [=] { updatePlayback(); });
+		connect(_voicePlayer.get(), &QMediaPlayer::playbackStateChanged, this, [=] { updatePlayback(); });
+		connect(_voicePlayer.get(), &QMediaPlayer::mediaStatusChanged, this, [=](QMediaPlayer::MediaStatus status) {
+			if (status == QMediaPlayer::EndOfMedia) {
+				stopVoice();
+			}
+		});
+		connect(_voicePlayer.get(), &QMediaPlayer::errorOccurred, this, [=](QMediaPlayer::Error, const QString &text) {
+			Ui::Toast::Show(window(), u"Could not play this audio: "_q + text);
+			stopVoice();
+		});
+	}
+	_voiceId = id;
+	_voiceBuffer.setData(bytes);
+	_voiceBuffer.open(QIODevice::ReadOnly);
+	// WhatsApp voice notes are Opus in Ogg; the hint picks the demuxer.
+	const auto ogg = message->media->mime.contains(u"ogg"_q) || message->media->kind == Bridge::Kind::Voice;
+	_voicePlayer->setSourceDevice(&_voiceBuffer, QUrl(ogg ? u"telezap:voice.ogg"_q : u"telezap:audio.m4a"_q));
+	_voicePlayer->play();
+}
+
+void Widget::stopVoice() {
+	if (_voicePlayer) {
+		_voicePlayer->stop();
+		_voicePlayer->setSourceDevice(nullptr);
+	}
+	_voiceBuffer.close();
+	_voiceId.clear();
+	if (_inner) {
+		_inner->setPlayback(QString(), 0., false);
+	}
+}
+
+void Widget::updatePlayback() {
+	if (!_inner || !_voicePlayer || _voiceId.isEmpty()) {
+		return;
+	}
+	const auto duration = std::max<qint64>(_voicePlayer->duration(), 1);
+	_inner->setPlayback(
+		_voiceId,
+		std::clamp(double(_voicePlayer->position()) / duration, 0., 1.),
+		_voicePlayer->playbackState() == QMediaPlayer::PlayingState);
 }
 
 void Widget::jumpToMessage(const QString &id) {
@@ -494,6 +577,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	}
 	_loadingOlder = _storeExhausted = _askedPhone = false;
 	cancelReplyOrEdit();
+	stopVoice();
 	_openWhenReady.clear();
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), group));
 	// ElasticScroll shows the widget only when it reparents it; ours is

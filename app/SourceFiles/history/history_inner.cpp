@@ -119,6 +119,22 @@ void Inner::setMediaLoader(Fn<QByteArray(const QString &id)> loader) {
 	_mediaLoader = std::move(loader);
 }
 
+void Inner::setPlayback(const QString &id, double progress, bool playing) {
+	const auto changed = (_playingId != id);
+	const auto old = _playingId;
+	_playingId = id;
+	_playProgress = progress;
+	_playing = playing;
+	for (const auto &one : { old, id }) {
+		if (const auto top = bubbleTop(one)) {
+			update(0, *top, width(), st::msgFileHeight * 3);
+		}
+	}
+	if (changed) {
+		update();
+	}
+}
+
 Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	auto item = Item();
 	item.label = Bridge::KindLabel(message.kind);
@@ -804,8 +820,16 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 		p.setBrush(accent);
 		p.drawEllipse(icon);
 		const auto audio = (media.kind == Bridge::Kind::Voice || media.kind == Bridge::Kind::Audio);
-		if (audio) {
-			// Play triangle (opens in the system player for now).
+		const auto playing = audio && _playing && (item.message.id == _playingId);
+		if (playing) {
+			// Pause bars.
+			p.setBrush(Qt::white);
+			const auto c = icon.center();
+			const auto h = size / 3;
+			const auto w = size / 10;
+			p.drawRect(QRect(c.x() - w - w / 2, c.y() - h / 2, w, h));
+			p.drawRect(QRect(c.x() + w / 2, c.y() - h / 2, w, h));
+		} else if (audio) {
 			p.setBrush(Qt::white);
 			const auto c = QPointF(icon.center()) + QPointF(2, 0);
 			const auto r = size / 5.;
@@ -840,7 +864,10 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	if (media.size > 0 && media.kind != Bridge::Kind::Voice) {
 		info += (info.isEmpty() ? QString() : u", "_q) + FormatSize(media.size);
 	}
-	if (!media.cached) {
+	const auto current = (item.message.id == _playingId);
+	if (current && media.duration > 0) {
+		info = FormatDuration(int(_playProgress * media.duration)) + u" / "_q + FormatDuration(media.duration);
+	} else if (!media.cached) {
 		info += (info.isEmpty() ? QString() : u" · "_q) + u"click to download"_q;
 	}
 	p.setFont(st::msgFileNameFont);
@@ -853,6 +880,12 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 		left,
 		nameTop + st::msgFileNameFont->height + st::msgFileInfoFont->ascent,
 		st::msgFileInfoFont->elided(info, available));
+	if (current) {
+		// Playback progress under the row.
+		const auto line = QRect(left, rect.bottom() - 3, available, 3);
+		p.fillRect(line, out ? st::msgOutBgSelected : st::msgInBgSelected);
+		p.fillRect(QRect(line.x(), line.y(), int(line.width() * _playProgress), line.height()), accent);
+	}
 }
 
 void Inner::paintInfoOver(QPainter &p, const Item &item, QRect media) const {

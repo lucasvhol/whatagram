@@ -251,6 +251,31 @@ emojiPanTabSymbols: IconButton(emojiPanTab) {
 	iconOver: icon {{ "emoji/emoji_love", windowActiveTextFg }};
 }
 
+// ---- media viewer (tdesktop mediaview.style, reduced)
+
+mediaViewBg: mediaviewBg;
+mediaViewFg: mediaviewControlFg;
+mediaViewBarHeight: 52px;
+mediaViewMargin: 48px;
+mediaViewClose: IconButton(defaultIconButton) {
+	width: 52px;
+	height: 52px;
+	icon: icon {{ "mediaview/title_viewer_button_close", mediaViewFg }};
+	iconOver: icon {{ "mediaview/title_viewer_button_close", mediaViewFg }};
+	rippleAreaPosition: point(6px, 6px);
+	rippleAreaSize: 40px;
+	ripple: RippleAnimation(defaultRippleAnimation) { color: mediaviewMenuBgOver; }
+}
+mediaViewSave: IconButton(mediaViewClose) {
+	icon: icon {{ "mediaview/download", mediaViewFg }};
+	iconOver: icon {{ "mediaview/download", mediaViewFg }};
+}
+mediaViewPlay: IconButton(mediaViewClose) {
+	icon: icon {{ "player/player_play", mediaViewFg }};
+	iconOver: icon {{ "player/player_play", mediaViewFg }};
+}
+mediaViewPauseIcon: icon {{ "player/player_pause", mediaViewFg }};
+
 // ---- forward box
 
 forwardWidth: 380px;

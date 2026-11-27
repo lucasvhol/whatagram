@@ -614,6 +614,14 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// Replaces a message's protobuf (e.g. a refreshed media path).
+    pub fn set_raw(&self, chat: &str, id: &str, raw: &[u8]) -> Result<()> {
+        self.tx
+            .prepare_cached("UPDATE messages SET raw = ?3 WHERE chat = ?1 AND id = ?2 AND revoked = 0")?
+            .execute(params![chat, id, raw])?;
+        Ok(())
+    }
+
     /// `pinned_at`: unix seconds of the pin (newer pins sort first), 0 = unpinned.
     pub fn set_pinned(&self, id: &str, pinned_at: i64) -> Result<bool> {
         let n = self

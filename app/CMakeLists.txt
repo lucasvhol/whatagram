@@ -28,6 +28,8 @@ PRIVATE
     intro/intro_widget.cpp
     intro/intro_widget.h
     window/forward_box.cpp
+    window/media_view.cpp
+    window/media_view.h
     window/forward_box.h
     window/main_window.cpp
     window/main_window.h
@@ -37,11 +39,16 @@ PRIVATE
 target_include_directories(Telezap PRIVATE ${src_loc})
 target_precompile_headers(Telezap PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
 
+# Voice/video playback (FFmpeg backend: Opus voice notes, H.264 video).
+find_package(Qt6 COMPONENTS Multimedia MultimediaWidgets REQUIRED)
+
 target_link_libraries(Telezap
 PRIVATE
     desktop-app::lib_ui
     desktop-app::lib_qr
     telezap::ffi
+    Qt6::Multimedia
+    Qt6::MultimediaWidgets
 )
 
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)
