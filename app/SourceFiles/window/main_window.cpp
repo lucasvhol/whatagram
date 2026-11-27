@@ -88,6 +88,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	});
 	if (Tray::Available()) {
 		_tray = std::make_unique<Tray>([=] { showAndActivate(); }, [=] { quit(); });
+		_tray->addAutostartToggle();
 		_tray->setNativeToggle(_nativeNotifications, [=](bool native) {
 			_nativeNotifications = native;
 			auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
@@ -269,6 +270,10 @@ void MainWindow::debugReplyToLast() {
 }
 
 MainWindow::~MainWindow() = default;
+
+bool MainWindow::hasTray() const {
+	return _tray != nullptr;
+}
 
 void MainWindow::showAndActivate() {
 	if (isMinimized()) {

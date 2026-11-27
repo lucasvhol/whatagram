@@ -42,6 +42,8 @@ public:
 	~MainWindow();
 
 	void openChat(const QString &chat);
+	// Whether the tray can hold the app (so the window may start hidden).
+	[[nodiscard]] bool hasTray() const;
 	void openChatAt(const QString &chat, const QString &messageId);
 	void debugShowEmojiPanel();
 	void debugShowMessageMenu();

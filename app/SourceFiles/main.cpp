@@ -112,7 +112,11 @@ int main(int argc, char *argv[]) {
 	}
 
 	Window::MainWindow window(&core);
-	window.show();
+	const auto args0 = app.arguments();
+	// Launched at Windows startup: stay in the tray until opened.
+	if (!(args0.contains(u"--autostart"_q) && window.hasTray())) {
+		window.show();
+	}
 	std::fprintf(stderr, "[startup] window shown after %.1f ms\n", clock.nsecsElapsed() / 1e6);
 
 	// Debug aid: --screenshot FILE [MS] grabs the window after MS (default

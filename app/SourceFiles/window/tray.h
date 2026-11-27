@@ -32,6 +32,11 @@ public:
 	void showHint(const QString &title, const QString &text);
 	// A checkable "Use Windows notifications" menu item.
 	void setNativeToggle(bool checked, std::function<void(bool)> changed);
+	// "Launch when Windows starts" (per-user Run key).
+	void addAutostartToggle();
+
+	[[nodiscard]] static bool AutostartEnabled();
+	static void SetAutostart(bool enabled);
 
 private:
 	std::unique_ptr<QSystemTrayIcon> _icon;

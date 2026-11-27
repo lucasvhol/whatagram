@@ -3,6 +3,9 @@
 
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
+#include <QtCore/QSettings>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QSystemTrayIcon>
 
@@ -109,6 +112,46 @@ void Tray::setNativeToggle(bool checked, std::function<void(bool)> changed) {
 	action->setCheckable(true);
 	action->setChecked(checked);
 	connect(action, &QAction::toggled, this, [=](bool on) { changed(on); });
+	_menu->insertAction(separator, action);
+}
+
+namespace {
+
+// The current user's startup list; no admin rights, removable from Task
+// Manager's Startup tab as well.
+QSettings RunKey() {
+	return QSettings(
+		u"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"_q,
+		QSettings::NativeFormat);
+}
+
+QString AutostartCommand() {
+	return u"\""_q
+		+ QDir::toNativeSeparators(QCoreApplication::applicationFilePath())
+		+ u"\" --autostart"_q;
+}
+
+} // namespace
+
+bool Tray::AutostartEnabled() {
+	return RunKey().value(u"Telezap"_q).toString() == AutostartCommand();
+}
+
+void Tray::SetAutostart(bool enabled) {
+	auto key = RunKey();
+	if (enabled) {
+		key.setValue(u"Telezap"_q, AutostartCommand());
+	} else {
+		key.remove(u"Telezap"_q);
+	}
+}
+
+void Tray::addAutostartToggle() {
+	const auto separator = _menu->actions().value(_menu->actions().size() - 2);
+	auto action = new QAction(u"Launch when Windows starts"_q, _menu.get());
+	action->setCheckable(true);
+	action->setChecked(AutostartEnabled());
+	connect(action, &QAction::toggled, this, [](bool on) { SetAutostart(on); });
 	_menu->insertAction(separator, action);
 }
 
