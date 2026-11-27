@@ -57,6 +57,10 @@ pub struct Integrity {
     pub outbox: i64,
     /// Operations waiting for their target message.
     pub pending_ops: i64,
+    /// Breakdown of `pending_ops` (usually targets older than the synced history).
+    pub pending_edits: i64,
+    pub pending_revokes: i64,
+    pub pending_receipts: i64,
     /// A revoked message still holds text or protobuf.
     pub revoked_with_content: i64,
     /// A chat stored under a privacy id whose phone number is known
@@ -121,7 +125,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -155,6 +159,7 @@ CREATE TABLE IF NOT EXISTS messages (
     raw       BLOB,                           -- original protobuf
     edit_ts   INTEGER NOT NULL DEFAULT 0,     -- timestamp of the applied edit
     revoked   INTEGER NOT NULL DEFAULT 0,
+    stub      INTEGER NOT NULL DEFAULT 0,     -- built from an edit; the original was not seen
     UNIQUE (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, seq);
@@ -320,7 +325,31 @@ impl Store {
                     content::kind::REVOKED
                 ))?;
             }
+            if (1..=2).contains(&version) {
+                conn.execute_batch("ALTER TABLE messages ADD COLUMN stub INTEGER NOT NULL DEFAULT 0;")?;
+            }
             conn.execute_batch(SCHEMA)?;
+            if (1..=2).contains(&version) {
+                // v3: edits parked by v2's history sync were usually the only
+                // copy of an edited message; turn them into stub messages.
+                conn.execute_batch(&format!(
+                    "INSERT INTO messages (chat, id, sender, from_me, ts, kind, text, status, edited, edit_ts, stub)
+                     SELECT p.chat, p.target, p.author, from_me, p.ts, {text}, p.text,
+                            CASE WHEN from_me THEN {sent} ELSE 0 END, 1, p.ts, 1
+                     FROM (SELECT *, author IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid')) AS from_me
+                           FROM pending_ops WHERE op = {edit} AND text IS NOT NULL) p
+                     WHERE EXISTS (SELECT 1 FROM chats WHERE id = p.chat)
+                     ORDER BY p.ts
+                     ON CONFLICT(chat, id) DO NOTHING;
+                     DELETE FROM pending_ops WHERE op = {edit}
+                        AND EXISTS (SELECT 1 FROM messages m WHERE m.chat = pending_ops.chat AND m.id = pending_ops.target);
+                     UPDATE chats SET last_ts = max(last_ts, (SELECT max(ts) FROM messages WHERE chat = chats.id))
+                        WHERE EXISTS (SELECT 1 FROM messages WHERE chat = chats.id);",
+                    text = content::kind::TEXT,
+                    sent = status::SENT,
+                    edit = pending_op::EDIT,
+                ))?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
             // messages outside the synced history) are not kept forever.
@@ -519,10 +548,21 @@ impl Batch<'_> {
                 "INSERT INTO messages (chat, id, sender, from_me, ts, kind, text, status, raw)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(chat, id) DO UPDATE SET
-                    text = CASE WHEN messages.revoked OR messages.edited THEN messages.text
+                    -- A stub whose author is not the real sender was a forged
+                    -- edit: the original replaces it entirely.
+                    text = CASE WHEN messages.stub AND messages.sender <> excluded.sender THEN excluded.text
+                                WHEN messages.revoked OR messages.edited THEN messages.text
                                 ELSE coalesce(excluded.text, messages.text) END,
+                    edited = CASE WHEN messages.stub AND messages.sender <> excluded.sender THEN 0
+                                  ELSE messages.edited END,
+                    sender = CASE WHEN messages.stub THEN excluded.sender ELSE messages.sender END,
+                    from_me = CASE WHEN messages.stub THEN excluded.from_me ELSE messages.from_me END,
                     status = max(messages.status, excluded.status),
-                    raw = CASE WHEN messages.revoked THEN NULL ELSE coalesce(excluded.raw, messages.raw) END
+                    raw = CASE WHEN messages.revoked THEN NULL ELSE coalesce(excluded.raw, messages.raw) END,
+                    -- A stub (built from an edit) takes the original's kind and time.
+                    kind = CASE WHEN messages.stub AND NOT messages.revoked THEN excluded.kind ELSE messages.kind END,
+                    ts = CASE WHEN messages.stub THEN excluded.ts ELSE messages.ts END,
+                    stub = 0
                  RETURNING seq",
             )?
             .query_row(
@@ -568,7 +608,40 @@ impl Batch<'_> {
         Ok(())
     }
 
-    fn message_exists(&self, chat: &str, id: &str) -> Result<bool> {
+    /// Applies an edit found in history sync. History sync can carry an
+    /// edited message only as its edit, with no separate original; then the
+    /// edit becomes the message (a `stub`: edited text, the editor as
+    /// sender). If the original arrives later it supplies its kind, time and
+    /// protobuf and keeps the edited text. Returns whether anything changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn edit_or_stub(
+        &self,
+        chat: &str,
+        id: &str,
+        author: &str,
+        from_me: bool,
+        text: &str,
+        edit_ts: i64,
+        status: i64,
+    ) -> Result<bool> {
+        if self.message_exists(chat, id)? {
+            return self.edit_message(chat, id, author, text, edit_ts);
+        }
+        self.tx
+            .prepare_cached(
+                "INSERT INTO messages (chat, id, sender, from_me, ts, kind, text, status, edited, edit_ts, stub)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?5, 1)",
+            )?
+            .execute(params![chat, id, author, from_me, edit_ts, content::kind::TEXT, text, status])?;
+        self.tx
+            .prepare_cached("UPDATE chats SET last_ts = max(last_ts, ?2) WHERE id = ?1")?
+            .execute(params![chat, edit_ts])?;
+        // A newer edit or a revoke may already be waiting for this id.
+        self.apply_pending(chat, id)?;
+        Ok(true)
+    }
+
+    pub fn message_exists(&self, chat: &str, id: &str) -> Result<bool> {
         Ok(self
             .tx
             .prepare_cached("SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2")?
@@ -861,6 +934,9 @@ impl Reader {
             chats: count("SELECT count(*) FROM chats")?,
             outbox: count("SELECT count(*) FROM messages WHERE from_me = 1 AND status = 1")?,
             pending_ops: count("SELECT count(*) FROM pending_ops")?,
+            pending_edits: count("SELECT count(*) FROM pending_ops WHERE op = 1")?,
+            pending_revokes: count("SELECT count(*) FROM pending_ops WHERE op = 2")?,
+            pending_receipts: count("SELECT count(*) FROM pending_ops WHERE op = 3")?,
             revoked_with_content: count(
                 "SELECT count(*) FROM messages WHERE revoked = 1 AND (text IS NOT NULL OR raw IS NOT NULL)",
             )?,
@@ -891,6 +967,43 @@ impl Reader {
             )?,
             negative_unread: count("SELECT count(*) FROM chats WHERE unread < 0")?,
         })
+    }
+
+    /// Counts-only breakdown of waiting edits, to tell "target older than
+    /// the synced history" (expected) from a matching bug.
+    pub fn diagnose_pending_edits(&self) -> Result<Vec<(&'static str, i64)>> {
+        let q = |sql: &str| -> Result<i64> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
+        Ok(vec![
+            ("waiting edits", q("SELECT count(*) FROM pending_ops WHERE op = 1")?),
+            ("  in distinct chats", q("SELECT count(DISTINCT chat) FROM pending_ops WHERE op = 1")?),
+            ("  distinct targets", q("SELECT count(DISTINCT chat || target) FROM pending_ops WHERE op = 1")?),
+            (
+                "  target stored in ANOTHER chat",
+                q("SELECT count(*) FROM pending_ops p WHERE op = 1
+                   AND EXISTS (SELECT 1 FROM messages m WHERE m.id = p.target)")?,
+            ),
+            (
+                "  target id equals a stored message id with the same author",
+                q("SELECT count(*) FROM pending_ops p WHERE op = 1
+                   AND EXISTS (SELECT 1 FROM messages m WHERE m.id = p.target AND m.sender = p.author)")?,
+            ),
+            (
+                "  authored by me",
+                q("SELECT count(*) FROM pending_ops WHERE op = 1
+                   AND author IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))")?,
+            ),
+            ("  author is a privacy id (@lid)", q("SELECT count(*) FROM pending_ops WHERE op = 1 AND author LIKE '%@lid'")?),
+            (
+                "  edit within 1 day of its chat's oldest stored message",
+                q("SELECT count(*) FROM pending_ops p WHERE op = 1
+                   AND p.ts - (SELECT min(ts) FROM messages WHERE chat = p.chat) < 86400")?,
+            ),
+            (
+                "  edit newer than 7 days",
+                q("SELECT count(*) FROM pending_ops WHERE op = 1 AND ts > strftime('%s','now') - 7 * 86400")?,
+            ),
+            ("  edit ts = 0", q("SELECT count(*) FROM pending_ops WHERE op = 1 AND ts = 0")?),
+        ])
     }
 
     pub fn message_count(&self, chat: &str) -> Result<i64> {
@@ -1238,6 +1351,68 @@ mod tests {
     }
 
     #[test]
+    fn history_edit_without_original_becomes_the_message() {
+        let (_d, path, mut store) = open_tmp(18);
+        let mallory = "m@s.whatsapp.net";
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                // Only the edit is in history: it becomes the message.
+                assert!(b.edit_or_stub("c", "e", ALICE, false, "fixed typo", 50, 0)?);
+                // A forged edit for another id makes a stub under its own author.
+                b.edit_or_stub("c", "f", mallory, false, "forged", 60, 0)?;
+                Ok(())
+            })
+            .unwrap();
+        let e = row(&path, 18, "c", "e");
+        assert_eq!((e.text.as_deref(), e.edited, e.ts, e.sender.as_str()), (Some("fixed typo"), true, 50, ALICE));
+        store
+            .batch(|b| {
+                // The originals turn up later (e.g. "load older").
+                b.upsert_message(&NewMessage { kind: content::kind::IMAGE, ..msg("c", "e", 10, "fixd typo") })?;
+                b.upsert_message(&msg("c", "f", 20, "real text"))?;
+                // A later edit still applies over the stub's text.
+                assert!(b.edit_or_stub("c", "e", ALICE, false, "final", 70, 0)?);
+                Ok(())
+            })
+            .unwrap();
+        let e = row(&path, 18, "c", "e");
+        assert_eq!((e.text.as_deref(), e.kind, e.ts, e.edited), (Some("final"), content::kind::IMAGE, 10, true));
+        let f = row(&path, 18, "c", "f");
+        assert_eq!((f.text.as_deref(), f.sender.as_str(), f.edited), (Some("real text"), ALICE, false));
+        let i = Reader::open(&path, &key(18)).unwrap().integrity().unwrap();
+        assert_eq!(i.violations(), 0, "{i:?}");
+    }
+
+    #[test]
+    fn v2_parked_edits_become_messages() {
+        let (_d, path, mut store) = open_tmp(19);
+        store
+            .batch(|b| {
+                b.set_meta("me_pn", "me@s.whatsapp.net")?;
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.edit_message("c", "mine", "me@s.whatsapp.net", "my edit", 30)?;
+                b.edit_message("c", "theirs", ALICE, "their edit", 40)?;
+                b.edit_message("gone", "x", ALICE, "chat unknown", 40)?;
+                Ok(())
+            })
+            .unwrap();
+        // Roll the file back to a v2 layout.
+        store.conn.execute_batch("ALTER TABLE messages DROP COLUMN stub; PRAGMA user_version = 2;").unwrap();
+        drop(store);
+        let store = Store::open(&path, &key(19)).unwrap();
+        let mine = row(&path, 19, "c", "mine");
+        assert_eq!((mine.text.as_deref(), mine.from_me, mine.status, mine.edited), (Some("my edit"), true, status::SENT, true));
+        let theirs = row(&path, 19, "c", "theirs");
+        assert_eq!((theirs.from_me, theirs.ts), (false, 40));
+        let left: i64 = store.conn.query_row("SELECT count(*) FROM pending_ops", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 1, "the edit for an unknown chat keeps waiting");
+        let reader = Reader::open(&path, &key(19)).unwrap();
+        assert_eq!(reader.chat_list(false, 0, 10).unwrap()[0].chat.last_ts, 40);
+        assert_eq!(reader.integrity().unwrap().violations(), 0);
+    }
+
+    #[test]
     fn integrity_check_reports_violations() {
         let (_d, path, mut store) = open_tmp(17);
         store
@@ -1272,6 +1447,9 @@ mod tests {
                 chats: 2,
                 outbox: 1,
                 pending_ops: 1,
+                pending_edits: 0,
+                pending_revokes: 1,
+                pending_receipts: 0,
                 revoked_with_content: 1,
                 mapped_lid_chats: 1,
                 mapped_lid_senders: 1,

@@ -285,10 +285,18 @@ fn main() -> Result<()> {
     }
 
     if let Cmd::Check = opts.cmd {
-        std::fs::create_dir_all(&dirs.root)?;
-        drop(tz_core::store::Store::open(&dirs.archive_db(), &key)?);
+        // Read-only on an existing archive, so it can run beside the app.
+        if !dirs.archive_db().exists() {
+            bail!("no archive at {}", dirs.archive_db().display());
+        }
         let started = Instant::now();
-        let i = tz_core::store::Reader::open(&dirs.archive_db(), &key)?.integrity()?;
+        let reader = tz_core::store::Reader::open(&dirs.archive_db(), &key)?;
+        let i = reader.integrity()?;
+        if i.pending_edits > 0 {
+            for (what, n) in reader.diagnose_pending_edits()? {
+                println!("{what:<60} {n}");
+            }
+        }
         println!("archive: {} chats, {} messages, outbox {}, waiting ops {} ({:?})", i.chats, i.messages, i.outbox, i.pending_ops, started.elapsed());
         println!("{i:#?}");
         if i.violations() > 0 {

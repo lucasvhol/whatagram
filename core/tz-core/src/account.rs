@@ -581,6 +581,9 @@ impl Worker {
         let me = self.me();
         let mut touched = BTreeSet::new();
         let mut message_count = 0usize;
+        // Evidence for how history sync carries edited messages: edits whose
+        // record id equals their target, and edits that became stubs.
+        let (mut edits, mut self_keyed, mut stubs) = (0usize, 0usize, 0usize);
         // Resolve ids before entering the transaction (canonical() borrows self).
         struct Row {
             chat: String,
@@ -679,7 +682,11 @@ impl Worker {
                         message_count += 1;
                     }
                     Classified::Edit { target_id, text } => {
-                        b.edit_message(&r.chat, target_id, &r.sender, text, r.ts)?;
+                        edits += 1;
+                        self_keyed += usize::from(r.id == *target_id);
+                        let existed = b.message_exists(&r.chat, target_id)?;
+                        b.edit_or_stub(&r.chat, target_id, &r.sender, r.from_me, text, r.ts, r.status)?;
+                        stubs += usize::from(!existed);
                     }
                     Classified::Revoke { target_id } => {
                         b.revoke_message(&r.chat, target_id, &r.sender, r.is_group)?;
@@ -693,11 +700,14 @@ impl Worker {
             log::info!("merged privacy-id chats into phone-number chats");
         }
         log::info!(
-            "history sync type={} chunk={:?}: {} chats, {} messages in {:?}",
+            "history sync type={} chunk={:?}: {} chats, {} messages, {} edits ({} self-keyed, {} stubs) in {:?}",
             lazy.sync_type(),
             lazy.chunk_order(),
             chats.len(),
             message_count,
+            edits,
+            self_keyed,
+            stubs,
             started.elapsed()
         );
         if let Some(p) = lazy.progress() {
