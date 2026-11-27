@@ -15,6 +15,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QProcess>
 #include <QtCore/QSettings>
+#include <QtCore/QTimer>
 #include <QtGui/QtEvents>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
@@ -45,7 +46,7 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 , _scaleGroup(std::make_shared<Ui::RadiobuttonGroup>(SavedScale() ? SavedScale() : 100))
 , _restart(this, rpl::single(u"Restart now"_q), st::defaultLightButton)
 , _backgroundGroup(std::make_shared<Ui::RadiobuttonGroup>(int(Background::CurrentMode())))
-, _chooseImage(this, rpl::single(u"Choose image..."_q), st::defaultLightButton)
+, _chooseImage(this, rpl::single(u"Choose image…"_q), st::defaultLightButton)
 , _telegramStyle(this, u"Telegram-style popups (off: Windows notifications)"_q, !_callbacks.nativeNotifications())
 , _preview(this, u"Show message text in notifications"_q, NotificationPreview())
 , _done(this, rpl::single(u"Done"_q), st::defaultActiveButton) {
@@ -70,35 +71,34 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 	for (const auto &[mode, label] : modes) {
 		_backgrounds.push_back(object_ptr<Ui::Radiobutton>(this, _backgroundGroup, int(mode), label));
 	}
-	_backgroundGroup->setChangedCallback([=](int value) {
-		const auto mode = Background::Mode(value);
-		if (mode == Background::Mode::Image) {
+	// The file dialog is modal: open it after the click finishes (as
+	// tdesktop defers its dialogs), or the pressed button stays stuck.
+	const auto chooseImage = [=] {
+		QTimer::singleShot(0, this, [=] {
 			const auto path = QFileDialog::getOpenFileName(
 				this,
 				u"Choose a background image"_q,
 				QString(),
 				u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
-			if (path.isEmpty() || !Background::SetImage(path)) {
-				// Back to what was chosen before.
-				_backgroundGroup->setValue(int(Background::CurrentMode()));
-				return;
+			if (!path.isEmpty() && Background::SetImage(path)) {
+				repaintAll();
 			}
+			// Show what is actually in use (unchanged when cancelled).
+			_backgroundGroup->setValue(int(Background::CurrentMode()));
+		});
+	};
+	_backgroundGroup->setChangedCallback([=](int value) {
+		const auto mode = Background::Mode(value);
+		if (mode == Background::CurrentMode()) {
+			return;
+		} else if (mode == Background::Mode::Image) {
+			chooseImage();
 		} else {
 			Background::SetMode(mode);
-		}
-		repaintAll();
-	});
-	_chooseImage->setClickedCallback([=] {
-		const auto path = QFileDialog::getOpenFileName(
-			this,
-			u"Choose a background image"_q,
-			QString(),
-			u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
-		if (!path.isEmpty() && Background::SetImage(path)) {
-			_backgroundGroup->setValue(int(Background::Mode::Image));
 			repaintAll();
 		}
 	});
+	_chooseImage->setClickedCallback(chooseImage);
 	if (_callbacks.hasTray()) {
 		_autostart.create(this, u"Launch when Windows starts"_q, Tray::AutostartEnabled());
 		_autostart->checkedChanges() | rpl::on_next([](bool on) {
@@ -153,7 +153,12 @@ void SettingsBox::layout() {
 	const auto rowSkip = st::settingsRowSkip;
 	_sections.push_back({ u"Appearance"_q, y });
 	y += st::settingsSectionHeight;
-	std::vector<std::pair<QWidget*, QPoint>> placed;
+	std::vector<std::pair<Ui::RpWidget*, QPoint>> placed;
+	// Light buttons: their text (not their background) lines up with the
+	// section titles.
+	const auto buttonInset = [](not_null<Ui::RoundButton*> button, const QString &text) {
+		return (button->width() - st::defaultLightButton.style.font->width(text)) / 2;
+	};
 	placed.push_back({ _night.data(), { padding.left(), y } });
 	y += _night->heightNoMargins() + rowSkip;
 	_sections.push_back({ u"Interface scale"_q, y });
@@ -171,10 +176,12 @@ void SettingsBox::layout() {
 		placed.push_back({ radio.data(), { x, y } });
 		x += st::settingsRadioWidth;
 	}
-	placed.push_back({ _chooseImage.data(), { x, y - (_chooseImage->height() - _backgrounds.front()->heightNoMargins()) / 2 } });
-	y += std::max(_backgrounds.front()->heightNoMargins(), _chooseImage->height()) + rowSkip;
+	y += _backgrounds.front()->heightNoMargins() + rowSkip / 2;
+	// On its own row, aligned with the radio buttons.
+	placed.push_back({ _chooseImage.data(), { padding.left() - buttonInset(_chooseImage.data(), u"Choose image\u2026"_q), y } });
+	y += _chooseImage->height() + rowSkip / 2;
 	if (!_restart->isHidden()) {
-		placed.push_back({ _restart.data(), { padding.left(), y } });
+		placed.push_back({ _restart.data(), { padding.left() - buttonInset(_restart.data(), u"Restart now"_q), y } });
 		y += _restart->height() + rowSkip;
 	}
 	_sections.push_back({ u"Notifications"_q, y });
@@ -199,7 +206,9 @@ void SettingsBox::layout() {
 		if (widget == _done.data()) {
 			widget->move(panel.right() + 1 - padding.right() - widget->width(), panel.y() + at.y());
 		} else {
-			widget->move(panel.x() + at.x(), panel.y() + at.y());
+			// Checkboxes and radios carry outer margins: align their boxes.
+			const auto margins = widget->getMargins();
+			widget->move(panel.x() + at.x() - margins.left(), panel.y() + at.y() - margins.top());
 		}
 	}
 	for (auto &section : _sections) {

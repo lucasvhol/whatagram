@@ -27,9 +27,9 @@ dialogsNameLeft: 68px;
 dialogsNameTop: 10px;
 dialogsTextTop: 34px;
 dialogsDateSkip: 5px;
-dialogsUnreadHeight: 20px;
+dialogsUnreadHeight: 19px;
 dialogsUnreadPadding: 5px;
-dialogsUnreadFont: font(12px semibold);
+dialogsUnreadFont: font(12px bold);
 dialogsNameFont: semiboldFont;
 dialogsDateFont: font(13px);
 dialogsTextStyle: defaultTextStyle;
@@ -53,8 +53,21 @@ historyTopBarHeight: 54px;
 historyTopBarNameFont: font(15px semibold);
 historyTopBarStatusFont: font(13px);
 historyTopBarPadding: margins(16px, 8px, 16px, 8px);
-historyTopBarPhotoSize: 40px;
-historyTopBarPhotoSkip: 12px;
+historyTopBarPhotoSize: 42px;
+historyTopBarPhotoSkip: 10px;
+// tdesktop topBarInfo: the profile button on the right of the top bar.
+historyTopBarInfo: IconButton(defaultIconButton) {
+	width: 40px;
+	height: historyTopBarHeight;
+	icon: icon {{ "top_bar_profile", menuIconFg }};
+	iconOver: icon {{ "top_bar_profile", menuIconFgOver }};
+	iconPosition: point(4px, 11px);
+	rippleAreaPosition: point(0px, 7px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+historyTopBarInfoActive: icon {{ "top_bar_profile", windowActiveTextFg }};
+historyTopBarRight: 8px;
 msgMaxWidth: 430px;
 msgMinWidth: 160px;
 msgPadding: margins(11px, 8px, 11px, 8px);
@@ -72,7 +85,7 @@ msgNameFont: semiboldFont;
 msgNameStyle: semiboldTextStyle;
 msgTextStyle: defaultTextStyle;
 msgServiceFont: semiboldFont;
-msgServicePadding: margins(10px, 3px, 10px, 3px);
+msgServicePadding: margins(12px, 3px, 12px, 4px);
 msgServiceMargin: margins(10px, 10px, 10px, 2px);
 // Forwarded label, reply quote and reactions inside a bubble (tdesktop
 // history_view_reply.cpp / history_view_reactions.cpp metrics).
@@ -122,7 +135,7 @@ historyBubbleTailOutRightShadow: icon {{ "bubble_tail-flip_horizontal", msgOutSh
 // ---- compose area (tdesktop chat_helpers.style)
 
 historyComposeField: InputField(defaultInputField) {
-	textMargins: margins(0px, 0px, 0px, 0px);
+	textMargins: margins(0px, 8px, 0px, 8px);
 	textAlign: align(left);
 	textFg: historyComposeAreaFg;
 	textBg: historyComposeAreaBg;
@@ -140,7 +153,7 @@ historyComposeField: InputField(defaultInputField) {
 	borderActive: 0px;
 	duration: 100;
 }
-historyComposePadding: margins(14px, 9px, 4px, 9px);
+historyComposePadding: margins(14px, 12px, 4px, 6px);
 historySend: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 46px;
@@ -199,6 +212,8 @@ historyAttach: IconButton(historySend) {
 	iconOver: icon {{ "chat/input_attach", historyComposeIconFgOver }};
 	rippleAreaPosition: point(2px, 3px);
 }
+historyEmojiCircle: 20px;
+historyEmojiCircleLine: 1.5;
 historyEmoji: IconButton(historySend) {
 	width: 40px;
 	icon: icon {{ "chat/input_smile_face", historyComposeIconFg }};
@@ -349,23 +364,24 @@ notifyReplyField: InputField(defaultInputField) {
 // ---- chat list search (tdesktop dialogsFilter)
 
 searchHeaderHeight: 30px;
-dialogsSearchHeight: 34px;
+dialogsSearchHeight: 35px;
 dialogsSearchField: InputField(defaultInputField) {
 	textBg: filterInputInactiveBg;
 	textBgActive: filterInputActiveBg;
-	textMargins: margins(12px, 8px, 30px, 6px);
-	placeholderMargins: margins(2px, 0px, 2px, 0px);
+	textMargins: margins(12px, 8px, 30px, 5px);
+	placeholderMargins: margins(5px, 0px, 2px, 0px);
 	placeholderScale: 0.;
 	placeholderShift: -50px;
 	placeholderFont: normalFont;
 	placeholderFgActive: placeholderFgActive;
-	heightMin: 34px;
-	heightMax: 34px;
-	border: 2px;
+	heightMin: 35px;
+	heightMax: 35px;
+	border: 3px;
 	borderActive: 2px;
 	borderFg: filterInputInactiveBg;
-	borderFgActive: filterInputBorderFg;
-	borderRadius: 17px;
+	borderFgActive: windowBgRipple;
+	borderRadius: 18px;
+	borderDenominator: 2;
 }
 
 // ---- settings box

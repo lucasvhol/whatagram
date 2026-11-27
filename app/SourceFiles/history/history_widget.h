@@ -125,6 +125,8 @@ private:
 	object_ptr<Ui::InputField> _field;
 	object_ptr<Ui::IconButton> _sendButton;
 	object_ptr<Ui::IconButton> _emojiButton;
+	object_ptr<Ui::IconButton> _infoButton;
+	QString _membersText; // groups: "N members" once known
 	object_ptr<Ui::IconButton> _attachButton;
 	object_ptr<Ui::IconButton> _barCancel;
 	base::unique_qptr<Ui::PopupMenu> _menu;

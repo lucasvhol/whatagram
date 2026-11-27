@@ -184,6 +184,27 @@ private:
 
 } // namespace
 
+// tdesktop's EmojiButton: the smile icon is only the face; the circle
+// around it is drawn separately.
+class EmojiToggle final : public Ui::IconButton {
+public:
+	using IconButton::IconButton;
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		IconButton::paintEvent(e);
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		auto pen = QPen(isOver() ? st::historyComposeIconFgOver : st::historyComposeIconFg);
+		pen.setWidthF(st::historyEmojiCircleLine);
+		p.setPen(pen);
+		p.setBrush(Qt::NoBrush);
+		const auto size = st::historyEmojiCircle;
+		const auto center = QPointF(width() / 2., height() / 2.);
+		p.drawEllipse(center, (size - st::historyEmojiCircleLine) / 2., (size - st::historyEmojiCircleLine) / 2.);
+	}
+};
+
 Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 : RpWidget(parent)
 , _core(core)
@@ -194,7 +215,8 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	Ui::InputField::Mode::MultiLine,
 	rpl::single(u"Write a message..."_q))
 , _sendButton(this, st::historySend)
-, _emojiButton(this, st::historyEmoji)
+, _emojiButton(object_ptr<EmojiToggle>(this, st::historyEmoji))
+, _infoButton(this, st::historyTopBarInfo)
 , _attachButton(this, st::historyAttach)
 , _barCancel(this, st::historyReplyCancel) {
 	_barCancel->hide();
@@ -259,6 +281,21 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	});
 
 	setMouseTracking(true);
+	_infoButton->setClickedCallback([=] {
+		if (!_chat.isEmpty()) {
+			_infoRequests.fire_copy(_chat);
+		}
+	});
+	_infoButton->hide();
+	// Groups show their member count under the name, as in Telegram.
+	_core->chatInfo() | rpl::on_next([=](Bridge::ChatInfo info) {
+		if (_group && info.chat == _chat && !info.members.empty()) {
+			_membersText = (info.members.size() == 1)
+				? u"1 member"_q
+				: u"%1 members"_q.arg(info.members.size());
+			repaintTopBar();
+		}
+	}, lifetime());
 	_scroll->scrolls() | rpl::on_next([=] {
 		if (_inner) {
 			_inner->update(); // keep the wallpaper fixed
@@ -853,10 +890,14 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_typingText.clear();
 	_typingExpire.stop();
 	_presence.reset();
+	_membersText.clear();
 	updatePresenceText();
 	if (!group) {
 		_core->watchPresence(chat);
+	} else {
+		_core->fetchChatInfo(chat);
 	}
+	_infoButton->show();
 	_loadingOlder = _storeExhausted = _askedPhone = _hasNewer = false;
 	cancelReplyOrEdit();
 	finishRecording(false);
@@ -1076,6 +1117,7 @@ void Widget::updateControlsGeometry() {
 	_emojiButton->moveToRight(sendWidth, height() - _emojiButton->height());
 	updateEmojiPanelGeometry();
 
+	_infoButton->moveToRight(st::historyTopBarRight, 0);
 	const auto top = st::historyTopBarHeight;
 	const auto wasAtBottom = _inner && atBottom();
 	_scroll->setGeometry(0, top, width(), height() - top - _composeHeight);
@@ -1106,13 +1148,26 @@ void Widget::paintEvent(QPaintEvent *e) {
 	const auto textLeft = padding.left() + photo + st::historyTopBarPhotoSkip;
 	p.setFont(st::historyTopBarNameFont);
 	p.setPen(st::windowBoldFg);
-	const auto textWidth = width() - textLeft - padding.right();
+	const auto textWidth = width()
+		- textLeft
+		- st::historyTopBarRight
+		- _infoButton->width()
+		- padding.right() / 2;
+	// tdesktop: typing and "online" in the active color, last seen in gray.
+	const auto &status = !_typingText.isEmpty()
+		? _typingText
+		: !_presenceText.isEmpty()
+		? _presenceText
+		: _membersText;
+	// Without a status line the name sits in the middle of the bar.
+	const auto nameBaseline = status.isEmpty()
+		? ((st::historyTopBarHeight - st::historyTopBarNameFont->height) / 2
+			+ st::historyTopBarNameFont->ascent)
+		: (padding.top() + st::historyTopBarNameFont->ascent);
 	p.drawText(
 		textLeft,
-		padding.top() + st::historyTopBarNameFont->ascent,
+		nameBaseline,
 		st::historyTopBarNameFont->elided(_title, textWidth));
-	// tdesktop: typing and "online" in the active color, last seen in gray.
-	const auto &status = _typingText.isEmpty() ? _presenceText : _typingText;
 	if (!status.isEmpty()) {
 		const auto active = !_typingText.isEmpty() || (_presence && _presence->online);
 		p.setFont(st::historyTopBarStatusFont);
