@@ -44,6 +44,8 @@ public:
 	// The connection dropped: presence and typing are no longer known.
 	void connectionLost();
 	void showEmojiPanel();
+	// Scrolls to a message (loading the page around it) and highlights it.
+	void showMessage(const QString &id);
 	// "Forward" chosen in a message menu: (chat, message id).
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
 	// A photo or video to show in the media viewer.
@@ -63,6 +65,8 @@ protected:
 private:
 	void updateControlsGeometry();
 	void checkLoadOlder();
+	void checkLoadNewer();
+	void loadAround(const QString &id);
 	void send();
 	void composingChanged();
 	void markReadIfVisible();
@@ -105,6 +109,8 @@ private:
 	bool _group = false;
 	bool _loadingOlder = false;
 	bool _storeExhausted = false;
+	// Showing an older part of the chat: newer messages load on scroll.
+	bool _hasNewer = false;
 	bool _askedPhone = false;
 	bool _composing = false;
 	QTimer _composingTimer;

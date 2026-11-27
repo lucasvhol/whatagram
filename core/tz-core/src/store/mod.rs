@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -185,6 +185,29 @@ CREATE TABLE IF NOT EXISTS reactions (
 );
 CREATE INDEX IF NOT EXISTS reactions_lid_sender ON reactions(sender) WHERE sender LIKE '%@lid';
 CREATE INDEX IF NOT EXISTS messages_lid_reply ON messages(reply_sender) WHERE reply_sender LIKE '%@lid';
+
+-- Full-text search over message text (external content: no second copy of
+-- the text). unicode61 with diacritics removed: cafe finds café.
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    text,
+    content = 'messages',
+    content_rowid = 'seq',
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages
+WHEN new.text IS NOT NULL BEGIN
+    INSERT INTO messages_fts (rowid, text) VALUES (new.seq, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages
+WHEN old.text IS NOT NULL BEGIN
+    INSERT INTO messages_fts (messages_fts, rowid, text) VALUES ('delete', old.seq, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_update AFTER UPDATE OF text ON messages BEGIN
+    INSERT INTO messages_fts (messages_fts, rowid, text)
+        SELECT 'delete', old.seq, old.text WHERE old.text IS NOT NULL;
+    INSERT INTO messages_fts (rowid, text)
+        SELECT new.seq, new.text WHERE new.text IS NOT NULL;
+END;
 
 -- Messages deleted for me: history sync must not bring them back.
 CREATE TABLE IF NOT EXISTS deleted (
@@ -319,6 +342,32 @@ pub struct MessageInfo {
     pub revoked: bool,
 }
 
+/// A message found by search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchHit {
+    pub chat: String,
+    pub chat_title: Option<String>,
+    pub id: String,
+    pub seq: i64,
+    pub ts: i64,
+    pub from_me: bool,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub text: String,
+}
+
+/// FTS5 query from what the user typed: every word must match, each as a
+/// prefix ("hel" finds "hello"); quotes keep punctuation literal.
+fn fts_query(input: &str) -> Option<String> {
+    let words: Vec<String> = input
+        .split_whitespace()
+        .map(|w| w.replace('"', ""))
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{w}\"*"))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 /// A position in a chat's history: messages are ordered by `(ts, seq)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Anchor {
@@ -432,6 +481,10 @@ impl Store {
                     sent = status::SENT,
                     edit = pending_op::EDIT,
                 ))?;
+            }
+            if (1..=4).contains(&version) {
+                // v5: index the messages already stored.
+                conn.execute_batch("INSERT INTO messages_fts (messages_fts) VALUES ('rebuild');")?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
@@ -1271,6 +1324,38 @@ impl Reader {
         Ok(())
     }
 
+    /// Messages whose text matches `query`, newest first.
+    pub fn search_messages(&self, query: &str, limit: i64) -> Result<Vec<SearchHit>> {
+        let Some(fts) = fts_query(query) else { return Ok(Vec::new()) };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.chat, coalesce(ch.name, cc.full_name, cc.push_name), m.id, m.seq, m.ts,
+                    m.from_me, m.sender, coalesce(c.full_name, c.push_name), m.text
+             FROM messages_fts f
+             JOIN messages m ON m.seq = f.rowid
+             LEFT JOIN contacts c ON c.jid = m.sender
+             LEFT JOIN chats ch ON ch.id = m.chat
+             LEFT JOIN contacts cc ON cc.jid = m.chat
+             WHERE messages_fts MATCH ?1 AND m.revoked = 0
+             ORDER BY m.ts DESC, m.seq DESC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![fts, limit], |r| {
+                Ok(SearchHit {
+                    chat: r.get(0)?,
+                    chat_title: r.get(1)?,
+                    id: r.get(2)?,
+                    seq: r.get(3)?,
+                    ts: r.get(4)?,
+                    from_me: r.get(5)?,
+                    sender: r.get(6)?,
+                    sender_name: r.get(7)?,
+                    text: r.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     /// Checks the archive's invariants. Counts only, so it is safe to log.
     /// Full scans: run it off the UI thread.
     pub fn integrity(&self) -> Result<Integrity> {
@@ -1747,7 +1832,11 @@ mod tests {
         store
             .conn
             .execute_batch(
-                "DROP INDEX messages_lid_reply;
+                "DROP TRIGGER messages_fts_insert;
+                 DROP TRIGGER messages_fts_delete;
+                 DROP TRIGGER messages_fts_update;
+                 DROP TABLE messages_fts;
+                 DROP INDEX messages_lid_reply;
                  DROP INDEX reactions_lid_sender;
                  DROP TABLE reactions;
                  DROP TABLE deleted;
@@ -1899,6 +1988,41 @@ mod tests {
             .unwrap();
         assert_eq!(reader.message_count("c").unwrap(), 1);
         assert_eq!(reader.integrity().unwrap().violations(), 0);
+    }
+
+    #[test]
+    fn search_finds_words_follows_edits_and_deletions() {
+        let (_d, path, mut store) = open_tmp(24);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&msg("c", "1", 1, "Meet me at the café tomorrow"))?;
+                b.upsert_message(&msg("c", "2", 2, "Hello world"))?;
+                b.upsert_message(&msg("c", "3", 3, "secret plans"))?;
+                b.upsert_message(&msg("c", "4", 4, "typo hellp"))?;
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(24)).unwrap();
+        let ids = |q: &str| -> Vec<String> {
+            reader.search_messages(q, 10).unwrap().into_iter().map(|h| h.id).collect()
+        };
+        assert_eq!(ids("cafe"), ["1"], "diacritics ignored");
+        assert_eq!(ids("hel"), ["4", "2"], "prefix match, newest first");
+        assert_eq!(ids("meet tomorrow"), ["1"], "all words");
+        assert!(ids("\"").is_empty() && ids("  ").is_empty());
+        store
+            .batch(|b| {
+                b.edit_message("c", "4", ALICE, "typo fixed", 9)?;
+                b.revoke_message("c", "3", ALICE, false)?;
+                b.delete_for_me("c", "1")?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(ids("hel"), ["2"]);
+        assert_eq!(ids("fixed"), ["4"]);
+        assert!(ids("secret").is_empty(), "revoked text is not searchable");
+        assert!(ids("cafe").is_empty(), "deleted for me");
     }
 
     #[test]

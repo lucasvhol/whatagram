@@ -138,6 +138,9 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--test-notify"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(500, &window, [&window, path = args[i + 1]] { window.debugNotify(path); });
 	}
+	if (const auto i = args.indexOf(u"--search"_q); i > 0 && i + 1 < args.size()) {
+		QTimer::singleShot(800, &window, [&window, q = args[i + 1]] { window.debugSearch(q); });
+	}
 	if (args.contains(u"--sticker-panel"_q)) {
 		QTimer::singleShot(1200, &window, [&window] { window.debugShowStickers(); });
 	}

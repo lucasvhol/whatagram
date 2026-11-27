@@ -258,7 +258,10 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		updatePresenceText();
 	});
 
-	_scroll->scrolls() | rpl::on_next([=] { checkLoadOlder(); }, lifetime());
+	_scroll->scrolls() | rpl::on_next([=] {
+		checkLoadOlder();
+		checkLoadNewer();
+	}, lifetime());
 	setupEmojiPanel();
 	hide();
 }
@@ -673,6 +676,46 @@ void Widget::updatePlayback() {
 		_voicePlayer->playbackState() == QMediaPlayer::PlayingState);
 }
 
+void Widget::showMessage(const QString &id) {
+	jumpToMessage(id);
+}
+
+void Widget::loadAround(const QString &id) {
+	const auto rows = _core->messagesById(_chat, { id });
+	if (rows.empty()) {
+		return;
+	}
+	const auto anchor = Bridge::Anchor{ rows.front().ts, rows.front().seq };
+	const auto half = kPage / 2;
+	// messagesBefore is exclusive: seq + 1 includes the message itself.
+	auto messages = _core->messagesBefore(_chat, Bridge::Anchor{ anchor.ts, anchor.seq + 1 }, half);
+	auto after = _core->messagesAfter(_chat, anchor, half);
+	_hasNewer = (int(after.size()) == half);
+	for (auto &m : after) {
+		messages.push_back(std::move(m));
+	}
+	_storeExhausted = false;
+	_inner->setMessages(std::move(messages));
+}
+
+void Widget::checkLoadNewer() {
+	if (!_inner || !_hasNewer || _loadingOlder) {
+		return;
+	}
+	if (_scroll->scrollTop() < _scroll->scrollTopMax() - height()) {
+		return;
+	}
+	const auto last = _inner->lastAnchor();
+	if (!last) {
+		return;
+	}
+	const auto newer = _core->messagesAfter(_chat, *last, kPage);
+	_hasNewer = (int(newer.size()) == kPage);
+	if (!newer.empty()) {
+		_inner->upsert(newer);
+	}
+}
+
 void Widget::jumpToMessage(const QString &id) {
 	// Load older pages until the quoted message is there (bounded).
 	for (auto i = 0; !_inner->bubbleTop(id) && i != kJumpPages; ++i) {
@@ -684,6 +727,10 @@ void Widget::jumpToMessage(const QString &id) {
 		const auto top = _scroll->scrollTop();
 		_inner->prepend(std::move(older));
 		_scroll->scrollToY(top + (_inner->height() - before));
+	}
+	if (!_inner->bubbleTop(id)) {
+		// Deep in history: show the page around it instead.
+		loadAround(id);
 	}
 	if (const auto top = _inner->bubbleTop(id)) {
 		_scroll->scrollToY(std::max(*top - _scroll->height() / 3, 0));
@@ -787,7 +834,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	if (!group) {
 		_core->watchPresence(chat);
 	}
-	_loadingOlder = _storeExhausted = _askedPhone = false;
+	_loadingOlder = _storeExhausted = _askedPhone = _hasNewer = false;
 	cancelReplyOrEdit();
 	finishRecording(false);
 	stopVoice();
@@ -848,6 +895,7 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 	}
 	const auto wasAtBottom = atBottom();
 	if (update.ids.isEmpty()) {
+		_hasNewer = false;
 		// History arrived (sync or phone answer): reload what we show,
 		// extended to anything older that now exists.
 		const auto count = std::max(_inner->itemCount(), kPage);

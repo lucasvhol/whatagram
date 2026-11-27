@@ -12,6 +12,7 @@
 #include <memory>
 
 namespace Ui {
+class InputField;
 class ElasticScroll;
 class IconButton;
 class PopupMenu;
@@ -19,6 +20,7 @@ class PopupMenu;
 
 namespace Dialogs {
 class List;
+class SearchResults;
 } // namespace Dialogs
 
 namespace History {
@@ -40,6 +42,7 @@ public:
 	~MainWindow();
 
 	void openChat(const QString &chat);
+	void openChatAt(const QString &chat, const QString &messageId);
 	void debugShowEmojiPanel();
 	void debugShowMessageMenu();
 	void debugReplyToLast();
@@ -47,6 +50,7 @@ public:
 	void debugSendFiles(const QStringList &paths);
 	void debugShowStickers();
 	void debugNotify(const QString &path);
+	void debugSearch(const QString &query);
 	void debugViewMedia(const QString &id);
 	void debugForwardLast();
 
@@ -64,6 +68,8 @@ private:
 	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition);
 	void forwardMessage(const QString &chat, const QString &id);
 	void showAndActivate();
+	void applySearch();
+	void clearSearch();
 	void quit();
 	void updateUnread();
 	void flushNotifications();
@@ -84,6 +90,11 @@ private:
 	std::vector<Bridge::Incoming> _pendingNotify;
 	object_ptr<History::Widget> _history;
 	object_ptr<Ui::IconButton> _back;
+	rpl::variable<QString> _searchPlaceholder;
+	object_ptr<Ui::InputField> _search;
+	object_ptr<Ui::ElasticScroll> _searchScroll;
+	QPointer<Dialogs::SearchResults> _results;
+	QTimer _searchTimer;
 	QTimer _refreshChats;
 	QString _connection;
 	bool _mainShown = false;

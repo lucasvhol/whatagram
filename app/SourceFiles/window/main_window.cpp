@@ -13,6 +13,8 @@
 #include "window/forward_box.h"
 #include "window/media_view.h"
 #include "window/tray.h"
+#include "dialogs/search_results.h"
+#include "ui/widgets/fields/input_field.h"
 #include "window/notifications.h"
 #include "core/application.h"
 
@@ -44,7 +46,31 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 , _intro(this)
 , _dialogsScroll(this)
 , _history(this, core)
-, _back(this, st::dialogsBack) {
+, _back(this, st::dialogsBack)
+, _searchPlaceholder(u"Search"_q)
+, _search(
+	this,
+	st::dialogsSearchField,
+	Ui::InputField::Mode::SingleLine,
+	_searchPlaceholder.value())
+, _searchScroll(this) {
+	_results = _searchScroll->setOwnedWidget(
+		object_ptr<Dialogs::SearchResults>(_searchScroll.data(), core));
+	_results->show(); // ElasticScroll shows only widgets it reparents.
+	_searchScroll->hide();
+	_search->hide();
+	_searchTimer.setSingleShot(true);
+	connect(&_searchTimer, &QTimer::timeout, [=] { applySearch(); });
+	_search->changes() | rpl::on_next([=] { _searchTimer.start(250); }, lifetime());
+	_search->cancelled() | rpl::on_next([=] { clearSearch(); }, lifetime());
+	_search->submits() | rpl::on_next([=] { applySearch(); }, lifetime());
+	_results->chosen() | rpl::on_next([=](Dialogs::SearchChosen chosen) {
+		if (chosen.messageId.isEmpty()) {
+			openChat(chosen.chat);
+		} else {
+			openChatAt(chosen.chat, chosen.messageId);
+		}
+	}, lifetime());
 	_back->hide();
 	_back->setClickedCallback([=] { setArchiveMode(false); });
 	setWindowIcon(AppIcon());
@@ -177,6 +203,8 @@ void MainWindow::showIntro() {
 	_intro->show();
 	_intro->raise();
 	_dialogsScroll->hide();
+	_searchScroll->hide();
+	_search->hide();
 	_history->hide();
 	updateGeometries();
 }
@@ -188,6 +216,7 @@ void MainWindow::showMain() {
 	_mainShown = true;
 	_intro->hide();
 	_dialogsScroll->show();
+	_search->setVisible(!_dialogs->archiveMode());
 	if (!_history->chat().isEmpty()) {
 		_history->show();
 	}
@@ -195,8 +224,32 @@ void MainWindow::showMain() {
 	updateGeometries();
 }
 
+void MainWindow::applySearch() {
+	const auto query = _search->getLastText().trimmed();
+	const auto searching = !query.isEmpty() && _mainShown;
+	if (searching) {
+		_results->setQuery(query);
+		_searchScroll->scrollToY(0);
+	}
+	_searchScroll->setVisible(searching);
+	_dialogsScroll->setVisible(!searching && _mainShown);
+}
+
+void MainWindow::clearSearch() {
+	_search->clear();
+	_searchTimer.stop();
+	applySearch();
+}
+
+void MainWindow::openChatAt(const QString &chat, const QString &messageId) {
+	openChat(chat);
+	_history->showMessage(messageId);
+}
+
 void MainWindow::setConnectionStatus(const QString &status) {
 	_connection = status;
+	// tdesktop shows the connection state where the search field is.
+	_searchPlaceholder = status.isEmpty() ? u"Search"_q : status;
 	update(0, 0, st::dialogsWidth, st::dialogsHeaderHeight);
 }
 
@@ -359,6 +412,8 @@ void MainWindow::flushNotifications() {
 }
 
 void MainWindow::setArchiveMode(bool archive) {
+	clearSearch();
+	_search->setVisible(!archive && _mainShown);
 	_dialogs->setArchiveMode(archive);
 	_dialogsScroll->scrollToY(0);
 	_back->setVisible(archive && _mainShown);
@@ -424,6 +479,11 @@ void MainWindow::debugViewMedia(const QString &id) {
 	if (!rows.empty()) {
 		Ui::CreateChild<MediaView>(this, _core, chat, rows.front());
 	}
+}
+
+void MainWindow::debugSearch(const QString &query) {
+	_search->setText(query);
+	applySearch();
 }
 
 void MainWindow::debugNotify(const QString &path) {
@@ -500,6 +560,13 @@ void MainWindow::updateGeometries() {
 		height() - st::dialogsHeaderHeight);
 	_dialogs->setMinHeight(_dialogsScroll->height());
 	_dialogs->resizeToWidth(dialogsWidth);
+	_searchScroll->setGeometry(_dialogsScroll->geometry());
+	_results->setMinHeight(_searchScroll->height());
+	_results->resizeToWidth(dialogsWidth);
+	const auto &padding = st::dialogsPadding;
+	_search->resize(dialogsWidth - 2 * padding.left(), st::dialogsSearchHeight);
+	_search->moveToLeft(padding.left(), (st::dialogsHeaderHeight - st::dialogsSearchHeight) / 2);
+	_search->setVisible(_mainShown && !_dialogs->archiveMode());
 	_history->setGeometry(
 		dialogsWidth + st::lineWidth,
 		0,
@@ -518,14 +585,16 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	// "Connecting..." / "Updating..." in the same place).
 	p.fillRect(0, 0, dialogsWidth, st::dialogsHeaderHeight, st::dialogsBg);
 	p.fillRect(0, st::dialogsHeaderHeight - st::lineWidth, dialogsWidth, st::lineWidth, st::shadowFg);
-	p.setFont(st::dialogsHeaderFont);
-	p.setPen(_connection.isEmpty() ? st::windowBoldFg : st::windowSubTextFg);
-	const auto archive = _dialogs->archiveMode();
-	const auto textLeft = archive ? _back->width() : st::dialogsPadding.left();
-	p.drawText(
-		QRect(textLeft, 0, dialogsWidth - textLeft - st::dialogsPadding.left(), st::dialogsHeaderHeight),
-		Qt::AlignVCenter | Qt::AlignLeft,
-		!_connection.isEmpty() ? _connection : archive ? u"Archived chats"_q : u"Chats"_q);
+	// The main list's header is the search field; the archive has a title.
+	if (_dialogs->archiveMode()) {
+		p.setFont(st::dialogsHeaderFont);
+		p.setPen(_connection.isEmpty() ? st::windowBoldFg : st::windowSubTextFg);
+		const auto textLeft = _back->width();
+		p.drawText(
+			QRect(textLeft, 0, dialogsWidth - textLeft - st::dialogsPadding.left(), st::dialogsHeaderHeight),
+			Qt::AlignVCenter | Qt::AlignLeft,
+			!_connection.isEmpty() ? _connection : u"Archived chats"_q);
+	}
 	// Separator and empty history placeholder.
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);
 	if (_history->isHidden()) {

@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Search results under the chat list's search field (tdesktop
+// dialogs_inner_widget's search mode, reduced): matching chats, then
+// matching messages newest first.
+#pragma once
+
+#include "bridge/bridge.h"
+#include "ui/rp_widget.h"
+
+namespace Dialogs {
+
+struct SearchChosen {
+	QString chat;
+	QString messageId; // empty: open the chat at its end
+};
+
+class SearchResults final : public Ui::RpWidget {
+public:
+	SearchResults(QWidget *parent, not_null<Bridge::Core*> core);
+
+	void setQuery(const QString &query);
+	[[nodiscard]] rpl::producer<SearchChosen> chosen() const;
+	void setMinHeight(int height);
+
+	int resizeGetHeight(int newWidth) override;
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
+
+private:
+	// Rows: [chats header] chats... [messages header] messages...
+	struct Row {
+		enum class Type { Header, Chat, Message } type = Type::Header;
+		QString header;
+		Bridge::Chat chat;
+		Bridge::SearchHit hit;
+		int top = 0;
+		int height = 0;
+	};
+	void rebuild();
+	[[nodiscard]] int rowAt(int y) const;
+	void paintChat(QPainter &p, const Row &row, bool over) const;
+	void paintHit(QPainter &p, const Row &row, bool over) const;
+
+	const not_null<Bridge::Core*> _core;
+	QString _query;
+	std::vector<Row> _rows;
+	int _over = -1;
+	int _minHeight = 0;
+	rpl::event_stream<SearchChosen> _chosen;
+};
+
+} // namespace Dialogs

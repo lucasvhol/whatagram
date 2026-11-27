@@ -94,6 +94,19 @@ mod ffi {
     }
 
     #[derive(Debug, Clone)]
+    struct SearchHitDto {
+        chat: String,
+        chat_title: String,
+        id: String,
+        seq: i64,
+        ts: i64,
+        from_me: bool,
+        sender: String,
+        sender_name: String,
+        text: String,
+    }
+
+    #[derive(Debug, Clone)]
     struct StickerDto {
         chat: String,
         id: String,
@@ -154,6 +167,8 @@ mod ffi {
             caption: &str,
             reply_to: &str,
         );
+        /// Full-text message search (every word, as prefixes), newest first.
+        fn search_messages(self: &Core, query: &str, limit: i64) -> Result<Vec<SearchHitDto>>;
         /// Stickers seen recently, newest first, one per distinct file.
         fn recent_stickers(self: &Core) -> Result<Vec<StickerDto>>;
         /// Send a seen sticker (by its message) to `chat`.
@@ -189,7 +204,7 @@ mod ffi {
     }
 }
 
-use ffi::{ChatDto, Event, MessageDto, ReactionDto, StickerDto};
+use ffi::{ChatDto, Event, MessageDto, ReactionDto, SearchHitDto, StickerDto};
 
 pub mod kind {
     pub const LINK: u32 = 1;
@@ -541,6 +556,25 @@ impl Core {
             caption: caption.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         })));
+    }
+
+    fn search_messages(&self, query: &str, limit: i64) -> anyhow::Result<Vec<SearchHitDto>> {
+        self.with_reader(|r| {
+            Ok(r.search_messages(query, limit)?
+                .into_iter()
+                .map(|h| SearchHitDto {
+                    chat: h.chat,
+                    chat_title: h.chat_title.unwrap_or_default(),
+                    id: h.id,
+                    seq: h.seq,
+                    ts: h.ts,
+                    from_me: h.from_me,
+                    sender: h.sender,
+                    sender_name: h.sender_name.unwrap_or_default(),
+                    text: h.text,
+                })
+                .collect())
+        })
     }
 
     fn recent_stickers(&self) -> anyhow::Result<Vec<StickerDto>> {

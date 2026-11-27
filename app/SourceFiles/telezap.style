@@ -342,6 +342,28 @@ notifyReplyField: InputField(defaultInputField) {
 	heightMax: 100px;
 }
 
+// ---- chat list search (tdesktop dialogsFilter)
+
+searchHeaderHeight: 30px;
+dialogsSearchHeight: 34px;
+dialogsSearchField: InputField(defaultInputField) {
+	textBg: filterInputInactiveBg;
+	textBgActive: filterInputActiveBg;
+	textMargins: margins(12px, 8px, 30px, 6px);
+	placeholderMargins: margins(2px, 0px, 2px, 0px);
+	placeholderScale: 0.;
+	placeholderShift: -50px;
+	placeholderFont: normalFont;
+	placeholderFgActive: placeholderFgActive;
+	heightMin: 34px;
+	heightMax: 34px;
+	border: 2px;
+	borderActive: 2px;
+	borderFg: filterInputInactiveBg;
+	borderFgActive: filterInputBorderFg;
+	borderRadius: 17px;
+}
+
 // ---- intro (QR login)
 
 introQrPixel: 4px;

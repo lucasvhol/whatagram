@@ -17,6 +17,8 @@ PRIVATE
     ui/helpers.h
     ui/system_emoji.cpp
     ui/system_emoji.h
+    dialogs/search_results.cpp
+    dialogs/search_results.h
     dialogs/dialogs_list.cpp
     dialogs/dialogs_list.h
     history/voice_recorder.cpp

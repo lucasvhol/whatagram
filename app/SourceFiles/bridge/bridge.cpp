@@ -286,6 +286,29 @@ void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QStr
 		R(reply));
 }
 
+std::vector<SearchHit> Core::searchMessages(const QString &query, int limit) const {
+	auto result = std::vector<SearchHit>();
+	try {
+		const auto q = query.toUtf8();
+		for (const auto &h : (*_private->core)->search_messages(R(q), limit)) {
+			result.push_back({
+				.chat = Q(h.chat),
+				.chatTitle = Q(h.chat_title),
+				.id = Q(h.id),
+				.seq = h.seq,
+				.ts = h.ts,
+				.fromMe = h.from_me,
+				.sender = Q(h.sender),
+				.senderName = Q(h.sender_name),
+				.text = Q(h.text),
+			});
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "search_messages:" << e.what();
+	}
+	return result;
+}
+
 std::vector<Sticker> Core::recentStickers() const {
 	auto result = std::vector<Sticker>();
 	try {
