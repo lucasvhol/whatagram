@@ -17,6 +17,7 @@
 #include "ui/widgets/fields/input_field.h"
 #include "window/notifications.h"
 #include "window/settings_box.h"
+#include "window/info_box.h"
 #include "core/application.h"
 
 #include <QtCore/QSettings>
@@ -136,6 +137,12 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_dialogs->contextRequests() | rpl::on_next([=](Dialogs::ChatContextRequest request) {
 		showChatMenu(request.chat, request.globalPosition);
+	}, lifetime());
+	_history->infoRequests() | rpl::on_next([=](QString chat) {
+		const auto box = Ui::CreateChild<InfoBox>(this, _core, chat);
+		box->openChatRequests() | rpl::on_next([=](QString jid) {
+			openChat(jid);
+		}, box->lifetime());
 	}, lifetime());
 	_history->viewRequests() | rpl::on_next([=](Bridge::Message message) {
 		Ui::CreateChild<MediaView>(this, _core, _history->chat(), message);
@@ -523,6 +530,10 @@ void MainWindow::debugViewMedia(const QString &id) {
 	if (!rows.empty()) {
 		Ui::CreateChild<MediaView>(this, _core, chat, rows.front());
 	}
+}
+
+void MainWindow::debugInfo() {
+	Ui::CreateChild<InfoBox>(this, _core, _history->chat());
 }
 
 void MainWindow::debugSearch(const QString &query) {

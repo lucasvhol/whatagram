@@ -258,6 +258,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		updatePresenceText();
 	});
 
+	setMouseTracking(true);
 	_scroll->scrolls() | rpl::on_next([=] {
 		checkLoadOlder();
 		checkLoadNewer();
@@ -292,6 +293,25 @@ void Widget::debugReplyToLast() {
 	if (!last.empty()) {
 		startReply(last.front());
 	}
+}
+
+rpl::producer<QString> Widget::infoRequests() const {
+	return _infoRequests.events();
+}
+
+void Widget::mousePressEvent(QMouseEvent *e) {
+	// tdesktop: clicking the top bar opens the profile.
+	if (e->button() == Qt::LeftButton
+		&& e->pos().y() < st::historyTopBarHeight
+		&& !_chat.isEmpty()) {
+		_infoRequests.fire_copy(_chat);
+	}
+}
+
+void Widget::mouseMoveEvent(QMouseEvent *e) {
+	setCursor((e->pos().y() < st::historyTopBarHeight && !_chat.isEmpty())
+		? style::cur_pointer
+		: style::cur_default);
 }
 
 rpl::producer<Bridge::Message> Widget::viewRequests() const {

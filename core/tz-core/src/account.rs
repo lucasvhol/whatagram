@@ -76,6 +76,10 @@ pub enum Event {
     /// A new message from someone else, in a chat that is not muted, worth
     /// a desktop notification (the UI decides whether to show it).
     Incoming { chat: String, id: String },
+    /// Details for the chat info panel: a contact's "about", or a group's
+    /// description and members (`(jid, role)`; role 0 member, 1 admin,
+    /// 2 owner).
+    ChatInfo { chat: String, about: String, members: Vec<(String, i64)> },
     /// A contact's or group's picture is now cached (or changed).
     PictureChanged { jid: String },
     /// A watched contact went online or offline. `last_seen` is a unix
@@ -99,6 +103,8 @@ pub enum Command {
     DeleteForMe { chat: String, id: String },
     /// Set our reaction; an empty emoji removes it.
     React { chat: String, id: String, emoji: String },
+    /// Ask the server for a chat's details (ChatInfo follows).
+    FetchChatInfo { chat: String },
     /// Fetch a contact's or group's profile picture (no-op when fresh).
     FetchPicture { jid: String },
     /// Fetch a message's media into the encrypted cache.
@@ -200,6 +206,13 @@ enum Input {
     Uploaded { chat: String, id: String, message: Box<wa::Message> },
     UploadFailed { chat: String, id: String, error: String },
     PictureFetched { jid: String, pic_id: String, cache_name: String },
+    ChatInfoFetched {
+        chat: String,
+        subject: Option<String>,
+        about: String,
+        /// Raw member JIDs (canonicalized by the worker) and roles.
+        members: Vec<(Jid, i64)>,
+    },
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
     ActionFailed(String),
@@ -531,6 +544,16 @@ impl Worker {
                         self.emit(Event::ChatsChanged);
                     }
                     self.emit(Event::Error("Could not send the file.".into()));
+                }
+                Input::ChatInfoFetched { chat, subject, about, members } => {
+                    if let Some(subject) = subject.filter(|s| !s.is_empty()) {
+                        // Group names otherwise only come from history sync.
+                        if self.store.batch(|b| b.set_chat_name(&chat, &subject)).is_ok() {
+                            self.emit(Event::ChatsChanged);
+                        }
+                    }
+                    let members = members.iter().map(|(jid, role)| (self.canonical(jid), *role)).collect();
+                    self.emit(Event::ChatInfo { chat, about, members });
                 }
                 Input::PictureFetched { jid, pic_id, cache_name } => {
                     self.pictures_in_flight = self.pictures_in_flight.saturating_sub(1);
@@ -1375,6 +1398,56 @@ impl Worker {
                 });
             }
             Command::SendMedia(media) => self.send_media(*media)?,
+            Command::FetchChatInfo { chat } => {
+                let Some(client) = self.client.clone().filter(|_| self.connected) else {
+                    // Offline: the panel shows what is stored.
+                    self.emit(Event::ChatInfo { chat, about: String::new(), members: Vec::new() });
+                    return Ok(());
+                };
+                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let fetched = if jid.server == Server::Group {
+                        match client.groups().fetch_metadata(&jid).await {
+                            Ok(meta) => {
+                                use whatsapp_rust::features::ParticipantType as P;
+                                let members = meta
+                                    .participants
+                                    .iter()
+                                    .map(|p| {
+                                        let role = match p.participant_type {
+                                            P::SuperAdmin => 2,
+                                            P::Admin => 1,
+                                            _ => 0,
+                                        };
+                                        (p.phone_number.clone().unwrap_or_else(|| p.jid.clone()), role)
+                                    })
+                                    .collect();
+                                Input::ChatInfoFetched {
+                                    chat,
+                                    subject: meta.subject.clone(),
+                                    about: meta.description.clone().unwrap_or_default(),
+                                    members,
+                                }
+                            }
+                            Err(e) => {
+                                log::debug!("group metadata failed: {e:?}");
+                                Input::ChatInfoFetched { chat, subject: None, about: String::new(), members: Vec::new() }
+                            }
+                        }
+                    } else {
+                        let about = match client.contacts().get_user_info(std::slice::from_ref(&jid)).await {
+                            Ok(map) => map.values().next().and_then(|i| i.status.clone()).unwrap_or_default(),
+                            Err(e) => {
+                                log::debug!("user info failed: {e:?}");
+                                String::new()
+                            }
+                        };
+                        Input::ChatInfoFetched { chat, subject: None, about, members: Vec::new() }
+                    };
+                    let _ = tx.send(fetched);
+                });
+            }
             Command::FetchPicture { jid } => {
                 let fresh = matches!(
                     self.store.picture(&jid)?,

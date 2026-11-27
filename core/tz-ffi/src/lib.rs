@@ -169,6 +169,8 @@ mod ffi {
         );
         /// Full-text message search (every word, as prefixes), newest first.
         fn search_messages(self: &Core, query: &str, limit: i64) -> Result<Vec<SearchHitDto>>;
+        /// Ask for a chat's details for the info panel (ChatInfo follows).
+        fn fetch_chat_info(self: &Core, chat: &str);
         /// Ask for a contact's or group's picture (PictureChanged follows).
         fn fetch_picture(self: &Core, jid: &str);
         /// The cached picture (decrypted JPEG), empty if none yet.
@@ -220,6 +222,7 @@ pub mod kind {
     pub const PRESENCE: u32 = 7;
     pub const INCOMING: u32 = 8;
     pub const PICTURE: u32 = 9;
+    pub const CHAT_INFO: u32 = 10;
     pub const STRESS: u32 = 100;
 }
 
@@ -311,6 +314,15 @@ impl account::EventSink for Shared {
                 ev.chat = chat;
                 ev.text = sender;
                 ev.value = active as i64;
+                ev
+            }
+            A::ChatInfo { chat, about, members } => {
+                // ids: member JIDs; payload: their roles, comma-separated.
+                let mut ev = event(kind::CHAT_INFO, account);
+                ev.chat = chat;
+                ev.text = about;
+                ev.payload = members.iter().map(|(_, r)| r.to_string()).collect::<Vec<_>>().join(",");
+                ev.ids = members.into_iter().map(|(j, _)| j).collect();
                 ev
             }
             A::PictureChanged { jid } => {
@@ -585,6 +597,10 @@ impl Core {
                 })
                 .collect())
         })
+    }
+
+    fn fetch_chat_info(&self, chat: &str) {
+        self.command(Command::FetchChatInfo { chat: chat.to_owned() });
     }
 
     fn fetch_picture(&self, jid: &str) {

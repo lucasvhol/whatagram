@@ -19,6 +19,7 @@ constexpr uint32_t kEventError = 6;
 constexpr uint32_t kEventPresence = 7;
 constexpr uint32_t kEventIncoming = 8;
 constexpr uint32_t kEventPicture = 9;
+constexpr uint32_t kEventChatInfo = 10;
 
 QString Q(const rust::String &s) {
 	return QString::fromUtf8(s.data(), qsizetype(s.size()));
@@ -153,6 +154,14 @@ void Core::drain() {
 		case kEventTyping:
 			_typing.fire({ Q(e.chat), Q(e.text), e.value != 0 });
 			break;
+		case kEventChatInfo: {
+			auto info = ChatInfo{ .chat = Q(e.chat), .about = Q(e.text) };
+			const auto roles = Q(e.payload).split(u',', Qt::SkipEmptyParts);
+			for (auto i = 0; i != int(e.ids.size()); ++i) {
+				info.members.push_back({ Q(e.ids[i]), roles.value(i).toInt() });
+			}
+			_chatInfo.fire(std::move(info));
+		} break;
 		case kEventPicture:
 			_pictureChanged.fire(Q(e.chat));
 			break;
@@ -192,6 +201,15 @@ rpl::producer<Typing> Core::typing() const {
 
 rpl::producer<QString> Core::pictureChanged() const {
 	return _pictureChanged.events();
+}
+
+void Core::fetchChatInfo(const QString &chat) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->fetch_chat_info(R(c));
+}
+
+rpl::producer<ChatInfo> Core::chatInfo() const {
+	return _chatInfo.events();
 }
 
 void Core::fetchPicture(const QString &jid) {

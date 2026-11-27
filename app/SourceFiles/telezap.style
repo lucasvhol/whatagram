@@ -384,6 +384,19 @@ dialogsMenu: IconButton(defaultIconButton) {
 }
 menuIconSettings: icon {{ "menu/settings", menuIconFg }};
 
+// ---- chat info box (tdesktop info profile, reduced)
+
+infoWidth: 400px;
+infoPhotoTop: 26px;
+infoPhotoSize: 96px;
+infoNameSkip: 14px;
+infoNameFont: font(18px semibold);
+infoSectionSkip: 14px;
+infoLabelHeight: 28px;
+infoAboutMax: 140px;
+infoMemberHeight: 48px;
+infoMemberPhotoSize: 36px;
+
 // ---- intro (QR login)
 
 introQrPixel: 4px;

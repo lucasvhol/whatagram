@@ -48,6 +48,8 @@ public:
 	void showMessage(const QString &id);
 	// "Forward" chosen in a message menu: (chat, message id).
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
+	// The header was clicked: show the chat's info.
+	[[nodiscard]] rpl::producer<QString> infoRequests() const;
 	// A photo or video to show in the media viewer.
 	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const;
 	// Debug: the context menu of the newest message, at its bubble.
@@ -61,6 +63,8 @@ protected:
 	void dragEnterEvent(QDragEnterEvent *e) override;
 	void dropEvent(QDropEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
 
 private:
 	void updateControlsGeometry();
@@ -127,6 +131,7 @@ private:
 	// Reply or edit bar above the field: the target message id, or empty.
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
 	rpl::event_stream<Bridge::Message> _viewRequests;
+	rpl::event_stream<QString> _infoRequests;
 	// Voice/audio playback inside the chat, from decrypted bytes in memory.
 	std::unique_ptr<QMediaPlayer> _voicePlayer;
 	QAudioOutput *_voiceOutput = nullptr;

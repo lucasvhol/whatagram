@@ -153,6 +153,12 @@ struct Typing {
 	bool active = false;
 };
 
+struct ChatInfo {
+	QString chat;
+	QString about; // contact's About, or group description
+	std::vector<std::pair<QString, int>> members; // jid, role (0, 1 admin, 2 owner)
+};
+
 struct Incoming {
 	QString chat;
 	QString id;
@@ -182,6 +188,8 @@ public:
 	// A contact's or group's picture is now cached (jid).
 	[[nodiscard]] rpl::producer<QString> pictureChanged() const;
 	void fetchPicture(const QString &jid);
+	void fetchChatInfo(const QString &chat);
+	[[nodiscard]] rpl::producer<ChatInfo> chatInfo() const;
 	[[nodiscard]] QByteArray pictureBytes(const QString &jid) const;
 	[[nodiscard]] rpl::producer<int> syncProgress() const;
 	[[nodiscard]] rpl::producer<QString> errors() const;
@@ -259,6 +267,7 @@ private:
 	rpl::event_stream<Presence> _presence;
 	rpl::event_stream<Incoming> _incoming;
 	rpl::event_stream<QString> _pictureChanged;
+	rpl::event_stream<ChatInfo> _chatInfo;
 	rpl::event_stream<int> _syncProgress;
 	rpl::event_stream<QString> _errors;
 };

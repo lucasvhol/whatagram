@@ -153,6 +153,9 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--search"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(800, &window, [&window, q = args[i + 1]] { window.debugSearch(q); });
 	}
+	if (args.contains(u"--info"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.debugInfo(); });
+	}
 	if (args.contains(u"--settings"_q)) {
 		QTimer::singleShot(800, &window, [&window] { window.debugSettings(); });
 	}

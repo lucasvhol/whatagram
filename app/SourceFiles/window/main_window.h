@@ -54,6 +54,7 @@ public:
 	void debugNotify(const QString &path);
 	void debugSearch(const QString &query);
 	void debugSettings() { showSettings(); }
+	void debugInfo();
 	void debugViewMedia(const QString &id);
 	void debugForwardLast();
 
