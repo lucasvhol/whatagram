@@ -17,6 +17,8 @@ struct PendingFile {
 	QImage image;
 
 	[[nodiscard]] bool isImage() const;
+	// MP4/MOV, sent as a playable video (others go as files).
+	[[nodiscard]] bool isVideo() const;
 	[[nodiscard]] QString displayName() const;
 };
 

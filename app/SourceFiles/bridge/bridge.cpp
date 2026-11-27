@@ -271,6 +271,7 @@ void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QStr
 		uint32_t(media.width),
 		uint32_t(media.height),
 		slice(media.thumbnail),
+		uint32_t(media.duration),
 		R(caption),
 		R(reply));
 }

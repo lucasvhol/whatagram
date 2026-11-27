@@ -7,6 +7,8 @@
     "openssl",
     "zlib",
     "libjpeg-turbo",
-    "lz4"
+    "lz4",
+    "opus",
+    "libogg"
   ]
 }

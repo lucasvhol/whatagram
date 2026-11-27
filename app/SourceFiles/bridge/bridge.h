@@ -197,6 +197,7 @@ public:
 		int width = 0;
 		int height = 0;
 		QByteArray thumbnail; // small JPEG
+		int duration = 0; // seconds (video, voice)
 		QString caption;
 	};
 	void sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo = QString());

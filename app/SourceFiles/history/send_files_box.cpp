@@ -33,9 +33,11 @@ SendFilesBox::SendFilesBox(
 	rpl::single(u"Add a caption..."_q))
 , _send(this, rpl::single(u"Send"_q), st::defaultActiveButton)
 , _cancel(this, rpl::single(u"Cancel"_q), st::defaultLightButton) {
-	const auto images = ranges::count_if(_files, &PendingFile::isImage);
+	const auto images = ranges::count_if(_files, [](const PendingFile &f) {
+		return f.isImage() || f.isVideo();
+	});
 	if (images > 0) {
-		_compress.create(this, u"Compress images"_q, true);
+		_compress.create(this, u"Send as photos and videos (not files)"_q, true);
 		_compress->checkedChanges() | rpl::on_next([=] { update(); }, lifetime());
 	}
 	if (_files.size() == 1 && _files.front().isImage()) {
@@ -85,12 +87,13 @@ rpl::producer<SendFilesResult> SendFilesBox::confirmed() const {
 
 QString SendFilesBox::title() const {
 	const auto count = int(_files.size());
-	const auto photos = ranges::all_of(_files, &PendingFile::isImage)
-		&& (!_compress || _compress->checked());
+	const auto asMedia = !_compress || _compress->checked();
+	const auto photos = asMedia && ranges::all_of(_files, &PendingFile::isImage);
+	const auto videos = asMedia && ranges::all_of(_files, &PendingFile::isVideo);
 	if (count == 1) {
-		return photos ? u"Send photo"_q : u"Send file"_q;
+		return photos ? u"Send photo"_q : videos ? u"Send video"_q : u"Send file"_q;
 	}
-	return (photos ? u"Send %1 photos"_q : u"Send %1 files"_q).arg(count);
+	return (photos ? u"Send %1 photos"_q : videos ? u"Send %1 videos"_q : u"Send %1 files"_q).arg(count);
 }
 
 int SendFilesBox::previewHeight() const {

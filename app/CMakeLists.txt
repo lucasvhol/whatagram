@@ -19,6 +19,8 @@ PRIVATE
     ui/system_emoji.h
     dialogs/dialogs_list.cpp
     dialogs/dialogs_list.h
+    history/voice_recorder.cpp
+    history/voice_recorder.h
     history/send_files_box.cpp
     history/send_files_box.h
     history/send_files.cpp
@@ -45,6 +47,9 @@ target_precompile_headers(Telezap PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
 
 # Voice/video playback (FFmpeg backend: Opus voice notes, H.264 video).
 find_package(Qt6 COMPONENTS Multimedia MultimediaWidgets REQUIRED)
+# Voice notes are encoded to Opus-in-Ogg ourselves (vcpkg).
+find_package(Opus CONFIG REQUIRED)
+find_package(Ogg CONFIG REQUIRED)
 
 target_link_libraries(Telezap
 PRIVATE
@@ -53,6 +58,8 @@ PRIVATE
     telezap::ffi
     Qt6::Multimedia
     Qt6::MultimediaWidgets
+    Opus::opus
+    Ogg::ogg
 )
 
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)

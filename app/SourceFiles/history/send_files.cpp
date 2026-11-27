@@ -6,6 +6,11 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QMimeDatabase>
 #include <QtGui/QImageReader>
+#include <QtCore/QEventLoop>
+#include <QtCore/QTimer>
+#include <QtMultimedia/QMediaPlayer>
+#include <QtMultimedia/QVideoFrame>
+#include <QtMultimedia/QVideoSink>
 
 namespace History {
 namespace {
@@ -32,6 +37,36 @@ QByteArray Jpeg(const QImage &image, int quality) {
 	return result;
 }
 
+struct VideoProbe {
+	QImage frame;
+	int duration = 0; // seconds
+};
+
+// First frame and duration, via Qt Multimedia (muted, waits up to 4 s).
+VideoProbe ProbeVideo(const QString &path) {
+	auto result = VideoProbe();
+	auto player = QMediaPlayer();
+	auto sink = QVideoSink();
+	auto loop = QEventLoop();
+	player.setVideoSink(&sink);
+	QObject::connect(&sink, &QVideoSink::videoFrameChanged, &loop, [&](const QVideoFrame &frame) {
+		if (result.frame.isNull() && frame.isValid()) {
+			result.frame = frame.toImage();
+			if (!result.frame.isNull()) {
+				loop.quit();
+			}
+		}
+	});
+	QObject::connect(&player, &QMediaPlayer::errorOccurred, &loop, [&] { loop.quit(); });
+	QTimer::singleShot(4000, &loop, [&] { loop.quit(); });
+	player.setSource(QUrl::fromLocalFile(path));
+	player.play();
+	loop.exec();
+	result.duration = int(player.duration() / 1000);
+	player.stop();
+	return result;
+}
+
 QImage ReadImage(const PendingFile &file) {
 	if (!file.image.isNull()) {
 		return file.image;
@@ -51,6 +86,14 @@ bool PendingFile::isImage() const {
 	// Animated GIFs would lose their animation; send those as files.
 	return format == "jpeg" || format == "jpg" || format == "png"
 		|| format == "bmp" || format == "webp";
+}
+
+bool PendingFile::isVideo() const {
+	if (path.isEmpty()) {
+		return false;
+	}
+	const auto mime = QMimeDatabase().mimeTypeForFile(path).name();
+	return mime == u"video/mp4"_q || mime == u"video/quicktime"_q;
 }
 
 QString PendingFile::displayName() const {
@@ -90,6 +133,31 @@ Bridge::Core::OutgoingMedia Prepare(
 			image.scaled(kThumbnailSide, kThumbnailSide, Qt::KeepAspectRatio, Qt::SmoothTransformation),
 			kThumbnailQuality);
 		result.fileName = file.displayName();
+		return result;
+	}
+	if (compress && file.isVideo()) {
+		auto f = QFile(file.path);
+		if (f.size() > kMaxFileBytes) {
+			*error = u"Files up to 200 MB can be sent."_q;
+			return result;
+		}
+		if (!f.open(QIODevice::ReadOnly)) {
+			*error = u"Could not read "_q + file.displayName();
+			return result;
+		}
+		const auto probe = ProbeVideo(file.path);
+		result.kind = Bridge::Kind::Video;
+		result.bytes = f.readAll();
+		result.mime = u"video/mp4"_q;
+		result.fileName = file.displayName();
+		result.duration = probe.duration;
+		if (!probe.frame.isNull()) {
+			result.width = probe.frame.width();
+			result.height = probe.frame.height();
+			result.thumbnail = Jpeg(
+				probe.frame.scaled(kThumbnailSide, kThumbnailSide, Qt::KeepAspectRatio, Qt::SmoothTransformation),
+				kThumbnailQuality);
+		}
 		return result;
 	}
 	result.kind = Bridge::Kind::Document;

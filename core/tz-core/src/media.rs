@@ -84,12 +84,14 @@ pub fn apply_upload(message: &mut wa::Message, up: &whatsapp_rust::upload::Uploa
         fill!(m);
     }
     if let Some(m) = message.video_message.as_option_mut() {
+        m.streaming_sidecar = up.streaming_sidecar.clone();
         fill!(m);
     }
     if let Some(m) = message.document_message.as_option_mut() {
         fill!(m);
     }
     if let Some(m) = message.audio_message.as_option_mut() {
+        m.streaming_sidecar = up.streaming_sidecar.clone();
         fill!(m);
     }
     bail!("no media to fill")

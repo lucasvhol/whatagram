@@ -130,7 +130,8 @@ mod ffi {
         fn delete_for_me(self: &Core, chat: &str, id: &str);
         /// Empty emoji removes our reaction.
         fn react(self: &Core, chat: &str, id: &str, emoji: &str);
-        /// Send a photo (kind 1, compressed JPEG) or a file (kind 5).
+        /// Send a photo (kind 1, compressed JPEG), a video (2), a voice
+        /// note (3, Opus in Ogg) or a file (5).
         #[allow(clippy::too_many_arguments)]
         fn send_media(
             self: &Core,
@@ -142,6 +143,7 @@ mod ffi {
             width: u32,
             height: u32,
             thumbnail: &[u8],
+            duration_secs: u32,
             caption: &str,
             reply_to: &str,
         );
@@ -504,6 +506,7 @@ impl Core {
         width: u32,
         height: u32,
         thumbnail: &[u8],
+        duration_secs: u32,
         caption: &str,
         reply_to: &str,
     ) {
@@ -516,6 +519,7 @@ impl Core {
             width,
             height,
             thumbnail: thumbnail.to_vec(),
+            duration_secs,
             caption: caption.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         })));

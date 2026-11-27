@@ -10,6 +10,12 @@
 #include "ui/style/style_core_font.h"
 
 #include <QtCore/QElapsedTimer>
+#include <QtMultimedia/QMediaFormat>
+#include <QtMultimedia/QMediaPlayer>
+#include <QtCore/QBuffer>
+#include <QtCore/QEventLoop>
+#include <QtCore/QFile>
+#include "history/voice_recorder.h"
 #include <QtCore/QLockFile>
 #include <QtCore/QSysInfo>
 #include <QtCore/QTimer>
@@ -26,6 +32,56 @@ int main(int argc, char *argv[]) {
 
 	QCoreApplication::setApplicationName(u"Telezap"_q);
 	Core::Application app(argc, argv);
+
+	// Diagnostics: can this build record voice notes (Opus in Ogg)?
+	if (app.arguments().contains(u"--check-media"_q)) {
+		auto format = QMediaFormat(QMediaFormat::Ogg);
+		format.setAudioCodec(QMediaFormat::AudioCodec::Opus);
+		std::fprintf(stderr, "[media] ogg/opus encode: %s\n",
+			format.isSupported(QMediaFormat::Encode) ? "yes" : "no");
+		std::fprintf(stderr, "[media] encode containers:");
+		for (const auto f : QMediaFormat().supportedFileFormats(QMediaFormat::Encode)) {
+			std::fprintf(stderr, " %s", QMediaFormat::fileFormatName(f).toUtf8().constData());
+		}
+		std::fprintf(stderr, "\n");
+		return 0;
+	}
+
+	// Diagnostics: record 2 s, write the Ogg Opus file, decode it back.
+	if (const auto i = app.arguments().indexOf(u"--record-test"_q); i > 0 && i + 1 < app.arguments().size()) {
+		const auto path = app.arguments()[i + 1];
+		auto recorder = History::VoiceRecorder();
+		auto error = QString();
+		if (!recorder.start(&error)) {
+			std::fprintf(stderr, "[record] start failed: %s\n", error.toUtf8().constData());
+			return 1;
+		}
+		auto loop = QEventLoop();
+		QTimer::singleShot(2000, &loop, [&] { loop.quit(); });
+		loop.exec();
+		const auto result = recorder.finish();
+		auto file = QFile(path);
+		static_cast<void>(file.open(QIODevice::WriteOnly));
+		file.write(result.ogg);
+		file.close();
+		std::fprintf(stderr, "[record] %lld bytes, %d ms\n", qlonglong(result.ogg.size()), result.durationMs);
+		auto buffer = QBuffer();
+		buffer.setData(result.ogg);
+		buffer.open(QIODevice::ReadOnly);
+		auto player = QMediaPlayer();
+		auto status = QString();
+		QObject::connect(&player, &QMediaPlayer::mediaStatusChanged, &loop, [&](QMediaPlayer::MediaStatus s) {
+			if (s == QMediaPlayer::LoadedMedia || s == QMediaPlayer::InvalidMedia) {
+				status = (s == QMediaPlayer::LoadedMedia) ? u"loaded"_q : u"invalid"_q;
+				loop.quit();
+			}
+		});
+		QTimer::singleShot(4000, &loop, [&] { loop.quit(); });
+		player.setSourceDevice(&buffer, QUrl(u"telezap:voice.ogg"_q));
+		loop.exec();
+		std::fprintf(stderr, "[record] decode: %s, duration %lld ms\n", status.toUtf8().constData(), qlonglong(player.duration()));
+		return 0;
+	}
 
 	// Child process that renders the system emoji set (see system_emoji.h).
 	if (const auto code = Ui::Telezap::MaybeRunEmojiGenerator(app.arguments()); code >= 0) {

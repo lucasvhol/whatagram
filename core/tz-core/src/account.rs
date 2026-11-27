@@ -125,8 +125,10 @@ pub struct OutgoingMedia {
     pub mime: String,
     pub width: u32,
     pub height: u32,
-    /// Small JPEG preview (photos; optional for files).
+    /// Small JPEG preview (photos, videos; optional for files).
     pub thumbnail: Vec<u8>,
+    /// Videos and voice notes.
+    pub duration_secs: u32,
     pub caption: String,
     pub reply_to: Option<String>,
 }
@@ -1674,7 +1676,38 @@ impl Worker {
         let caption = (!m.caption.trim().is_empty()).then(|| m.caption.trim().to_owned());
         let mut message = wa::Message::default();
         let mut text = caption.clone();
-        if m.kind == content::kind::IMAGE {
+        let stored_kind = match m.kind {
+            content::kind::IMAGE | content::kind::VIDEO | content::kind::VOICE => m.kind,
+            _ => content::kind::DOCUMENT,
+        };
+        if m.kind == content::kind::VIDEO {
+            let mut video = wa::message::VideoMessage::default();
+            video.width = Some(m.width);
+            video.height = Some(m.height);
+            video.seconds = Some(m.duration_secs);
+            video.mimetype = Some(if m.mime.is_empty() { "video/mp4".into() } else { m.mime.clone() });
+            video.jpeg_thumbnail = (!m.thumbnail.is_empty()).then(|| m.thumbnail.clone());
+            video.caption = caption.clone();
+            video.file_sha256 = Some(hash);
+            video.file_length = Some(m.bytes.len() as u64);
+            if let Some(context) = context {
+                video.context_info = context.into();
+            }
+            message.video_message = video.into();
+        } else if m.kind == content::kind::VOICE {
+            // A voice note: WhatsApp plays Opus-in-Ogg push-to-talk audio.
+            let mut audio = wa::message::AudioMessage::default();
+            audio.ptt = Some(true);
+            audio.seconds = Some(m.duration_secs);
+            audio.mimetype = Some(if m.mime.is_empty() { "audio/ogg; codecs=opus".into() } else { m.mime.clone() });
+            audio.file_sha256 = Some(hash);
+            audio.file_length = Some(m.bytes.len() as u64);
+            if let Some(context) = context {
+                audio.context_info = context.into();
+            }
+            message.audio_message = audio.into();
+            text = None;
+        } else if m.kind == content::kind::IMAGE {
             let mut image = wa::message::ImageMessage::default();
             image.width = Some(m.width);
             image.height = Some(m.height);
@@ -1714,7 +1747,7 @@ impl Worker {
                 sender: &me,
                 from_me: true,
                 ts: now_secs(),
-                kind: if m.kind == content::kind::IMAGE { content::kind::IMAGE } else { content::kind::DOCUMENT },
+                kind: stored_kind,
                 text: text.as_deref(),
                 status: status::PENDING,
                 raw: Some(&raw),

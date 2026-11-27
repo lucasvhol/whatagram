@@ -8,10 +8,12 @@
 #include "base/unique_qptr.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QTimer>
 
 class QMediaPlayer;
 class QAudioOutput;
+
 #include <QtCore/QPointer>
 
 namespace Ui {
@@ -26,6 +28,7 @@ namespace History {
 
 class Inner;
 class EmojiPanel;
+class VoiceRecorder;
 
 // Top bar + message list + compose area for the open chat.
 class Widget final : public Ui::RpWidget {
@@ -77,6 +80,11 @@ private:
 	void jumpToMessage(const QString &id);
 	void openMedia(const QString &id);
 	void chooseFiles();
+	// Voice notes: hold the mic button (shown while the field is empty).
+	void startRecording();
+	void finishRecording(bool send);
+	void updateSendButton();
+	[[nodiscard]] bool recordMode() const;
 	void showSendFiles(std::vector<PendingFile> files);
 	void sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress);
 	// Files or an image in dragged/pasted data, if any.
@@ -117,6 +125,12 @@ private:
 	QAudioOutput *_voiceOutput = nullptr;
 	QBuffer _voiceBuffer;
 	QString _voiceId;
+	// Recording a voice note into memory (Opus in Ogg).
+	std::unique_ptr<VoiceRecorder> _voiceRecorder;
+	QElapsedTimer _recordStarted;
+	QTimer _recordTick;
+	bool _recording = false;
+	bool _recordCancelHint = false;
 	// Media clicked before it was downloaded: opened once it arrives.
 	std::set<QString> _openWhenReady;
 	QString _replyTo;
