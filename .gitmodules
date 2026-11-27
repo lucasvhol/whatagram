@@ -1,0 +1,36 @@
+[submodule "third_party/cmake_helpers"]
+	path = cmake
+	url = https://github.com/desktop-app/cmake_helpers.git
+[submodule "third_party/lib_ui"]
+	path = third_party/lib_ui
+	url = https://github.com/desktop-app/lib_ui.git
+[submodule "third_party/lib_base"]
+	path = third_party/lib_base
+	url = https://github.com/desktop-app/lib_base.git
+[submodule "third_party/lib_rpl"]
+	path = third_party/lib_rpl
+	url = https://github.com/desktop-app/lib_rpl.git
+[submodule "third_party/lib_crl"]
+	path = third_party/lib_crl
+	url = https://github.com/desktop-app/lib_crl.git
+[submodule "third_party/codegen"]
+	path = third_party/codegen
+	url = https://github.com/desktop-app/codegen.git
+[submodule "third_party/lib_qr"]
+	path = third_party/lib_qr
+	url = https://github.com/desktop-app/lib_qr.git
+[submodule "third_party/GSL"]
+	path = third_party/GSL
+	url = https://github.com/Microsoft/GSL.git
+[submodule "third_party/expected"]
+	path = third_party/expected
+	url = https://github.com/TartanLlama/expected
+[submodule "third_party/range-v3"]
+	path = third_party/range-v3
+	url = https://github.com/ericniebler/range-v3.git
+[submodule "third_party/xxHash"]
+	path = third_party/xxHash
+	url = https://github.com/Cyan4973/xxHash.git
+[submodule "third_party/QR"]
+	path = third_party/QR
+	url = https://github.com/nayuki/QR-Code-generator

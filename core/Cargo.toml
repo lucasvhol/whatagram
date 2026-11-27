@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["tz-cli", "tz-core", "tz-ffi"]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+# WhatsApp Web multi-device protocol (MIT). Pinned to an upstream main commit:
+# the crates.io 0.7.0 release predates fixes ZapFast depends on. Bump deliberately.
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "d602a6992bcb1f20d936632f0adaea8fa03436d5", default-features = false, features = ["sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+anyhow = "1"
+log = "0.4"
+
+[profile.dev.package."*"]
+# Protocol crypto and zlib are unusably slow unoptimised.
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

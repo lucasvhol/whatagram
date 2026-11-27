@@ -1,0 +1,7 @@
+/core/target/
+/build/
+/out/
+*.db
+*.db-wal
+*.db-shm
+.tzdata/

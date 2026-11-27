@@ -1,0 +1,19 @@
+[package]
+name = "tz-ffi"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "C++ bridge (cxx) between the Qt app and tz-core"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+cxx = "1.0.205"
+tokio = { workspace = true }
+crossbeam-queue = "0.3"
+
+[build-dependencies]
+cxx-build = "1.0.205"

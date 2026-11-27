@@ -1,0 +1,12 @@
+{
+  "name": "telezap",
+  "version-string": "0.0.1",
+  "description": "Native WhatsApp desktop client with a Telegram Desktop-style interface",
+  "builtin-baseline": "9fa95bf687fa6ae7f2da0673a8067e5fc1515c27",
+  "dependencies": [
+    "openssl",
+    "zlib",
+    "libjpeg-turbo",
+    "lz4"
+  ]
+}

@@ -1,0 +1,13 @@
+# Provenance of `third_party/Resources`
+
+`icons/` is copied from Telegram Desktop's `Telegram/Resources/icons` at commit
+`1fdd0ea143accc8b5d917e95144cfc5f73e06395`
+(https://github.com/telegramdesktop/tdesktop). It is licensed GPL-3.0-or-later
+with the OpenSSL exception (see tdesktop's `LEGAL`).
+
+`desktop-app/lib_ui` style files reference these icons through
+`${submodules_loc}/Resources`, so lib_ui cannot build without them.
+
+Excluded: files whose names contain `logo` or `telegram`, so that no Telegram
+brand marks ship. Emoji images (`Telegram/Resources/emoji`) are not copied
+until their redistribution terms are verified.
