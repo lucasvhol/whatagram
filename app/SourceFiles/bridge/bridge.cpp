@@ -207,6 +207,26 @@ rpl::producer<QString> Core::pictureChanged() const {
 	return _pictureChanged.events();
 }
 
+void Core::setDraft(const QString &chat, const QString &text, const QString &replyTo) {
+	const auto c = chat.toUtf8();
+	const auto t = text.toUtf8();
+	const auto r = replyTo.toUtf8();
+	(*_private->core)->set_draft(R(c), R(t), R(r));
+}
+
+Draft Core::draft(const QString &chat) const {
+	try {
+		const auto c = chat.toUtf8();
+		const auto parts = (*_private->core)->draft(R(c));
+		if (parts.size() == 2) {
+			return { Q(parts[0]), Q(parts[1]) };
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "draft:" << e.what();
+	}
+	return {};
+}
+
 std::vector<Contact> Core::contacts() const {
 	auto result = std::vector<Contact>();
 	try {
@@ -283,6 +303,7 @@ std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 				.lastFromMe = c.last_from_me,
 				.lastStatus = c.last_status,
 				.lastSender = Q(c.last_sender),
+				.draft = Q(c.draft),
 			});
 		}
 	} catch (const rust::Error &e) {

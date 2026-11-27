@@ -56,6 +56,7 @@ mod ffi {
         last_from_me: bool,
         last_status: i64,
         last_sender: String,
+        draft: String,
     }
 
     #[derive(Debug, Clone)]
@@ -185,6 +186,10 @@ mod ffi {
         fn recent_stickers(self: &Core) -> Result<Vec<StickerDto>>;
         /// People to start a new chat with (address book and push names).
         fn contacts(self: &Core) -> Result<Vec<ContactDto>>;
+        /// Save (empty text and reply: remove) the chat's unsent text.
+        fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str);
+        /// [text, reply_to] of the chat's draft, or empty.
+        fn draft(self: &Core, chat: &str) -> Result<Vec<String>>;
         /// Is this phone number on WhatsApp? NumberChecked follows.
         fn check_number(self: &Core, phone: &str);
         /// Send a seen sticker (by its message) to `chat`.
@@ -639,6 +644,20 @@ impl Core {
         })
     }
 
+    fn set_draft(&self, chat: &str, text: &str, reply_to: &str) {
+        self.command(Command::SetDraft {
+            chat: chat.to_owned(),
+            text: text.to_owned(),
+            reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+        });
+    }
+
+    fn draft(&self, chat: &str) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| {
+            Ok(r.draft(chat)?.map(|(text, reply)| vec![text, reply.unwrap_or_default()]).unwrap_or_default())
+        })
+    }
+
     fn check_number(&self, phone: &str) {
         self.command(Command::CheckNumber { phone: phone.to_owned() });
     }
@@ -723,6 +742,7 @@ impl Core {
                     last_from_me: c.last_from_me,
                     last_status: c.last_status,
                     last_sender: c.last_sender_name.unwrap_or_default(),
+                    draft: c.draft.unwrap_or_default(),
                     id: c.chat.id,
                 })
                 .collect())

@@ -298,20 +298,26 @@ void List::paintRow(
 	const auto baseline = top + st::dialogsTextTop + st::dialogsDateFont->ascent;
 	p.setFont(st::dialogsDateFont);
 	auto sender = QString();
-	if (chat.lastFromMe && chat.kind == 1) {
+	const auto draft = !active && !chat.draft.trimmed().isEmpty();
+	if (draft) {
+		sender = u"Draft: "_q;
+		preview = Ui::Telezap::WhatsAppPlain(chat.draft).simplified();
+	} else if (chat.lastFromMe && chat.kind == 1) {
 		sender = u"You: "_q;
 	} else if (!chat.lastFromMe && chat.kind == 1 && !chat.lastSender.isEmpty()) {
 		sender = chat.lastSender.section(' ', 0, 0) + u": "_q;
 	}
 	if (!sender.isEmpty()) {
-		p.setPen(active ? st::dialogsTextFgActive : st::dialogsTextFgService);
+		p.setPen(draft
+			? st::dialogsDraftFg
+			: active ? st::dialogsTextFgActive : st::dialogsTextFgService);
 		const auto shown = st::dialogsDateFont->elided(sender, textRight - x);
 		p.drawText(x, baseline, shown);
 		x += st::dialogsDateFont->width(shown);
 	}
 	p.setPen(active
 		? st::dialogsTextFgActive
-		: (!label.isEmpty() && chat.lastText.isEmpty())
+		: (!draft && !label.isEmpty() && chat.lastText.isEmpty())
 		? st::dialogsTextFgService
 		: over ? st::dialogsTextFgOver : st::dialogsTextFg);
 	p.drawText(

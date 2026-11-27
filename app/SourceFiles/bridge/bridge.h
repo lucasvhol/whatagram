@@ -71,6 +71,12 @@ struct Chat {
 	bool lastFromMe = false;
 	int64_t lastStatus = 0;
 	QString lastSender;
+	QString draft; // unsent text typed in this chat
+};
+
+struct Draft {
+	QString text;
+	QString replyTo;
 };
 
 struct Reaction {
@@ -200,6 +206,8 @@ public:
 	void fetchPicture(const QString &jid);
 	void fetchChatInfo(const QString &chat);
 	[[nodiscard]] std::vector<Contact> contacts() const;
+	void setDraft(const QString &chat, const QString &text, const QString &replyTo);
+	[[nodiscard]] Draft draft(const QString &chat) const;
 	void checkNumber(const QString &phone);
 	[[nodiscard]] rpl::producer<NumberCheck> numberChecked() const;
 	[[nodiscard]] rpl::producer<ChatInfo> chatInfo() const;

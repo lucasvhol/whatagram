@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -254,6 +254,14 @@ CREATE TABLE IF NOT EXISTS contacts (
     full_name  TEXT
 );
 
+-- Unsent text per chat (v8), like tdesktop's cloud drafts but local.
+CREATE TABLE IF NOT EXISTS drafts (
+    chat     TEXT PRIMARY KEY,
+    text     TEXT NOT NULL,
+    reply_to TEXT,                            -- id of the message being answered
+    updated  INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS lids (
     lid TEXT PRIMARY KEY,                     -- user part of the @lid JID
     pn  TEXT NOT NULL                         -- user part of the phone-number JID
@@ -300,6 +308,8 @@ pub struct ChatListRow {
     pub last_from_me: bool,
     pub last_status: i64,
     pub last_sender_name: Option<String>,
+    /// Unsent text typed in this chat.
+    pub draft: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -983,6 +993,25 @@ impl Batch<'_> {
 
     /// Deletes a message on this device only. It stays deleted: a later
     /// history sync or re-delivery does not bring it back.
+    /// Saves (or, when empty, removes) the chat's unsent text; true if it
+    /// changed.
+    pub fn set_draft(&self, chat: &str, text: &str, reply_to: Option<&str>, now: i64) -> Result<bool> {
+        if text.trim().is_empty() && reply_to.is_none() {
+            let n = self.tx.prepare_cached("DELETE FROM drafts WHERE chat = ?1")?.execute([chat])?;
+            return Ok(n > 0);
+        }
+        let n = self
+            .tx
+            .prepare_cached(
+                "INSERT INTO drafts (chat, text, reply_to, updated) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(chat) DO UPDATE SET text = excluded.text, reply_to = excluded.reply_to,
+                    updated = excluded.updated
+                 WHERE drafts.text IS NOT excluded.text OR drafts.reply_to IS NOT excluded.reply_to",
+            )?
+            .execute(params![chat, text, reply_to, now])?;
+        Ok(n > 0)
+    }
+
     /// The chat's disappearing-messages timer (seconds, 0 = off).
     pub fn set_ephemeral(&self, chat: &str, secs: i64) -> Result<bool> {
         let n = self
@@ -1280,14 +1309,17 @@ impl Reader {
             "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
                     coalesce(ch.name, ct.full_name, ct.push_name),
                     m.text, m.kind, m.from_me, m.status,
-                    coalesce(mc.full_name, mc.push_name)
+                    coalesce(mc.full_name, mc.push_name),
+                    d.text
              FROM chats ch
              LEFT JOIN contacts ct ON ct.jid = ch.id
+             LEFT JOIN drafts d ON d.chat = ch.id
              LEFT JOIN messages m ON m.seq = (
                 SELECT seq FROM messages WHERE chat = ch.id ORDER BY ts DESC, seq DESC LIMIT 1)
              LEFT JOIN contacts mc ON mc.jid = m.sender
              WHERE ch.archived = ?1
-             ORDER BY ch.pinned DESC, ch.last_ts DESC LIMIT ?3 OFFSET ?2",
+             -- A fresh draft lifts its chat, as in Telegram.
+             ORDER BY ch.pinned DESC, max(ch.last_ts, coalesce(d.updated, 0)) DESC LIMIT ?3 OFFSET ?2",
         )?;
         let rows = stmt
             .query_map(params![archived, offset, limit], |r| {
@@ -1308,10 +1340,19 @@ impl Reader {
                     last_from_me: r.get::<_, Option<bool>>(11)?.unwrap_or(false),
                     last_status: r.get::<_, Option<i64>>(12)?.unwrap_or(0),
                     last_sender_name: r.get(13)?,
+                    draft: r.get(14)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+
+    /// The chat's unsent text and the message it answers.
+    pub fn draft(&self, chat: &str) -> Result<Option<(String, Option<String>)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT text, reply_to FROM drafts WHERE chat = ?1", [chat], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
     }
 
     pub fn chat_title(&self, chat: &str) -> Result<Option<String>> {
@@ -1923,6 +1964,30 @@ mod tests {
         assert_eq!((f.text.as_deref(), f.sender.as_str(), f.edited), (Some("real text"), ALICE, false));
         let i = Reader::open(&path, &key(18)).unwrap().integrity().unwrap();
         assert_eq!(i.violations(), 0, "{i:?}");
+    }
+
+    #[test]
+    fn drafts_save_clear_and_lift_their_chat() {
+        let (_d, path, mut store) = open_tmp(24);
+        store
+            .batch(|b| {
+                b.ensure_chat("a", chat_kind::USER)?;
+                b.ensure_chat("b", chat_kind::USER)?;
+                b.upsert_message(&msg("a", "1", 100, "older chat"))?;
+                b.upsert_message(&msg("b", "2", 200, "newer chat"))?;
+                assert!(b.set_draft("a", "half typed", Some("1"), 300)?);
+                assert!(!b.set_draft("a", "half typed", Some("1"), 301)?, "same draft is not a change");
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(24)).unwrap();
+        assert_eq!(reader.draft("a").unwrap(), Some(("half typed".to_owned(), Some("1".to_owned()))));
+        let list = reader.chat_list(false, 0, 10).unwrap();
+        assert_eq!(list[0].chat.id, "a", "a draft newer than the last message lifts the chat");
+        assert_eq!(list[0].draft.as_deref(), Some("half typed"));
+        store.batch(|b| b.set_draft("a", "  ", None, 400).map(|_| ())).unwrap();
+        assert_eq!(reader.draft("a").unwrap(), None);
+        assert_eq!(reader.chat_list(false, 0, 10).unwrap()[0].chat.id, "b");
     }
 
     #[test]

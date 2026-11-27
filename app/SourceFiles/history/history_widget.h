@@ -121,6 +121,9 @@ private:
 	bool _askedPhone = false;
 	bool _composing = false;
 	QTimer _composingTimer;
+	QTimer _draftTimer; // saves the draft a moment after typing stops
+	void saveDraft();
+	void loadDraft();
 	QTimer _typingExpire;
 
 	object_ptr<Ui::ElasticScroll> _scroll;

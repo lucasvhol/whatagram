@@ -107,6 +107,8 @@ pub enum Command {
     DeleteForMe { chat: String, id: String },
     /// Set our reaction; an empty emoji removes it.
     React { chat: String, id: String, emoji: String },
+    /// Save (or, when empty, drop) the chat's unsent text.
+    SetDraft { chat: String, text: String, reply_to: Option<String> },
     /// Is this phone number on WhatsApp? (NumberChecked follows.)
     CheckNumber { phone: String },
     /// Ask the server for a chat's details (ChatInfo follows).
@@ -1486,6 +1488,12 @@ impl Worker {
                 });
             }
             Command::SendMedia(media) => self.send_media(*media)?,
+            Command::SetDraft { chat, text, reply_to } => {
+                let changed = self.store.batch(|b| b.set_draft(&chat, &text, reply_to.as_deref(), now_secs()))?;
+                if changed {
+                    self.emit(Event::ChatsChanged);
+                }
+            }
             Command::CheckNumber { phone } => {
                 let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
                 let Some(client) = self.client.clone().filter(|_| self.connected && digits.len() >= 6) else {

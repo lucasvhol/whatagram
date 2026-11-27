@@ -302,6 +302,8 @@ fn main() -> anyhow::Result<()> {
         b.set_archived(people[6].0, true)?;
         b.add_unread(people[6].0, 1)?;
         b.set_muted(people[3].0, -1)?;
+        // An unsent draft in Alan's chat (shown as "Draft:" in the list).
+        b.set_draft(people[2].0, "Shall we meet at *5 pm*?", None, now)?;
         Ok(())
     })?;
     println!("demo archive written to {}", dirs.archive_db().display());

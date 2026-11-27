@@ -304,6 +304,12 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
 	_field->submits() | rpl::on_next([=] { send(); }, lifetime());
 	_field->changes() | rpl::on_next([=] { composingChanged(); }, lifetime());
+	// Drafts: saved shortly after typing stops, on chat switch and on quit.
+	_draftTimer.setSingleShot(true);
+	_draftTimer.setInterval(1500);
+	connect(&_draftTimer, &QTimer::timeout, [=] { saveDraft(); });
+	_field->changes() | rpl::on_next([=] { _draftTimer.start(); }, lifetime());
+	connect(qApp, &QCoreApplication::aboutToQuit, this, [=] { saveDraft(); });
 	_field->heightChanges() | rpl::on_next([=] { updateControlsGeometry(); }, lifetime());
 	_sendButton->setClickedCallback([=] { send(); });
 
@@ -569,6 +575,7 @@ void Widget::startReply(const Bridge::Message &message) {
 		_field->clear();
 	}
 	setBar(false, message.id, u"Reply to "_q + name, text);
+	_draftTimer.start();
 	_field->setFocus();
 }
 
@@ -585,10 +592,16 @@ void Widget::cancelReplyOrEdit() {
 	if (_replyTo.isEmpty() && _editing.isEmpty()) {
 		return;
 	}
-	if (!_editing.isEmpty()) {
+	const auto wasEditing = !_editing.isEmpty();
+	if (wasEditing) {
 		_field->clear();
 	}
 	setBar(false, QString(), QString(), QString());
+	if (wasEditing) {
+		loadDraft(); // back to what was being typed before the edit
+	} else {
+		_draftTimer.start();
+	}
 }
 
 bool Widget::recordMode() const {
@@ -976,7 +989,35 @@ QString Widget::chat() const {
 	return _chat;
 }
 
+void Widget::saveDraft() {
+	_draftTimer.stop();
+	// An edit in progress is not a draft (the original text stays).
+	if (_chat.isEmpty() || !_editing.isEmpty()) {
+		return;
+	}
+	_core->setDraft(_chat, _field->getLastText(), _replyTo);
+}
+
+void Widget::loadDraft() {
+	const auto draft = _core->draft(_chat);
+	if (!draft.replyTo.isEmpty()) {
+		const auto found = _core->messagesById(_chat, { draft.replyTo });
+		if (!found.empty()) {
+			startReply(found.front());
+		}
+	}
+	if (!draft.text.isEmpty()) {
+		_field->setText(draft.text);
+		auto cursor = _field->textCursor();
+		cursor.movePosition(QTextCursor::End);
+		_field->setTextCursor(cursor);
+	}
+	_draftTimer.stop(); // loading is not typing
+}
+
 void Widget::showChat(const QString &chat, const QString &title, bool group) {
+	// Keep what was typed in the chat we leave; start the next one clean.
+	saveDraft();
 	if (_composing && !_chat.isEmpty()) {
 		_core->setComposing(_chat, false);
 		_composing = false;
@@ -1009,6 +1050,8 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	setupInner();
 	updateControlsGeometry();
 	_inner->setMessages(_core->messagesBefore(chat, std::nullopt, kPage));
+	_field->clear();
+	loadDraft();
 	show();
 	scrollToBottom();
 	_field->setFocus();
@@ -1199,6 +1242,7 @@ void Widget::send() {
 	cancelReplyOrEdit();
 	_composing = false;
 	_composingTimer.stop();
+	saveDraft(); // the sent text is no longer a draft
 	scrollToBottom();
 }
 
