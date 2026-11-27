@@ -12,7 +12,8 @@ Telezap is GPL-3.0-or-later (see `LICENSE`). Components it includes or links:
 | xxHash | `third_party/xxHash` | BSD-2-Clause | Header-only |
 | QR-Code-generator | `third_party/QR` | MIT | Compiled into lib_qr |
 | Open Sans, Vazirmatn (inside lib_ui) | `third_party/lib_ui/fonts` | OFL-1.1 | Bundled fonts |
-| Qt 6 | system (shared DLLs) | LGPL-3.0 / GPL | Dynamically linked |
+| Qt 6 (incl. Qt Multimedia) | system (shared DLLs) | LGPL-3.0 / GPL | Dynamically linked |
+| FFmpeg (avcodec, avformat, avutil; Qt Multimedia's FFmpeg backend) | deployed DLLs from the Qt package | LGPL-2.1-or-later | Dynamically linked (voice/video playback) |
 | OpenSSL, zlib, libjpeg-turbo, lz4 | vcpkg (`vcpkg.json`) | Apache-2.0, Zlib, IJG/BSD-3-Clause, BSD-2-Clause | Statically linked |
 | whatsapp-rust (+ wacore, waproto, …) | Cargo (git, pinned) | MIT (wacore-libsignal: MIT AND BSD-3-Clause) | Statically linked |
 | SQLCipher (via rusqlite/libsqlite3-sys) | Cargo | BSD-3-Clause | Statically linked |
