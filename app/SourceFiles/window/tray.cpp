@@ -103,6 +103,15 @@ void Tray::notify(const QString &title, const QString &text, std::function<void(
 	_icon->showMessage(title, text, AppIcon(), 6000);
 }
 
+void Tray::setNativeToggle(bool checked, std::function<void(bool)> changed) {
+	const auto separator = _menu->actions().value(1);
+	auto action = new QAction(u"Use Windows notifications"_q, _menu.get());
+	action->setCheckable(true);
+	action->setChecked(checked);
+	connect(action, &QAction::toggled, this, [=](bool on) { changed(on); });
+	_menu->insertAction(separator, action);
+}
+
 void Tray::showHint(const QString &title, const QString &text) {
 	_clicked = nullptr;
 	_icon->showMessage(title, text, AppIcon(), 4000);

@@ -30,6 +30,8 @@ public:
 	// `clicked` runs when the notification is clicked.
 	void notify(const QString &title, const QString &text, std::function<void()> clicked);
 	void showHint(const QString &title, const QString &text);
+	// A checkable "Use Windows notifications" menu item.
+	void setNativeToggle(bool checked, std::function<void(bool)> changed);
 
 private:
 	std::unique_ptr<QSystemTrayIcon> _icon;

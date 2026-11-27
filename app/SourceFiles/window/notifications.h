@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Telegram-style notifications: Telezap's own popups in the screen's
+// bottom-right corner (tdesktop window/notifications_manager_default.cpp,
+// reduced): userpic, name, preview, a close button, and Reply which opens a
+// field to answer without switching to the app. Up to three stack upwards;
+// each fades out after a few seconds unless hovered or being replied in.
+#pragma once
+
+#include "ui/rp_widget.h"
+#include "base/object_ptr.h"
+
+#include <QtCore/QPointer>
+#include <QtCore/QTimer>
+
+#include <functional>
+#include <vector>
+
+namespace Ui {
+class IconButton;
+class InputField;
+class RoundButton;
+} // namespace Ui
+
+namespace Window {
+
+struct NotificationData {
+	QString chat;
+	QString title;
+	QString text;
+};
+
+class NotificationPopup;
+
+class Notifications final {
+public:
+	struct Callbacks {
+		std::function<void(const QString &chat)> open;
+		std::function<void(const QString &chat, const QString &text)> reply;
+	};
+	explicit Notifications(Callbacks callbacks);
+	~Notifications();
+
+	void show(const NotificationData &data);
+	void clear();
+	// Debug: an image of the newest popup.
+	[[nodiscard]] QPixmap grabNewest() const;
+
+private:
+	friend class NotificationPopup;
+	void relayout();
+	void closed(NotificationPopup *popup);
+
+	Callbacks _callbacks;
+	std::vector<QPointer<NotificationPopup>> _popups; // newest last
+};
+
+class NotificationPopup final : public Ui::RpWidget {
+public:
+	NotificationPopup(not_null<Notifications*> manager, const NotificationData &data);
+
+	[[nodiscard]] const QString &chat() const;
+	void update(const NotificationData &data);
+	void moveToSlot(QPoint bottomRight);
+	void fadeOut();
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
+	void enterEventHook(QEnterEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+
+private:
+	void startHideTimer();
+	void startReply();
+	void sendReply();
+	void layoutHeight();
+
+	const not_null<Notifications*> _manager;
+	NotificationData _data;
+	object_ptr<Ui::IconButton> _close;
+	object_ptr<Ui::RoundButton> _replyButton;
+	object_ptr<Ui::InputField> _field = { nullptr };
+	QTimer _hide;
+	QTimer _fade;
+	double _opacity = 0.;
+	bool _fadingIn = true;
+	bool _replying = false;
+};
+
+} // namespace Window

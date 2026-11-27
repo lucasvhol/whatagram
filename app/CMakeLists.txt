@@ -33,6 +33,8 @@ PRIVATE
     history/history_widget.h
     intro/intro_widget.cpp
     intro/intro_widget.h
+    window/notifications.cpp
+    window/notifications.h
     window/tray.cpp
     window/tray.h
     window/forward_box.cpp

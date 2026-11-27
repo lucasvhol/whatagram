@@ -13,6 +13,10 @@
 #include "window/forward_box.h"
 #include "window/media_view.h"
 #include "window/tray.h"
+#include "window/notifications.h"
+#include "core/application.h"
+
+#include <QtCore/QSettings>
 
 #include <QtGui/QCloseEvent>
 #include <QtWidgets/QApplication>
@@ -44,8 +48,25 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_back->hide();
 	_back->setClickedCallback([=] { setArchiveMode(false); });
 	setWindowIcon(AppIcon());
+	_nativeNotifications = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat)
+		.value(u"notifications/native"_q, false).toBool();
+	_notifications = std::make_unique<Notifications>(Notifications::Callbacks{
+		.open = [=](const QString &chat) {
+			showAndActivate();
+			openChat(chat);
+		},
+		.reply = [=](const QString &chat, const QString &text) {
+			_core->sendText(chat, text);
+			_core->markRead(chat);
+		},
+	});
 	if (Tray::Available()) {
 		_tray = std::make_unique<Tray>([=] { showAndActivate(); }, [=] { quit(); });
+		_tray->setNativeToggle(_nativeNotifications, [=](bool native) {
+			_nativeNotifications = native;
+			auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+			settings.setValue(u"notifications/native"_q, native);
+		});
 		// Closing the window keeps Telezap in the tray (tdesktop's default).
 		qApp->setQuitOnLastWindowClosed(false);
 	}
@@ -54,7 +75,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_core->incoming() | rpl::on_next([=](Bridge::Incoming incoming) {
 		_pendingNotify.push_back(incoming);
 		if (!_notifyBatch.isActive()) {
-			_notifyBatch.start(600);
+			_notifyBatch.start(200);
 		}
 	}, lifetime());
 	setWindowTitle(u"Telezap"_q);
@@ -250,7 +271,48 @@ void MainWindow::flushNotifications() {
 	std::erase_if(pending, [&](const Bridge::Incoming &one) {
 		return reading && one.chat == _history->chat();
 	});
-	if (pending.empty() || !_tray) {
+	if (pending.empty()) {
+		return;
+	}
+	if (!_nativeNotifications || !_tray) {
+		// Telegram-style popups: one per chat, its newest message.
+		auto order = QStringList();
+		auto counts = std::map<QString, int>();
+		auto lastId = std::map<QString, QString>();
+		for (const auto &one : pending) {
+			if (!counts.contains(one.chat)) {
+				order.push_back(one.chat);
+			}
+			++counts[one.chat];
+			lastId[one.chat] = one.id;
+		}
+		for (const auto &chat : order) {
+			const auto info = _core->chat(chat);
+			const auto title = (info && !info->title.isEmpty())
+				? info->title
+				: Ui::Telezap::FallbackTitle(chat);
+			auto text = QString();
+			const auto rows = _core->messagesById(chat, { lastId[chat] });
+			if (!rows.empty()) {
+				const auto &m = rows.front();
+				const auto label = Bridge::KindLabel(m.kind);
+				text = m.text.isEmpty()
+					? label
+					: label.isEmpty()
+					? m.text
+					: (label + u", "_q + m.text);
+				if (info && info->kind == 1) {
+					const auto name = m.senderName.isEmpty()
+						? Ui::Telezap::FallbackTitle(m.sender)
+						: m.senderName;
+					text = name + u": "_q + text;
+				}
+			}
+			if (counts[chat] > 1) {
+				text = u"%1 new messages \u00B7 "_q.arg(counts[chat]) + text;
+			}
+			_notifications->show({ .chat = chat, .title = title, .text = text });
+		}
 		return;
 	}
 	auto chats = QStringList();
@@ -362,6 +424,18 @@ void MainWindow::debugViewMedia(const QString &id) {
 	if (!rows.empty()) {
 		Ui::CreateChild<MediaView>(this, _core, chat, rows.front());
 	}
+}
+
+void MainWindow::debugNotify(const QString &path) {
+	_notifications->show({
+		.chat = u"15550000001@s.whatsapp.net"_q,
+		.title = u"Ada Lovelace"_q,
+		.text = u"The Analytical Engine weaves algebraic patterns just as the Jacquard loom weaves flowers and leaves."_q,
+	});
+	QTimer::singleShot(800, this, [=] {
+		_notifications->grabNewest().save(path);
+		QCoreApplication::quit();
+	});
 }
 
 void MainWindow::debugShowStickers() {

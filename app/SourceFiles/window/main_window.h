@@ -32,6 +32,7 @@ class Widget;
 namespace Window {
 
 class Tray;
+class Notifications;
 
 class MainWindow final : public Ui::RpWidget {
 public:
@@ -45,6 +46,7 @@ public:
 	void debugShowArchive();
 	void debugSendFiles(const QStringList &paths);
 	void debugShowStickers();
+	void debugNotify(const QString &path);
 	void debugViewMedia(const QString &id);
 	void debugForwardLast();
 
@@ -73,6 +75,8 @@ private:
 	QPointer<Dialogs::List> _dialogs;
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;
 	std::unique_ptr<Tray> _tray;
+	std::unique_ptr<Notifications> _notifications;
+	bool _nativeNotifications = false;
 	bool _quitting = false;
 	bool _trayHintShown = false;
 	// New messages are batched briefly, so a burst is one notification.

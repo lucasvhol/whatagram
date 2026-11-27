@@ -314,6 +314,34 @@ sendFilesCaption: InputField(defaultInputField) {
 	heightMax: 120px;
 }
 
+// ---- Telegram-style notifications (tdesktop notify* metrics)
+
+notifyWidth: 340px;
+notifyHeight: 82px;
+notifyMargin: 16px;
+notifySkip: 8px;
+notifyPadding: margins(12px, 12px, 12px, 10px);
+notifyPhotoSize: 52px;
+notifyClose: IconButton(defaultIconButton) {
+	width: 32px;
+	height: 32px;
+	icon: icon {{ "info/info_close", historyReplyCancelFg }};
+	iconOver: icon {{ "info/info_close", historyReplyCancelFgOver }};
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(2px, 2px);
+	rippleAreaSize: 28px;
+	ripple: defaultRippleAnimationBgOver;
+}
+notifyReplyButton: RoundButton(defaultLightButton) {
+	width: -24px;
+	height: 28px;
+	textTop: 5px;
+}
+notifyReplyField: InputField(defaultInputField) {
+	heightMin: 34px;
+	heightMax: 100px;
+}
+
 // ---- intro (QR login)
 
 introQrPixel: 4px;
