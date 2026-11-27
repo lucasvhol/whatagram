@@ -60,6 +60,8 @@ msgMinWidth: 160px;
 msgPadding: margins(11px, 8px, 11px, 8px);
 msgMargin: margins(16px, 6px, 56px, 2px);
 msgMarginTopAttached: 0px;
+msgPhotoSize: 33px;
+msgPhotoSkip: 40px;
 msgShadow: 2px;
 msgRadius: 16px;
 msgRadiusSmall: 6px;

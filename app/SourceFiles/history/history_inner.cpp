@@ -330,9 +330,10 @@ int Inner::infoWidth(const Item &item) const {
 
 void Inner::layoutItem(Item &item, int width) const {
 	const auto &padding = st::msgPadding;
+	const auto photoSkip = (_group && !item.message.fromMe) ? st::msgPhotoSkip : 0;
 	const auto maxBubble = std::min(
 		st::msgMaxWidth,
-		width - st::msgMargin.left() - st::msgMargin.right());
+		width - st::msgMargin.left() - st::msgMargin.right() - photoSkip);
 	const auto maxContent = std::max(maxBubble - padding.left() - padding.right(), 1);
 	const auto info = infoWidth(item);
 	const auto nameWidth = item.showName ? st::msgNameFont->width(item.name) : 0;
@@ -491,9 +492,11 @@ int Inner::resizeGetHeight(int newWidth) {
 }
 
 QRect Inner::bubbleRect(const Item &item) const {
+	// In groups, incoming bubbles leave room for the sender's photo.
+	const auto photoSkip = (_group && !item.message.fromMe) ? st::msgPhotoSkip : 0;
 	const auto left = item.message.fromMe
 		? (width() - st::msgMargin.left() - item.bubbleWidth)
-		: st::msgMargin.left();
+		: (st::msgMargin.left() + photoSkip);
 	return QRect(left, item.top + item.bubbleTop, item.bubbleWidth, item.bubbleHeight);
 }
 
@@ -509,6 +512,18 @@ void Inner::paintEvent(QPaintEvent *e) {
 			paintDate(p, *i);
 		}
 		paintItem(p, *i);
+		// tdesktop: the sender's photo next to the last bubble of a run.
+		if (_group && !i->message.fromMe && !i->attachedBottom) {
+			const auto bubble = bubbleRect(*i);
+			const auto size = st::msgPhotoSize;
+			Ui::Telezap::PaintInitialsUserpic(
+				p,
+				st::msgMargin.left(),
+				bubble.bottom() + 1 - size,
+				size,
+				i->message.sender,
+				i->name);
+		}
 	}
 }
 
