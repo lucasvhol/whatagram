@@ -22,7 +22,7 @@ use whatsapp_rust::wacore::history_sync::HistorySyncStream;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
-use whatsapp_rust::{MessageId, PresencePolicy, SendOptions, Server};
+use whatsapp_rust::{EditRequest, MessageId, MessageRef, PresencePolicy, SendOptions, Server};
 
 use crate::content::{self, Classified};
 use crate::store::{self, NewMessage, Reader, Store, StoreKey, chat_kind, status};
@@ -75,7 +75,16 @@ pub enum Event {
 
 #[derive(Debug, Clone)]
 pub enum Command {
-    SendText { chat: String, text: String },
+    /// `reply_to`: id of a stored message in `chat` to quote.
+    SendText { chat: String, text: String, reply_to: Option<String> },
+    /// Edit one of our text messages (WhatsApp allows about 15 minutes).
+    Edit { chat: String, id: String, text: String },
+    /// Delete for everyone: our message, or another's as a group admin.
+    Revoke { chat: String, id: String },
+    /// Delete on this device (synced to our other devices).
+    DeleteForMe { chat: String, id: String },
+    /// Set our reaction; an empty emoji removes it.
+    React { chat: String, id: String, emoji: String },
     MarkRead { chat: String },
     SetComposing { chat: String, composing: bool },
     /// Ask the phone for messages older than the oldest stored one.
@@ -91,6 +100,14 @@ pub enum Command {
 
 pub trait EventSink: Send + Sync + 'static {
     fn emit(&self, account: u32, event: Event);
+}
+
+/// A server-accepted action to mirror in the archive.
+#[derive(Debug)]
+enum Applied {
+    Edit { chat: String, id: String, text: String },
+    Revoke { chat: String, id: String, author: String, any_author: bool },
+    React { chat: String, id: String, emoji: String, ts_ms: i64 },
 }
 
 /// Per-account files.
@@ -124,6 +141,9 @@ enum Input {
     BotReady(Result<(Arc<Client>, BotHandle), String>),
     /// Re-send whatever is in the outbox and not in flight.
     FlushOutbox,
+    /// The server accepted an action; apply it locally.
+    Applied(Applied),
+    ActionFailed(String),
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
 }
@@ -234,6 +254,46 @@ fn chat_kind_of(jid: &Jid) -> i64 {
     }
 }
 
+/// Reply/forward metadata with the quoted sender in canonical form.
+#[derive(Debug, Clone, Default)]
+struct OwnedContext {
+    reply_id: Option<String>,
+    reply_sender: Option<String>,
+    reply_kind: i64,
+    reply_text: Option<String>,
+    forwarded: bool,
+}
+
+impl OwnedContext {
+    fn apply<'a>(&'a self, m: NewMessage<'a>) -> NewMessage<'a> {
+        NewMessage {
+            reply_id: self.reply_id.as_deref(),
+            reply_sender: self.reply_sender.as_deref(),
+            reply_kind: self.reply_kind,
+            reply_text: self.reply_text.as_deref(),
+            forwarded: self.forwarded,
+            ..m
+        }
+    }
+}
+
+/// The quoted copy sent inside a reply: the original protobuf when stored,
+/// else its text.
+fn quoted_message(info: &store::MessageInfo) -> wa::Message {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    if let Some(Ok(message)) = info.raw.as_deref().map(wa::Message::decode_from_slice) {
+        return message;
+    }
+    let mut message = wa::Message::default();
+    message.conversation = Some(info.text.clone().unwrap_or_default());
+    message
+}
+
+/// Reaction time in ms: the sender's clock if given, else the message's.
+fn reaction_ts(ts_ms: i64, message_ts_secs: i64) -> i64 {
+    if ts_ms > 0 { ts_ms } else { message_ts_secs * 1000 }
+}
+
 fn history_status(s: Option<wa::web_message_info::Status>) -> i64 {
     use wa::web_message_info::Status as S;
     match s {
@@ -309,6 +369,12 @@ impl Worker {
                     self.bot = Some(bot);
                 }
                 Input::BotReady(Err(e)) => self.emit(Event::Link(LinkState::Failed(e))),
+                Input::Applied(applied) => {
+                    if let Err(e) = self.apply(applied) {
+                        log::warn!("applying an action failed: {e:#}");
+                    }
+                }
+                Input::ActionFailed(message) => self.emit(Event::Error(message)),
                 Input::FlushOutbox => {
                     if let Err(e) = self.flush_outbox() {
                         log::warn!("outbox flush failed: {e:#}");
@@ -398,6 +464,18 @@ impl Worker {
 
     fn canonical_str(&self, id: &str) -> String {
         id.parse::<Jid>().map(|j| self.canonical(&j)).unwrap_or_else(|_| id.to_owned())
+    }
+
+    fn owned_context(&self, message: &wa::Message) -> OwnedContext {
+        let context = content::context(message);
+        let quote = context.quote;
+        OwnedContext {
+            reply_sender: quote.as_ref().and_then(|q| q.sender.as_deref()).map(|s| self.canonical_str(s)),
+            reply_kind: quote.as_ref().map_or(0, |q| q.kind),
+            reply_text: quote.as_ref().and_then(|q| q.text.clone()),
+            reply_id: quote.map(|q| q.id),
+            forwarded: context.forwarded,
+        }
     }
 
     fn me(&self) -> String {
@@ -596,6 +674,9 @@ impl Worker {
             push_name: Option<String>,
             raw: Vec<u8>,
             is_group: bool,
+            context: OwnedContext,
+            /// Reactions carried on the history record: (reactor, emoji, ts ms).
+            reactions: Vec<(String, String, i64)>,
         }
         let mut chats = Vec::new();
         let mut rows = Vec::new();
@@ -625,7 +706,22 @@ impl Worker {
                     self.canonical_str(raw)
                 };
                 use whatsapp_rust::waproto::buffa::Message as _;
+                let reactions = info
+                    .reactions
+                    .iter()
+                    .filter_map(|r| {
+                        let key = r.key.as_option()?;
+                        let reactor = if key.from_me.unwrap_or(false) {
+                            me.clone()
+                        } else {
+                            self.canonical_str(key.participant.as_deref().unwrap_or(&c.id))
+                        };
+                        Some((reactor, r.text.clone().unwrap_or_default(), r.sender_timestamp_ms.unwrap_or(0)))
+                    })
+                    .collect();
                 rows.push(Row {
+                    context: self.owned_context(message),
+                    reactions,
                     chat: chat.clone(),
                     id,
                     sender,
@@ -668,7 +764,7 @@ impl Worker {
                 }
                 match &r.classified {
                     Classified::Show { kind, text } => {
-                        b.upsert_message(&NewMessage {
+                        b.upsert_message(&r.context.apply(NewMessage {
                             chat: &r.chat,
                             id: &r.id,
                             sender: &r.sender,
@@ -678,8 +774,15 @@ impl Worker {
                             text: text.as_deref(),
                             status: r.status,
                             raw: Some(&r.raw),
-                        })?;
+                            ..Default::default()
+                        }))?;
+                        for (reactor, emoji, ts_ms) in &r.reactions {
+                            b.set_reaction(&r.chat, &r.id, reactor, emoji, *ts_ms)?;
+                        }
                         message_count += 1;
+                    }
+                    Classified::React { target_id, emoji, ts_ms } => {
+                        b.set_reaction(&r.chat, target_id, &r.sender, emoji, reaction_ts(*ts_ms, r.ts))?;
                     }
                     Classified::Edit { target_id, text } => {
                         edits += 1;
@@ -741,6 +844,7 @@ impl Worker {
             let kind = chat_kind_of(&src.chat);
             let push_name = (!from_me && !m.info.push_name.is_empty()).then(|| m.info.push_name.to_string());
             let classified = content::classify(&m.message);
+            let context = self.owned_context(&m.message);
             use whatsapp_rust::waproto::buffa::Message as _;
             let raw = m.message.encode_to_vec();
             let changed_id = self.store.batch(|b| {
@@ -750,7 +854,7 @@ impl Worker {
                 }
                 Ok(match classified {
                     Classified::Show { kind, text } => {
-                        let (_, inserted) = b.upsert_message(&NewMessage {
+                        let (_, inserted) = b.upsert_message(&context.apply(NewMessage {
                             chat: &chat,
                             id: &id,
                             sender: &sender,
@@ -760,7 +864,8 @@ impl Worker {
                             text: text.as_deref(),
                             status: if from_me { status::SENT } else { status::NONE },
                             raw: Some(&raw),
-                        })?;
+                            ..Default::default()
+                        }))?;
                         if inserted && !from_me {
                             b.add_unread(&chat, 1)?;
                         }
@@ -772,6 +877,10 @@ impl Worker {
                     Classified::Revoke { target_id } => {
                         let any_author = kind == chat_kind::GROUP;
                         b.revoke_message(&chat, &target_id, &sender, any_author)?.then_some(target_id)
+                    }
+                    Classified::React { target_id, emoji, ts_ms } => {
+                        b.set_reaction(&chat, &target_id, &sender, &emoji, reaction_ts(ts_ms, ts))?
+                            .then_some(target_id)
                     }
                     Classified::Ignore => None,
                 })
@@ -825,7 +934,7 @@ impl Worker {
 
     fn command(&mut self, cmd: Command) -> Result<()> {
         match cmd {
-            Command::SendText { chat, text } => {
+            Command::SendText { chat, text, reply_to } => {
                 let text = text.trim().to_owned();
                 if text.is_empty() {
                     return Ok(());
@@ -836,8 +945,25 @@ impl Worker {
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 let id = client.generate_message_id().to_string();
                 let me = self.me();
-                let mut message = wa::Message::default();
-                message.conversation = Some(text.clone());
+                let quoted = match &reply_to {
+                    Some(target) => self.store.message_info(&chat, target)?.map(|info| (target.clone(), info)),
+                    None => None,
+                };
+                let message = match &quoted {
+                    Some((target, info)) => {
+                        use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
+                        let mut context = wa::ContextInfo::default();
+                        context.stanza_id = Some(target.clone());
+                        context.participant = Some(info.sender.clone());
+                        context.quoted_message = quoted_message(info).into();
+                        wa::Message::text_with_context(text.clone(), context)
+                    }
+                    None => {
+                        let mut message = wa::Message::default();
+                        message.conversation = Some(text.clone());
+                        message
+                    }
+                };
                 use whatsapp_rust::waproto::buffa::Message as _;
                 let raw = message.encode_to_vec();
                 self.store.batch(|b| {
@@ -852,6 +978,11 @@ impl Worker {
                         text: Some(&text),
                         status: status::PENDING,
                         raw: Some(&raw),
+                        reply_id: quoted.as_ref().map(|(t, _)| t.as_str()),
+                        reply_sender: quoted.as_ref().map(|(_, i)| i.sender.as_str()),
+                        reply_kind: quoted.as_ref().map_or(0, |(_, i)| i.kind),
+                        reply_text: quoted.as_ref().and_then(|(_, i)| i.text.as_deref()),
+                        forwarded: false,
                     })?;
                     b.set_unread(&chat, 0)
                 })?;
@@ -860,6 +991,89 @@ impl Worker {
                 // Stored as pending first: if we are offline, or the app
                 // quits before the ack, the outbox sends it later.
                 self.dispatch(chat, id, message);
+            }
+            Command::Edit { chat, id, text } => {
+                let text = text.trim().to_owned();
+                let info = self.own_text(&chat, &id)?;
+                if text.is_empty() || info.text.as_deref() == Some(text.as_str()) {
+                    return Ok(());
+                }
+                let (client, jid, message_id) = self.action_target(&chat, &id)?;
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let mut content = wa::Message::default();
+                    content.conversation = Some(text.clone());
+                    let result = match MessageRef::new(&jid, message_id, None, true) {
+                        Ok(target) => client.edit_message(EditRequest::new(target, content)).await.map(|_| ()),
+                        Err(e) => Err(e.into()),
+                    };
+                    let _ = tx.send(match result {
+                        Ok(()) => Input::Applied(Applied::Edit { chat, id, text }),
+                        Err(e) => Input::ActionFailed(format!("Could not edit the message: {e}")),
+                    });
+                });
+            }
+            Command::Revoke { chat, id } => {
+                let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
+                if info.revoked {
+                    return Ok(());
+                }
+                let (client, jid, message_id) = self.action_target(&chat, &id)?;
+                let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let result = match MessageRef::new(&jid, message_id, sender.as_ref(), info.from_me) {
+                        Ok(target) => client.revoke_message(&target).await.map(|_| ()),
+                        Err(e) => Err(e.into()),
+                    };
+                    let _ = tx.send(match result {
+                        Ok(()) => Input::Applied(Applied::Revoke {
+                            chat,
+                            id,
+                            author: info.sender,
+                            any_author: !info.from_me,
+                        }),
+                        Err(e) => Input::ActionFailed(format!("Could not delete the message: {e}")),
+                    });
+                });
+            }
+            Command::DeleteForMe { chat, id } => {
+                let info = self.store.message_info(&chat, &id)?;
+                if self.store.batch(|b| b.delete_for_me(&chat, &id))? {
+                    self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
+                    self.emit(Event::ChatsChanged);
+                }
+                // Tell our other devices; the local delete stands either way.
+                let (Some(info), Ok((client, jid, message_id))) = (info, self.action_target(&chat, &id)) else {
+                    return Ok(());
+                };
+                let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
+                self.runtime.spawn(async move {
+                    let Ok(target) = MessageRef::new(&jid, message_id, sender.as_ref(), info.from_me) else { return };
+                    if let Err(e) = client.chat_actions().delete_message_for_me(&target, true, Some(info.ts)).await {
+                        log::warn!("delete-for-me sync failed: {e:?}");
+                    }
+                });
+            }
+            Command::React { chat, id, emoji } => {
+                let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
+                let (client, jid, message_id) = self.action_target(&chat, &id)?;
+                let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let result = match MessageRef::new(&jid, message_id, sender.as_ref(), info.from_me) {
+                        Ok(target) => client.send_reaction(&target, &emoji).await.map(|_| ()),
+                        Err(e) => Err(e.into()),
+                    };
+                    let ts_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    let _ = tx.send(match result {
+                        Ok(()) => Input::Applied(Applied::React { chat, id, emoji, ts_ms }),
+                        Err(e) => Input::ActionFailed(format!("Could not react: {e}")),
+                    });
+                });
             }
             Command::MarkRead { chat } => {
                 let pending = self.store.unread_incoming(&chat, 200)?;
@@ -926,6 +1140,49 @@ impl Worker {
                 self.watch_presence(chat);
             }
             Command::Shutdown => {}
+        }
+        Ok(())
+    }
+
+    /// A connected client and the typed address of a message to act on.
+    fn action_target(&self, chat: &str, id: &str) -> Result<(Arc<Client>, Jid, MessageId)> {
+        let client = self
+            .client
+            .clone()
+            .filter(|_| self.connected)
+            .ok_or_else(|| anyhow!("Not connected. Try again when the connection is back."))?;
+        let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+        let message_id = id.parse::<MessageId>().map_err(|e| anyhow!("bad message id: {e:?}"))?;
+        Ok((client, jid, message_id))
+    }
+
+    fn own_text(&self, chat: &str, id: &str) -> Result<store::MessageInfo> {
+        let info = self.store.message_info(chat, id)?.ok_or_else(|| anyhow!("message not found"))?;
+        if !info.from_me || info.revoked || info.kind != content::kind::TEXT {
+            return Err(anyhow!("only your own text messages can be edited"));
+        }
+        Ok(info)
+    }
+
+    fn apply(&mut self, applied: Applied) -> Result<()> {
+        let me = self.me();
+        let (chat, id, changed) = match applied {
+            Applied::Edit { chat, id, text } => {
+                let changed = self.store.batch(|b| b.edit_message(&chat, &id, &me, &text, now_secs()))?;
+                (chat, id, changed)
+            }
+            Applied::Revoke { chat, id, author, any_author } => {
+                let changed = self.store.batch(|b| b.revoke_message(&chat, &id, &author, any_author))?;
+                (chat, id, changed)
+            }
+            Applied::React { chat, id, emoji, ts_ms } => {
+                let changed = self.store.batch(|b| b.set_reaction(&chat, &id, &me, &emoji, ts_ms))?;
+                (chat, id, changed)
+            }
+        };
+        if changed {
+            self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+            self.emit(Event::ChatsChanged);
         }
         Ok(())
     }

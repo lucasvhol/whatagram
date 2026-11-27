@@ -142,6 +142,14 @@ void MainWindow::openChat(const QString &chat) {
 	updateGeometries();
 }
 
+void MainWindow::debugReplyToLast() {
+	_history->debugReplyToLast();
+}
+
+void MainWindow::debugShowMessageMenu() {
+	_history->debugShowMenuForLast();
+}
+
 void MainWindow::debugShowEmojiPanel() {
 	_history->showEmojiPanel();
 }

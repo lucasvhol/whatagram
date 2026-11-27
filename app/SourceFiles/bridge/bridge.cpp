@@ -38,6 +38,25 @@ Message Convert(const tz::MessageDto &m) {
 		.text = Q(m.text),
 		.status = m.status,
 		.edited = m.edited,
+		.forwarded = m.forwarded,
+		.reply = m.reply_id.empty()
+			? std::nullopt
+			: std::make_optional(Quote{
+				.id = Q(m.reply_id),
+				.sender = Q(m.reply_sender),
+				.senderName = Q(m.reply_sender_name),
+				.fromMe = m.reply_from_me,
+				.kind = Kind(m.reply_kind),
+				.text = Q(m.reply_text),
+			}),
+		.reactions = [&] {
+			auto result = std::vector<Reaction>();
+			result.reserve(m.reactions.size());
+			for (const auto &r : m.reactions) {
+				result.push_back({ Q(r.emoji), r.count, r.mine });
+			}
+			return result;
+		}(),
 	};
 }
 
@@ -246,10 +265,37 @@ std::vector<Message> Core::messagesById(
 	}
 }
 
-void Core::sendText(const QString &chat, const QString &text) {
+void Core::sendText(const QString &chat, const QString &text, const QString &replyTo) {
 	const auto c = chat.toUtf8();
 	const auto t = text.toUtf8();
-	(*_private->core)->send_text(R(c), R(t));
+	const auto r = replyTo.toUtf8();
+	(*_private->core)->send_text(R(c), R(t), R(r));
+}
+
+void Core::editMessage(const QString &chat, const QString &id, const QString &text) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	const auto t = text.toUtf8();
+	(*_private->core)->edit_message(R(c), R(i), R(t));
+}
+
+void Core::revokeMessage(const QString &chat, const QString &id) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->revoke_message(R(c), R(i));
+}
+
+void Core::deleteForMe(const QString &chat, const QString &id) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->delete_for_me(R(c), R(i));
+}
+
+void Core::react(const QString &chat, const QString &id, const QString &emoji) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	const auto e = emoji.toUtf8();
+	(*_private->core)->react(R(c), R(i), R(e));
 }
 
 void Core::markRead(const QString &chat) {

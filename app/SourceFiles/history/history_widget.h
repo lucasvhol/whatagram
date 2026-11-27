@@ -4,6 +4,7 @@
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
 #include "base/object_ptr.h"
+#include "base/unique_qptr.h"
 
 #include <QtCore/QTimer>
 #include <QtCore/QPointer>
@@ -13,6 +14,7 @@ class ElasticScroll;
 class InputField;
 class IconButton;
 class InnerDropdown;
+class PopupMenu;
 } // namespace Ui
 
 namespace History {
@@ -34,6 +36,9 @@ public:
 	// The connection dropped: presence and typing are no longer known.
 	void connectionLost();
 	void showEmojiPanel();
+	// Debug: the context menu of the newest message, at its bubble.
+	void debugShowMenuForLast();
+	void debugReplyToLast();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -51,6 +56,14 @@ private:
 	void repaintTopBar();
 	void setupEmojiPanel();
 	void updateEmojiPanelGeometry();
+	void setupInner();
+	void showMessageMenu(const Bridge::Message &message, QPoint globalPosition);
+	void startReply(const Bridge::Message &message);
+	void startEdit(const Bridge::Message &message);
+	void cancelReplyOrEdit();
+	void setBar(bool edit, const QString &id, const QString &title, const QString &text);
+	void jumpToMessage(const QString &id);
+	[[nodiscard]] int barHeight() const;
 
 	const not_null<Bridge::Core*> _core;
 	QString _chat;
@@ -72,6 +85,13 @@ private:
 	object_ptr<Ui::InputField> _field;
 	object_ptr<Ui::IconButton> _sendButton;
 	object_ptr<Ui::IconButton> _emojiButton;
+	object_ptr<Ui::IconButton> _barCancel;
+	base::unique_qptr<Ui::PopupMenu> _menu;
+	// Reply or edit bar above the field: the target message id, or empty.
+	QString _replyTo;
+	QString _editing;
+	QString _barTitle;
+	QString _barText;
 	object_ptr<Ui::InnerDropdown> _emojiDropdown = { nullptr };
 	QPointer<EmojiPanel> _emojiPanel;
 	QTimer _emojiHideCheck;

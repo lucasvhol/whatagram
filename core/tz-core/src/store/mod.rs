@@ -125,7 +125,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -160,7 +160,32 @@ CREATE TABLE IF NOT EXISTS messages (
     edit_ts   INTEGER NOT NULL DEFAULT 0,     -- timestamp of the applied edit
     revoked   INTEGER NOT NULL DEFAULT 0,
     stub      INTEGER NOT NULL DEFAULT 0,     -- built from an edit; the original was not seen
+    reply_id     TEXT,                        -- quoted message id
+    reply_sender TEXT,                        -- quoted sender (canonical), when known
+    reply_kind   INTEGER NOT NULL DEFAULT 0,  -- snapshot, used when the original is not stored
+    reply_text   TEXT,
+    forwarded    INTEGER NOT NULL DEFAULT 0,
     UNIQUE (chat, id)
+);
+
+-- One reaction per sender per message (WhatsApp's rule). Kept even when the
+-- message is not stored (yet): the row is shown once it arrives.
+CREATE TABLE IF NOT EXISTS reactions (
+    chat    TEXT NOT NULL,
+    msg_id  TEXT NOT NULL,
+    sender  TEXT NOT NULL,
+    emoji   TEXT NOT NULL,
+    ts      INTEGER NOT NULL,                 -- ms; the newest reaction wins
+    PRIMARY KEY (chat, msg_id, sender)
+);
+CREATE INDEX IF NOT EXISTS reactions_lid_sender ON reactions(sender) WHERE sender LIKE '%@lid';
+CREATE INDEX IF NOT EXISTS messages_lid_reply ON messages(reply_sender) WHERE reply_sender LIKE '%@lid';
+
+-- Messages deleted for me: history sync must not bring them back.
+CREATE TABLE IF NOT EXISTS deleted (
+    chat TEXT NOT NULL,
+    id   TEXT NOT NULL,
+    PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, seq);
 -- Our messages not acked by the server yet (the outbox).
@@ -249,6 +274,42 @@ pub struct MessageRow {
     pub text: Option<String>,
     pub status: i64,
     pub edited: bool,
+    pub forwarded: bool,
+    pub reply: Option<ReplyPreview>,
+    /// Grouped by emoji, most used first.
+    pub reactions: Vec<ReactionCount>,
+}
+
+/// The quoted message shown above a reply: the stored original when we have
+/// it (so edits and deletions show), else the snapshot carried by the reply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplyPreview {
+    pub id: String,
+    pub sender: Option<String>,
+    pub sender_name: Option<String>,
+    pub from_me: bool,
+    pub kind: i64,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReactionCount {
+    pub emoji: String,
+    pub count: i64,
+    /// One of them is ours.
+    pub mine: bool,
+}
+
+/// What the account needs to act on a stored message (reply, edit, react…).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageInfo {
+    pub sender: String,
+    pub from_me: bool,
+    pub ts: i64,
+    pub kind: i64,
+    pub text: Option<String>,
+    pub raw: Option<Vec<u8>>,
+    pub revoked: bool,
 }
 
 /// A position in a chat's history: messages are ordered by `(ts, seq)`.
@@ -265,7 +326,7 @@ impl MessageRow {
 }
 
 /// A message to insert or replace (keyed by `(chat, id)`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewMessage<'a> {
     pub chat: &'a str,
     pub id: &'a str,
@@ -276,6 +337,11 @@ pub struct NewMessage<'a> {
     pub text: Option<&'a str>,
     pub status: i64,
     pub raw: Option<&'a [u8]>,
+    pub reply_id: Option<&'a str>,
+    pub reply_sender: Option<&'a str>,
+    pub reply_kind: i64,
+    pub reply_text: Option<&'a str>,
+    pub forwarded: bool,
 }
 
 fn open_keyed(path: &Path, key: &StoreKey, flags: OpenFlags) -> Result<Connection> {
@@ -327,6 +393,16 @@ impl Store {
             }
             if (1..=2).contains(&version) {
                 conn.execute_batch("ALTER TABLE messages ADD COLUMN stub INTEGER NOT NULL DEFAULT 0;")?;
+            }
+            if (1..=3).contains(&version) {
+                // v4: replies, forwards (reactions and deleted are new tables).
+                conn.execute_batch(
+                    "ALTER TABLE messages ADD COLUMN reply_id TEXT;
+                     ALTER TABLE messages ADD COLUMN reply_sender TEXT;
+                     ALTER TABLE messages ADD COLUMN reply_kind INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE messages ADD COLUMN reply_text TEXT;
+                     ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;",
+                )?;
             }
             conn.execute_batch(SCHEMA)?;
             if (1..=2).contains(&version) {
@@ -389,6 +465,28 @@ impl Store {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(map)
+    }
+
+    /// What commands need about a stored message (to quote, edit, react…).
+    pub fn message_info(&self, chat: &str, id: &str) -> Result<Option<MessageInfo>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT sender, from_me, ts, kind, text, raw, revoked FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |r| {
+                    Ok(MessageInfo {
+                        sender: r.get(0)?,
+                        from_me: r.get(1)?,
+                        ts: r.get(2)?,
+                        kind: r.get(3)?,
+                        text: r.get(4)?,
+                        raw: r.get(5)?,
+                        revoked: r.get(6)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// The oldest stored message of a chat, to ask the phone for what precedes it.
@@ -535,8 +633,12 @@ impl Batch<'_> {
     /// (history sync and live delivery can both deliver the same message).
     /// A re-delivered original keeps an applied edit or revoke. Operations
     /// that arrived before the message are applied on insert.
+    /// A message deleted for me is not stored again (returns `(0, false)`).
     /// Returns `(seq, inserted)`.
     pub fn upsert_message(&self, m: &NewMessage<'_>) -> Result<(i64, bool)> {
+        if self.is_deleted(m.chat, m.id)? {
+            return Ok((0, false));
+        }
         let existing: Option<i64> = self
             .tx
             .prepare_cached("SELECT seq FROM messages WHERE chat = ?1 AND id = ?2")?
@@ -545,9 +647,15 @@ impl Batch<'_> {
         let seq = self
             .tx
             .prepare_cached(
-                "INSERT INTO messages (chat, id, sender, from_me, ts, kind, text, status, raw)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO messages (chat, id, sender, from_me, ts, kind, text, status, raw,
+                                       reply_id, reply_sender, reply_kind, reply_text, forwarded)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(chat, id) DO UPDATE SET
+                    reply_id = coalesce(messages.reply_id, excluded.reply_id),
+                    reply_sender = coalesce(messages.reply_sender, excluded.reply_sender),
+                    reply_kind = CASE WHEN messages.reply_id IS NULL THEN excluded.reply_kind ELSE messages.reply_kind END,
+                    reply_text = coalesce(messages.reply_text, excluded.reply_text),
+                    forwarded = max(messages.forwarded, excluded.forwarded),
                     -- A stub whose author is not the real sender was a forged
                     -- edit: the original replaces it entirely.
                     text = CASE WHEN messages.stub AND messages.sender <> excluded.sender THEN excluded.text
@@ -566,7 +674,22 @@ impl Batch<'_> {
                  RETURNING seq",
             )?
             .query_row(
-                params![m.chat, m.id, m.sender, m.from_me, m.ts, m.kind, m.text, m.status, m.raw],
+                params![
+                    m.chat,
+                    m.id,
+                    m.sender,
+                    m.from_me,
+                    m.ts,
+                    m.kind,
+                    m.text,
+                    m.status,
+                    m.raw,
+                    m.reply_id,
+                    m.reply_sender,
+                    m.reply_kind,
+                    m.reply_text,
+                    m.forwarded
+                ],
                 |r| r.get(0),
             )?;
         self.tx
@@ -626,6 +749,8 @@ impl Batch<'_> {
     ) -> Result<bool> {
         if self.message_exists(chat, id)? {
             return self.edit_message(chat, id, author, text, edit_ts);
+        } else if self.is_deleted(chat, id)? {
+            return Ok(false);
         }
         self.tx
             .prepare_cached(
@@ -639,6 +764,55 @@ impl Batch<'_> {
         // A newer edit or a revoke may already be waiting for this id.
         self.apply_pending(chat, id)?;
         Ok(true)
+    }
+
+    fn is_deleted(&self, chat: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .tx
+            .prepare_cached("SELECT 1 FROM deleted WHERE chat = ?1 AND id = ?2")?
+            .query_row(params![chat, id], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    /// Sets `sender`'s reaction to a message (one per sender; an empty emoji
+    /// removes it). An older reaction never replaces a newer one, so
+    /// re-delivery in any order converges. Returns whether anything changed.
+    pub fn set_reaction(&self, chat: &str, msg_id: &str, sender: &str, emoji: &str, ts_ms: i64) -> Result<bool> {
+        let current: Option<(String, i64)> = self
+            .tx
+            .prepare_cached("SELECT emoji, ts FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND sender = ?3")?
+            .query_row(params![chat, msg_id, sender], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((old, old_ts)) = &current {
+            if *old_ts > ts_ms || (*old_ts == ts_ms && old == emoji) {
+                return Ok(false);
+            }
+        }
+        // A removal is kept as an empty row, so an older reaction arriving
+        // later cannot bring it back.
+        self.tx
+            .prepare_cached(
+                "INSERT INTO reactions (chat, msg_id, sender, emoji, ts) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(chat, msg_id, sender) DO UPDATE SET emoji = excluded.emoji, ts = excluded.ts",
+            )?
+            .execute(params![chat, msg_id, sender, emoji, ts_ms])?;
+        Ok(current.map_or(!emoji.is_empty(), |(old, _)| old != emoji))
+    }
+
+    /// Deletes a message on this device only. It stays deleted: a later
+    /// history sync or re-delivery does not bring it back.
+    pub fn delete_for_me(&self, chat: &str, id: &str) -> Result<bool> {
+        self.tx
+            .prepare_cached("INSERT INTO deleted (chat, id) VALUES (?1, ?2) ON CONFLICT DO NOTHING")?
+            .execute(params![chat, id])?;
+        self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1 AND target = ?2")?.execute(params![chat, id])?;
+        self.tx.prepare_cached("DELETE FROM reactions WHERE chat = ?1 AND msg_id = ?2")?.execute(params![chat, id])?;
+        let n = self
+            .tx
+            .prepare_cached("DELETE FROM messages WHERE chat = ?1 AND id = ?2")?
+            .execute(params![chat, id])?;
+        Ok(n > 0)
     }
 
     pub fn message_exists(&self, chat: &str, id: &str) -> Result<bool> {
@@ -756,7 +930,23 @@ impl Batch<'_> {
                 .prepare_cached("UPDATE OR IGNORE pending_ops SET chat = ?2 WHERE chat = ?1")?
                 .execute(params![from, to])?;
             self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1")?.execute([&from])?;
+            for table in ["reactions", "deleted"] {
+                self.tx
+                    .prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
+                    .execute(params![from, to])?;
+                self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
+            }
         }
+        // `LIKE '%@lid'` matches the partial indexes, so these stay cheap
+        // when history sync delivers thousands of mappings.
+        self.tx
+            .prepare_cached("UPDATE OR IGNORE reactions SET sender = ?2 WHERE sender = ?1 AND sender LIKE '%@lid'")?
+            .execute(params![from, to])?;
+        self.tx
+            .prepare_cached(
+                "UPDATE messages SET reply_sender = ?2 WHERE reply_sender = ?1 AND reply_sender LIKE '%@lid'",
+            )?
+            .execute(params![from, to])?;
         self.tx
             .prepare_cached("UPDATE messages SET sender = ?2 WHERE sender = ?1 AND sender LIKE '%@lid'")?
             .execute(params![from, to])?;
@@ -783,9 +973,19 @@ pub struct Reader {
 }
 
 const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_name, c.push_name), \
-     m.from_me, m.ts, m.kind, m.text, m.status, m.edited";
+     m.from_me, m.ts, m.kind, m.text, m.status, m.edited, m.forwarded, m.reply_id, \
+     coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
+     coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
+     coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END";
+
+/// The quoted original (`q`) when stored, so a quote shows its edits and
+/// deletion; else the reply's snapshot.
+const MESSAGE_FROM: &str = "FROM messages m LEFT JOIN contacts c ON c.jid = m.sender \
+     LEFT JOIN messages q ON q.chat = m.chat AND q.id = m.reply_id \
+     LEFT JOIN contacts rc ON rc.jid = coalesce(q.sender, m.reply_sender)";
 
 fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
+    let reply_id: Option<String> = r.get(12)?;
     Ok(MessageRow {
         seq: r.get(0)?,
         chat: r.get(1)?,
@@ -798,6 +998,19 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         text: r.get(8)?,
         status: r.get(9)?,
         edited: r.get(10)?,
+        forwarded: r.get(11)?,
+        reply: match reply_id {
+            Some(id) => Some(ReplyPreview {
+                id,
+                sender: r.get(13)?,
+                sender_name: r.get(14)?,
+                from_me: r.get(15)?,
+                kind: r.get(16)?,
+                text: r.get(17)?,
+            }),
+            None => None,
+        },
+        reactions: Vec::new(),
     })
 }
 
@@ -878,7 +1091,7 @@ impl Reader {
     pub fn messages_before(&self, chat: &str, anchor: Option<Anchor>, limit: i64) -> Result<Vec<MessageRow>> {
         let (ts, seq) = anchor.map_or((i64::MAX, i64::MAX), |a| (a.ts, a.seq));
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages m LEFT JOIN contacts c ON c.jid = m.sender
+            "SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM}
              WHERE m.chat = ?1 AND (m.ts, m.seq) < (?2, ?3)
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?4"
         ))?;
@@ -886,19 +1099,21 @@ impl Reader {
             .query_map(params![chat, ts, seq, limit], message_row)?
             .collect::<rusqlite::Result<_>>()?;
         rows.reverse();
+        self.fill_reactions(&mut rows)?;
         Ok(rows)
     }
 
     /// Up to `limit` messages strictly newer than `anchor`, oldest-first.
     pub fn messages_after(&self, chat: &str, anchor: Anchor, limit: i64) -> Result<Vec<MessageRow>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages m LEFT JOIN contacts c ON c.jid = m.sender
+            "SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM}
              WHERE m.chat = ?1 AND (m.ts, m.seq) > (?2, ?3)
              ORDER BY m.ts ASC, m.seq ASC LIMIT ?4"
         ))?;
-        let rows = stmt
+        let mut rows: Vec<MessageRow> = stmt
             .query_map(params![chat, anchor.ts, anchor.seq, limit], message_row)?
             .collect::<rusqlite::Result<_>>()?;
+        self.fill_reactions(&mut rows)?;
         Ok(rows)
     }
 
@@ -913,7 +1128,7 @@ impl Reader {
     /// Messages by id (for refreshing rows the UI already shows).
     pub fn messages_by_id(&self, chat: &str, ids: &[String]) -> Result<Vec<MessageRow>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages m LEFT JOIN contacts c ON c.jid = m.sender
+            "SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM}
              WHERE m.chat = ?1 AND m.id = ?2"
         ))?;
         let mut out = Vec::with_capacity(ids.len());
@@ -922,7 +1137,26 @@ impl Reader {
                 out.push(row);
             }
         }
+        self.fill_reactions(&mut out)?;
         Ok(out)
+    }
+
+    /// Reactions per message, grouped by emoji (most used first).
+    fn fill_reactions(&self, rows: &mut [MessageRow]) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT emoji, count(*),
+                    max(sender IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), min(ts)
+             FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND emoji <> ''
+             GROUP BY emoji ORDER BY count(*) DESC, min(ts) ASC",
+        )?;
+        for row in rows.iter_mut() {
+            row.reactions = stmt
+                .query_map(params![row.chat, row.id], |r| {
+                    Ok(ReactionCount { emoji: r.get(0)?, count: r.get(1)?, mine: r.get(2)? })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+        Ok(())
     }
 
     /// Checks the archive's invariants. Counts only, so it is safe to log.
@@ -1022,7 +1256,7 @@ mod tests {
     }
 
     fn msg<'a>(chat: &'a str, id: &'a str, ts: i64, text: &'a str) -> NewMessage<'a> {
-        NewMessage { chat, id, sender: "s@s.whatsapp.net", from_me: false, ts, kind: 0, text: Some(text), status: 0, raw: None }
+        NewMessage { chat, id, sender: "s@s.whatsapp.net", from_me: false, ts, kind: 0, text: Some(text), status: 0, raw: None, ..Default::default() }
     }
 
     #[test]
@@ -1398,7 +1632,22 @@ mod tests {
             })
             .unwrap();
         // Roll the file back to a v2 layout.
-        store.conn.execute_batch("ALTER TABLE messages DROP COLUMN stub; PRAGMA user_version = 2;").unwrap();
+        store
+            .conn
+            .execute_batch(
+                "DROP INDEX messages_lid_reply;
+                 DROP INDEX reactions_lid_sender;
+                 DROP TABLE reactions;
+                 DROP TABLE deleted;
+                 ALTER TABLE messages DROP COLUMN reply_id;
+                 ALTER TABLE messages DROP COLUMN reply_sender;
+                 ALTER TABLE messages DROP COLUMN reply_kind;
+                 ALTER TABLE messages DROP COLUMN reply_text;
+                 ALTER TABLE messages DROP COLUMN forwarded;
+                 ALTER TABLE messages DROP COLUMN stub;
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
         drop(store);
         let store = Store::open(&path, &key(19)).unwrap();
         let mine = row(&path, 19, "c", "mine");
@@ -1410,6 +1659,95 @@ mod tests {
         let reader = Reader::open(&path, &key(19)).unwrap();
         assert_eq!(reader.chat_list(false, 0, 10).unwrap()[0].chat.last_ts, 40);
         assert_eq!(reader.integrity().unwrap().violations(), 0);
+    }
+
+    #[test]
+    fn reactions_converge_in_any_order() {
+        let (_d, path, mut store) = open_tmp(20);
+        let bob = "b@s.whatsapp.net";
+        // (sender, emoji, ts): Alice ends on 😂 (newest), Bob removed his.
+        let events = [(ALICE, "👍", 10), (ALICE, "😂", 30), (ALICE, "", 20), (bob, "👍", 5), (bob, "", 6)];
+        for (round, order) in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [1, 4, 0, 2, 3]].iter().enumerate() {
+            let chat = format!("c{round}");
+            store
+                .batch(|b| {
+                    b.ensure_chat(&chat, chat_kind::USER)?;
+                    for &i in order {
+                        let (sender, emoji, ts) = events[i];
+                        b.set_reaction(&chat, "m", sender, emoji, ts)?;
+                    }
+                    // The message may arrive after its reactions.
+                    b.upsert_message(&msg(&chat, "m", 1, "hi"))?;
+                    Ok(())
+                })
+                .unwrap();
+            let m = row(&path, 20, &chat, "m");
+            assert_eq!(
+                m.reactions,
+                vec![ReactionCount { emoji: "😂".into(), count: 1, mine: false }],
+                "order {order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deleted_for_me_stays_deleted() {
+        let (_d, path, mut store) = open_tmp(21);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&msg("c", "m", 1, "secret"))?;
+                b.set_reaction("c", "m", ALICE, "👍", 5)?;
+                assert!(b.delete_for_me("c", "m")?);
+                // History sync and edits bring nothing back.
+                assert_eq!(b.upsert_message(&msg("c", "m", 1, "secret"))?, (0, false));
+                assert!(!b.edit_or_stub("c", "m", ALICE, false, "edited", 9, 0)?);
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(21)).unwrap();
+        assert_eq!(reader.message_count("c").unwrap(), 0);
+        assert_eq!(reader.integrity().unwrap().violations(), 0);
+    }
+
+    #[test]
+    fn reply_preview_prefers_the_stored_original() {
+        let (_d, path, mut store) = open_tmp(22);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.set_meta("me_pn", "me@s.whatsapp.net")?;
+                b.set_push_name(ALICE, "Alice")?;
+                b.upsert_message(&msg("c", "orig", 1, "original"))?;
+                // A reply quoting a stored message, and one quoting an unknown one
+                // (snapshot only), from us.
+                b.upsert_message(&NewMessage {
+                    reply_id: Some("orig"),
+                    reply_sender: Some(ALICE),
+                    reply_text: Some("snapshot"),
+                    ..msg("c", "r1", 2, "reply")
+                })?;
+                b.upsert_message(&NewMessage {
+                    reply_id: Some("gone"),
+                    reply_sender: Some("me@s.whatsapp.net"),
+                    reply_kind: content::kind::IMAGE,
+                    reply_text: Some("old photo"),
+                    forwarded: true,
+                    ..msg("c", "r2", 3, "reply")
+                })?;
+                b.edit_message("c", "orig", ALICE, "edited original", 4)?;
+                Ok(())
+            })
+            .unwrap();
+        let r1 = row(&path, 22, "c", "r1").reply.unwrap();
+        assert_eq!(
+            (r1.text.as_deref(), r1.sender_name.as_deref(), r1.from_me),
+            (Some("edited original"), Some("Alice"), false)
+        );
+        let r2 = row(&path, 22, "c", "r2");
+        let q = r2.reply.unwrap();
+        assert_eq!((q.text.as_deref(), q.kind, q.from_me, r2.forwarded), (Some("old photo"), content::kind::IMAGE, true, true));
+        assert!(row(&path, 22, "c", "orig").reply.is_none());
     }
 
     #[test]

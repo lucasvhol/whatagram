@@ -93,8 +93,48 @@ fn main() -> anyhow::Result<()> {
                 text: (!text.is_empty()).then_some(*text),
                 status: st,
                 raw: None,
+                ..Default::default()
             })?;
         }
+        // M4: replies (one quoting our text, one quoting a photo), a forward, reactions.
+        b.upsert_message(&NewMessage {
+            chat: ada,
+            id: "ADA_R1",
+            sender: ada,
+            ts: now - 2500,
+            kind: kind::TEXT,
+            text: Some("Agreed, Note G deserves its own chapter."),
+            reply_id: Some("ADA001"),
+            reply_sender: Some(me),
+            ..Default::default()
+        })?;
+        b.upsert_message(&NewMessage {
+            chat: ada,
+            id: "ADA_R2",
+            sender: me,
+            from_me: true,
+            ts: now - 2400,
+            kind: kind::TEXT,
+            text: Some("Can you send a sharper version of this?"),
+            status: status::READ,
+            reply_id: Some("ADA003"),
+            reply_sender: Some(ada),
+            ..Default::default()
+        })?;
+        b.upsert_message(&NewMessage {
+            chat: ada,
+            id: "ADA_F1",
+            sender: ada,
+            ts: now - 2300,
+            kind: kind::TEXT,
+            text: Some("The Analytical Engine weaves algebraic patterns just as the Jacquard loom weaves flowers and leaves."),
+            forwarded: true,
+            ..Default::default()
+        })?;
+        b.set_reaction(ada, "ADA001", ada, "\u{2764}\u{FE0F}", 1)?;
+        b.set_reaction(ada, "ADA_R1", me, "\u{1F44D}", 2)?;
+        b.set_reaction(ada, "ADA_R1", people[1].0, "\u{1F44D}", 3)?;
+        b.set_reaction(ada, "ADA_R1", people[2].0, "\u{1F602}", 4)?;
         for (i, (jid, _)) in people.iter().enumerate().skip(1) {
             let id = format!("P{i}");
             b.upsert_message(&NewMessage {
@@ -107,6 +147,7 @@ fn main() -> anyhow::Result<()> {
                 text: Some(["See you at the lab tomorrow", "Compiler works!", "Thanks for the slides", "orbit_calc.pdf", "lunch?", "Apollo guidance code attached"][i - 1]),
                 status: if i % 3 == 0 { status::DELIVERED } else { status::NONE },
                 raw: None,
+                ..Default::default()
             })?;
         }
         let group = "120363000000000001@g.us";
@@ -124,6 +165,7 @@ fn main() -> anyhow::Result<()> {
                 text: Some(&text),
                 status: if from_me { status::READ } else { status::NONE },
                 raw: None,
+                ..Default::default()
             })?;
         }
         Ok(())

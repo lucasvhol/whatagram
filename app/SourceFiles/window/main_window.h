@@ -32,6 +32,8 @@ public:
 
 	void openChat(const QString &chat);
 	void debugShowEmojiPanel();
+	void debugShowMessageMenu();
+	void debugReplyToLast();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;

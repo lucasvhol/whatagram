@@ -30,6 +30,8 @@ pub enum Classified {
     Edit { target_id: String, text: String },
     /// Deletes an earlier message for everyone.
     Revoke { target_id: String },
+    /// Sets (or, with an empty emoji, removes) the sender's reaction.
+    React { target_id: String, emoji: String, ts_ms: i64 },
     /// Not shown in the timeline (reactions, key distribution, receipts in
     /// message form, app-state keys…). Reactions arrive in M4.
     Ignore,
@@ -56,9 +58,17 @@ pub fn classify(message: &wa::Message) -> Classified {
             _ => Classified::Ignore,
         };
     }
-    if base.reaction_message.as_option().is_some()
-        || base.sender_key_distribution_message.as_option().is_some() && base.text_content().is_none()
-    {
+    if let Some(reaction) = base.reaction_message.as_option() {
+        return match reaction.key.as_option().and_then(|k| k.id.clone()) {
+            Some(target_id) => Classified::React {
+                target_id,
+                emoji: reaction.text.clone().unwrap_or_default(),
+                ts_ms: reaction.sender_timestamp_ms.unwrap_or(0),
+            },
+            None => Classified::Ignore,
+        };
+    }
+    if base.sender_key_distribution_message.as_option().is_some() && base.text_content().is_none() {
         return Classified::Ignore;
     }
     if let Some(text) = base.text_content() {
@@ -104,6 +114,36 @@ pub fn classify(message: &wa::Message) -> Classified {
         return Classified::Ignore;
     }
     Classified::Show { kind: kind::UNSUPPORTED, text: None }
+}
+
+/// What a message quotes (`ContextInfo` of a reply).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Quote {
+    pub id: String,
+    /// Raw JID of the quoted message's sender, when given (groups always).
+    pub sender: Option<String>,
+    /// Snapshot of the quoted message, shown if it is not stored locally.
+    pub kind: i64,
+    pub text: Option<String>,
+}
+
+/// Reply and forward metadata of a shown message.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Context {
+    pub quote: Option<Quote>,
+    pub forwarded: bool,
+}
+
+pub fn context(message: &wa::Message) -> Context {
+    let Some(info) = message.context_info() else { return Context::default() };
+    let quote = info.stanza_id.clone().filter(|id| !id.is_empty()).map(|id| {
+        let (kind, text) = match info.quoted_message.as_option().map(classify) {
+            Some(Classified::Show { kind, text }) => (kind, text),
+            _ => (kind::UNSUPPORTED, None),
+        };
+        Quote { id, sender: info.participant.clone().filter(|p| !p.is_empty()), kind, text }
+    });
+    Context { quote, forwarded: info.is_forwarded.unwrap_or(false) }
 }
 
 /// True for envelopes that carry only metadata (no user-visible payload).

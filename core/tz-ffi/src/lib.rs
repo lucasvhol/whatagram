@@ -70,6 +70,22 @@ mod ffi {
         text: String,
         status: i64,
         edited: bool,
+        forwarded: bool,
+        /// Empty when not a reply.
+        reply_id: String,
+        reply_sender_name: String,
+        reply_sender: String,
+        reply_from_me: bool,
+        reply_kind: i64,
+        reply_text: String,
+        reactions: Vec<ReactionDto>,
+    }
+
+    #[derive(Debug, Clone)]
+    struct ReactionDto {
+        emoji: String,
+        count: i64,
+        mine: bool,
     }
 
     extern "Rust" {
@@ -90,7 +106,15 @@ mod ffi {
         fn messages_after(self: &Core, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
         fn messages_by_id(self: &Core, chat: &str, ids: Vec<String>) -> Result<Vec<MessageDto>>;
 
-        fn send_text(self: &Core, chat: &str, text: &str);
+        /// `reply_to`: id of the quoted message, or empty.
+        fn send_text(self: &Core, chat: &str, text: &str, reply_to: &str);
+        /// Our text messages only; WhatsApp allows about 15 minutes.
+        fn edit_message(self: &Core, chat: &str, id: &str, text: &str);
+        /// Delete for everyone (ours, or as a group admin).
+        fn revoke_message(self: &Core, chat: &str, id: &str);
+        fn delete_for_me(self: &Core, chat: &str, id: &str);
+        /// Empty emoji removes our reaction.
+        fn react(self: &Core, chat: &str, id: &str, emoji: &str);
         fn mark_read(self: &Core, chat: &str);
         fn set_composing(self: &Core, chat: &str, composing: bool);
         fn load_older(self: &Core, chat: &str);
@@ -110,7 +134,7 @@ mod ffi {
     }
 }
 
-use ffi::{ChatDto, Event, MessageDto};
+use ffi::{ChatDto, Event, MessageDto, ReactionDto};
 
 pub mod kind {
     pub const LINK: u32 = 1;
@@ -276,6 +300,18 @@ fn message_dto(m: MessageRow) -> MessageDto {
         text: m.text.unwrap_or_default(),
         status: m.status,
         edited: m.edited,
+        forwarded: m.forwarded,
+        reply_id: m.reply.as_ref().map(|r| r.id.clone()).unwrap_or_default(),
+        reply_sender_name: m.reply.as_ref().and_then(|r| r.sender_name.clone()).unwrap_or_default(),
+        reply_sender: m.reply.as_ref().and_then(|r| r.sender.clone()).unwrap_or_default(),
+        reply_from_me: m.reply.as_ref().is_some_and(|r| r.from_me),
+        reply_kind: m.reply.as_ref().map_or(0, |r| r.kind),
+        reply_text: m.reply.and_then(|r| r.text).unwrap_or_default(),
+        reactions: m
+            .reactions
+            .into_iter()
+            .map(|r| ReactionDto { emoji: r.emoji, count: r.count, mine: r.mine })
+            .collect(),
     }
 }
 
@@ -403,8 +439,28 @@ impl Core {
         self.with_reader(|r| Ok(r.messages_by_id(chat, &ids)?.into_iter().map(message_dto).collect()))
     }
 
-    fn send_text(&self, chat: &str, text: &str) {
-        self.command(Command::SendText { chat: chat.to_owned(), text: text.to_owned() });
+    fn send_text(&self, chat: &str, text: &str, reply_to: &str) {
+        self.command(Command::SendText {
+            chat: chat.to_owned(),
+            text: text.to_owned(),
+            reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+        });
+    }
+
+    fn edit_message(&self, chat: &str, id: &str, text: &str) {
+        self.command(Command::Edit { chat: chat.to_owned(), id: id.to_owned(), text: text.to_owned() });
+    }
+
+    fn revoke_message(&self, chat: &str, id: &str) {
+        self.command(Command::Revoke { chat: chat.to_owned(), id: id.to_owned() });
+    }
+
+    fn delete_for_me(&self, chat: &str, id: &str) {
+        self.command(Command::DeleteForMe { chat: chat.to_owned(), id: id.to_owned() });
+    }
+
+    fn react(&self, chat: &str, id: &str, emoji: &str) {
+        self.command(Command::React { chat: chat.to_owned(), id: id.to_owned(), emoji: emoji.to_owned() });
     }
 
     fn mark_read(&self, chat: &str) {

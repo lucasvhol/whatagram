@@ -71,6 +71,12 @@ int main(int argc, char *argv[]) {
 			});
 		}
 	}
+	if (args.contains(u"--reply-last"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.debugReplyToLast(); });
+	}
+	if (args.contains(u"--message-menu"_q)) {
+		QTimer::singleShot(1200, &window, [&window] { window.debugShowMessageMenu(); });
+	}
 	if (args.contains(u"--emoji-panel"_q)) {
 		QTimer::singleShot(1200, &window, [&window] { window.debugShowEmojiPanel(); });
 	}
@@ -78,7 +84,14 @@ int main(int argc, char *argv[]) {
 		const auto path = args[i + 1];
 		const auto delay = (i + 2 < args.size()) ? args[i + 2].toInt() : 4000;
 		QTimer::singleShot(delay, &window, [&window, path] {
-			window.grab().save(path);
+			// --grab-screen: the screen area under the window, to include
+			// popups (menus are separate windows). Only that area.
+			if (QCoreApplication::arguments().contains(u"--grab-screen"_q)) {
+				const auto g = window.frameGeometry();
+				window.screen()->grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(path);
+			} else {
+				window.grab().save(path);
+			}
 			QCoreApplication::quit();
 		});
 	}

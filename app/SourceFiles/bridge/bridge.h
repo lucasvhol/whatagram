@@ -73,6 +73,22 @@ struct Chat {
 	QString lastSender;
 };
 
+struct Reaction {
+	QString emoji;
+	int64_t count = 0;
+	bool mine = false;
+};
+
+// The message a reply quotes (the stored original when available).
+struct Quote {
+	QString id;
+	QString sender;
+	QString senderName;
+	bool fromMe = false;
+	Kind kind = Kind::Text;
+	QString text;
+};
+
 struct Message {
 	int64_t seq = 0;
 	QString id;
@@ -84,6 +100,9 @@ struct Message {
 	QString text;
 	int64_t status = 0;
 	bool edited = false;
+	bool forwarded = false;
+	std::optional<Quote> reply;
+	std::vector<Reaction> reactions; // most used first
 };
 
 struct Anchor {
@@ -138,7 +157,13 @@ public:
 		const QString &chat,
 		const QStringList &ids) const;
 
-	void sendText(const QString &chat, const QString &text);
+	// `replyTo`: id of the quoted message, or empty.
+	void sendText(const QString &chat, const QString &text, const QString &replyTo = QString());
+	void editMessage(const QString &chat, const QString &id, const QString &text);
+	void revokeMessage(const QString &chat, const QString &id);
+	void deleteForMe(const QString &chat, const QString &id);
+	// Empty emoji removes our reaction.
+	void react(const QString &chat, const QString &id, const QString &emoji);
 	void markRead(const QString &chat);
 	void setComposing(const QString &chat, bool composing);
 	void loadOlder(const QString &chat);

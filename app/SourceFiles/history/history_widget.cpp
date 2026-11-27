@@ -9,12 +9,19 @@
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/widgets/menu/menu.h"
+#include "ui/widgets/menu/menu_item_base.h"
+#include "ui/qt_object_factory.h"
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QtEvents>
 
 namespace History {
 namespace {
@@ -52,6 +59,119 @@ QString LastSeenText(int64_t lastSeen) {
 		QLocale().toString(when.date(), QLocale::ShortFormat));
 }
 
+// WhatsApp's limits: edits within 15 minutes, deletes for everyone
+// within about 2 days (the server has the final word).
+constexpr auto kEditWindow = 15 * 60;
+constexpr auto kRevokeWindow = 2 * 24 * 3600;
+// Pages loaded while looking for a quoted message above the loaded ones.
+constexpr auto kJumpPages = 10;
+
+const auto kQuickReactions = std::array{
+	u"\U0001F44D"_q, // thumbs up
+	u"\u2764\uFE0F"_q, // red heart
+	u"\U0001F602"_q, // tears of joy
+	u"\U0001F62E"_q, // open mouth
+	u"\U0001F622"_q, // crying
+	u"\U0001F64F"_q, // folded hands
+};
+
+// The row of quick reactions at the top of a message's context menu
+// (tdesktop shows a strip like this above the menu).
+class QuickReactions final : public Ui::Menu::ItemBase {
+public:
+	QuickReactions(
+		not_null<Ui::Menu::Menu*> menu,
+		QString mine,
+		Fn<void(QString)> chosen)
+	: ItemBase(menu, menu->st())
+	, _action(Ui::CreateChild<QAction>(menu.get()))
+	, _mine(std::move(mine)) {
+		const auto &padding = st::historyQuickReactionPadding;
+		setMinWidth(padding.left()
+			+ int(kQuickReactions.size()) * st::historyQuickReactionSize
+			+ padding.right());
+		fitToMenuWidth();
+		setMouseTracking(true);
+		connect(_action, &QAction::triggered, [=] {
+			if (_pressed >= 0) {
+				chosen(kQuickReactions[_pressed]);
+			}
+		});
+		paintRequest() | rpl::on_next([=] { paint(); }, lifetime());
+	}
+
+	not_null<QAction*> action() const override {
+		return _action;
+	}
+	bool isEnabled() const override {
+		return true;
+	}
+
+protected:
+	int contentHeight() const override {
+		const auto &padding = st::historyQuickReactionPadding;
+		return padding.top() + st::historyQuickReactionSize + padding.bottom();
+	}
+	void mouseMoveEvent(QMouseEvent *e) override {
+		setOver(indexAt(e->pos()));
+		ItemBase::mouseMoveEvent(e);
+	}
+	void mousePressEvent(QMouseEvent *e) override {
+		_pressed = indexAt(e->pos());
+		ItemBase::mousePressEvent(e);
+	}
+	void leaveEventHook(QEvent *e) override {
+		setOver(-1);
+		ItemBase::leaveEventHook(e);
+	}
+
+private:
+	int left() const {
+		return (width() - int(kQuickReactions.size()) * st::historyQuickReactionSize) / 2;
+	}
+	int indexAt(QPoint point) const {
+		const auto x = point.x() - left();
+		const auto index = (x >= 0) ? (x / st::historyQuickReactionSize) : -1;
+		return (index < int(kQuickReactions.size())) ? index : -1;
+	}
+	void setOver(int index) {
+		if (_over != index) {
+			_over = index;
+			update();
+		}
+	}
+	void paint() {
+		auto p = QPainter(this);
+		p.fillRect(rect(), st::menuBg);
+		const auto size = Ui::Emoji::GetSizeLarge();
+		const auto shown = size / style::DevicePixelRatio();
+		const auto cell = st::historyQuickReactionSize;
+		const auto top = st::historyQuickReactionPadding.top();
+		for (auto i = 0; i != int(kQuickReactions.size()); ++i) {
+			const auto rect = QRect(left() + i * cell, top, cell, cell);
+			if (i == _over || kQuickReactions[i] == _mine) {
+				auto hq = PainterHighQualityEnabler(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush((kQuickReactions[i] == _mine) ? st::lightButtonBgOver : st::windowBgOver);
+				p.drawEllipse(rect.marginsRemoved({ 2, 2, 2, 2 }));
+			}
+			if (const auto emoji = Ui::Emoji::Find(kQuickReactions[i])) {
+				Ui::Emoji::Draw(
+					p,
+					emoji,
+					size,
+					rect.x() + (cell - shown) / 2,
+					rect.y() + (cell - shown) / 2);
+			}
+		}
+	}
+
+	const not_null<QAction*> _action;
+	const QString _mine;
+	int _over = -1;
+	int _pressed = -1;
+};
+
 } // namespace
 
 Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
@@ -64,7 +184,11 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	Ui::InputField::Mode::MultiLine,
 	rpl::single(u"Write a message..."_q))
 , _sendButton(this, st::historySend)
-, _emojiButton(this, st::historyEmoji) {
+, _emojiButton(this, st::historyEmoji)
+, _barCancel(this, st::historyReplyCancel) {
+	_barCancel->hide();
+	_barCancel->setClickedCallback([=] { cancelReplyOrEdit(); });
+	_field->cancelled() | rpl::on_next([=] { cancelReplyOrEdit(); }, lifetime());
 	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
 	_field->submits() | rpl::on_next([=] { send(); }, lifetime());
 	_field->changes() | rpl::on_next([=] { composingChanged(); }, lifetime());
@@ -90,6 +214,160 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_scroll->scrolls() | rpl::on_next([=] { checkLoadOlder(); }, lifetime());
 	setupEmojiPanel();
 	hide();
+}
+
+void Widget::debugShowMenuForLast() {
+	if (!_inner || _inner->empty()) {
+		return;
+	}
+	const auto anchor = _inner->lastAnchor();
+	const auto last = _core->messagesBefore(_chat, std::nullopt, 1);
+	if (!last.empty()) {
+		const auto center = mapToGlobal(QPoint(width() / 2, height() / 2));
+		showMessageMenu(last.front(), center);
+	}
+}
+
+void Widget::debugReplyToLast() {
+	const auto last = _core->messagesBefore(_chat, std::nullopt, 1);
+	if (!last.empty()) {
+		startReply(last.front());
+	}
+}
+
+void Widget::setupInner() {
+	_inner->contextRequests() | rpl::on_next([=](ContextRequest request) {
+		showMessageMenu(request.message, request.globalPosition);
+	}, _inner->lifetime());
+	_inner->reactionClicks() | rpl::on_next([=](ReactionClick click) {
+		// Clicking our own reaction removes it; another one sets it.
+		_core->react(_chat, click.id, click.mine ? QString() : click.emoji);
+	}, _inner->lifetime());
+	_inner->quoteClicks() | rpl::on_next([=](QString id) {
+		jumpToMessage(id);
+	}, _inner->lifetime());
+}
+
+void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPosition) {
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto chat = _chat;
+	const auto id = message.id;
+	const auto revoked = (message.kind == Bridge::Kind::Revoked);
+	const auto pending = (message.fromMe && message.status <= Bridge::Status::Pending);
+	const auto age = QDateTime::currentSecsSinceEpoch() - message.ts;
+	if (!revoked && !pending) {
+		const auto mine = [&] {
+			for (const auto &r : message.reactions) {
+				if (r.mine) {
+					return r.emoji;
+				}
+			}
+			return QString();
+		}();
+		_menu->addAction(base::make_unique_q<QuickReactions>(
+			_menu->menu(),
+			mine,
+			[=](QString emoji) {
+				_core->react(chat, id, (emoji == mine) ? QString() : emoji);
+			}));
+		_menu->addSeparator();
+		_menu->addAction(u"Reply"_q, [=, message = message] {
+			startReply(message);
+		}, &st::menuIconReply);
+	}
+	if (!message.text.isEmpty()) {
+		_menu->addAction(u"Copy Text"_q, [text = message.text] {
+			QGuiApplication::clipboard()->setText(text);
+		}, &st::menuIconCopy);
+	}
+	if (message.fromMe
+		&& !revoked
+		&& !pending
+		&& message.kind == Bridge::Kind::Text
+		&& age < kEditWindow) {
+		_menu->addAction(u"Edit"_q, [=, message = message] {
+			startEdit(message);
+		}, &st::menuIconEdit);
+	}
+	_menu->addAction(u"Delete for Me"_q, [=] {
+		if (_replyTo == id || _editing == id) {
+			cancelReplyOrEdit();
+		}
+		_core->deleteForMe(chat, id);
+	}, &st::menuIconDeleteMe);
+	if (message.fromMe && !revoked && !pending && age < kRevokeWindow) {
+		_menu->addAction(u"Delete for Everyone"_q, [=] {
+			_core->revokeMessage(chat, id);
+		}, &st::menuIconDelete);
+	}
+	_menu->popup(globalPosition);
+}
+
+int Widget::barHeight() const {
+	return (_replyTo.isEmpty() && _editing.isEmpty()) ? 0 : st::historyReplyHeight;
+}
+
+void Widget::setBar(bool edit, const QString &id, const QString &title, const QString &text) {
+	_replyTo = edit ? QString() : id;
+	_editing = edit ? id : QString();
+	_barTitle = title;
+	_barText = text;
+	_barText.replace(u'\n', u' ');
+	_barCancel->setVisible(!id.isEmpty());
+	updateControlsGeometry();
+	update();
+}
+
+void Widget::startReply(const Bridge::Message &message) {
+	const auto name = message.fromMe
+		? u"You"_q
+		: !message.senderName.isEmpty()
+		? message.senderName
+		: Ui::Telezap::FallbackTitle(message.sender);
+	const auto label = Bridge::KindLabel(message.kind);
+	const auto text = message.text.isEmpty() ? label : message.text;
+	if (!_editing.isEmpty()) {
+		_field->clear();
+	}
+	setBar(false, message.id, u"Reply to "_q + name, text);
+	_field->setFocus();
+}
+
+void Widget::startEdit(const Bridge::Message &message) {
+	setBar(true, message.id, u"Edit message"_q, message.text);
+	_field->setText(message.text);
+	_field->setFocus();
+	auto cursor = _field->textCursor();
+	cursor.movePosition(QTextCursor::End);
+	_field->setTextCursor(cursor);
+}
+
+void Widget::cancelReplyOrEdit() {
+	if (_replyTo.isEmpty() && _editing.isEmpty()) {
+		return;
+	}
+	if (!_editing.isEmpty()) {
+		_field->clear();
+	}
+	setBar(false, QString(), QString(), QString());
+}
+
+void Widget::jumpToMessage(const QString &id) {
+	// Load older pages until the quoted message is there (bounded).
+	for (auto i = 0; !_inner->bubbleTop(id) && i != kJumpPages; ++i) {
+		const auto older = _core->messagesBefore(_chat, _inner->firstAnchor(), kPage);
+		if (older.empty()) {
+			break;
+		}
+		const auto before = _inner->height();
+		const auto top = _scroll->scrollTop();
+		_inner->prepend(std::move(older));
+		_scroll->scrollToY(top + (_inner->height() - before));
+	}
+	if (const auto top = _inner->bubbleTop(id)) {
+		_scroll->scrollToY(std::max(*top - _scroll->height() / 3, 0));
+		_inner->highlight(id);
+	}
 }
 
 void Widget::setupEmojiPanel() {
@@ -176,11 +454,13 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 		_core->watchPresence(chat);
 	}
 	_loadingOlder = _storeExhausted = _askedPhone = false;
+	cancelReplyOrEdit();
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), group));
 	// ElasticScroll shows the widget only when it reparents it; ours is
 	// created already parented, and a child created under a visible parent
 	// stays hidden (the second chat opened showed an empty, black area).
 	_inner->show();
+	setupInner();
 	updateControlsGeometry();
 	_inner->setMessages(_core->messagesBefore(chat, std::nullopt, kPage));
 	show();
@@ -239,7 +519,16 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, count + kPage));
 		_scroll->scrollToY(_scroll->scrollTopMax() - bottomOffset);
 	} else {
-		_inner->upsert(_core->messagesById(_chat, update.ids));
+		auto rows = _core->messagesById(_chat, update.ids);
+		// An id the store no longer has was deleted for me.
+		auto missing = QStringList();
+		for (const auto &id : update.ids) {
+			if (!ranges::contains(rows, id, &Bridge::Message::id)) {
+				missing.push_back(id);
+			}
+		}
+		_inner->upsert(std::move(rows));
+		_inner->remove(missing);
 	}
 	if (wasAtBottom) {
 		scrollToBottom();
@@ -333,8 +622,13 @@ void Widget::send() {
 	if (text.isEmpty() || _chat.isEmpty()) {
 		return;
 	}
-	_core->sendText(_chat, text);
+	if (!_editing.isEmpty()) {
+		_core->editMessage(_chat, _editing, text);
+	} else {
+		_core->sendText(_chat, text, _replyTo);
+	}
 	_field->clear();
+	cancelReplyOrEdit();
 	_composing = false;
 	_composingTimer.stop();
 	scrollToBottom();
@@ -352,8 +646,9 @@ void Widget::updateControlsGeometry() {
 		width() - padding.left() - padding.right() - sendWidth - emojiWidth);
 	_composeHeight = std::max(
 		_field->height() + padding.top() + padding.bottom(),
-		_sendButton->height());
-	_field->moveToLeft(padding.left(), height() - _composeHeight + padding.top());
+		_sendButton->height()) + barHeight();
+	_barCancel->moveToRight(0, height() - _composeHeight);
+	_field->moveToLeft(padding.left(), height() - _composeHeight + barHeight() + padding.top());
 	_sendButton->moveToRight(0, height() - _sendButton->height());
 	_emojiButton->moveToRight(sendWidth, height() - _emojiButton->height());
 	updateEmojiPanelGeometry();
@@ -399,6 +694,26 @@ void Widget::paintEvent(QPaintEvent *e) {
 	const auto composeTop = height() - _composeHeight;
 	p.fillRect(0, composeTop, width(), _composeHeight, st::historyComposeAreaBg);
 	p.fillRect(0, composeTop, width(), st::lineWidth, st::shadowFg);
+	if (const auto bar = barHeight()) {
+		// tdesktop's reply/edit bar: icon, accent line, title and text.
+		const auto &icon = _editing.isEmpty() ? st::historyReplyIcon : st::historyEditIcon;
+		icon.paint(
+			p,
+			(st::historyReplyLeft - icon.width()) / 2,
+			composeTop + (bar - icon.height()) / 2,
+			width());
+		const auto left = st::historyReplyLeft;
+		const auto available = width() - left - _barCancel->width();
+		p.fillRect(left - st::msgReplyBarWidth * 3, composeTop + 8, st::msgReplyBarWidth, bar - 16, st::msgInReplyBarColor);
+		p.setFont(st::historyReplyNameFont);
+		p.setPen(st::windowActiveTextFg);
+		p.drawText(left, composeTop + 6 + st::historyReplyNameFont->ascent,
+			st::historyReplyNameFont->elided(_barTitle, available));
+		p.setFont(st::historyReplyTextFont);
+		p.setPen(st::windowFg);
+		p.drawText(left, composeTop + bar - 6 - st::historyReplyTextFont->descent,
+			st::historyReplyTextFont->elided(_barText, available));
+	}
 }
 
 } // namespace History

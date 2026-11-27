@@ -59,7 +59,7 @@ fn main() -> anyhow::Result<()> {
                 id.push_str(&format!("BIG{i:08}"));
                 b.upsert_message(&NewMessage {
                     chat: BIG_CHAT, id: &id, sender: "peer", from_me: i % 2 == 0,
-                    ts: 1_600_000_000 + i * 7, kind: 0, text: Some(text), status: 3, raw: Some(&[0u8; 120]),
+                    ts: 1_600_000_000 + i * 7, kind: 0, text: Some(text), status: 3, raw: Some(&[0u8; 120]), ..Default::default()
                 })?;
             }
             Ok(())
@@ -72,7 +72,7 @@ fn main() -> anyhow::Result<()> {
                 let id = format!("S{c}-{i}");
                 b.upsert_message(&NewMessage {
                     chat: &chat, id: &id, sender: "peer", from_me: false,
-                    ts: 1_600_000_000 + i * 31, kind: 0, text: Some(text), status: 3, raw: Some(&[0u8; 120]),
+                    ts: 1_600_000_000 + i * 31, kind: 0, text: Some(text), status: 3, raw: Some(&[0u8; 120]), ..Default::default()
                 })?;
             }
             Ok(())
@@ -140,7 +140,7 @@ fn main() -> anyhow::Result<()> {
                         let id = format!("LIVE{n}");
                         b.upsert_message(&NewMessage {
                             chat: BIG_CHAT, id: &id, sender: "peer", from_me: false,
-                            ts: 1_700_000_000 + n, kind: 0, text: Some("live"), status: 1, raw: None,
+                            ts: 1_700_000_000 + n, kind: 0, text: Some("live"), status: 1, raw: None, ..Default::default()
                         })?;
                         n += 1;
                     }

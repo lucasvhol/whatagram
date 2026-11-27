@@ -70,6 +70,24 @@ msgTextStyle: defaultTextStyle;
 msgServiceFont: semiboldFont;
 msgServicePadding: margins(10px, 3px, 10px, 3px);
 msgServiceMargin: margins(10px, 10px, 10px, 2px);
+// Forwarded label, reply quote and reactions inside a bubble (tdesktop
+// history_view_reply.cpp / history_view_reactions.cpp metrics).
+msgForwardedFont: font(13px);
+msgReplyPadding: margins(10px, 3px, 8px, 4px);
+msgReplyBarWidth: 3px;
+msgReplyRadius: 5px;
+msgReplyNameFont: font(13px semibold);
+msgReplyTextFont: font(13px);
+msgReplySkip: 5px;
+msgReactionHeight: 26px;
+msgReactionPadding: margins(7px, 0px, 9px, 0px);
+msgReactionEmojiSkip: 4px;
+msgReactionSkip: 4px;
+msgReactionTop: 6px;
+msgReactionFont: font(12px semibold);
+historyQuickReactionSize: 36px;
+historyQuickReactionPadding: margins(8px, 6px, 8px, 6px);
+
 historyPaddingBottom: 8px;
 historyPaddingTop: 8px;
 historySentIcon: icon {{ "history_sent", historyOutIconFg, point(2px, 4px) }};
@@ -112,6 +130,28 @@ historySend: IconButton(defaultIconButton) {
 	rippleAreaSize: 40px;
 	ripple: defaultRippleAnimationBgOver;
 }
+
+// Reply / edit bar above the field (tdesktop historyReply*).
+historyReplyHeight: 48px;
+historyReplyLeft: 56px;
+historyReplyNameFont: font(14px semibold);
+historyReplyTextFont: font(14px);
+historyReplyIcon: icon {{ "menu/reply", historyReplyIconFg }};
+historyEditIcon: icon {{ "chat/input_edit", historyReplyIconFg }};
+historyReplyCancel: IconButton(defaultIconButton) {
+	width: 48px;
+	height: 48px;
+	icon: icon {{ "info/info_close", historyReplyCancelFg }};
+	iconOver: icon {{ "info/info_close", historyReplyCancelFgOver }};
+	rippleAreaPosition: point(4px, 4px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+menuIconReply: icon {{ "menu/reply", menuIconFg }};
+menuIconCopy: icon {{ "menu/copy", menuIconFg }};
+menuIconEdit: icon {{ "menu/edit", menuIconFg }};
+menuIconDelete: icon {{ "menu/delete", attentionButtonFg }};
+menuIconDeleteMe: icon {{ "menu/delete", menuIconFg }};
 
 historyEmoji: IconButton(historySend) {
 	width: 40px;

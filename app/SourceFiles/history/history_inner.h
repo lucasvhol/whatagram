@@ -8,12 +8,39 @@
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
 #include "ui/text/text.h"
+#include "ui/emoji_config.h"
+
+#include <QtCore/QTimer>
 
 namespace History {
+
+struct ContextRequest {
+	Bridge::Message message;
+	QPoint globalPosition;
+};
+
+struct ReactionClick {
+	QString id;
+	QString emoji;
+	bool mine = false;
+};
 
 class Inner final : public Ui::RpWidget {
 public:
 	Inner(QWidget *parent, bool group);
+
+	// Right click on a message.
+	[[nodiscard]] rpl::producer<ContextRequest> contextRequests() const;
+	// Click on a reaction pill (toggles ours).
+	[[nodiscard]] rpl::producer<ReactionClick> reactionClicks() const;
+	// Click on a quote: the quoted message id.
+	[[nodiscard]] rpl::producer<QString> quoteClicks() const;
+
+	[[nodiscard]] const Bridge::Message *find(const QString &id) const;
+	// Top of the message's bubble, if it is loaded.
+	[[nodiscard]] std::optional<int> bubbleTop(const QString &id) const;
+	// Briefly tints a message (after jumping to it).
+	void highlight(const QString &id);
 
 	// Replaces all items.
 	void setMessages(std::vector<Bridge::Message> messages);
@@ -21,6 +48,8 @@ public:
 	void prepend(std::vector<Bridge::Message> messages);
 	// Updates items with known ids and inserts new ones in order.
 	void upsert(std::vector<Bridge::Message> messages);
+	// Drops items (deleted for me).
+	void remove(const QStringList &ids);
 
 	[[nodiscard]] bool empty() const;
 	[[nodiscard]] std::optional<Bridge::Anchor> firstAnchor() const;
@@ -33,8 +62,20 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void contextMenuEvent(QContextMenuEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
 
 private:
+	struct Pill {
+		QString emojiText;
+		EmojiPtr emoji = nullptr;
+		QString count;
+		bool mine = false;
+		QRect rect; // relative to the bubble
+	};
 	struct Item {
 		Bridge::Message message;
 		Ui::Text::String text;
@@ -42,6 +83,13 @@ private:
 		QString time;
 		QString name;
 		int nameColor = 0;
+		// Quote of a reply.
+		QString quoteName;
+		QString quoteText;
+		int quoteColor = 0;
+		QRect quoteRect; // relative to the bubble
+		std::vector<Pill> pills;
+		int reactionsHeight = 0;
 		bool showDate = false;
 		bool showName = false;
 		bool attachedTop = false;
@@ -63,10 +111,30 @@ private:
 	void paintDate(QPainter &p, const Item &item) const;
 	[[nodiscard]] int infoWidth(const Item &item) const;
 	[[nodiscard]] int dateHeight() const;
+	[[nodiscard]] QRect bubbleRect(const Item &item) const;
+	void paintQuote(QPainter &p, const Item &item, QRect bubble) const;
+	void paintReactions(QPainter &p, const Item &item, QRect bubble) const;
+
+	// What is under the mouse.
+	struct Target {
+		int item = -1;
+		int pill = -1; // reaction pill index
+		bool quote = false;
+		explicit operator bool() const { return item >= 0; }
+		friend bool operator==(const Target &, const Target &) = default;
+	};
+	[[nodiscard]] Target targetAt(QPoint point) const;
+	[[nodiscard]] int itemIndexAt(int y) const;
 
 	const bool _group;
 	int _minHeight = 0;
 	std::vector<Item> _items;
+	Target _pressed;
+	QString _highlighted;
+	QTimer _highlightTimer;
+	rpl::event_stream<ContextRequest> _contextRequests;
+	rpl::event_stream<ReactionClick> _reactionClicks;
+	rpl::event_stream<QString> _quoteClicks;
 };
 
 } // namespace History
