@@ -302,6 +302,19 @@ fn main() -> anyhow::Result<()> {
         b.set_archived(people[6].0, true)?;
         b.add_unread(people[6].0, 1)?;
         b.set_muted(people[3].0, -1)?;
+        // A message of ours that could not be sent (red mark, "Retry").
+        b.upsert_message(&NewMessage {
+            chat: people[3].0,
+            id: "KJ_FAIL",
+            sender: me,
+            from_me: true,
+            ts: now - 5,
+            kind: kind::TEXT,
+            text: Some("This one did not go through"),
+            status: status::PENDING,
+            ..Default::default()
+        })?;
+        b.advance_status(people[3].0, "KJ_FAIL", status::FAILED)?;
         // An unsent draft in Alan's chat (shown as "Draft:" in the list).
         b.set_draft(people[2].0, "Shall we meet at *5 pm*?", None, now)?;
         Ok(())

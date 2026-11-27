@@ -493,7 +493,13 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 	const auto id = message.id;
 	const auto revoked = (message.kind == Bridge::Kind::Revoked);
 	const auto pending = (message.fromMe && message.status <= Bridge::Status::Pending);
+	const auto failed = (message.fromMe && message.status == Bridge::Status::Failed);
 	const auto age = QDateTime::currentSecsSinceEpoch() - message.ts;
+	if (failed) {
+		_menu->addAction(u"Retry"_q, [=] {
+			_core->retry(chat, id);
+		}, &st::menuIconRetry);
+	}
 	if (!revoked && !pending) {
 		const auto mine = [&] {
 			for (const auto &r : message.reactions) {

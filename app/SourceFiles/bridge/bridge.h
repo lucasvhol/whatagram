@@ -207,6 +207,7 @@ public:
 	void fetchChatInfo(const QString &chat);
 	[[nodiscard]] std::vector<Contact> contacts() const;
 	void setDraft(const QString &chat, const QString &text, const QString &replyTo);
+	void retry(const QString &chat, const QString &id);
 	[[nodiscard]] Draft draft(const QString &chat) const;
 	void checkNumber(const QString &phone);
 	[[nodiscard]] rpl::producer<NumberCheck> numberChecked() const;

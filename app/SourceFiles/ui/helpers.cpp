@@ -138,6 +138,19 @@ void ForgetUserpic(const QString &jid) {
 	}
 }
 
+void PaintSendFailed(QPainter &p, int x, int y, int size) {
+	PainterHighQualityEnabler hq(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::attentionButtonFg);
+	p.drawEllipse(x, y, size, size);
+	auto font = st::semiboldFont->f;
+	font.setPixelSize(std::max(size - 4, 6));
+	font.setBold(true);
+	p.setFont(font);
+	p.setPen(st::windowFgActive);
+	p.drawText(QRect(x, y, size, size), Qt::AlignCenter, u"!"_q);
+}
+
 void PaintInitialsUserpic(
 		QPainter &p,
 		int x,

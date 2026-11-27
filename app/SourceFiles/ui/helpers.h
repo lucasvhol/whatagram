@@ -28,6 +28,9 @@ void ForgetUserpic(const QString &jid);
 
 // The contact's or group's picture when there is one, else the initials
 // circle (tdesktop draws Ui::EmptyUserpic the same way).
+// A red circle with '!' for a message that could not be sent.
+void PaintSendFailed(QPainter &p, int x, int y, int size);
+
 void PaintInitialsUserpic(
 	QPainter &p,
 	int x,

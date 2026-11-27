@@ -1085,6 +1085,15 @@ impl Batch<'_> {
     /// Moves a message's delivery status forward (never backward). Returns
     /// whether a row changed. A receipt for a message not stored yet (e.g.
     /// one sent from the phone, still in flight to us) waits for it.
+    /// Puts a failed message of ours back in the outbox.
+    pub fn requeue_failed(&self, chat: &str, id: &str) -> Result<bool> {
+        let n = self
+            .tx
+            .prepare_cached("UPDATE messages SET status = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND status = ?4")?
+            .execute(params![chat, id, status::PENDING, status::FAILED])?;
+        Ok(n > 0)
+    }
+
     pub fn advance_status(&self, chat: &str, id: &str, new_status: i64) -> Result<bool> {
         let n = self
             .tx
@@ -1964,6 +1973,23 @@ mod tests {
         assert_eq!((f.text.as_deref(), f.sender.as_str(), f.edited), (Some("real text"), ALICE, false));
         let i = Reader::open(&path, &key(18)).unwrap().integrity().unwrap();
         assert_eq!(i.violations(), 0, "{i:?}");
+    }
+
+    #[test]
+    fn failed_messages_can_be_requeued() {
+        let (_d, path, mut store) = open_tmp(25);
+        let mine = NewMessage { from_me: true, status: status::PENDING, ..msg("c", "m", 1, "hi") };
+        store
+            .batch(|b| {
+                b.upsert_message(&mine)?;
+                assert!(b.advance_status("c", "m", status::FAILED)?);
+                assert!(b.requeue_failed("c", "m")?);
+                assert!(!b.requeue_failed("c", "m")?, "only failed messages are requeued");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(row(&path, 25, "c", "m").status, status::PENDING);
+        assert_eq!(store.outbox().unwrap().len(), 1);
     }
 
     #[test]

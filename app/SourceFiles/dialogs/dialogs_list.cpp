@@ -238,7 +238,11 @@ void List::paintRow(
 		top + st::dialogsNameTop + st::dialogsDateFont->ascent,
 		date);
 	auto nameRight = right - dateWidth - st::dialogsDateSkip;
-	if (chat.lastFromMe && chat.lastKind >= 0) {
+	if (chat.lastFromMe && chat.lastKind >= 0 && chat.lastStatus == Bridge::Status::Failed) {
+		const auto size = st::dialogsDateFont->height;
+		nameRight -= size + st::dialogsDateSkip;
+		Ui::Telezap::PaintSendFailed(p, nameRight, top + st::dialogsNameTop, size);
+	} else if (chat.lastFromMe && chat.lastKind >= 0) {
 		const style::icon *icon = nullptr;
 		if (chat.lastStatus <= Bridge::Status::Pending) {
 			icon = active ? &st::dialogsSendingIconActive : &st::dialogsSendingIcon;

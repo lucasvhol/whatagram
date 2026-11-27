@@ -186,6 +186,8 @@ mod ffi {
         fn recent_stickers(self: &Core) -> Result<Vec<StickerDto>>;
         /// People to start a new chat with (address book and push names).
         fn contacts(self: &Core) -> Result<Vec<ContactDto>>;
+        /// Send a failed message of ours again.
+        fn retry(self: &Core, chat: &str, id: &str);
         /// Save (empty text and reply: remove) the chat's unsent text.
         fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str);
         /// [text, reply_to] of the chat's draft, or empty.
@@ -642,6 +644,10 @@ impl Core {
         self.with_reader(|r| {
             Ok(r.contacts()?.into_iter().map(|(jid, name)| ContactDto { jid, name }).collect())
         })
+    }
+
+    fn retry(&self, chat: &str, id: &str) {
+        self.command(Command::Retry { chat: chat.to_owned(), id: id.to_owned() });
     }
 
     fn set_draft(&self, chat: &str, text: &str, reply_to: &str) {

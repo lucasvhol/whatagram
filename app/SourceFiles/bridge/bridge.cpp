@@ -207,6 +207,12 @@ rpl::producer<QString> Core::pictureChanged() const {
 	return _pictureChanged.events();
 }
 
+void Core::retry(const QString &chat, const QString &id) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->retry(R(c), R(i));
+}
+
 void Core::setDraft(const QString &chat, const QString &text, const QString &replyTo) {
 	const auto c = chat.toUtf8();
 	const auto t = text.toUtf8();

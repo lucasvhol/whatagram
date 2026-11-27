@@ -228,6 +228,7 @@ dialogsBack: IconButton(defaultIconButton) {
 	ripple: defaultRippleAnimationBgOver;
 }
 menuIconReply: icon {{ "menu/reply", menuIconFg }};
+menuIconRetry: icon {{ "menu/send", menuIconFg }};
 menuIconCopy: icon {{ "menu/copy", menuIconFg }};
 menuIconEdit: icon {{ "menu/edit", menuIconFg }};
 menuIconDelete: icon {{ "menu/delete", attentionButtonFg }};

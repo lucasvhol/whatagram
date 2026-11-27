@@ -107,6 +107,8 @@ pub enum Command {
     DeleteForMe { chat: String, id: String },
     /// Set our reaction; an empty emoji removes it.
     React { chat: String, id: String, emoji: String },
+    /// Send a failed message of ours again.
+    Retry { chat: String, id: String },
     /// Save (or, when empty, drop) the chat's unsent text.
     SetDraft { chat: String, text: String, reply_to: Option<String> },
     /// Is this phone number on WhatsApp? (NumberChecked follows.)
@@ -1488,6 +1490,14 @@ impl Worker {
                 });
             }
             Command::SendMedia(media) => self.send_media(*media)?,
+            Command::Retry { chat, id } => {
+                if self.store.batch(|b| b.requeue_failed(&chat, &id))? {
+                    self.attempts.remove(&id);
+                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                    self.emit(Event::ChatsChanged);
+                    self.flush_outbox()?;
+                }
+            }
             Command::SetDraft { chat, text, reply_to } => {
                 let changed = self.store.batch(|b| b.set_draft(&chat, &text, reply_to.as_deref(), now_secs()))?;
                 if changed {

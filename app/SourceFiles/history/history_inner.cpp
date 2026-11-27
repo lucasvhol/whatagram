@@ -724,7 +724,12 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	const auto right = rect.right() + 1 - padding.right();
 	const auto infoBaseline = rect.bottom() + 1 - padding.bottom() - st::msgDateFont->descent;
 	auto timeRight = right;
-	if (out) {
+	if (out && item.message.status == Bridge::Status::Failed) {
+		const auto size = st::msgDateFont->height;
+		const auto iconLeft = right - size;
+		Ui::Telezap::PaintSendFailed(p, iconLeft, infoBaseline - st::msgDateFont->ascent, size);
+		timeRight = iconLeft - st::msgDateDelta.x();
+	} else if (out) {
 		const auto status = item.message.status;
 		const style::icon &icon = (status <= Bridge::Status::Pending)
 			? st::historySendingIcon
@@ -937,14 +942,22 @@ void Inner::paintInfoOver(QPainter &p, const Item &item, QRect media) const {
 	p.setFont(st::msgDateFont);
 	p.setPen(Qt::white);
 	p.drawText(pill.x() + pad.left(), pill.y() + pad.top() + st::msgDateFont->ascent, item.time);
-	if (out) {
+	if (out && item.message.status == Bridge::Status::Failed) {
+		const auto size = st::msgDateFont->height;
+		Ui::Telezap::PaintSendFailed(p, pill.right() + 1 - pad.right() - size, pill.y() + pad.top(), size);
+	} else if (out) {
+		// Over media every tick is white; "read" gets a light blue tint so
+		// it stays distinguishable from "delivered".
 		const auto status = item.message.status;
 		const style::icon &icon = (status <= Bridge::Status::Pending)
 			? st::historySendingIcon
 			: (status == Bridge::Status::Sent)
 			? st::historySentIcon
 			: st::historyReceivedIcon;
-		icon.paint(p, pill.right() + 1 - pad.right() - st::historyReceivedIcon.width(), pill.y() + pad.top(), width(), st::windowFgActive->c);
+		const auto color = (status == Bridge::Status::Read)
+			? QColor(0x9c, 0xd8, 0xff)
+			: st::windowFgActive->c;
+		icon.paint(p, pill.right() + 1 - pad.right() - st::historyReceivedIcon.width(), pill.y() + pad.top(), width(), color);
 	}
 }
 
