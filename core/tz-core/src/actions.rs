@@ -1,0 +1,77 @@
+//! Durable user actions (edits, reactions, deletes, chat state).
+//!
+//! Each action is saved in the archive's `actions` table before anything is
+//! sent, so it survives going offline and restarts. The worker replays the
+//! queue in order when connected, retrying with backoff; an action the
+//! server keeps refusing is dropped and its optimistic local change undone.
+
+use serde::{Deserialize, Serialize};
+
+/// Attempts before an action counts as refused.
+pub const MAX_ATTEMPTS: i64 = 5;
+
+/// What to do on the server, plus what is needed to undo the local,
+/// optimistic change if the server refuses. The chat and message id live
+/// in the queue row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Action {
+    /// Edit one of our text messages; `old` is the text before.
+    Edit { text: String, old: Option<String> },
+    /// Set (empty: remove) our reaction; `old` is our previous one.
+    React { emoji: String, old: String, sender: Option<String>, from_me: bool },
+    /// Delete for everyone. Applied locally once the server accepts it,
+    /// since it cannot be undone.
+    Revoke { author: String, any_author: bool, sender: Option<String>, from_me: bool },
+    /// Tell our other devices about a local delete (already applied).
+    DeleteForMe { sender: Option<String>, from_me: bool, ts: i64 },
+    Pin { pinned: bool, was: i64 },
+    /// `until`: unix seconds, -1 always, 0 unmuted.
+    Mute { until: i64, was: i64 },
+    Archive { archived: bool, was: bool },
+}
+
+impl Action {
+    /// For the error shown when the server refuses: "Could not {what}".
+    pub fn what(&self) -> &'static str {
+        match self {
+            Action::Edit { .. } => "edit the message",
+            Action::React { .. } => "react",
+            Action::Revoke { .. } => "delete the message",
+            Action::DeleteForMe { .. } => "delete the message on your other devices",
+            Action::Pin { .. } => "pin the chat",
+            Action::Mute { .. } => "change notifications",
+            Action::Archive { .. } => "archive the chat",
+        }
+    }
+
+    pub fn encode(&self) -> String {
+        serde_json::to_string(self).expect("actions serialize")
+    }
+
+    pub fn decode(payload: &str) -> Option<Self> {
+        serde_json::from_str(payload).ok()
+    }
+}
+
+/// Seconds to wait before attempt `attempts + 1` (2, 4, 8, 16 s).
+pub fn backoff_secs(attempts: i64) -> u64 {
+    1u64 << attempts.clamp(1, 4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_round_trips_and_unknown_is_rejected() {
+        let action = Action::React { emoji: "👍".into(), old: String::new(), sender: None, from_me: true };
+        assert_eq!(Action::decode(&action.encode()), Some(action));
+        assert_eq!(Action::decode(r#"{"op":"teleport"}"#), None);
+    }
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        assert_eq!((backoff_secs(1), backoff_secs(2), backoff_secs(4), backoff_secs(9)), (2, 4, 16, 16));
+    }
+}

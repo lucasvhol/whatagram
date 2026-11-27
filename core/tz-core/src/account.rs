@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use whatsapp_rust::prelude::*;
@@ -24,6 +24,7 @@ use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 use whatsapp_rust::{EditRequest, MessageId, MessageRef, PresencePolicy, SendOptions, Server};
 
+use crate::actions::{self, Action};
 use crate::content::{self, Classified};
 use crate::media::{self, MediaCache};
 use crate::store::{self, NewMessage, Reader, Store, StoreKey, chat_kind, status};
@@ -210,8 +211,6 @@ enum Input {
     BotReady(Result<(Arc<Client>, BotHandle), String>),
     /// Re-send whatever is in the outbox and not in flight.
     FlushOutbox,
-    /// The server accepted an action; apply it locally.
-    Applied(Applied),
     Downloaded { chat: String, id: String, name: String, error: Option<String> },
     Uploaded { chat: String, id: String, message: Box<wa::Message> },
     UploadFailed { chat: String, id: String, error: String },
@@ -225,11 +224,14 @@ enum Input {
     },
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
-    ActionFailed(String),
     /// An event produced off the worker thread, emitted in order.
     Emit(Event),
     /// Time to delete disappearing messages whose time is up.
     PurgeExpired,
+    /// Send the next queued user action, if any.
+    PumpActions,
+    /// The server answered a queued user action.
+    ActionDone { seq: i64, chat: String, target: String, action: Action, error: Option<String> },
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
 }
@@ -321,6 +323,10 @@ struct Worker {
     in_flight: HashSet<String>,
     /// Failed send attempts per message id (this run only).
     attempts: HashMap<String, u32>,
+    /// The queued user action being sent (its sequence number).
+    action_in_flight: Option<i64>,
+    /// After a failure the queue waits before trying again.
+    action_backoff_until: Option<Instant>,
     /// Chats read while offline: their receipts go out once connected.
     pending_reads: BTreeSet<String>,
     connected: bool,
@@ -417,6 +423,54 @@ fn forwarded_copy(info: &store::MessageInfo) -> wa::Message {
     message
 }
 
+/// Performs a queued user action on the server.
+async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) -> Result<(), String> {
+    let jid: Jid = chat.parse().map_err(|e| format!("bad chat id: {e:?}"))?;
+    let id = || target.parse::<MessageId>().map_err(|e| format!("bad message id: {e:?}"));
+    // MessageRef borrows the sender, so each message action parses it here.
+    let sender_jid = |sender: &Option<String>| sender.as_ref().and_then(|s| s.parse::<Jid>().ok());
+    let actions = client.chat_actions();
+    match action {
+        Action::Edit { text, .. } => {
+            let mut content = wa::Message::default();
+            content.conversation = Some(text.clone());
+            let target = MessageRef::new(&jid, id()?, None, true).map_err(|e| format!("{e}"))?;
+            client.edit_message(EditRequest::new(target, content)).await.map(|_| ()).map_err(|e| format!("{e}"))
+        }
+        Action::React { emoji, sender, from_me, .. } => {
+            let sender = sender_jid(sender);
+            let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
+            client.send_reaction(&target, emoji).await.map(|_| ()).map_err(|e| format!("{e}"))
+        }
+        Action::Revoke { sender, from_me, .. } => {
+            let sender = sender_jid(sender);
+            let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
+            client.revoke_message(&target).await.map(|_| ()).map_err(|e| format!("{e}"))
+        }
+        Action::DeleteForMe { sender, from_me, ts } => {
+            let sender = sender_jid(sender);
+            let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
+            actions.delete_message_for_me(&target, true, Some(*ts)).await.map_err(|e| format!("{e:?}"))
+        }
+        Action::Pin { pinned, .. } => if *pinned { actions.pin_chat(&jid).await } else { actions.unpin_chat(&jid).await }
+            .map_err(|e| format!("{e:?}")),
+        Action::Mute { until, .. } => match *until {
+            0 => actions.unmute_chat(&jid).await,
+            u if u < 0 => actions.mute_chat(&jid).await,
+            u => actions.mute_chat_until(&jid, u * 1000).await,
+        }
+        .map_err(|e| format!("{e:?}")),
+        Action::Archive { archived, .. } => {
+            if *archived { actions.archive_chat(&jid, None).await } else { actions.unarchive_chat(&jid, None).await }
+                .map_err(|e| format!("{e:?}"))
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
 /// The message stamped with a disappearing-messages timer.
 fn with_expiration(mut message: wa::Message, secs: u32) -> wa::Message {
     use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
@@ -507,6 +561,8 @@ impl Worker {
             awaiting_ack: HashMap::new(),
             in_flight: HashSet::new(),
             attempts: HashMap::new(),
+            action_in_flight: None,
+            action_backoff_until: None,
             pending_reads: BTreeSet::new(),
             connected: false,
             active: false,
@@ -551,12 +607,6 @@ impl Worker {
                     self.bot = Some(bot);
                 }
                 Input::BotReady(Err(e)) => self.emit(Event::Link(LinkState::Failed(e))),
-                Input::Applied(applied) => {
-                    if let Err(e) = self.apply(applied) {
-                        log::warn!("applying an action failed: {e:#}");
-                    }
-                }
-                Input::ActionFailed(message) => self.emit(Event::Error(message)),
                 Input::Uploaded { chat, id, message } => {
                     self.uploading.remove(&id);
                     use whatsapp_rust::waproto::buffa::Message as _;
@@ -621,6 +671,10 @@ impl Worker {
                     if let Err(e) = self.flush_outbox() {
                         log::warn!("outbox flush failed: {e:#}");
                     }
+                }
+                Input::PumpActions => self.pump_actions(),
+                Input::ActionDone { seq, chat, target, action, error } => {
+                    self.action_done(seq, chat, target, action, error);
                 }
                 Input::PurgeExpired => {
                     if let Err(e) = self.purge_expired() {
@@ -843,6 +897,8 @@ impl Worker {
                     self.command(Command::MarkRead { chat })?;
                 }
                 self.flush_outbox()?;
+                self.action_backoff_until = None;
+                self.pump_actions();
                 self.pump_pictures();
             }
             E::Disconnected(_) => {
@@ -1358,44 +1414,20 @@ impl Worker {
                 if text.is_empty() || info.text.as_deref() == Some(text.as_str()) {
                     return Ok(());
                 }
-                let (client, jid, message_id) = self.action_target(&chat, &id)?;
-                let tx = self.tx.clone();
-                self.runtime.spawn(async move {
-                    let mut content = wa::Message::default();
-                    content.conversation = Some(text.clone());
-                    let result = match MessageRef::new(&jid, message_id, None, true) {
-                        Ok(target) => client.edit_message(EditRequest::new(target, content)).await.map(|_| ()),
-                        Err(e) => Err(e.into()),
-                    };
-                    let _ = tx.send(match result {
-                        Ok(()) => Input::Applied(Applied::Edit { chat, id, text }),
-                        Err(e) => Input::ActionFailed(format!("Could not edit the message: {e}")),
-                    });
-                });
+                self.queue_action(chat, id, Action::Edit { text, old: info.text })?;
             }
             Command::Revoke { chat, id } => {
                 let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
                 if info.revoked {
                     return Ok(());
                 }
-                let (client, jid, message_id) = self.action_target(&chat, &id)?;
-                let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
-                let tx = self.tx.clone();
-                self.runtime.spawn(async move {
-                    let result = match MessageRef::new(&jid, message_id, sender.as_ref(), info.from_me) {
-                        Ok(target) => client.revoke_message(&target).await.map(|_| ()),
-                        Err(e) => Err(e.into()),
-                    };
-                    let _ = tx.send(match result {
-                        Ok(()) => Input::Applied(Applied::Revoke {
-                            chat,
-                            id,
-                            author: info.sender,
-                            any_author: !info.from_me,
-                        }),
-                        Err(e) => Input::ActionFailed(format!("Could not delete the message: {e}")),
-                    });
-                });
+                let sender = (!info.from_me).then(|| info.sender.clone());
+                self.queue_action(chat, id, Action::Revoke {
+                    any_author: !info.from_me,
+                    author: info.sender,
+                    sender,
+                    from_me: info.from_me,
+                })?;
             }
             Command::DeleteForMe { chat, id } => {
                 let info = self.store.message_info(&chat, &id)?;
@@ -1404,36 +1436,19 @@ impl Worker {
                     self.emit(Event::ChatsChanged);
                 }
                 // Tell our other devices; the local delete stands either way.
-                let (Some(info), Ok((client, jid, message_id))) = (info, self.action_target(&chat, &id)) else {
-                    return Ok(());
-                };
-                let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
-                self.runtime.spawn(async move {
-                    let Ok(target) = MessageRef::new(&jid, message_id, sender.as_ref(), info.from_me) else { return };
-                    if let Err(e) = client.chat_actions().delete_message_for_me(&target, true, Some(info.ts)).await {
-                        log::warn!("delete-for-me sync failed: {e:?}");
-                    }
-                });
+                if let Some(info) = info {
+                    let sender = (!info.from_me).then(|| info.sender.clone());
+                    self.queue_action(chat, id, Action::DeleteForMe { sender, from_me: info.from_me, ts: info.ts })?;
+                }
             }
             Command::React { chat, id, emoji } => {
                 let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
-                let (client, jid, message_id) = self.action_target(&chat, &id)?;
-                let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
-                let tx = self.tx.clone();
-                self.runtime.spawn(async move {
-                    let result = match MessageRef::new(&jid, message_id, sender.as_ref(), info.from_me) {
-                        Ok(target) => client.send_reaction(&target, &emoji).await.map(|_| ()),
-                        Err(e) => Err(e.into()),
-                    };
-                    let ts_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(0);
-                    let _ = tx.send(match result {
-                        Ok(()) => Input::Applied(Applied::React { chat, id, emoji, ts_ms }),
-                        Err(e) => Input::ActionFailed(format!("Could not react: {e}")),
-                    });
-                });
+                let old = self.store.reaction_of(&chat, &id, &self.me())?;
+                if old == emoji {
+                    return Ok(());
+                }
+                let sender = (!info.from_me).then(|| info.sender.clone());
+                self.queue_action(chat, id, Action::React { emoji, old, sender, from_me: info.from_me })?;
             }
             Command::MarkRead { chat } => {
                 let pending = self.store.unread_incoming(&chat, 200)?;
@@ -1700,40 +1715,15 @@ impl Worker {
             }
             Command::Pin { chat, pinned } => {
                 let (was, _, _) = self.store.chat_state(&chat)?.unwrap_or_default();
-                let revert = Applied::Pin { chat: chat.clone(), pinned_at: was };
-                self.chat_action(chat.clone(), move |client, jid| {
-                    Box::pin(async move {
-                        let actions = client.chat_actions();
-                        if pinned { actions.pin_chat(&jid).await } else { actions.unpin_chat(&jid).await }
-                            .map_err(|e| format!("{e:?}"))
-                    })
-                }, Applied::Pin { chat, pinned_at: if pinned { now_secs() } else { 0 } }, revert, "pin the chat")?;
+                self.queue_action(chat, String::new(), Action::Pin { pinned, was })?;
             }
             Command::Mute { chat, until } => {
                 let (_, was, _) = self.store.chat_state(&chat)?.unwrap_or_default();
-                let revert = Applied::Mute { chat: chat.clone(), until: was };
-                self.chat_action(chat.clone(), move |client, jid| {
-                    Box::pin(async move {
-                        let actions = client.chat_actions();
-                        match until {
-                            0 => actions.unmute_chat(&jid).await,
-                            u if u < 0 => actions.mute_chat(&jid).await,
-                            u => actions.mute_chat_until(&jid, u * 1000).await,
-                        }
-                        .map_err(|e| format!("{e:?}"))
-                    })
-                }, Applied::Mute { chat, until }, revert, "change notifications")?;
+                self.queue_action(chat, String::new(), Action::Mute { until, was })?;
             }
             Command::Archive { chat, archived } => {
                 let (_, _, was) = self.store.chat_state(&chat)?.unwrap_or_default();
-                let revert = Applied::Archive { chat: chat.clone(), archived: was };
-                self.chat_action(chat.clone(), move |client, jid| {
-                    Box::pin(async move {
-                        let actions = client.chat_actions();
-                        if archived { actions.archive_chat(&jid, None).await } else { actions.unarchive_chat(&jid, None).await }
-                            .map_err(|e| format!("{e:?}"))
-                    })
-                }, Applied::Archive { chat, archived }, revert, "archive the chat")?;
+                self.queue_action(chat, String::new(), Action::Archive { archived, was })?;
             }
             Command::SetActive(active) => {
                 if self.active != active {
@@ -1750,37 +1740,98 @@ impl Worker {
         Ok(())
     }
 
-    /// Runs an app-state chat action (pin, mute, archive). App-state writes
-    /// take a round trip or two, so the change shows at once and is undone
-    /// (with an error) if the server refuses it.
-    fn chat_action(
-        &mut self,
-        chat: String,
-        action: impl FnOnce(
-                Arc<Client>,
-                Jid,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
-            + Send
-            + 'static,
-        applied: Applied,
-        revert: Applied,
-        what: &'static str,
-    ) -> Result<()> {
-        let client = self
-            .client
-            .clone()
-            .filter(|_| self.connected)
-            .ok_or_else(|| anyhow!("Not connected. Try again when the connection is back."))?;
-        let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-        self.apply(applied)?;
+    /// Applies a user action locally at once (where it can be undone) and
+    /// queues it for the server; see actions.rs.
+    fn queue_action(&mut self, chat: String, target: String, action: Action) -> Result<()> {
+        self.apply_action(&chat, &target, &action, false)?;
+        self.store.batch(|b| b.enqueue_action(&chat, &target, &action.encode(), now_secs()))?;
+        self.pump_actions();
+        Ok(())
+    }
+
+    /// The local side of an action: its optimistic change, or (with
+    /// `undo`) putting things back after the server refused it.
+    fn apply_action(&mut self, chat: &str, target: &str, action: &Action, undo: bool) -> Result<()> {
+        let (chat, id) = (chat.to_owned(), target.to_owned());
+        let applied = match (action, undo) {
+            (Action::Edit { text, .. }, false) => Some(Applied::Edit { chat, id, text: text.clone() }),
+            (Action::Edit { old: Some(old), .. }, true) => Some(Applied::Edit { chat, id, text: old.clone() }),
+            (Action::React { emoji, .. }, false) => Some(Applied::React { chat, id, emoji: emoji.clone(), ts_ms: now_ms() }),
+            (Action::React { old, .. }, true) => Some(Applied::React { chat, id, emoji: old.clone(), ts_ms: now_ms() }),
+            (Action::Pin { pinned, .. }, false) => {
+                Some(Applied::Pin { chat, pinned_at: if *pinned { now_secs() } else { 0 } })
+            }
+            (Action::Pin { was, .. }, true) => Some(Applied::Pin { chat, pinned_at: *was }),
+            (Action::Mute { until, .. }, false) => Some(Applied::Mute { chat, until: *until }),
+            (Action::Mute { was, .. }, true) => Some(Applied::Mute { chat, until: *was }),
+            (Action::Archive { archived, .. }, false) => Some(Applied::Archive { chat, archived: *archived }),
+            (Action::Archive { was, .. }, true) => Some(Applied::Archive { chat, archived: *was }),
+            // A revoke shows once accepted; a delete-for-me is already done.
+            _ => None,
+        };
+        match applied {
+            Some(applied) => self.apply(applied),
+            None => Ok(()),
+        }
+    }
+
+    /// Sends the oldest queued action when connected (one at a time, so
+    /// e.g. a reaction and its removal reach the server in order).
+    fn pump_actions(&mut self) {
+        if self.action_in_flight.is_some() || self.action_backoff_until.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let row = match self.store.next_action() {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(e) => {
+                log::warn!("reading queued actions failed: {e:#}");
+                return;
+            }
+        };
+        let Some(action) = Action::decode(&row.payload) else {
+            log::warn!("dropping an unreadable queued action");
+            let _ = self.store.batch(|b| b.finish_action(row.seq));
+            return self.pump_actions();
+        };
+        self.action_in_flight = Some(row.seq);
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
-            if let Err(e) = action(client, jid).await {
-                let _ = tx.send(Input::Applied(revert));
-                let _ = tx.send(Input::ActionFailed(format!("Could not {what}: {e}")));
-            }
+            let error = run_action(&client, &row.chat, &row.target, &action).await.err();
+            let _ = tx.send(Input::ActionDone { seq: row.seq, chat: row.chat, target: row.target, action, error });
         });
-        Ok(())
+    }
+
+    fn action_done(&mut self, seq: i64, chat: String, target: String, action: Action, error: Option<String>) {
+        self.action_in_flight = None;
+        let Some(error) = error else {
+            let _ = self.store.batch(|b| b.finish_action(seq));
+            if let Action::Revoke { author, any_author, .. } = action
+                && let Err(e) = self.apply(Applied::Revoke { chat, id: target, author, any_author })
+            {
+                log::warn!("applying a delete failed: {e:#}");
+            }
+            return self.pump_actions();
+        };
+        let attempts = self.store.batch(|b| b.retry_action(seq)).unwrap_or(actions::MAX_ATTEMPTS);
+        log::warn!("queued action failed (attempt {attempts}): {error}");
+        if attempts >= actions::MAX_ATTEMPTS {
+            // The server keeps refusing: give up and undo the local change.
+            let _ = self.store.batch(|b| b.finish_action(seq));
+            if let Err(e) = self.apply_action(&chat, &target, &action, true) {
+                log::warn!("undoing a refused action failed: {e:#}");
+            }
+            self.emit(Event::Error(format!("Could not {}: {error}", action.what())));
+            return self.pump_actions();
+        }
+        let delay = Duration::from_secs(actions::backoff_secs(attempts));
+        self.action_backoff_until = Some(Instant::now() + delay);
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = tx.send(Input::PumpActions);
+        });
     }
 
     fn chat_muted(&self, chat: &str) -> bool {
@@ -1791,17 +1842,6 @@ impl Worker {
     }
 
     /// A connected client and the typed address of a message to act on.
-    fn action_target(&self, chat: &str, id: &str) -> Result<(Arc<Client>, Jid, MessageId)> {
-        let client = self
-            .client
-            .clone()
-            .filter(|_| self.connected)
-            .ok_or_else(|| anyhow!("Not connected. Try again when the connection is back."))?;
-        let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-        let message_id = id.parse::<MessageId>().map_err(|e| anyhow!("bad message id: {e:?}"))?;
-        Ok((client, jid, message_id))
-    }
-
     fn own_text(&self, chat: &str, id: &str) -> Result<store::MessageInfo> {
         let info = self.store.message_info(chat, id)?.ok_or_else(|| anyhow!("message not found"))?;
         if !info.from_me || info.revoked || info.kind != content::kind::TEXT {

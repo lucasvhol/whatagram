@@ -1977,6 +1977,8 @@ dependencies = [
  "log",
  "rand 0.9.5",
  "rusqlite",
+ "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "tokio",

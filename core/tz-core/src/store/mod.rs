@@ -254,6 +254,17 @@ CREATE TABLE IF NOT EXISTS contacts (
     full_name  TEXT
 );
 
+-- User actions waiting for the server (edits, reactions, chat state...),
+-- replayed in order when connected. See actions.rs.
+CREATE TABLE IF NOT EXISTS actions (
+    seq      INTEGER PRIMARY KEY,
+    chat     TEXT NOT NULL,
+    target   TEXT NOT NULL DEFAULT '',        -- message id, or '' for chat actions
+    payload  TEXT NOT NULL,                   -- actions::Action as JSON
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created  INTEGER NOT NULL
+);
+
 -- Unsent text per chat (v8), like tdesktop's cloud drafts but local.
 CREATE TABLE IF NOT EXISTS drafts (
     chat     TEXT PRIMARY KEY,
@@ -283,6 +294,16 @@ pub mod status {
     pub const DELIVERED: i64 = 3; // recipient device ack
     pub const READ: i64 = 4; // read receipt
     pub const FAILED: i64 = -1;
+}
+
+/// A queued user action (see actions.rs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionRow {
+    pub seq: i64,
+    pub chat: String,
+    pub target: String,
+    pub payload: String,
+    pub attempts: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -616,6 +637,31 @@ impl Store {
     }
 
     /// Our messages not acked by the server yet, oldest first.
+    /// The oldest queued user action.
+    pub fn next_action(&self) -> Result<Option<ActionRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT seq, chat, target, payload, attempts FROM actions ORDER BY seq LIMIT 1",
+                [],
+                |r| Ok(ActionRow { seq: r.get(0)?, chat: r.get(1)?, target: r.get(2)?, payload: r.get(3)?, attempts: r.get(4)? }),
+            )
+            .optional()?)
+    }
+
+    /// `sender`'s current reaction to a message ("" if none).
+    pub fn reaction_of(&self, chat: &str, id: &str, sender: &str) -> Result<String> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT emoji FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND sender = ?3",
+                params![chat, id, sender],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
     pub fn chat_ephemeral(&self, chat: &str) -> Result<i64> {
         Ok(self
             .conn
@@ -1085,6 +1131,31 @@ impl Batch<'_> {
     /// Moves a message's delivery status forward (never backward). Returns
     /// whether a row changed. A receipt for a message not stored yet (e.g.
     /// one sent from the phone, still in flight to us) waits for it.
+    /// Queues a user action for the server; returns its sequence number.
+    pub fn enqueue_action(&self, chat: &str, target: &str, payload: &str, now: i64) -> Result<i64> {
+        self.tx
+            .prepare_cached("INSERT INTO actions (chat, target, payload, created) VALUES (?1, ?2, ?3, ?4)")?
+            .execute(params![chat, target, payload, now])?;
+        Ok(self.tx.last_insert_rowid())
+    }
+
+    /// The action is done (accepted, or given up).
+    pub fn finish_action(&self, seq: i64) -> Result<()> {
+        self.tx.prepare_cached("DELETE FROM actions WHERE seq = ?1")?.execute([seq])?;
+        Ok(())
+    }
+
+    /// Counts a failed attempt; returns the attempts so far.
+    pub fn retry_action(&self, seq: i64) -> Result<i64> {
+        self.tx.prepare_cached("UPDATE actions SET attempts = attempts + 1 WHERE seq = ?1")?.execute([seq])?;
+        Ok(self
+            .tx
+            .prepare_cached("SELECT attempts FROM actions WHERE seq = ?1")?
+            .query_row([seq], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0))
+    }
+
     /// Puts a failed message of ours back in the outbox.
     pub fn requeue_failed(&self, chat: &str, id: &str) -> Result<bool> {
         let n = self
@@ -1973,6 +2044,27 @@ mod tests {
         assert_eq!((f.text.as_deref(), f.sender.as_str(), f.edited), (Some("real text"), ALICE, false));
         let i = Reader::open(&path, &key(18)).unwrap().integrity().unwrap();
         assert_eq!(i.violations(), 0, "{i:?}");
+    }
+
+    #[test]
+    fn actions_replay_in_order_and_count_attempts() {
+        let (_d, path, mut store) = open_tmp(26);
+        let (first, second) = store
+            .batch(|b| Ok((b.enqueue_action("c", "m1", "{a}", 1)?, b.enqueue_action("c", "", "{b}", 2)?)))
+            .unwrap();
+        assert!(first < second);
+        assert_eq!(store.next_action().unwrap().unwrap().payload, "{a}");
+        assert_eq!(store.batch(|b| b.retry_action(first)).unwrap(), 1);
+        assert_eq!(store.batch(|b| b.retry_action(first)).unwrap(), 2);
+        drop(store);
+        // Survives a restart.
+        let mut store = Store::open(&path, &key(26)).unwrap();
+        let next = store.next_action().unwrap().unwrap();
+        assert_eq!((next.seq, next.attempts, next.target.as_str()), (first, 2, "m1"));
+        store.batch(|b| b.finish_action(first)).unwrap();
+        assert_eq!(store.next_action().unwrap().unwrap().seq, second);
+        store.batch(|b| b.finish_action(second)).unwrap();
+        assert_eq!(store.next_action().unwrap(), None);
     }
 
     #[test]
