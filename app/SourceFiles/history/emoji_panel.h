@@ -4,6 +4,7 @@
 #include "ui/rp_widget.h"
 #include "ui/emoji_config.h"
 #include "base/object_ptr.h"
+#include "bridge/bridge.h"
 
 #include <QtCore/QPointer>
 
@@ -15,6 +16,14 @@ class IconButton;
 namespace History {
 
 class EmojiList;
+class StickerList;
+
+// Where the sticker tab gets its stickers and their images.
+struct StickerSource {
+	Fn<std::vector<Bridge::Sticker>()> list;
+	Fn<QByteArray(const Bridge::Sticker &)> bytes;
+	Fn<void(const Bridge::Sticker &)> download;
+};
 
 // Content of the compose area's emoji dropdown (tdesktop's emoji tab of
 // ChatHelpers::TabbedSelector, simplified): a grid by category, with a
@@ -26,6 +35,9 @@ public:
 	// Width that fits the grid; the container should give us this.
 	[[nodiscard]] static int NaturalWidth();
 	[[nodiscard]] rpl::producer<EmojiPtr> chosen() const;
+	[[nodiscard]] rpl::producer<Bridge::Sticker> stickerChosen() const;
+	void setStickerSource(StickerSource source);
+	void setStickersMode(bool stickers);
 
 	// Re-reads the recently used list; call before showing.
 	void refreshRecent();
@@ -33,14 +45,19 @@ public:
 protected:
 	int resizeGetHeight(int newWidth) override;
 	void paintEvent(QPaintEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
 
 private:
 	void updateActiveTab();
+	[[nodiscard]] QRect modeTabRect(bool stickers) const;
 
 	object_ptr<Ui::ElasticScroll> _scroll;
 	QPointer<EmojiList> _list;
 	std::vector<object_ptr<Ui::IconButton>> _tabs;
 	int _active = -1;
+	object_ptr<Ui::ElasticScroll> _stickerScroll;
+	QPointer<StickerList> _stickers;
+	bool _stickersMode = false;
 };
 
 // Most recently used first; persisted in the app's settings.

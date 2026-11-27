@@ -101,6 +101,13 @@ struct Media {
 	bool cached = false; // downloaded; mediaBytes()/openMedia() work
 };
 
+// A sticker seen in some chat (sent again from its cached file).
+struct Sticker {
+	QString chat;
+	QString id;
+	bool cached = false;
+};
+
 struct Message {
 	int64_t seq = 0;
 	QString id;
@@ -189,6 +196,8 @@ public:
 	// Media: fetch into the encrypted cache (messagesChanged follows), read
 	// it decrypted, or get a plaintext copy's path for the system app.
 	void downloadMedia(const QString &chat, const QString &id);
+	[[nodiscard]] std::vector<Sticker> recentStickers() const;
+	void sendSticker(const QString &chat, const Sticker &sticker, const QString &replyTo = QString());
 	struct OutgoingMedia {
 		Kind kind = Kind::Image; // Image (compressed JPEG) or Document
 		QByteArray bytes;

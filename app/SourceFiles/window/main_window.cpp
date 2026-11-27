@@ -242,6 +242,10 @@ void MainWindow::debugViewMedia(const QString &id) {
 	}
 }
 
+void MainWindow::debugShowStickers() {
+	_history->debugShowStickers();
+}
+
 void MainWindow::debugSendFiles(const QStringList &paths) {
 	_history->debugSendFiles(paths);
 }

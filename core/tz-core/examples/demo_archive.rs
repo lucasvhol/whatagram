@@ -260,11 +260,28 @@ fn main() -> anyhow::Result<()> {
             voice.audio_message = audio.into();
             let voice_raw = voice.encode_to_vec();
 
+            // A sticker (any image format Qt reads stands in for WebP).
+            let sticker_bytes = bmp(128, 128, |x, y| {
+                let (dx, dy) = (x as i32 - 64, y as i32 - 64);
+                if dx * dx + dy * dy < 56 * 56 { [255, 200, 60] } else { [255, 255, 255] }
+            });
+            let sticker_hash = sha2::Sha256::digest(&sticker_bytes).to_vec();
+            let sticker_name: String = sticker_hash.iter().map(|b| format!("{b:02x}")).collect();
+            cache.put(&sticker_name, &sticker_bytes)?;
+            let mut st = wa::message::StickerMessage::default();
+            st.width = Some(128);
+            st.height = Some(128);
+            st.file_sha256 = Some(sticker_hash);
+            st.mimetype = Some("image/webp".into());
+            let mut sticker = wa::Message::default();
+            sticker.sticker_message = st.into();
+            let sticker_raw = sticker.encode_to_vec();
             for (id, sender, from_me, ago, k, text, raw) in [
                 ("GH_PHOTO", grace, false, 4600, kind::IMAGE, Some("Sunset over the harbor"), &photo_raw),
                 ("GH_VIDEO", me, true, 4900, kind::VIDEO, None, &clip_raw),
                 ("GH_DOC", grace, false, 4800, kind::DOCUMENT, Some("COBOL-specification.pdf"), &doc_raw),
                 ("GH_VOICE", grace, false, 4700, kind::VOICE, None, &voice_raw),
+                ("GH_STICKER", grace, false, 4650, kind::STICKER, None, &sticker_raw),
             ] {
                 b.upsert_message(&NewMessage {
                     chat: grace,

@@ -275,6 +275,11 @@ void Widget::debugShowMenuForLast() {
 	}
 }
 
+void Widget::debugShowStickers() {
+	showEmojiPanel();
+	_emojiPanel->setStickersMode(true);
+}
+
 void Widget::debugSendFiles(const QStringList &paths) {
 	showSendFiles(PendingFromPaths(paths));
 }
@@ -697,6 +702,19 @@ void Widget::setupEmojiPanel() {
 	_emojiDropdown->resizeToWidth(
 		EmojiPanel::NaturalWidth() + padding.left() + padding.right());
 	_emojiDropdown->hide();
+	_emojiPanel->setStickerSource({
+		.list = [=] { return _core->recentStickers(); },
+		.bytes = [=](const Bridge::Sticker &s) { return _core->mediaBytes(s.chat, s.id); },
+		.download = [=](const Bridge::Sticker &s) { _core->downloadMedia(s.chat, s.id); },
+	});
+	_emojiPanel->stickerChosen() | rpl::on_next([=](Bridge::Sticker sticker) {
+		if (_chat.isEmpty()) {
+			return;
+		}
+		_core->sendSticker(_chat, sticker, _replyTo);
+		cancelReplyOrEdit();
+		_emojiDropdown->hideAnimated();
+	}, lifetime());
 	_emojiPanel->chosen() | rpl::on_next([=](EmojiPtr emoji) {
 		auto cursor = _field->textCursor();
 		Ui::InsertEmojiAtCursor(cursor, emoji);

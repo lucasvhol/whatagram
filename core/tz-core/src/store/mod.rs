@@ -1099,6 +1099,32 @@ impl Reader {
     }
 
     /// Chat list order: pinned first, then most recent; with last-message preview.
+    /// Recently seen stickers, newest first, one per distinct file:
+    /// (chat, id, cache name). Scans at most `scan` sticker messages.
+    pub fn recent_stickers(&self, limit: usize, scan: i64) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT chat, id, raw FROM messages
+             WHERE kind = ?1 AND revoked = 0 AND raw IS NOT NULL
+             ORDER BY ts DESC, seq DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![content::kind::STICKER, scan], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?))
+        })?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for row in rows {
+            let (chat, id, raw) = row?;
+            let Some(meta) = crate::media::meta(&raw, &chat, &id) else { continue };
+            if seen.insert(meta.cache_name.clone()) {
+                out.push((chat, id, meta.cache_name));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The archive folder row: (archived chats, of them with unread messages).
     pub fn archive_summary(&self) -> Result<(i64, i64)> {
         Ok(self.conn.query_row(

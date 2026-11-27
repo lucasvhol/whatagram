@@ -280,9 +280,164 @@ int EmojiPanel::NaturalWidth() {
 	return st::emojiPanColumns * st::emojiPanCell + 2 * st::emojiPanSidePadding;
 }
 
+// A grid of recently seen stickers; images load lazily from the cache and
+// missing ones are downloaded once.
+class StickerList final : public Ui::RpWidget {
+public:
+	explicit StickerList(QWidget *parent) : RpWidget(parent) {
+		setMouseTracking(true);
+	}
+
+	void setSource(StickerSource source) {
+		_source = std::move(source);
+	}
+
+	void refresh() {
+		if (!_source.list) {
+			return;
+		}
+		auto stickers = _source.list();
+		// Keep decoded images of stickers still listed.
+		auto images = std::map<QString, QPixmap>();
+		for (auto i = 0; i != int(_stickers.size()); ++i) {
+			if (!_images[i].isNull()) {
+				images.emplace(_stickers[i].chat + u'\n' + _stickers[i].id, _images[i]);
+			}
+		}
+		_stickers = std::move(stickers);
+		_images.assign(_stickers.size(), QPixmap());
+		for (auto i = 0; i != int(_stickers.size()); ++i) {
+			const auto j = images.find(_stickers[i].chat + u'\n' + _stickers[i].id);
+			if (j != images.end()) {
+				_images[i] = j->second;
+			}
+		}
+		_over = -1;
+		resizeToWidth(width());
+		update();
+	}
+
+	[[nodiscard]] rpl::producer<Bridge::Sticker> chosen() const {
+		return _chosen.events();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto rows = (int(_stickers.size()) + kColumns - 1) / kColumns;
+		return std::max(rows * cell() + 2 * st::emojiPanSidePadding, 1);
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		p.fillRect(e->rect(), st::emojiPanBg);
+		if (_stickers.empty()) {
+			p.setFont(st::normalFont);
+			p.setPen(st::emojiPanHeaderFg);
+			p.drawText(
+				rect().marginsRemoved({ 20, 0, 20, 0 }),
+				Qt::AlignCenter | Qt::TextWordWrap,
+				u"Stickers you receive or send appear here."_q);
+			return;
+		}
+		const auto size = cell();
+		for (auto i = 0; i != int(_stickers.size()); ++i) {
+			const auto r = cellRect(i);
+			if (!r.intersects(e->rect())) {
+				continue;
+			}
+			if (i == _over) {
+				auto hq = PainterHighQualityEnabler(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(st::windowBgOver);
+				p.drawRoundedRect(r.marginsRemoved({ 2, 2, 2, 2 }), st::emojiPanHoverRadius, st::emojiPanHoverRadius);
+			}
+			auto &image = _images[i];
+			auto &sticker = _stickers[i];
+			if (image.isNull() && sticker.cached && _source.bytes) {
+				auto decoded = QImage();
+				decoded.loadFromData(_source.bytes(sticker));
+				if (!decoded.isNull()) {
+					const auto ratio = devicePixelRatioF();
+					const auto inner = (size - 8) * ratio;
+					image = QPixmap::fromImage(decoded.scaled(
+						QSize(inner, inner),
+						Qt::KeepAspectRatio,
+						Qt::SmoothTransformation));
+					image.setDevicePixelRatio(ratio);
+				}
+			} else if (!sticker.cached && _source.download && _requested.insert(sticker.chat + u'\n' + sticker.id).second) {
+				_source.download(sticker);
+			}
+			if (!image.isNull()) {
+				const auto shown = image.size() / image.devicePixelRatio();
+				p.drawPixmap(
+					r.x() + (r.width() - shown.width()) / 2,
+					r.y() + (r.height() - shown.height()) / 2,
+					image);
+			}
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto index = indexAt(e->pos());
+		if (_over != index) {
+			_over = index;
+			setCursor(index >= 0 ? style::cur_pointer : style::cur_default);
+			update();
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton) {
+			if (const auto index = indexAt(e->pos()); index >= 0) {
+				_chosen.fire_copy(_stickers[index]);
+			}
+		}
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		_over = -1;
+		update();
+	}
+
+private:
+	static constexpr auto kColumns = 4;
+
+	int cell() const {
+		return (width() - 2 * st::emojiPanSidePadding) / kColumns;
+	}
+	QRect cellRect(int index) const {
+		const auto size = cell();
+		return QRect(
+			st::emojiPanSidePadding + (index % kColumns) * size,
+			st::emojiPanSidePadding + (index / kColumns) * size,
+			size,
+			size);
+	}
+	int indexAt(QPoint point) const {
+		for (auto i = 0; i != int(_stickers.size()); ++i) {
+			if (cellRect(i).contains(point)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	StickerSource _source;
+	std::vector<Bridge::Sticker> _stickers;
+	std::vector<QPixmap> _images;
+	std::set<QString> _requested;
+	int _over = -1;
+	rpl::event_stream<Bridge::Sticker> _chosen;
+};
+
 EmojiPanel::EmojiPanel(QWidget *parent)
 : RpWidget(parent)
-, _scroll(this) {
+, _scroll(this)
+, _stickerScroll(this) {
+	_stickers = _stickerScroll->setOwnedWidget(object_ptr<StickerList>(_stickerScroll.data()));
+	_stickers->show();
+	_stickerScroll->hide();
 	_list = _scroll->setOwnedWidget(object_ptr<EmojiList>(_scroll.data()));
 	_list->show(); // ElasticScroll shows only widgets it reparents.
 	_scroll->scrolls() | rpl::on_next([=] {
@@ -303,8 +458,11 @@ EmojiPanel::EmojiPanel(QWidget *parent)
 }
 
 int EmojiPanel::resizeGetHeight(int newWidth) {
+	const auto top = st::emojiPanModeTabsHeight;
 	const auto listHeight = st::emojiPanHeight - st::emojiPanTabsHeight;
-	_scroll->setGeometry(0, 0, newWidth, listHeight);
+	_scroll->setGeometry(0, top, newWidth, listHeight - top);
+	_stickerScroll->setGeometry(0, top, newWidth, st::emojiPanHeight - top);
+	_stickers->resizeToWidth(newWidth);
 	_list->resizeToWidth(newWidth);
 	// Center the visible tabs ("frequently used" hides while empty).
 	const auto shown = int(ranges::count_if(_tabs, [](const auto &tab) {
@@ -324,9 +482,52 @@ rpl::producer<EmojiPtr> EmojiPanel::chosen() const {
 	return _list->chosen();
 }
 
+rpl::producer<Bridge::Sticker> EmojiPanel::stickerChosen() const {
+	return _stickers->chosen();
+}
+
+void EmojiPanel::setStickerSource(StickerSource source) {
+	_stickers->setSource(std::move(source));
+}
+
+QRect EmojiPanel::modeTabRect(bool stickers) const {
+	const auto w = width() / 2;
+	return QRect(stickers ? w : 0, 0, w, st::emojiPanModeTabsHeight);
+}
+
+void EmojiPanel::setStickersMode(bool stickers) {
+	_stickersMode = stickers;
+	_scroll->setVisible(!stickers);
+	for (const auto &tab : _tabs) {
+		tab->setVisible(!stickers);
+	}
+	_stickerScroll->setVisible(stickers);
+	if (stickers) {
+		_stickers->refresh();
+	} else {
+		_tabs.front()->setVisible(_list->sectionTop(1) > 0);
+		resizeToWidth(width());
+	}
+	update();
+}
+
+void EmojiPanel::mousePressEvent(QMouseEvent *e) {
+	if (e->button() != Qt::LeftButton) {
+		return;
+	}
+	if (modeTabRect(false).contains(e->pos())) {
+		setStickersMode(false);
+	} else if (modeTabRect(true).contains(e->pos())) {
+		setStickersMode(true);
+	}
+}
+
 void EmojiPanel::refreshRecent() {
 	_list->setRecent(LoadRecent());
-	_tabs.front()->setVisible(_list->sectionTop(1) > 0);
+	_tabs.front()->setVisible(!_stickersMode && _list->sectionTop(1) > 0);
+	if (_stickersMode) {
+		_stickers->refresh();
+	}
 	resizeToWidth(width());
 	updateActiveTab();
 }
@@ -348,9 +549,24 @@ void EmojiPanel::updateActiveTab() {
 
 void EmojiPanel::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	const auto top = height() - st::emojiPanTabsHeight;
-	p.fillRect(0, top, width(), st::emojiPanTabsHeight, st::emojiPanCategories);
-	p.fillRect(0, top, width(), st::lineWidth, st::shadowFg);
+	// tdesktop's selector tabs: Emoji | Stickers, active one underlined.
+	p.fillRect(0, 0, width(), st::emojiPanModeTabsHeight, st::emojiPanBg);
+	p.setFont(st::semiboldFont);
+	for (const auto stickers : { false, true }) {
+		const auto r = modeTabRect(stickers);
+		const auto active = (stickers == _stickersMode);
+		p.setPen(active ? st::windowActiveTextFg : st::emojiPanHeaderFg);
+		p.drawText(r, Qt::AlignCenter, stickers ? u"Stickers"_q : u"Emoji"_q);
+		if (active) {
+			p.fillRect(r.x() + r.width() / 4, r.bottom() - 1, r.width() / 2, 2, st::windowActiveTextFg);
+		}
+	}
+	p.fillRect(0, st::emojiPanModeTabsHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
+	if (!_stickersMode) {
+		const auto top = height() - st::emojiPanTabsHeight;
+		p.fillRect(0, top, width(), st::emojiPanTabsHeight, st::emojiPanCategories);
+		p.fillRect(0, top, width(), st::lineWidth, st::shadowFg);
+	}
 }
 
 } // namespace History

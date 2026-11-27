@@ -52,6 +52,7 @@ public:
 	void debugShowMenuForLast();
 	void debugReplyToLast();
 	void debugSendFiles(const QStringList &paths);
+	void debugShowStickers();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;

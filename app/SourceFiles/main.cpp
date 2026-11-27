@@ -135,6 +135,9 @@ int main(int argc, char *argv[]) {
 			window.debugSendFiles(paths);
 		});
 	}
+	if (args.contains(u"--sticker-panel"_q)) {
+		QTimer::singleShot(1200, &window, [&window] { window.debugShowStickers(); });
+	}
 	if (args.contains(u"--archive"_q)) {
 		QTimer::singleShot(800, &window, [&window] { window.debugShowArchive(); });
 	}

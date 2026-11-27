@@ -213,6 +213,7 @@ emojiPanHeaderFont: font(13px semibold);
 emojiPanHeaderTop: 12px;
 emojiPanHoverRadius: 6px;
 emojiPanTabsHeight: 44px;
+emojiPanModeTabsHeight: 38px;
 emojiPanDropdown: InnerDropdown(defaultInnerDropdown) {
 	padding: margins(10px, 10px, 10px, 10px);
 	scrollPadding: margins(0px, 0px, 0px, 0px);

@@ -276,6 +276,26 @@ void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QStr
 		R(reply));
 }
 
+std::vector<Sticker> Core::recentStickers() const {
+	auto result = std::vector<Sticker>();
+	try {
+		for (const auto &s : (*_private->core)->recent_stickers()) {
+			result.push_back({ Q(s.chat), Q(s.id), s.cached });
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "recent_stickers:" << e.what();
+	}
+	return result;
+}
+
+void Core::sendSticker(const QString &chat, const Sticker &sticker, const QString &replyTo) {
+	const auto c = chat.toUtf8();
+	const auto fc = sticker.chat.toUtf8();
+	const auto fi = sticker.id.toUtf8();
+	const auto r = replyTo.toUtf8();
+	(*_private->core)->send_sticker(R(c), R(fc), R(fi), R(r));
+}
+
 void Core::downloadMedia(const QString &chat, const QString &id) {
 	const auto c = chat.toUtf8();
 	const auto i = id.toUtf8();

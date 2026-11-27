@@ -93,6 +93,9 @@ pub enum Command {
     /// Send a photo (`kind::IMAGE`, already compressed by the UI) or a file
     /// (`kind::DOCUMENT`). Shown at once from the cache, uploaded, then sent.
     SendMedia(Box<OutgoingMedia>),
+    /// Send a sticker seen in `from_chat` (message `from_id`) to `chat`:
+    /// its cached file is uploaded afresh, so an expired original works too.
+    SendSticker { chat: String, from_chat: String, from_id: String, reply_to: Option<String> },
     /// Send a copy of a stored message to other chats, marked forwarded.
     Forward { chat: String, id: String, to: Vec<String> },
     Pin { chat: String, pinned: bool },
@@ -1324,6 +1327,9 @@ impl Worker {
                 });
             }
             Command::SendMedia(media) => self.send_media(*media)?,
+            Command::SendSticker { chat, from_chat, from_id, reply_to } => {
+                self.send_sticker(chat, from_chat, from_id, reply_to)?
+            }
             Command::Download { chat, id } => {
                 let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
                 let Some(raw) = info.raw else { return Ok(()) };
@@ -1749,6 +1755,76 @@ impl Worker {
                 ts: now_secs(),
                 kind: stored_kind,
                 text: text.as_deref(),
+                status: status::PENDING,
+                raw: Some(&raw),
+                reply_id: quoted.as_ref().map(|(t, _)| t.as_str()),
+                reply_sender: quoted.as_ref().map(|(_, i)| i.sender.as_str()),
+                reply_kind: quoted.as_ref().map_or(0, |(_, i)| i.kind),
+                reply_text: quoted.as_ref().and_then(|(_, i)| i.text.as_deref()),
+                forwarded: false,
+            })?;
+            b.set_unread(&chat, 0)
+        })?;
+        self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
+        self.emit(Event::ChatsChanged);
+        self.start_upload(chat, id);
+        Ok(())
+    }
+
+    fn send_sticker(&mut self, chat: String, from_chat: String, from_id: String, reply_to: Option<String>) -> Result<()> {
+        let info = self.store.message_info(&from_chat, &from_id)?.ok_or_else(|| anyhow!("sticker not found"))?;
+        let raw = info.raw.ok_or_else(|| anyhow!("sticker has no data"))?;
+        let meta = media::meta(&raw, &from_chat, &from_id).ok_or_else(|| anyhow!("not a sticker"))?;
+        if !self.media.contains(&meta.cache_name) {
+            return Err(anyhow!("The sticker is still downloading. Try again in a moment."));
+        }
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let source = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
+        let mut sticker = {
+            use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+            source
+                .get_base_message()
+                .sticker_message
+                .as_option()
+                .cloned()
+                .ok_or_else(|| anyhow!("not a sticker"))?
+        };
+        // Keep the look (size, animation flag, file hash); the server
+        // fields come from our own upload.
+        sticker.url = None;
+        sticker.direct_path = None;
+        sticker.media_key = None;
+        sticker.file_enc_sha256 = None;
+        sticker.media_key_timestamp = None;
+        sticker.context_info = Default::default();
+        let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
+        let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+        let quoted = match &reply_to {
+            Some(target) => self.store.message_info(&chat, target)?.map(|i| (target.clone(), i)),
+            None => None,
+        };
+        if let Some((target, quoted_info)) = &quoted {
+            let mut context = wa::ContextInfo::default();
+            context.stanza_id = Some(target.clone());
+            context.participant = Some(quoted_info.sender.clone());
+            context.quoted_message = quoted_message(quoted_info).into();
+            sticker.context_info = context.into();
+        }
+        let mut message = wa::Message::default();
+        message.sticker_message = sticker.into();
+        let raw = message.encode_to_vec();
+        let id = client.generate_message_id().to_string();
+        let me = self.me();
+        self.store.batch(|b| {
+            b.ensure_chat(&chat, chat_kind_of(&jid))?;
+            b.upsert_message(&NewMessage {
+                chat: &chat,
+                id: &id,
+                sender: &me,
+                from_me: true,
+                ts: now_secs(),
+                kind: content::kind::STICKER,
+                text: None,
                 status: status::PENDING,
                 raw: Some(&raw),
                 reply_id: quoted.as_ref().map(|(t, _)| t.as_str()),

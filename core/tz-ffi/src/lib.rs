@@ -94,6 +94,13 @@ mod ffi {
     }
 
     #[derive(Debug, Clone)]
+    struct StickerDto {
+        chat: String,
+        id: String,
+        cached: bool,
+    }
+
+    #[derive(Debug, Clone)]
     struct ReactionDto {
         emoji: String,
         count: i64,
@@ -147,6 +154,10 @@ mod ffi {
             caption: &str,
             reply_to: &str,
         );
+        /// Stickers seen recently, newest first, one per distinct file.
+        fn recent_stickers(self: &Core) -> Result<Vec<StickerDto>>;
+        /// Send a seen sticker (by its message) to `chat`.
+        fn send_sticker(self: &Core, chat: &str, from_chat: &str, from_id: &str, reply_to: &str);
         /// Fetch a message's media; MessagesChanged follows when cached.
         fn download_media(self: &Core, chat: &str, id: &str);
         /// The cached media, decrypted in memory (empty if not cached).
@@ -178,7 +189,7 @@ mod ffi {
     }
 }
 
-use ffi::{ChatDto, Event, MessageDto, ReactionDto};
+use ffi::{ChatDto, Event, MessageDto, ReactionDto, StickerDto};
 
 pub mod kind {
     pub const LINK: u32 = 1;
@@ -523,6 +534,29 @@ impl Core {
             caption: caption.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         })));
+    }
+
+    fn recent_stickers(&self) -> anyhow::Result<Vec<StickerDto>> {
+        let cache = self.media.as_deref();
+        self.with_reader(|r| {
+            Ok(r.recent_stickers(60, 2000)?
+                .into_iter()
+                .map(|(chat, id, name)| StickerDto {
+                    cached: cache.is_some_and(|c| c.contains(&name)),
+                    chat,
+                    id,
+                })
+                .collect())
+        })
+    }
+
+    fn send_sticker(&self, chat: &str, from_chat: &str, from_id: &str, reply_to: &str) {
+        self.command(Command::SendSticker {
+            chat: chat.to_owned(),
+            from_chat: from_chat.to_owned(),
+            from_id: from_id.to_owned(),
+            reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+        });
     }
 
     fn download_media(&self, chat: &str, id: &str) {
