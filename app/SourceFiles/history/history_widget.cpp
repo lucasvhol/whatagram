@@ -387,6 +387,7 @@ void Widget::setBar(bool edit, const QString &id, const QString &title, const QS
 	_barText = text;
 	_barText.replace(u'\n', u' ');
 	_barCancel->setVisible(!id.isEmpty());
+	updateSendButton(); // editing shows the send arrow
 	updateControlsGeometry();
 	update();
 }
@@ -785,6 +786,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	scrollToBottom();
 	_field->setFocus();
 	_core->markRead(chat);
+	updateSendButton(); // mic when the field is empty
 	update();
 }
 
