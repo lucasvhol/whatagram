@@ -142,6 +142,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 
 	// Cached chats render immediately, before the network is up.
 	_dialogs->refresh();
+	updateUnread();
 	if (_dialogs->count() > 0) {
 		showMain();
 	} else {
