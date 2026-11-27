@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The chat list: fixed-height rows, only visible rows are painted
-// (layout adapted from tdesktop dialogs/ui/dialogs_layout.cpp).
+// (layout adapted from tdesktop dialogs/ui/dialogs_layout.cpp). In the main
+// list, archived chats sit behind an "Archived chats" folder row at the top.
 #pragma once
 
 #include "bridge/bridge.h"
@@ -15,13 +16,23 @@ class Core;
 
 namespace Dialogs {
 
+struct ChatContextRequest {
+	Bridge::Chat chat;
+	QPoint globalPosition;
+};
+
 class List final : public Ui::RpWidget {
 public:
 	List(QWidget *parent, not_null<Bridge::Core*> core);
 
 	void refresh();
 	void setActive(const QString &chat);
+	// Shows the archive folder's chats instead of the main list.
+	void setArchiveMode(bool archive);
+	[[nodiscard]] bool archiveMode() const;
 	[[nodiscard]] rpl::producer<QString> chosen() const;
+	[[nodiscard]] rpl::producer<> archiveChosen() const;
+	[[nodiscard]] rpl::producer<ChatContextRequest> contextRequests() const;
 	[[nodiscard]] int count() const;
 	// Fills at least the visible area (the scroll shows nothing below).
 	void setMinHeight(int height);
@@ -32,18 +43,28 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
+	void contextMenuEvent(QContextMenuEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
 private:
 	void paintRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, bool over);
+	void paintArchiveRow(QPainter &p, int top, bool over);
 	[[nodiscard]] int rowAt(QPoint point) const;
+	[[nodiscard]] bool hasFolderRow() const;
+	// Index into _chats for a row, or -1 for the folder row.
+	[[nodiscard]] int chatIndex(int row) const;
+	[[nodiscard]] int rowCount() const;
 
 	const not_null<Bridge::Core*> _core;
 	std::vector<Bridge::Chat> _chats;
+	Bridge::Core::ArchiveSummary _archive;
+	bool _archiveMode = false;
 	QString _active;
 	int _over = -1;
 	int _minHeight = 0;
 	rpl::event_stream<QString> _chosen;
+	rpl::event_stream<> _archiveChosen;
+	rpl::event_stream<ChatContextRequest> _contextRequests;
 };
 
 } // namespace Dialogs

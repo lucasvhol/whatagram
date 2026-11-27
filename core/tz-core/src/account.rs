@@ -85,6 +85,12 @@ pub enum Command {
     DeleteForMe { chat: String, id: String },
     /// Set our reaction; an empty emoji removes it.
     React { chat: String, id: String, emoji: String },
+    /// Send a copy of a stored message to other chats, marked forwarded.
+    Forward { chat: String, id: String, to: Vec<String> },
+    Pin { chat: String, pinned: bool },
+    /// `until`: unix seconds, -1 = always, 0 = unmute.
+    Mute { chat: String, until: i64 },
+    Archive { chat: String, archived: bool },
     MarkRead { chat: String },
     SetComposing { chat: String, composing: bool },
     /// Ask the phone for messages older than the oldest stored one.
@@ -105,6 +111,9 @@ pub trait EventSink: Send + Sync + 'static {
 /// A server-accepted action to mirror in the archive.
 #[derive(Debug)]
 enum Applied {
+    Pin { chat: String, pinned_at: i64 },
+    Mute { chat: String, until: i64 },
+    Archive { chat: String, archived: bool },
     Edit { chat: String, id: String, text: String },
     Revoke { chat: String, id: String, author: String, any_author: bool },
     React { chat: String, id: String, emoji: String, ts_ms: i64 },
@@ -287,6 +296,63 @@ fn quoted_message(info: &store::MessageInfo) -> wa::Message {
     let mut message = wa::Message::default();
     message.conversation = Some(info.text.clone().unwrap_or_default());
     message
+}
+
+/// A stored message re-sent as a forward: the original protobuf (so media
+/// keeps its keys and needs no re-upload), marked forwarded, without the
+/// original's reply quote.
+fn forwarded_copy(info: &store::MessageInfo) -> wa::Message {
+    use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
+    let mut message = quoted_message(info);
+    let score = message.context_info().and_then(|c| c.forwarding_score).unwrap_or(0);
+    if let Some(text) = message.conversation.take() {
+        // A bare text has no context; WhatsApp sends forwards as extended text.
+        let mut context = wa::ContextInfo::default();
+        context.is_forwarded = Some(true);
+        context.forwarding_score = Some(score + 1);
+        return wa::Message::text_with_context(text, context);
+    }
+    if let Some(context) = context_info_mut(&mut message) {
+        context.is_forwarded = Some(true);
+        context.forwarding_score = Some(score + 1);
+        context.stanza_id = None;
+        context.participant = None;
+        context.quoted_message = Default::default();
+        context.remote_jid = None;
+    }
+    message
+}
+
+/// The context of the message body that carries one.
+fn context_info_mut(message: &mut wa::Message) -> Option<&mut wa::ContextInfo> {
+    macro_rules! field {
+        ($($name:ident),*) => {
+            $(if let Some(m) = message.$name.as_option_mut() {
+                return Some(m.context_info.get_or_insert_default());
+            })*
+        };
+    }
+    field!(
+        extended_text_message,
+        image_message,
+        video_message,
+        audio_message,
+        document_message,
+        sticker_message,
+        location_message,
+        contact_message
+    );
+    None
+}
+
+/// Mute end from WhatsApp (ms in app state, sometimes seconds in history
+/// sync; -1 = always) as unix seconds, -1 = always, 0 = not muted.
+fn mute_until_secs(value: i64) -> i64 {
+    match value {
+        v if v < 0 => -1,
+        v if v > 100_000_000_000 => v / 1000,
+        v => v,
+    }
 }
 
 /// Reaction time in ms: the sender's clock if given, else the message's.
@@ -617,6 +683,47 @@ impl Worker {
                     self.emit(Event::ChatsChanged);
                 }
             }
+            E::PinUpdate(u) => {
+                let chat = self.canonical(&u.jid);
+                let at = u.action_timestamp.unwrap_or(u.timestamp).as_secs();
+                let pinned_at = if u.action.pinned.unwrap_or(false) { at.max(1) } else { 0 };
+                if self.store.batch(|b| b.set_pinned(&chat, pinned_at))? {
+                    self.emit(Event::ChatsChanged);
+                }
+            }
+            E::MuteUpdate(u) => {
+                let chat = self.canonical(&u.jid);
+                let until = if u.action.muted.unwrap_or(false) {
+                    mute_until_secs(u.action.mute_end_timestamp.unwrap_or(-1))
+                } else {
+                    0
+                };
+                if self.store.batch(|b| b.set_muted(&chat, until))? {
+                    self.emit(Event::ChatsChanged);
+                }
+            }
+            E::ArchiveUpdate(u) => {
+                let chat = self.canonical(&u.jid);
+                let archived = u.action.archived.unwrap_or(false);
+                if self.store.batch(|b| b.set_archived(&chat, archived))? {
+                    self.emit(Event::ChatsChanged);
+                }
+            }
+            E::DeleteChatUpdate(u) => {
+                let chat = self.canonical(&u.jid);
+                if self.store.batch(|b| b.delete_chat(&chat))? {
+                    self.emit(Event::ChatsChanged);
+                    self.emit(Event::MessagesChanged { chat, ids: Vec::new() });
+                }
+            }
+            E::DeleteMessageForMeUpdate(u) => {
+                let chat = self.canonical(&u.chat_jid);
+                let id = u.message_id.clone();
+                if self.store.batch(|b| b.delete_for_me(&chat, &id))? {
+                    self.emit(Event::ChatsChanged);
+                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                }
+            }
             E::MarkChatAsReadUpdate(u) => {
                 let chat = self.canonical(&u.jid);
                 if u.action.read.unwrap_or(false) {
@@ -690,7 +797,7 @@ impl Worker {
                 last_ts: c.conversation_timestamp.or(c.last_msg_timestamp).unwrap_or(0) as i64,
                 unread: c.unread_count.unwrap_or(0) as i64,
                 pinned: c.pinned.unwrap_or(0) as i64,
-                muted_until: c.mute_end_time.unwrap_or(0) as i64,
+                muted_until: mute_until_secs(c.mute_end_time.unwrap_or(0) as i64),
                 archived: c.archived.unwrap_or(false),
             });
             for hm in &c.messages {
@@ -1129,6 +1236,72 @@ impl Worker {
                     }
                 });
             }
+            Command::Forward { chat, id, to } => {
+                let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
+                if info.revoked {
+                    return Ok(());
+                }
+                let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
+                let me = self.me();
+                for target in to {
+                    let Ok(jid) = target.parse::<Jid>() else { continue };
+                    let message = forwarded_copy(&info);
+                    let new_id = client.generate_message_id().to_string();
+                    use whatsapp_rust::waproto::buffa::Message as _;
+                    let raw = message.encode_to_vec();
+                    self.store.batch(|b| {
+                        b.ensure_chat(&target, chat_kind_of(&jid))?;
+                        b.upsert_message(&NewMessage {
+                            chat: &target,
+                            id: &new_id,
+                            sender: &me,
+                            from_me: true,
+                            ts: now_secs(),
+                            kind: info.kind,
+                            text: info.text.as_deref(),
+                            status: status::PENDING,
+                            raw: Some(&raw),
+                            forwarded: true,
+                            ..Default::default()
+                        })?;
+                        Ok(())
+                    })?;
+                    self.emit(Event::MessagesChanged { chat: target.clone(), ids: vec![new_id.clone()] });
+                    self.dispatch(target, new_id, message);
+                }
+                self.emit(Event::ChatsChanged);
+            }
+            Command::Pin { chat, pinned } => {
+                self.chat_action(chat.clone(), move |client, jid| {
+                    Box::pin(async move {
+                        let actions = client.chat_actions();
+                        if pinned { actions.pin_chat(&jid).await } else { actions.unpin_chat(&jid).await }
+                            .map_err(|e| format!("{e:?}"))
+                    })
+                }, Applied::Pin { chat, pinned_at: if pinned { now_secs() } else { 0 } }, "pin the chat")?;
+            }
+            Command::Mute { chat, until } => {
+                self.chat_action(chat.clone(), move |client, jid| {
+                    Box::pin(async move {
+                        let actions = client.chat_actions();
+                        match until {
+                            0 => actions.unmute_chat(&jid).await,
+                            u if u < 0 => actions.mute_chat(&jid).await,
+                            u => actions.mute_chat_until(&jid, u * 1000).await,
+                        }
+                        .map_err(|e| format!("{e:?}"))
+                    })
+                }, Applied::Mute { chat, until }, "change notifications")?;
+            }
+            Command::Archive { chat, archived } => {
+                self.chat_action(chat.clone(), move |client, jid| {
+                    Box::pin(async move {
+                        let actions = client.chat_actions();
+                        if archived { actions.archive_chat(&jid, None).await } else { actions.unarchive_chat(&jid, None).await }
+                            .map_err(|e| format!("{e:?}"))
+                    })
+                }, Applied::Archive { chat, archived }, "archive the chat")?;
+            }
             Command::SetActive(active) => {
                 if self.active != active {
                     self.active = active;
@@ -1141,6 +1314,36 @@ impl Worker {
             }
             Command::Shutdown => {}
         }
+        Ok(())
+    }
+
+    /// Runs an app-state chat action (pin, mute, archive); the archive follows
+    /// once the server accepted it.
+    fn chat_action(
+        &self,
+        chat: String,
+        action: impl FnOnce(
+                Arc<Client>,
+                Jid,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+            + Send
+            + 'static,
+        applied: Applied,
+        what: &'static str,
+    ) -> Result<()> {
+        let client = self
+            .client
+            .clone()
+            .filter(|_| self.connected)
+            .ok_or_else(|| anyhow!("Not connected. Try again when the connection is back."))?;
+        let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let _ = tx.send(match action(client, jid).await {
+                Ok(()) => Input::Applied(applied),
+                Err(e) => Input::ActionFailed(format!("Could not {what}: {e}")),
+            });
+        });
         Ok(())
     }
 
@@ -1166,7 +1369,20 @@ impl Worker {
 
     fn apply(&mut self, applied: Applied) -> Result<()> {
         let me = self.me();
+        let chat_state = match &applied {
+            Applied::Pin { chat, pinned_at } => Some(self.store.batch(|b| b.set_pinned(chat, *pinned_at))?),
+            Applied::Mute { chat, until } => Some(self.store.batch(|b| b.set_muted(chat, *until))?),
+            Applied::Archive { chat, archived } => Some(self.store.batch(|b| b.set_archived(chat, *archived))?),
+            _ => None,
+        };
+        if let Some(changed) = chat_state {
+            if changed {
+                self.emit(Event::ChatsChanged);
+            }
+            return Ok(());
+        }
         let (chat, id, changed) = match applied {
+            Applied::Pin { .. } | Applied::Mute { .. } | Applied::Archive { .. } => unreachable!(),
             Applied::Edit { chat, id, text } => {
                 let changed = self.store.batch(|b| b.edit_message(&chat, &id, &me, &text, now_secs()))?;
                 (chat, id, changed)

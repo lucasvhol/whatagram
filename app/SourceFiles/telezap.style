@@ -147,6 +147,24 @@ historyReplyCancel: IconButton(defaultIconButton) {
 	rippleAreaSize: 40px;
 	ripple: defaultRippleAnimationBgOver;
 }
+menuIconForward: icon {{ "menu/forward", menuIconFg }};
+menuIconPin: icon {{ "menu/pin", menuIconFg }};
+menuIconUnpin: icon {{ "menu/unpin", menuIconFg }};
+menuIconMute: icon {{ "menu/mute", menuIconFg }};
+menuIconUnmute: icon {{ "menu/unmute", menuIconFg }};
+menuIconArchive: icon {{ "menu/archive", menuIconFg }};
+menuIconUnarchive: icon {{ "menu/unarchive", menuIconFg }};
+menuIconMarkRead: icon {{ "menu/read", menuIconFg }};
+dialogsArchiveUserpic: icon {{ "archive_userpic", historyPeerUserpicFg }};
+dialogsBack: IconButton(defaultIconButton) {
+	width: 44px;
+	height: 54px;
+	icon: icon {{ "info/info_back", menuIconFg }};
+	iconOver: icon {{ "info/info_back", menuIconFgOver }};
+	rippleAreaPosition: point(2px, 7px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
 menuIconReply: icon {{ "menu/reply", menuIconFg }};
 menuIconCopy: icon {{ "menu/copy", menuIconFg }};
 menuIconEdit: icon {{ "menu/edit", menuIconFg }};
@@ -215,6 +233,21 @@ emojiPanTabObjects: IconButton(emojiPanTab) {
 emojiPanTabSymbols: IconButton(emojiPanTab) {
 	icon: icon {{ "emoji/emoji_love", emojiIconFg }};
 	iconOver: icon {{ "emoji/emoji_love", windowActiveTextFg }};
+}
+
+// ---- forward box
+
+forwardWidth: 380px;
+forwardHeight: 520px;
+forwardMargin: 40px;
+forwardRadius: 8px;
+forwardTitleHeight: 56px;
+forwardTitleFont: font(16px semibold);
+forwardPadding: margins(18px, 0px, 18px, 8px);
+forwardRowHeight: 52px;
+forwardPhotoSize: 40px;
+forwardSearchField: InputField(defaultInputField) {
+	heightMin: 34px;
 }
 
 // ---- intro (QR login)

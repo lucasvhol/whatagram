@@ -595,6 +595,50 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// `pinned_at`: unix seconds of the pin (newer pins sort first), 0 = unpinned.
+    pub fn set_pinned(&self, id: &str, pinned_at: i64) -> Result<bool> {
+        let n = self
+            .tx
+            .prepare_cached("UPDATE chats SET pinned = ?2 WHERE id = ?1 AND pinned <> ?2")?
+            .execute(params![id, pinned_at])?;
+        Ok(n > 0)
+    }
+
+    /// `until`: unix seconds, -1 = always, 0 = not muted.
+    pub fn set_muted(&self, id: &str, until: i64) -> Result<bool> {
+        let n = self
+            .tx
+            .prepare_cached("UPDATE chats SET muted_until = ?2 WHERE id = ?1 AND muted_until <> ?2")?
+            .execute(params![id, until])?;
+        Ok(n > 0)
+    }
+
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<bool> {
+        let n = self
+            .tx
+            .prepare_cached("UPDATE chats SET archived = ?2 WHERE id = ?1 AND archived <> ?2")?
+            .execute(params![id, archived])?;
+        Ok(n > 0)
+    }
+
+    /// Deletes a chat and its messages on this device (the phone deleted it).
+    /// Messages are marked deleted, so a later history sync does not
+    /// restore them; new messages start the chat again.
+    pub fn delete_chat(&self, id: &str) -> Result<bool> {
+        self.tx
+            .prepare_cached("INSERT OR IGNORE INTO deleted (chat, id) SELECT chat, id FROM messages WHERE chat = ?1")?
+            .execute([id])?;
+        for sql in [
+            "DELETE FROM messages WHERE chat = ?1",
+            "DELETE FROM reactions WHERE chat = ?1",
+            "DELETE FROM pending_ops WHERE chat = ?1",
+        ] {
+            self.tx.prepare_cached(sql)?.execute([id])?;
+        }
+        let n = self.tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?.execute([id])?;
+        Ok(n > 0)
+    }
+
     pub fn set_unread(&self, id: &str, n: i64) -> Result<()> {
         self.tx
             .prepare_cached("UPDATE chats SET unread = ?2 WHERE id = ?1")?
@@ -1022,6 +1066,15 @@ impl Reader {
     }
 
     /// Chat list order: pinned first, then most recent; with last-message preview.
+    /// The archive folder row: (archived chats, of them with unread messages).
+    pub fn archive_summary(&self) -> Result<(i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT count(*), coalesce(sum(unread > 0), 0) FROM chats WHERE archived = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
     pub fn chat_list(&self, archived: bool, offset: i64, limit: i64) -> Result<Vec<ChatListRow>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
@@ -1748,6 +1801,45 @@ mod tests {
         let q = r2.reply.unwrap();
         assert_eq!((q.text.as_deref(), q.kind, q.from_me, r2.forwarded), (Some("old photo"), content::kind::IMAGE, true, true));
         assert!(row(&path, 22, "c", "orig").reply.is_none());
+    }
+
+    #[test]
+    fn chat_state_and_deleted_chats() {
+        let (_d, path, mut store) = open_tmp(23);
+        store
+            .batch(|b| {
+                for id in ["a", "b", "c"] {
+                    b.ensure_chat(id, chat_kind::USER)?;
+                    b.upsert_message(&msg(id, &format!("{id}1"), 1, "x"))?;
+                }
+                b.add_unread("b", 2)?;
+                assert!(b.set_pinned("a", 100)?);
+                assert!(!b.set_pinned("a", 100)?, "no-op reports no change");
+                assert!(b.set_muted("a", -1)?);
+                assert!(b.set_archived("b", true)?);
+                assert!(b.set_archived("c", true)?);
+                assert!(b.delete_chat("c")?);
+                // History sync re-delivers the deleted chat's message: not restored.
+                assert_eq!(b.upsert_message(&msg("c", "c1", 1, "x"))?, (0, false));
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(23)).unwrap();
+        assert_eq!(reader.archive_summary().unwrap(), (1, 1));
+        let main = reader.chat_list(false, 0, 10).unwrap();
+        assert_eq!(main.len(), 1);
+        assert_eq!((main[0].chat.pinned, main[0].chat.muted_until), (100, -1));
+        assert_eq!(reader.chat_list(true, 0, 10).unwrap()[0].chat.id, "b");
+        // A new message starts the deleted chat again.
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&msg("c", "c2", 5, "new"))?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(reader.message_count("c").unwrap(), 1);
+        assert_eq!(reader.integrity().unwrap().violations(), 0);
     }
 
     #[test]

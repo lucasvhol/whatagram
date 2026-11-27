@@ -36,6 +36,8 @@ public:
 	// The connection dropped: presence and typing are no longer known.
 	void connectionLost();
 	void showEmojiPanel();
+	// "Forward" chosen in a message menu: (chat, message id).
+	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
 	// Debug: the context menu of the newest message, at its bubble.
 	void debugShowMenuForLast();
 	void debugReplyToLast();
@@ -88,6 +90,7 @@ private:
 	object_ptr<Ui::IconButton> _barCancel;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	// Reply or edit bar above the field: the target message id, or empty.
+	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
 	QString _replyTo;
 	QString _editing;
 	QString _barTitle;

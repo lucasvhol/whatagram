@@ -27,6 +27,8 @@ PRIVATE
     history/history_widget.h
     intro/intro_widget.cpp
     intro/intro_widget.h
+    window/forward_box.cpp
+    window/forward_box.h
     window/main_window.cpp
     window/main_window.h
     telezap.style

@@ -71,6 +71,12 @@ int main(int argc, char *argv[]) {
 			});
 		}
 	}
+	if (args.contains(u"--archive"_q)) {
+		QTimer::singleShot(800, &window, [&window] { window.debugShowArchive(); });
+	}
+	if (args.contains(u"--forward-last"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.debugForwardLast(); });
+	}
 	if (args.contains(u"--reply-last"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugReplyToLast(); });
 	}

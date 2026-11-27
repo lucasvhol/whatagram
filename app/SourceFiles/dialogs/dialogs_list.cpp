@@ -6,7 +6,7 @@
 #include "styles/style_telezap.h"
 #include "styles/palette.h"
 
-#include <QtGui/QMouseEvent>
+#include <QtGui/QtEvents>
 
 namespace Dialogs {
 namespace {
@@ -22,13 +22,46 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 }
 
 void List::refresh() {
-	_chats = _core->chats(0, kMaxChats);
+	_chats = _core->chats(_archiveMode, 0, kMaxChats);
+	_archive = _core->archiveSummary();
 	resizeToWidth(width());
 	update();
 }
 
 int List::count() const {
-	return int(_chats.size());
+	return int(_chats.size()) + (hasFolderRow() ? 1 : 0);
+}
+
+void List::setArchiveMode(bool archive) {
+	if (_archiveMode != archive) {
+		_archiveMode = archive;
+		_over = -1;
+		refresh();
+	}
+}
+
+bool List::archiveMode() const {
+	return _archiveMode;
+}
+
+rpl::producer<> List::archiveChosen() const {
+	return _archiveChosen.events();
+}
+
+rpl::producer<ChatContextRequest> List::contextRequests() const {
+	return _contextRequests.events();
+}
+
+bool List::hasFolderRow() const {
+	return !_archiveMode && _archive.count > 0;
+}
+
+int List::chatIndex(int row) const {
+	return hasFolderRow() ? (row - 1) : row;
+}
+
+int List::rowCount() const {
+	return int(_chats.size()) + (hasFolderRow() ? 1 : 0);
 }
 
 void List::setActive(const QString &chat) {
@@ -45,12 +78,12 @@ void List::setMinHeight(int height) {
 }
 
 int List::resizeGetHeight(int newWidth) {
-	return std::max(int(_chats.size()) * st::dialogsRowHeight, _minHeight);
+	return std::max(rowCount() * st::dialogsRowHeight, _minHeight);
 }
 
 int List::rowAt(QPoint point) const {
 	const auto index = point.y() / st::dialogsRowHeight;
-	return (point.y() >= 0 && index < int(_chats.size())) ? index : -1;
+	return (point.y() >= 0 && index < rowCount()) ? index : -1;
 }
 
 void List::mouseMoveEvent(QMouseEvent *e) {
@@ -71,10 +104,24 @@ void List::mousePressEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) {
 		return;
 	}
-	if (const auto index = rowAt(e->pos()); index >= 0) {
-		const auto id = _chats[index].id;
-		setActive(id);
-		_chosen.fire_copy(id);
+	const auto row = rowAt(e->pos());
+	if (row < 0) {
+		return;
+	}
+	const auto index = chatIndex(row);
+	if (index < 0) {
+		_archiveChosen.fire({});
+		return;
+	}
+	const auto id = _chats[index].id;
+	setActive(id);
+	_chosen.fire_copy(id);
+}
+
+void List::contextMenuEvent(QContextMenuEvent *e) {
+	const auto row = rowAt(e->pos());
+	if (const auto index = (row >= 0) ? chatIndex(row) : -1; index >= 0) {
+		_contextRequests.fire({ _chats[index], e->globalPos() });
 	}
 }
 
@@ -85,15 +132,74 @@ void List::paintEvent(QPaintEvent *e) {
 	const auto from = std::max(clip.top() / st::dialogsRowHeight, 0);
 	const auto till = std::min(
 		(clip.bottom() / st::dialogsRowHeight) + 1,
-		int(_chats.size()));
-	for (auto i = from; i < till; ++i) {
+		rowCount());
+	for (auto row = from; row < till; ++row) {
+		const auto index = chatIndex(row);
+		if (index < 0) {
+			paintArchiveRow(p, row * st::dialogsRowHeight, row == _over);
+			continue;
+		}
 		paintRow(
 			p,
-			_chats[i],
-			i * st::dialogsRowHeight,
-			_chats[i].id == _active,
-			i == _over);
+			_chats[index],
+			row * st::dialogsRowHeight,
+			_chats[index].id == _active,
+			row == _over);
 	}
+}
+
+void List::paintArchiveRow(QPainter &p, int top, bool over) {
+	// tdesktop's archive folder row: gray userpic with the archive icon.
+	const auto w = width();
+	const auto &padding = st::dialogsPadding;
+	p.fillRect(0, top, w, st::dialogsRowHeight, over ? st::dialogsBgOver : st::dialogsBg);
+	const auto size = st::dialogsPhotoSize;
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::historyPeerArchiveUserpicBg);
+		p.drawEllipse(padding.left(), top + padding.top(), size, size);
+	}
+	const auto &icon = st::dialogsArchiveUserpic;
+	icon.paint(
+		p,
+		padding.left() + (size - icon.width()) / 2,
+		top + padding.top() + (size - icon.height()) / 2,
+		w);
+	const auto left = st::dialogsNameLeft;
+	const auto right = w - padding.right();
+	p.setFont(st::dialogsNameFont);
+	p.setPen(over ? st::dialogsArchiveFgOver : st::dialogsArchiveFg);
+	p.drawText(left, top + st::dialogsNameTop + st::dialogsNameFont->ascent, u"Archived chats"_q);
+	auto textRight = right;
+	if (_archive.unread > 0) {
+		const auto text = QString::number(_archive.unread);
+		const auto font = st::dialogsUnreadFont;
+		const auto h = st::dialogsUnreadHeight;
+		const auto bw = std::max(font->width(text) + 2 * st::dialogsUnreadPadding, h);
+		const auto rect = QRect(
+			right - bw,
+			top + st::dialogsTextTop + (st::dialogsDateFont->height - h) / 2,
+			bw,
+			h);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::dialogsUnreadBgMuted);
+		p.drawRoundedRect(rect, h / 2., h / 2.);
+		p.setFont(font);
+		p.setPen(st::dialogsUnreadFg);
+		p.drawText(rect, Qt::AlignCenter, text);
+		textRight = rect.left() - st::dialogsUnreadPadding;
+	}
+	p.setFont(st::dialogsDateFont);
+	p.setPen(st::dialogsTextFg);
+	const auto summary = (_archive.count == 1)
+		? u"1 chat"_q
+		: u"%1 chats"_q.arg(_archive.count);
+	p.drawText(
+		left,
+		top + st::dialogsTextTop + st::dialogsDateFont->ascent,
+		st::dialogsDateFont->elided(summary, std::max(textRight - left, 0)));
 }
 
 void List::paintRow(

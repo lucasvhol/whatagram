@@ -99,7 +99,10 @@ mod ffi {
         /// Drains up to `max` pending events (UI thread).
         fn poll_events(self: &Core, max: usize) -> Vec<Event>;
 
-        fn chat_list(self: &Core, offset: i64, limit: i64) -> Result<Vec<ChatDto>>;
+        /// The main list, or the archive folder's.
+        fn chat_list(self: &Core, archived: bool, offset: i64, limit: i64) -> Result<Vec<ChatDto>>;
+        /// Archived chats: [count, how many have unread messages].
+        fn archive_summary(self: &Core) -> Result<Vec<i64>>;
         fn chat_title(self: &Core, chat: &str) -> Result<String>;
         /// Messages older than (anchor_ts, anchor_seq), or the newest if `!has_anchor`; oldest first.
         fn messages_before(self: &Core, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
@@ -118,6 +121,11 @@ mod ffi {
         fn mark_read(self: &Core, chat: &str);
         fn set_composing(self: &Core, chat: &str, composing: bool);
         fn load_older(self: &Core, chat: &str);
+        fn forward(self: &Core, chat: &str, id: &str, to: Vec<String>);
+        fn set_pinned(self: &Core, chat: &str, pinned: bool);
+        /// `until`: unix seconds, -1 = always, 0 = unmute.
+        fn set_muted(self: &Core, chat: &str, until: i64);
+        fn set_archived(self: &Core, chat: &str, archived: bool);
         /// Window focus: announce available only while focused.
         fn set_active(self: &Core, active: bool);
         /// Follow the open chat's online / last-seen state.
@@ -398,10 +406,33 @@ impl Core {
         out
     }
 
-    fn chat_list(&self, offset: i64, limit: i64) -> anyhow::Result<Vec<ChatDto>> {
+    fn archive_summary(&self) -> anyhow::Result<Vec<i64>> {
+        self.with_reader(|r| {
+            let (count, unread) = r.archive_summary()?;
+            Ok(vec![count, unread])
+        })
+    }
+
+    fn forward(&self, chat: &str, id: &str, to: Vec<String>) {
+        self.command(Command::Forward { chat: chat.to_owned(), id: id.to_owned(), to });
+    }
+
+    fn set_pinned(&self, chat: &str, pinned: bool) {
+        self.command(Command::Pin { chat: chat.to_owned(), pinned });
+    }
+
+    fn set_muted(&self, chat: &str, until: i64) {
+        self.command(Command::Mute { chat: chat.to_owned(), until });
+    }
+
+    fn set_archived(&self, chat: &str, archived: bool) {
+        self.command(Command::Archive { chat: chat.to_owned(), archived });
+    }
+
+    fn chat_list(&self, archived: bool, offset: i64, limit: i64) -> anyhow::Result<Vec<ChatDto>> {
         let now = now_secs();
         self.with_reader(|r| {
-            Ok(r.chat_list(false, offset, limit)?
+            Ok(r.chat_list(archived, offset, limit)?
                 .into_iter()
                 .map(|c| ChatDto {
                     title: c.title.unwrap_or_default(),

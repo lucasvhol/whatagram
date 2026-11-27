@@ -143,7 +143,15 @@ public:
 	[[nodiscard]] rpl::producer<int> syncProgress() const;
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
-	[[nodiscard]] std::vector<Chat> chats(int offset, int limit) const;
+	// The main list, or the archive folder's.
+	[[nodiscard]] std::vector<Chat> chats(bool archived, int offset, int limit) const;
+	struct ArchiveSummary {
+		int count = 0;
+		int unread = 0; // chats with unread messages
+	};
+	[[nodiscard]] ArchiveSummary archiveSummary() const;
+	// A chat in either list, if it exists.
+	[[nodiscard]] std::optional<Chat> chat(const QString &id) const;
 	[[nodiscard]] QString chatTitle(const QString &chat) const;
 	[[nodiscard]] std::vector<Message> messagesBefore(
 		const QString &chat,
@@ -164,6 +172,11 @@ public:
 	void deleteForMe(const QString &chat, const QString &id);
 	// Empty emoji removes our reaction.
 	void react(const QString &chat, const QString &id, const QString &emoji);
+	void forward(const QString &chat, const QString &id, const QStringList &to);
+	void setPinned(const QString &chat, bool pinned);
+	// `until`: unix seconds, -1 = always, 0 = unmute.
+	void setMuted(const QString &chat, int64_t until);
+	void setArchived(const QString &chat, bool archived);
 	void markRead(const QString &chat);
 	void setComposing(const QString &chat, bool composing);
 	void loadOlder(const QString &chat);

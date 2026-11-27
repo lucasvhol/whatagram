@@ -235,6 +235,10 @@ void Widget::debugReplyToLast() {
 	}
 }
 
+rpl::producer<std::pair<QString, QString>> Widget::forwardRequests() const {
+	return _forwardRequests.events();
+}
+
 void Widget::setupInner() {
 	_inner->contextRequests() | rpl::on_next([=](ContextRequest request) {
 		showMessageMenu(request.message, request.globalPosition);
@@ -274,6 +278,11 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		_menu->addAction(u"Reply"_q, [=, message = message] {
 			startReply(message);
 		}, &st::menuIconReply);
+	}
+	if (!revoked && !pending) {
+		_menu->addAction(u"Forward"_q, [=] {
+			_forwardRequests.fire({ chat, id });
+		}, &st::menuIconForward);
 	}
 	if (!message.text.isEmpty()) {
 		_menu->addAction(u"Copy Text"_q, [text = message.text] {

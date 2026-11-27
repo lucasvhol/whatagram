@@ -4,12 +4,15 @@
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
 #include "base/object_ptr.h"
+#include "base/unique_qptr.h"
 
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 
 namespace Ui {
 class ElasticScroll;
+class IconButton;
+class PopupMenu;
 } // namespace Ui
 
 namespace Dialogs {
@@ -34,6 +37,8 @@ public:
 	void debugShowEmojiPanel();
 	void debugShowMessageMenu();
 	void debugReplyToLast();
+	void debugShowArchive();
+	void debugForwardLast();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -44,13 +49,18 @@ private:
 	void showIntro();
 	void showMain();
 	void setConnectionStatus(const QString &status);
+	void setArchiveMode(bool archive);
+	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition);
+	void forwardMessage(const QString &chat, const QString &id);
 	void updateGeometries();
 
 	const not_null<Bridge::Core*> _core;
 	object_ptr<Intro::Widget> _intro;
 	object_ptr<Ui::ElasticScroll> _dialogsScroll;
 	QPointer<Dialogs::List> _dialogs;
+	base::unique_qptr<Ui::PopupMenu> _chatMenu;
 	object_ptr<History::Widget> _history;
+	object_ptr<Ui::IconButton> _back;
 	QTimer _refreshChats;
 	QString _connection;
 	bool _mainShown = false;

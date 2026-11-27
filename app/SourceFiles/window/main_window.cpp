@@ -7,6 +7,13 @@
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/widgets/elastic_scroll.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/toast/toast.h"
+#include "window/forward_box.h"
+#include "ui/qt_object_factory.h"
+
+#include <QtCore/QDateTime>
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -17,6 +24,8 @@ namespace {
 // History sync can change the chat list many times a second; repaint at most
 // this often.
 constexpr auto kChatsRefreshDelay = 80;
+// WhatsApp allows three pinned chats.
+constexpr auto kMaxPinned = 3;
 
 } // namespace
 
@@ -25,7 +34,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 , _core(core)
 , _intro(this)
 , _dialogsScroll(this)
-, _history(this, core) {
+, _history(this, core)
+, _back(this, st::dialogsBack) {
+	_back->hide();
+	_back->setClickedCallback([=] { setArchiveMode(false); });
 	setWindowTitle(u"Telezap"_q);
 	setMinimumSize(st::windowMinWidth, st::windowMinHeight);
 	resize(st::windowDefaultWidth, st::windowDefaultHeight);
@@ -34,6 +46,18 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		object_ptr<Dialogs::List>(_dialogsScroll.data(), core));
 	_dialogs->chosen() | rpl::on_next([=](QString chat) {
 		openChat(chat);
+	}, lifetime());
+	_dialogs->archiveChosen() | rpl::on_next([=] {
+		setArchiveMode(true);
+	}, lifetime());
+	_dialogs->contextRequests() | rpl::on_next([=](Dialogs::ChatContextRequest request) {
+		showChatMenu(request.chat, request.globalPosition);
+	}, lifetime());
+	_history->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> what) {
+		forwardMessage(what.first, what.second);
+	}, lifetime());
+	_core->errors() | rpl::on_next([=](QString text) {
+		Ui::Toast::Show(this, text);
 	}, lifetime());
 
 	_refreshChats.setSingleShot(true);
@@ -132,18 +156,90 @@ void MainWindow::setConnectionStatus(const QString &status) {
 }
 
 void MainWindow::openChat(const QString &chat) {
-	const auto chats = _core->chats(0, 5000);
-	const auto i = ranges::find(chats, chat, &Bridge::Chat::id);
-	const auto title = (i != end(chats) && !i->title.isEmpty())
-		? i->title
+	const auto info = _core->chat(chat);
+	const auto title = (info && !info->title.isEmpty())
+		? info->title
 		: Ui::Telezap::FallbackTitle(chat);
-	const auto group = (i != end(chats)) && (i->kind == 1);
+	const auto group = info && (info->kind == 1);
+	_dialogs->setActive(chat);
 	_history->showChat(chat, title, group);
 	updateGeometries();
 }
 
 void MainWindow::debugReplyToLast() {
 	_history->debugReplyToLast();
+}
+
+void MainWindow::setArchiveMode(bool archive) {
+	_dialogs->setArchiveMode(archive);
+	_dialogsScroll->scrollToY(0);
+	_back->setVisible(archive && _mainShown);
+	update(0, 0, _dialogsScroll->width(), st::dialogsHeaderHeight);
+}
+
+void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition) {
+	_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto id = chat.id;
+	const auto archived = _dialogs->archiveMode();
+	if (!archived) {
+		_chatMenu->addAction(chat.pinned ? u"Unpin"_q : u"Pin"_q, [=, pinned = chat.pinned] {
+			if (!pinned) {
+				const auto chats = _core->chats(false, 0, 100000);
+				const auto count = ranges::count_if(chats, &Bridge::Chat::pinned);
+				if (count >= kMaxPinned) {
+					Ui::Toast::Show(this, u"You can pin up to 3 chats."_q);
+					return;
+				}
+			}
+			_core->setPinned(id, !pinned);
+		}, chat.pinned ? &st::menuIconUnpin : &st::menuIconPin);
+	}
+	if (chat.muted) {
+		_chatMenu->addAction(u"Unmute"_q, [=] {
+			_core->setMuted(id, 0);
+		}, &st::menuIconUnmute);
+	} else {
+		// WhatsApp's choices: 8 hours, 1 week, always.
+		const auto now = QDateTime::currentSecsSinceEpoch();
+		_chatMenu->addAction(u"Mute for 8 hours"_q, [=] {
+			_core->setMuted(id, now + 8 * 3600);
+		}, &st::menuIconMute);
+		_chatMenu->addAction(u"Mute for 1 week"_q, [=] {
+			_core->setMuted(id, now + 7 * 24 * 3600);
+		}, &st::menuIconMute);
+		_chatMenu->addAction(u"Mute always"_q, [=] {
+			_core->setMuted(id, -1);
+		}, &st::menuIconMute);
+	}
+	if (chat.unread > 0) {
+		_chatMenu->addAction(u"Mark as read"_q, [=] {
+			_core->markRead(id);
+		}, &st::menuIconMarkRead);
+	}
+	_chatMenu->addAction(archived ? u"Unarchive"_q : u"Archive"_q, [=] {
+		_core->setArchived(id, !archived);
+	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
+	_chatMenu->popup(globalPosition);
+}
+
+void MainWindow::forwardMessage(const QString &chat, const QString &id) {
+	const auto box = Ui::CreateChild<ForwardBox>(this, _core);
+	box->chosen() | rpl::on_next([=](QString target) {
+		_core->forward(chat, id, { target });
+		openChat(target);
+	}, box->lifetime());
+}
+
+void MainWindow::debugShowArchive() {
+	setArchiveMode(true);
+}
+
+void MainWindow::debugForwardLast() {
+	const auto chat = _history->chat();
+	const auto last = _core->messagesBefore(chat, std::nullopt, 1);
+	if (!last.empty()) {
+		forwardMessage(chat, last.front().id);
+	}
 }
 
 void MainWindow::debugShowMessageMenu() {
@@ -174,6 +270,9 @@ void MainWindow::changeEvent(QEvent *e) {
 
 void MainWindow::updateGeometries() {
 	_intro->setGeometry(rect());
+	_back->moveToLeft(0, 0);
+	_back->setVisible(_mainShown && _dialogs->archiveMode());
+	_back->raise();
 	const auto dialogsWidth = std::clamp(
 		width() / 3,
 		st::dialogsMinWidth,
@@ -205,10 +304,12 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	p.fillRect(0, st::dialogsHeaderHeight - st::lineWidth, dialogsWidth, st::lineWidth, st::shadowFg);
 	p.setFont(st::dialogsHeaderFont);
 	p.setPen(_connection.isEmpty() ? st::windowBoldFg : st::windowSubTextFg);
+	const auto archive = _dialogs->archiveMode();
+	const auto textLeft = archive ? _back->width() : st::dialogsPadding.left();
 	p.drawText(
-		QRect(st::dialogsPadding.left(), 0, dialogsWidth - 2 * st::dialogsPadding.left(), st::dialogsHeaderHeight),
+		QRect(textLeft, 0, dialogsWidth - textLeft - st::dialogsPadding.left(), st::dialogsHeaderHeight),
 		Qt::AlignVCenter | Qt::AlignLeft,
-		_connection.isEmpty() ? u"Chats"_q : _connection);
+		!_connection.isEmpty() ? _connection : archive ? u"Archived chats"_q : u"Chats"_q);
 	// Separator and empty history placeholder.
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);
 	if (_history->isHidden()) {

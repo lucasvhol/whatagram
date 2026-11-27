@@ -168,6 +168,10 @@ fn main() -> anyhow::Result<()> {
                 ..Default::default()
             })?;
         }
+        // An archived chat with unread messages, and a muted one.
+        b.set_archived(people[6].0, true)?;
+        b.add_unread(people[6].0, 1)?;
+        b.set_muted(people[3].0, -1)?;
         Ok(())
     })?;
     println!("demo archive written to {}", dirs.archive_db().display());

@@ -177,10 +177,10 @@ rpl::producer<QString> Core::errors() const {
 	return _errors.events();
 }
 
-std::vector<Chat> Core::chats(int offset, int limit) const {
+std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 	auto result = std::vector<Chat>();
 	try {
-		const auto list = (*_private->core)->chat_list(offset, limit);
+		const auto list = (*_private->core)->chat_list(archived, offset, limit);
 		result.reserve(list.size());
 		for (const auto &c : list) {
 			result.push_back(Chat{
@@ -202,6 +202,53 @@ std::vector<Chat> Core::chats(int offset, int limit) const {
 		qWarning() << "chat_list:" << e.what();
 	}
 	return result;
+}
+
+Core::ArchiveSummary Core::archiveSummary() const {
+	try {
+		const auto v = (*_private->core)->archive_summary();
+		return { int(v[0]), int(v[1]) };
+	} catch (const rust::Error &e) {
+		qWarning() << "archive_summary:" << e.what();
+		return {};
+	}
+}
+
+std::optional<Chat> Core::chat(const QString &id) const {
+	for (const auto archived : { false, true }) {
+		const auto list = chats(archived, 0, 100000);
+		const auto i = ranges::find(list, id, &Chat::id);
+		if (i != end(list)) {
+			return *i;
+		}
+	}
+	return std::nullopt;
+}
+
+void Core::forward(const QString &chat, const QString &id, const QStringList &to) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	auto list = rust::Vec<rust::String>();
+	for (const auto &one : to) {
+		const auto utf8 = one.toUtf8();
+		list.push_back(rust::String(utf8.constData(), size_t(utf8.size())));
+	}
+	(*_private->core)->forward(R(c), R(i), std::move(list));
+}
+
+void Core::setPinned(const QString &chat, bool pinned) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_pinned(R(c), pinned);
+}
+
+void Core::setMuted(const QString &chat, int64_t until) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_muted(R(c), until);
+}
+
+void Core::setArchived(const QString &chat, bool archived) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_archived(R(c), archived);
 }
 
 QString Core::chatTitle(const QString &chat) const {
