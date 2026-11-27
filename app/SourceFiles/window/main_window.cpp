@@ -58,7 +58,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			showMain();
 			break;
 		case Link::Connected: setConnectionStatus(QString()); showMain(); break;
-		case Link::Disconnected: setConnectionStatus(u"Waiting for network..."_q); break;
+		case Link::Disconnected:
+			setConnectionStatus(u"Waiting for network..."_q);
+			_history->connectionLost();
+			break;
 		case Link::LoggedOut:
 			setConnectionStatus(u"Logged out"_q);
 			_intro->setStatus(u"This device was logged out. Restart to link again."_q);
@@ -80,6 +83,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_core->typing() | rpl::on_next([=](Bridge::Typing update) {
 		_history->typing(update);
+	}, lifetime());
+	_core->presence() | rpl::on_next([=](Bridge::Presence update) {
+		_history->presence(update);
 	}, lifetime());
 	_core->syncProgress() | rpl::on_next([=](int progress) {
 		setConnectionStatus((progress < 100)
@@ -141,9 +147,14 @@ void MainWindow::resizeEvent(QResizeEvent *e) {
 }
 
 void MainWindow::changeEvent(QEvent *e) {
-	if (e->type() == QEvent::ActivationChange && isActiveWindow()) {
-		if (const auto chat = _history->chat(); !chat.isEmpty()) {
-			_core->markRead(chat);
+	if (e->type() == QEvent::ActivationChange) {
+		// Available only while focused, so the phone still notifies the
+		// user when this window is in the background.
+		_core->setActive(isActiveWindow());
+		if (isActiveWindow()) {
+			if (const auto chat = _history->chat(); !chat.isEmpty()) {
+				_core->markRead(chat);
+			}
 		}
 	}
 	RpWidget::changeEvent(e);

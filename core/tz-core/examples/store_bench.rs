@@ -121,7 +121,7 @@ fn main() -> anyhow::Result<()> {
     report("50+1+50 around random anchor (jump)", c);
 
     let t = Instant::now();
-    let chats = reader.chats(false, 0, 100)?;
+    let chats = reader.chat_list(false, 0, 100)?;
     println!("chat list first 100: {:?} ({} rows)", t.elapsed(), chats.len());
 
     // ---- concurrent writer: 100-message batches as fast as possible.

@@ -11,12 +11,44 @@
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
+#include <QtCore/QDateTime>
+#include <QtCore/QLocale>
+
 namespace History {
 namespace {
 
 constexpr auto kPage = 60;
 constexpr auto kComposingTimeout = 5000;
 constexpr auto kTypingShownFor = 6000;
+// "last seen N minutes ago" changes every minute.
+constexpr auto kPresenceRefresh = 60 * 1000;
+
+// tdesktop's wording (Data::OnlineText): relative within the hour, then
+// "today/yesterday at", then a date.
+QString LastSeenText(int64_t lastSeen) {
+	if (lastSeen <= 0) {
+		return u"last seen recently"_q;
+	}
+	const auto when = QDateTime::fromSecsSinceEpoch(lastSeen);
+	const auto now = QDateTime::currentDateTime();
+	const auto minutes = when.secsTo(now) / 60;
+	if (minutes < 1) {
+		return u"last seen just now"_q;
+	} else if (minutes < 60) {
+		return (minutes == 1)
+			? u"last seen 1 minute ago"_q
+			: u"last seen %1 minutes ago"_q.arg(minutes);
+	}
+	const auto time = QLocale().toString(when.time(), QLocale::ShortFormat);
+	const auto days = when.date().daysTo(now.date());
+	if (days == 0) {
+		return u"last seen today at %1"_q.arg(time);
+	} else if (days == 1) {
+		return u"last seen yesterday at %1"_q.arg(time);
+	}
+	return u"last seen %1"_q.arg(
+		QLocale().toString(when.date(), QLocale::ShortFormat));
+}
 
 } // namespace
 
@@ -45,8 +77,11 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	});
 	_typingExpire.setSingleShot(true);
 	connect(&_typingExpire, &QTimer::timeout, [=] {
-		_status.clear();
-		update();
+		_typingText.clear();
+		repaintTopBar();
+	});
+	connect(&_presenceRefresh, &QTimer::timeout, [=] {
+		updatePresenceText();
 	});
 
 	_scroll->scrolls() | rpl::on_next([=] { checkLoadOlder(); }, lifetime());
@@ -65,7 +100,13 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_chat = chat;
 	_title = title;
 	_group = group;
-	_status.clear();
+	_typingText.clear();
+	_typingExpire.stop();
+	_presence.reset();
+	updatePresenceText();
+	if (!group) {
+		_core->watchPresence(chat);
+	}
 	_loadingOlder = _storeExhausted = _askedPhone = false;
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), group));
 	updateControlsGeometry();
@@ -147,17 +188,55 @@ void Widget::typing(const Bridge::Typing &update) {
 	if (update.active) {
 		if (_group) {
 			const auto name = _core->chatTitle(update.sender);
-			_status = (name.isEmpty() ? Ui::Telezap::FallbackTitle(update.sender) : name)
+			_typingText = (name.isEmpty() ? Ui::Telezap::FallbackTitle(update.sender) : name)
 				+ u" is typing..."_q;
 		} else {
-			_status = u"typing..."_q;
+			_typingText = u"typing..."_q;
 		}
 		_typingExpire.start(kTypingShownFor);
 	} else {
-		_status.clear();
+		_typingText.clear();
 		_typingExpire.stop();
 	}
-	this->update(0, 0, width(), st::historyTopBarHeight);
+	repaintTopBar();
+}
+
+void Widget::presence(const Bridge::Presence &update) {
+	if (update.chat != _chat || _group) {
+		return;
+	}
+	_presence = update;
+	if (!update.online) {
+		// Typing ends when they leave.
+		_typingText.clear();
+		_typingExpire.stop();
+	}
+	updatePresenceText();
+}
+
+void Widget::connectionLost() {
+	_typingText.clear();
+	_typingExpire.stop();
+	_presence.reset();
+	updatePresenceText();
+}
+
+void Widget::updatePresenceText() {
+	_presenceText = !_presence
+		? QString()
+		: _presence->online
+		? u"online"_q
+		: LastSeenText(_presence->lastSeen);
+	if (_presence && !_presence->online && _presence->lastSeen > 0) {
+		_presenceRefresh.start(kPresenceRefresh);
+	} else {
+		_presenceRefresh.stop();
+	}
+	repaintTopBar();
+}
+
+void Widget::repaintTopBar() {
+	update(0, 0, width(), st::historyTopBarHeight);
 }
 
 void Widget::composingChanged() {
@@ -229,13 +308,16 @@ void Widget::paintEvent(QPaintEvent *e) {
 		padding.left(),
 		padding.top() + st::historyTopBarNameFont->ascent,
 		st::historyTopBarNameFont->elided(_title, textWidth));
-	if (!_status.isEmpty()) {
+	// tdesktop: typing and "online" in the active color, last seen in gray.
+	const auto &status = _typingText.isEmpty() ? _presenceText : _typingText;
+	if (!status.isEmpty()) {
+		const auto active = !_typingText.isEmpty() || (_presence && _presence->online);
 		p.setFont(st::historyTopBarStatusFont);
-		p.setPen(st::windowActiveTextFg);
+		p.setPen(active ? st::windowActiveTextFg : st::windowSubTextFg);
 		p.drawText(
 			padding.left(),
 			st::historyTopBarHeight - padding.bottom() - st::historyTopBarStatusFont->descent,
-			st::historyTopBarStatusFont->elided(_status, textWidth));
+			st::historyTopBarStatusFont->elided(status, textWidth));
 	}
 	// Compose area.
 	const auto composeTop = height() - _composeHeight;

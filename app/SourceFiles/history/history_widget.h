@@ -28,6 +28,9 @@ public:
 
 	void messagesChanged(const Bridge::MessagesChanged &update);
 	void typing(const Bridge::Typing &update);
+	void presence(const Bridge::Presence &update);
+	// The connection dropped: presence and typing are no longer known.
+	void connectionLost();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -41,11 +44,16 @@ private:
 	void markReadIfVisible();
 	[[nodiscard]] bool atBottom() const;
 	void scrollToBottom();
+	void updatePresenceText();
+	void repaintTopBar();
 
 	const not_null<Bridge::Core*> _core;
 	QString _chat;
 	QString _title;
-	QString _status;
+	QString _typingText;
+	QString _presenceText;
+	std::optional<Bridge::Presence> _presence;
+	QTimer _presenceRefresh;
 	bool _group = false;
 	bool _loadingOlder = false;
 	bool _storeExhausted = false;

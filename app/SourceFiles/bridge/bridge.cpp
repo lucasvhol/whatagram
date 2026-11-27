@@ -16,6 +16,7 @@ constexpr uint32_t kEventMessagesChanged = 3;
 constexpr uint32_t kEventTyping = 4;
 constexpr uint32_t kEventSyncProgress = 5;
 constexpr uint32_t kEventError = 6;
+constexpr uint32_t kEventPresence = 7;
 
 QString Q(const rust::String &s) {
 	return QString::fromUtf8(s.data(), qsizetype(s.size()));
@@ -116,6 +117,9 @@ void Core::drain() {
 		case kEventTyping:
 			_typing.fire({ Q(e.chat), Q(e.text), e.value != 0 });
 			break;
+		case kEventPresence:
+			_presence.fire({ Q(e.chat), e.flag, e.value });
+			break;
 		case kEventSyncProgress:
 			_syncProgress.fire(int(e.value));
 			break;
@@ -140,6 +144,10 @@ rpl::producer<MessagesChanged> Core::messagesChanged() const {
 
 rpl::producer<Typing> Core::typing() const {
 	return _typing.events();
+}
+
+rpl::producer<Presence> Core::presence() const {
+	return _presence.events();
 }
 
 rpl::producer<int> Core::syncProgress() const {
@@ -257,6 +265,15 @@ void Core::setComposing(const QString &chat, bool composing) {
 void Core::loadOlder(const QString &chat) {
 	const auto c = chat.toUtf8();
 	(*_private->core)->load_older(R(c));
+}
+
+void Core::setActive(bool active) {
+	(*_private->core)->set_active(active);
+}
+
+void Core::watchPresence(const QString &chat) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->watch_presence(R(c));
 }
 
 QString KindLabel(Kind kind) {

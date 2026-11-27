@@ -102,6 +102,12 @@ struct Typing {
 	bool active = false;
 };
 
+struct Presence {
+	QString chat;
+	bool online = false;
+	int64_t lastSeen = 0; // unix time, 0 = hidden or unknown
+};
+
 class Core final : public QObject {
 public:
 	Core();
@@ -114,6 +120,7 @@ public:
 	[[nodiscard]] rpl::producer<> chatsChanged() const;
 	[[nodiscard]] rpl::producer<MessagesChanged> messagesChanged() const;
 	[[nodiscard]] rpl::producer<Typing> typing() const;
+	[[nodiscard]] rpl::producer<Presence> presence() const;
 	[[nodiscard]] rpl::producer<int> syncProgress() const;
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -135,6 +142,8 @@ public:
 	void markRead(const QString &chat);
 	void setComposing(const QString &chat, bool composing);
 	void loadOlder(const QString &chat);
+	void setActive(bool active);
+	void watchPresence(const QString &chat);
 
 private:
 	struct Private;
@@ -146,6 +155,7 @@ private:
 	rpl::event_stream<> _chatsChanged;
 	rpl::event_stream<MessagesChanged> _messagesChanged;
 	rpl::event_stream<Typing> _typing;
+	rpl::event_stream<Presence> _presence;
 	rpl::event_stream<int> _syncProgress;
 	rpl::event_stream<QString> _errors;
 };

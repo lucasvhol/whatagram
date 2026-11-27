@@ -264,6 +264,9 @@ fn main() -> Result<()> {
                 }
             }
             Event::Typing { chat, active, .. } => println!("{} typing chat={} active={active}", t(at), id(&chat)),
+            Event::Presence { chat, online, last_seen } => {
+                println!("{} presence chat={} online={online} last_seen={last_seen}", t(at), id(&chat))
+            }
             Event::Error(e) => println!("{} error: {e}", t(at)),
         }
     };

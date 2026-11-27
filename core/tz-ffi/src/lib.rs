@@ -34,8 +34,10 @@ mod ffi {
         /// Link Qr: the QR payload.
         payload: String,
         ids: Vec<String>,
-        /// Typing: 1/0. SyncProgress: percent.
+        /// Typing: 1/0. SyncProgress: percent. Presence: last seen (unix, 0 = unknown).
         value: i64,
+        /// Presence: online.
+        flag: bool,
         /// Emission time on the shared monotonic clock (`monotonic_ns`).
         emitted_ns: u64,
     }
@@ -92,6 +94,10 @@ mod ffi {
         fn mark_read(self: &Core, chat: &str);
         fn set_composing(self: &Core, chat: &str, composing: bool);
         fn load_older(self: &Core, chat: &str);
+        /// Window focus: announce available only while focused.
+        fn set_active(self: &Core, active: bool);
+        /// Follow the open chat's online / last-seen state.
+        fn watch_presence(self: &Core, chat: &str);
 
         /// Bridge stress source (E3): emit `count` events at `per_second`.
         fn stress(self: &Core, count: u64, per_second: u64);
@@ -113,6 +119,7 @@ pub mod kind {
     pub const TYPING: u32 = 4;
     pub const SYNC_PROGRESS: u32 = 5;
     pub const ERROR: u32 = 6;
+    pub const PRESENCE: u32 = 7;
     pub const STRESS: u32 = 100;
 }
 
@@ -168,6 +175,7 @@ fn event(kind: u32, account: u32) -> Event {
         payload: String::new(),
         ids: Vec::new(),
         value: 0,
+        flag: false,
         emitted_ns: monotonic_ns(),
     }
 }
@@ -203,6 +211,13 @@ impl account::EventSink for Shared {
                 ev.chat = chat;
                 ev.text = sender;
                 ev.value = active as i64;
+                ev
+            }
+            A::Presence { chat, online, last_seen } => {
+                let mut ev = event(kind::PRESENCE, account);
+                ev.chat = chat;
+                ev.flag = online;
+                ev.value = last_seen;
                 ev
             }
             A::SyncProgress(p) => {
@@ -372,6 +387,14 @@ impl Core {
 
     fn load_older(&self, chat: &str) {
         self.command(Command::LoadOlder { chat: chat.to_owned() });
+    }
+
+    fn set_active(&self, active: bool) {
+        self.command(Command::SetActive(active));
+    }
+
+    fn watch_presence(&self, chat: &str) {
+        self.command(Command::WatchPresence { chat: chat.to_owned() });
     }
 
     fn stress(&self, count: u64, per_second: u64) {

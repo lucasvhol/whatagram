@@ -9,25 +9,38 @@
 //! store, so its view is always derived from one source of truth.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::history_sync::HistorySyncStream;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::whatsapp as wa;
-use whatsapp_rust::wacore::types::presence::{ChatActivity, ReceiptType};
-use whatsapp_rust::{SendOptions, Server};
+use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
+use whatsapp_rust::{MessageId, PresencePolicy, SendOptions, Server};
 
 use crate::content::{self, Classified};
 use crate::store::{self, NewMessage, Reader, Store, StoreKey, chat_kind, status};
 
 const MAX_HISTORY_DECOMPRESSED: u64 = 512 * 1024 * 1024;
 const OLDER_BATCH: i32 = 50;
+/// History sync types (`HistorySync.HistorySyncType`) that answer a request
+/// for older messages. They carry stale chat metadata (unread, pin, mute),
+/// which must not overwrite what is stored.
+const SYNC_ON_DEMAND: i32 = 6;
+const SYNC_RECENT_ON_DEMAND: i32 = 9;
+/// A failed send is retried this many times (on reconnect, or after a delay
+/// while connected) before the message shows as failed.
+const MAX_SEND_ATTEMPTS: u32 = 3;
+/// The sleep/resume watchdog ticks this often; a longer wall-clock gap
+/// between ticks means the process was suspended.
+const WATCHDOG_TICK: Duration = Duration::from_secs(5);
+const SUSPEND_GAP: Duration = Duration::from_secs(30);
 
 /// Connection / linking state shown by the UI.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +64,9 @@ pub enum Event {
     /// Messages in `chat` were added or changed. Empty `ids` = reload the chat.
     MessagesChanged { chat: String, ids: Vec<String> },
     Typing { chat: String, sender: String, active: bool },
+    /// A watched contact went online or offline. `last_seen` is a unix
+    /// time, or 0 when hidden by their privacy settings or unknown.
+    Presence { chat: String, online: bool, last_seen: i64 },
     /// Initial history sync progress, 0..=100.
     SyncProgress(u32),
     /// A non-fatal problem worth showing.
@@ -64,6 +80,12 @@ pub enum Command {
     SetComposing { chat: String, composing: bool },
     /// Ask the phone for messages older than the oldest stored one.
     LoadOlder { chat: String },
+    /// The window gained or lost focus. While inactive we announce
+    /// `unavailable`, so the phone keeps notifying the user (the server
+    /// treats an available device as the one being read).
+    SetActive(bool),
+    /// Follow this chat's online/last-seen state (the open chat).
+    WatchPresence { chat: String },
     Shutdown,
 }
 
@@ -100,6 +122,10 @@ enum Input {
     Wa(Arc<whatsapp_rust::types::events::Event>),
     SendDone { chat: String, id: String, error: Option<String> },
     BotReady(Result<(Arc<Client>, BotHandle), String>),
+    /// Re-send whatever is in the outbox and not in flight.
+    FlushOutbox,
+    /// The process was suspended (sleep/hibernate): the socket is likely dead.
+    Resumed,
 }
 
 /// Handle owned by the UI side.
@@ -176,9 +202,19 @@ struct Worker {
     me_lid: Option<String>,
     /// Our sent message id → chat, until the server acks it.
     awaiting_ack: HashMap<String, String>,
+    /// Message ids whose `send` call has not returned yet.
+    in_flight: HashSet<String>,
+    /// Failed send attempts per message id (this run only).
+    attempts: HashMap<String, u32>,
     /// Chats read while offline: their receipts go out once connected.
     pending_reads: BTreeSet<String>,
     connected: bool,
+    /// The window has focus (see `Command::SetActive`).
+    active: bool,
+    /// The chat whose presence is followed.
+    watched: Option<String>,
+    /// Set when the worker exits; background tasks poll it.
+    stop: Arc<AtomicBool>,
 }
 
 fn now_secs() -> i64 {
@@ -232,8 +268,13 @@ impl Worker {
             me_pn,
             me_lid,
             awaiting_ack: HashMap::new(),
+            in_flight: HashSet::new(),
+            attempts: HashMap::new(),
             pending_reads: BTreeSet::new(),
             connected: false,
+            active: false,
+            watched: None,
+            stop: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -245,6 +286,7 @@ impl Worker {
         self.emit(Event::Link(LinkState::Starting));
         if !self.config.offline {
             self.start_bot();
+            self.start_watchdog();
         }
         while let Ok(input) = rx.recv() {
             match input {
@@ -266,8 +308,22 @@ impl Worker {
                     self.bot = Some(bot);
                 }
                 Input::BotReady(Err(e)) => self.emit(Event::Link(LinkState::Failed(e))),
+                Input::FlushOutbox => {
+                    if let Err(e) = self.flush_outbox() {
+                        log::warn!("outbox flush failed: {e:#}");
+                    }
+                }
+                Input::Resumed => {
+                    // Keepalive would notice the dead socket eventually; after
+                    // a sleep, reconnect now instead of in a minute or two.
+                    log::info!("resumed from suspend, reconnecting");
+                    if let Some(client) = self.client.clone() {
+                        self.runtime.spawn(async move { client.reconnect_immediately().await });
+                    }
+                }
             }
         }
+        self.stop.store(true, Ordering::Release);
         if let Some(bot) = self.bot.take() {
             let _ = self.runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(3), bot.shutdown()).await
@@ -291,6 +347,8 @@ impl Worker {
                             .with_os(device)
                             .with_platform_type(wa::device_props::PlatformType::DESKTOP),
                     )
+                    // We announce availability from window focus ourselves.
+                    .with_presence_policy(PresencePolicy::Manual)
                     .on_event(move |event, _client| {
                         let _ = events.send(Input::Wa(event));
                         async {}
@@ -304,6 +362,25 @@ impl Worker {
             }
             .await;
             let _ = tx.send(Input::BotReady(result.map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    /// Detects process suspension: a wall-clock gap between ticks far longer
+    /// than the tick. Ends when the worker stops.
+    fn start_watchdog(&self) {
+        let tx = self.tx.clone();
+        let stop = self.stop.clone();
+        self.runtime.spawn(async move {
+            let mut last = SystemTime::now();
+            while !stop.load(Ordering::Acquire) {
+                tokio::time::sleep(WATCHDOG_TICK).await;
+                let now = SystemTime::now();
+                let gap = now.duration_since(last).unwrap_or_default();
+                last = now;
+                if gap > SUSPEND_GAP && tx.send(Input::Resumed).is_err() {
+                    break;
+                }
+            }
         });
     }
 
@@ -338,8 +415,14 @@ impl Worker {
         if self.lids.get(&l) == Some(&p) {
             return Ok(false);
         }
-        self.store.batch(|b| b.set_lid(&l, &p))?;
+        let merged = self.store.batch(|b| {
+            b.set_lid(&l, &p)?;
+            b.merge_lid(&l, &p)
+        })?;
         self.lids.insert(l, p);
+        if merged {
+            self.emit(Event::ChatsChanged);
+        }
         Ok(true)
     }
 
@@ -394,12 +477,22 @@ impl Worker {
                 self.connected = true;
                 self.remember_identity()?;
                 self.emit(Event::Link(LinkState::Connected));
+                // Manual presence policy: the server forgets our state per
+                // connection, so restate it.
+                self.announce_presence();
+                if let Some(chat) = self.watched.clone() {
+                    self.watch_presence(chat);
+                }
                 for chat in std::mem::take(&mut self.pending_reads) {
                     self.command(Command::MarkRead { chat })?;
                 }
+                self.flush_outbox()?;
             }
             E::Disconnected(_) => {
                 self.connected = false;
+                // Sends in flight will fail or never be acked; they stay in
+                // the outbox and go out again on the next connection.
+                self.awaiting_ack.clear();
                 self.emit(Event::Link(LinkState::Disconnected));
             }
             E::LoggedOut(_) => {
@@ -425,6 +518,12 @@ impl Worker {
                         }
                     }
                 }
+            }
+            E::Presence(p) => {
+                let chat = self.canonical(&p.from);
+                let online = matches!(p.status, PresenceStatus::Available);
+                let last_seen = p.last_seen.map(|t| t.as_secs()).unwrap_or(0);
+                self.emit(Event::Presence { chat, online, last_seen });
             }
             E::ChatPresence(p) => {
                 let chat = self.canonical(&p.source.chat);
@@ -470,9 +569,14 @@ impl Worker {
                 Some((lid.user_base().to_owned(), pn.user_base().to_owned()))
             })
             .collect();
-        for (l, p) in &mappings {
+        let new_mappings: Vec<(String, String)> = mappings
+            .into_iter()
+            .filter(|(l, p)| self.lids.get(l) != Some(p))
+            .collect();
+        for (l, p) in &new_mappings {
             self.lids.insert(l.clone(), p.clone());
         }
+        let on_demand = matches!(lazy.sync_type(), SYNC_ON_DEMAND | SYNC_RECENT_ON_DEMAND);
         let me = self.me();
         let mut touched = BTreeSet::new();
         let mut message_count = 0usize;
@@ -487,6 +591,7 @@ impl Worker {
             status: i64,
             push_name: Option<String>,
             raw: Vec<u8>,
+            is_group: bool,
         }
         let mut chats = Vec::new();
         let mut rows = Vec::new();
@@ -526,6 +631,7 @@ impl Worker {
                     status: if from_me { history_status(info.status) } else { status::NONE },
                     push_name: info.push_name.clone().filter(|n| !n.is_empty() && !from_me),
                     raw: message.encode_to_vec(),
+                    is_group: jid.server == Server::Group,
                 });
             }
             touched.insert(chat);
@@ -535,12 +641,19 @@ impl Worker {
             .iter()
             .filter_map(|p| Some((self.canonical_str(p.id.as_ref()?), p.pushname.clone()?)))
             .collect();
-        self.store.batch(|b| {
-            for (l, p) in &mappings {
+        let merged = self.store.batch(|b| {
+            let mut merged = false;
+            for (l, p) in &new_mappings {
                 b.set_lid(l, p)?;
+                merged |= b.merge_lid(l, p)?;
             }
             for chat in &chats {
-                b.upsert_chat(chat)?;
+                if on_demand {
+                    // Only older messages are new here; the chat's state is not.
+                    b.ensure_chat(&chat.id, chat.kind)?;
+                } else {
+                    b.upsert_chat(chat)?;
+                }
             }
             for (jid, name) in &push_names {
                 b.set_push_name(jid, name)?;
@@ -565,16 +678,19 @@ impl Worker {
                         message_count += 1;
                     }
                     Classified::Edit { target_id, text } => {
-                        b.edit_message(&r.chat, target_id, text)?;
+                        b.edit_message(&r.chat, target_id, &r.sender, text, r.ts)?;
                     }
                     Classified::Revoke { target_id } => {
-                        b.revoke_message(&r.chat, target_id, content::kind::REVOKED)?;
+                        b.revoke_message(&r.chat, target_id, &r.sender, r.is_group)?;
                     }
                     Classified::Ignore => {}
                 }
             }
-            Ok(())
+            Ok(merged)
         })?;
+        if merged {
+            log::info!("merged privacy-id chats into phone-number chats");
+        }
         log::info!(
             "history sync type={} chunk={:?}: {} chats, {} messages in {:?}",
             lazy.sync_type(),
@@ -640,10 +756,11 @@ impl Worker {
                         Some(id.clone())
                     }
                     Classified::Edit { target_id, text } => {
-                        b.edit_message(&chat, &target_id, &text)?.then_some(target_id)
+                        b.edit_message(&chat, &target_id, &sender, &text, ts)?.then_some(target_id)
                     }
                     Classified::Revoke { target_id } => {
-                        b.revoke_message(&chat, &target_id, content::kind::REVOKED)?.then_some(target_id)
+                        let any_author = kind == chat_kind::GROUP;
+                        b.revoke_message(&chat, &target_id, &sender, any_author)?.then_some(target_id)
                     }
                     Classified::Ignore => None,
                 })
@@ -695,10 +812,6 @@ impl Worker {
 
     // ---- commands
 
-    fn connected_client(&self) -> Result<Arc<Client>> {
-        self.client.clone().ok_or_else(|| anyhow!("not connected yet"))
-    }
-
     fn command(&mut self, cmd: Command) -> Result<()> {
         match cmd {
             Command::SendText { chat, text } => {
@@ -706,10 +819,11 @@ impl Worker {
                 if text.is_empty() {
                     return Ok(());
                 }
-                let client = self.connected_client()?;
+                // Ids come from the protocol client; before it exists (the
+                // first seconds after start) there is nothing to queue under.
+                let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-                let message_id = client.generate_message_id();
-                let id = message_id.to_string();
+                let id = client.generate_message_id().to_string();
                 let me = self.me();
                 let mut message = wa::Message::default();
                 message.conversation = Some(text.clone());
@@ -730,16 +844,11 @@ impl Worker {
                     })?;
                     b.set_unread(&chat, 0)
                 })?;
-                self.awaiting_ack.insert(id.clone(), chat.clone());
                 self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
                 self.emit(Event::ChatsChanged);
-                let tx = self.tx.clone();
-                self.runtime.spawn(async move {
-                    let request = SendRequest::new(&jid, message)
-                        .with_options(SendOptions::default().with_message_id(message_id));
-                    let error = client.send(request).await.err().map(|e| e.to_string());
-                    let _ = tx.send(Input::SendDone { chat, id, error });
-                });
+                // Stored as pending first: if we are offline, or the app
+                // quits before the ack, the outbox sends it later.
+                self.dispatch(chat, id, message);
             }
             Command::MarkRead { chat } => {
                 let pending = self.store.unread_incoming(&chat, 200)?;
@@ -771,7 +880,7 @@ impl Worker {
                 });
             }
             Command::SetComposing { chat, composing } => {
-                let client = self.connected_client()?;
+                let Some(client) = self.client.clone().filter(|_| self.connected) else { return Ok(()) };
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 self.runtime.spawn(async move {
                     let chatstate = client.chatstate();
@@ -782,7 +891,10 @@ impl Worker {
                 });
             }
             Command::LoadOlder { chat } => {
-                let client = self.connected_client()?;
+                let Some(client) = self.client.clone().filter(|_| self.connected) else {
+                    log::debug!("load older skipped: offline");
+                    return Ok(());
+                };
                 let Some((id, from_me, ts)) = self.store.oldest_message(&chat)? else { return Ok(()) };
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 self.runtime.spawn(async move {
@@ -792,20 +904,118 @@ impl Worker {
                     }
                 });
             }
+            Command::SetActive(active) => {
+                if self.active != active {
+                    self.active = active;
+                    self.announce_presence();
+                }
+            }
+            Command::WatchPresence { chat } => {
+                self.watched = Some(chat.clone());
+                self.watch_presence(chat);
+            }
             Command::Shutdown => {}
         }
         Ok(())
     }
 
-    fn send_done(&mut self, chat: String, id: String, error: Option<String>) {
-        if let Some(error) = error {
-            self.awaiting_ack.remove(&id);
-            log::warn!("send failed: {error}");
-            if self.store.batch(|b| b.advance_status(&chat, &id, status::FAILED)).unwrap_or(false) {
-                self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+    fn announce_presence(&self) {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let status = if self.active { PresenceStatus::Available } else { PresenceStatus::Unavailable };
+        self.runtime.spawn(async move {
+            if let Err(e) = client.presence().set(status).await {
+                log::debug!("presence set failed: {e:?}");
             }
-            self.emit(Event::Error(format!("Message not sent: {error}")));
+        });
+    }
+
+    /// Subscribes to a 1:1 chat's presence; the library renews the
+    /// subscription on reconnect. Groups have no presence.
+    fn watch_presence(&self, chat: String) {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let Ok(jid) = chat.parse::<Jid>() else { return };
+        if jid.server != Server::Pn && jid.server != Server::Lid {
+            return;
         }
+        self.runtime.spawn(async move {
+            if let Err(e) = client.presence().subscribe(jid).await {
+                log::debug!("presence subscribe failed: {e:?}");
+            }
+        });
+    }
+
+    /// Sends one outbox message under its stored id, unless offline or
+    /// already in flight. Re-sending an id is safe: recipients dedupe by id.
+    fn dispatch(&mut self, chat: String, id: String, message: wa::Message) {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let Ok(jid) = chat.parse::<Jid>() else { return };
+        let Ok(message_id) = id.parse::<MessageId>() else { return };
+        if !self.in_flight.insert(id.clone()) {
+            return;
+        }
+        self.awaiting_ack.insert(id.clone(), chat.clone());
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let request = SendRequest::new(&jid, message)
+                .with_options(SendOptions::default().with_message_id(message_id));
+            let error = client.send(request).await.err().map(|e| e.to_string());
+            let _ = tx.send(Input::SendDone { chat, id, error });
+        });
+    }
+
+    /// Sends every pending message that is not in flight, oldest first.
+    fn flush_outbox(&mut self) -> Result<()> {
+        if !self.connected {
+            return Ok(());
+        }
+        for row in self.store.outbox()? {
+            if self.in_flight.contains(&row.id) {
+                continue;
+            }
+            let message = match row.raw.as_deref().map(<wa::Message as whatsapp_rust::waproto::buffa::Message>::decode_from_slice) {
+                Some(Ok(m)) => m,
+                _ => {
+                    // Text-only fallback (the outbox only holds text so far).
+                    let mut m = wa::Message::default();
+                    m.conversation = row.text.clone();
+                    m
+                }
+            };
+            if message.conversation.is_none() && row.raw.is_none() {
+                continue;
+            }
+            log::info!("outbox: sending queued message");
+            self.dispatch(row.chat, row.id, message);
+        }
+        Ok(())
+    }
+
+    fn send_done(&mut self, chat: String, id: String, error: Option<String>) {
+        self.in_flight.remove(&id);
+        let Some(error) = error else { return };
+        self.awaiting_ack.remove(&id);
+        let attempts = self.attempts.entry(id.clone()).or_insert(0);
+        *attempts += 1;
+        log::warn!("send failed (attempt {attempts}): {error}");
+        if *attempts < MAX_SEND_ATTEMPTS {
+            // Stays pending. Offline: the next connection flushes it.
+            // Online: retry after a short, growing delay.
+            if self.connected {
+                let delay = Duration::from_secs(3 * u64::from(*attempts));
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = tx.send(Input::FlushOutbox);
+                });
+            }
+            return;
+        }
+        self.attempts.remove(&id);
+        if self.store.batch(|b| b.advance_status(&chat, &id, status::FAILED)).unwrap_or(false) {
+            self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+            self.emit(Event::ChatsChanged);
+        }
+        self.emit(Event::Error(format!("Message not sent: {error}")));
     }
 }
 

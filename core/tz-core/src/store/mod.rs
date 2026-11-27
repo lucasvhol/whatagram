@@ -11,7 +11,14 @@
 //! - Paging uses the keyset `(chat, ts, seq)`, never OFFSET, so the cost of
 //!   loading a page does not depend on how deep in history it is.
 //! - Chat ids are canonical JIDs: a privacy id (`@lid`) is stored under its
-//!   phone-number JID once the mapping is known (see `lids`).
+//!   phone-number JID once the mapping is known (see `lids`). A chat stored
+//!   under its `@lid` before the mapping arrived is merged (`merge_lid`).
+//! - Delivery is unordered: history sync chunks, live messages, offline
+//!   bursts and on-demand answers can each carry the same message, or an
+//!   edit/revoke/receipt before the message it targets. Writes are therefore
+//!   idempotent, and operations on a message that is not stored yet wait in
+//!   `pending_ops` until it is. A re-delivered original never undoes an edit
+//!   or a revoke.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::HashMap;
@@ -20,6 +27,34 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use zeroize::Zeroizing;
+
+use crate::content;
+
+/// How long an operation waits for its target message.
+const PENDING_OP_TTL_SECS: i64 = 14 * 24 * 3600;
+
+/// Kinds of `pending_ops` rows.
+mod pending_op {
+    pub const EDIT: i64 = 1;
+    pub const REVOKE: i64 = 2;
+    pub const STATUS: i64 = 3;
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// A message of ours waiting for the server's ack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutboxRow {
+    pub chat: String,
+    pub id: String,
+    pub text: Option<String>,
+    pub raw: Option<Vec<u8>>,
+}
 
 /// 32-byte SQLCipher key. Passed as a raw key (`x'..'`), so no KDF runs on open.
 pub struct StoreKey(Zeroizing<[u8; 32]>);
@@ -45,7 +80,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -77,9 +112,29 @@ CREATE TABLE IF NOT EXISTS messages (
     status    INTEGER NOT NULL DEFAULT 0,     -- Status
     edited    INTEGER NOT NULL DEFAULT 0,
     raw       BLOB,                           -- original protobuf
+    edit_ts   INTEGER NOT NULL DEFAULT 0,     -- timestamp of the applied edit
+    revoked   INTEGER NOT NULL DEFAULT 0,
     UNIQUE (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, seq);
+-- Our messages not acked by the server yet (the outbox).
+CREATE INDEX IF NOT EXISTS messages_outbox ON messages(ts, seq) WHERE from_me = 1 AND status = 1;
+-- Senders still stored under a privacy id, rewritten once the mapping is known.
+CREATE INDEX IF NOT EXISTS messages_lid_sender ON messages(sender) WHERE sender LIKE '%@lid';
+
+-- An edit, revoke or receipt that arrived before its target message.
+CREATE TABLE IF NOT EXISTS pending_ops (
+    chat     TEXT NOT NULL,
+    target   TEXT NOT NULL,
+    op       INTEGER NOT NULL,                -- pending_op::*
+    author   TEXT NOT NULL DEFAULT '',        -- who sent the edit/revoke
+    text     TEXT,
+    ts       INTEGER NOT NULL DEFAULT 0,
+    status   INTEGER NOT NULL DEFAULT 0,
+    created  INTEGER NOT NULL,
+    -- Per author: a forged operation must not displace the real one.
+    PRIMARY KEY (chat, target, op, author)
+);
 
 CREATE TABLE IF NOT EXISTS contacts (
     jid        TEXT PRIMARY KEY,
@@ -209,12 +264,34 @@ impl Store {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;",
         )?;
-        conn.execute_batch(SCHEMA)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 0 {
-            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
-        } else if version > SCHEMA_VERSION {
+        if version > SCHEMA_VERSION {
             bail!("archive schema {version} is newer than this build ({SCHEMA_VERSION})");
+        }
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let migrated = (|| -> Result<()> {
+            if version == 1 {
+                // v2: edit/revoke bookkeeping. v1 marked revoked rows by kind only.
+                conn.execute_batch(&format!(
+                    "ALTER TABLE messages ADD COLUMN edit_ts INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE messages ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0;
+                     UPDATE messages SET revoked = 1 WHERE kind = {};",
+                    content::kind::REVOKED
+                ))?;
+            }
+            conn.execute_batch(SCHEMA)?;
+            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+            // Operations whose target never arrived (e.g. receipts for
+            // messages outside the synced history) are not kept forever.
+            conn.execute("DELETE FROM pending_ops WHERE created < ?1", [now_secs() - PENDING_OP_TTL_SECS])?;
+            Ok(())
+        })();
+        match migrated {
+            Ok(()) => conn.execute_batch("COMMIT;")?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(e.context("migrate archive"));
+            }
         }
         Ok(Self { conn })
     }
@@ -254,6 +331,17 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?)
+    }
+
+    /// Our messages not acked by the server yet, oldest first.
+    pub fn outbox(&self) -> Result<Vec<OutboxRow>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT chat, id, text, raw FROM messages WHERE from_me = 1 AND status = 1 ORDER BY ts, seq",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok(OutboxRow { chat: r.get(0)?, id: r.get(1)?, text: r.get(2)?, raw: r.get(3)? }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// Incoming messages after our last read point that still need a read
@@ -375,6 +463,8 @@ impl Batch<'_> {
 
     /// Inserts a message, or updates it in place if `(chat, id)` exists
     /// (history sync and live delivery can both deliver the same message).
+    /// A re-delivered original keeps an applied edit or revoke. Operations
+    /// that arrived before the message are applied on insert.
     /// Returns `(seq, inserted)`.
     pub fn upsert_message(&self, m: &NewMessage<'_>) -> Result<(i64, bool)> {
         let existing: Option<i64> = self
@@ -388,9 +478,10 @@ impl Batch<'_> {
                 "INSERT INTO messages (chat, id, sender, from_me, ts, kind, text, status, raw)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(chat, id) DO UPDATE SET
-                    text = coalesce(excluded.text, messages.text),
+                    text = CASE WHEN messages.revoked OR messages.edited THEN messages.text
+                                ELSE coalesce(excluded.text, messages.text) END,
                     status = max(messages.status, excluded.status),
-                    raw = coalesce(excluded.raw, messages.raw)
+                    raw = CASE WHEN messages.revoked THEN NULL ELSE coalesce(excluded.raw, messages.raw) END
                  RETURNING seq",
             )?
             .query_row(
@@ -400,11 +491,71 @@ impl Batch<'_> {
         self.tx
             .prepare_cached("UPDATE chats SET last_ts = max(last_ts, ?2) WHERE id = ?1")?
             .execute(params![m.chat, m.ts])?;
+        if existing.is_none() {
+            self.apply_pending(m.chat, m.id)?;
+        }
         Ok((seq, existing.is_none()))
     }
 
+    fn apply_pending(&self, chat: &str, id: &str) -> Result<()> {
+        let ops: Vec<(i64, String, Option<String>, i64, i64)> = self
+            .tx
+            .prepare_cached(
+                "DELETE FROM pending_ops WHERE chat = ?1 AND target = ?2 RETURNING op, author, text, ts, status",
+            )?
+            .query_map(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (op, author, text, ts, st) in &ops {
+            match *op {
+                pending_op::EDIT => {
+                    if let Some(text) = text {
+                        self.edit_message(chat, id, author, text, *ts)?;
+                    }
+                }
+                pending_op::STATUS => {
+                    self.advance_status(chat, id, *st)?;
+                }
+                _ => {}
+            }
+        }
+        // Revoke last: it wins over any edit. `ts` carries the any-author flag.
+        for (op, author, _, any_author, _) in &ops {
+            if *op == pending_op::REVOKE {
+                self.revoke_message(chat, id, author, *any_author != 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn message_exists(&self, chat: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .tx
+            .prepare_cached("SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2")?
+            .query_row(params![chat, id], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    /// Parks an operation until its target message is stored, keeping the
+    /// newest edit and the furthest status.
+    #[allow(clippy::too_many_arguments)]
+    fn defer(&self, chat: &str, target: &str, op: i64, author: &str, text: Option<&str>, ts: i64, st: i64) -> Result<()> {
+        self.tx
+            .prepare_cached(
+                "INSERT INTO pending_ops (chat, target, op, author, text, ts, status, created)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(chat, target, op, author) DO UPDATE SET
+                    text = CASE WHEN excluded.ts >= pending_ops.ts THEN excluded.text ELSE pending_ops.text END,
+                    ts = max(pending_ops.ts, excluded.ts),
+                    status = max(pending_ops.status, excluded.status)",
+            )?
+            .execute(params![chat, target, op, author, text, ts, st, now_secs()])?;
+        Ok(())
+    }
+
     /// Moves a message's delivery status forward (never backward). Returns
-    /// whether a row changed.
+    /// whether a row changed. A receipt for a message not stored yet (e.g.
+    /// one sent from the phone, still in flight to us) waits for it.
     pub fn advance_status(&self, chat: &str, id: &str, new_status: i64) -> Result<bool> {
         let n = self
             .tx
@@ -413,23 +564,102 @@ impl Batch<'_> {
                  WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND (status < ?3 OR ?3 = -1 AND status = 1)",
             )?
             .execute(params![chat, id, new_status])?;
+        if n == 0 && new_status > status::SENT && !self.message_exists(chat, id)? {
+            self.defer(chat, id, pending_op::STATUS, "", None, 0, new_status)?;
+        }
         Ok(n > 0)
     }
 
-    pub fn edit_message(&self, chat: &str, id: &str, text: &str) -> Result<bool> {
+    /// Replaces a message's text with an edit `author` made at `edit_ts`.
+    /// Only the original sender can edit; an older edit never overwrites a
+    /// newer one; a revoked message stays revoked. Returns whether the stored
+    /// message changed.
+    pub fn edit_message(&self, chat: &str, id: &str, author: &str, text: &str, edit_ts: i64) -> Result<bool> {
         let n = self
             .tx
-            .prepare_cached("UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2")?
-            .execute(params![chat, id, text])?;
+            .prepare_cached(
+                "UPDATE messages SET text = ?4, edited = 1, edit_ts = ?5
+                 WHERE chat = ?1 AND id = ?2 AND sender = ?3 AND revoked = 0 AND edit_ts <= ?5",
+            )?
+            .execute(params![chat, id, author, text, edit_ts])?;
+        if n == 0 && !self.message_exists(chat, id)? {
+            self.defer(chat, id, pending_op::EDIT, author, Some(text), edit_ts, 0)?;
+        }
         Ok(n > 0)
     }
 
-    pub fn revoke_message(&self, chat: &str, id: &str, revoked_kind: i64) -> Result<bool> {
+    /// Deletes a message's content for everyone, on behalf of `author`. Only
+    /// the sender can revoke, unless `any_author` (a group, where admins may
+    /// delete others' messages; the server enforces who is an admin).
+    /// Returns whether the stored message changed.
+    pub fn revoke_message(&self, chat: &str, id: &str, author: &str, any_author: bool) -> Result<bool> {
         let n = self
             .tx
-            .prepare_cached("UPDATE messages SET text = NULL, kind = ?3, raw = NULL WHERE chat = ?1 AND id = ?2")?
-            .execute(params![chat, id, revoked_kind])?;
+            .prepare_cached(
+                "UPDATE messages SET text = NULL, kind = ?5, raw = NULL, revoked = 1
+                 WHERE chat = ?1 AND id = ?2 AND (?4 OR sender = ?3) AND revoked = 0",
+            )?
+            .execute(params![chat, id, author, any_author, content::kind::REVOKED])?;
+        if n == 0 && !self.message_exists(chat, id)? {
+            self.defer(chat, id, pending_op::REVOKE, author, None, any_author as i64, 0)?;
+        }
         Ok(n > 0)
+    }
+
+    /// Moves everything stored under the privacy id `<lid>@lid` to the
+    /// phone-number JID `<pn>@s.whatsapp.net` once that mapping is known: the
+    /// 1:1 chat, its messages (dropping copies already stored under the PN
+    /// chat), group-message senders, the contact and waiting operations.
+    /// Returns whether a chat was merged (the chat list changed).
+    pub fn merge_lid(&self, lid_user: &str, pn_user: &str) -> Result<bool> {
+        let from = format!("{lid_user}@lid");
+        let to = format!("{pn_user}@s.whatsapp.net");
+        let had_chat = self
+            .tx
+            .prepare_cached("SELECT 1 FROM chats WHERE id = ?1")?
+            .query_row([&from], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if had_chat {
+            self.tx
+                .prepare_cached(
+                    "INSERT INTO chats (id, name, kind, last_ts, unread, pinned, muted_until, archived)
+                     SELECT ?2, name, kind, last_ts, unread, pinned, muted_until, archived FROM chats WHERE id = ?1
+                     ON CONFLICT(id) DO UPDATE SET
+                        name = coalesce(chats.name, excluded.name),
+                        last_ts = max(chats.last_ts, excluded.last_ts),
+                        unread = max(chats.unread, excluded.unread),
+                        pinned = max(chats.pinned, excluded.pinned),
+                        muted_until = max(chats.muted_until, excluded.muted_until)",
+                )?
+                .execute(params![from, to])?;
+            self.tx
+                .prepare_cached("UPDATE OR IGNORE messages SET chat = ?2 WHERE chat = ?1")?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached("DELETE FROM messages WHERE chat = ?1")?.execute([&from])?;
+            self.tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?.execute([&from])?;
+            self.tx
+                .prepare_cached("UPDATE OR IGNORE pending_ops SET chat = ?2 WHERE chat = ?1")?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1")?.execute([&from])?;
+        }
+        self.tx
+            .prepare_cached("UPDATE messages SET sender = ?2 WHERE sender = ?1 AND sender LIKE '%@lid'")?
+            .execute(params![from, to])?;
+        self.tx
+            .prepare_cached("UPDATE OR IGNORE pending_ops SET author = ?2 WHERE author = ?1")?
+            .execute(params![from, to])?;
+        self.tx
+            .prepare_cached(
+                "INSERT INTO contacts (jid, push_name, full_name)
+                 SELECT ?2, push_name, full_name FROM contacts WHERE jid = ?1
+                 ON CONFLICT(jid) DO UPDATE SET
+                    push_name = coalesce(contacts.push_name, excluded.push_name),
+                    full_name = coalesce(contacts.full_name, excluded.full_name)",
+            )?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM contacts WHERE jid = ?1")?.execute([&from])?;
+        Ok(had_chat)
     }
 }
 
@@ -666,6 +896,260 @@ mod tests {
         let rows = reader.messages_before("c", None, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, status::READ);
+    }
+
+    fn open_tmp(b: u8) -> (tempfile::TempDir, std::path::PathBuf, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        let store = Store::open(&path, &key(b)).unwrap();
+        (dir, path, store)
+    }
+
+    fn row(path: &Path, b: u8, chat: &str, id: &str) -> MessageRow {
+        let reader = Reader::open(path, &key(b)).unwrap();
+        reader.messages_by_id(chat, &[id.to_owned()]).unwrap().pop().expect("message stored")
+    }
+
+    const ALICE: &str = "s@s.whatsapp.net";
+
+    #[test]
+    fn operations_before_their_message_wait_for_it() {
+        let (_d, path, mut store) = open_tmp(10);
+        store
+            .batch(|b| {
+                assert!(!b.edit_message("c", "m", ALICE, "edited", 5)?);
+                assert!(!b.edit_message("c", "r", ALICE, "edited", 5)?);
+                assert!(!b.revoke_message("c", "r", ALICE, false)?);
+                b.upsert_message(&msg("c", "m", 1, "original"))?;
+                b.upsert_message(&msg("c", "r", 1, "secret"))?;
+                Ok(())
+            })
+            .unwrap();
+        let m = row(&path, 10, "c", "m");
+        assert_eq!((m.text.as_deref(), m.edited), (Some("edited"), true));
+        let r = row(&path, 10, "c", "r");
+        assert_eq!((r.text, r.kind), (None, content::kind::REVOKED));
+        let left: i64 = store.conn.query_row("SELECT count(*) FROM pending_ops", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn redelivered_original_keeps_edit_and_revoke() {
+        let (_d, path, mut store) = open_tmp(11);
+        store
+            .batch(|b| {
+                b.upsert_message(&msg("c", "m", 1, "original"))?;
+                b.upsert_message(&msg("c", "r", 1, "secret"))?;
+                assert!(b.edit_message("c", "m", ALICE, "new", 5)?);
+                assert!(!b.edit_message("c", "m", ALICE, "older edit", 3)?);
+                assert!(b.revoke_message("c", "r", ALICE, false)?);
+                // History sync re-delivers both originals.
+                b.upsert_message(&msg("c", "m", 1, "original"))?;
+                b.upsert_message(&NewMessage { raw: Some(b"proto"), ..msg("c", "r", 1, "secret") })?;
+                assert!(!b.edit_message("c", "r", ALICE, "revived", 9)?);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(row(&path, 11, "c", "m").text.as_deref(), Some("new"));
+        let r = row(&path, 11, "c", "r");
+        assert_eq!((r.text, r.kind), (None, content::kind::REVOKED));
+        let raw: Option<Vec<u8>> = store
+            .conn
+            .query_row("SELECT raw FROM messages WHERE id = 'r'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(raw, None, "revoked content must not come back");
+    }
+
+    #[test]
+    fn only_the_sender_edits_or_revokes_except_group_revoke() {
+        let (_d, path, mut store) = open_tmp(12);
+        let mallory = "m@s.whatsapp.net";
+        store
+            .batch(|b| {
+                b.upsert_message(&msg("c", "1", 1, "hi"))?;
+                assert!(!b.edit_message("c", "1", mallory, "forged", 5)?);
+                assert!(!b.revoke_message("c", "1", mallory, false)?);
+                // A forged edit queued before the message must not apply either.
+                b.edit_message("c", "2", mallory, "forged", 5)?;
+                b.upsert_message(&msg("c", "2", 1, "real"))?;
+                b.upsert_message(&msg("g@g.us", "3", 1, "spam"))?;
+                assert!(b.revoke_message("g@g.us", "3", "admin@s.whatsapp.net", true)?);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(row(&path, 12, "c", "1").text.as_deref(), Some("hi"));
+        assert_eq!(row(&path, 12, "c", "2").text.as_deref(), Some("real"));
+        assert_eq!(row(&path, 12, "g@g.us", "3").kind, content::kind::REVOKED);
+    }
+
+    #[test]
+    fn receipt_before_message_and_outbox() {
+        let (_d, path, mut store) = open_tmp(13);
+        let mine = |id| NewMessage { from_me: true, status: status::PENDING, ..msg("c", id, 1, "t") };
+        store
+            .batch(|b| {
+                // Read receipt for a message sent from the phone, before its echo.
+                assert!(!b.advance_status("c", "p", status::READ)?);
+                b.upsert_message(&NewMessage { status: status::SENT, ..mine("p") })?;
+                b.upsert_message(&mine("q"))?;
+                b.upsert_message(&mine("r"))?;
+                b.advance_status("c", "r", status::SENT)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(row(&path, 13, "c", "p").status, status::READ);
+        let outbox: Vec<String> = store.outbox().unwrap().into_iter().map(|o| o.id).collect();
+        assert_eq!(outbox, ["q"]);
+    }
+
+    #[test]
+    fn lid_chat_merges_into_phone_number_chat() {
+        let (_d, path, mut store) = open_tmp(14);
+        let lid = "999@lid";
+        let pn = "555@s.whatsapp.net";
+        store
+            .batch(|b| {
+                b.ensure_chat(lid, chat_kind::USER)?;
+                b.set_push_name(lid, "Bob")?;
+                b.upsert_message(&NewMessage { sender: lid, ..msg(lid, "a", 1, "via lid") })?;
+                b.upsert_message(&NewMessage { sender: lid, ..msg(lid, "dup", 2, "both") })?;
+                b.add_unread(lid, 2)?;
+                b.ensure_chat(pn, chat_kind::USER)?;
+                b.upsert_message(&NewMessage { sender: pn, ..msg(pn, "dup", 2, "both") })?;
+                b.ensure_chat("g@g.us", chat_kind::GROUP)?;
+                b.upsert_message(&NewMessage { sender: lid, ..msg("g@g.us", "g1", 3, "in group") })?;
+                assert!(b.merge_lid("999", "555")?);
+                assert!(!b.merge_lid("999", "555")?);
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(14)).unwrap();
+        let list = reader.chat_list(false, 0, 10).unwrap();
+        let ids: Vec<&str> = list.iter().map(|c| c.chat.id.as_str()).collect();
+        assert_eq!(ids, ["g@g.us", pn]);
+        assert_eq!(reader.message_count(pn).unwrap(), 2);
+        assert_eq!(list[1].title.as_deref(), Some("Bob"));
+        assert_eq!(list[1].chat.unread, 2);
+        let g = row(&path, 14, "g@g.us", "g1");
+        assert_eq!((g.sender.as_str(), g.sender_name.as_deref()), (pn, Some("Bob")));
+    }
+
+    #[test]
+    fn migrates_v1_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        {
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+            let conn = open_keyed(&path, &key(15), flags).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE chats (id TEXT PRIMARY KEY, name TEXT, kind INTEGER NOT NULL DEFAULT 0,
+                    last_ts INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0,
+                    pinned INTEGER NOT NULL DEFAULT 0, muted_until INTEGER NOT NULL DEFAULT 0,
+                    archived INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE messages (seq INTEGER PRIMARY KEY, chat TEXT NOT NULL, id TEXT NOT NULL,
+                    sender TEXT NOT NULL, from_me INTEGER NOT NULL, ts INTEGER NOT NULL, kind INTEGER NOT NULL,
+                    text TEXT, status INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0, raw BLOB,
+                    UNIQUE (chat, id));
+                 INSERT INTO messages (chat, id, sender, from_me, ts, kind) VALUES ('c', 'gone', 's', 0, 1, 10);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path, &key(15)).unwrap();
+        store
+            .batch(|b| {
+                b.upsert_message(&msg("c", "gone", 1, "resurrected?"))?;
+                Ok(())
+            })
+            .unwrap();
+        let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(row(&path, 15, "c", "gone").text, None);
+    }
+
+    /// Delivery order must not matter: every permutation of the same events
+    /// (with duplicates, as sync and live delivery overlap) ends in one state.
+    #[test]
+    fn final_state_is_independent_of_delivery_order() {
+        #[derive(Clone, Copy, Debug)]
+        enum Ev {
+            Original(&'static str),
+            Edit(&'static str, &'static str, i64),
+            Revoke(&'static str),
+            Status(&'static str, i64),
+        }
+        // Message "e": two edits by the sender and a forged one. Message "x":
+        // revoked, with an edit racing the revoke. Message "s": ours, receipts.
+        let events = [
+            Ev::Original("e"),
+            Ev::Original("e"),
+            Ev::Edit("e", ALICE, 2),
+            Ev::Edit("e", ALICE, 3),
+            Ev::Edit("e", "m@s.whatsapp.net", 9),
+            Ev::Original("x"),
+            Ev::Edit("x", ALICE, 4),
+            Ev::Revoke("x"),
+            Ev::Original("x"),
+            Ev::Original("s"),
+            Ev::Status("s", status::DELIVERED),
+            Ev::Status("s", status::READ),
+            Ev::Status("s", status::SENT),
+            Ev::Original("s"),
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (_d, path, mut store) = open_tmp(16);
+        for round in 0..200 {
+            let mut order = events.to_vec();
+            for i in (1..order.len()).rev() {
+                order.swap(i, (next() % (i as u64 + 1)) as usize);
+            }
+            let chat = format!("c{round}");
+            store
+                .batch(|b| {
+                    for ev in &order {
+                        match *ev {
+                            Ev::Original("s") => {
+                                b.upsert_message(&NewMessage {
+                                    from_me: true,
+                                    status: status::PENDING,
+                                    ..msg(&chat, "s", 1, "mine")
+                                })?;
+                            }
+                            Ev::Original(id) => {
+                                b.upsert_message(&msg(&chat, id, 1, "orig"))?;
+                            }
+                            Ev::Edit(id, author, ts) => {
+                                b.edit_message(&chat, id, author, &format!("edit{ts}"), ts)?;
+                            }
+                            Ev::Revoke(id) => {
+                                b.revoke_message(&chat, id, ALICE, false)?;
+                            }
+                            Ev::Status(id, st) => {
+                                b.advance_status(&chat, id, st)?;
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let e = row(&path, 16, &chat, "e");
+            assert_eq!((e.text.as_deref(), e.edited), (Some("edit3"), true), "order {order:?}");
+            let x = row(&path, 16, &chat, "x");
+            assert_eq!((x.text.as_deref(), x.kind), (None, content::kind::REVOKED), "order {order:?}");
+            assert_eq!(row(&path, 16, &chat, "s").status, status::READ, "order {order:?}");
+            let reader = Reader::open(&path, &key(16)).unwrap();
+            assert_eq!(reader.message_count(&chat).unwrap(), 3);
+        }
+        let left: i64 = store.conn.query_row("SELECT count(*) FROM pending_ops", [], |r| r.get(0)).unwrap();
+        // Every parked operation, forged ones included, is consumed when its
+        // target arrives.
+        assert_eq!(left, 0);
     }
 
     #[test]
