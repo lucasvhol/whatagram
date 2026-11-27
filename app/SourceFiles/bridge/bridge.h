@@ -153,6 +153,16 @@ struct Typing {
 	bool active = false;
 };
 
+struct Contact {
+	QString jid;
+	QString name;
+};
+
+struct NumberCheck {
+	QString query;
+	QString jid; // empty: not on WhatsApp
+};
+
 struct ChatInfo {
 	QString chat;
 	QString about; // contact's About, or group description
@@ -189,6 +199,9 @@ public:
 	[[nodiscard]] rpl::producer<QString> pictureChanged() const;
 	void fetchPicture(const QString &jid);
 	void fetchChatInfo(const QString &chat);
+	[[nodiscard]] std::vector<Contact> contacts() const;
+	void checkNumber(const QString &phone);
+	[[nodiscard]] rpl::producer<NumberCheck> numberChecked() const;
 	[[nodiscard]] rpl::producer<ChatInfo> chatInfo() const;
 	[[nodiscard]] QByteArray pictureBytes(const QString &jid) const;
 	[[nodiscard]] rpl::producer<int> syncProgress() const;
@@ -268,6 +281,7 @@ private:
 	rpl::event_stream<Incoming> _incoming;
 	rpl::event_stream<QString> _pictureChanged;
 	rpl::event_stream<ChatInfo> _chatInfo;
+	rpl::event_stream<NumberCheck> _numberChecked;
 	rpl::event_stream<int> _syncProgress;
 	rpl::event_stream<QString> _errors;
 };

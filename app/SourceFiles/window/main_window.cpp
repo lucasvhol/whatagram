@@ -19,6 +19,7 @@
 #include "window/settings_box.h"
 #include "window/info_box.h"
 #include "window/background.h"
+#include "window/theme.h"
 #include "core/application.h"
 
 #include <QtCore/QSettings>
@@ -61,7 +62,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_results = _searchScroll->setOwnedWidget(
 		object_ptr<Dialogs::SearchResults>(_searchScroll.data(), core));
 	_results->show(); // ElasticScroll shows only widgets it reparents.
-	_menuButton->setClickedCallback([=] { showSettings(); });
+	_menuButton->setClickedCallback([=] { showMainMenu(); });
 	_menuButton->hide();
 	_searchScroll->hide();
 	_search->hide();
@@ -518,6 +519,29 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition) {
 		_core->setArchived(id, !archived);
 	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
 	_chatMenu->popup(globalPosition);
+}
+
+void MainWindow::showMainMenu() {
+	_mainMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	_mainMenu->addAction(u"New chat"_q, [=] { showNewChat(); }, &st::menuIconNewChat);
+	_mainMenu->addAction(u"Settings"_q, [=] { showSettings(); }, &st::menuIconSettings);
+	_mainMenu->addAction(
+		Theme::NightMode() ? u"Day mode"_q : u"Night mode"_q,
+		[=] { Theme::SetNightMode(!Theme::NightMode()); },
+		&st::menuIconNight);
+	_mainMenu->popup(_menuButton->mapToGlobal(QPoint(0, _menuButton->height())));
+}
+
+ForwardBox *MainWindow::showNewChat() {
+	const auto box = Ui::CreateChild<ForwardBox>(this, _core, ForwardBox::Mode::NewChat);
+	box->chosen() | rpl::on_next([=](QString jid) {
+		openChat(jid);
+	}, box->lifetime());
+	return box;
+}
+
+void MainWindow::debugNewChat(const QString &query) {
+	showNewChat()->setQuery(query);
 }
 
 void MainWindow::forwardMessage(const QString &chat, const QString &id) {

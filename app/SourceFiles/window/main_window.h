@@ -33,6 +33,8 @@ class Widget;
 
 namespace Window {
 
+class ForwardBox;
+
 class Tray;
 class Notifications;
 
@@ -54,6 +56,7 @@ public:
 	void debugNotify(const QString &path);
 	void debugSearch(const QString &query);
 	void debugSettings() { showSettings(); }
+	void debugNewChat(const QString &query);
 	void debugInfo();
 	void debugViewMedia(const QString &id);
 	void debugForwardLast();
@@ -74,6 +77,8 @@ private:
 	void showAndActivate();
 	void applySearch();
 	void showSettings();
+	void showMainMenu();
+	ForwardBox *showNewChat();
 	void clearSearch();
 	void quit();
 	void updateUnread();
@@ -85,6 +90,7 @@ private:
 	object_ptr<Ui::ElasticScroll> _dialogsScroll;
 	QPointer<Dialogs::List> _dialogs;
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;
+	base::unique_qptr<Ui::PopupMenu> _mainMenu;
 	std::unique_ptr<Tray> _tray;
 	std::unique_ptr<Notifications> _notifications;
 	bool _nativeNotifications = false;

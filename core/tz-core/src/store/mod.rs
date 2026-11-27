@@ -1269,13 +1269,27 @@ impl Reader {
         Ok(self
             .conn
             .query_row(
-                "SELECT coalesce(ch.name, ct.full_name, ct.push_name) FROM chats ch
-                 LEFT JOIN contacts ct ON ct.jid = ch.id WHERE ch.id = ?1",
+                // A contact without a chat (yet) still has a name.
+                "SELECT coalesce(
+                     (SELECT name FROM chats WHERE id = ?1),
+                     (SELECT coalesce(full_name, push_name) FROM contacts WHERE jid = ?1))",
                 [chat],
                 |r| r.get(0),
             )
             .optional()?
             .flatten())
+    }
+
+    /// People to start a chat with: address-book names first, then names
+    /// they chose; phone-number accounts only. Sorted by name.
+    pub fn contacts(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT jid, coalesce(nullif(full_name, ''), push_name) AS name FROM contacts
+             WHERE jid LIKE '%@s.whatsapp.net' AND name IS NOT NULL AND name != ''
+             ORDER BY full_name IS NULL OR full_name = '', name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn contact_name(&self, jid: &str) -> Result<Option<String>> {

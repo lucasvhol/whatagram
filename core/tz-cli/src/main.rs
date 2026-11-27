@@ -499,7 +499,7 @@ fn main() -> Result<()> {
                 }
             }
             Event::Typing { chat, active, .. } => println!("{} typing chat={} active={active}", t(at), id(&chat)),
-            Event::Incoming { .. } | Event::PictureChanged { .. } | Event::ChatInfo { .. } => {}
+            Event::Incoming { .. } | Event::PictureChanged { .. } | Event::ChatInfo { .. } | Event::NumberChecked { .. } => {}
             Event::Presence { chat, online, last_seen } => {
                 println!("{} presence chat={} online={online} last_seen={last_seen}", t(at), id(&chat))
             }

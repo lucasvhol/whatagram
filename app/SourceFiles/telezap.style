@@ -413,6 +413,9 @@ dialogsSearchField: InputField(defaultInputField) {
 
 forwardSearchField: InputField(dialogsSearchField) {
 }
+newChatNumberIcon: icon {{ "menu/add", activeButtonFg }};
+menuIconNewChat: icon {{ "menu/add", menuIconFg }};
+menuIconNight: icon {{ "menu/night_mode", menuIconFg }};
 
 // ---- settings box
 

@@ -156,6 +156,10 @@ int main(int argc, char *argv[]) {
 	if (args.contains(u"--info"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugInfo(); });
 	}
+	if (const auto i = args.indexOf(u"--new-chat"_q); i >= 0) {
+		const auto query = args.value(i + 1).startsWith(u"--"_q) ? QString() : args.value(i + 1);
+		QTimer::singleShot(1000, &window, [&window, query] { window.debugNewChat(query); });
+	}
 	if (args.contains(u"--settings"_q)) {
 		QTimer::singleShot(800, &window, [&window] { window.debugSettings(); });
 	}

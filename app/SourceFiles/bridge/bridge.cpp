@@ -20,6 +20,7 @@ constexpr uint32_t kEventPresence = 7;
 constexpr uint32_t kEventIncoming = 8;
 constexpr uint32_t kEventPicture = 9;
 constexpr uint32_t kEventChatInfo = 10;
+constexpr uint32_t kEventNumberChecked = 11;
 
 QString Q(const rust::String &s) {
 	return QString::fromUtf8(s.data(), qsizetype(s.size()));
@@ -154,6 +155,9 @@ void Core::drain() {
 		case kEventTyping:
 			_typing.fire({ Q(e.chat), Q(e.text), e.value != 0 });
 			break;
+		case kEventNumberChecked:
+			_numberChecked.fire({ .query = Q(e.text), .jid = Q(e.chat) });
+			break;
 		case kEventChatInfo: {
 			auto info = ChatInfo{ .chat = Q(e.chat), .about = Q(e.text) };
 			const auto roles = Q(e.payload).split(u',', Qt::SkipEmptyParts);
@@ -201,6 +205,27 @@ rpl::producer<Typing> Core::typing() const {
 
 rpl::producer<QString> Core::pictureChanged() const {
 	return _pictureChanged.events();
+}
+
+std::vector<Contact> Core::contacts() const {
+	auto result = std::vector<Contact>();
+	try {
+		for (const auto &c : (*_private->core)->contacts()) {
+			result.push_back({ Q(c.jid), Q(c.name) });
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "contacts:" << e.what();
+	}
+	return result;
+}
+
+void Core::checkNumber(const QString &phone) {
+	const auto p = phone.toUtf8();
+	(*_private->core)->check_number(R(p));
+}
+
+rpl::producer<NumberCheck> Core::numberChecked() const {
+	return _numberChecked.events();
 }
 
 void Core::fetchChatInfo(const QString &chat) {

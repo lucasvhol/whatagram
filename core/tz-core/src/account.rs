@@ -80,6 +80,9 @@ pub enum Event {
     /// description and members (`(jid, role)`; role 0 member, 1 admin,
     /// 2 owner).
     ChatInfo { chat: String, about: String, members: Vec<(String, i64)> },
+    /// Answer to CheckNumber: the account's JID, or empty if the number is
+    /// not on WhatsApp (or the check failed).
+    NumberChecked { query: String, jid: String },
     /// A contact's or group's picture is now cached (or changed).
     PictureChanged { jid: String },
     /// A watched contact went online or offline. `last_seen` is a unix
@@ -103,6 +106,8 @@ pub enum Command {
     DeleteForMe { chat: String, id: String },
     /// Set our reaction; an empty emoji removes it.
     React { chat: String, id: String, emoji: String },
+    /// Is this phone number on WhatsApp? (NumberChecked follows.)
+    CheckNumber { phone: String },
     /// Ask the server for a chat's details (ChatInfo follows).
     FetchChatInfo { chat: String },
     /// Fetch a contact's or group's profile picture (no-op when fresh).
@@ -216,6 +221,8 @@ enum Input {
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
     ActionFailed(String),
+    /// An event produced off the worker thread, emitted in order.
+    Emit(Event),
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
 }
@@ -555,6 +562,7 @@ impl Worker {
                     let members = members.iter().map(|(jid, role)| (self.canonical(jid), *role)).collect();
                     self.emit(Event::ChatInfo { chat, about, members });
                 }
+                Input::Emit(event) => self.emit(event),
                 Input::PictureFetched { jid, pic_id, cache_name } => {
                     self.pictures_in_flight = self.pictures_in_flight.saturating_sub(1);
                     self.picture_pending.remove(&jid);
@@ -1398,6 +1406,29 @@ impl Worker {
                 });
             }
             Command::SendMedia(media) => self.send_media(*media)?,
+            Command::CheckNumber { phone } => {
+                let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+                let Some(client) = self.client.clone().filter(|_| self.connected && digits.len() >= 6) else {
+                    self.emit(Event::NumberChecked { query: phone, jid: String::new() });
+                    return Ok(());
+                };
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let jid = Jid::pn(&digits);
+                    let found = match client.contacts().is_on_whatsapp(std::slice::from_ref(&jid)).await {
+                        Ok(results) => results
+                            .into_iter()
+                            .find(|r| r.is_registered)
+                            .map(|r| r.pn_jid.unwrap_or(r.jid).to_non_ad().to_string())
+                            .unwrap_or_default(),
+                        Err(e) => {
+                            log::debug!("number check failed: {e:?}");
+                            String::new()
+                        }
+                    };
+                    let _ = tx.send(Input::Emit(Event::NumberChecked { query: phone, jid: found }));
+                });
+            }
             Command::FetchChatInfo { chat } => {
                 let Some(client) = self.client.clone().filter(|_| self.connected) else {
                     // Offline: the panel shows what is stored.

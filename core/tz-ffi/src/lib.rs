@@ -107,6 +107,12 @@ mod ffi {
     }
 
     #[derive(Debug, Clone)]
+    struct ContactDto {
+        jid: String,
+        name: String,
+    }
+
+    #[derive(Debug, Clone)]
     struct StickerDto {
         chat: String,
         id: String,
@@ -177,6 +183,10 @@ mod ffi {
         fn picture_bytes(self: &Core, jid: &str) -> Vec<u8>;
         /// Stickers seen recently, newest first, one per distinct file.
         fn recent_stickers(self: &Core) -> Result<Vec<StickerDto>>;
+        /// People to start a new chat with (address book and push names).
+        fn contacts(self: &Core) -> Result<Vec<ContactDto>>;
+        /// Is this phone number on WhatsApp? NumberChecked follows.
+        fn check_number(self: &Core, phone: &str);
         /// Send a seen sticker (by its message) to `chat`.
         fn send_sticker(self: &Core, chat: &str, from_chat: &str, from_id: &str, reply_to: &str);
         /// Fetch a message's media; MessagesChanged follows when cached.
@@ -210,7 +220,7 @@ mod ffi {
     }
 }
 
-use ffi::{ChatDto, Event, MessageDto, ReactionDto, SearchHitDto, StickerDto};
+use ffi::{ChatDto, ContactDto, Event, MessageDto, ReactionDto, SearchHitDto, StickerDto};
 
 pub mod kind {
     pub const LINK: u32 = 1;
@@ -223,6 +233,7 @@ pub mod kind {
     pub const INCOMING: u32 = 8;
     pub const PICTURE: u32 = 9;
     pub const CHAT_INFO: u32 = 10;
+    pub const NUMBER_CHECKED: u32 = 11;
     pub const STRESS: u32 = 100;
 }
 
@@ -314,6 +325,12 @@ impl account::EventSink for Shared {
                 ev.chat = chat;
                 ev.text = sender;
                 ev.value = active as i64;
+                ev
+            }
+            A::NumberChecked { query, jid } => {
+                let mut ev = event(kind::NUMBER_CHECKED, account);
+                ev.text = query;
+                ev.chat = jid;
                 ev
             }
             A::ChatInfo { chat, about, members } => {
@@ -614,6 +631,16 @@ impl Core {
             .flatten()
             .and_then(|name| cache.get(&name).ok().flatten())
             .unwrap_or_default()
+    }
+
+    fn contacts(&self) -> anyhow::Result<Vec<ContactDto>> {
+        self.with_reader(|r| {
+            Ok(r.contacts()?.into_iter().map(|(jid, name)| ContactDto { jid, name }).collect())
+        })
+    }
+
+    fn check_number(&self, phone: &str) {
+        self.command(Command::CheckNumber { phone: phone.to_owned() });
     }
 
     fn recent_stickers(&self) -> anyhow::Result<Vec<StickerDto>> {

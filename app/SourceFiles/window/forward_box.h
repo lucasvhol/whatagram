@@ -21,11 +21,16 @@ class ForwardList;
 
 class ForwardBox final : public Ui::RpWidget {
 public:
-	ForwardBox(QWidget *parent, not_null<Bridge::Core*> core);
+	enum class Mode {
+		Forward, // chats
+		NewChat, // contacts, and any phone number typed
+	};
+	ForwardBox(QWidget *parent, not_null<Bridge::Core*> core, Mode mode = Mode::Forward);
 
 	// The chosen chat; the box closes itself afterwards.
 	[[nodiscard]] rpl::producer<QString> chosen() const;
 	[[nodiscard]] rpl::producer<> closed() const;
+	void setQuery(const QString &query);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -37,6 +42,8 @@ private:
 	[[nodiscard]] QRect panelRect() const;
 	void close();
 
+	const Mode _mode;
+	QString _pendingNumber;
 	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::ElasticScroll> _scroll;
 	QPointer<ForwardList> _list;
