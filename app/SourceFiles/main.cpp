@@ -5,6 +5,8 @@
 #include "ui/main_queue_processor.h"
 #include "ui/emoji_config.h"
 #include "ui/system_emoji.h"
+#include "window/settings_box.h"
+#include "window/theme.h"
 #include "ui/effects/animations.h"
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_font.h"
@@ -31,6 +33,7 @@ int main(int argc, char *argv[]) {
 	base::Integration::Set(&baseIntegration);
 
 	QCoreApplication::setApplicationName(u"Telezap"_q);
+	QCoreApplication::setApplicationVersion(u"0.0.1"_q);
 	Core::Application app(argc, argv);
 
 	// Diagnostics: can this build record voice notes (Opus in Ogg)?
@@ -91,7 +94,8 @@ int main(int argc, char *argv[]) {
 	// One running instance per data folder: two clients with the same device
 	// keys disconnect each other (this includes tz-cli).
 	QLockFile lock(Core::DataDir() + u"/instance.lock"_q);
-	if (!lock.tryLock(100)) {
+	// After "Restart now" the previous process may still be exiting.
+	if (!lock.tryLock(app.arguments().contains(u"--restarted"_q) ? 5000 : 100)) {
 		QMessageBox::warning(nullptr, u"Telezap"_q, u"Telezap is already running."_q);
 		return 1;
 	}
@@ -100,7 +104,11 @@ int main(int argc, char *argv[]) {
 	Core::UiIntegration uiIntegration;
 	Ui::Integration::Set(&uiIntegration);
 	style::internal::StartFonts();
-	style::StartManager(style::kScaleDefault);
+	{
+		const auto scale = Window::SavedScale();
+		style::StartManager(scale ? scale : style::kScaleDefault);
+	}
+	Window::Theme::ApplySaved();
 	Ui::Telezap::InitEmoji(uiIntegration.emojiCacheFolder());
 	Ui::Animations::Manager animations;
 
@@ -144,6 +152,9 @@ int main(int argc, char *argv[]) {
 	}
 	if (const auto i = args.indexOf(u"--search"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(800, &window, [&window, q = args[i + 1]] { window.debugSearch(q); });
+	}
+	if (args.contains(u"--settings"_q)) {
+		QTimer::singleShot(800, &window, [&window] { window.debugSettings(); });
 	}
 	if (args.contains(u"--sticker-panel"_q)) {
 		QTimer::singleShot(1200, &window, [&window] { window.debugShowStickers(); });

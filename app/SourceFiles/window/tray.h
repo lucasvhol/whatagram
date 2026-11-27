@@ -22,7 +22,7 @@ namespace Window {
 
 class Tray final : public QObject {
 public:
-	Tray(std::function<void()> open, std::function<void()> quit);
+	Tray(std::function<void()> open, std::function<void()> quit, std::function<void()> settings);
 	~Tray();
 
 	[[nodiscard]] static bool Available();

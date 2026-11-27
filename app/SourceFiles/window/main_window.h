@@ -53,6 +53,7 @@ public:
 	void debugShowStickers();
 	void debugNotify(const QString &path);
 	void debugSearch(const QString &query);
+	void debugSettings() { showSettings(); }
 	void debugViewMedia(const QString &id);
 	void debugForwardLast();
 
@@ -71,6 +72,7 @@ private:
 	void forwardMessage(const QString &chat, const QString &id);
 	void showAndActivate();
 	void applySearch();
+	void showSettings();
 	void clearSearch();
 	void quit();
 	void updateUnread();
@@ -92,6 +94,7 @@ private:
 	std::vector<Bridge::Incoming> _pendingNotify;
 	object_ptr<History::Widget> _history;
 	object_ptr<Ui::IconButton> _back;
+	object_ptr<Ui::IconButton> _menuButton;
 	rpl::variable<QString> _searchPlaceholder;
 	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::ElasticScroll> _searchScroll;

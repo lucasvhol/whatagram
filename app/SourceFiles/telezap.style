@@ -364,6 +364,24 @@ dialogsSearchField: InputField(defaultInputField) {
 	borderRadius: 17px;
 }
 
+// ---- settings box
+
+settingsWidth: 440px;
+settingsPadding: margins(22px, 0px, 22px, 14px);
+settingsRowSkip: 10px;
+settingsSectionHeight: 32px;
+settingsRadioWidth: 90px;
+dialogsMenu: IconButton(defaultIconButton) {
+	width: 44px;
+	height: 54px;
+	icon: icon {{ "dialogs/dialogs_menu", menuIconFg }};
+	iconOver: icon {{ "dialogs/dialogs_menu", menuIconFgOver }};
+	rippleAreaPosition: point(2px, 7px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+menuIconSettings: icon {{ "menu/settings", menuIconFg }};
+
 // ---- intro (QR login)
 
 introQrPixel: 4px;

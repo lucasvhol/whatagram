@@ -11,3 +11,7 @@ with the OpenSSL exception (see tdesktop's `LEGAL`).
 Excluded: files whose names contain `logo` or `telegram`, so that no Telegram
 brand marks ship. Emoji images (`Telegram/Resources/emoji`) are not copied
 until their redistribution terms are verified.
+
+`themes/night.tdesktop-theme-colors` is `colors.tdesktop-theme` extracted from Telegram
+Desktop's `Telegram/Resources/night.tdesktop-theme` (a zip) at the same commit, same
+license. The theme's background image is not copied.

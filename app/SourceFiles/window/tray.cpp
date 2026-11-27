@@ -59,11 +59,12 @@ QIcon AppIcon(int unread, bool muted) {
 	return icon;
 }
 
-Tray::Tray(std::function<void()> open, std::function<void()> quit)
+Tray::Tray(std::function<void()> open, std::function<void()> quit, std::function<void()> settings)
 : _icon(std::make_unique<QSystemTrayIcon>())
 , _menu(std::make_unique<QMenu>())
 , _open(std::move(open)) {
 	_menu->addAction(u"Open Telezap"_q, [=] { _open(); });
+	_menu->addAction(u"Settings..."_q, std::move(settings));
 	_menu->addSeparator();
 	_menu->addAction(u"Quit Telezap"_q, std::move(quit));
 	_icon->setContextMenu(_menu.get());

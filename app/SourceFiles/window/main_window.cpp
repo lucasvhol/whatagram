@@ -16,6 +16,7 @@
 #include "dialogs/search_results.h"
 #include "ui/widgets/fields/input_field.h"
 #include "window/notifications.h"
+#include "window/settings_box.h"
 #include "core/application.h"
 
 #include <QtCore/QSettings>
@@ -47,6 +48,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 , _dialogsScroll(this)
 , _history(this, core)
 , _back(this, st::dialogsBack)
+, _menuButton(this, st::dialogsMenu)
 , _searchPlaceholder(u"Search"_q)
 , _search(
 	this,
@@ -57,6 +59,8 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_results = _searchScroll->setOwnedWidget(
 		object_ptr<Dialogs::SearchResults>(_searchScroll.data(), core));
 	_results->show(); // ElasticScroll shows only widgets it reparents.
+	_menuButton->setClickedCallback([=] { showSettings(); });
+	_menuButton->hide();
 	_searchScroll->hide();
 	_search->hide();
 	_searchTimer.setSingleShot(true);
@@ -87,7 +91,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		},
 	});
 	if (Tray::Available()) {
-		_tray = std::make_unique<Tray>([=] { showAndActivate(); }, [=] { quit(); });
+		_tray = std::make_unique<Tray>(
+			[=] { showAndActivate(); },
+			[=] { quit(); },
+			[=] { showAndActivate(); showSettings(); });
 		_tray->addAutostartToggle();
 		_tray->setNativeToggle(_nativeNotifications, [=](bool native) {
 			_nativeNotifications = native;
@@ -223,6 +230,18 @@ void MainWindow::showMain() {
 	}
 	_dialogs->refresh();
 	updateGeometries();
+}
+
+void MainWindow::showSettings() {
+	Ui::CreateChild<SettingsBox>(this, SettingsCallbacks{
+		.nativeNotifications = [=] { return _nativeNotifications; },
+		.setNativeNotifications = [=](bool native) {
+			_nativeNotifications = native;
+			auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+			settings.setValue(u"notifications/native"_q, native);
+		},
+		.hasTray = [=] { return _tray != nullptr; },
+	});
 }
 
 void MainWindow::applySearch() {
@@ -366,7 +385,11 @@ void MainWindow::flushNotifications() {
 					text = name + u": "_q + text;
 				}
 			}
-			if (counts[chat] > 1) {
+			if (!NotificationPreview()) {
+				text = (counts[chat] > 1)
+					? u"%1 new messages"_q.arg(counts[chat])
+					: u"New message"_q;
+			} else if (counts[chat] > 1) {
 				text = u"%1 new messages \u00B7 "_q.arg(counts[chat]) + text;
 			}
 			_notifications->show({ .chat = chat, .title = title, .text = text });
@@ -407,6 +430,11 @@ void MainWindow::flushNotifications() {
 			}
 		}
 	}
+	if (!NotificationPreview()) {
+		text = (pending.size() > 1)
+			? u"%1 new messages"_q.arg(pending.size())
+			: u"New message"_q;
+	}
 	const auto chat = last.chat;
 	_tray->notify(chats.size() > 1 ? u"Telezap"_q : title, text, [=] {
 		showAndActivate();
@@ -419,6 +447,7 @@ void MainWindow::flushNotifications() {
 void MainWindow::setArchiveMode(bool archive) {
 	clearSearch();
 	_search->setVisible(!archive && _mainShown);
+	_menuButton->setVisible(!archive && _mainShown);
 	_dialogs->setArchiveMode(archive);
 	_dialogsScroll->scrollToY(0);
 	_back->setVisible(archive && _mainShown);
@@ -569,9 +598,12 @@ void MainWindow::updateGeometries() {
 	_results->setMinHeight(_searchScroll->height());
 	_results->resizeToWidth(dialogsWidth);
 	const auto &padding = st::dialogsPadding;
-	_search->resize(dialogsWidth - 2 * padding.left(), st::dialogsSearchHeight);
-	_search->moveToLeft(padding.left(), (st::dialogsHeaderHeight - st::dialogsSearchHeight) / 2);
+	const auto searchLeft = _menuButton->width();
+	_search->resize(dialogsWidth - searchLeft - padding.left(), st::dialogsSearchHeight);
+	_search->moveToLeft(searchLeft, (st::dialogsHeaderHeight - st::dialogsSearchHeight) / 2);
 	_search->setVisible(_mainShown && !_dialogs->archiveMode());
+	_menuButton->moveToLeft(0, 0);
+	_menuButton->setVisible(_mainShown && !_dialogs->archiveMode());
 	_history->setGeometry(
 		dialogsWidth + st::lineWidth,
 		0,

@@ -37,6 +37,10 @@ PRIVATE
     intro/intro_widget.h
     window/notifications.cpp
     window/notifications.h
+    window/settings_box.cpp
+    window/settings_box.h
+    window/theme.cpp
+    window/theme.h
     window/tray.cpp
     window/tray.h
     window/forward_box.cpp
@@ -66,6 +70,13 @@ PRIVATE
     Qt6::MultimediaWidgets
     Opus::opus
     Ogg::ogg
+)
+
+# tdesktop's night theme colors (vendored, see Resources/PROVENANCE.md).
+qt_add_resources(Telezap "telezap_themes"
+    PREFIX "/themes"
+    BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/themes"
+    FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
 )
 
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)

@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "window/settings_box.h"
+
+#include "core/application.h"
+#include "window/theme.h"
+#include "window/tray.h"
+#include "ui/painter.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
+#include "styles/style_telezap.h"
+#include "styles/style_widgets.h"
+#include "styles/palette.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QProcess>
+#include <QtCore/QSettings>
+#include <QtGui/QtEvents>
+
+namespace Window {
+namespace {
+
+QSettings Settings() {
+	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+}
+
+constexpr auto kScales = std::array{ 100, 125, 150, 200 };
+
+} // namespace
+
+bool NotificationPreview() {
+	return Settings().value(u"notifications/preview"_q, true).toBool();
+}
+
+int SavedScale() {
+	return Settings().value(u"ui/scale"_q, 0).toInt();
+}
+
+SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
+: RpWidget(parent)
+, _callbacks(std::move(callbacks))
+, _night(this, u"Night mode"_q, Theme::NightMode())
+, _scaleGroup(std::make_shared<Ui::RadiobuttonGroup>(SavedScale() ? SavedScale() : 100))
+, _restart(this, rpl::single(u"Restart now"_q), st::defaultLightButton)
+, _telegramStyle(this, u"Telegram-style popups (off: Windows notifications)"_q, !_callbacks.nativeNotifications())
+, _preview(this, u"Show message text in notifications"_q, NotificationPreview())
+, _done(this, rpl::single(u"Done"_q), st::defaultActiveButton) {
+	_scaleAtStart = _scaleGroup->current();
+	for (const auto scale : kScales) {
+		_scales.push_back(object_ptr<Ui::Radiobutton>(
+			this,
+			_scaleGroup,
+			scale,
+			u"%1%"_q.arg(scale)));
+	}
+	if (_callbacks.hasTray()) {
+		_autostart.create(this, u"Launch when Windows starts"_q, Tray::AutostartEnabled());
+		_autostart->checkedChanges() | rpl::on_next([](bool on) {
+			Tray::SetAutostart(on);
+		}, lifetime());
+	} else {
+		_telegramStyle->setDisabled(true);
+	}
+	_restart->hide();
+	_night->checkedChanges() | rpl::on_next([=](bool night) {
+		Theme::SetNightMode(night);
+		update();
+	}, lifetime());
+	_scaleGroup->setChangedCallback([=](int scale) {
+		auto settings = Settings();
+		settings.setValue(u"ui/scale"_q, scale);
+		// lib_ui scales once at start (as tdesktop asks to restart).
+		_restart->setVisible(scale != _scaleAtStart);
+	});
+	_restart->setClickedCallback([=] { restart(); });
+	// The restart button appears after a scale change; make room for it.
+	_restart->shownValue() | rpl::skip(1) | rpl::on_next([=](bool) {
+		layout();
+		update();
+	}, lifetime());
+	_telegramStyle->checkedChanges() | rpl::on_next([=](bool telegram) {
+		_callbacks.setNativeNotifications(!telegram);
+	}, lifetime());
+	_preview->checkedChanges() | rpl::on_next([](bool on) {
+		auto settings = Settings();
+		settings.setValue(u"notifications/preview"_q, on);
+	}, lifetime());
+	_done->setClickedCallback([=] { close(); });
+
+	setGeometry(parent->rect());
+	show();
+	raise();
+	setFocus();
+}
+
+QRect SettingsBox::panelRect() const {
+	const auto w = std::min(st::settingsWidth, width() - 2 * st::forwardMargin);
+	const auto h = std::min(_contentHeight, height() - 2 * st::forwardMargin);
+	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
+}
+
+void SettingsBox::layout() {
+	// Measure first (top-relative), then place inside the centered panel.
+	const auto &padding = st::settingsPadding;
+	auto y = st::forwardTitleHeight;
+	_sections.clear();
+	const auto rowSkip = st::settingsRowSkip;
+	_sections.push_back({ u"Appearance"_q, y });
+	y += st::settingsSectionHeight;
+	std::vector<std::pair<QWidget*, QPoint>> placed;
+	placed.push_back({ _night.data(), { padding.left(), y } });
+	y += _night->heightNoMargins() + rowSkip;
+	_sections.push_back({ u"Interface scale"_q, y });
+	y += st::settingsSectionHeight;
+	auto x = padding.left();
+	for (const auto &radio : _scales) {
+		placed.push_back({ radio.data(), { x, y } });
+		x += st::settingsRadioWidth;
+	}
+	y += _scales.front()->heightNoMargins() + rowSkip;
+	if (!_restart->isHidden()) {
+		placed.push_back({ _restart.data(), { padding.left(), y } });
+		y += _restart->height() + rowSkip;
+	}
+	_sections.push_back({ u"Notifications"_q, y });
+	y += st::settingsSectionHeight;
+	placed.push_back({ _telegramStyle.data(), { padding.left(), y } });
+	y += _telegramStyle->heightNoMargins() + rowSkip;
+	placed.push_back({ _preview.data(), { padding.left(), y } });
+	y += _preview->heightNoMargins() + rowSkip;
+	if (_autostart) {
+		_sections.push_back({ u"General"_q, y });
+		y += st::settingsSectionHeight;
+		placed.push_back({ _autostart.data(), { padding.left(), y } });
+		y += _autostart->heightNoMargins() + rowSkip;
+	}
+	y += padding.bottom();
+	placed.push_back({ _done.data(), { 0, y } });
+	y += _done->height() + padding.bottom();
+	_contentHeight = y;
+
+	const auto panel = panelRect();
+	for (const auto &[widget, at] : placed) {
+		if (widget == _done.data()) {
+			widget->move(panel.right() + 1 - padding.right() - widget->width(), panel.y() + at.y());
+		} else {
+			widget->move(panel.x() + at.x(), panel.y() + at.y());
+		}
+	}
+	for (auto &section : _sections) {
+		section.top += panel.y();
+	}
+}
+
+void SettingsBox::resizeEvent(QResizeEvent *e) {
+	for (const auto &box : { _night.data(), _telegramStyle.data(), _preview.data() }) {
+		box->resizeToNaturalWidth(st::settingsWidth - st::settingsPadding.left() - st::settingsPadding.right());
+	}
+	if (_autostart) {
+		_autostart->resizeToNaturalWidth(st::settingsWidth - st::settingsPadding.left() - st::settingsPadding.right());
+	}
+	layout();
+}
+
+void SettingsBox::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	p.fillRect(rect(), st::layerBg);
+	const auto panel = panelRect();
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::boxBg);
+		p.drawRoundedRect(panel, st::forwardRadius, st::forwardRadius);
+	}
+	const auto &padding = st::settingsPadding;
+	p.setFont(st::forwardTitleFont);
+	p.setPen(st::boxTitleFg);
+	p.drawText(
+		panel.x() + padding.left(),
+		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
+		u"Settings"_q);
+	p.setFont(st::semiboldFont);
+	p.setPen(st::windowActiveTextFg);
+	for (const auto &section : _sections) {
+		p.drawText(
+			panel.x() + padding.left(),
+			section.top + (st::settingsSectionHeight - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
+			section.title);
+	}
+	p.setFont(st::normalFont);
+	p.setPen(st::windowSubTextFg);
+	p.drawText(
+		panel.x() + padding.left(),
+		panel.bottom() + 1 - padding.bottom() - (_done->height() - st::normalFont->height) / 2 - st::normalFont->descent,
+		u"Telezap "_q + QCoreApplication::applicationVersion());
+}
+
+void SettingsBox::restart() {
+	// The new process waits for this one's single-instance lock.
+	QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q });
+	QCoreApplication::quit();
+}
+
+void SettingsBox::mousePressEvent(QMouseEvent *e) {
+	if (!panelRect().contains(e->pos())) {
+		close();
+	}
+}
+
+void SettingsBox::keyPressEvent(QKeyEvent *e) {
+	if (e->key() == Qt::Key_Escape) {
+		close();
+	}
+}
+
+void SettingsBox::close() {
+	hide();
+	deleteLater();
+}
+
+} // namespace Window
