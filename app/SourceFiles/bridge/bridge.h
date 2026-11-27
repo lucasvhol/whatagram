@@ -141,6 +141,11 @@ struct Typing {
 	bool active = false;
 };
 
+struct Incoming {
+	QString chat;
+	QString id;
+};
+
 struct Presence {
 	QString chat;
 	bool online = false;
@@ -160,6 +165,8 @@ public:
 	[[nodiscard]] rpl::producer<MessagesChanged> messagesChanged() const;
 	[[nodiscard]] rpl::producer<Typing> typing() const;
 	[[nodiscard]] rpl::producer<Presence> presence() const;
+	// New messages worth a notification (not muted, not a backlog).
+	[[nodiscard]] rpl::producer<Incoming> incoming() const;
 	[[nodiscard]] rpl::producer<int> syncProgress() const;
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -233,6 +240,7 @@ private:
 	rpl::event_stream<MessagesChanged> _messagesChanged;
 	rpl::event_stream<Typing> _typing;
 	rpl::event_stream<Presence> _presence;
+	rpl::event_stream<Incoming> _incoming;
 	rpl::event_stream<int> _syncProgress;
 	rpl::event_stream<QString> _errors;
 };

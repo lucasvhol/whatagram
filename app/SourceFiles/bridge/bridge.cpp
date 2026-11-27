@@ -17,6 +17,7 @@ constexpr uint32_t kEventTyping = 4;
 constexpr uint32_t kEventSyncProgress = 5;
 constexpr uint32_t kEventError = 6;
 constexpr uint32_t kEventPresence = 7;
+constexpr uint32_t kEventIncoming = 8;
 
 QString Q(const rust::String &s) {
 	return QString::fromUtf8(s.data(), qsizetype(s.size()));
@@ -151,6 +152,11 @@ void Core::drain() {
 		case kEventTyping:
 			_typing.fire({ Q(e.chat), Q(e.text), e.value != 0 });
 			break;
+		case kEventIncoming:
+			if (!e.ids.empty()) {
+				_incoming.fire({ Q(e.chat), Q(e.ids[0]) });
+			}
+			break;
 		case kEventPresence:
 			_presence.fire({ Q(e.chat), e.flag, e.value });
 			break;
@@ -178,6 +184,10 @@ rpl::producer<MessagesChanged> Core::messagesChanged() const {
 
 rpl::producer<Typing> Core::typing() const {
 	return _typing.events();
+}
+
+rpl::producer<Incoming> Core::incoming() const {
+	return _incoming.events();
 }
 
 rpl::producer<Presence> Core::presence() const {

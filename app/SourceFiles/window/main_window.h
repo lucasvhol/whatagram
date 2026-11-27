@@ -9,6 +9,8 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 
+#include <memory>
+
 namespace Ui {
 class ElasticScroll;
 class IconButton;
@@ -29,9 +31,12 @@ class Widget;
 
 namespace Window {
 
+class Tray;
+
 class MainWindow final : public Ui::RpWidget {
 public:
 	explicit MainWindow(not_null<Bridge::Core*> core);
+	~MainWindow();
 
 	void openChat(const QString &chat);
 	void debugShowEmojiPanel();
@@ -47,6 +52,7 @@ protected:
 	void resizeEvent(QResizeEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void changeEvent(QEvent *e) override;
+	void closeEvent(QCloseEvent *e) override;
 
 private:
 	void showIntro();
@@ -55,6 +61,10 @@ private:
 	void setArchiveMode(bool archive);
 	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition);
 	void forwardMessage(const QString &chat, const QString &id);
+	void showAndActivate();
+	void quit();
+	void updateUnread();
+	void flushNotifications();
 	void updateGeometries();
 
 	const not_null<Bridge::Core*> _core;
@@ -62,6 +72,12 @@ private:
 	object_ptr<Ui::ElasticScroll> _dialogsScroll;
 	QPointer<Dialogs::List> _dialogs;
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;
+	std::unique_ptr<Tray> _tray;
+	bool _quitting = false;
+	bool _trayHintShown = false;
+	// New messages are batched briefly, so a burst is one notification.
+	QTimer _notifyBatch;
+	std::vector<Bridge::Incoming> _pendingNotify;
 	object_ptr<History::Widget> _history;
 	object_ptr<Ui::IconButton> _back;
 	QTimer _refreshChats;

@@ -12,6 +12,10 @@
 #include "ui/toast/toast.h"
 #include "window/forward_box.h"
 #include "window/media_view.h"
+#include "window/tray.h"
+
+#include <QtGui/QCloseEvent>
+#include <QtWidgets/QApplication>
 #include "ui/qt_object_factory.h"
 
 #include <QtCore/QDateTime>
@@ -39,6 +43,20 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 , _back(this, st::dialogsBack) {
 	_back->hide();
 	_back->setClickedCallback([=] { setArchiveMode(false); });
+	setWindowIcon(AppIcon());
+	if (Tray::Available()) {
+		_tray = std::make_unique<Tray>([=] { showAndActivate(); }, [=] { quit(); });
+		// Closing the window keeps Telezap in the tray (tdesktop's default).
+		qApp->setQuitOnLastWindowClosed(false);
+	}
+	_notifyBatch.setSingleShot(true);
+	connect(&_notifyBatch, &QTimer::timeout, [=] { flushNotifications(); });
+	_core->incoming() | rpl::on_next([=](Bridge::Incoming incoming) {
+		_pendingNotify.push_back(incoming);
+		if (!_notifyBatch.isActive()) {
+			_notifyBatch.start(600);
+		}
+	}, lifetime());
 	setWindowTitle(u"Telezap"_q);
 	setMinimumSize(st::windowMinWidth, st::windowMinHeight);
 	resize(st::windowDefaultWidth, st::windowDefaultHeight);
@@ -67,6 +85,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_refreshChats.setSingleShot(true);
 	connect(&_refreshChats, &QTimer::timeout, [=] {
 		_dialogs->refresh();
+		updateUnread();
 		if (!_mainShown && _dialogs->count() > 0) {
 			showMain();
 		}
@@ -172,6 +191,108 @@ void MainWindow::openChat(const QString &chat) {
 
 void MainWindow::debugReplyToLast() {
 	_history->debugReplyToLast();
+}
+
+MainWindow::~MainWindow() = default;
+
+void MainWindow::showAndActivate() {
+	if (isMinimized()) {
+		showNormal();
+	} else {
+		show();
+	}
+	raise();
+	activateWindow();
+}
+
+void MainWindow::quit() {
+	_quitting = true;
+	close();
+	QCoreApplication::quit();
+}
+
+void MainWindow::closeEvent(QCloseEvent *e) {
+	if (_tray && !_quitting) {
+		hide();
+		e->ignore();
+		if (!_trayHintShown) {
+			_trayHintShown = true;
+			_tray->showHint(
+				u"Telezap is still running"_q,
+				u"New messages will notify you. Quit from the tray icon."_q);
+		}
+		return;
+	}
+	RpWidget::closeEvent(e);
+}
+
+void MainWindow::updateUnread() {
+	// Unread messages in chats that are not muted (tdesktop's counter).
+	auto count = 0;
+	for (const auto archived : { false, true }) {
+		for (const auto &chat : _core->chats(archived, 0, 100000)) {
+			if (!chat.muted) {
+				count += int(chat.unread);
+			}
+		}
+	}
+	setWindowTitle(count > 0 ? u"Telezap (%1)"_q.arg(count) : u"Telezap"_q);
+	if (_tray) {
+		_tray->setUnread(count);
+	}
+}
+
+void MainWindow::flushNotifications() {
+	auto pending = std::exchange(_pendingNotify, {});
+	// Nothing for the chat being read right now.
+	const auto reading = isActiveWindow() && isVisible() && !isMinimized();
+	std::erase_if(pending, [&](const Bridge::Incoming &one) {
+		return reading && one.chat == _history->chat();
+	});
+	if (pending.empty() || !_tray) {
+		return;
+	}
+	auto chats = QStringList();
+	for (const auto &one : pending) {
+		if (!chats.contains(one.chat)) {
+			chats.push_back(one.chat);
+		}
+	}
+	const auto &last = pending.back();
+	const auto info = _core->chat(last.chat);
+	const auto title = (info && !info->title.isEmpty())
+		? info->title
+		: Ui::Telezap::FallbackTitle(last.chat);
+	auto text = QString();
+	if (chats.size() > 1) {
+		text = u"%1 new messages in %2 chats"_q.arg(pending.size()).arg(chats.size());
+	} else if (pending.size() > 1) {
+		text = u"%1 new messages"_q.arg(pending.size());
+	} else {
+		const auto rows = _core->messagesById(last.chat, { last.id });
+		if (!rows.empty()) {
+			const auto &m = rows.front();
+			const auto label = Bridge::KindLabel(m.kind);
+			text = m.text.isEmpty()
+				? label
+				: label.isEmpty()
+				? m.text
+				: (label + u", "_q + m.text);
+			if (info && info->kind == 1) {
+				const auto name = m.senderName.isEmpty()
+					? Ui::Telezap::FallbackTitle(m.sender)
+					: m.senderName;
+				text = name + u": "_q + text;
+			}
+		}
+	}
+	const auto chat = last.chat;
+	_tray->notify(chats.size() > 1 ? u"Telezap"_q : title, text, [=] {
+		showAndActivate();
+		if (chats.size() == 1) {
+			openChat(chat);
+		}
+	});
 }
 
 void MainWindow::setArchiveMode(bool archive) {

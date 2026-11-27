@@ -30,6 +30,9 @@ use crate::store::{self, NewMessage, Reader, Store, StoreKey, chat_kind, status}
 
 const MAX_HISTORY_DECOMPRESSED: u64 = 512 * 1024 * 1024;
 const OLDER_BATCH: i32 = 50;
+/// Messages older than this when they arrive (an offline backlog) update
+/// the chat but do not notify.
+const NOTIFY_MAX_AGE_SECS: i64 = 10 * 60;
 /// Largest media file downloaded into the cache (memory-held for now).
 const MAX_MEDIA_BYTES: u64 = 200 * 1024 * 1024;
 /// History sync types (`HistorySync.HistorySyncType`) that answer a request
@@ -67,6 +70,9 @@ pub enum Event {
     /// Messages in `chat` were added or changed. Empty `ids` = reload the chat.
     MessagesChanged { chat: String, ids: Vec<String> },
     Typing { chat: String, sender: String, active: bool },
+    /// A new message from someone else, in a chat that is not muted, worth
+    /// a desktop notification (the UI decides whether to show it).
+    Incoming { chat: String, id: String },
     /// A watched contact went online or offline. `last_seen` is a unix
     /// time, or 0 when hidden by their privacy settings or unknown.
     Presence { chat: String, online: bool, last_seen: i64 },
@@ -1044,6 +1050,7 @@ impl Worker {
             let context = self.owned_context(&m.message);
             use whatsapp_rust::waproto::buffa::Message as _;
             let raw = m.message.encode_to_vec();
+            let mut notify = false;
             let changed_id = self.store.batch(|b| {
                 b.ensure_chat(&chat, kind)?;
                 if let Some(name) = &push_name {
@@ -1065,6 +1072,7 @@ impl Worker {
                         }))?;
                         if inserted && !from_me {
                             b.add_unread(&chat, 1)?;
+                            notify = true;
                         }
                         Some(id.clone())
                     }
@@ -1082,6 +1090,10 @@ impl Worker {
                     Classified::Ignore => None,
                 })
             })?;
+            // Not for a backlog delivered after a long time offline.
+            if notify && now_secs() - ts < NOTIFY_MAX_AGE_SECS && !self.chat_muted(&chat) {
+                self.emit(Event::Incoming { chat: chat.clone(), id: id.clone() });
+            }
             if let Some(id) = changed_id {
                 changed.entry(chat).or_default().push(id);
             }
@@ -1521,6 +1533,13 @@ impl Worker {
             }
         });
         Ok(())
+    }
+
+    fn chat_muted(&self, chat: &str) -> bool {
+        match self.store.chat_state(chat) {
+            Ok(Some((_, until, _))) => until < 0 || until > now_secs(),
+            _ => false,
+        }
     }
 
     /// A connected client and the typed address of a message to act on.

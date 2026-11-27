@@ -199,6 +199,7 @@ pub mod kind {
     pub const SYNC_PROGRESS: u32 = 5;
     pub const ERROR: u32 = 6;
     pub const PRESENCE: u32 = 7;
+    pub const INCOMING: u32 = 8;
     pub const STRESS: u32 = 100;
 }
 
@@ -290,6 +291,12 @@ impl account::EventSink for Shared {
                 ev.chat = chat;
                 ev.text = sender;
                 ev.value = active as i64;
+                ev
+            }
+            A::Incoming { chat, id } => {
+                let mut ev = event(kind::INCOMING, account);
+                ev.chat = chat;
+                ev.ids = vec![id];
                 ev
             }
             A::Presence { chat, online, last_seen } => {
