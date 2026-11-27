@@ -3,6 +3,8 @@
 #include "bridge/bridge.h"
 #include "window/main_window.h"
 #include "ui/main_queue_processor.h"
+#include "ui/emoji_config.h"
+#include "ui/system_emoji.h"
 #include "ui/effects/animations.h"
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_font.h"
@@ -25,6 +27,11 @@ int main(int argc, char *argv[]) {
 	QCoreApplication::setApplicationName(u"Telezap"_q);
 	Core::Application app(argc, argv);
 
+	// Child process that renders the system emoji set (see system_emoji.h).
+	if (const auto code = Ui::Telezap::MaybeRunEmojiGenerator(app.arguments()); code >= 0) {
+		return code;
+	}
+
 	// One running instance per data folder: two clients with the same device
 	// keys disconnect each other (this includes tz-cli).
 	QLockFile lock(Core::DataDir() + u"/instance.lock"_q);
@@ -38,6 +45,7 @@ int main(int argc, char *argv[]) {
 	Ui::Integration::Set(&uiIntegration);
 	style::internal::StartFonts();
 	style::StartManager(style::kScaleDefault);
+	Ui::Telezap::InitEmoji(uiIntegration.emojiCacheFolder());
 	Ui::Animations::Manager animations;
 
 	Bridge::Core core;
@@ -67,6 +75,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	const auto result = app.exec();
+	Ui::Emoji::Clear();
 	style::StopManager();
 	return result;
 }

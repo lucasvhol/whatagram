@@ -15,6 +15,8 @@ PRIVATE
     bridge/bridge.h
     ui/helpers.cpp
     ui/helpers.h
+    ui/system_emoji.cpp
+    ui/system_emoji.h
     dialogs/dialogs_list.cpp
     dialogs/dialogs_list.h
     history/history_inner.cpp

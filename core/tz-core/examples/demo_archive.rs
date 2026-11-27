@@ -65,6 +65,8 @@ fn main() -> anyhow::Result<()> {
             (true, 86400 + 2000, kind::TEXT, "Like a processor and memory, then. Mixed scripts render fine too: שלום, مرحبا, 你好."),
             (false, 4000, kind::VOICE, ""),
             (false, 3900, kind::TEXT, "Short one."),
+            (false, 3800, kind::TEXT, "Emoji \u{1F389}\u{1F44D}\u{1F3FD} \u{2764}\u{FE0F} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{1F1E7}\u{1F1F7} and a lone \u{2764}"),
+            (false, 3700, kind::TEXT, "\u{1F602}"),
             (true, 3000, kind::TEXT, "This is a longer message to show how bubbles wrap across several lines when the text is wider than the maximum bubble width, with the time placed after the last line."),
             (true, 120, kind::TEXT, "Sent"),
             (true, 60, kind::TEXT, "Delivered"),
