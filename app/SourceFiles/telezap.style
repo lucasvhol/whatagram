@@ -224,14 +224,14 @@ historyEmoji: IconButton(historySend) {
 // ---- emoji panel (tdesktop chat_helpers.style: emojiPan*)
 
 emojiPanColumns: 8;
-emojiPanCell: 42px;
-emojiPanSidePadding: 10px;
+emojiPanCell: 40px;
+emojiPanSidePadding: 12px;
 emojiPanHeight: 344px;
-emojiPanHeaderHeight: 30px;
-emojiPanHeaderFont: font(13px semibold);
-emojiPanHeaderTop: 12px;
+emojiPanHeaderHeight: 33px;
+emojiPanHeaderFont: semiboldFont;
+emojiPanHeaderTop: 10px;
 emojiPanHoverRadius: 6px;
-emojiPanTabsHeight: 44px;
+emojiPanTabsHeight: 40px;
 emojiPanModeTabsHeight: 38px;
 emojiPanDropdown: InnerDropdown(defaultInnerDropdown) {
 	padding: margins(10px, 10px, 10px, 10px);
@@ -239,11 +239,11 @@ emojiPanDropdown: InnerDropdown(defaultInnerDropdown) {
 	bg: emojiPanBg;
 }
 emojiPanTab: IconButton(defaultIconButton) {
-	width: 42px;
-	height: 44px;
+	width: 40px;
+	height: 40px;
 	iconPosition: point(-1px, -1px);
-	rippleAreaPosition: point(3px, 4px);
-	rippleAreaSize: 36px;
+	rippleAreaPosition: point(4px, 4px);
+	rippleAreaSize: 32px;
 	ripple: defaultRippleAnimationBgOver;
 }
 emojiPanTabRecent: IconButton(emojiPanTab) {
@@ -313,11 +313,9 @@ forwardRadius: 8px;
 forwardTitleHeight: 56px;
 forwardTitleFont: font(16px semibold);
 forwardPadding: margins(18px, 0px, 18px, 8px);
-forwardRowHeight: 52px;
-forwardPhotoSize: 40px;
-forwardSearchField: InputField(defaultInputField) {
-	heightMin: 34px;
-}
+forwardRowHeight: 56px;
+forwardPhotoSize: 42px;
+forwardPhotoSkip: 12px;
 
 // ---- send files box (tdesktop SendFilesBox, reduced)
 
@@ -384,6 +382,9 @@ dialogsSearchField: InputField(defaultInputField) {
 	borderDenominator: 2;
 }
 
+forwardSearchField: InputField(dialogsSearchField) {
+}
+
 // ---- settings box
 
 settingsWidth: 440px;
@@ -404,16 +405,43 @@ menuIconSettings: icon {{ "menu/settings", menuIconFg }};
 
 // ---- chat info box (tdesktop info profile, reduced)
 
+// tdesktop info.style: infoProfileCover, infoProfileButton, members list.
 infoWidth: 400px;
-infoPhotoTop: 26px;
-infoPhotoSize: 96px;
-infoNameSkip: 14px;
-infoNameFont: font(18px semibold);
-infoSectionSkip: 14px;
-infoLabelHeight: 28px;
-infoAboutMax: 140px;
-infoMemberHeight: 48px;
-infoMemberPhotoSize: 36px;
+infoCoverHeight: 108px;
+infoCoverPhotoSize: 72px;
+infoCoverPhotoLeft: 19px;
+infoCoverPhotoTop: 18px;
+infoCoverNameLeft: 109px;
+infoCoverNameTop: 32px;
+infoCoverStatusTop: 58px;
+infoNameFont: font(16px semibold);
+infoDividerHeight: 8px;
+infoSectionPadding: 6px;
+infoRowLeft: 79px;
+infoRowRight: 24px;
+infoIconLeft: 22px;
+infoIconTop: 10px;
+infoLabeledPadding: margins(79px, 10px, 24px, 8px);
+infoLabelSkip: 2px;
+infoLabelFont: font(13px);
+infoActionHeight: 44px;
+infoActionFont: font(14px);
+infoMembersHeader: 56px;
+infoMemberHeight: 50px;
+infoMemberPhotoSize: 42px;
+infoMemberPhotoLeft: 18px;
+infoIconInformation: icon {{ "info/info_information", menuIconFg }};
+infoIconMembers: icon {{ "info/info_members", menuIconFg }};
+infoBoxClose: IconButton(defaultIconButton) {
+	width: 56px;
+	height: 56px;
+	icon: icon {{ "info/info_close", boxTitleCloseFg }};
+	iconOver: icon {{ "info/info_close", boxTitleCloseFgOver }};
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(8px, 8px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
 
 // ---- intro (QR login)
 

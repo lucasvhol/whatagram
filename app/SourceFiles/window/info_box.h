@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Chat info (tdesktop's Info::Profile, reduced to a box): large userpic,
-// name, phone number or member count, About / description, group members,
-// and mute / pin / archive buttons. Opened by clicking the chat header.
+// Chat info (tdesktop's Info::Profile in a layer): a cover with the photo,
+// name and status; labeled info rows (phone, bio / description); action
+// rows (notifications, pin, archive); and a group's members. Opened by
+// clicking the chat header or its profile button.
 #pragma once
 
 #include "bridge/bridge.h"
@@ -13,12 +14,12 @@
 
 namespace Ui {
 class ElasticScroll;
-class RoundButton;
+class IconButton;
 } // namespace Ui
 
 namespace Window {
 
-class InfoMembers;
+class InfoContent;
 
 class InfoBox final : public Ui::RpWidget {
 public:
@@ -35,25 +36,12 @@ protected:
 
 private:
 	[[nodiscard]] QRect panelRect() const;
-	[[nodiscard]] int headerHeight() const;
-	[[nodiscard]] int aboutHeight(int width) const;
-	void refreshChat();
-	void updateButtons();
 	void close();
 
-	const not_null<Bridge::Core*> _core;
-	const QString _chat;
-	Bridge::Chat _info;
-	bool _group = false;
-	bool _archived = false;
-	QString _about;
-	bool _loaded = false;
-	std::vector<std::pair<QString, int>> _members;
-	object_ptr<Ui::RoundButton> _mute;
-	object_ptr<Ui::RoundButton> _pin;
-	object_ptr<Ui::RoundButton> _archive;
+	const bool _group = false;
 	object_ptr<Ui::ElasticScroll> _scroll;
-	QPointer<InfoMembers> _list;
+	QPointer<InfoContent> _content;
+	object_ptr<Ui::IconButton> _close;
 	rpl::event_stream<QString> _openChatRequests;
 };
 

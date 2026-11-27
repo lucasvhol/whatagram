@@ -84,7 +84,7 @@ protected:
 				size,
 				chat.id,
 				title);
-			const auto left = st::forwardPadding.left() + size + st::forwardPadding.left();
+			const auto left = st::forwardPadding.left() + size + st::forwardPhotoSkip;
 			p.setFont(st::semiboldFont);
 			p.setPen(st::windowBoldFg);
 			p.drawText(
