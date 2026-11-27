@@ -139,6 +139,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_dialogs->contextRequests() | rpl::on_next([=](Dialogs::ChatContextRequest request) {
 		showChatMenu(request.chat, request.globalPosition);
 	}, lifetime());
+	_history->chatRequests() | rpl::on_next([=](QString jid) {
+		openChat(jid);
+	}, lifetime());
 	_history->infoRequests() | rpl::on_next([=](QString chat) {
 		const auto box = Ui::CreateChild<InfoBox>(this, _core, chat);
 		box->openChatRequests() | rpl::on_next([=](QString jid) {

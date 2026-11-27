@@ -2,6 +2,7 @@
 #include "dialogs/dialogs_list.h"
 
 #include "ui/helpers.h"
+#include "ui/wa_markup.h"
 #include "ui/painter.h"
 #include "styles/style_telezap.h"
 #include "styles/palette.h"
@@ -288,7 +289,7 @@ void List::paintRow(
 
 	// Last message preview.
 	const auto label = Bridge::KindLabel(Bridge::Kind(chat.lastKind));
-	auto preview = chat.lastText;
+	auto preview = Ui::Telezap::WhatsAppPlain(chat.lastText);
 	if (!label.isEmpty()) {
 		preview = preview.isEmpty() ? label : (label + u", "_q + preview);
 	}

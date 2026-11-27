@@ -104,6 +104,14 @@ rpl::producer<ReactionClick> Inner::reactionClicks() const {
 	return _reactionClicks.events();
 }
 
+rpl::producer<QString> Inner::chatClicks() const {
+	return _chatClicks.events();
+}
+
+void Inner::setMentionResolver(Ui::Telezap::MentionResolver resolver) {
+	_mentions = std::move(resolver);
+}
+
 rpl::producer<QString> Inner::quoteClicks() const {
 	return _quoteClicks.events();
 }
@@ -139,11 +147,12 @@ void Inner::setPlayback(const QString &id, double progress, bool playing) {
 Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	auto item = Item();
 	item.label = Bridge::KindLabel(message.kind);
-	item.text = Ui::Text::String(
+	// WhatsApp formatting (*bold*, _italic_...), links and @mentions.
+	item.text = Ui::Text::String(st::msgMinWidth);
+	item.text.setMarkedText(
 		st::msgTextStyle,
-		message.text,
-		kMarkupTextOptions,
-		st::msgMinWidth);
+		Ui::Telezap::WhatsAppMarkup(message.text, _mentions),
+		kMarkupTextOptions);
 	item.time = (message.edited ? u"edited "_q : QString())
 		+ Ui::Telezap::MessageTime(message.ts);
 	item.name = message.senderName.isEmpty()
@@ -162,8 +171,8 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		item.quoteText = quote->text.isEmpty()
 			? (label.isEmpty() ? u"Message"_q : label)
 			: (quote->kind == Bridge::Kind::Text)
-			? quote->text
-			: (label + u", "_q + quote->text);
+			? Ui::Telezap::WhatsAppPlain(quote->text)
+			: (label + u", "_q + Ui::Telezap::WhatsAppPlain(quote->text));
 		item.quoteText.replace(u'\n', u' ');
 		item.quoteColor = Ui::Telezap::ColorIndex(quote->sender);
 	}
@@ -694,10 +703,12 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	}
 	if (!item.text.isEmpty()) {
 		p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
+		item.textPosition = QPoint(x, y) - rect.topLeft();
 		item.text.draw(p, {
 			.position = { x, y },
 			.outerWidth = width(),
 			.availableWidth = item.contentWidth,
+			.palette = out ? &st::msgOutTextPalette : &st::msgInTextPalette,
 		});
 	}
 	if (!item.pills.empty()) {
@@ -967,12 +978,18 @@ Inner::Target Inner::targetAt(QPoint point) const {
 	if ((item.visual || item.file) && item.mediaRect.contains(local)) {
 		result.media = true;
 	}
+	if (!item.text.isEmpty()) {
+		const auto state = item.text.getState(local - item.textPosition, item.contentWidth);
+		result.link = state.link;
+	}
 	return result;
 }
 
 void Inner::mouseMoveEvent(QMouseEvent *e) {
 	const auto target = targetAt(e->pos());
-	setCursor((target.quote || target.media || target.pill >= 0) ? style::cur_pointer : style::cur_default);
+	setCursor((target.quote || target.media || target.pill >= 0 || target.link)
+		? style::cur_pointer
+		: style::cur_default);
 }
 
 void Inner::mousePressEvent(QMouseEvent *e) {
@@ -987,7 +1004,14 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto &item = _items[pressed.item];
-	if (pressed.pill >= 0) {
+	if (pressed.link) {
+		const auto url = pressed.link->url();
+		if (url.startsWith(Ui::Telezap::kMentionScheme)) {
+			_chatClicks.fire(url.mid(Ui::Telezap::kMentionScheme.size()));
+		} else {
+			ActivateClickHandler(this, pressed.link, Qt::LeftButton);
+		}
+	} else if (pressed.pill >= 0) {
 		const auto &pill = item.pills[pressed.pill];
 		_reactionClicks.fire({ item.message.id, pill.emojiText, pill.mine });
 	} else if (pressed.quote) {

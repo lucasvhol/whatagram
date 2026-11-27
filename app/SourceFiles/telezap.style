@@ -121,6 +121,35 @@ msgFileInfoFont: font(13px);
 msgFileIconFont: font(12px semibold);
 msgDateOverPadding: margins(6px, 2px, 6px, 2px);
 
+// Links and monospace inside bubbles (tdesktop inTextPalette / outTextPalette).
+msgInTextPalette: TextPalette(defaultTextPalette) {
+	linkFg: historyLinkInFg;
+	monoFg: msgInMonoFg;
+}
+msgOutTextPalette: TextPalette(defaultTextPalette) {
+	linkFg: historyLinkOutFg;
+	monoFg: msgOutMonoFg;
+}
+
+// Jump to the newest message (tdesktop historyToDown).
+historyToDownWidth: 52px;
+historyToDownHeight: 62px;
+historyToDownPosition: point(12px, 10px);
+historyToDownPaddingTop: 10px;
+historyToDownBelow: icon {
+	{ "history_down_shadow", historyToDownShadow },
+	{ "history_down_circle", historyToDownBg },
+};
+historyToDownBelowOver: icon {
+	{ "history_down_shadow", historyToDownShadow },
+	{ "history_down_circle", historyToDownBgOver },
+};
+historyToDownAbove: icon {{ "history_down_arrow", historyToDownFg }};
+historyToDownAboveOver: icon {{ "history_down_arrow", historyToDownFgOver }};
+historyToDownBadgeFont: semiboldFont;
+historyToDownBadgeSize: 22px;
+historyToDownShownAfter: 480px;
+
 historyPaddingBottom: 8px;
 historyPaddingTop: 8px;
 historySentIcon: icon {{ "history_sent", historyOutIconFg, point(2px, 4px) }};

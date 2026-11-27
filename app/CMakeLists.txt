@@ -14,6 +14,8 @@ PRIVATE
     bridge/bridge.cpp
     bridge/bridge.h
     ui/helpers.cpp
+    ui/wa_markup.cpp
+    ui/wa_markup.h
     ui/helpers.h
     ui/system_emoji.cpp
     ui/system_emoji.h

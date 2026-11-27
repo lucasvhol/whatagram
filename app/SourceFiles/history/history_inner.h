@@ -5,6 +5,8 @@
 // tdesktop's HistoryView::Message (history/view/history_view_message.cpp).
 #pragma once
 
+#include "ui/wa_markup.h"
+#include "ui/click_handler.h"
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
 #include "ui/text/text.h"
@@ -35,6 +37,10 @@ public:
 	[[nodiscard]] rpl::producer<ReactionClick> reactionClicks() const;
 	// Click on a quote: the quoted message id.
 	[[nodiscard]] rpl::producer<QString> quoteClicks() const;
+	// Click on an @mention: the mentioned JID.
+	[[nodiscard]] rpl::producer<QString> chatClicks() const;
+	// Resolves "@digits" in message text to a name and chat.
+	void setMentionResolver(Ui::Telezap::MentionResolver resolver);
 	// Click on a photo, video or file: the message id.
 	[[nodiscard]] rpl::producer<QString> mediaClicks() const;
 	// A photo or sticker came into view and is not cached yet.
@@ -117,6 +123,7 @@ private:
 		int bubbleHeight = 0;
 		int contentWidth = 0;
 		int textHeight = 0;
+		mutable QPoint textPosition; // relative to the bubble, set when painted
 		bool infoOwnLine = false;
 	};
 
@@ -141,6 +148,7 @@ private:
 		int pill = -1; // reaction pill index
 		bool quote = false;
 		bool media = false;
+		ClickHandlerPtr link; // a link or mention in the text
 		explicit operator bool() const { return item >= 0; }
 		friend bool operator==(const Target &, const Target &) = default;
 	};
@@ -156,6 +164,8 @@ private:
 	rpl::event_stream<ContextRequest> _contextRequests;
 	rpl::event_stream<ReactionClick> _reactionClicks;
 	rpl::event_stream<QString> _quoteClicks;
+	rpl::event_stream<QString> _chatClicks;
+	Ui::Telezap::MentionResolver _mentions;
 	rpl::event_stream<QString> _mediaClicks;
 	mutable rpl::event_stream<QString> _downloadRequests;
 	mutable std::set<QString> _requested;

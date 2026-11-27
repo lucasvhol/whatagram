@@ -4,6 +4,7 @@
 #include "bridge/bridge.h"
 #include "history/send_files.h"
 #include "ui/rp_widget.h"
+#include "ui/abstract_button.h"
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
 
@@ -50,6 +51,8 @@ public:
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
 	// The header was clicked: show the chat's info.
 	[[nodiscard]] rpl::producer<QString> infoRequests() const;
+	// An @mention was clicked: open that chat.
+	[[nodiscard]] rpl::producer<QString> chatRequests() const;
 	// A photo or video to show in the media viewer.
 	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const;
 	// Debug: the context menu of the newest message, at its bubble.
@@ -126,6 +129,10 @@ private:
 	object_ptr<Ui::IconButton> _sendButton;
 	object_ptr<Ui::IconButton> _emojiButton;
 	object_ptr<Ui::IconButton> _infoButton;
+	object_ptr<Ui::AbstractButton> _toDown;
+	int _toDownUnread = 0; // new incoming messages below the view
+	void updateToDown();
+	void toDownClicked();
 	QString _membersText; // groups: "N members" once known
 	object_ptr<Ui::IconButton> _attachButton;
 	object_ptr<Ui::IconButton> _barCancel;
@@ -134,6 +141,7 @@ private:
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
 	rpl::event_stream<Bridge::Message> _viewRequests;
 	rpl::event_stream<QString> _infoRequests;
+	rpl::event_stream<QString> _chatRequests;
 	// Voice/audio playback inside the chat, from decrypted bytes in memory.
 	std::unique_ptr<QMediaPlayer> _voicePlayer;
 	QAudioOutput *_voiceOutput = nullptr;

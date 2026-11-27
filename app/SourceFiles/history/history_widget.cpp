@@ -205,6 +205,48 @@ protected:
 	}
 };
 
+// tdesktop's "to down" button: a round arrow above the compose area with
+// the count of new messages below.
+class ToDownButton final : public Ui::AbstractButton {
+public:
+	ToDownButton(QWidget *parent, Fn<int()> unread)
+	: AbstractButton(parent)
+	, _unread(std::move(unread)) {
+		resize(st::historyToDownWidth, st::historyToDownHeight);
+		setCursor(style::cur_pointer);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		const auto over = isOver() || isDown();
+		const auto top = st::historyToDownPaddingTop;
+		(over ? st::historyToDownBelowOver : st::historyToDownBelow).paint(p, 0, top, width());
+		(over ? st::historyToDownAboveOver : st::historyToDownAbove).paint(p, 0, top, width());
+		if (const auto count = _unread()) {
+			const auto text = (count > 999) ? u"999+"_q : QString::number(count);
+			const auto &font = st::historyToDownBadgeFont;
+			const auto h = st::historyToDownBadgeSize;
+			const auto w = std::max(font->width(text) + h / 2, h);
+			const auto rect = QRect((width() - w) / 2, 0, w, h);
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::dialogsUnreadBg);
+			p.drawRoundedRect(rect, h / 2., h / 2.);
+			p.setFont(font);
+			p.setPen(st::dialogsUnreadFg);
+			p.drawText(rect, Qt::AlignCenter, text);
+		}
+	}
+
+	void onStateChanged(State was, StateChangeSource source) override {
+		update();
+	}
+
+private:
+	Fn<int()> _unread;
+};
+
 Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 : RpWidget(parent)
 , _core(core)
@@ -217,6 +259,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _sendButton(this, st::historySend)
 , _emojiButton(object_ptr<EmojiToggle>(this, st::historyEmoji))
 , _infoButton(this, st::historyTopBarInfo)
+, _toDown(object_ptr<ToDownButton>(this, [=] { return _toDownUnread; }))
 , _attachButton(this, st::historyAttach)
 , _barCancel(this, st::historyReplyCancel) {
 	_barCancel->hide();
@@ -287,6 +330,8 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 	});
 	_infoButton->hide();
+	_toDown->hide();
+	_toDown->setClickedCallback([=] { toDownClicked(); });
 	// Groups show their member count under the name, as in Telegram.
 	_core->chatInfo() | rpl::on_next([=](Bridge::ChatInfo info) {
 		if (_group && info.chat == _chat && !info.members.empty()) {
@@ -302,6 +347,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 		checkLoadOlder();
 		checkLoadNewer();
+		updateToDown();
 	}, lifetime());
 	setupEmojiPanel();
 	hide();
@@ -333,6 +379,42 @@ void Widget::debugReplyToLast() {
 	if (!last.empty()) {
 		startReply(last.front());
 	}
+}
+
+rpl::producer<QString> Widget::chatRequests() const {
+	return _chatRequests.events();
+}
+
+void Widget::updateToDown() {
+	if (_chat.isEmpty() || !_inner) {
+		_toDown->hide();
+		return;
+	}
+	const auto below = _scroll->scrollTopMax() - _scroll->scrollTop();
+	if (below <= 4 && !_hasNewer && _toDownUnread) {
+		_toDownUnread = 0;
+	}
+	const auto shown = _hasNewer || below > st::historyToDownShownAfter || (_toDownUnread > 0 && below > 4);
+	_toDown->moveToRight(
+		st::historyToDownPosition.x(),
+		height() - _composeHeight - _toDown->height() - st::historyToDownPosition.y());
+	_toDown->setVisible(shown);
+	if (shown) {
+		_toDown->raise();
+		_toDown->update();
+	}
+}
+
+void Widget::toDownClicked() {
+	if (_hasNewer) {
+		// We show an older part of the chat: load the newest page.
+		_hasNewer = false;
+		_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, kPage));
+	}
+	_toDownUnread = 0;
+	scrollToBottom();
+	updateToDown();
+	markReadIfVisible();
 }
 
 rpl::producer<QString> Widget::infoRequests() const {
@@ -373,6 +455,21 @@ void Widget::setupInner() {
 	_inner->quoteClicks() | rpl::on_next([=](QString id) {
 		jumpToMessage(id);
 	}, _inner->lifetime());
+	_inner->chatClicks() | rpl::on_next([=](QString jid) {
+		_chatRequests.fire_copy(jid);
+	}, _inner->lifetime());
+	// "@digits" in WhatsApp text: a phone number or a LID; show the name we
+	// know for it (otherwise leave it as typed).
+	_inner->setMentionResolver([=](const QString &digits) {
+		for (const auto &server : { u"@s.whatsapp.net"_q, u"@lid"_q }) {
+			const auto jid = digits + server;
+			const auto name = _core->chatTitle(jid);
+			if (!name.isEmpty()) {
+				return Ui::Telezap::MentionTarget{ name, jid };
+			}
+		}
+		return Ui::Telezap::MentionTarget();
+	});
 	_inner->setMediaLoader([=](const QString &id) {
 		return _core->mediaBytes(_chat, id);
 	});
@@ -891,6 +988,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_typingExpire.stop();
 	_presence.reset();
 	_membersText.clear();
+	_toDownUnread = 0;
 	updatePresenceText();
 	if (!group) {
 		_core->watchPresence(chat);
@@ -970,6 +1068,13 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		_scroll->scrollToY(_scroll->scrollTopMax() - bottomOffset);
 	} else {
 		auto rows = _core->messagesById(_chat, update.ids);
+		if (!wasAtBottom || _hasNewer) {
+			for (const auto &row : rows) {
+				if (!row.fromMe && !_inner->find(row.id)) {
+					++_toDownUnread;
+				}
+			}
+		}
 		// An id the store no longer has was deleted for me.
 		auto missing = QStringList();
 		for (const auto &id : update.ids) {
@@ -992,6 +1097,7 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 	if (wasAtBottom) {
 		scrollToBottom();
 	}
+	updateToDown();
 	markReadIfVisible();
 }
 
@@ -1118,6 +1224,7 @@ void Widget::updateControlsGeometry() {
 	updateEmojiPanelGeometry();
 
 	_infoButton->moveToRight(st::historyTopBarRight, 0);
+	updateToDown();
 	const auto top = st::historyTopBarHeight;
 	const auto wasAtBottom = _inner && atBottom();
 	_scroll->setGeometry(0, top, width(), height() - top - _composeHeight);
