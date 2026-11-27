@@ -12,8 +12,17 @@
 //!   tz-cli [--data DIR] [--show] chats           # chat list from the local archive (offline)
 //!   tz-cli [--data DIR] [--show] listen [SECS]   # connect and log events (default 60 s)
 //!   tz-cli [--data DIR] send <jid> <text...>     # send, wait for server ack / delivery
+//!   tz-cli [--data DIR] check                    # archive invariants (offline, counts only)
+//!
+//! Two-number soak test (M3): link a second number in its own folder, then
+//!   tz-cli --data D2 echo <jid-of-first> [SECS]  # answers "tz-soak" messages from that jid only
+//!   tz-cli soak <jid-of-second> <N> [MS]         # sends N numbered messages every MS (1000)
+//! The soak reports every message missing, duplicated or failed, ack and
+//! echo latencies, and exits non-zero on any loss or duplicate. Toggle the
+//! network or sleep the PC during a run to test recovery.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -33,6 +42,130 @@ enum Cmd {
     Chats,
     Listen(u64),
     Send { jid: String, text: String },
+    Check,
+    Soak { jid: String, count: u32, interval: Duration },
+    Echo { jid: String, secs: u64 },
+}
+
+const SOAK_PREFIX: &str = "tz-soak ";
+const ECHO_PREFIX: &str = "tz-echo ";
+
+/// One soak message's life, from the sender's side.
+#[derive(Default)]
+struct SoakItem {
+    sent_at: Option<Instant>,
+    ids: HashSet<String>,
+    acked: Option<Duration>,
+    delivered: Option<Duration>,
+    read: Option<Duration>,
+    failed: bool,
+    echoes: HashSet<String>,
+    echo_at: Option<Duration>,
+}
+
+struct Soak {
+    run: String,
+    jid: String,
+    count: u32,
+    interval: Duration,
+    next: u32,
+    next_at: Option<Instant>,
+    items: BTreeMap<u32, SoakItem>,
+}
+
+impl Soak {
+    fn new(jid: String, count: u32, interval: Duration) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() ^ d.as_secs() as u32)
+            .unwrap_or(0);
+        Self { run: format!("{nanos:08x}"), jid, count, interval, next: 1, next_at: None, items: BTreeMap::new() }
+    }
+
+    fn text(&self, i: u32) -> String {
+        format!("{SOAK_PREFIX}{} {i}/{}", self.run, self.count)
+    }
+
+    /// Parses "<prefix><run> <i>/<n>" for this run.
+    fn index(&self, text: &str, prefix: &str) -> Option<u32> {
+        let rest = text.strip_prefix(prefix)?.strip_prefix(&self.run)?.strip_prefix(' ')?;
+        rest.split('/').next()?.parse().ok()
+    }
+
+    fn done(&self) -> bool {
+        self.next > self.count
+            && self.items.values().all(|i| i.failed || (i.acked.is_some() && !i.echoes.is_empty()))
+    }
+
+    fn observe(&mut self, row: &tz_core::store::MessageRow) {
+        let Some(text) = row.text.as_deref() else { return };
+        if row.from_me {
+            let Some(i) = self.index(text, SOAK_PREFIX) else { return };
+            let item = self.items.entry(i).or_default();
+            item.ids.insert(row.id.clone());
+            let Some(sent) = item.sent_at else { return };
+            let elapsed = sent.elapsed();
+            if row.status >= status::SENT {
+                item.acked.get_or_insert(elapsed);
+            }
+            if row.status >= status::DELIVERED {
+                item.delivered.get_or_insert(elapsed);
+            }
+            if row.status >= status::READ {
+                item.read.get_or_insert(elapsed);
+            }
+            item.failed |= row.status == status::FAILED;
+        } else if let Some(i) = self.index(text, ECHO_PREFIX) {
+            let item = self.items.entry(i).or_default();
+            item.echoes.insert(row.id.clone());
+            if let Some(sent) = item.sent_at {
+                item.echo_at.get_or_insert(sent.elapsed());
+            }
+        }
+    }
+
+    /// Prints the report; Err when anything was lost, duplicated or failed.
+    fn report(&self) -> Result<()> {
+        let pct = |mut v: Vec<Duration>, p: usize| -> String {
+            if v.is_empty() {
+                return "-".into();
+            }
+            v.sort();
+            format!("{:?}", v[(v.len() - 1) * p / 100])
+        };
+        let col = |f: fn(&SoakItem) -> Option<Duration>| self.items.values().filter_map(f).collect::<Vec<_>>();
+        let (acks, delivered, reads, echoes) =
+            (col(|i| i.acked), col(|i| i.delivered), col(|i| i.read), col(|i| i.echo_at));
+        let list = |f: &dyn Fn(&SoakItem) -> bool| -> Vec<u32> {
+            (1..=self.count).filter(|n| self.items.get(n).is_none_or(f)).collect()
+        };
+        let unsent = list(&|i| i.sent_at.is_none());
+        let unacked = list(&|i| i.acked.is_none());
+        let failed = list(&|i| i.failed);
+        let no_echo = list(&|i| i.echoes.is_empty());
+        let dup_sent = list(&|i| i.ids.len() > 1);
+        let dup_echo = list(&|i| i.echoes.len() > 1);
+        println!("soak run {} to {}: {} messages", self.run, tag(&self.jid), self.count);
+        println!("  server ack  {}/{}  p50 {}  p95 {}", acks.len(), self.count, pct(acks.clone(), 50), pct(acks, 95));
+        println!("  delivered   {}/{}  p50 {}  p95 {}", delivered.len(), self.count, pct(delivered.clone(), 50), pct(delivered, 95));
+        println!("  read        {}/{}", reads.len(), self.count);
+        println!("  echoed      {}/{}  p50 {}  p95 {}", echoes.len(), self.count, pct(echoes.clone(), 50), pct(echoes, 95));
+        let mut bad = false;
+        for (what, v) in [
+            ("never sent", &unsent),
+            ("no server ack", &unacked),
+            ("failed", &failed),
+            ("no echo (lost in transit, or no echo peer)", &no_echo),
+            ("stored twice under different ids (DUPLICATE)", &dup_sent),
+            ("echoed more than once (DUPLICATE delivery)", &dup_echo),
+        ] {
+            if !v.is_empty() {
+                bad = true;
+                println!("  {what}: {v:?}");
+            }
+        }
+        if bad { bail!("soak found problems") } else { Ok(()) }
+    }
 }
 
 fn default_data_dir() -> PathBuf {
@@ -69,7 +202,20 @@ fn parse_args() -> Result<Opts> {
             }
             Cmd::Send { jid, text: text.join(" ") }
         }
-        _ => bail!("usage: tz-cli [--data DIR] [--show] pair|chats|listen [SECS]|send <jid> <text>"),
+        Some("check") => Cmd::Check,
+        Some("soak") => {
+            let jid = args.next().context("soak <jid> <count> [interval-ms]")?;
+            let count = args.next().context("soak <jid> <count> [interval-ms]")?.parse()?;
+            let ms: u64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(1000);
+            Cmd::Soak { jid, count, interval: Duration::from_millis(ms.max(50)) }
+        }
+        Some("echo") => {
+            let jid = args.next().context("echo <jid> [SECS]")?;
+            Cmd::Echo { jid, secs: args.next().map(|s| s.parse()).transpose()?.unwrap_or(600) }
+        }
+        _ => bail!(
+            "usage: tz-cli [--data DIR] [--show] pair|chats|check|listen [SECS]|send <jid> <text>|soak <jid> <N> [MS]|echo <jid> [SECS]"
+        ),
     };
     Ok(Opts { data, show, cmd })
 }
@@ -138,6 +284,20 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Cmd::Check = opts.cmd {
+        std::fs::create_dir_all(&dirs.root)?;
+        drop(tz_core::store::Store::open(&dirs.archive_db(), &key)?);
+        let started = Instant::now();
+        let i = tz_core::store::Reader::open(&dirs.archive_db(), &key)?.integrity()?;
+        println!("archive: {} chats, {} messages, outbox {}, waiting ops {} ({:?})", i.chats, i.messages, i.outbox, i.pending_ops, started.elapsed());
+        println!("{i:#?}");
+        if i.violations() > 0 {
+            bail!("{} invariant violations", i.violations());
+        }
+        println!("all invariants hold");
+        return Ok(());
+    }
+
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let (tx, rx) = mpsc::channel();
     let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
@@ -155,17 +315,57 @@ fn main() -> Result<()> {
     let mut message_events = 0usize;
     let mut sent_id: Option<(String, String, Instant)> = None;
     let deadline = Instant::now()
-        + match opts.cmd {
+        + match &opts.cmd {
             Cmd::Pair => Duration::from_secs(300),
-            Cmd::Listen(s) => Duration::from_secs(s),
+            Cmd::Listen(s) => Duration::from_secs(*s),
+            Cmd::Echo { secs, .. } => Duration::from_secs(*secs),
+            // Room for a network outage or a sleep in the middle of the run.
+            Cmd::Soak { count, interval, .. } => *interval * *count + Duration::from_secs(300),
             _ => Duration::from_secs(60),
         };
     let mut last_activity = Instant::now();
     let mut paired = false;
+    let mut soak = match &opts.cmd {
+        Cmd::Soak { jid, count, interval } => Some(Soak::new(jid.clone(), *count, *interval)),
+        _ => None,
+    };
+    // Echo peer: answer only soak messages newer than this run's start.
+    let echo_since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64 - 60)
+        .unwrap_or(0);
+    let mut echoed: HashSet<String> = HashSet::new();
+    let mut last_progress = Instant::now();
 
     let result: Result<()> = loop {
         let now = Instant::now();
+        if let Some(s) = &mut soak {
+            if let Some(at) = s.next_at
+                && s.next <= s.count
+                && now >= at
+            {
+                // Keeps going while offline: those sends queue in the outbox.
+                let i = s.next;
+                account.send(Command::SendText { chat: s.jid.clone(), text: s.text(i) });
+                s.items.entry(i).or_default().sent_at = Some(now);
+                s.next += 1;
+                s.next_at = Some(at + s.interval);
+            }
+            if s.done() {
+                break s.report();
+            }
+            if now.duration_since(last_progress) > Duration::from_secs(5) {
+                last_progress = now;
+                let acked = s.items.values().filter(|i| i.acked.is_some()).count();
+                let echoed = s.items.values().filter(|i| !i.echoes.is_empty()).count();
+                println!("{} soak: sent {}/{} acked {acked} echoed {echoed}", t(now), s.next - 1, s.count);
+            }
+        }
         if now >= deadline {
+            if let Some(s) = &soak {
+                println!("{} soak deadline reached", t(now));
+                break s.report();
+            }
             break match opts.cmd {
                 Cmd::Pair => {
                     if paired {
@@ -182,7 +382,8 @@ fn main() -> Result<()> {
         if matches!(opts.cmd, Cmd::Pair) && connected_at.is_some() && now.duration_since(last_activity) > Duration::from_secs(20) {
             break Ok(());
         }
-        let (at, event) = match rx.recv_timeout(Duration::from_millis(500)) {
+        let wait = if soak.is_some() { Duration::from_millis(50) } else { Duration::from_millis(500) };
+        let (at, event) = match rx.recv_timeout(wait) {
             Ok(x) => x,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break Err(anyhow::anyhow!("account stopped")),
@@ -200,6 +401,9 @@ fn main() -> Result<()> {
                 connected_at.get_or_insert(at);
                 last_activity = at;
                 println!("{} CONNECTED", t(at));
+                if let Some(s) = &mut soak {
+                    s.next_at.get_or_insert(Instant::now());
+                }
                 if let Cmd::Send { jid, text } = &opts.cmd
                     && sent_id.is_none()
                 {
@@ -222,6 +426,29 @@ fn main() -> Result<()> {
             Event::MessagesChanged { chat, ids } => {
                 last_activity = at;
                 message_events += 1;
+                if let Some(s) = &mut soak {
+                    if chat == s.jid && !ids.is_empty() {
+                        for row in reader.messages_by_id(&chat, &ids)? {
+                            s.observe(&row);
+                        }
+                    }
+                    continue;
+                }
+                if let Cmd::Echo { jid, .. } = &opts.cmd {
+                    if chat == *jid && !ids.is_empty() {
+                        for row in reader.messages_by_id(&chat, &ids)? {
+                            let Some(rest) = row.text.as_deref().and_then(|t| t.strip_prefix(SOAK_PREFIX)) else {
+                                continue;
+                            };
+                            if row.from_me || row.ts < echo_since || !echoed.insert(row.id.clone()) {
+                                continue;
+                            }
+                            account.send(Command::SendText { chat: chat.clone(), text: format!("{ECHO_PREFIX}{rest}") });
+                            println!("{} echoed {} ({} so far)", t(at), id(&row.id), echoed.len());
+                        }
+                    }
+                    continue;
+                }
                 if let Some((send_chat, sid, sent_at)) = &mut sent_id
                     && *send_chat == chat
                 {
@@ -284,4 +511,56 @@ fn main() -> Result<()> {
     );
     account.shutdown();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tz_core::store::MessageRow;
+
+    fn row(id: &str, from_me: bool, text: &str, status: i64) -> MessageRow {
+        MessageRow {
+            seq: 0,
+            chat: "p@s.whatsapp.net".into(),
+            id: id.into(),
+            sender: String::new(),
+            sender_name: None,
+            from_me,
+            ts: 0,
+            kind: 0,
+            text: Some(text.into()),
+            status,
+            edited: false,
+        }
+    }
+
+    #[test]
+    fn soak_tracks_acks_echoes_and_duplicates() {
+        let mut s = Soak::new("p@s.whatsapp.net".into(), 3, Duration::from_millis(10));
+        for i in 1..=3 {
+            s.items.entry(i).or_default().sent_at = Some(Instant::now());
+        }
+        s.next = 4;
+        let run = s.run.clone();
+        // Another run's messages and unrelated text are ignored.
+        s.observe(&row("z", true, "tz-soak deadbeef 1/3", status::READ));
+        s.observe(&row("y", false, "hello", 0));
+        s.observe(&row("a", true, &s.text(1), status::SENT));
+        s.observe(&row("a", true, &s.text(1), status::READ));
+        s.observe(&row("b", true, &s.text(2), status::SENT));
+        s.observe(&row("e1", false, &format!("tz-echo {run} 1/3"), 0));
+        assert!(!s.done());
+        s.observe(&row("e2", false, &format!("tz-echo {run} 2/3"), 0));
+        s.observe(&row("c", true, &s.text(3), status::SENT));
+        s.observe(&row("e3", false, &format!("tz-echo {run} 3/3"), 0));
+        assert!(s.done());
+        assert!(s.report().is_ok());
+        assert_eq!(s.items[&1].ids.len(), 1);
+        assert!(s.items[&1].read.is_some() && s.items[&2].read.is_none());
+
+        // The same number stored under a second id, or echoed twice, fails.
+        s.observe(&row("a2", true, &s.text(1), status::SENT));
+        s.observe(&row("e3b", false, &format!("tz-echo {run} 3/3"), 0));
+        assert!(s.report().is_err());
+    }
 }

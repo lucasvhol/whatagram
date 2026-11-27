@@ -47,6 +47,47 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Result of `Reader::integrity`. The first four fields are sizes; the
+/// rest count invariant violations and must be zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Integrity {
+    pub messages: i64,
+    pub chats: i64,
+    /// Our messages waiting for a server ack.
+    pub outbox: i64,
+    /// Operations waiting for their target message.
+    pub pending_ops: i64,
+    /// A revoked message still holds text or protobuf.
+    pub revoked_with_content: i64,
+    /// A chat stored under a privacy id whose phone number is known
+    /// (the same person would show twice).
+    pub mapped_lid_chats: i64,
+    /// A message sender stored under a privacy id whose phone number is known.
+    pub mapped_lid_senders: i64,
+    /// A waiting operation whose target is stored (it should have applied).
+    pub stale_pending_ops: i64,
+    /// Chats that have messages but no chat row.
+    pub orphan_messages: i64,
+    /// A chat's last_ts is older than its newest message (wrong list order).
+    pub chat_ts_behind: i64,
+    /// An out-of-range status, or a status on an incoming message.
+    pub bad_status: i64,
+    pub negative_unread: i64,
+}
+
+impl Integrity {
+    pub fn violations(&self) -> i64 {
+        self.revoked_with_content
+            + self.mapped_lid_chats
+            + self.mapped_lid_senders
+            + self.stale_pending_ops
+            + self.orphan_messages
+            + self.chat_ts_behind
+            + self.bad_status
+            + self.negative_unread
+    }
+}
+
 /// A message of ours waiting for the server's ack.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutboxRow {
@@ -811,6 +852,47 @@ impl Reader {
         Ok(out)
     }
 
+    /// Checks the archive's invariants. Counts only, so it is safe to log.
+    /// Full scans: run it off the UI thread.
+    pub fn integrity(&self) -> Result<Integrity> {
+        let count = |sql: &str| -> Result<i64> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
+        Ok(Integrity {
+            messages: count("SELECT count(*) FROM messages")?,
+            chats: count("SELECT count(*) FROM chats")?,
+            outbox: count("SELECT count(*) FROM messages WHERE from_me = 1 AND status = 1")?,
+            pending_ops: count("SELECT count(*) FROM pending_ops")?,
+            revoked_with_content: count(
+                "SELECT count(*) FROM messages WHERE revoked = 1 AND (text IS NOT NULL OR raw IS NOT NULL)",
+            )?,
+            // `IN (SELECT lid …)` probes the lids primary key per row.
+            mapped_lid_chats: count(
+                "SELECT count(*) FROM chats WHERE id LIKE '%@lid'
+                 AND substr(id, 1, length(id) - 4) IN (SELECT lid FROM lids)",
+            )?,
+            mapped_lid_senders: count(
+                "SELECT count(*) FROM messages WHERE sender LIKE '%@lid'
+                 AND substr(sender, 1, length(sender) - 4) IN (SELECT lid FROM lids)",
+            )?,
+            stale_pending_ops: count(
+                "SELECT count(*) FROM pending_ops p
+                 JOIN messages m ON m.chat = p.chat AND m.id = p.target",
+            )?,
+            orphan_messages: count(
+                "SELECT count(*) FROM (SELECT DISTINCT chat FROM messages) m
+                 WHERE NOT EXISTS (SELECT 1 FROM chats WHERE id = m.chat)",
+            )?,
+            chat_ts_behind: count(
+                "SELECT count(*) FROM chats c
+                 WHERE c.last_ts < (SELECT max(ts) FROM messages WHERE chat = c.id)",
+            )?,
+            bad_status: count(
+                "SELECT count(*) FROM messages
+                 WHERE status NOT BETWEEN -1 AND 4 OR (from_me = 0 AND status <> 0)",
+            )?,
+            negative_unread: count("SELECT count(*) FROM chats WHERE unread < 0")?,
+        })
+    }
+
     pub fn message_count(&self, chat: &str) -> Result<i64> {
         Ok(self
             .conn
@@ -1112,6 +1194,7 @@ mod tests {
             let chat = format!("c{round}");
             store
                 .batch(|b| {
+                    b.ensure_chat(&chat, chat_kind::USER)?;
                     for ev in &order {
                         match *ev {
                             Ev::Original("s") => {
@@ -1150,6 +1233,57 @@ mod tests {
         // Every parked operation, forged ones included, is consumed when its
         // target arrives.
         assert_eq!(left, 0);
+        let integrity = Reader::open(&path, &key(16)).unwrap().integrity().unwrap();
+        assert_eq!(integrity.violations(), 0, "{integrity:?}");
+    }
+
+    #[test]
+    fn integrity_check_reports_violations() {
+        let (_d, path, mut store) = open_tmp(17);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&msg("c", "1", 5, "hi"))?;
+                b.upsert_message(&NewMessage { from_me: true, status: status::PENDING, ..msg("c", "2", 6, "out") })?;
+                Ok(())
+            })
+            .unwrap();
+        let clean = Reader::open(&path, &key(17)).unwrap().integrity().unwrap();
+        assert_eq!((clean.violations(), clean.messages, clean.outbox), (0, 2, 1), "{clean:?}");
+
+        // Plant one of each violation behind the API's back.
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO lids (lid, pn) VALUES ('42', '7');
+                 INSERT INTO chats (id) VALUES ('42@lid');
+                 INSERT INTO messages (chat, id, sender, from_me, ts, kind, text, revoked)
+                    VALUES ('g', 'x', '42@lid', 0, 99, 10, 'leak', 1);
+                 INSERT INTO pending_ops (chat, target, op, created) VALUES ('c', '1', 2, 0);
+                 UPDATE messages SET status = 3 WHERE id = '1';
+                 UPDATE chats SET unread = -1 WHERE id = 'c';",
+            )
+            .unwrap();
+        let bad = Reader::open(&path, &key(17)).unwrap().integrity().unwrap();
+        assert_eq!(
+            bad,
+            Integrity {
+                messages: 3,
+                chats: 2,
+                outbox: 1,
+                pending_ops: 1,
+                revoked_with_content: 1,
+                mapped_lid_chats: 1,
+                mapped_lid_senders: 1,
+                stale_pending_ops: 1,
+                orphan_messages: 1,
+                chat_ts_behind: 0,
+                bad_status: 1,
+                negative_unread: 1,
+            }
+        );
+        store.conn.execute_batch("UPDATE chats SET last_ts = 0 WHERE id = 'c'").unwrap();
+        assert_eq!(Reader::open(&path, &key(17)).unwrap().integrity().unwrap().chat_ts_behind, 1);
     }
 
     #[test]

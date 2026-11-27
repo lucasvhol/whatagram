@@ -149,6 +149,7 @@ impl Account {
         let archive = config.dirs.archive_db();
         // Open (and migrate) the archive before the UI opens readers on it.
         let store = Store::open(&archive, &key)?;
+        spawn_integrity_check(archive.clone(), key.clone_key());
         let (tx, rx) = mpsc::channel();
         let id = config.id;
         let worker_tx = tx.clone();
@@ -1016,6 +1017,22 @@ impl Worker {
             self.emit(Event::ChatsChanged);
         }
         self.emit(Event::Error(format!("Message not sent: {error}")));
+    }
+}
+
+/// Checks the archive's invariants once per start, off the UI thread, and
+/// logs counts only. A violation means a sync bug to fix, not user error.
+fn spawn_integrity_check(archive: PathBuf, key: StoreKey) {
+    let spawned = std::thread::Builder::new().name("tz-integrity".into()).spawn(move || {
+        let started = std::time::Instant::now();
+        match Reader::open(&archive, &key).and_then(|r| r.integrity()) {
+            Ok(i) if i.violations() == 0 => log::info!("archive integrity ok in {:?}: {i:?}", started.elapsed()),
+            Ok(i) => log::warn!("archive integrity: {} violations: {i:?}", i.violations()),
+            Err(e) => log::warn!("archive integrity check failed: {e:#}"),
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("could not start integrity check: {e}");
     }
 }
 

@@ -1981,6 +1981,8 @@ dependencies = [
  "crossbeam-queue",
  "cxx",
  "cxx-build",
+ "env_logger",
+ "log",
  "tokio",
  "tz-core",
 ]

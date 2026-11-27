@@ -286,9 +286,39 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Core log: `<data>/logs/core.log`, the previous run's kept once it grows
+/// past `LOG_ROTATE_BYTES`. Same filter as tz-cli (overridable with
+/// `RUST_LOG`). The core logs counts, states and errors, never message text.
+const LOG_ROTATE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn init_logging(data_dir: &std::path::Path) {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        let dir = data_dir.join("logs");
+        let path = dir.join("core.log");
+        let result = (|| -> std::io::Result<std::fs::File> {
+            std::fs::create_dir_all(&dir)?;
+            if std::fs::metadata(&path).map(|m| m.len() > LOG_ROTATE_BYTES).unwrap_or(false) {
+                std::fs::rename(&path, dir.join("core.old.log"))?;
+            }
+            std::fs::OpenOptions::new().create(true).append(true).open(&path)
+        })();
+        match result {
+            Ok(file) => {
+                let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,tz_core=info,tz_ffi=info"))
+                    .target(env_logger::Target::Pipe(Box::new(file)))
+                    .try_init();
+                log::info!("Telezap core {} starting", env!("CARGO_PKG_VERSION"));
+            }
+            Err(e) => eprintln!("core log unavailable at {}: {e}", path.display()),
+        }
+    });
+}
+
 impl Core {
     fn open_account(&mut self, data_dir: &str, device_name: &str, offline: bool) -> anyhow::Result<()> {
         anyhow::ensure!(self.account.is_none(), "account already open");
+        init_logging(std::path::Path::new(data_dir));
         let runtime = self.runtime.as_ref().ok_or_else(|| anyhow::anyhow!("core is shut down"))?;
         let dirs = account::account_dirs(&PathBuf::from(data_dir), 1);
         let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;

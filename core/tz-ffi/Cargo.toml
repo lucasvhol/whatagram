@@ -16,6 +16,8 @@ tokio = { workspace = true }
 crossbeam-queue = "0.3"
 anyhow = { workspace = true }
 tz-core = { path = "../tz-core" }
+log = { workspace = true }
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
 
 [build-dependencies]
 cxx-build = "1.0.205"

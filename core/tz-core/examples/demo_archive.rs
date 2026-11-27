@@ -103,7 +103,7 @@ fn main() -> anyhow::Result<()> {
                 ts: now - (i as i64) * 7200,
                 kind: if i == 4 { kind::DOCUMENT } else { kind::TEXT },
                 text: Some(["See you at the lab tomorrow", "Compiler works!", "Thanks for the slides", "orbit_calc.pdf", "lunch?", "Apollo guidance code attached"][i - 1]),
-                status: status::DELIVERED,
+                status: if i % 3 == 0 { status::DELIVERED } else { status::NONE },
                 raw: None,
             })?;
         }
@@ -120,7 +120,7 @@ fn main() -> anyhow::Result<()> {
                 ts: now - 600 + i * 10,
                 kind: kind::TEXT,
                 text: Some(&text),
-                status: status::READ,
+                status: if from_me { status::READ } else { status::NONE },
                 raw: None,
             })?;
         }
