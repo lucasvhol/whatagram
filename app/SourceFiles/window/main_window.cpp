@@ -18,6 +18,7 @@
 #include "window/notifications.h"
 #include "window/settings_box.h"
 #include "window/info_box.h"
+#include "window/background.h"
 #include "core/application.h"
 
 #include <QtCore/QSettings>
@@ -657,7 +658,7 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);
 	if (_history->isHidden()) {
 		const auto r = QRect(dialogsWidth + st::lineWidth, 0, width() - dialogsWidth - st::lineWidth, height());
-		p.fillRect(r, st::historyBg);
+		Background::Paint(p, r, r);
 		const auto text = u"Select a chat to start messaging"_q;
 		const auto font = st::msgServiceFont;
 		const auto w = font->width(text) + st::msgServicePadding.left() + st::msgServicePadding.right();

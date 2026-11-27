@@ -374,7 +374,7 @@ settingsWidth: 440px;
 settingsPadding: margins(22px, 0px, 22px, 14px);
 settingsRowSkip: 10px;
 settingsSectionHeight: 32px;
-settingsRadioWidth: 90px;
+settingsRadioWidth: 100px;
 dialogsMenu: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 54px;

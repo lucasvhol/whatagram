@@ -4,6 +4,7 @@
 #include "core/application.h"
 #include "window/theme.h"
 #include "window/tray.h"
+#include "window/background.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
@@ -15,6 +16,8 @@
 #include <QtCore/QProcess>
 #include <QtCore/QSettings>
 #include <QtGui/QtEvents>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QFileDialog>
 
 namespace Window {
 namespace {
@@ -41,6 +44,8 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 , _night(this, u"Night mode"_q, Theme::NightMode())
 , _scaleGroup(std::make_shared<Ui::RadiobuttonGroup>(SavedScale() ? SavedScale() : 100))
 , _restart(this, rpl::single(u"Restart now"_q), st::defaultLightButton)
+, _backgroundGroup(std::make_shared<Ui::RadiobuttonGroup>(int(Background::CurrentMode())))
+, _chooseImage(this, rpl::single(u"Choose image..."_q), st::defaultLightButton)
 , _telegramStyle(this, u"Telegram-style popups (off: Windows notifications)"_q, !_callbacks.nativeNotifications())
 , _preview(this, u"Show message text in notifications"_q, NotificationPreview())
 , _done(this, rpl::single(u"Done"_q), st::defaultActiveButton) {
@@ -52,6 +57,48 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 			scale,
 			u"%1%"_q.arg(scale)));
 	}
+	const auto repaintAll = [] {
+		for (const auto widget : QApplication::allWidgets()) {
+			widget->update();
+		}
+	};
+	const auto modes = std::array{
+		std::pair{ Background::Mode::Gradient, u"Gradient"_q },
+		std::pair{ Background::Mode::Plain, u"Plain"_q },
+		std::pair{ Background::Mode::Image, u"Image"_q },
+	};
+	for (const auto &[mode, label] : modes) {
+		_backgrounds.push_back(object_ptr<Ui::Radiobutton>(this, _backgroundGroup, int(mode), label));
+	}
+	_backgroundGroup->setChangedCallback([=](int value) {
+		const auto mode = Background::Mode(value);
+		if (mode == Background::Mode::Image) {
+			const auto path = QFileDialog::getOpenFileName(
+				this,
+				u"Choose a background image"_q,
+				QString(),
+				u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
+			if (path.isEmpty() || !Background::SetImage(path)) {
+				// Back to what was chosen before.
+				_backgroundGroup->setValue(int(Background::CurrentMode()));
+				return;
+			}
+		} else {
+			Background::SetMode(mode);
+		}
+		repaintAll();
+	});
+	_chooseImage->setClickedCallback([=] {
+		const auto path = QFileDialog::getOpenFileName(
+			this,
+			u"Choose a background image"_q,
+			QString(),
+			u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
+		if (!path.isEmpty() && Background::SetImage(path)) {
+			_backgroundGroup->setValue(int(Background::Mode::Image));
+			repaintAll();
+		}
+	});
 	if (_callbacks.hasTray()) {
 		_autostart.create(this, u"Launch when Windows starts"_q, Tray::AutostartEnabled());
 		_autostart->checkedChanges() | rpl::on_next([](bool on) {
@@ -117,6 +164,15 @@ void SettingsBox::layout() {
 		x += st::settingsRadioWidth;
 	}
 	y += _scales.front()->heightNoMargins() + rowSkip;
+	_sections.push_back({ u"Chat background"_q, y });
+	y += st::settingsSectionHeight;
+	x = padding.left();
+	for (const auto &radio : _backgrounds) {
+		placed.push_back({ radio.data(), { x, y } });
+		x += st::settingsRadioWidth;
+	}
+	placed.push_back({ _chooseImage.data(), { x, y - (_chooseImage->height() - _backgrounds.front()->heightNoMargins()) / 2 } });
+	y += std::max(_backgrounds.front()->heightNoMargins(), _chooseImage->height()) + rowSkip;
 	if (!_restart->isHidden()) {
 		placed.push_back({ _restart.data(), { padding.left(), y } });
 		y += _restart->height() + rowSkip;

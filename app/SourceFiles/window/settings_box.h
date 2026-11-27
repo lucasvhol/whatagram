@@ -55,6 +55,9 @@ private:
 	std::shared_ptr<Ui::RadiobuttonGroup> _scaleGroup;
 	std::vector<object_ptr<Ui::Radiobutton>> _scales;
 	object_ptr<Ui::RoundButton> _restart;
+	std::shared_ptr<Ui::RadiobuttonGroup> _backgroundGroup;
+	std::vector<object_ptr<Ui::Radiobutton>> _backgrounds;
+	object_ptr<Ui::RoundButton> _chooseImage;
 	object_ptr<Ui::Checkbox> _telegramStyle;
 	object_ptr<Ui::Checkbox> _preview;
 	object_ptr<Ui::Checkbox> _autostart = { nullptr };

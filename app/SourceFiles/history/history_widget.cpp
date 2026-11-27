@@ -260,6 +260,9 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 
 	setMouseTracking(true);
 	_scroll->scrolls() | rpl::on_next([=] {
+		if (_inner) {
+			_inner->update(); // keep the wallpaper fixed
+		}
 		checkLoadOlder();
 		checkLoadNewer();
 	}, lifetime());

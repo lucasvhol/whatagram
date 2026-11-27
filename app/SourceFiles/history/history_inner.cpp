@@ -2,6 +2,7 @@
 #include "history/history_inner.h"
 
 #include "ui/helpers.h"
+#include "window/background.h"
 #include "ui/painter.h"
 #include "styles/style_telezap.h"
 #include "styles/style_basic.h"
@@ -503,7 +504,12 @@ QRect Inner::bubbleRect(const Item &item) const {
 void Inner::paintEvent(QPaintEvent *e) {
 	auto p = Painter(this);
 	const auto clip = e->rect();
-	p.fillRect(clip, st::historyBg);
+	// The wallpaper stays put while the list scrolls: paint the part of it
+	// behind the visible area (the scroll repaints us on every move).
+	const auto viewport = QRect(
+		QPoint(0, -y()),
+		parentWidget() ? parentWidget()->size() : size());
+	Window::Background::Paint(p, viewport, clip);
 	const auto from = ranges::upper_bound(_items, clip.top(), std::less<>(), [](const Item &item) {
 		return item.top + item.height;
 	});

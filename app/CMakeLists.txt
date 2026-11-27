@@ -35,6 +35,8 @@ PRIVATE
     history/history_widget.h
     intro/intro_widget.cpp
     intro/intro_widget.h
+    window/background.cpp
+    window/background.h
     window/info_box.cpp
     window/info_box.h
     window/notifications.cpp
