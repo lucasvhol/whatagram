@@ -72,6 +72,7 @@ private:
 	void setBar(bool edit, const QString &id, const QString &title, const QString &text);
 	void jumpToMessage(const QString &id);
 	void openMedia(const QString &id);
+	void chooseFiles();
 	void toggleVoice(const QString &id);
 	void stopVoice();
 	void updatePlayback();
@@ -97,6 +98,7 @@ private:
 	object_ptr<Ui::InputField> _field;
 	object_ptr<Ui::IconButton> _sendButton;
 	object_ptr<Ui::IconButton> _emojiButton;
+	object_ptr<Ui::IconButton> _attachButton;
 	object_ptr<Ui::IconButton> _barCancel;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	// Reply or edit bar above the field: the target message id, or empty.

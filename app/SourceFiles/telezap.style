@@ -187,6 +187,12 @@ menuIconEdit: icon {{ "menu/edit", menuIconFg }};
 menuIconDelete: icon {{ "menu/delete", attentionButtonFg }};
 menuIconDeleteMe: icon {{ "menu/delete", menuIconFg }};
 
+historyAttach: IconButton(historySend) {
+	width: 44px;
+	icon: icon {{ "chat/input_attach", historyComposeIconFg }};
+	iconOver: icon {{ "chat/input_attach", historyComposeIconFgOver }};
+	rippleAreaPosition: point(2px, 3px);
+}
 historyEmoji: IconButton(historySend) {
 	width: 40px;
 	icon: icon {{ "chat/input_smile_face", historyComposeIconFg }};

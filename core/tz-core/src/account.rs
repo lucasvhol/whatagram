@@ -90,6 +90,9 @@ pub enum Command {
     React { chat: String, id: String, emoji: String },
     /// Fetch a message's media into the encrypted cache.
     Download { chat: String, id: String },
+    /// Send a photo (`kind::IMAGE`, already compressed by the UI) or a file
+    /// (`kind::DOCUMENT`). Shown at once from the cache, uploaded, then sent.
+    SendMedia(Box<OutgoingMedia>),
     /// Send a copy of a stored message to other chats, marked forwarded.
     Forward { chat: String, id: String, to: Vec<String> },
     Pin { chat: String, pinned: bool },
@@ -111,6 +114,21 @@ pub enum Command {
 
 pub trait EventSink: Send + Sync + 'static {
     fn emit(&self, account: u32, event: Event);
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OutgoingMedia {
+    pub chat: String,
+    pub kind: i64,
+    pub bytes: Vec<u8>,
+    pub file_name: String,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    /// Small JPEG preview (photos; optional for files).
+    pub thumbnail: Vec<u8>,
+    pub caption: String,
+    pub reply_to: Option<String>,
 }
 
 /// A server-accepted action to mirror in the archive.
@@ -161,6 +179,8 @@ enum Input {
     /// The server accepted an action; apply it locally.
     Applied(Applied),
     Downloaded { chat: String, id: String, name: String, error: Option<String> },
+    Uploaded { chat: String, id: String, message: Box<wa::Message> },
+    UploadFailed { chat: String, id: String, error: String },
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
     ActionFailed(String),
@@ -267,6 +287,8 @@ struct Worker {
     media: Arc<MediaCache>,
     /// Cache names being downloaded.
     downloading: HashSet<String>,
+    /// Ids of our media messages being uploaded.
+    uploading: HashSet<String>,
 }
 
 fn now_secs() -> i64 {
@@ -427,6 +449,7 @@ impl Worker {
             stop: Arc::new(AtomicBool::new(false)),
             media,
             downloading: HashSet::new(),
+            uploading: HashSet::new(),
         }
     }
 
@@ -466,6 +489,23 @@ impl Worker {
                     }
                 }
                 Input::ActionFailed(message) => self.emit(Event::Error(message)),
+                Input::Uploaded { chat, id, message } => {
+                    self.uploading.remove(&id);
+                    use whatsapp_rust::waproto::buffa::Message as _;
+                    if let Err(e) = self.store.batch(|b| b.set_raw(&chat, &id, &message.encode_to_vec())) {
+                        log::warn!("saving uploaded media failed: {e:#}");
+                    }
+                    self.dispatch(chat, id, *message);
+                }
+                Input::UploadFailed { chat, id, error } => {
+                    self.uploading.remove(&id);
+                    log::warn!("media upload failed: {error}");
+                    if self.store.batch(|b| b.advance_status(&chat, &id, status::FAILED)).unwrap_or(false) {
+                        self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                        self.emit(Event::ChatsChanged);
+                    }
+                    self.emit(Event::Error("Could not send the file.".into()));
+                }
                 Input::MediaRefreshed { chat, id, raw } => {
                     if let Err(e) = self.store.batch(|b| b.set_raw(&chat, &id, &raw)) {
                         log::warn!("saving refreshed media path failed: {e:#}");
@@ -1281,6 +1321,7 @@ impl Worker {
                     }
                 });
             }
+            Command::SendMedia(media) => self.send_media(*media)?,
             Command::Download { chat, id } => {
                 let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
                 let Some(raw) = info.raw else { return Ok(()) };
@@ -1595,10 +1636,146 @@ impl Worker {
             if message.conversation.is_none() && row.raw.is_none() {
                 continue;
             }
+            if media::needs_upload(&message) {
+                // Queued media: upload first; sending follows the upload.
+                self.start_upload(row.chat, row.id);
+                continue;
+            }
             log::info!("outbox: sending queued message");
             self.dispatch(row.chat, row.id, message);
         }
         Ok(())
+    }
+
+    fn send_media(&mut self, m: OutgoingMedia) -> Result<()> {
+        if m.bytes.is_empty() || m.bytes.len() as u64 > MAX_MEDIA_BYTES {
+            return Err(anyhow!("Files up to {} MB can be sent.", MAX_MEDIA_BYTES / (1024 * 1024)));
+        }
+        let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
+        let jid: Jid = m.chat.parse().map_err(|e| anyhow!("bad chat id {}: {e:?}", m.chat))?;
+        let id = client.generate_message_id().to_string();
+        let me = self.me();
+        let (hash, name) = media::content_name(&m.bytes);
+        // Shown from the cache at once; the upload reads it from there too
+        // (also after a restart).
+        self.media.put(&name, &m.bytes)?;
+
+        let quoted = match &m.reply_to {
+            Some(target) => self.store.message_info(&m.chat, target)?.map(|info| (target.clone(), info)),
+            None => None,
+        };
+        let context = quoted.as_ref().map(|(target, info)| {
+            let mut context = wa::ContextInfo::default();
+            context.stanza_id = Some(target.clone());
+            context.participant = Some(info.sender.clone());
+            context.quoted_message = quoted_message(info).into();
+            context
+        });
+        let caption = (!m.caption.trim().is_empty()).then(|| m.caption.trim().to_owned());
+        let mut message = wa::Message::default();
+        let mut text = caption.clone();
+        if m.kind == content::kind::IMAGE {
+            let mut image = wa::message::ImageMessage::default();
+            image.width = Some(m.width);
+            image.height = Some(m.height);
+            image.mimetype = Some(if m.mime.is_empty() { "image/jpeg".into() } else { m.mime.clone() });
+            image.jpeg_thumbnail = (!m.thumbnail.is_empty()).then(|| m.thumbnail.clone());
+            image.caption = caption.clone();
+            image.file_sha256 = Some(hash);
+            image.file_length = Some(m.bytes.len() as u64);
+            if let Some(context) = context {
+                image.context_info = context.into();
+            }
+            message.image_message = image.into();
+        } else {
+            let mut doc = wa::message::DocumentMessage::default();
+            doc.file_name = Some(m.file_name.clone());
+            doc.title = Some(m.file_name.clone());
+            doc.mimetype = Some(if m.mime.is_empty() { "application/octet-stream".into() } else { m.mime.clone() });
+            doc.jpeg_thumbnail = (!m.thumbnail.is_empty()).then(|| m.thumbnail.clone());
+            doc.caption = caption.clone();
+            doc.file_sha256 = Some(hash);
+            doc.file_length = Some(m.bytes.len() as u64);
+            if let Some(context) = context {
+                doc.context_info = context.into();
+            }
+            message.document_message = doc.into();
+            // As the classifier does for received files: caption, else name.
+            text = text.or_else(|| Some(m.file_name.clone()));
+        }
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let raw = message.encode_to_vec();
+        let chat = m.chat.clone();
+        self.store.batch(|b| {
+            b.ensure_chat(&chat, chat_kind_of(&jid))?;
+            b.upsert_message(&NewMessage {
+                chat: &chat,
+                id: &id,
+                sender: &me,
+                from_me: true,
+                ts: now_secs(),
+                kind: if m.kind == content::kind::IMAGE { content::kind::IMAGE } else { content::kind::DOCUMENT },
+                text: text.as_deref(),
+                status: status::PENDING,
+                raw: Some(&raw),
+                reply_id: quoted.as_ref().map(|(t, _)| t.as_str()),
+                reply_sender: quoted.as_ref().map(|(_, i)| i.sender.as_str()),
+                reply_kind: quoted.as_ref().map_or(0, |(_, i)| i.kind),
+                reply_text: quoted.as_ref().and_then(|(_, i)| i.text.as_deref()),
+                forwarded: false,
+            })?;
+            b.set_unread(&chat, 0)
+        })?;
+        self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
+        self.emit(Event::ChatsChanged);
+        self.start_upload(chat, id);
+        Ok(())
+    }
+
+    /// Uploads a queued media message's file from the cache, then sends it.
+    /// Offline, it waits: the outbox restarts it on the next connection.
+    fn start_upload(&mut self, chat: String, id: String) {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        if self.uploading.contains(&id) {
+            return;
+        }
+        let prepared = (|| -> Result<(wa::Message, Vec<u8>)> {
+            let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
+            let raw = info.raw.ok_or_else(|| anyhow!("no message body"))?;
+            use whatsapp_rust::waproto::buffa::Message as _;
+            let message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
+            let meta = media::meta(&raw, &chat, &id).ok_or_else(|| anyhow!("no media"))?;
+            let bytes = self
+                .media
+                .get(&meta.cache_name)?
+                .ok_or_else(|| anyhow!("the file to send is no longer in the cache"))?;
+            Ok((message, bytes))
+        })();
+        let (mut message, bytes) = match prepared {
+            Ok(x) => x,
+            Err(e) => {
+                let _ = self.tx.send(Input::UploadFailed { chat, id, error: format!("{e:#}") });
+                return;
+            }
+        };
+        self.uploading.insert(id.clone());
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let kind = media::upload_type(&message).ok_or_else(|| anyhow!("not uploadable"))?;
+                let up = client
+                    .upload(bytes, kind, whatsapp_rust::UploadOptions::default())
+                    .await
+                    .map_err(|e| anyhow!("{e:?}"))?;
+                media::apply_upload(&mut message, &up)?;
+                Ok::<_, anyhow::Error>(message)
+            }
+            .await;
+            let _ = tx.send(match result {
+                Ok(message) => Input::Uploaded { chat, id, message: Box::new(message) },
+                Err(e) => Input::UploadFailed { chat, id, error: format!("{e:#}") },
+            });
+        });
     }
 
     fn send_done(&mut self, chat: String, id: String, error: Option<String>) {

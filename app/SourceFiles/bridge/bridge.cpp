@@ -251,6 +251,30 @@ void Core::forward(const QString &chat, const QString &id, const QStringList &to
 	(*_private->core)->forward(R(c), R(i), std::move(list));
 }
 
+void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo) {
+	const auto c = chat.toUtf8();
+	const auto name = media.fileName.toUtf8();
+	const auto mime = media.mime.toUtf8();
+	const auto caption = media.caption.toUtf8();
+	const auto reply = replyTo.toUtf8();
+	const auto slice = [](const QByteArray &data) {
+		return rust::Slice<const uint8_t>(
+			reinterpret_cast<const uint8_t*>(data.constData()),
+			size_t(data.size()));
+	};
+	(*_private->core)->send_media(
+		R(c),
+		int64_t(media.kind),
+		slice(media.bytes),
+		R(name),
+		R(mime),
+		uint32_t(media.width),
+		uint32_t(media.height),
+		slice(media.thumbnail),
+		R(caption),
+		R(reply));
+}
+
 void Core::downloadMedia(const QString &chat, const QString &id) {
 	const auto c = chat.toUtf8();
 	const auto i = id.toUtf8();

@@ -189,6 +189,17 @@ public:
 	// Media: fetch into the encrypted cache (messagesChanged follows), read
 	// it decrypted, or get a plaintext copy's path for the system app.
 	void downloadMedia(const QString &chat, const QString &id);
+	struct OutgoingMedia {
+		Kind kind = Kind::Image; // Image (compressed JPEG) or Document
+		QByteArray bytes;
+		QString fileName;
+		QString mime;
+		int width = 0;
+		int height = 0;
+		QByteArray thumbnail; // small JPEG
+		QString caption;
+	};
+	void sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo = QString());
 	[[nodiscard]] QByteArray mediaBytes(const QString &chat, const QString &id) const;
 	[[nodiscard]] QString openMedia(const QString &chat, const QString &id) const;
 	void setPinned(const QString &chat, bool pinned);

@@ -130,6 +130,21 @@ mod ffi {
         fn delete_for_me(self: &Core, chat: &str, id: &str);
         /// Empty emoji removes our reaction.
         fn react(self: &Core, chat: &str, id: &str, emoji: &str);
+        /// Send a photo (kind 1, compressed JPEG) or a file (kind 5).
+        #[allow(clippy::too_many_arguments)]
+        fn send_media(
+            self: &Core,
+            chat: &str,
+            kind: i64,
+            bytes: &[u8],
+            file_name: &str,
+            mime: &str,
+            width: u32,
+            height: u32,
+            thumbnail: &[u8],
+            caption: &str,
+            reply_to: &str,
+        );
         /// Fetch a message's media; MessagesChanged follows when cached.
         fn download_media(self: &Core, chat: &str, id: &str);
         /// The cached media, decrypted in memory (empty if not cached).
@@ -476,6 +491,34 @@ impl Core {
             let (count, unread) = r.archive_summary()?;
             Ok(vec![count, unread])
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_media(
+        &self,
+        chat: &str,
+        kind: i64,
+        bytes: &[u8],
+        file_name: &str,
+        mime: &str,
+        width: u32,
+        height: u32,
+        thumbnail: &[u8],
+        caption: &str,
+        reply_to: &str,
+    ) {
+        self.command(Command::SendMedia(Box::new(account::OutgoingMedia {
+            chat: chat.to_owned(),
+            kind,
+            bytes: bytes.to_vec(),
+            file_name: file_name.to_owned(),
+            mime: mime.to_owned(),
+            width,
+            height,
+            thumbnail: thumbnail.to_vec(),
+            caption: caption.to_owned(),
+            reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+        })));
     }
 
     fn download_media(&self, chat: &str, id: &str) {

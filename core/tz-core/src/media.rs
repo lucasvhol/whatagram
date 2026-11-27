@@ -60,6 +60,64 @@ pub fn downloadable(message: &wa::Message) -> Option<&dyn whatsapp_rust::wacore:
     None
 }
 
+/// A media message whose file has not been uploaded yet (our own, queued).
+pub fn needs_upload(message: &wa::Message) -> bool {
+    downloadable(message).is_some_and(|d| d.direct_path().is_none_or(str::is_empty))
+}
+
+/// Fills the server fields of a queued media message after its upload.
+pub fn apply_upload(message: &mut wa::Message, up: &whatsapp_rust::upload::UploadResponse) -> Result<()> {
+    macro_rules! fill {
+        ($m:expr) => {{
+            let m = $m;
+            m.url = Some(up.url.clone());
+            m.direct_path = Some(up.direct_path.clone());
+            m.media_key = Some(up.media_key.to_vec());
+            m.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+            m.file_sha256 = Some(up.file_sha256.to_vec());
+            m.file_length = Some(up.file_length);
+            m.media_key_timestamp = Some(up.media_key_timestamp);
+            return Ok(());
+        }};
+    }
+    if let Some(m) = message.image_message.as_option_mut() {
+        fill!(m);
+    }
+    if let Some(m) = message.video_message.as_option_mut() {
+        fill!(m);
+    }
+    if let Some(m) = message.document_message.as_option_mut() {
+        fill!(m);
+    }
+    if let Some(m) = message.audio_message.as_option_mut() {
+        fill!(m);
+    }
+    bail!("no media to fill")
+}
+
+/// The upload type of a queued media message.
+pub fn upload_type(message: &wa::Message) -> Option<whatsapp_rust::wacore::download::MediaType> {
+    use whatsapp_rust::wacore::download::MediaType;
+    if message.image_message.as_option().is_some() {
+        Some(MediaType::Image)
+    } else if message.video_message.as_option().is_some() {
+        Some(MediaType::Video)
+    } else if message.document_message.as_option().is_some() {
+        Some(MediaType::Document)
+    } else if message.audio_message.as_option().is_some() {
+        Some(MediaType::Audio)
+    } else {
+        None
+    }
+}
+
+/// Hex of SHA-256, the cache name of a file we send.
+pub fn content_name(bytes: &[u8]) -> (Vec<u8>, String) {
+    let hash = Sha256::digest(bytes).to_vec();
+    let name = hex(&hash);
+    (hash, name)
+}
+
 /// Points a message's media at a new server path (after the phone
 /// re-uploaded it).
 pub fn set_direct_path(message: &mut wa::Message, path: String) -> Result<()> {

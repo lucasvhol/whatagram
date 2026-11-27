@@ -3,6 +3,8 @@
 
 #include "history/history_inner.h"
 #include "history/emoji_panel.h"
+#include "history/send_files.h"
+#include <QtWidgets/QFileDialog>
 #include "ui/widgets/inner_dropdown.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -190,8 +192,10 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	rpl::single(u"Write a message..."_q))
 , _sendButton(this, st::historySend)
 , _emojiButton(this, st::historyEmoji)
+, _attachButton(this, st::historyAttach)
 , _barCancel(this, st::historyReplyCancel) {
 	_barCancel->hide();
+	_attachButton->setClickedCallback([=] { chooseFiles(); });
 	_barCancel->setClickedCallback([=] { cancelReplyOrEdit(); });
 	_field->cancelled() | rpl::on_next([=] { cancelReplyOrEdit(); }, lifetime());
 	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
@@ -377,6 +381,34 @@ void Widget::cancelReplyOrEdit() {
 		_field->clear();
 	}
 	setBar(false, QString(), QString(), QString());
+}
+
+void Widget::chooseFiles() {
+	if (_chat.isEmpty()) {
+		return;
+	}
+	const auto paths = QFileDialog::getOpenFileNames(this, u"Choose Files"_q);
+	// For now photos go compressed, the field's text becomes the first
+	// item's caption, and there is no confirmation box yet.
+	auto caption = _field->getLastText().trimmed();
+	auto first = true;
+	for (const auto &file : PendingFromPaths(paths)) {
+		auto error = QString();
+		auto media = Prepare(file, true, &error);
+		if (!error.isEmpty() || media.bytes.isEmpty()) {
+			Ui::Toast::Show(window(), error.isEmpty() ? u"Could not read the file."_q : error);
+			continue;
+		}
+		if (first) {
+			media.caption = caption;
+		}
+		_core->sendMedia(_chat, media, first ? _replyTo : QString());
+		first = false;
+	}
+	if (!first) {
+		_field->clear();
+		cancelReplyOrEdit();
+	}
 }
 
 void Widget::openMedia(const QString &id) {
@@ -775,13 +807,15 @@ void Widget::updateControlsGeometry() {
 	const auto &padding = st::historyComposePadding;
 	const auto sendWidth = _sendButton->width();
 	const auto emojiWidth = _emojiButton->width();
+	const auto attachWidth = _attachButton->width();
 	_field->resizeToWidth(
-		width() - padding.left() - padding.right() - sendWidth - emojiWidth);
+		width() - attachWidth - padding.right() - sendWidth - emojiWidth);
 	_composeHeight = std::max(
 		_field->height() + padding.top() + padding.bottom(),
 		_sendButton->height()) + barHeight();
 	_barCancel->moveToRight(0, height() - _composeHeight);
-	_field->moveToLeft(padding.left(), height() - _composeHeight + barHeight() + padding.top());
+	_field->moveToLeft(attachWidth, height() - _composeHeight + barHeight() + padding.top());
+	_attachButton->moveToLeft(0, height() - _attachButton->height());
 	_sendButton->moveToRight(0, height() - _sendButton->height());
 	_emojiButton->moveToRight(sendWidth, height() - _emojiButton->height());
 	updateEmojiPanelGeometry();
