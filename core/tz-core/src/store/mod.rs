@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -146,7 +146,8 @@ CREATE TABLE IF NOT EXISTS chats (
     unread      INTEGER NOT NULL DEFAULT 0,
     pinned      INTEGER NOT NULL DEFAULT 0,   -- pin timestamp, 0 = not pinned
     muted_until INTEGER NOT NULL DEFAULT 0,
-    archived    INTEGER NOT NULL DEFAULT 0
+    archived    INTEGER NOT NULL DEFAULT 0,
+    ephemeral   INTEGER NOT NULL DEFAULT 0    -- disappearing messages timer, seconds (0 = off)
 );
 CREATE INDEX IF NOT EXISTS chats_order ON chats(archived, pinned DESC, last_ts DESC);
 
@@ -170,8 +171,10 @@ CREATE TABLE IF NOT EXISTS messages (
     reply_kind   INTEGER NOT NULL DEFAULT 0,  -- snapshot, used when the original is not stored
     reply_text   TEXT,
     forwarded    INTEGER NOT NULL DEFAULT 0,
+    expires_at   INTEGER,                     -- disappearing message: deleted after (unix s)
     UNIQUE (chat, id)
 );
+CREATE INDEX IF NOT EXISTS messages_expiry ON messages(expires_at) WHERE expires_at IS NOT NULL;
 
 -- One reaction per sender per message (WhatsApp's rule). Kept even when the
 -- message is not stored (yet): the row is shown once it arrives.
@@ -470,6 +473,13 @@ impl Store {
                      ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;",
                 )?;
             }
+            if (1..=6).contains(&version) {
+                // v7: disappearing messages.
+                conn.execute_batch(
+                    "ALTER TABLE chats ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE messages ADD COLUMN expires_at INTEGER;",
+                )?;
+            }
             conn.execute_batch(SCHEMA)?;
             if (1..=2).contains(&version) {
                 // v3: edits parked by v2's history sync were usually the only
@@ -596,6 +606,14 @@ impl Store {
     }
 
     /// Our messages not acked by the server yet, oldest first.
+    pub fn chat_ephemeral(&self, chat: &str) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT ephemeral FROM chats WHERE id = ?1", [chat], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0))
+    }
+
     pub fn outbox(&self) -> Result<Vec<OutboxRow>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT chat, id, text, raw FROM messages WHERE from_me = 1 AND status = 1 ORDER BY ts, seq",
@@ -965,6 +983,37 @@ impl Batch<'_> {
 
     /// Deletes a message on this device only. It stays deleted: a later
     /// history sync or re-delivery does not bring it back.
+    /// The chat's disappearing-messages timer (seconds, 0 = off).
+    pub fn set_ephemeral(&self, chat: &str, secs: i64) -> Result<bool> {
+        let n = self
+            .tx
+            .prepare_cached("UPDATE chats SET ephemeral = ?2 WHERE id = ?1 AND ephemeral != ?2")?
+            .execute(params![chat, secs])?;
+        Ok(n > 0)
+    }
+
+    /// A disappearing message: deleted locally after `expires_at`.
+    pub fn set_expiry(&self, chat: &str, id: &str, expires_at: i64) -> Result<()> {
+        self.tx
+            .prepare_cached("UPDATE messages SET expires_at = ?3 WHERE chat = ?1 AND id = ?2")?
+            .execute(params![chat, id, expires_at])?;
+        Ok(())
+    }
+
+    /// Deletes disappearing messages whose time is up (as WhatsApp does on
+    /// every device); returns (chat, id) of each.
+    pub fn purge_expired(&self, now: i64) -> Result<Vec<(String, String)>> {
+        let expired: Vec<(String, String)> = self
+            .tx
+            .prepare_cached("SELECT chat, id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?1")?
+            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (chat, id) in &expired {
+            self.delete_for_me(chat, id)?;
+        }
+        Ok(expired)
+    }
+
     pub fn delete_for_me(&self, chat: &str, id: &str) -> Result<bool> {
         self.tx
             .prepare_cached("INSERT INTO deleted (chat, id) VALUES (?1, ?2) ON CONFLICT DO NOTHING")?
@@ -1877,6 +1926,34 @@ mod tests {
     }
 
     #[test]
+    fn disappearing_messages_expire() {
+        let (_d, path, mut store) = open_tmp(23);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                assert!(b.set_ephemeral("c", 86_400)?);
+                assert!(!b.set_ephemeral("c", 86_400)?, "unchanged timer is not a change");
+                b.upsert_message(&msg("c", "old", 10, "gone soon"))?;
+                b.upsert_message(&msg("c", "new", 20, "stays"))?;
+                b.upsert_message(&msg("c", "plain", 5, "not disappearing"))?;
+                b.set_expiry("c", "old", 100)?;
+                b.set_expiry("c", "new", 200)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.chat_ephemeral("c").unwrap(), 86_400);
+        let expired = store.batch(|b| b.purge_expired(150)).unwrap();
+        assert_eq!(expired, vec![("c".to_owned(), "old".to_owned())]);
+        let reader = Reader::open(&path, &key(23)).unwrap();
+        let ids: Vec<String> = reader.messages_before("c", None, 10).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["plain".to_owned(), "new".to_owned()]);
+        // A history re-sync of the expired message must not bring it back.
+        store.batch(|b| b.upsert_message(&msg("c", "old", 10, "gone soon")).map(|_| ())).unwrap();
+        let ids: Vec<String> = reader.messages_before("c", None, 10).unwrap().into_iter().map(|m| m.id).collect();
+        assert!(!ids.contains(&"old".to_owned()));
+    }
+
+    #[test]
     fn v2_parked_edits_become_messages() {
         let (_d, path, mut store) = open_tmp(19);
         store
@@ -1907,6 +1984,9 @@ mod tests {
                  ALTER TABLE messages DROP COLUMN reply_text;
                  ALTER TABLE messages DROP COLUMN forwarded;
                  ALTER TABLE messages DROP COLUMN stub;
+                 DROP INDEX messages_expiry;
+                 ALTER TABLE messages DROP COLUMN expires_at;
+                 ALTER TABLE chats DROP COLUMN ephemeral;
                  PRAGMA user_version = 2;",
             )
             .unwrap();

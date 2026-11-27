@@ -30,6 +30,8 @@ pub enum Classified {
     Edit { target_id: String, text: String },
     /// Deletes an earlier message for everyone.
     Revoke { target_id: String },
+    /// The chat's disappearing-messages timer changed (seconds, 0 = off).
+    Ephemeral { secs: i64 },
     /// Sets (or, with an empty emoji, removes) the sender's reaction.
     React { target_id: String, emoji: String, ts_ms: i64 },
     /// Not shown in the timeline (reactions, key distribution, receipts in
@@ -41,6 +43,16 @@ fn non_empty(s: &Option<String>) -> Option<String> {
     s.as_ref().filter(|s| !s.trim().is_empty()).cloned()
 }
 
+/// Disappearing-messages timer stamped on a message (seconds, 0 = none).
+pub fn expiration(message: &wa::Message) -> i64 {
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    message
+        .get_base_message()
+        .context_info()
+        .and_then(|c| c.expiration)
+        .map_or(0, i64::from)
+}
+
 pub fn classify(message: &wa::Message) -> Classified {
     let base = message.get_base_message();
 
@@ -49,6 +61,9 @@ pub fn classify(message: &wa::Message) -> Classified {
         let target = protocol.key.as_option().and_then(|k| k.id.clone());
         return match (protocol.r#type, target) {
             (Some(Type::REVOKE), Some(target_id)) => Classified::Revoke { target_id },
+            (Some(Type::EPHEMERAL_SETTING), _) => {
+                Classified::Ephemeral { secs: i64::from(protocol.ephemeral_expiration.unwrap_or(0)) }
+            }
             (Some(Type::MESSAGE_EDIT), Some(target_id)) => {
                 match protocol.edited_message.as_option().and_then(|m| m.text_content().map(str::to_owned)) {
                     Some(text) => Classified::Edit { target_id, text },

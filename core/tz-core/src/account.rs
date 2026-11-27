@@ -9,7 +9,7 @@
 //! store, so its view is always derived from one source of truth.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +50,7 @@ const MAX_SEND_ATTEMPTS: u32 = 3;
 /// between ticks means the process was suspended.
 const WATCHDOG_TICK: Duration = Duration::from_secs(5);
 const SUSPEND_GAP: Duration = Duration::from_secs(30);
+const PURGE_EVERY: Duration = Duration::from_secs(30);
 
 /// Connection / linking state shown by the UI.
 #[derive(Debug, Clone, PartialEq)]
@@ -223,6 +224,8 @@ enum Input {
     ActionFailed(String),
     /// An event produced off the worker thread, emitted in order.
     Emit(Event),
+    /// Time to delete disappearing messages whose time is up.
+    PurgeExpired,
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
 }
@@ -406,6 +409,21 @@ fn forwarded_copy(info: &store::MessageInfo) -> wa::Message {
         context.participant = None;
         context.quoted_message = Default::default();
         context.remote_jid = None;
+    }
+    message
+}
+
+/// The message stamped with a disappearing-messages timer.
+fn with_expiration(mut message: wa::Message, secs: u32) -> wa::Message {
+    use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
+    if let Some(text) = message.conversation.take() {
+        // A bare text has no context: send it as extended text.
+        let mut context = wa::ContextInfo::default();
+        context.expiration = Some(secs);
+        return wa::Message::text_with_context(text, context);
+    }
+    if let Some(context) = context_info_mut(&mut message) {
+        context.expiration = Some(secs);
     }
     message
 }
@@ -600,6 +618,11 @@ impl Worker {
                         log::warn!("outbox flush failed: {e:#}");
                     }
                 }
+                Input::PurgeExpired => {
+                    if let Err(e) = self.purge_expired() {
+                        log::warn!("purging expired messages failed: {e:#}");
+                    }
+                }
                 Input::Resumed => {
                     // Keepalive would notice the dead socket eventually; after
                     // a sleep, reconnect now instead of in a minute or two.
@@ -659,6 +682,10 @@ impl Worker {
         let stop = self.stop.clone();
         self.runtime.spawn(async move {
             let mut last = SystemTime::now();
+            // Disappearing messages are checked at start and about every
+            // half minute (WATCHDOG_TICK is shorter).
+            let _ = tx.send(Input::PurgeExpired);
+            let mut since_purge = Duration::ZERO;
             while !stop.load(Ordering::Acquire) {
                 tokio::time::sleep(WATCHDOG_TICK).await;
                 let now = SystemTime::now();
@@ -667,8 +694,34 @@ impl Worker {
                 if gap > SUSPEND_GAP && tx.send(Input::Resumed).is_err() {
                     break;
                 }
+                since_purge += gap;
+                if since_purge >= PURGE_EVERY {
+                    since_purge = Duration::ZERO;
+                    if tx.send(Input::PurgeExpired).is_err() {
+                        break;
+                    }
+                }
             }
         });
+    }
+
+    /// Deletes disappearing messages whose time is up and tells the UI.
+    fn purge_expired(&mut self) -> Result<()> {
+        let expired = self.store.batch(|b| b.purge_expired(now_secs()))?;
+        if expired.is_empty() {
+            return Ok(());
+        }
+        log::info!("disappearing messages: {} expired", expired.len());
+        let mut by_chat: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (chat, id) in expired {
+            by_chat.entry(chat).or_default().push(id);
+        }
+        self.emit(Event::ChatsChanged);
+        for (chat, ids) in by_chat {
+            // The UI drops ids the store no longer has.
+            self.emit(Event::MessagesChanged { chat, ids });
+        }
+        Ok(())
     }
 
     // ---- identity
@@ -940,6 +993,8 @@ impl Worker {
             from_me: bool,
             ts: i64,
             classified: Classified,
+            /// Disappearing-messages timer stamped on the message (s).
+            expiration: i64,
             status: i64,
             push_name: Option<String>,
             raw: Vec<u8>,
@@ -950,9 +1005,13 @@ impl Worker {
         }
         let mut chats = Vec::new();
         let mut rows = Vec::new();
+        let mut timers = Vec::new();
         for c in &conversations {
             let Ok(jid) = c.id.parse::<Jid>() else { continue };
             let chat = self.canonical(&jid);
+            if let Some(secs) = c.ephemeral_expiration {
+                timers.push((chat.clone(), i64::from(secs)));
+            }
             chats.push(store::ChatRow {
                 id: chat.clone(),
                 name: c.name.clone().filter(|n| !n.is_empty()),
@@ -998,6 +1057,7 @@ impl Worker {
                     from_me,
                     ts: info.message_timestamp.unwrap_or(0) as i64,
                     classified: content::classify(message),
+                    expiration: content::expiration(message),
                     status: if from_me { history_status(info.status) } else { status::NONE },
                     push_name: info.push_name.clone().filter(|n| !n.is_empty() && !from_me),
                     raw: message.encode_to_vec(),
@@ -1028,6 +1088,11 @@ impl Worker {
             for (jid, name) in &push_names {
                 b.set_push_name(jid, name)?;
             }
+            if !on_demand {
+                for (chat, secs) in &timers {
+                    b.set_ephemeral(chat, *secs)?;
+                }
+            }
             for r in &rows {
                 if let Some(name) = &r.push_name {
                     b.set_push_name(&r.sender, name)?;
@@ -1049,8 +1114,12 @@ impl Worker {
                         for (reactor, emoji, ts_ms) in &r.reactions {
                             b.set_reaction(&r.chat, &r.id, reactor, emoji, *ts_ms)?;
                         }
+                        if r.expiration > 0 {
+                            b.set_expiry(&r.chat, &r.id, r.ts + r.expiration)?;
+                        }
                         message_count += 1;
                     }
+                    Classified::Ephemeral { .. } => {}
                     Classified::React { target_id, emoji, ts_ms } => {
                         b.set_reaction(&r.chat, target_id, &r.sender, emoji, reaction_ts(*ts_ms, r.ts))?;
                     }
@@ -1114,6 +1183,7 @@ impl Worker {
             let kind = chat_kind_of(&src.chat);
             let push_name = (!from_me && !m.info.push_name.is_empty()).then(|| m.info.push_name.to_string());
             let classified = content::classify(&m.message);
+            let expiration = content::expiration(&m.message);
             let context = self.owned_context(&m.message);
             use whatsapp_rust::waproto::buffa::Message as _;
             let raw = m.message.encode_to_vec();
@@ -1141,7 +1211,17 @@ impl Worker {
                             b.add_unread(&chat, 1)?;
                             notify = true;
                         }
+                        if expiration > 0 {
+                            // The chat has disappearing messages on (WhatsApp
+                            // Web infers the setting the same way).
+                            b.set_expiry(&chat, &id, ts + expiration)?;
+                            b.set_ephemeral(&chat, expiration)?;
+                        }
                         Some(id.clone())
+                    }
+                    Classified::Ephemeral { secs } => {
+                        b.set_ephemeral(&chat, secs)?;
+                        None
                     }
                     Classified::Edit { target_id, text } => {
                         b.edit_message(&chat, &target_id, &sender, &text, ts)?.then_some(target_id)
@@ -1775,8 +1855,17 @@ impl Worker {
 
     /// Sends one outbox message under its stored id, unless offline or
     /// already in flight. Re-sending an id is safe: recipients dedupe by id.
-    fn dispatch(&mut self, chat: String, id: String, message: wa::Message) {
+    fn dispatch(&mut self, chat: String, id: String, mut message: wa::Message) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        // Disappearing messages: every message carries the chat's timer.
+        let ephemeral = self.store.chat_ephemeral(&chat).unwrap_or(0);
+        if ephemeral > 0 {
+            message = with_expiration(message, ephemeral as u32);
+            let expires_at = now_secs() + ephemeral;
+            if let Err(e) = self.store.batch(|b| b.set_expiry(&chat, &id, expires_at)) {
+                log::warn!("set expiry: {e:#}");
+            }
+        }
         let Ok(jid) = chat.parse::<Jid>() else { return };
         let Ok(message_id) = id.parse::<MessageId>() else { return };
         if !self.in_flight.insert(id.clone()) {
