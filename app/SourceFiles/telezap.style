@@ -53,6 +53,8 @@ historyTopBarHeight: 54px;
 historyTopBarNameFont: font(15px semibold);
 historyTopBarStatusFont: font(13px);
 historyTopBarPadding: margins(16px, 8px, 16px, 8px);
+historyTopBarPhotoSize: 40px;
+historyTopBarPhotoSkip: 12px;
 msgMaxWidth: 430px;
 msgMinWidth: 160px;
 msgPadding: margins(11px, 8px, 11px, 8px);

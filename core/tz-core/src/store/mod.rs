@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -208,6 +208,16 @@ CREATE TRIGGER IF NOT EXISTS messages_fts_update AFTER UPDATE OF text ON message
     INSERT INTO messages_fts (rowid, text)
         SELECT new.seq, new.text WHERE new.text IS NOT NULL;
 END;
+
+-- Profile pictures (previews) of contacts and groups. The image itself is
+-- in the encrypted media cache under `cache_name`; `pic_id` lets the next
+-- lookup answer unchanged. An empty cache_name: none, or not visible.
+CREATE TABLE IF NOT EXISTS pictures (
+    jid        TEXT PRIMARY KEY,
+    pic_id     TEXT NOT NULL DEFAULT '',
+    cache_name TEXT NOT NULL DEFAULT '',
+    checked    INTEGER NOT NULL DEFAULT 0
+);
 
 -- Messages deleted for me: history sync must not bring them back.
 CREATE TABLE IF NOT EXISTS deleted (
@@ -539,6 +549,18 @@ impl Store {
             .optional()?)
     }
 
+    /// (pic_id, cache_name, checked) of a jid's profile picture.
+    pub fn picture(&self, jid: &str) -> Result<Option<(String, String, i64)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT pic_id, cache_name, checked FROM pictures WHERE jid = ?1",
+                [jid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
     /// What commands need about a stored message (to quote, edit, react…).
     pub fn message_info(&self, chat: &str, id: &str) -> Result<Option<MessageInfo>> {
         Ok(self
@@ -672,6 +694,23 @@ impl Batch<'_> {
         self.tx
             .prepare_cached("UPDATE messages SET raw = ?3 WHERE chat = ?1 AND id = ?2 AND revoked = 0")?
             .execute(params![chat, id, raw])?;
+        Ok(())
+    }
+
+    pub fn set_picture(&self, jid: &str, pic_id: &str, cache_name: &str, checked: i64) -> Result<()> {
+        self.tx
+            .prepare_cached(
+                "INSERT INTO pictures (jid, pic_id, cache_name, checked) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(jid) DO UPDATE SET pic_id = excluded.pic_id,
+                    cache_name = excluded.cache_name, checked = excluded.checked",
+            )?
+            .execute(params![jid, pic_id, cache_name, checked])?;
+        Ok(())
+    }
+
+    /// Marks a picture stale (the contact changed it).
+    pub fn expire_picture(&self, jid: &str) -> Result<()> {
+        self.tx.prepare_cached("UPDATE pictures SET checked = 0 WHERE jid = ?1")?.execute([jid])?;
         Ok(())
     }
 
@@ -1322,6 +1361,14 @@ impl Reader {
                 .collect::<rusqlite::Result<_>>()?;
         }
         Ok(())
+    }
+
+    /// The cache name of a jid's picture, if one is stored.
+    pub fn picture_name(&self, jid: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT cache_name FROM pictures WHERE jid = ?1 AND cache_name <> ''", [jid], |r| r.get(0))
+            .optional()?)
     }
 
     /// Messages whose text matches `query`, newest first.

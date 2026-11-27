@@ -169,6 +169,10 @@ mod ffi {
         );
         /// Full-text message search (every word, as prefixes), newest first.
         fn search_messages(self: &Core, query: &str, limit: i64) -> Result<Vec<SearchHitDto>>;
+        /// Ask for a contact's or group's picture (PictureChanged follows).
+        fn fetch_picture(self: &Core, jid: &str);
+        /// The cached picture (decrypted JPEG), empty if none yet.
+        fn picture_bytes(self: &Core, jid: &str) -> Vec<u8>;
         /// Stickers seen recently, newest first, one per distinct file.
         fn recent_stickers(self: &Core) -> Result<Vec<StickerDto>>;
         /// Send a seen sticker (by its message) to `chat`.
@@ -215,6 +219,7 @@ pub mod kind {
     pub const ERROR: u32 = 6;
     pub const PRESENCE: u32 = 7;
     pub const INCOMING: u32 = 8;
+    pub const PICTURE: u32 = 9;
     pub const STRESS: u32 = 100;
 }
 
@@ -306,6 +311,11 @@ impl account::EventSink for Shared {
                 ev.chat = chat;
                 ev.text = sender;
                 ev.value = active as i64;
+                ev
+            }
+            A::PictureChanged { jid } => {
+                let mut ev = event(kind::PICTURE, account);
+                ev.chat = jid;
                 ev
             }
             A::Incoming { chat, id } => {
@@ -575,6 +585,19 @@ impl Core {
                 })
                 .collect())
         })
+    }
+
+    fn fetch_picture(&self, jid: &str) {
+        self.command(Command::FetchPicture { jid: jid.to_owned() });
+    }
+
+    fn picture_bytes(&self, jid: &str) -> Vec<u8> {
+        let Some(cache) = self.media.as_deref() else { return Vec::new() };
+        self.with_reader(|r| r.picture_name(jid))
+            .ok()
+            .flatten()
+            .and_then(|name| cache.get(&name).ok().flatten())
+            .unwrap_or_default()
     }
 
     fn recent_stickers(&self) -> anyhow::Result<Vec<StickerDto>> {

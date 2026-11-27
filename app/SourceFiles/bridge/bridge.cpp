@@ -18,6 +18,7 @@ constexpr uint32_t kEventSyncProgress = 5;
 constexpr uint32_t kEventError = 6;
 constexpr uint32_t kEventPresence = 7;
 constexpr uint32_t kEventIncoming = 8;
+constexpr uint32_t kEventPicture = 9;
 
 QString Q(const rust::String &s) {
 	return QString::fromUtf8(s.data(), qsizetype(s.size()));
@@ -152,6 +153,9 @@ void Core::drain() {
 		case kEventTyping:
 			_typing.fire({ Q(e.chat), Q(e.text), e.value != 0 });
 			break;
+		case kEventPicture:
+			_pictureChanged.fire(Q(e.chat));
+			break;
 		case kEventIncoming:
 			if (!e.ids.empty()) {
 				_incoming.fire({ Q(e.chat), Q(e.ids[0]) });
@@ -184,6 +188,21 @@ rpl::producer<MessagesChanged> Core::messagesChanged() const {
 
 rpl::producer<Typing> Core::typing() const {
 	return _typing.events();
+}
+
+rpl::producer<QString> Core::pictureChanged() const {
+	return _pictureChanged.events();
+}
+
+void Core::fetchPicture(const QString &jid) {
+	const auto j = jid.toUtf8();
+	(*_private->core)->fetch_picture(R(j));
+}
+
+QByteArray Core::pictureBytes(const QString &jid) const {
+	const auto j = jid.toUtf8();
+	const auto bytes = (*_private->core)->picture_bytes(R(j));
+	return QByteArray(reinterpret_cast<const char*>(bytes.data()), qsizetype(bytes.size()));
 }
 
 rpl::producer<Incoming> Core::incoming() const {

@@ -106,6 +106,16 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}
 	_notifyBatch.setSingleShot(true);
 	connect(&_notifyBatch, &QTimer::timeout, [=] { flushNotifications(); });
+	Ui::Telezap::SetUserpicSource({
+		.bytes = [=](const QString &jid) { return _core->pictureBytes(jid); },
+		.request = [=](const QString &jid) { _core->fetchPicture(jid); },
+	});
+	_core->pictureChanged() | rpl::on_next([=](QString jid) {
+		Ui::Telezap::ForgetUserpic(jid);
+		_dialogs->update();
+		_results->update();
+		_history->update();
+	}, lifetime());
 	_core->incoming() | rpl::on_next([=](Bridge::Incoming incoming) {
 		_pendingNotify.push_back(incoming);
 		if (!_notifyBatch.isActive()) {

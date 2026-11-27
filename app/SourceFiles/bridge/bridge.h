@@ -179,6 +179,10 @@ public:
 	[[nodiscard]] rpl::producer<Presence> presence() const;
 	// New messages worth a notification (not muted, not a backlog).
 	[[nodiscard]] rpl::producer<Incoming> incoming() const;
+	// A contact's or group's picture is now cached (jid).
+	[[nodiscard]] rpl::producer<QString> pictureChanged() const;
+	void fetchPicture(const QString &jid);
+	[[nodiscard]] QByteArray pictureBytes(const QString &jid) const;
 	[[nodiscard]] rpl::producer<int> syncProgress() const;
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -254,6 +258,7 @@ private:
 	rpl::event_stream<Typing> _typing;
 	rpl::event_stream<Presence> _presence;
 	rpl::event_stream<Incoming> _incoming;
+	rpl::event_stream<QString> _pictureChanged;
 	rpl::event_stream<int> _syncProgress;
 	rpl::event_stream<QString> _errors;
 };

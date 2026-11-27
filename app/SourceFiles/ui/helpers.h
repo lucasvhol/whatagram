@@ -2,7 +2,10 @@
 #pragma once
 
 #include <QtCore/QString>
+#include <QtCore/QByteArray>
 #include <QtGui/QColor>
+
+#include <functional>
 
 class QPainter;
 
@@ -13,7 +16,18 @@ namespace Ui::Telezap {
 [[nodiscard]] QColor UserpicBg(int index);
 [[nodiscard]] QColor NameFg(int index);
 
-// Initials circle (tdesktop draws Ui::EmptyUserpic the same way).
+// Where userpics come from: cached picture bytes, and a way to ask for a
+// picture not cached yet (the core then reports it changed).
+struct UserpicSource {
+	std::function<QByteArray(const QString &jid)> bytes;
+	std::function<void(const QString &jid)> request;
+};
+void SetUserpicSource(UserpicSource source);
+// The picture of `jid` changed: reload it on the next paint.
+void ForgetUserpic(const QString &jid);
+
+// The contact's or group's picture when there is one, else the initials
+// circle (tdesktop draws Ui::EmptyUserpic the same way).
 void PaintInitialsUserpic(
 	QPainter &p,
 	int x,

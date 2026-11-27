@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui/helpers.h"
 
+#include <QtGui/QPainterPath>
+#include <map>
+
 #include "ui/painter.h"
 #include "styles/style_basic.h"
 #include "styles/palette.h"
@@ -61,6 +64,80 @@ QString Initials(const QString &title) {
 
 } // namespace
 
+namespace {
+
+struct Userpic {
+	QImage image; // decoded picture, empty when there is none
+	bool loaded = false;
+	std::map<int, QPixmap> scaled; // per device-pixel size, circle-cropped
+};
+
+UserpicSource Source;
+std::map<QString, Userpic> Userpics;
+
+const QPixmap *CircleUserpic(const QString &id, int size, qreal ratio) {
+	if (!Source.bytes || id.isEmpty()) {
+		return nullptr;
+	}
+	auto &entry = Userpics[id];
+	if (!entry.loaded) {
+		entry.loaded = true;
+		const auto bytes = Source.bytes(id);
+		if (!bytes.isEmpty()) {
+			entry.image.loadFromData(bytes);
+		}
+		// Asks the core either way: it skips fresh pictures (checked daily).
+		if (Source.request) {
+			Source.request(id);
+		}
+	}
+	if (entry.image.isNull()) {
+		return nullptr;
+	}
+	const auto pixels = int(size * ratio);
+	auto i = entry.scaled.find(pixels);
+	if (i == entry.scaled.end()) {
+		auto circle = QImage(pixels, pixels, QImage::Format_ARGB32_Premultiplied);
+		circle.fill(Qt::transparent);
+		{
+			auto q = QPainter(&circle);
+			q.setRenderHint(QPainter::Antialiasing);
+			q.setRenderHint(QPainter::SmoothPixmapTransform);
+			auto path = QPainterPath();
+			path.addEllipse(QRectF(0, 0, pixels, pixels));
+			q.setClipPath(path);
+			q.drawImage(
+				QRect(0, 0, pixels, pixels),
+				entry.image.scaled(pixels, pixels, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+		}
+		auto pixmap = QPixmap::fromImage(std::move(circle));
+		pixmap.setDevicePixelRatio(ratio);
+		i = entry.scaled.emplace(pixels, std::move(pixmap)).first;
+	}
+	return &i->second;
+}
+
+} // namespace
+
+void SetUserpicSource(UserpicSource source) {
+	Source = std::move(source);
+	Userpics.clear();
+}
+
+void ForgetUserpic(const QString &jid) {
+	const auto i = Userpics.find(jid);
+	if (i != Userpics.end()) {
+		// Reload the bytes, but do not ask the core again.
+		auto &entry = i->second;
+		entry.scaled.clear();
+		entry.image = QImage();
+		const auto bytes = Source.bytes ? Source.bytes(jid) : QByteArray();
+		if (!bytes.isEmpty()) {
+			entry.image.loadFromData(bytes);
+		}
+	}
+}
+
 void PaintInitialsUserpic(
 		QPainter &p,
 		int x,
@@ -68,6 +145,11 @@ void PaintInitialsUserpic(
 		int size,
 		const QString &id,
 		const QString &title) {
+	const auto ratio = p.device() ? p.device()->devicePixelRatioF() : 1.;
+	if (const auto pixmap = CircleUserpic(id, size, ratio)) {
+		p.drawPixmap(x, y, *pixmap);
+		return;
+	}
 	PainterHighQualityEnabler hq(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(UserpicBg(ColorIndex(id)));

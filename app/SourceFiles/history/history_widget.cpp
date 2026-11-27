@@ -1072,11 +1072,20 @@ void Widget::paintEvent(QPaintEvent *e) {
 	// Top bar.
 	p.fillRect(0, 0, width(), st::historyTopBarHeight, st::windowBg);
 	p.fillRect(0, st::historyTopBarHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
+	const auto photo = st::historyTopBarPhotoSize;
+	Ui::Telezap::PaintInitialsUserpic(
+		p,
+		padding.left(),
+		(st::historyTopBarHeight - photo) / 2,
+		photo,
+		_chat,
+		_title);
+	const auto textLeft = padding.left() + photo + st::historyTopBarPhotoSkip;
 	p.setFont(st::historyTopBarNameFont);
 	p.setPen(st::windowBoldFg);
-	const auto textWidth = width() - padding.left() - padding.right();
+	const auto textWidth = width() - textLeft - padding.right();
 	p.drawText(
-		padding.left(),
+		textLeft,
 		padding.top() + st::historyTopBarNameFont->ascent,
 		st::historyTopBarNameFont->elided(_title, textWidth));
 	// tdesktop: typing and "online" in the active color, last seen in gray.
@@ -1086,7 +1095,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 		p.setFont(st::historyTopBarStatusFont);
 		p.setPen(active ? st::windowActiveTextFg : st::windowSubTextFg);
 		p.drawText(
-			padding.left(),
+			textLeft,
 			st::historyTopBarHeight - padding.bottom() - st::historyTopBarStatusFont->descent,
 			st::historyTopBarStatusFont->elided(status, textWidth));
 	}

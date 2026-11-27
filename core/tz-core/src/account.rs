@@ -30,6 +30,9 @@ use crate::store::{self, NewMessage, Reader, Store, StoreKey, chat_kind, status}
 
 const MAX_HISTORY_DECOMPRESSED: u64 = 512 * 1024 * 1024;
 const OLDER_BATCH: i32 = 50;
+/// A profile picture is looked up again after a day (or when it changes).
+const PICTURE_TTL_SECS: i64 = 24 * 3600;
+const PICTURES_IN_FLIGHT: usize = 3;
 /// Messages older than this when they arrive (an offline backlog) update
 /// the chat but do not notify.
 const NOTIFY_MAX_AGE_SECS: i64 = 10 * 60;
@@ -73,6 +76,8 @@ pub enum Event {
     /// A new message from someone else, in a chat that is not muted, worth
     /// a desktop notification (the UI decides whether to show it).
     Incoming { chat: String, id: String },
+    /// A contact's or group's picture is now cached (or changed).
+    PictureChanged { jid: String },
     /// A watched contact went online or offline. `last_seen` is a unix
     /// time, or 0 when hidden by their privacy settings or unknown.
     Presence { chat: String, online: bool, last_seen: i64 },
@@ -94,6 +99,8 @@ pub enum Command {
     DeleteForMe { chat: String, id: String },
     /// Set our reaction; an empty emoji removes it.
     React { chat: String, id: String, emoji: String },
+    /// Fetch a contact's or group's profile picture (no-op when fresh).
+    FetchPicture { jid: String },
     /// Fetch a message's media into the encrypted cache.
     Download { chat: String, id: String },
     /// Send a photo (`kind::IMAGE`, already compressed by the UI) or a file
@@ -192,6 +199,7 @@ enum Input {
     Downloaded { chat: String, id: String, name: String, error: Option<String> },
     Uploaded { chat: String, id: String, message: Box<wa::Message> },
     UploadFailed { chat: String, id: String, error: String },
+    PictureFetched { jid: String, pic_id: String, cache_name: String },
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
     ActionFailed(String),
@@ -300,6 +308,10 @@ struct Worker {
     downloading: HashSet<String>,
     /// Ids of our media messages being uploaded.
     uploading: HashSet<String>,
+    /// Profile pictures: waiting and in-flight lookups (a few at a time).
+    picture_queue: std::collections::VecDeque<String>,
+    picture_pending: HashSet<String>,
+    pictures_in_flight: usize,
 }
 
 fn now_secs() -> i64 {
@@ -461,6 +473,9 @@ impl Worker {
             media,
             downloading: HashSet::new(),
             uploading: HashSet::new(),
+            picture_queue: std::collections::VecDeque::new(),
+            picture_pending: HashSet::new(),
+            pictures_in_flight: 0,
         }
     }
 
@@ -516,6 +531,18 @@ impl Worker {
                         self.emit(Event::ChatsChanged);
                     }
                     self.emit(Event::Error("Could not send the file.".into()));
+                }
+                Input::PictureFetched { jid, pic_id, cache_name } => {
+                    self.pictures_in_flight = self.pictures_in_flight.saturating_sub(1);
+                    self.picture_pending.remove(&jid);
+                    let changed = !cache_name.is_empty();
+                    if let Err(e) = self.store.batch(|b| b.set_picture(&jid, &pic_id, &cache_name, now_secs())) {
+                        log::warn!("saving picture failed: {e:#}");
+                    }
+                    if changed {
+                        self.emit(Event::PictureChanged { jid });
+                    }
+                    self.pump_pictures();
                 }
                 Input::MediaRefreshed { chat, id, raw } => {
                     if let Err(e) = self.store.batch(|b| b.set_raw(&chat, &id, &raw)) {
@@ -728,6 +755,7 @@ impl Worker {
                     self.command(Command::MarkRead { chat })?;
                 }
                 self.flush_outbox()?;
+                self.pump_pictures();
             }
             E::Disconnected(_) => {
                 self.connected = false;
@@ -777,6 +805,14 @@ impl Worker {
                     let jid = self.canonical(&c.jid);
                     self.store.batch(|b| b.set_full_name(&jid, name))?;
                     self.emit(Event::ChatsChanged);
+                }
+            }
+            E::PictureUpdate(u) => {
+                let jid = self.canonical(&u.jid);
+                self.store.batch(|b| b.expire_picture(&jid))?;
+                if self.picture_pending.insert(jid.clone()) {
+                    self.picture_queue.push_back(jid);
+                    self.pump_pictures();
                 }
             }
             E::PinUpdate(u) => {
@@ -1339,6 +1375,16 @@ impl Worker {
                 });
             }
             Command::SendMedia(media) => self.send_media(*media)?,
+            Command::FetchPicture { jid } => {
+                let fresh = matches!(
+                    self.store.picture(&jid)?,
+                    Some((_, _, checked)) if now_secs() - checked < PICTURE_TTL_SECS
+                );
+                if !fresh && self.picture_pending.insert(jid.clone()) {
+                    self.picture_queue.push_back(jid);
+                    self.pump_pictures();
+                }
+            }
             Command::SendSticker { chat, from_chat, from_id, reply_to } => {
                 self.send_sticker(chat, from_chat, from_id, reply_to)?
             }
@@ -1672,6 +1718,64 @@ impl Worker {
             self.dispatch(row.chat, row.id, message);
         }
         Ok(())
+    }
+
+    /// Starts queued picture lookups, a few at a time.
+    fn pump_pictures(&mut self) {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        while self.pictures_in_flight < PICTURES_IN_FLIGHT {
+            let Some(jid_text) = self.picture_queue.pop_front() else { return };
+            let Ok(jid) = jid_text.parse::<Jid>() else {
+                self.picture_pending.remove(&jid_text);
+                continue;
+            };
+            let known = self.store.picture(&jid_text).ok().flatten();
+            let known_id = known.as_ref().map(|(id, _, _)| id.clone()).filter(|id| !id.is_empty());
+            let known_name = known.map(|(_, name, _)| name).unwrap_or_default();
+            self.pictures_in_flight += 1;
+            let cache = self.media.clone();
+            let tx = self.tx.clone();
+            let client = client.clone();
+            self.runtime.spawn(async move {
+                use whatsapp_rust::{ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
+                use whatsapp_rust::ProfilePictureLookup as L;
+                let target = if jid.server == Server::Group {
+                    ProfilePictureTarget::Group(&jid)
+                } else {
+                    ProfilePictureTarget::Contact(&jid)
+                };
+                let request = ProfilePictureRequest::new(target, ProfilePictureType::Preview)
+                    .existing_id(known_id.as_deref());
+                let (pic_id, cache_name) = match client.pictures().lookup(request).await {
+                    Ok(L::Found(picture)) => {
+                        let bytes = client
+                            .http_client()
+                            .execute(whatsapp_rust::wacore::net::HttpRequest::get(picture.url.clone()))
+                            .await
+                            .ok()
+                            .filter(|r| r.status_code == 200 && !r.body.is_empty())
+                            .map(|r| r.body);
+                        match bytes {
+                            Some(bytes) => {
+                                let (_, name) = media::content_name(&bytes);
+                                match cache.put(&name, &bytes) {
+                                    Ok(()) => (picture.id, name),
+                                    Err(_) => (String::new(), String::new()),
+                                }
+                            }
+                            None => (String::new(), known_name.clone()),
+                        }
+                    }
+                    Ok(L::Unchanged) => (known_id.clone().unwrap_or_default(), known_name.clone()),
+                    Ok(_) => (String::new(), String::new()), // none, or hidden by privacy
+                    Err(e) => {
+                        log::debug!("picture lookup failed: {e:?}");
+                        (known_id.clone().unwrap_or_default(), known_name.clone())
+                    }
+                };
+                let _ = tx.send(Input::PictureFetched { jid: jid_text, pic_id, cache_name });
+            });
+        }
     }
 
     fn send_media(&mut self, m: OutgoingMedia) -> Result<()> {
