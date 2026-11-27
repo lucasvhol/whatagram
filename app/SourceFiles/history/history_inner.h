@@ -35,6 +35,12 @@ public:
 	[[nodiscard]] rpl::producer<ReactionClick> reactionClicks() const;
 	// Click on a quote: the quoted message id.
 	[[nodiscard]] rpl::producer<QString> quoteClicks() const;
+	// Click on a photo, video or file: the message id.
+	[[nodiscard]] rpl::producer<QString> mediaClicks() const;
+	// A photo or sticker came into view and is not cached yet.
+	[[nodiscard]] rpl::producer<QString> downloadRequests() const;
+	// Reads a message's cached media (decrypted bytes).
+	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
 
 	[[nodiscard]] const Bridge::Message *find(const QString &id) const;
 	// Top of the message's bubble, if it is loaded.
@@ -90,6 +96,14 @@ private:
 		QRect quoteRect; // relative to the bubble
 		std::vector<Pill> pills;
 		int reactionsHeight = 0;
+		// Media: a photo/video/sticker box, or a file row.
+		bool visual = false;
+		bool sticker = false;
+		bool file = false;
+		QImage thumbnail;
+		QRect mediaRect; // relative to the bubble
+		mutable QPixmap full; // decoded, scaled to mediaRect
+		mutable bool fullTried = false;
 		bool showDate = false;
 		bool showName = false;
 		bool attachedTop = false;
@@ -114,12 +128,17 @@ private:
 	[[nodiscard]] QRect bubbleRect(const Item &item) const;
 	void paintQuote(QPainter &p, const Item &item, QRect bubble) const;
 	void paintReactions(QPainter &p, const Item &item, QRect bubble) const;
+	void paintMedia(QPainter &p, const Item &item, QRect bubble) const;
+	void paintFile(QPainter &p, const Item &item, QRect bubble) const;
+	void paintInfoOver(QPainter &p, const Item &item, QRect media) const;
+	void requestDownload(const Item &item) const;
 
 	// What is under the mouse.
 	struct Target {
 		int item = -1;
 		int pill = -1; // reaction pill index
 		bool quote = false;
+		bool media = false;
 		explicit operator bool() const { return item >= 0; }
 		friend bool operator==(const Target &, const Target &) = default;
 	};
@@ -135,6 +154,10 @@ private:
 	rpl::event_stream<ContextRequest> _contextRequests;
 	rpl::event_stream<ReactionClick> _reactionClicks;
 	rpl::event_stream<QString> _quoteClicks;
+	rpl::event_stream<QString> _mediaClicks;
+	mutable rpl::event_stream<QString> _downloadRequests;
+	mutable std::set<QString> _requested;
+	Fn<QByteArray(const QString &id)> _mediaLoader;
 };
 
 } // namespace History

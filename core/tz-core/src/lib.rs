@@ -5,6 +5,7 @@
 pub mod account;
 pub mod content;
 pub mod keystore;
+pub mod media;
 pub mod store;
 
 pub use whatsapp_rust;

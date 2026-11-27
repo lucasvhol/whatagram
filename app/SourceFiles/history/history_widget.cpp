@@ -20,6 +20,8 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
 #include <QtGui/QClipboard>
+#include <QtGui/QDesktopServices>
+#include <QtCore/QUrl>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QtEvents>
 
@@ -250,6 +252,15 @@ void Widget::setupInner() {
 	_inner->quoteClicks() | rpl::on_next([=](QString id) {
 		jumpToMessage(id);
 	}, _inner->lifetime());
+	_inner->setMediaLoader([=](const QString &id) {
+		return _core->mediaBytes(_chat, id);
+	});
+	_inner->downloadRequests() | rpl::on_next([=](QString id) {
+		_core->downloadMedia(_chat, id);
+	}, _inner->lifetime());
+	_inner->mediaClicks() | rpl::on_next([=](QString id) {
+		openMedia(id);
+	}, _inner->lifetime());
 }
 
 void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPosition) {
@@ -361,6 +372,25 @@ void Widget::cancelReplyOrEdit() {
 	setBar(false, QString(), QString(), QString());
 }
 
+void Widget::openMedia(const QString &id) {
+	const auto message = _inner->find(id);
+	if (!message || !message->media) {
+		return;
+	}
+	if (!message->media->cached) {
+		// Download first; messagesChanged opens it when it is cached.
+		_openWhenReady.insert(id);
+		_core->downloadMedia(_chat, id);
+		return;
+	}
+	// The system's viewer/player opens a plaintext copy (cleared on the
+	// next start). An in-app viewer comes later (tdesktop's media view).
+	const auto path = _core->openMedia(_chat, id);
+	if (!path.isEmpty()) {
+		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+	}
+}
+
 void Widget::jumpToMessage(const QString &id) {
 	// Load older pages until the quoted message is there (bounded).
 	for (auto i = 0; !_inner->bubbleTop(id) && i != kJumpPages; ++i) {
@@ -464,6 +494,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	}
 	_loadingOlder = _storeExhausted = _askedPhone = false;
 	cancelReplyOrEdit();
+	_openWhenReady.clear();
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), group));
 	// ElasticScroll shows the widget only when it reparents it; ours is
 	// created already parented, and a child created under a visible parent
@@ -538,6 +569,15 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		}
 		_inner->upsert(std::move(rows));
 		_inner->remove(missing);
+		for (const auto &id : update.ids) {
+			if (_openWhenReady.contains(id)) {
+				const auto message = _inner->find(id);
+				if (message && message->media && message->media->cached) {
+					_openWhenReady.erase(id);
+					openMedia(id);
+				}
+			}
+		}
 	}
 	if (wasAtBottom) {
 		scrollToBottom();

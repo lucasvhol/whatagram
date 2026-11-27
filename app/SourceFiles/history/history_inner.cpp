@@ -9,6 +9,8 @@
 
 #include <QtGui/QPainterPath>
 #include <QtGui/QtEvents>
+#include <QtCore/QFileInfo>
+#include <QtCore/QTimer>
 
 namespace History {
 namespace {
@@ -46,6 +48,25 @@ int QuoteHeight() {
 		+ st::msgReplyNameFont->height
 		+ st::msgReplyTextFont->height
 		+ padding.bottom();
+}
+
+QString FormatSize(int64_t bytes) {
+	if (bytes < 1024) {
+		return u"%1 B"_q.arg(bytes);
+	} else if (bytes < 1024 * 1024) {
+		return u"%1 KB"_q.arg(bytes / 1024);
+	}
+	return u"%1 MB"_q.arg(double(bytes) / (1024 * 1024), 0, 'f', 1);
+}
+
+QString FormatDuration(int seconds) {
+	return u"%1:%2"_q.arg(seconds / 60).arg(seconds % 60, 2, 10, QChar('0'));
+}
+
+bool IsVisual(Bridge::Kind kind) {
+	return kind == Bridge::Kind::Image
+		|| kind == Bridge::Kind::Video
+		|| kind == Bridge::Kind::Sticker;
 }
 
 int EmojiShownSize() {
@@ -86,6 +107,18 @@ rpl::producer<QString> Inner::quoteClicks() const {
 	return _quoteClicks.events();
 }
 
+rpl::producer<QString> Inner::mediaClicks() const {
+	return _mediaClicks.events();
+}
+
+rpl::producer<QString> Inner::downloadRequests() const {
+	return _downloadRequests.events();
+}
+
+void Inner::setMediaLoader(Fn<QByteArray(const QString &id)> loader) {
+	_mediaLoader = std::move(loader);
+}
+
 Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	auto item = Item();
 	item.label = Bridge::KindLabel(message.kind);
@@ -116,6 +149,21 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 			: (label + u", "_q + quote->text);
 		item.quoteText.replace(u'\n', u' ');
 		item.quoteColor = Ui::Telezap::ColorIndex(quote->sender);
+	}
+	if (const auto &media = message.media) {
+		// Drawn as media, not as a "Photo" label.
+		item.label.clear();
+		item.visual = IsVisual(media->kind);
+		item.sticker = (media->kind == Bridge::Kind::Sticker);
+		item.file = !item.visual;
+		if (item.file && message.text == media->fileName) {
+			// The classifier uses the file name as the preview text; the
+			// file row already shows it.
+			item.text = Ui::Text::String(st::msgMinWidth);
+		}
+		if (!media->thumbnail.isEmpty()) {
+			item.thumbnail.loadFromData(media->thumbnail);
+		}
 	}
 	for (const auto &reaction : message.reactions) {
 		item.pills.push_back(Pill{
@@ -292,8 +340,31 @@ void Inner::layoutItem(Item &item, int width) const {
 	const auto hasText = !item.text.isEmpty();
 	const auto textWidth = hasText ? item.text.maxWidth() : 0;
 	const auto lineHeight = st::msgTextStyle.font->height;
+	auto mediaSize = QSize();
+	if (item.visual) {
+		// Fit the original aspect ratio into the box (tdesktop: photo max
+		// size), never smaller than the minimum on either side.
+		const auto &media = *item.message.media;
+		auto original = QSize(media.width, media.height);
+		if (original.isEmpty()) {
+			original = item.thumbnail.isNull() ? QSize(260, 200) : item.thumbnail.size();
+		}
+		const auto maxW = item.sticker
+			? st::msgStickerSize
+			: std::min(st::msgMediaMaxWidth, maxContent);
+		const auto maxH = item.sticker ? st::msgStickerSize : st::msgMediaMaxHeight;
+		mediaSize = original.scaled(maxW, maxH, Qt::KeepAspectRatio);
+		if (!item.sticker) {
+			mediaSize = QSize(
+				std::clamp(mediaSize.width(), std::min(st::msgMediaMinSize, maxW), maxW),
+				std::clamp(mediaSize.height(), st::msgMediaMinSize, maxH));
+		}
+	} else if (item.file) {
+		mediaSize = QSize(std::min(st::msgFileMinWidth, maxContent), st::msgFileHeight);
+	}
 	// Header parts (name, forwarded, quote, label) only widen the bubble.
 	const auto headerWidth = std::max({
+		mediaSize.width(),
 		nameWidth,
 		forwardedWidth,
 		std::min(quoteWidth, maxContent),
@@ -305,7 +376,9 @@ void Inner::layoutItem(Item &item, int width) const {
 	item.infoOwnLine = false;
 	const auto hasPills = !item.pills.empty();
 	if (!hasText) {
-		content = std::max(labelWidth + info, headerWidth);
+		content = item.visual
+			? headerWidth // the time sits over the photo
+			: std::max(labelWidth + info, headerWidth);
 		item.textHeight = 0;
 	} else if (textWidth + info <= maxContent && item.text.countHeight(maxContent) <= lineHeight) {
 		content = std::max(textWidth + info, headerWidth);
@@ -356,6 +429,10 @@ void Inner::layoutItem(Item &item, int width) const {
 	if (!item.label.isEmpty()) {
 		y += st::msgServiceFont->height;
 	}
+	if (!mediaSize.isEmpty()) {
+		item.mediaRect = QRect(QPoint(padding.left(), y), mediaSize);
+		y += mediaSize.height() + (hasText ? st::msgMediaSkip : 0);
+	}
 	y += item.textHeight;
 	if (hasPills) {
 		for (auto &pill : item.pills) {
@@ -365,6 +442,8 @@ void Inner::layoutItem(Item &item, int width) const {
 	}
 	const auto needsInfoLine = hasPills
 		? item.infoOwnLine
+		: (item.visual && !hasText)
+		? false
 		: (!hasText || item.infoOwnLine);
 	if (needsInfoLine) {
 		y += st::msgDateFont->height;
@@ -520,7 +599,8 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	const auto bl = !out ? (tail ? 0. : small) : large;
 	const auto br = out ? (tail ? 0. : small) : large;
 	const auto highlighted = (item.message.id == _highlighted);
-	{
+	const auto bubbleless = item.sticker && item.text.isEmpty() && !item.message.reply;
+	if (!bubbleless) {
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(out ? st::msgOutShadow : st::msgInShadow);
@@ -530,7 +610,7 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 			: (out ? st::msgOutBg : st::msgInBg));
 		p.drawPath(BubblePath(QRectF(rect), tl, tr, br, bl));
 	}
-	if (tail) {
+	if (tail && !bubbleless) {
 		if (out) {
 			const auto &shadow = st::historyBubbleTailOutRightShadow;
 			const auto &icon = st::historyBubbleTailOutRight;
@@ -568,6 +648,13 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 		p.drawText(x, y + st::msgServiceFont->ascent, item.label);
 		y += st::msgServiceFont->height;
 	}
+	if (item.visual) {
+		paintMedia(p, item, rect);
+		y += item.mediaRect.height() + (item.text.isEmpty() ? 0 : st::msgMediaSkip);
+	} else if (item.file) {
+		paintFile(p, item, rect);
+		y += item.mediaRect.height();
+	}
 	if (!item.text.isEmpty()) {
 		p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
 		item.text.draw(p, {
@@ -578,6 +665,11 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	}
 	if (!item.pills.empty()) {
 		paintReactions(p, item, rect);
+	}
+
+	if (item.visual && item.text.isEmpty() && item.pills.empty()) {
+		paintInfoOver(p, item, item.mediaRect.translated(rect.topLeft()));
+		return;
 	}
 
 	// Time and delivery ticks, bottom right.
@@ -600,6 +692,195 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	p.setFont(st::msgDateFont);
 	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
 	p.drawText(timeRight - st::msgDateFont->width(item.time), infoBaseline, item.time);
+}
+
+void Inner::requestDownload(const Item &item) const {
+	const auto &id = item.message.id;
+	if (_requested.insert(id).second) {
+		// Not from inside paint: the request may update the list.
+		QTimer::singleShot(0, this, [=] { _downloadRequests.fire_copy(id); });
+	}
+}
+
+void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble) const {
+	const auto rect = item.mediaRect.translated(bubble.topLeft());
+	const auto &media = *item.message.media;
+	const auto auto_download = (media.kind != Bridge::Kind::Video);
+	if (media.cached && item.full.isNull() && !item.fullTried && _mediaLoader) {
+		item.fullTried = true;
+		auto image = QImage();
+		image.loadFromData(_mediaLoader(item.message.id));
+		if (!image.isNull()) {
+			const auto ratio = devicePixelRatioF();
+			const auto target = rect.size() * ratio;
+			image = item.sticker
+				? image.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+				: image.scaled(target, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+			if (!item.sticker) {
+				// Center-crop to the box.
+				image = image.copy(
+					(image.width() - target.width()) / 2,
+					(image.height() - target.height()) / 2,
+					target.width(),
+					target.height());
+			}
+			item.full = QPixmap::fromImage(std::move(image));
+			item.full.setDevicePixelRatio(ratio);
+		}
+	} else if (!media.cached && auto_download) {
+		requestDownload(item);
+	}
+
+	auto hq = PainterHighQualityEnabler(p);
+	auto path = QPainterPath();
+	path.addRoundedRect(rect, st::msgMediaRadius, st::msgMediaRadius);
+	if (!item.sticker) {
+		p.save();
+		p.setClipPath(path);
+	}
+	if (!item.full.isNull()) {
+		const auto size = item.full.size() / item.full.devicePixelRatio();
+		p.drawPixmap(
+			rect.x() + (rect.width() - size.width()) / 2,
+			rect.y() + (rect.height() - size.height()) / 2,
+			item.full);
+	} else if (!item.thumbnail.isNull()) {
+		// The tiny embedded preview, stretched: reads as a blur until the
+		// real image arrives (tdesktop blurs it properly).
+		p.drawImage(rect, item.thumbnail.scaled(
+			rect.size(),
+			Qt::KeepAspectRatioByExpanding,
+			Qt::SmoothTransformation));
+	} else if (!item.sticker) {
+		p.fillRect(rect, item.message.fromMe ? st::msgOutBgSelected : st::msgInBgSelected);
+	}
+	if (!item.sticker) {
+		p.restore();
+	}
+	if (media.kind == Bridge::Kind::Video) {
+		// Play button, and the duration in the corner.
+		const auto size = st::msgPlaySize;
+		const auto circle = QRect(
+			rect.x() + (rect.width() - size) / 2,
+			rect.y() + (rect.height() - size) / 2,
+			size,
+			size);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0, 0, 0, 110));
+		p.drawEllipse(circle);
+		p.setBrush(Qt::white);
+		const auto c = QPointF(circle.center()) + QPointF(2, 0);
+		const auto r = size / 5.;
+		p.drawPolygon(QPolygonF({
+			c + QPointF(-r * 0.7, -r),
+			c + QPointF(-r * 0.7, r),
+			c + QPointF(r, 0),
+		}));
+		if (media.duration > 0) {
+			const auto text = FormatDuration(media.duration);
+			const auto &pad = st::msgDateOverPadding;
+			const auto w = st::msgDateFont->width(text) + pad.left() + pad.right();
+			const auto h = st::msgDateFont->height + pad.top() + pad.bottom();
+			const auto pill = QRect(rect.x() + 6, rect.y() + 6, w, h);
+			p.setBrush(QColor(0, 0, 0, 110));
+			p.drawRoundedRect(pill, h / 2., h / 2.);
+			p.setFont(st::msgDateFont);
+			p.setPen(Qt::white);
+			p.drawText(pill, Qt::AlignCenter, text);
+		}
+	}
+}
+
+void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
+	const auto rect = item.mediaRect.translated(bubble.topLeft());
+	const auto &media = *item.message.media;
+	const auto out = item.message.fromMe;
+	const auto size = st::msgFileIconSize;
+	const auto icon = QRect(rect.x(), rect.y() + (rect.height() - size) / 2, size, size);
+	const auto accent = out ? st::msgOutReplyBarColor->c : st::msgInReplyBarColor->c;
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(accent);
+		p.drawEllipse(icon);
+		const auto audio = (media.kind == Bridge::Kind::Voice || media.kind == Bridge::Kind::Audio);
+		if (audio) {
+			// Play triangle (opens in the system player for now).
+			p.setBrush(Qt::white);
+			const auto c = QPointF(icon.center()) + QPointF(2, 0);
+			const auto r = size / 5.;
+			p.drawPolygon(QPolygonF({
+				c + QPointF(-r * 0.7, -r),
+				c + QPointF(-r * 0.7, r),
+				c + QPointF(r, 0),
+			}));
+		} else {
+			auto ext = QFileInfo(media.fileName).suffix().toUpper().left(4);
+			if (ext.isEmpty()) {
+				ext = u"FILE"_q;
+			}
+			p.setFont(st::msgFileIconFont);
+			p.setPen(Qt::white);
+			p.drawText(icon, Qt::AlignCenter, ext);
+		}
+	}
+	const auto left = icon.right() + 1 + 10;
+	const auto available = rect.right() + 1 - left;
+	const auto title = (media.kind == Bridge::Kind::Voice)
+		? u"Voice message"_q
+		: !media.fileName.isEmpty()
+		? media.fileName
+		: (media.kind == Bridge::Kind::Audio)
+		? u"Audio"_q
+		: u"File"_q;
+	auto info = QString();
+	if (media.duration > 0) {
+		info = FormatDuration(media.duration);
+	}
+	if (media.size > 0 && media.kind != Bridge::Kind::Voice) {
+		info += (info.isEmpty() ? QString() : u", "_q) + FormatSize(media.size);
+	}
+	if (!media.cached) {
+		info += (info.isEmpty() ? QString() : u" · "_q) + u"click to download"_q;
+	}
+	p.setFont(st::msgFileNameFont);
+	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
+	const auto nameTop = rect.y() + (rect.height() - st::msgFileNameFont->height - st::msgFileInfoFont->height) / 2;
+	p.drawText(left, nameTop + st::msgFileNameFont->ascent, st::msgFileNameFont->elided(title, available));
+	p.setFont(st::msgFileInfoFont);
+	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
+	p.drawText(
+		left,
+		nameTop + st::msgFileNameFont->height + st::msgFileInfoFont->ascent,
+		st::msgFileInfoFont->elided(info, available));
+}
+
+void Inner::paintInfoOver(QPainter &p, const Item &item, QRect media) const {
+	// tdesktop: the time (and ticks) in a dark pill over a photo's corner.
+	const auto out = item.message.fromMe;
+	const auto &pad = st::msgDateOverPadding;
+	const auto iconWidth = out ? (st::historyReceivedIcon.width() + st::msgDateDelta.x()) : 0;
+	const auto w = st::msgDateFont->width(item.time) + iconWidth + pad.left() + pad.right();
+	const auto h = st::msgDateFont->height + pad.top() + pad.bottom();
+	const auto pill = QRect(media.right() + 1 - 6 - w, media.bottom() + 1 - 6 - h, w, h);
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0, 0, 0, 110));
+		p.drawRoundedRect(pill, h / 2., h / 2.);
+	}
+	p.setFont(st::msgDateFont);
+	p.setPen(Qt::white);
+	p.drawText(pill.x() + pad.left(), pill.y() + pad.top() + st::msgDateFont->ascent, item.time);
+	if (out) {
+		const auto status = item.message.status;
+		const style::icon &icon = (status <= Bridge::Status::Pending)
+			? st::historySendingIcon
+			: (status == Bridge::Status::Sent)
+			? st::historySentIcon
+			: st::historyReceivedIcon;
+		icon.paint(p, pill.right() + 1 - pad.right() - st::historyReceivedIcon.width(), pill.y() + pad.top(), width(), st::windowFgActive->c);
+	}
 }
 
 int Inner::itemIndexAt(int y) const {
@@ -629,12 +910,15 @@ Inner::Target Inner::targetAt(QPoint point) const {
 			result.pill = i;
 		}
 	}
+	if ((item.visual || item.file) && item.mediaRect.contains(local)) {
+		result.media = true;
+	}
 	return result;
 }
 
 void Inner::mouseMoveEvent(QMouseEvent *e) {
 	const auto target = targetAt(e->pos());
-	setCursor((target.quote || target.pill >= 0) ? style::cur_pointer : style::cur_default);
+	setCursor((target.quote || target.media || target.pill >= 0) ? style::cur_pointer : style::cur_default);
 }
 
 void Inner::mousePressEvent(QMouseEvent *e) {
@@ -654,6 +938,8 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		_reactionClicks.fire({ item.message.id, pill.emojiText, pill.mine });
 	} else if (pressed.quote) {
 		_quoteClicks.fire_copy(item.message.reply->id);
+	} else if (pressed.media) {
+		_mediaClicks.fire_copy(item.message.id);
 	}
 }
 

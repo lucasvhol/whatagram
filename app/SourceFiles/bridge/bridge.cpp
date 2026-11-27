@@ -57,6 +57,21 @@ Message Convert(const tz::MessageDto &m) {
 			}
 			return result;
 		}(),
+		.media = (m.media_kind < 0)
+			? std::nullopt
+			: std::make_optional(Media{
+				.kind = Kind(m.media_kind),
+				.width = int(m.media_width),
+				.height = int(m.media_height),
+				.duration = int(m.media_duration),
+				.size = int64_t(m.media_size),
+				.mime = Q(m.media_mime),
+				.fileName = Q(m.media_file_name),
+				.thumbnail = QByteArray(
+					reinterpret_cast<const char*>(m.media_thumbnail.data()),
+					qsizetype(m.media_thumbnail.size())),
+				.cached = m.media_cached,
+			}),
 	};
 }
 
@@ -234,6 +249,35 @@ void Core::forward(const QString &chat, const QString &id, const QStringList &to
 		list.push_back(rust::String(utf8.constData(), size_t(utf8.size())));
 	}
 	(*_private->core)->forward(R(c), R(i), std::move(list));
+}
+
+void Core::downloadMedia(const QString &chat, const QString &id) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->download_media(R(c), R(i));
+}
+
+QByteArray Core::mediaBytes(const QString &chat, const QString &id) const {
+	try {
+		const auto c = chat.toUtf8();
+		const auto i = id.toUtf8();
+		const auto bytes = (*_private->core)->media_bytes(R(c), R(i));
+		return QByteArray(reinterpret_cast<const char*>(bytes.data()), qsizetype(bytes.size()));
+	} catch (const rust::Error &e) {
+		qWarning() << "media_bytes:" << e.what();
+		return {};
+	}
+}
+
+QString Core::openMedia(const QString &chat, const QString &id) const {
+	try {
+		const auto c = chat.toUtf8();
+		const auto i = id.toUtf8();
+		return Q((*_private->core)->open_media(R(c), R(i)));
+	} catch (const rust::Error &e) {
+		qWarning() << "open_media:" << e.what();
+		return {};
+	}
 }
 
 void Core::setPinned(const QString &chat, bool pinned) {

@@ -65,6 +65,7 @@ private:
 	void cancelReplyOrEdit();
 	void setBar(bool edit, const QString &id, const QString &title, const QString &text);
 	void jumpToMessage(const QString &id);
+	void openMedia(const QString &id);
 	[[nodiscard]] int barHeight() const;
 
 	const not_null<Bridge::Core*> _core;
@@ -91,6 +92,8 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	// Reply or edit bar above the field: the target message id, or empty.
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
+	// Media clicked before it was downloaded: opened once it arrives.
+	std::set<QString> _openWhenReady;
 	QString _replyTo;
 	QString _editing;
 	QString _barTitle;

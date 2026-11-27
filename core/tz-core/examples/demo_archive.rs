@@ -11,6 +11,48 @@ use tz_core::account::account_dirs;
 use tz_core::content::kind;
 use tz_core::store::{ChatRow, NewMessage, Store, chat_kind, status};
 
+/// A 24-bit BMP (Qt reads it like a JPEG): stands in for real photos.
+fn bmp(w: u32, h: u32, color: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+    let row = (w * 3).div_ceil(4) * 4;
+    let size = 54 + row * h;
+    let mut out = Vec::with_capacity(size as usize);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&[0; 24]);
+    for y in (0..h).rev() {
+        let start = out.len();
+        for x in 0..w {
+            let [r, g, b] = color(x, y);
+            out.extend_from_slice(&[b, g, r]);
+        }
+        out.resize(start + row as usize, 0);
+    }
+    out
+}
+
+/// A sunset-like gradient with a sun, at any size (so the thumbnail and the
+/// full image show the same picture).
+fn scene(w: u32, h: u32) -> Vec<u8> {
+    bmp(w, h, |x, y| {
+        let fy = y as f32 / h as f32;
+        let (dx, dy) = (x as f32 / w as f32 - 0.7, fy - 0.35);
+        if dx * dx * 1.6 + dy * dy < 0.012 {
+            return [255, 214, 102];
+        }
+        if fy > 0.7 {
+            return [40, (70.0 + 60.0 * (1.0 - fy)) as u8, 110];
+        }
+        [(250.0 - 120.0 * fy) as u8, (120.0 + 60.0 * fy) as u8, (90.0 + 140.0 * fy) as u8]
+    })
+}
+
 fn main() -> anyhow::Result<()> {
     let base = PathBuf::from(std::env::args().nth(1).expect("usage: demo_archive DATA_DIR"));
     let dirs = account_dirs(&base, 1);
@@ -167,6 +209,76 @@ fn main() -> anyhow::Result<()> {
                 raw: None,
                 ..Default::default()
             })?;
+        }
+        // M5: media in Grace Hopper's chat: a cached photo (thumbnail +
+        // full image in the encrypted cache), a video and a document that
+        // are not downloaded, and a voice message.
+        {
+            use sha2::Digest as _;
+            use tz_core::whatsapp_rust::waproto::buffa::Message as _;
+            use tz_core::whatsapp_rust::waproto::whatsapp as wa;
+            let grace = people[1].0;
+            let cache = tz_core::media::MediaCache::new(dirs.media_dir(), &key);
+            let full = scene(640, 400);
+            let hash = sha2::Sha256::digest(&full).to_vec();
+            let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+            cache.put(&name, &full)?;
+            let mut image = wa::message::ImageMessage::default();
+            image.width = Some(640);
+            image.height = Some(400);
+            image.file_sha256 = Some(hash);
+            image.jpeg_thumbnail = Some(scene(32, 20));
+            image.caption = Some("Sunset over the harbor".into());
+            let mut photo = wa::Message::default();
+            photo.image_message = image.into();
+            let photo_raw = photo.encode_to_vec();
+
+            let mut video = wa::message::VideoMessage::default();
+            video.width = Some(720);
+            video.height = Some(1280);
+            video.seconds = Some(83);
+            video.file_sha256 = Some(vec![0x11; 32]);
+            video.jpeg_thumbnail = Some(scene(18, 32));
+            let mut clip = wa::Message::default();
+            clip.video_message = video.into();
+            let clip_raw = clip.encode_to_vec();
+
+            let mut document = wa::message::DocumentMessage::default();
+            document.file_name = Some("COBOL-specification.pdf".into());
+            document.file_length = Some(2_457_600);
+            document.mimetype = Some("application/pdf".into());
+            document.file_sha256 = Some(vec![0x22; 32]);
+            let mut doc = wa::Message::default();
+            doc.document_message = document.into();
+            let doc_raw = doc.encode_to_vec();
+
+            let mut audio = wa::message::AudioMessage::default();
+            audio.ptt = Some(true);
+            audio.seconds = Some(14);
+            audio.file_sha256 = Some(vec![0x33; 32]);
+            let mut voice = wa::Message::default();
+            voice.audio_message = audio.into();
+            let voice_raw = voice.encode_to_vec();
+
+            for (id, sender, from_me, ago, k, text, raw) in [
+                ("GH_PHOTO", grace, false, 4600, kind::IMAGE, Some("Sunset over the harbor"), &photo_raw),
+                ("GH_VIDEO", me, true, 4900, kind::VIDEO, None, &clip_raw),
+                ("GH_DOC", grace, false, 4800, kind::DOCUMENT, Some("COBOL-specification.pdf"), &doc_raw),
+                ("GH_VOICE", grace, false, 4700, kind::VOICE, None, &voice_raw),
+            ] {
+                b.upsert_message(&NewMessage {
+                    chat: grace,
+                    id,
+                    sender,
+                    from_me,
+                    ts: now - ago,
+                    kind: k,
+                    text,
+                    status: if from_me { status::READ } else { status::NONE },
+                    raw: Some(raw),
+                    ..Default::default()
+                })?;
+            }
         }
         // An archived chat with unread messages, and a muted one.
         b.set_archived(people[6].0, true)?;

@@ -89,6 +89,18 @@ struct Quote {
 	QString text;
 };
 
+struct Media {
+	Kind kind = Kind::Image;
+	int width = 0;
+	int height = 0;
+	int duration = 0; // seconds
+	int64_t size = 0; // bytes
+	QString mime;
+	QString fileName;
+	QByteArray thumbnail; // small embedded JPEG, may be empty
+	bool cached = false; // downloaded; mediaBytes()/openMedia() work
+};
+
 struct Message {
 	int64_t seq = 0;
 	QString id;
@@ -103,6 +115,7 @@ struct Message {
 	bool forwarded = false;
 	std::optional<Quote> reply;
 	std::vector<Reaction> reactions; // most used first
+	std::optional<Media> media;
 };
 
 struct Anchor {
@@ -173,6 +186,11 @@ public:
 	// Empty emoji removes our reaction.
 	void react(const QString &chat, const QString &id, const QString &emoji);
 	void forward(const QString &chat, const QString &id, const QStringList &to);
+	// Media: fetch into the encrypted cache (messagesChanged follows), read
+	// it decrypted, or get a plaintext copy's path for the system app.
+	void downloadMedia(const QString &chat, const QString &id);
+	[[nodiscard]] QByteArray mediaBytes(const QString &chat, const QString &id) const;
+	[[nodiscard]] QString openMedia(const QString &chat, const QString &id) const;
 	void setPinned(const QString &chat, bool pinned);
 	// `until`: unix seconds, -1 = always, 0 = unmute.
 	void setMuted(const QString &chat, int64_t until);

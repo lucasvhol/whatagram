@@ -113,6 +113,11 @@ impl StoreKey {
         Self(Zeroizing::new(*self.0))
     }
 
+    /// Raw key bytes, for deriving sibling keys (the media cache).
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     fn pragma(&self) -> Zeroizing<String> {
         use std::fmt::Write;
         let mut s = Zeroizing::new(String::with_capacity(80));
@@ -278,6 +283,8 @@ pub struct MessageRow {
     pub reply: Option<ReplyPreview>,
     /// Grouped by emoji, most used first.
     pub reactions: Vec<ReactionCount>,
+    /// Photo, video, voice, document or sticker facts, from the protobuf.
+    pub media: Option<crate::media::MediaMeta>,
 }
 
 /// The quoted message shown above a reply: the stored original when we have
@@ -465,6 +472,18 @@ impl Store {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(map)
+    }
+
+    /// A chat's list state: (pinned_at, muted_until, archived).
+    pub fn chat_state(&self, chat: &str) -> Result<Option<(i64, i64, bool)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT pinned, muted_until, archived FROM chats WHERE id = ?1",
+                [chat],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
     }
 
     /// What commands need about a stored message (to quote, edit, react…).
@@ -1020,7 +1039,8 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      m.from_me, m.ts, m.kind, m.text, m.status, m.edited, m.forwarded, m.reply_id, \
      coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
-     coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END";
+     coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
+     CASE WHEN m.kind IN (1, 2, 3, 4, 5, 6) THEN m.raw END";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -1055,6 +1075,11 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             None => None,
         },
         reactions: Vec::new(),
+        media: {
+            let raw: Option<Vec<u8>> = r.get(18)?;
+            let (chat, id): (String, String) = (r.get(1)?, r.get(2)?);
+            raw.and_then(|raw| crate::media::meta(&raw, &chat, &id))
+        },
     })
 }
 

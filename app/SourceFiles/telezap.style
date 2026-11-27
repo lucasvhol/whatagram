@@ -88,6 +88,22 @@ msgReactionFont: font(12px semibold);
 historyQuickReactionSize: 36px;
 historyQuickReactionPadding: margins(8px, 6px, 8px, 6px);
 
+// Media in bubbles (tdesktop history_view_photo.cpp / document.cpp metrics).
+msgMediaMaxWidth: 400px;
+msgMediaMaxHeight: 400px;
+msgMediaMinSize: 100px;
+msgMediaRadius: 8px;
+msgMediaSkip: 6px;
+msgStickerSize: 180px;
+msgPlaySize: 48px;
+msgFileHeight: 52px;
+msgFileIconSize: 44px;
+msgFileMinWidth: 220px;
+msgFileNameFont: font(14px semibold);
+msgFileInfoFont: font(13px);
+msgFileIconFont: font(12px semibold);
+msgDateOverPadding: margins(6px, 2px, 6px, 2px);
+
 historyPaddingBottom: 8px;
 historyPaddingTop: 8px;
 historySentIcon: icon {{ "history_sent", historyOutIconFg, point(2px, 4px) }};

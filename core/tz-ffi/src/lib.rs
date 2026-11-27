@@ -79,6 +79,18 @@ mod ffi {
         reply_kind: i64,
         reply_text: String,
         reactions: Vec<ReactionDto>,
+        /// -1 when the message has no media; else a content kind.
+        media_kind: i64,
+        media_width: u32,
+        media_height: u32,
+        media_duration: u32,
+        media_size: u64,
+        media_mime: String,
+        media_file_name: String,
+        /// Small embedded JPEG preview, may be empty.
+        media_thumbnail: Vec<u8>,
+        /// The file is in the local cache (media_bytes / open_media work).
+        media_cached: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -118,6 +130,13 @@ mod ffi {
         fn delete_for_me(self: &Core, chat: &str, id: &str);
         /// Empty emoji removes our reaction.
         fn react(self: &Core, chat: &str, id: &str, emoji: &str);
+        /// Fetch a message's media; MessagesChanged follows when cached.
+        fn download_media(self: &Core, chat: &str, id: &str);
+        /// The cached media, decrypted in memory (empty if not cached).
+        fn media_bytes(self: &Core, chat: &str, id: &str) -> Result<Vec<u8>>;
+        /// Writes a plaintext copy for the system's default app (cleared on
+        /// every start) and returns its path; empty if not cached.
+        fn open_media(self: &Core, chat: &str, id: &str) -> Result<String>;
         fn mark_read(self: &Core, chat: &str);
         fn set_composing(self: &Core, chat: &str, composing: bool);
         fn load_older(self: &Core, chat: &str);
@@ -272,6 +291,8 @@ pub struct Core {
     runtime: Option<tokio::runtime::Runtime>,
     account: Option<Account>,
     reader: Mutex<Option<Reader>>,
+    media: Option<Arc<tz_core::media::MediaCache>>,
+    open_dir: PathBuf,
 }
 
 unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
@@ -293,10 +314,14 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
         runtime: Some(runtime),
         account: None,
         reader: Mutex::new(None),
+        media: None,
+        open_dir: PathBuf::new(),
     })
 }
 
-fn message_dto(m: MessageRow) -> MessageDto {
+fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> MessageDto {
+    let media = m.media.clone().unwrap_or_default();
+    let has_media = m.media.is_some();
     MessageDto {
         seq: m.seq,
         id: m.id,
@@ -320,7 +345,43 @@ fn message_dto(m: MessageRow) -> MessageDto {
             .into_iter()
             .map(|r| ReactionDto { emoji: r.emoji, count: r.count, mine: r.mine })
             .collect(),
+        media_kind: if has_media { media.kind } else { -1 },
+        media_width: media.width,
+        media_height: media.height,
+        media_duration: media.duration_secs,
+        media_size: media.size,
+        media_mime: media.mime,
+        media_file_name: media.file_name,
+        media_thumbnail: media.thumbnail,
+        media_cached: has_media && cache.is_some_and(|c| c.contains(&media.cache_name)),
     }
+}
+
+/// A safe file name for an opened copy: the document's own name when it has
+/// one (sanitized), else the cache name plus an extension from the MIME type.
+fn open_file_name(meta: &tz_core::media::MediaMeta) -> String {
+    let clean: String = meta
+        .file_name
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
+        .collect();
+    let clean = clean.trim().trim_start_matches('.');
+    if !clean.is_empty() {
+        return format!("{}-{clean}", &meta.cache_name[..8.min(meta.cache_name.len())]);
+    }
+    let ext = match meta.mime.split(';').next().unwrap_or("") {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "video/mp4" => "mp4",
+        "audio/ogg" => "ogg",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" => "m4a",
+        "application/pdf" => "pdf",
+        _ => "bin",
+    };
+    format!("{}.{ext}", meta.cache_name)
 }
 
 fn now_secs() -> i64 {
@@ -373,6 +434,10 @@ impl Core {
             self.shared.clone(),
         )?;
         *self.reader.lock().unwrap() = Some(account.reader()?);
+        self.media = Some(account.media());
+        // Plaintext copies opened in other apps are not kept between runs.
+        self.open_dir = tz_core::media::open_dir(&PathBuf::from(data_dir));
+        let _ = std::fs::remove_dir_all(&self.open_dir);
         self.account = Some(account);
         Ok(())
     }
@@ -411,6 +476,30 @@ impl Core {
             let (count, unread) = r.archive_summary()?;
             Ok(vec![count, unread])
         })
+    }
+
+    fn download_media(&self, chat: &str, id: &str) {
+        self.command(Command::Download { chat: chat.to_owned(), id: id.to_owned() });
+    }
+
+    fn cached_media(&self, chat: &str, id: &str) -> anyhow::Result<Option<(tz_core::media::MediaMeta, Vec<u8>)>> {
+        let Some(cache) = self.media.as_deref() else { return Ok(None) };
+        let rows = self.with_reader(|r| r.messages_by_id(chat, &[id.to_owned()]))?;
+        let Some(meta) = rows.into_iter().next().and_then(|m| m.media) else { return Ok(None) };
+        Ok(cache.get(&meta.cache_name)?.map(|bytes| (meta, bytes)))
+    }
+
+    fn media_bytes(&self, chat: &str, id: &str) -> anyhow::Result<Vec<u8>> {
+        Ok(self.cached_media(chat, id)?.map(|(_, bytes)| bytes).unwrap_or_default())
+    }
+
+    fn open_media(&self, chat: &str, id: &str) -> anyhow::Result<String> {
+        let Some((meta, bytes)) = self.cached_media(chat, id)? else { return Ok(String::new()) };
+        std::fs::create_dir_all(&self.open_dir)?;
+        let name = open_file_name(&meta);
+        let path = self.open_dir.join(&name);
+        std::fs::write(&path, bytes)?;
+        Ok(path.to_string_lossy().into_owned())
     }
 
     fn forward(&self, chat: &str, id: &str, to: Vec<String>) {
@@ -458,16 +547,16 @@ impl Core {
 
     fn messages_before(&self, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> anyhow::Result<Vec<MessageDto>> {
         let anchor = has_anchor.then_some(Anchor { ts: anchor_ts, seq: anchor_seq });
-        self.with_reader(|r| Ok(r.messages_before(chat, anchor, limit)?.into_iter().map(message_dto).collect()))
+        self.with_reader(|r| Ok(r.messages_before(chat, anchor, limit)?.into_iter().map(|m| message_dto(m, self.media.as_deref())).collect()))
     }
 
     fn messages_after(&self, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> anyhow::Result<Vec<MessageDto>> {
         let anchor = Anchor { ts: anchor_ts, seq: anchor_seq };
-        self.with_reader(|r| Ok(r.messages_after(chat, anchor, limit)?.into_iter().map(message_dto).collect()))
+        self.with_reader(|r| Ok(r.messages_after(chat, anchor, limit)?.into_iter().map(|m| message_dto(m, self.media.as_deref())).collect()))
     }
 
     fn messages_by_id(&self, chat: &str, ids: Vec<String>) -> anyhow::Result<Vec<MessageDto>> {
-        self.with_reader(|r| Ok(r.messages_by_id(chat, &ids)?.into_iter().map(message_dto).collect()))
+        self.with_reader(|r| Ok(r.messages_by_id(chat, &ids)?.into_iter().map(|m| message_dto(m, self.media.as_deref())).collect()))
     }
 
     fn send_text(&self, chat: &str, text: &str, reply_to: &str) {

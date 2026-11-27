@@ -25,10 +25,13 @@ use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, Recei
 use whatsapp_rust::{EditRequest, MessageId, MessageRef, PresencePolicy, SendOptions, Server};
 
 use crate::content::{self, Classified};
+use crate::media::{self, MediaCache};
 use crate::store::{self, NewMessage, Reader, Store, StoreKey, chat_kind, status};
 
 const MAX_HISTORY_DECOMPRESSED: u64 = 512 * 1024 * 1024;
 const OLDER_BATCH: i32 = 50;
+/// Largest media file downloaded into the cache (memory-held for now).
+const MAX_MEDIA_BYTES: u64 = 200 * 1024 * 1024;
 /// History sync types (`HistorySync.HistorySyncType`) that answer a request
 /// for older messages. They carry stale chat metadata (unread, pin, mute),
 /// which must not overwrite what is stored.
@@ -85,6 +88,8 @@ pub enum Command {
     DeleteForMe { chat: String, id: String },
     /// Set our reaction; an empty emoji removes it.
     React { chat: String, id: String, emoji: String },
+    /// Fetch a message's media into the encrypted cache.
+    Download { chat: String, id: String },
     /// Send a copy of a stored message to other chats, marked forwarded.
     Forward { chat: String, id: String, to: Vec<String> },
     Pin { chat: String, pinned: bool },
@@ -132,6 +137,9 @@ impl AccountDirs {
     pub fn archive_db(&self) -> PathBuf {
         self.root.join("archive.db")
     }
+    pub fn media_dir(&self) -> PathBuf {
+        self.root.join("media")
+    }
 }
 
 pub struct AccountConfig {
@@ -152,6 +160,7 @@ enum Input {
     FlushOutbox,
     /// The server accepted an action; apply it locally.
     Applied(Applied),
+    Downloaded { chat: String, id: String, name: String, error: Option<String> },
     ActionFailed(String),
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
@@ -163,6 +172,7 @@ pub struct Account {
     tx: mpsc::Sender<Input>,
     archive: PathBuf,
     key: StoreKey,
+    media: Arc<MediaCache>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -182,13 +192,15 @@ impl Account {
         let (tx, rx) = mpsc::channel();
         let id = config.id;
         let worker_tx = tx.clone();
+        let media = Arc::new(MediaCache::new(config.dirs.media_dir(), &key));
+        let worker_media = media.clone();
         let thread = std::thread::Builder::new()
             .name(format!("tz-account-{id}"))
             .spawn(move || {
-                let mut worker = Worker::new(config, store, runtime, sink, worker_tx);
+                let mut worker = Worker::new(config, store, runtime, sink, worker_tx, worker_media);
                 worker.run(rx);
             })?;
-        Ok(Self { id, tx, archive, key, thread: Some(thread) })
+        Ok(Self { id, tx, archive, key, media, thread: Some(thread) })
     }
 
     pub fn id(&self) -> u32 {
@@ -197,6 +209,11 @@ impl Account {
 
     pub fn send(&self, command: Command) {
         let _ = self.tx.send(Input::Cmd(command));
+    }
+
+    /// The encrypted media cache (read by the UI, filled by the worker).
+    pub fn media(&self) -> Arc<MediaCache> {
+        self.media.clone()
     }
 
     /// A new read-only view of this account's archive.
@@ -245,6 +262,9 @@ struct Worker {
     watched: Option<String>,
     /// Set when the worker exits; background tasks poll it.
     stop: Arc<AtomicBool>,
+    media: Arc<MediaCache>,
+    /// Cache names being downloaded.
+    downloading: HashSet<String>,
 }
 
 fn now_secs() -> i64 {
@@ -379,6 +399,7 @@ impl Worker {
         runtime: tokio::runtime::Handle,
         sink: Arc<dyn EventSink>,
         tx: mpsc::Sender<Input>,
+        media: Arc<MediaCache>,
     ) -> Self {
         let lids = store.lid_map().unwrap_or_default();
         let me_pn = store.meta("me_pn").ok().flatten();
@@ -402,6 +423,8 @@ impl Worker {
             active: false,
             watched: None,
             stop: Arc::new(AtomicBool::new(false)),
+            media,
+            downloading: HashSet::new(),
         }
     }
 
@@ -441,6 +464,16 @@ impl Worker {
                     }
                 }
                 Input::ActionFailed(message) => self.emit(Event::Error(message)),
+                Input::Downloaded { chat, id, name, error } => {
+                    self.downloading.remove(&name);
+                    match error {
+                        None => self.emit(Event::MessagesChanged { chat, ids: vec![id] }),
+                        Some(e) => {
+                            log::warn!("media download failed: {e}");
+                            self.emit(Event::Error("Could not download the file. Try again later.".into()));
+                        }
+                    }
+                }
                 Input::FlushOutbox => {
                     if let Err(e) = self.flush_outbox() {
                         log::warn!("outbox flush failed: {e:#}");
@@ -1236,6 +1269,37 @@ impl Worker {
                     }
                 });
             }
+            Command::Download { chat, id } => {
+                let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
+                let Some(raw) = info.raw else { return Ok(()) };
+                let Some(meta) = media::meta(&raw, &chat, &id) else { return Ok(()) };
+                if self.media.contains(&meta.cache_name) {
+                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                    return Ok(());
+                }
+                if !self.downloading.insert(meta.cache_name.clone()) {
+                    return Ok(());
+                }
+                let Some(client) = self.client.clone().filter(|_| self.connected) else {
+                    self.downloading.remove(&meta.cache_name);
+                    return Ok(());
+                };
+                use whatsapp_rust::waproto::buffa::Message as _;
+                let message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
+                let cache = self.media.clone();
+                let tx = self.tx.clone();
+                let name = meta.cache_name;
+                self.runtime.spawn(async move {
+                    let result = async {
+                        let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
+                        let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
+                        let bytes = client.download(source, limits).await.map_err(|e| anyhow!("{e:?}"))?;
+                        cache.put(&name, &bytes)
+                    }
+                    .await;
+                    let _ = tx.send(Input::Downloaded { chat, id, name, error: result.err().map(|e| format!("{e:#}")) });
+                });
+            }
             Command::Forward { chat, id, to } => {
                 let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
                 if info.revoked {
@@ -1272,15 +1336,19 @@ impl Worker {
                 self.emit(Event::ChatsChanged);
             }
             Command::Pin { chat, pinned } => {
+                let (was, _, _) = self.store.chat_state(&chat)?.unwrap_or_default();
+                let revert = Applied::Pin { chat: chat.clone(), pinned_at: was };
                 self.chat_action(chat.clone(), move |client, jid| {
                     Box::pin(async move {
                         let actions = client.chat_actions();
                         if pinned { actions.pin_chat(&jid).await } else { actions.unpin_chat(&jid).await }
                             .map_err(|e| format!("{e:?}"))
                     })
-                }, Applied::Pin { chat, pinned_at: if pinned { now_secs() } else { 0 } }, "pin the chat")?;
+                }, Applied::Pin { chat, pinned_at: if pinned { now_secs() } else { 0 } }, revert, "pin the chat")?;
             }
             Command::Mute { chat, until } => {
+                let (_, was, _) = self.store.chat_state(&chat)?.unwrap_or_default();
+                let revert = Applied::Mute { chat: chat.clone(), until: was };
                 self.chat_action(chat.clone(), move |client, jid| {
                     Box::pin(async move {
                         let actions = client.chat_actions();
@@ -1291,16 +1359,18 @@ impl Worker {
                         }
                         .map_err(|e| format!("{e:?}"))
                     })
-                }, Applied::Mute { chat, until }, "change notifications")?;
+                }, Applied::Mute { chat, until }, revert, "change notifications")?;
             }
             Command::Archive { chat, archived } => {
+                let (_, _, was) = self.store.chat_state(&chat)?.unwrap_or_default();
+                let revert = Applied::Archive { chat: chat.clone(), archived: was };
                 self.chat_action(chat.clone(), move |client, jid| {
                     Box::pin(async move {
                         let actions = client.chat_actions();
                         if archived { actions.archive_chat(&jid, None).await } else { actions.unarchive_chat(&jid, None).await }
                             .map_err(|e| format!("{e:?}"))
                     })
-                }, Applied::Archive { chat, archived }, "archive the chat")?;
+                }, Applied::Archive { chat, archived }, revert, "archive the chat")?;
             }
             Command::SetActive(active) => {
                 if self.active != active {
@@ -1317,10 +1387,11 @@ impl Worker {
         Ok(())
     }
 
-    /// Runs an app-state chat action (pin, mute, archive); the archive follows
-    /// once the server accepted it.
+    /// Runs an app-state chat action (pin, mute, archive). App-state writes
+    /// take a round trip or two, so the change shows at once and is undone
+    /// (with an error) if the server refuses it.
     fn chat_action(
-        &self,
+        &mut self,
         chat: String,
         action: impl FnOnce(
                 Arc<Client>,
@@ -1329,6 +1400,7 @@ impl Worker {
             + Send
             + 'static,
         applied: Applied,
+        revert: Applied,
         what: &'static str,
     ) -> Result<()> {
         let client = self
@@ -1337,12 +1409,13 @@ impl Worker {
             .filter(|_| self.connected)
             .ok_or_else(|| anyhow!("Not connected. Try again when the connection is back."))?;
         let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+        self.apply(applied)?;
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
-            let _ = tx.send(match action(client, jid).await {
-                Ok(()) => Input::Applied(applied),
-                Err(e) => Input::ActionFailed(format!("Could not {what}: {e}")),
-            });
+            if let Err(e) = action(client, jid).await {
+                let _ = tx.send(Input::Applied(revert));
+                let _ = tx.send(Input::ActionFailed(format!("Could not {what}: {e}")));
+            }
         });
         Ok(())
     }

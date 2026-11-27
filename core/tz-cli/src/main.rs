@@ -542,6 +542,7 @@ mod tests {
             forwarded: false,
             reply: None,
             reactions: Vec::new(),
+            media: None,
         }
     }
 
