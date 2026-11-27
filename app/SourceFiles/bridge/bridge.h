@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Qt-side wrapper of the Rust core (tz-ffi). Lives on the main thread.
+// Events arrive through a coalesced wake from core threads and are re-emitted
+// here as rpl streams; reads are synchronous queries on the encrypted archive.
+#pragma once
+
+#include <QtCore/QObject>
+#include <QtCore/QString>
+#include <QtCore/QStringList>
+#include <rpl/event_stream.h>
+#include <rpl/producer.h>
+
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace Bridge {
+
+enum class Link {
+	Starting,
+	Qr,
+	Connecting,
+	Connected,
+	Disconnected,
+	LoggedOut,
+	Failed,
+};
+
+struct LinkUpdate {
+	Link state = Link::Starting;
+	QString payload; // QR code or failure reason
+};
+
+// Matches tz_core::content::kind.
+enum class Kind : int64_t {
+	Text = 0,
+	Image = 1,
+	Video = 2,
+	Voice = 3,
+	Audio = 4,
+	Document = 5,
+	Sticker = 6,
+	Location = 7,
+	Contact = 8,
+	Poll = 9,
+	Revoked = 10,
+	Unsupported = 11,
+};
+
+// Matches tz_core::store::status.
+namespace Status {
+constexpr int64_t Failed = -1;
+constexpr int64_t None = 0;
+constexpr int64_t Pending = 1;
+constexpr int64_t Sent = 2;
+constexpr int64_t Delivered = 3;
+constexpr int64_t Read = 4;
+} // namespace Status
+
+struct Chat {
+	QString id;
+	QString title;
+	int64_t kind = 0; // 0 user, 1 group, 2 broadcast, 3 newsletter
+	int64_t lastTs = 0;
+	int64_t unread = 0;
+	bool pinned = false;
+	bool muted = false;
+	QString lastText;
+	int64_t lastKind = -1;
+	bool lastFromMe = false;
+	int64_t lastStatus = 0;
+	QString lastSender;
+};
+
+struct Message {
+	int64_t seq = 0;
+	QString id;
+	QString sender;
+	QString senderName;
+	bool fromMe = false;
+	int64_t ts = 0;
+	Kind kind = Kind::Text;
+	QString text;
+	int64_t status = 0;
+	bool edited = false;
+};
+
+struct Anchor {
+	int64_t ts = 0;
+	int64_t seq = 0;
+};
+
+struct MessagesChanged {
+	QString chat;
+	QStringList ids; // empty: reload the chat
+};
+
+struct Typing {
+	QString chat;
+	QString sender;
+	bool active = false;
+};
+
+class Core final : public QObject {
+public:
+	Core();
+	~Core();
+
+	// Returns an error message, or empty on success.
+	QString open(const QString &dataDir, const QString &deviceName, bool offline);
+
+	[[nodiscard]] rpl::producer<LinkUpdate> linkUpdates() const;
+	[[nodiscard]] rpl::producer<> chatsChanged() const;
+	[[nodiscard]] rpl::producer<MessagesChanged> messagesChanged() const;
+	[[nodiscard]] rpl::producer<Typing> typing() const;
+	[[nodiscard]] rpl::producer<int> syncProgress() const;
+	[[nodiscard]] rpl::producer<QString> errors() const;
+
+	[[nodiscard]] std::vector<Chat> chats(int offset, int limit) const;
+	[[nodiscard]] QString chatTitle(const QString &chat) const;
+	[[nodiscard]] std::vector<Message> messagesBefore(
+		const QString &chat,
+		std::optional<Anchor> anchor,
+		int limit) const;
+	[[nodiscard]] std::vector<Message> messagesAfter(
+		const QString &chat,
+		Anchor anchor,
+		int limit) const;
+	[[nodiscard]] std::vector<Message> messagesById(
+		const QString &chat,
+		const QStringList &ids) const;
+
+	void sendText(const QString &chat, const QString &text);
+	void markRead(const QString &chat);
+	void setComposing(const QString &chat, bool composing);
+	void loadOlder(const QString &chat);
+
+private:
+	struct Private;
+	static void Wake(void *context);
+	void drain();
+
+	std::unique_ptr<Private> _private;
+	rpl::event_stream<LinkUpdate> _link;
+	rpl::event_stream<> _chatsChanged;
+	rpl::event_stream<MessagesChanged> _messagesChanged;
+	rpl::event_stream<Typing> _typing;
+	rpl::event_stream<int> _syncProgress;
+	rpl::event_stream<QString> _errors;
+};
+
+[[nodiscard]] QString KindLabel(Kind kind);
+
+} // namespace Bridge

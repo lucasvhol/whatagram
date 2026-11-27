@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/application.h"
+#include "bridge/bridge.h"
+#include "window/main_window.h"
+#include "ui/main_queue_processor.h"
+#include "ui/effects/animations.h"
+#include "ui/style/style_core.h"
+#include "ui/style/style_core_font.h"
+
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QLockFile>
+#include <QtCore/QSysInfo>
+#include <QtCore/QTimer>
+#include <QtWidgets/QMessageBox>
+
+#include <cstdio>
+
+int main(int argc, char *argv[]) {
+	QElapsedTimer clock;
+	clock.start();
+
+	Core::BaseIntegration baseIntegration(argc, argv);
+	base::Integration::Set(&baseIntegration);
+
+	QCoreApplication::setApplicationName(u"Telezap"_q);
+	Core::Application app(argc, argv);
+
+	// One running instance per data folder: two clients with the same device
+	// keys disconnect each other (this includes tz-cli).
+	QLockFile lock(Core::DataDir() + u"/instance.lock"_q);
+	if (!lock.tryLock(100)) {
+		QMessageBox::warning(nullptr, u"Telezap"_q, u"Telezap is already running."_q);
+		return 1;
+	}
+
+	Ui::MainQueueProcessor processor;
+	Core::UiIntegration uiIntegration;
+	Ui::Integration::Set(&uiIntegration);
+	style::internal::StartFonts();
+	style::StartManager(style::kScaleDefault);
+	Ui::Animations::Manager animations;
+
+	Bridge::Core core;
+	const auto device = u"Telezap (%1)"_q.arg(QSysInfo::machineHostName());
+	if (const auto error = core.open(Core::DataDir(), device, qEnvironmentVariableIsSet("TELEZAP_OFFLINE")); !error.isEmpty()) {
+		QMessageBox::critical(nullptr, u"Telezap"_q, u"Could not open your data:\n"_q + error);
+		return 1;
+	}
+
+	Window::MainWindow window(&core);
+	window.show();
+	std::fprintf(stderr, "[startup] window shown after %.1f ms\n", clock.nsecsElapsed() / 1e6);
+
+	// Debug aid: --screenshot FILE [MS] grabs the window after MS (default
+	// 4000) milliseconds and quits.
+	const auto args = app.arguments();
+	if (const auto i = args.indexOf(u"--open-chat"_q); i > 0 && i + 1 < args.size()) {
+		window.openChat(args[i + 1]);
+	}
+	if (const auto i = args.indexOf(u"--screenshot"_q); i > 0 && i + 1 < args.size()) {
+		const auto path = args[i + 1];
+		const auto delay = (i + 2 < args.size()) ? args[i + 2].toInt() : 4000;
+		QTimer::singleShot(delay, &window, [&window, path] {
+			window.grab().save(path);
+			QCoreApplication::quit();
+		});
+	}
+
+	const auto result = app.exec();
+	style::StopManager();
+	return result;
+}

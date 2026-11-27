@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "bridge/bridge.h"
+
+#include "rust/cxx.h"
+#include "tz-ffi/src/lib.rs.h"
+
+#include <QtCore/QDebug>
+
+namespace Bridge {
+namespace {
+
+// Matches tz_ffi::kind.
+constexpr uint32_t kEventLink = 1;
+constexpr uint32_t kEventChatsChanged = 2;
+constexpr uint32_t kEventMessagesChanged = 3;
+constexpr uint32_t kEventTyping = 4;
+constexpr uint32_t kEventSyncProgress = 5;
+constexpr uint32_t kEventError = 6;
+
+QString Q(const rust::String &s) {
+	return QString::fromUtf8(s.data(), qsizetype(s.size()));
+}
+
+rust::Str R(const QByteArray &utf8) {
+	return rust::Str(utf8.constData(), size_t(utf8.size()));
+}
+
+Message Convert(const tz::MessageDto &m) {
+	return Message{
+		.seq = m.seq,
+		.id = Q(m.id),
+		.sender = Q(m.sender),
+		.senderName = Q(m.sender_name),
+		.fromMe = m.from_me,
+		.ts = m.ts,
+		.kind = Kind(m.kind),
+		.text = Q(m.text),
+		.status = m.status,
+		.edited = m.edited,
+	};
+}
+
+std::vector<Message> Convert(const rust::Vec<tz::MessageDto> &list) {
+	auto result = std::vector<Message>();
+	result.reserve(list.size());
+	for (const auto &m : list) {
+		result.push_back(Convert(m));
+	}
+	return result;
+}
+
+Link ParseLink(const QString &name) {
+	if (name == u"qr"_q) return Link::Qr;
+	if (name == u"connecting"_q) return Link::Connecting;
+	if (name == u"connected"_q) return Link::Connected;
+	if (name == u"disconnected"_q) return Link::Disconnected;
+	if (name == u"logged_out"_q) return Link::LoggedOut;
+	if (name == u"failed"_q) return Link::Failed;
+	return Link::Starting;
+}
+
+} // namespace
+
+struct Core::Private {
+	std::optional<rust::Box<tz::Core>> core;
+};
+
+Core::Core() : _private(std::make_unique<Private>()) {
+	_private->core.emplace(tz::core_start(
+		reinterpret_cast<size_t>(&Core::Wake),
+		reinterpret_cast<size_t>(this)));
+}
+
+Core::~Core() {
+	if (_private->core) {
+		(*_private->core)->shutdown();
+	}
+}
+
+void Core::Wake(void *context) {
+	// Called on a core thread. The queued call is dropped if `this` is
+	// destroyed first; the core is shut down in ~Core before that.
+	const auto that = static_cast<Core*>(context);
+	QMetaObject::invokeMethod(that, [=] { that->drain(); }, Qt::QueuedConnection);
+}
+
+QString Core::open(const QString &dataDir, const QString &deviceName, bool offline) {
+	try {
+		const auto dir = dataDir.toUtf8();
+		const auto name = deviceName.toUtf8();
+		(*_private->core)->open_account(R(dir), R(name), offline);
+		return QString();
+	} catch (const rust::Error &e) {
+		return QString::fromUtf8(e.what());
+	}
+}
+
+void Core::drain() {
+	const auto events = (*_private->core)->poll_events(1024);
+	for (const auto &e : events) {
+		switch (e.kind) {
+		case kEventLink:
+			_link.fire({ ParseLink(Q(e.text)), Q(e.payload) });
+			break;
+		case kEventChatsChanged:
+			_chatsChanged.fire({});
+			break;
+		case kEventMessagesChanged: {
+			auto ids = QStringList();
+			ids.reserve(int(e.ids.size()));
+			for (const auto &id : e.ids) {
+				ids.push_back(Q(id));
+			}
+			_messagesChanged.fire({ Q(e.chat), std::move(ids) });
+		} break;
+		case kEventTyping:
+			_typing.fire({ Q(e.chat), Q(e.text), e.value != 0 });
+			break;
+		case kEventSyncProgress:
+			_syncProgress.fire(int(e.value));
+			break;
+		case kEventError:
+			_errors.fire(Q(e.text));
+			break;
+		}
+	}
+}
+
+rpl::producer<LinkUpdate> Core::linkUpdates() const {
+	return _link.events();
+}
+
+rpl::producer<> Core::chatsChanged() const {
+	return _chatsChanged.events();
+}
+
+rpl::producer<MessagesChanged> Core::messagesChanged() const {
+	return _messagesChanged.events();
+}
+
+rpl::producer<Typing> Core::typing() const {
+	return _typing.events();
+}
+
+rpl::producer<int> Core::syncProgress() const {
+	return _syncProgress.events();
+}
+
+rpl::producer<QString> Core::errors() const {
+	return _errors.events();
+}
+
+std::vector<Chat> Core::chats(int offset, int limit) const {
+	auto result = std::vector<Chat>();
+	try {
+		const auto list = (*_private->core)->chat_list(offset, limit);
+		result.reserve(list.size());
+		for (const auto &c : list) {
+			result.push_back(Chat{
+				.id = Q(c.id),
+				.title = Q(c.title),
+				.kind = c.kind,
+				.lastTs = c.last_ts,
+				.unread = c.unread,
+				.pinned = c.pinned,
+				.muted = c.muted,
+				.lastText = Q(c.last_text),
+				.lastKind = c.last_kind,
+				.lastFromMe = c.last_from_me,
+				.lastStatus = c.last_status,
+				.lastSender = Q(c.last_sender),
+			});
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "chat_list:" << e.what();
+	}
+	return result;
+}
+
+QString Core::chatTitle(const QString &chat) const {
+	try {
+		const auto id = chat.toUtf8();
+		return Q((*_private->core)->chat_title(R(id)));
+	} catch (const rust::Error &) {
+		return QString();
+	}
+}
+
+std::vector<Message> Core::messagesBefore(
+		const QString &chat,
+		std::optional<Anchor> anchor,
+		int limit) const {
+	try {
+		const auto id = chat.toUtf8();
+		return Convert((*_private->core)->messages_before(
+			R(id),
+			anchor.has_value(),
+			anchor ? anchor->ts : 0,
+			anchor ? anchor->seq : 0,
+			limit));
+	} catch (const rust::Error &e) {
+		qWarning() << "messages_before:" << e.what();
+		return {};
+	}
+}
+
+std::vector<Message> Core::messagesAfter(
+		const QString &chat,
+		Anchor anchor,
+		int limit) const {
+	try {
+		const auto id = chat.toUtf8();
+		return Convert((*_private->core)->messages_after(
+			R(id),
+			anchor.ts,
+			anchor.seq,
+			limit));
+	} catch (const rust::Error &e) {
+		qWarning() << "messages_after:" << e.what();
+		return {};
+	}
+}
+
+std::vector<Message> Core::messagesById(
+		const QString &chat,
+		const QStringList &ids) const {
+	try {
+		const auto id = chat.toUtf8();
+		auto list = rust::Vec<rust::String>();
+		for (const auto &one : ids) {
+			const auto utf8 = one.toUtf8();
+			list.push_back(rust::String(utf8.constData(), size_t(utf8.size())));
+		}
+		return Convert((*_private->core)->messages_by_id(R(id), std::move(list)));
+	} catch (const rust::Error &e) {
+		qWarning() << "messages_by_id:" << e.what();
+		return {};
+	}
+}
+
+void Core::sendText(const QString &chat, const QString &text) {
+	const auto c = chat.toUtf8();
+	const auto t = text.toUtf8();
+	(*_private->core)->send_text(R(c), R(t));
+}
+
+void Core::markRead(const QString &chat) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->mark_read(R(c));
+}
+
+void Core::setComposing(const QString &chat, bool composing) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_composing(R(c), composing);
+}
+
+void Core::loadOlder(const QString &chat) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->load_older(R(c));
+}
+
+QString KindLabel(Kind kind) {
+	switch (kind) {
+	case Kind::Text: return QString();
+	case Kind::Image: return u"Photo"_q;
+	case Kind::Video: return u"Video"_q;
+	case Kind::Voice: return u"Voice message"_q;
+	case Kind::Audio: return u"Audio"_q;
+	case Kind::Document: return u"File"_q;
+	case Kind::Sticker: return u"Sticker"_q;
+	case Kind::Location: return u"Location"_q;
+	case Kind::Contact: return u"Contact"_q;
+	case Kind::Poll: return u"Poll"_q;
+	case Kind::Revoked: return u"This message was deleted"_q;
+	case Kind::Unsupported: return u"Unsupported message"_q;
+	}
+	return QString();
+}
+
+} // namespace Bridge

@@ -14,6 +14,8 @@ crate-type = ["staticlib"]
 cxx = "1.0.205"
 tokio = { workspace = true }
 crossbeam-queue = "0.3"
+anyhow = { workspace = true }
+tz-core = { path = "../tz-core" }
 
 [build-dependencies]
 cxx-build = "1.0.205"

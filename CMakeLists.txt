@@ -90,6 +90,9 @@ corrosion_set_env_vars(tz_ffi "TZ_CXX_INCLUDE_DIR=${tz_cxx_include_dir}")
 add_library(telezap_ffi INTERFACE)
 add_library(telezap::ffi ALIAS telezap_ffi)
 target_link_libraries(telezap_ffi INTERFACE tz_ffi)
+# SQLCipher inside tz-ffi uses libcrypto; the Rust static library does not bundle it.
+find_package(OpenSSL REQUIRED)
+target_link_libraries(telezap_ffi INTERFACE OpenSSL::Crypto)
 target_include_directories(telezap_ffi INTERFACE "${tz_cxx_include_dir}")
 if (WIN32)
     # std/tokio/OpenSSL system deps of the Rust static library.
@@ -97,5 +100,6 @@ if (WIN32)
         ws2_32 userenv ntdll bcrypt advapi32 crypt32 user32 kernel32 synchronization)
 endif()
 
+add_subdirectory(app)
 add_subdirectory(experiments/e1_lib_ui)
 add_subdirectory(experiments/e3_bridge)

@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+add_executable(Telezap WIN32)
+init_target(Telezap)
+
+get_filename_component(src_loc SourceFiles REALPATH)
+
+generate_styles(Telezap ${src_loc} "telezap.style" "${submodules_loc}/lib_ui/ui/colors.palette")
+
+nice_target_sources(Telezap ${src_loc}
+PRIVATE
+    main.cpp
+    core/application.cpp
+    core/application.h
+    bridge/bridge.cpp
+    bridge/bridge.h
+    ui/helpers.cpp
+    ui/helpers.h
+    dialogs/dialogs_list.cpp
+    dialogs/dialogs_list.h
+    history/history_inner.cpp
+    history/history_inner.h
+    history/history_widget.cpp
+    history/history_widget.h
+    intro/intro_widget.cpp
+    intro/intro_widget.h
+    window/main_window.cpp
+    window/main_window.h
+    telezap.style
+)
+
+target_include_directories(Telezap PRIVATE ${src_loc})
+target_precompile_headers(Telezap PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+
+target_link_libraries(Telezap
+PRIVATE
+    desktop-app::lib_ui
+    desktop-app::lib_qr
+    telezap::ffi
+)
+
+set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)
+
+if (WIN32)
+    get_target_property(_qmake Qt6::qmake IMPORTED_LOCATION)
+    get_filename_component(_qt_bin "${_qmake}" DIRECTORY)
+    add_custom_command(TARGET Telezap POST_BUILD
+        COMMAND "${_qt_bin}/windeployqt.exe" --no-translations --no-system-d3d-compiler
+                --no-opengl-sw --no-compiler-runtime "$<TARGET_FILE:Telezap>"
+        COMMENT "windeployqt Telezap"
+        VERBATIM
+    )
+endif()

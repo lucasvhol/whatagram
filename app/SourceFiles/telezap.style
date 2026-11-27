@@ -1,0 +1,124 @@
+/*
+Telezap application styles.
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Metrics adapted from Telegram Desktop (GPL-3.0-or-later):
+  Telegram/SourceFiles/dialogs/dialogs.style, ui/chat/chat.style,
+  ui/chat/chat_style.style, chat_helpers/chat_helpers.style @ 1fdd0ea.
+*/
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+// ---- window
+
+windowMinWidth: 640px;
+windowMinHeight: 480px;
+windowDefaultWidth: 1100px;
+windowDefaultHeight: 720px;
+dialogsWidth: 340px;
+dialogsMinWidth: 260px;
+
+// ---- dialogs list (tdesktop defaultDialogRow)
+
+dialogsRowHeight: 62px;
+dialogsPadding: margins(10px, 8px, 10px, 8px);
+dialogsPhotoSize: 46px;
+dialogsNameLeft: 68px;
+dialogsNameTop: 10px;
+dialogsTextTop: 34px;
+dialogsDateSkip: 5px;
+dialogsUnreadHeight: 20px;
+dialogsUnreadPadding: 5px;
+dialogsUnreadFont: font(12px semibold);
+dialogsNameFont: semiboldFont;
+dialogsDateFont: font(13px);
+dialogsTextStyle: defaultTextStyle;
+dialogsNameStyle: semiboldTextStyle;
+dialogsSendStateSkip: 20px;
+dialogsHeaderHeight: 54px;
+dialogsHeaderFont: font(15px semibold);
+dialogsSentIcon: icon {{ "dialogs/dialogs_sent", dialogsSentIconFg, point(10px, 4px) }};
+dialogsSentIconActive: icon {{ "dialogs/dialogs_sent", dialogsSentIconFgActive, point(10px, 4px) }};
+dialogsReceivedIcon: icon {{ "dialogs/dialogs_received", dialogsSentIconFg, point(5px, 4px) }};
+dialogsReceivedIconActive: icon {{ "dialogs/dialogs_received", dialogsSentIconFgActive, point(5px, 4px) }};
+dialogsSendingIcon: icon {{ "dialogs/dialogs_sending", dialogsSendingIconFg, point(8px, 4px) }};
+dialogsSendingIconActive: icon {{ "dialogs/dialogs_sending", dialogsSendingIconFgActive, point(8px, 4px) }};
+dialogsPinnedIcon: icon {{ "dialogs/dialogs_pinned", dialogsUnreadBgMuted }};
+dialogsPinnedIconActive: icon {{ "dialogs/dialogs_pinned", dialogsUnreadBgMutedActive }};
+
+// ---- history (tdesktop chat.style)
+
+historyBg: windowBgRipple; // solid placeholder until themes/wallpapers (M7)
+historyTopBarHeight: 54px;
+historyTopBarNameFont: font(15px semibold);
+historyTopBarStatusFont: font(13px);
+historyTopBarPadding: margins(16px, 8px, 16px, 8px);
+msgMaxWidth: 430px;
+msgMinWidth: 160px;
+msgPadding: margins(11px, 8px, 11px, 8px);
+msgMargin: margins(16px, 6px, 56px, 2px);
+msgMarginTopAttached: 0px;
+msgShadow: 2px;
+msgRadius: 16px;
+msgRadiusSmall: 6px;
+msgDateFont: font(13px);
+msgDateSpace: 12px;
+msgDateDelta: point(2px, 5px);
+msgNameFont: semiboldFont;
+msgNameStyle: semiboldTextStyle;
+msgTextStyle: defaultTextStyle;
+msgServiceFont: semiboldFont;
+msgServicePadding: margins(10px, 3px, 10px, 3px);
+msgServiceMargin: margins(10px, 10px, 10px, 2px);
+historyPaddingBottom: 8px;
+historyPaddingTop: 8px;
+historySentIcon: icon {{ "history_sent", historyOutIconFg, point(2px, 4px) }};
+historyReceivedIcon: icon {{ "history_received", historyOutIconFg, point(2px, 4px) }};
+historyReadIcon: icon {{ "history_received", historyOutIconFgSelected, point(2px, 4px) }};
+historySendingIcon: icon {{ "dialogs/dialogs_sending", historySendingOutIconFg, point(5px, 5px) }};
+historyBubbleTailInLeft: icon {{ "bubble_tail", msgInBg }};
+historyBubbleTailOutRight: icon {{ "bubble_tail-flip_horizontal", msgOutBg }};
+historyBubbleTailInLeftShadow: icon {{ "bubble_tail", msgInShadow }};
+historyBubbleTailOutRightShadow: icon {{ "bubble_tail-flip_horizontal", msgOutShadow }};
+
+// ---- compose area (tdesktop chat_helpers.style)
+
+historyComposeField: InputField(defaultInputField) {
+	textMargins: margins(0px, 0px, 0px, 0px);
+	textAlign: align(left);
+	textFg: historyComposeAreaFg;
+	textBg: historyComposeAreaBg;
+	heightMin: 36px;
+	heightMax: 160px;
+	placeholderFg: placeholderFg;
+	placeholderFgActive: placeholderFgActive;
+	placeholderFgError: placeholderFgActive;
+	placeholderMargins: margins(2px, 0px, 2px, 0px);
+	placeholderAlign: align(topleft);
+	placeholderScale: 0.;
+	placeholderFont: normalFont;
+	placeholderShift: -50px;
+	border: 0px;
+	borderActive: 0px;
+	duration: 100;
+}
+historyComposePadding: margins(14px, 9px, 4px, 9px);
+historySend: IconButton(defaultIconButton) {
+	width: 44px;
+	height: 46px;
+	icon: icon {{ "chat/input_send", historySendIconFg }};
+	iconOver: icon {{ "chat/input_send", historySendIconFgOver }};
+	rippleAreaPosition: point(2px, 3px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+
+// ---- intro (QR login)
+
+introQrPixel: 4px;
+introQrMaxSize: 280px;
+introQrTop: 64px;
+introTitleFont: font(20px semibold);
+introTextFont: font(14px);
+introStepSkip: 10px;
+introWidth: 420px;

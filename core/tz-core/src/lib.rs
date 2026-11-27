@@ -2,4 +2,9 @@
 //! store and sends commands. See docs/architecture.md.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub mod account;
+pub mod content;
+pub mod keystore;
 pub mod store;
+
+pub use whatsapp_rust;

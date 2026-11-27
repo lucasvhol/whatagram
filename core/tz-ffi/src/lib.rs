@@ -1,44 +1,99 @@
 //! C++ bridge for the Qt app.
 //!
 //! Shape (the ZapFast Command/Event/Waker pattern, adapted for C++):
-//! - The core runs on its own tokio runtime threads and never calls into C++
-//!   except through the *wake* callback.
+//! - The core runs on its own threads and never calls into C++ except through
+//!   the *wake* callback.
 //! - Events are queued; the first event after a drain calls `wake` once
 //!   (coalesced), and the UI thread then drains with `poll_events()`.
-//! - Everything crossing the boundary is an owned value (no borrowed Rust
-//!   data, no C++ callbacks holding Rust references).
+//! - Reads are synchronous queries against a read-only archive connection
+//!   (sub-millisecond, see docs/feasibility-m1.md E4).
+//! - Everything crossing the boundary is an owned value.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_queue::SegQueue;
+use tz_core::account::{self, Account, AccountConfig, Command, LinkState};
+use tz_core::store::{Anchor, MessageRow, Reader};
 
 #[cxx::bridge(namespace = "tz")]
 mod ffi {
-    /// One event for the UI. Kinds are numbered so the UI can switch on them;
-    /// payloads are ids, and the UI re-queries the store for what it shows.
+    /// One event for the UI. Payloads are ids; the UI re-queries the store.
     #[derive(Debug, Clone)]
     struct Event {
+        /// See `EventKind` constants in bridge.h.
         kind: u32,
         account: u32,
         chat: String,
-        id: String,
+        /// Link: state name. Typing: sender. Error: message.
+        text: String,
+        /// Link Qr: the QR payload.
+        payload: String,
+        ids: Vec<String>,
+        /// Typing: 1/0. SyncProgress: percent.
+        value: i64,
         /// Emission time on the shared monotonic clock (`monotonic_ns`).
         emitted_ns: u64,
+    }
+
+    #[derive(Debug, Clone)]
+    struct ChatDto {
+        id: String,
+        title: String,
+        kind: i64,
+        last_ts: i64,
+        unread: i64,
+        pinned: bool,
+        muted: bool,
+        last_text: String,
+        last_kind: i64,
+        last_from_me: bool,
+        last_status: i64,
+        last_sender: String,
+    }
+
+    #[derive(Debug, Clone)]
+    struct MessageDto {
+        seq: i64,
+        id: String,
+        sender: String,
+        sender_name: String,
+        from_me: bool,
+        ts: i64,
+        kind: i64,
+        text: String,
+        status: i64,
+        edited: bool,
     }
 
     extern "Rust" {
         type Core;
 
-        /// Starts the core runtime. `wake_fn(wake_ctx)` is called from a core
-        /// thread whenever events become available after a drain.
+        /// Starts the core. `wake_fn(wake_ctx)` is called from a core thread
+        /// whenever events become available after a drain.
         unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core>;
+        /// Links/opens account 1 under `data_dir` (PoC: single account).
+        fn open_account(self: &mut Core, data_dir: &str, device_name: &str, offline: bool) -> Result<()>;
         /// Drains up to `max` pending events (UI thread).
         fn poll_events(self: &Core, max: usize) -> Vec<Event>;
-        /// E3 stress source: emit `count` events at `per_second`.
+
+        fn chat_list(self: &Core, offset: i64, limit: i64) -> Result<Vec<ChatDto>>;
+        fn chat_title(self: &Core, chat: &str) -> Result<String>;
+        /// Messages older than (anchor_ts, anchor_seq), or the newest if `!has_anchor`; oldest first.
+        fn messages_before(self: &Core, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
+        fn messages_after(self: &Core, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
+        fn messages_by_id(self: &Core, chat: &str, ids: Vec<String>) -> Result<Vec<MessageDto>>;
+
+        fn send_text(self: &Core, chat: &str, text: &str);
+        fn mark_read(self: &Core, chat: &str);
+        fn set_composing(self: &Core, chat: &str, composing: bool);
+        fn load_older(self: &Core, chat: &str);
+
+        /// Bridge stress source (E3): emit `count` events at `per_second`.
         fn stress(self: &Core, count: u64, per_second: u64);
         fn events_emitted(self: &Core) -> u64;
         fn wakes_sent(self: &Core) -> u64;
@@ -49,7 +104,17 @@ mod ffi {
     }
 }
 
-use ffi::Event;
+use ffi::{ChatDto, Event, MessageDto};
+
+pub mod kind {
+    pub const LINK: u32 = 1;
+    pub const CHATS_CHANGED: u32 = 2;
+    pub const MESSAGES_CHANGED: u32 = 3;
+    pub const TYPING: u32 = 4;
+    pub const SYNC_PROGRESS: u32 = 5;
+    pub const ERROR: u32 = 6;
+    pub const STRESS: u32 = 100;
+}
 
 type WakeFn = unsafe extern "C" fn(*mut c_void);
 
@@ -87,16 +152,79 @@ struct Shared {
 }
 
 impl Shared {
-    fn emit(&self, event: Event) {
+    fn push(&self, event: Event) {
         self.queue.push(event);
         self.emitted.fetch_add(1, Ordering::Relaxed);
         self.waker.wake();
     }
 }
 
+fn event(kind: u32, account: u32) -> Event {
+    Event {
+        kind,
+        account,
+        chat: String::new(),
+        text: String::new(),
+        payload: String::new(),
+        ids: Vec::new(),
+        value: 0,
+        emitted_ns: monotonic_ns(),
+    }
+}
+
+impl account::EventSink for Shared {
+    fn emit(&self, account: u32, e: account::Event) {
+        use account::Event as A;
+        let out = match e {
+            A::Link(state) => {
+                let mut ev = event(kind::LINK, account);
+                let (name, payload) = match state {
+                    LinkState::Starting => ("starting", String::new()),
+                    LinkState::Qr(code) => ("qr", code),
+                    LinkState::Connecting => ("connecting", String::new()),
+                    LinkState::Connected => ("connected", String::new()),
+                    LinkState::Disconnected => ("disconnected", String::new()),
+                    LinkState::LoggedOut => ("logged_out", String::new()),
+                    LinkState::Failed(why) => ("failed", why),
+                };
+                ev.text = name.to_owned();
+                ev.payload = payload;
+                ev
+            }
+            A::ChatsChanged => event(kind::CHATS_CHANGED, account),
+            A::MessagesChanged { chat, ids } => {
+                let mut ev = event(kind::MESSAGES_CHANGED, account);
+                ev.chat = chat;
+                ev.ids = ids;
+                ev
+            }
+            A::Typing { chat, sender, active } => {
+                let mut ev = event(kind::TYPING, account);
+                ev.chat = chat;
+                ev.text = sender;
+                ev.value = active as i64;
+                ev
+            }
+            A::SyncProgress(p) => {
+                let mut ev = event(kind::SYNC_PROGRESS, account);
+                ev.value = p as i64;
+                ev
+            }
+            A::Error(text) => {
+                let mut ev = event(kind::ERROR, account);
+                ev.text = text;
+                ev
+            }
+        };
+        self.push(out);
+    }
+}
+
 pub struct Core {
     shared: Arc<Shared>,
-    runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    runtime: Option<tokio::runtime::Runtime>,
+    account: Option<Account>,
+    reader: Mutex<Option<Reader>>,
 }
 
 unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
@@ -115,11 +243,63 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
             waker: Waker { func, ctx: wake_ctx, pending: AtomicBool::new(false), sent: AtomicU64::new(0) },
             emitted: AtomicU64::new(0),
         }),
-        runtime: Mutex::new(Some(runtime)),
+        runtime: Some(runtime),
+        account: None,
+        reader: Mutex::new(None),
     })
 }
 
+fn message_dto(m: MessageRow) -> MessageDto {
+    MessageDto {
+        seq: m.seq,
+        id: m.id,
+        sender: m.sender,
+        sender_name: m.sender_name.unwrap_or_default(),
+        from_me: m.from_me,
+        ts: m.ts,
+        kind: m.kind,
+        text: m.text.unwrap_or_default(),
+        status: m.status,
+        edited: m.edited,
+    }
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 impl Core {
+    fn open_account(&mut self, data_dir: &str, device_name: &str, offline: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(self.account.is_none(), "account already open");
+        let runtime = self.runtime.as_ref().ok_or_else(|| anyhow::anyhow!("core is shut down"))?;
+        let dirs = account::account_dirs(&PathBuf::from(data_dir), 1);
+        let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;
+        let account = Account::start(
+            runtime.handle().clone(),
+            AccountConfig { id: 1, dirs, device_name: device_name.to_owned(), offline },
+            key,
+            self.shared.clone(),
+        )?;
+        *self.reader.lock().unwrap() = Some(account.reader()?);
+        self.account = Some(account);
+        Ok(())
+    }
+
+    fn with_reader<T>(&self, f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let guard = self.reader.lock().unwrap();
+        let reader = guard.as_ref().ok_or_else(|| anyhow::anyhow!("no account open"))?;
+        f(reader)
+    }
+
+    fn command(&self, command: Command) {
+        if let Some(account) = &self.account {
+            account.send(command);
+        }
+    }
+
     fn poll_events(&self, max: usize) -> Vec<Event> {
         // Clear before draining: an event pushed during the drain re-arms the
         // wake, so nothing can be stranded in the queue.
@@ -137,23 +317,76 @@ impl Core {
         out
     }
 
+    fn chat_list(&self, offset: i64, limit: i64) -> anyhow::Result<Vec<ChatDto>> {
+        let now = now_secs();
+        self.with_reader(|r| {
+            Ok(r.chat_list(false, offset, limit)?
+                .into_iter()
+                .map(|c| ChatDto {
+                    title: c.title.unwrap_or_default(),
+                    kind: c.chat.kind,
+                    last_ts: c.chat.last_ts,
+                    unread: c.chat.unread,
+                    pinned: c.chat.pinned != 0,
+                    muted: c.chat.muted_until > now || c.chat.muted_until < 0,
+                    last_text: c.last_text.unwrap_or_default(),
+                    last_kind: c.last_kind,
+                    last_from_me: c.last_from_me,
+                    last_status: c.last_status,
+                    last_sender: c.last_sender_name.unwrap_or_default(),
+                    id: c.chat.id,
+                })
+                .collect())
+        })
+    }
+
+    fn chat_title(&self, chat: &str) -> anyhow::Result<String> {
+        self.with_reader(|r| Ok(r.chat_title(chat)?.unwrap_or_default()))
+    }
+
+    fn messages_before(&self, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> anyhow::Result<Vec<MessageDto>> {
+        let anchor = has_anchor.then_some(Anchor { ts: anchor_ts, seq: anchor_seq });
+        self.with_reader(|r| Ok(r.messages_before(chat, anchor, limit)?.into_iter().map(message_dto).collect()))
+    }
+
+    fn messages_after(&self, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> anyhow::Result<Vec<MessageDto>> {
+        let anchor = Anchor { ts: anchor_ts, seq: anchor_seq };
+        self.with_reader(|r| Ok(r.messages_after(chat, anchor, limit)?.into_iter().map(message_dto).collect()))
+    }
+
+    fn messages_by_id(&self, chat: &str, ids: Vec<String>) -> anyhow::Result<Vec<MessageDto>> {
+        self.with_reader(|r| Ok(r.messages_by_id(chat, &ids)?.into_iter().map(message_dto).collect()))
+    }
+
+    fn send_text(&self, chat: &str, text: &str) {
+        self.command(Command::SendText { chat: chat.to_owned(), text: text.to_owned() });
+    }
+
+    fn mark_read(&self, chat: &str) {
+        self.command(Command::MarkRead { chat: chat.to_owned() });
+    }
+
+    fn set_composing(&self, chat: &str, composing: bool) {
+        self.command(Command::SetComposing { chat: chat.to_owned(), composing });
+    }
+
+    fn load_older(&self, chat: &str) {
+        self.command(Command::LoadOlder { chat: chat.to_owned() });
+    }
+
     fn stress(&self, count: u64, per_second: u64) {
         let shared = self.shared.clone();
-        let guard = self.runtime.lock().unwrap();
-        let Some(rt) = guard.as_ref() else { return };
+        let Some(rt) = self.runtime.as_ref() else { return };
         rt.spawn(async move {
             let period = Duration::from_nanos(1_000_000_000 / per_second.max(1));
             let mut tick = tokio::time::interval(period);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
             for i in 0..count {
                 tick.tick().await;
-                shared.emit(Event {
-                    kind: 1,
-                    account: 1,
-                    chat: "e3@s.whatsapp.net".to_owned(),
-                    id: format!("E3-{i}"),
-                    emitted_ns: monotonic_ns(),
-                });
+                let mut ev = event(kind::STRESS, 0);
+                ev.chat = "e3@s.whatsapp.net".to_owned();
+                ev.ids = vec![format!("E3-{i}")];
+                shared.push(ev);
             }
         });
     }
@@ -167,7 +400,11 @@ impl Core {
     }
 
     fn shutdown(&mut self) {
-        if let Some(rt) = self.runtime.lock().unwrap().take() {
+        *self.reader.lock().unwrap() = None;
+        if let Some(mut account) = self.account.take() {
+            account.shutdown();
+        }
+        if let Some(rt) = self.runtime.take() {
             rt.shutdown_timeout(Duration::from_secs(3));
         }
     }

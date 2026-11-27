@@ -5,14 +5,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Headless feasibility harness (E2): pair, sync, send and receive over whatsapp-rust"
+description = "Headless driver for the Telezap account runtime (pair, sync, send, listen)"
 
 [dependencies]
-whatsapp-rust = { workspace = true }
+tz-core = { path = "../tz-core" }
 tokio = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 qrcode = { version = "0.14", default-features = false }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"

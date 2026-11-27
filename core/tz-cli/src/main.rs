@@ -1,50 +1,26 @@
-//! tz-cli: feasibility harness E2 for Telezap.
+//! tz-cli: headless driver for Telezap's account runtime (feasibility E2 and
+//! a smoke-test tool afterwards). It runs the same `tz_core::account` code as
+//! the app and uses the same data folder and archive key, so linking here
+//! also links the app. Never run it while the app is running: two clients
+//! with the same device keys disconnect each other.
 //!
-//! Verifies on Windows (MSVC, stable Rust) that whatsapp-rust can:
-//!   1. pair as a companion device by QR,
-//!   2. receive the initial history sync,
-//!   3. send a text and get the server ack,
-//!   4. receive live messages,
-//!   5. reconnect from the persisted session without re-pairing.
-//!
-//! Privacy: by default it prints counts, timings and redacted identifiers only.
-//! Pass `--show` to print chat names and message text (only to your terminal).
+//! Privacy: prints counts, timings and hashed ids by default. `--show` prints
+//! names and message text (to your terminal only).
 //!
 //! Usage:
-//!   tz-cli [--data DIR] [--show] pair            # QR, then wait for first history sync
-//!   tz-cli [--data DIR] [--show] chats           # list chats saved from history sync (offline)
-//!   tz-cli [--data DIR] [--show] listen [SECS]   # connect, log events (default 60 s)
-//!   tz-cli [--data DIR] send <jid> <text...>     # connect, send, wait for ack
+//!   tz-cli [--data DIR] [--show] pair            # QR, then wait for history sync to settle
+//!   tz-cli [--data DIR] [--show] chats           # chat list from the local archive (offline)
+//!   tz-cli [--data DIR] [--show] listen [SECS]   # connect and log events (default 60 s)
+//!   tz-cli [--data DIR] send <jid> <text...>     # send, wait for server ack / delivery
+// SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
-use whatsapp_rust::prelude::*;
-use whatsapp_rust::wacore::history_sync::HistorySyncStream;
-use whatsapp_rust::wacore::proto_helpers::MessageExt;
-use whatsapp_rust::wacore::store::DevicePropsOverride;
-use whatsapp_rust::waproto::whatsapp as wa;
-
-const MAX_DECOMPRESSED: u64 = 256 * 1024 * 1024;
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct ChatSummary {
-    id: String,
-    name: Option<String>,
-    last_ts: u64,
-    unread: u32,
-    messages_seen: usize,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-struct ChatsFile {
-    chats: BTreeMap<String, ChatSummary>,
-}
+use anyhow::{Context, Result, bail};
+use tz_core::account::{self, Account, AccountConfig, Command, Event, EventSink, LinkState};
+use tz_core::store::status;
 
 struct Opts {
     data: PathBuf,
@@ -57,6 +33,11 @@ enum Cmd {
     Chats,
     Listen(u64),
     Send { jid: String, text: String },
+}
+
+fn default_data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
+    base.join("Telezap")
 }
 
 fn parse_args() -> Result<Opts> {
@@ -93,12 +74,7 @@ fn parse_args() -> Result<Opts> {
     Ok(Opts { data, show, cmd })
 }
 
-fn default_data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
-    base.join("Telezap-dev").join("tz-cli")
-}
-
-/// Stable short tag for an identifier, so logs can correlate without exposing it.
+/// Stable short tag for an identifier, so logs correlate without exposing it.
 fn tag(s: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in s.bytes() {
@@ -109,44 +85,12 @@ fn tag(s: &str) -> String {
     format!("{:08x}@{kind}", h as u32)
 }
 
-struct Ctx {
-    show: bool,
-    start: Instant,
-    chats_path: PathBuf,
-    chats: Mutex<ChatsFile>,
-    tx: mpsc::UnboundedSender<Signal>,
-}
+struct Sink(mpsc::Sender<(Instant, Event)>);
 
-#[derive(Debug)]
-enum Signal {
-    Connected,
-    Paired,
-    HistoryChunk,
-    LoggedOut,
-    Ack(String, Option<String>),
-    Fatal(String),
-}
-
-impl Ctx {
-    fn t(&self) -> String {
-        format!("[{:>7.3}s]", self.start.elapsed().as_secs_f64())
+impl EventSink for Sink {
+    fn emit(&self, _account: u32, event: Event) {
+        let _ = self.0.send((Instant::now(), event));
     }
-    fn id(&self, s: &str) -> String {
-        if self.show { s.to_string() } else { tag(s) }
-    }
-    fn save_chats(&self) {
-        let chats = self.chats.lock().unwrap();
-        if let Ok(json) = serde_json::to_vec_pretty(&*chats) {
-            let tmp = self.chats_path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.chats_path);
-            }
-        }
-    }
-}
-
-fn load_chats(path: &Path) -> ChatsFile {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 fn render_qr(code: &str) {
@@ -164,307 +108,177 @@ fn render_qr(code: &str) {
     }
 }
 
-async fn handle_event(ctx: Arc<Ctx>, event: Arc<Event>) {
-    match &*event {
-        Event::PairingQrCode(qr) => {
-            println!("{} Scan with WhatsApp > Linked devices > Link a device (valid {:?}):", ctx.t(), qr.timeout);
-            render_qr(&qr.code);
-        }
-        Event::PairingQrCodesExhausted(_) => {
-            let _ = ctx.tx.send(Signal::Fatal("QR codes exhausted; run `pair` again".into()));
-        }
-        Event::PairSuccess(_) => {
-            println!("{} PAIR SUCCESS", ctx.t());
-            let _ = ctx.tx.send(Signal::Paired);
-        }
-        Event::PairError(e) => {
-            let _ = ctx.tx.send(Signal::Fatal(format!("pair error: {e:?}")));
-        }
-        Event::Connected(_) => {
-            println!("{} CONNECTED", ctx.t());
-            let _ = ctx.tx.send(Signal::Connected);
-        }
-        Event::Disconnected(d) => println!("{} disconnected: {:?}", ctx.t(), d.reason),
-        Event::LoggedOut(_) => {
-            println!("{} LOGGED OUT", ctx.t());
-            let _ = ctx.tx.send(Signal::LoggedOut);
-        }
-        Event::StreamReplaced(_) => {
-            let _ = ctx.tx.send(Signal::Fatal("stream replaced: another client uses these keys".into()));
-        }
-        Event::TemporaryBan(b) => {
-            let _ = ctx.tx.send(Signal::Fatal(format!("temporary ban: {b:?}")));
-        }
-        Event::ClientOutdated(_) => {
-            let _ = ctx.tx.send(Signal::Fatal("client outdated".into()));
-        }
-        Event::HistorySync(lazy) => {
-            let started = Instant::now();
-            let sync_type = lazy.sync_type();
-            let progress = lazy.progress();
-            let compressed = lazy.compressed_bytes().clone();
-            // Parse off the async runtime: chunks can be tens of MB inflated.
-            let parsed = tokio::task::spawn_blocking(move || -> Result<Vec<wa::Conversation>> {
-                let mut stream = HistorySyncStream::new(&compressed, MAX_DECOMPRESSED);
-                let mut out = Vec::new();
-                while let Some(c) = stream.next_conversation().map_err(|e| anyhow!("{e}"))? {
-                    out.push(c);
-                }
-                Ok(out)
-            })
-            .await;
-            let convs = match parsed {
-                Ok(Ok(c)) => c,
-                Ok(Err(e)) => {
-                    eprintln!("{} history parse error: {e}", ctx.t());
-                    return;
-                }
-                Err(e) => {
-                    eprintln!("{} history task error: {e}", ctx.t());
-                    return;
-                }
-            };
-            let mut msgs = 0usize;
-            {
-                let mut chats = ctx.chats.lock().unwrap();
-                for c in &convs {
-                    msgs += c.messages.len();
-                    let entry = chats.chats.entry(c.id.clone()).or_insert_with(|| ChatSummary {
-                        id: c.id.clone(),
-                        ..Default::default()
-                    });
-                    if c.name.is_some() {
-                        entry.name = c.name.clone();
-                    }
-                    let ts = c.conversation_timestamp.or(c.last_msg_timestamp).unwrap_or(0);
-                    entry.last_ts = entry.last_ts.max(ts);
-                    if let Some(u) = c.unread_count {
-                        entry.unread = u;
-                    }
-                    entry.messages_seen += c.messages.len();
-                }
-            }
-            ctx.save_chats();
-            println!(
-                "{} history sync type={sync_type} progress={progress:?}: {} conversations, {msgs} messages, parsed in {:?}",
-                ctx.t(),
-                convs.len(),
-                started.elapsed()
-            );
-            let _ = ctx.tx.send(Signal::HistoryChunk);
-        }
-        Event::OfflineSyncCompleted(_) => println!("{} offline sync completed", ctx.t()),
-        Event::Messages(batch) => {
-            for m in batch.messages.iter() {
-                let src = &m.info.source;
-                let text = m.message.text_content().map(str::to_owned);
-                {
-                    let mut chats = ctx.chats.lock().unwrap();
-                    let chat = src.chat.to_string();
-                    let entry = chats.chats.entry(chat.clone()).or_insert_with(|| ChatSummary {
-                        id: chat,
-                        ..Default::default()
-                    });
-                    entry.last_ts = entry.last_ts.max(m.info.timestamp.as_secs().max(0) as u64);
-                    entry.messages_seen += 1;
-                }
-                let body = match (&text, ctx.show) {
-                    (Some(t), true) => t.clone(),
-                    (Some(t), false) => format!("<text {} chars>", t.chars().count()),
-                    (None, _) => "<non-text>".into(),
-                };
-                println!(
-                    "{} MSG chat={} from={} me={} id={} : {body}",
-                    ctx.t(),
-                    ctx.id(&src.chat.to_string()),
-                    ctx.id(&src.sender.to_string()),
-                    src.is_from_me,
-                    m.info.id
-                );
-            }
-            ctx.save_chats();
-        }
-        Event::Receipt(r) => println!(
-            "{} receipt {:?} chat={} ids={}",
-            ctx.t(),
-            r.r#type,
-            ctx.id(&r.source.chat.to_string()),
-            r.message_ids.len()
-        ),
-        Event::ChatPresence(p) => println!(
-            "{} chat presence chat={} {:?}",
-            ctx.t(),
-            ctx.id(&p.source.chat.to_string()),
-            p.state
-        ),
-        Event::Presence(p) => println!("{} presence {} {:?}", ctx.t(), ctx.id(&p.from.to_string()), p.status),
-        Event::ServerAck(a) => {
-            let _ = ctx.tx.send(Signal::Ack(a.id.clone(), a.error.clone()));
-        }
-        Event::UndecryptableMessage(_) => println!("{} undecryptable message", ctx.t()),
-        _ => {}
-    }
-}
-
-#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,tz_core=info")).init();
     let opts = parse_args()?;
-    std::fs::create_dir_all(&opts.data).with_context(|| format!("create {}", opts.data.display()))?;
-    let chats_path = opts.data.join("chats.json");
+    let start = Instant::now();
+    let t = |at: Instant| format!("[{:>7.3}s]", at.duration_since(start).as_secs_f64());
+    let id = |s: &str| if opts.show { s.to_owned() } else { tag(s) };
+
+    let dirs = account::account_dirs(&opts.data, 1);
+    let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;
 
     if let Cmd::Chats = opts.cmd {
-        let file = load_chats(&chats_path);
-        let mut v: Vec<_> = file.chats.values().collect();
-        v.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
-        println!("{} chats", v.len());
-        for c in v.iter().take(40) {
-            let name = if opts.show { c.name.clone().unwrap_or_default() } else { String::new() };
-            let id = if opts.show { c.id.clone() } else { tag(&c.id) };
-            println!("  {id:<40} ts={:<11} unread={:<4} msgs={:<5} {name}", c.last_ts, c.unread, c.messages_seen);
+        // Opening the writer creates/migrates the archive if needed.
+        std::fs::create_dir_all(&dirs.root)?;
+        drop(tz_core::store::Store::open(&dirs.archive_db(), &key)?);
+        let reader = tz_core::store::Reader::open(&dirs.archive_db(), &key)?;
+        let list = reader.chat_list(false, 0, 40)?;
+        println!("{} chats shown (newest first)", list.len());
+        for c in list {
+            let title = if opts.show { c.title.clone().unwrap_or_default() } else { String::new() };
+            println!(
+                "  {:<26} unread={:<4} msgs={:<6} last_ts={:<11} {title}",
+                id(&c.chat.id),
+                c.chat.unread,
+                reader.message_count(&c.chat.id)?,
+                c.chat.last_ts
+            );
         }
         return Ok(());
     }
 
-    let start = Instant::now();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let ctx = Arc::new(Ctx {
-        show: opts.show,
-        start,
-        chats_path: chats_path.clone(),
-        chats: Mutex::new(load_chats(&chats_path)),
-        tx,
-    });
-
-    let session_db = opts.data.join("session.db");
-    let fresh = !session_db.exists();
-    let store = SqliteStore::open(session_db.to_str().context("non-UTF-8 data path")?)
-        .await
-        .map_err(|e| anyhow!("open session store: {e}"))?;
-    println!("{} store open ({}) in {:?}", ctx.t(), if fresh { "new" } else { "existing" }, start.elapsed());
-
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let (tx, rx) = mpsc::channel();
     let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
-    let ectx = ctx.clone();
-    let bot = Bot::builder()
-        .with_backend(store)
-        .with_device_props(
-            DevicePropsOverride::new()
-                .with_os(format!("Telezap ({host})"))
-                .with_platform_type(wa::device_props::PlatformType::DESKTOP),
-        )
-        .on_event(move |event, _client| {
-            let ctx = ectx.clone();
-            async move { handle_event(ctx, event).await }
-        })
-        .build()
-        .await
-        .map_err(|e| anyhow!("build bot: {e}"))?;
-    let handle = bot.spawn();
-    let client = handle.client();
+    let mut account = Account::start(
+        runtime.handle().clone(),
+        AccountConfig { id: 1, dirs: dirs.clone(), device_name: format!("Telezap ({host})"), offline: false },
+        key,
+        Arc::new(Sink(tx)),
+    )?;
+    let reader = account.reader()?;
+    println!("{} archive open, runtime started", t(Instant::now()));
 
-    let result = drive(&opts, &ctx, &client, &mut rx).await;
-    ctx.save_chats();
-    let report = handle.shutdown().await;
-    log::info!("shutdown: {report:?}");
-    result
-}
+    let mut connected_at = None;
+    let mut chats_changed = 0usize;
+    let mut message_events = 0usize;
+    let mut sent_id: Option<(String, String, Instant)> = None;
+    let deadline = Instant::now()
+        + match opts.cmd {
+            Cmd::Pair => Duration::from_secs(300),
+            Cmd::Listen(s) => Duration::from_secs(s),
+            _ => Duration::from_secs(60),
+        };
+    let mut last_activity = Instant::now();
+    let mut paired = false;
 
-async fn drive(
-    opts: &Opts,
-    ctx: &Arc<Ctx>,
-    client: &Arc<Client>,
-    rx: &mut mpsc::UnboundedReceiver<Signal>,
-) -> Result<()> {
-    match &opts.cmd {
-        Cmd::Chats => unreachable!(),
-        Cmd::Pair => {
-            // Wait (up to 3 min) for pairing, then until history sync goes quiet for 20 s.
-            let mut paired = false;
-            let mut chunks = 0usize;
-            let deadline = Instant::now() + Duration::from_secs(180);
-            loop {
-                let quiet = if paired { Duration::from_secs(20) } else { Duration::from_secs(5) };
-                match tokio::time::timeout(quiet, rx.recv()).await {
-                    Ok(Some(Signal::Paired)) => paired = true,
-                    Ok(Some(Signal::Connected)) => {}
-                    Ok(Some(Signal::HistoryChunk)) => chunks += 1,
-                    Ok(Some(Signal::Fatal(e))) => bail!(e),
-                    Ok(Some(Signal::LoggedOut)) => bail!("logged out"),
-                    Ok(Some(Signal::Ack(..))) => {}
-                    Ok(None) => bail!("event channel closed"),
-                    Err(_) if paired && chunks > 0 => break,
-                    Err(_) if Instant::now() > deadline => bail!("timed out waiting for pairing/history"),
-                    Err(_) => {}
-                }
-            }
-            let n = ctx.chats.lock().unwrap().chats.len();
-            println!("{} done: {chunks} history chunks, {n} chats saved to chats.json", ctx.t());
-            Ok(())
-        }
-        Cmd::Listen(secs) => {
-            let until = Instant::now() + Duration::from_secs(*secs);
-            loop {
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    break;
-                }
-                match tokio::time::timeout(left, rx.recv()).await {
-                    Ok(Some(Signal::Fatal(e))) => bail!(e),
-                    Ok(Some(Signal::LoggedOut)) => bail!("logged out"),
-                    Ok(Some(_)) => {}
-                    Ok(None) => bail!("event channel closed"),
-                    Err(_) => break,
-                }
-            }
-            Ok(())
-        }
-        Cmd::Send { jid, text } => {
-            wait_connected(ctx, rx).await?;
-            let to: Jid = jid.parse().map_err(|e| anyhow!("bad jid: {e:?}"))?;
-            let mut message = wa::Message::default();
-            message.conversation = Some(text.clone());
-            let sent_at = Instant::now();
-            let res = client
-                .send(SendRequest::new(&to, message))
-                .await
-                .map_err(|e| anyhow!("send failed: {e}"))?;
-            let id = res.message_id.to_string();
-            println!("{} send() returned id={id} in {:?}", ctx.t(), sent_at.elapsed());
-            let deadline = Instant::now() + Duration::from_secs(15);
-            loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                match tokio::time::timeout(left, rx.recv()).await {
-                    Ok(Some(Signal::Ack(ack, err))) if ack == id => {
-                        if let Some(code) = err {
-                            bail!("server nacked message: {code}");
-                        }
-                        println!("{} SERVER ACK after {:?}", ctx.t(), sent_at.elapsed());
-                        return Ok(());
+    let result: Result<()> = loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break match opts.cmd {
+                Cmd::Pair => {
+                    if paired {
+                        Ok(())
+                    } else {
+                        Err(anyhow::anyhow!("timed out waiting for pairing"))
                     }
-                    Ok(Some(Signal::Fatal(e))) => bail!(e),
-                    Ok(Some(_)) => {}
-                    Ok(None) => bail!("event channel closed"),
-                    Err(_) => bail!("no server ack within 15 s"),
+                }
+                Cmd::Send { .. } => Err(anyhow::anyhow!("no server ack within the time limit")),
+                _ => Ok(()),
+            };
+        }
+        // Pair: stop 20 s after history sync activity settles.
+        if matches!(opts.cmd, Cmd::Pair) && connected_at.is_some() && now.duration_since(last_activity) > Duration::from_secs(20) {
+            break Ok(());
+        }
+        let (at, event) = match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(x) => x,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Err(anyhow::anyhow!("account stopped")),
+        };
+        match event {
+            Event::Link(LinkState::Qr(code)) => {
+                if matches!(opts.cmd, Cmd::Pair) {
+                    println!("{} Scan with WhatsApp > Linked devices > Link a device:", t(at));
+                    render_qr(&code);
+                } else {
+                    break Err(anyhow::anyhow!("not linked; run `tz-cli pair` first"));
                 }
             }
-        }
-    }
-}
-
-async fn wait_connected(ctx: &Arc<Ctx>, rx: &mut mpsc::UnboundedReceiver<Signal>) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(45);
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match tokio::time::timeout(left, rx.recv()).await {
-            Ok(Some(Signal::Connected)) => {
-                println!("{} ready", ctx.t());
-                return Ok(());
+            Event::Link(LinkState::Connected) => {
+                connected_at.get_or_insert(at);
+                last_activity = at;
+                println!("{} CONNECTED", t(at));
+                if let Cmd::Send { jid, text } = &opts.cmd
+                    && sent_id.is_none()
+                {
+                    account.send(Command::SendText { chat: jid.clone(), text: text.clone() });
+                    sent_id = Some((jid.clone(), String::new(), Instant::now()));
+                }
             }
-            Ok(Some(Signal::Fatal(e))) => bail!(e),
-            Ok(Some(Signal::LoggedOut)) => bail!("logged out; run `pair`"),
-            Ok(Some(_)) => {}
-            Ok(None) => bail!("event channel closed"),
-            Err(_) => bail!("not connected within 45 s (not paired? run `pair`)"),
+            Event::Link(LinkState::Connecting) => {
+                paired = true;
+                println!("{} PAIRED, connecting", t(at));
+            }
+            Event::Link(LinkState::Failed(why)) => break Err(anyhow::anyhow!("link failed: {why}")),
+            Event::Link(LinkState::LoggedOut) => break Err(anyhow::anyhow!("logged out")),
+            Event::Link(state) => println!("{} link: {state:?}", t(at)),
+            Event::ChatsChanged => chats_changed += 1,
+            Event::SyncProgress(p) => {
+                last_activity = at;
+                println!("{} history sync {p}%", t(at));
+            }
+            Event::MessagesChanged { chat, ids } => {
+                last_activity = at;
+                message_events += 1;
+                if let Some((send_chat, sid, sent_at)) = &mut sent_id
+                    && *send_chat == chat
+                {
+                    for row in reader.messages_by_id(&chat, &ids)? {
+                        if !row.from_me {
+                            continue;
+                        }
+                        if sid.is_empty() {
+                            *sid = row.id.clone();
+                        }
+                        if row.id == *sid {
+                            println!("{} own message {} status={} after {:?}", t(at), id(&row.id), row.status, sent_at.elapsed());
+                            if row.status == status::FAILED {
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(row) = reader.messages_by_id(&chat, std::slice::from_ref(sid))?.first()
+                        && row.status >= status::SENT
+                    {
+                        println!("{} SERVER ACK after {:?}", t(at), sent_at.elapsed());
+                        break Ok(());
+                    }
+                } else if !ids.is_empty() && matches!(opts.cmd, Cmd::Listen(_)) {
+                    for row in reader.messages_by_id(&chat, &ids)? {
+                        let body = match (&row.text, opts.show) {
+                            (Some(text), true) => text.clone(),
+                            (Some(text), false) => format!("<{} chars>", text.chars().count()),
+                            (None, _) => format!("<kind {}>", row.kind),
+                        };
+                        println!(
+                            "{} MSG chat={} from={} me={} status={} : {body}",
+                            t(at),
+                            id(&chat),
+                            id(&row.sender),
+                            row.from_me,
+                            row.status
+                        );
+                    }
+                }
+            }
+            Event::Typing { chat, active, .. } => println!("{} typing chat={} active={active}", t(at), id(&chat)),
+            Event::Error(e) => println!("{} error: {e}", t(at)),
         }
-    }
+    };
+
+    let list = reader.chat_list(false, 0, 100_000)?;
+    let total_msgs: i64 = list.iter().map(|c| reader.message_count(&c.chat.id).unwrap_or(0)).sum();
+    println!(
+        "{} summary: connected_after={:?} chats={} messages={} chat_events={} message_events={}",
+        t(Instant::now()),
+        connected_at.map(|c| c.duration_since(start)),
+        list.len(),
+        total_msgs,
+        chats_changed,
+        message_events
+    );
+    account.shutdown();
+    result
 }

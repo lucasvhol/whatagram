@@ -13,6 +13,14 @@ anyhow = { workspace = true }
 # bundled-sqlcipher here makes the one bundled SQLite build SQLCipher.
 rusqlite = { version = "0.43", features = ["bundled-sqlcipher"] }
 zeroize = "1"
+whatsapp-rust = { workspace = true }
+tokio = { workspace = true }
+log = { workspace = true }
+getrandom = "0.3"
+keyring-core = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1.1", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

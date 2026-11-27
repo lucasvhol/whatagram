@@ -10,7 +10,7 @@ it is marked as a target. Each was a single run, not averaged across runs.
 | Experiment | Question | Result |
 |---|---|---|
 | E1 | Do tdesktop's lib_ui/lib_base/lib_rpl/lib_crl/codegen/lib_qr build and run on stock shared Qt 6 with MSVC? | **Go** (needs 5 integration fixes, below) |
-| E2 | Does whatsapp-rust pair, sync, send, receive and resume on Windows? | **Build: go.** Runtime: **pending**. Needs a real account scan (`tz-cli`) |
+| E2 | Does whatsapp-rust pair, sync, send, receive and resume on Windows? | **Build: go.** Connect + QR issue: **go.** Pair/sync/send/resume: **pending a real account scan** |
 | E3 | Can a tokio core deliver events into the Qt main thread through cxx without blocking or loss? | **Go** |
 | E4 | Can SQLCipher-encrypted paging serve the UI under concurrent writes within budget? | **Go** |
 
@@ -50,7 +50,8 @@ Results (`e1_lib_ui --scale N --auto DIR`, RelWithDebInfo; 5,000 virtualized tex
 - **Library:** whatsapp-rust `d602a69` (upstream main, 2026-11-26), features `sqlite-storage(-bundled)`, `tokio-transport`, `tokio-native`, `ureq-client`.
 - **Build: verified.** It builds with **stable** Rust 1.100 on MSVC; nightly is not required at this commit. First full build took 3 min 53 s.
 - **Harness:** `core/tz-cli` (`pair`, `chats`, `listen`, `send`). It prints counts, timings and hashed ids only; message text and names appear only with `--show`.
-- **Runtime: not yet verified.** It needs a person to scan a QR code with a real (preferably secondary) account. Steps:
+- **Runtime, partly verified (2026-11-27):** the app connects to WhatsApp from Windows and receives server-issued pairing QR codes, and the rendered code decodes (see `docs/poc-m2.md`).
+- **Still unverified:** pairing, sync, send/receive and resume need a person to scan with a real (preferably secondary) account. Steps:
   `cargo run -q -p tz-cli -- pair` → `chats` → `listen 60` (restart without QR) → `send <jid> <text>`.
 
 ## E3: C++ ↔ Rust bridge

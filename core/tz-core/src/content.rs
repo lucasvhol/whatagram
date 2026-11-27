@@ -1,0 +1,163 @@
+//! Turns a WhatsApp `Message` protobuf into what the UI shows: a kind and a
+//! text (body, caption, or nothing), plus the protocol actions that modify
+//! other messages (edit, revoke) instead of being messages themselves.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use whatsapp_rust::wacore::proto_helpers::MessageExt;
+use whatsapp_rust::waproto::whatsapp as wa;
+
+/// Content kinds stored in `messages.kind` and shown by the UI.
+pub mod kind {
+    pub const TEXT: i64 = 0;
+    pub const IMAGE: i64 = 1;
+    pub const VIDEO: i64 = 2;
+    pub const VOICE: i64 = 3;
+    pub const AUDIO: i64 = 4;
+    pub const DOCUMENT: i64 = 5;
+    pub const STICKER: i64 = 6;
+    pub const LOCATION: i64 = 7;
+    pub const CONTACT: i64 = 8;
+    pub const POLL: i64 = 9;
+    pub const REVOKED: i64 = 10;
+    pub const UNSUPPORTED: i64 = 11;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Classified {
+    /// A message to store and show.
+    Show { kind: i64, text: Option<String> },
+    /// Replaces the text of an earlier message.
+    Edit { target_id: String, text: String },
+    /// Deletes an earlier message for everyone.
+    Revoke { target_id: String },
+    /// Not shown in the timeline (reactions, key distribution, receipts in
+    /// message form, app-state keys…). Reactions arrive in M4.
+    Ignore,
+}
+
+fn non_empty(s: &Option<String>) -> Option<String> {
+    s.as_ref().filter(|s| !s.trim().is_empty()).cloned()
+}
+
+pub fn classify(message: &wa::Message) -> Classified {
+    let base = message.get_base_message();
+
+    if let Some(protocol) = base.protocol_message.as_option() {
+        use wa::message::protocol_message::Type;
+        let target = protocol.key.as_option().and_then(|k| k.id.clone());
+        return match (protocol.r#type, target) {
+            (Some(Type::REVOKE), Some(target_id)) => Classified::Revoke { target_id },
+            (Some(Type::MESSAGE_EDIT), Some(target_id)) => {
+                match protocol.edited_message.as_option().and_then(|m| m.text_content().map(str::to_owned)) {
+                    Some(text) => Classified::Edit { target_id, text },
+                    None => Classified::Ignore,
+                }
+            }
+            _ => Classified::Ignore,
+        };
+    }
+    if base.reaction_message.as_option().is_some()
+        || base.sender_key_distribution_message.as_option().is_some() && base.text_content().is_none()
+    {
+        return Classified::Ignore;
+    }
+    if let Some(text) = base.text_content() {
+        return Classified::Show { kind: kind::TEXT, text: Some(text.to_owned()) };
+    }
+    if let Some(m) = base.image_message.as_option() {
+        return Classified::Show { kind: kind::IMAGE, text: non_empty(&m.caption) };
+    }
+    if let Some(m) = base.video_message.as_option().or(base.ptv_message.as_option()) {
+        return Classified::Show { kind: kind::VIDEO, text: non_empty(&m.caption) };
+    }
+    if let Some(m) = base.audio_message.as_option() {
+        let k = if m.ptt.unwrap_or(false) { kind::VOICE } else { kind::AUDIO };
+        return Classified::Show { kind: k, text: None };
+    }
+    if let Some(m) = base.document_message.as_option() {
+        let text = non_empty(&m.caption).or_else(|| non_empty(&m.file_name));
+        return Classified::Show { kind: kind::DOCUMENT, text };
+    }
+    if base.sticker_message.as_option().is_some() {
+        return Classified::Show { kind: kind::STICKER, text: None };
+    }
+    if let Some(m) = base.location_message.as_option() {
+        return Classified::Show { kind: kind::LOCATION, text: non_empty(&m.name) };
+    }
+    if base.live_location_message.as_option().is_some() {
+        return Classified::Show { kind: kind::LOCATION, text: None };
+    }
+    if let Some(m) = base.contact_message.as_option() {
+        return Classified::Show { kind: kind::CONTACT, text: non_empty(&m.display_name) };
+    }
+    if let Some(m) = base
+        .poll_creation_message
+        .as_option()
+        .or(base.poll_creation_message_v2.as_option())
+        .or(base.poll_creation_message_v3.as_option())
+    {
+        return Classified::Show { kind: kind::POLL, text: non_empty(&m.name) };
+    }
+    if base.sender_key_distribution_message.as_option().is_some()
+        || base.message_context_info.as_option().is_some() && is_effectively_empty(base)
+    {
+        return Classified::Ignore;
+    }
+    Classified::Show { kind: kind::UNSUPPORTED, text: None }
+}
+
+/// True for envelopes that carry only metadata (no user-visible payload).
+fn is_effectively_empty(m: &wa::Message) -> bool {
+    let mut probe = m.clone();
+    probe.message_context_info = Default::default();
+    probe == wa::Message::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_and_extended_text() {
+        let mut m = wa::Message::default();
+        m.conversation = Some("hi".into());
+        assert_eq!(classify(&m), Classified::Show { kind: kind::TEXT, text: Some("hi".into()) });
+
+        let mut ext = wa::message::ExtendedTextMessage::default();
+        ext.text = Some("link https://example.com".into());
+        let mut m = wa::Message::default();
+        m.extended_text_message = ext.into();
+        assert!(matches!(classify(&m), Classified::Show { kind: kind::TEXT, .. }));
+    }
+
+    #[test]
+    fn revoke_and_edit() {
+        let mut key = wa::MessageKey::default();
+        key.id = Some("ABC".into());
+        let mut p = wa::message::ProtocolMessage::default();
+        p.r#type = Some(wa::message::protocol_message::Type::REVOKE);
+        p.key = key.clone().into();
+        let mut m = wa::Message::default();
+        m.protocol_message = p.into();
+        assert_eq!(classify(&m), Classified::Revoke { target_id: "ABC".into() });
+
+        let mut edited = wa::Message::default();
+        edited.conversation = Some("new".into());
+        let mut p = wa::message::ProtocolMessage::default();
+        p.r#type = Some(wa::message::protocol_message::Type::MESSAGE_EDIT);
+        p.key = key.into();
+        p.edited_message = edited.into();
+        let mut m = wa::Message::default();
+        m.protocol_message = p.into();
+        assert_eq!(classify(&m), Classified::Edit { target_id: "ABC".into(), text: "new".into() });
+    }
+
+    #[test]
+    fn image_caption() {
+        let mut img = wa::message::ImageMessage::default();
+        img.caption = Some("look".into());
+        let mut m = wa::Message::default();
+        m.image_message = img.into();
+        assert_eq!(classify(&m), Classified::Show { kind: kind::IMAGE, text: Some("look".into()) });
+    }
+}
