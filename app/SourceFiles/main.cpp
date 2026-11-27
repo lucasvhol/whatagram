@@ -74,6 +74,11 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--view-media"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(1000, &window, [&window, id = args[i + 1]] { window.debugViewMedia(id); });
 	}
+	if (const auto i = args.indexOf(u"--send-files"_q); i > 0 && i + 1 < args.size()) {
+		QTimer::singleShot(1000, &window, [&window, paths = args[i + 1].split(u';')] {
+			window.debugSendFiles(paths);
+		});
+	}
 	if (args.contains(u"--archive"_q)) {
 		QTimer::singleShot(800, &window, [&window] { window.debugShowArchive(); });
 	}

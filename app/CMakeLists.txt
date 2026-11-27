@@ -19,6 +19,8 @@ PRIVATE
     ui/system_emoji.h
     dialogs/dialogs_list.cpp
     dialogs/dialogs_list.h
+    history/send_files_box.cpp
+    history/send_files_box.h
     history/send_files.cpp
     history/send_files.h
     history/emoji_panel.cpp

@@ -297,6 +297,20 @@ forwardSearchField: InputField(defaultInputField) {
 	heightMin: 34px;
 }
 
+// ---- send files box (tdesktop SendFilesBox, reduced)
+
+sendFilesWidth: 400px;
+sendFilesPreviewMax: 300px;
+sendFilesPadding: margins(18px, 0px, 18px, 14px);
+sendFilesTitleHeight: 56px;
+sendFilesRowHeight: 44px;
+sendFilesIconSize: 36px;
+sendFilesButtonSkip: 8px;
+sendFilesCaption: InputField(defaultInputField) {
+	heightMin: 34px;
+	heightMax: 120px;
+}
+
 // ---- intro (QR login)
 
 introQrPixel: 4px;

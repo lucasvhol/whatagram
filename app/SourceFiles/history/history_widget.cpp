@@ -4,6 +4,8 @@
 #include "history/history_inner.h"
 #include "history/emoji_panel.h"
 #include "history/send_files.h"
+#include "history/send_files_box.h"
+#include <QtCore/QMimeData>
 #include <QtWidgets/QFileDialog>
 #include "ui/widgets/inner_dropdown.h"
 #include "ui/helpers.h"
@@ -196,6 +198,18 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _barCancel(this, st::historyReplyCancel) {
 	_barCancel->hide();
 	_attachButton->setClickedCallback([=] { chooseFiles(); });
+	setAcceptDrops(true);
+	// Ctrl+V of an image or of copied files opens the send box (tdesktop).
+	_field->setMimeDataHook([=](not_null<const QMimeData*> data, Ui::InputField::MimeAction action) {
+		auto files = filesFromMime(data.get());
+		if (files.empty()) {
+			return false;
+		}
+		if (action == Ui::InputField::MimeAction::Insert) {
+			showSendFiles(std::move(files));
+		}
+		return true;
+	});
 	_barCancel->setClickedCallback([=] { cancelReplyOrEdit(); });
 	_field->cancelled() | rpl::on_next([=] { cancelReplyOrEdit(); }, lifetime());
 	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
@@ -235,6 +249,10 @@ void Widget::debugShowMenuForLast() {
 		const auto center = mapToGlobal(QPoint(width() / 2, height() / 2));
 		showMessageMenu(last.front(), center);
 	}
+}
+
+void Widget::debugSendFiles(const QStringList &paths) {
+	showSendFiles(PendingFromPaths(paths));
 }
 
 void Widget::debugReplyToLast() {
@@ -388,13 +406,71 @@ void Widget::chooseFiles() {
 		return;
 	}
 	const auto paths = QFileDialog::getOpenFileNames(this, u"Choose Files"_q);
-	// For now photos go compressed, the field's text becomes the first
-	// item's caption, and there is no confirmation box yet.
-	auto caption = _field->getLastText().trimmed();
+	showSendFiles(PendingFromPaths(paths));
+}
+
+std::vector<PendingFile> Widget::filesFromMime(const QMimeData *data) const {
+	auto paths = QStringList();
+	if (data->hasUrls()) {
+		for (const auto &url : data->urls()) {
+			if (url.isLocalFile()) {
+				paths.push_back(url.toLocalFile());
+			}
+		}
+	}
+	if (!paths.isEmpty()) {
+		return PendingFromPaths(paths);
+	}
+	if (data->hasImage()) {
+		const auto image = qvariant_cast<QImage>(data->imageData());
+		if (!image.isNull()) {
+			return { PendingFile{ .image = image } };
+		}
+	}
+	return {};
+}
+
+void Widget::dragEnterEvent(QDragEnterEvent *e) {
+	if (!_chat.isEmpty() && !filesFromMime(e->mimeData()).empty()) {
+		e->acceptProposedAction();
+	}
+}
+
+void Widget::dropEvent(QDropEvent *e) {
+	auto files = filesFromMime(e->mimeData());
+	if (!files.empty()) {
+		e->acceptProposedAction();
+		showSendFiles(std::move(files));
+	}
+}
+
+void Widget::showSendFiles(std::vector<PendingFile> files) {
+	if (files.empty() || _chat.isEmpty()) {
+		return;
+	}
+	const auto box = Ui::CreateChild<SendFilesBox>(
+		window(),
+		std::move(files),
+		_editing.isEmpty() ? _field->getLastText().trimmed() : QString());
+	const auto chat = _chat;
+	box->confirmed() | rpl::on_next([=](SendFilesResult result) {
+		if (_chat != chat) {
+			return; // the chat changed under the box
+		}
+		sendFiles(box->files(), result.caption, result.compress);
+		if (_editing.isEmpty()) {
+			_field->clear();
+		}
+		cancelReplyOrEdit();
+		_field->setFocus();
+	}, box->lifetime());
+}
+
+void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress) {
 	auto first = true;
-	for (const auto &file : PendingFromPaths(paths)) {
+	for (const auto &file : files) {
 		auto error = QString();
-		auto media = Prepare(file, true, &error);
+		auto media = Prepare(file, compress, &error);
 		if (!error.isEmpty() || media.bytes.isEmpty()) {
 			Ui::Toast::Show(window(), error.isEmpty() ? u"Could not read the file."_q : error);
 			continue;
@@ -404,10 +480,6 @@ void Widget::chooseFiles() {
 		}
 		_core->sendMedia(_chat, media, first ? _replyTo : QString());
 		first = false;
-	}
-	if (!first) {
-		_field->clear();
-		cancelReplyOrEdit();
 	}
 }
 

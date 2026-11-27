@@ -2,6 +2,7 @@
 #pragma once
 
 #include "bridge/bridge.h"
+#include "history/send_files.h"
 #include "ui/rp_widget.h"
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
@@ -47,9 +48,12 @@ public:
 	// Debug: the context menu of the newest message, at its bubble.
 	void debugShowMenuForLast();
 	void debugReplyToLast();
+	void debugSendFiles(const QStringList &paths);
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
+	void dragEnterEvent(QDragEnterEvent *e) override;
+	void dropEvent(QDropEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 
 private:
@@ -73,6 +77,10 @@ private:
 	void jumpToMessage(const QString &id);
 	void openMedia(const QString &id);
 	void chooseFiles();
+	void showSendFiles(std::vector<PendingFile> files);
+	void sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress);
+	// Files or an image in dragged/pasted data, if any.
+	[[nodiscard]] std::vector<PendingFile> filesFromMime(const QMimeData *data) const;
 	void toggleVoice(const QString &id);
 	void stopVoice();
 	void updatePlayback();
