@@ -31,6 +31,7 @@ public:
 	explicit MainWindow(not_null<Bridge::Core*> core);
 
 	void openChat(const QString &chat);
+	void debugShowEmojiPanel();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;

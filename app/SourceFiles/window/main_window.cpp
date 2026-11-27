@@ -142,6 +142,10 @@ void MainWindow::openChat(const QString &chat) {
 	updateGeometries();
 }
 
+void MainWindow::debugShowEmojiPanel() {
+	_history->showEmojiPanel();
+}
+
 void MainWindow::resizeEvent(QResizeEvent *e) {
 	updateGeometries();
 }

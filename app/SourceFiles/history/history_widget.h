@@ -12,11 +12,13 @@ namespace Ui {
 class ElasticScroll;
 class InputField;
 class IconButton;
+class InnerDropdown;
 } // namespace Ui
 
 namespace History {
 
 class Inner;
+class EmojiPanel;
 
 // Top bar + message list + compose area for the open chat.
 class Widget final : public Ui::RpWidget {
@@ -31,6 +33,7 @@ public:
 	void presence(const Bridge::Presence &update);
 	// The connection dropped: presence and typing are no longer known.
 	void connectionLost();
+	void showEmojiPanel();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -46,6 +49,8 @@ private:
 	void scrollToBottom();
 	void updatePresenceText();
 	void repaintTopBar();
+	void setupEmojiPanel();
+	void updateEmojiPanelGeometry();
 
 	const not_null<Bridge::Core*> _core;
 	QString _chat;
@@ -66,6 +71,10 @@ private:
 	QPointer<Inner> _inner;
 	object_ptr<Ui::InputField> _field;
 	object_ptr<Ui::IconButton> _sendButton;
+	object_ptr<Ui::IconButton> _emojiButton;
+	object_ptr<Ui::InnerDropdown> _emojiDropdown = { nullptr };
+	QPointer<EmojiPanel> _emojiPanel;
+	QTimer _emojiHideCheck;
 	int _composeHeight = 0;
 };
 

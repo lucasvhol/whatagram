@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/application.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
+#include <QtCore/QFile>
+
+#include <cstdio>
+#include <memory>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QDebug>
 
@@ -51,7 +56,28 @@ void BaseIntegration::logMessageDebug(const QString &message) {
 }
 
 void BaseIntegration::logMessage(const QString &message) {
-	qInfo().noquote() << message;
+	// lib_base/lib_ui messages, including assertion failures right before
+	// the crash they cause. qInfo() reaches only an attached debugger in a
+	// GUI app, so write them to stderr and <data>/logs/app.log.
+	const auto line = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)
+		+ u' ' + message + u'\n';
+	const auto utf8 = line.toUtf8();
+	std::fwrite(utf8.constData(), 1, size_t(utf8.size()), stderr);
+	std::fflush(stderr);
+	static auto file = [] {
+		const auto dir = DataDir() + u"/logs"_q;
+		QDir().mkpath(dir);
+		auto result = std::make_unique<QFile>(dir + u"/app.log"_q);
+		if (result->size() > 4 * 1024 * 1024) {
+			static_cast<void>(result->remove());
+		}
+		static_cast<void>(result->open(QIODevice::WriteOnly | QIODevice::Append));
+		return result;
+	}();
+	if (file->isOpen()) {
+		file->write(utf8);
+		file->flush();
+	}
 }
 
 void UiIntegration::postponeCall(FnMut<void()> &&callable) {

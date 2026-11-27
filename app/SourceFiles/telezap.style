@@ -113,6 +113,70 @@ historySend: IconButton(defaultIconButton) {
 	ripple: defaultRippleAnimationBgOver;
 }
 
+historyEmoji: IconButton(historySend) {
+	width: 40px;
+	icon: icon {{ "chat/input_smile_face", historyComposeIconFg }};
+	iconOver: icon {{ "chat/input_smile_face", historyComposeIconFgOver }};
+	rippleAreaPosition: point(0px, 3px);
+}
+
+// ---- emoji panel (tdesktop chat_helpers.style: emojiPan*)
+
+emojiPanColumns: 8;
+emojiPanCell: 42px;
+emojiPanSidePadding: 10px;
+emojiPanHeight: 344px;
+emojiPanHeaderHeight: 30px;
+emojiPanHeaderFont: font(13px semibold);
+emojiPanHeaderTop: 12px;
+emojiPanHoverRadius: 6px;
+emojiPanTabsHeight: 44px;
+emojiPanDropdown: InnerDropdown(defaultInnerDropdown) {
+	padding: margins(10px, 10px, 10px, 10px);
+	scrollPadding: margins(0px, 0px, 0px, 0px);
+	bg: emojiPanBg;
+}
+emojiPanTab: IconButton(defaultIconButton) {
+	width: 42px;
+	height: 44px;
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(3px, 4px);
+	rippleAreaSize: 36px;
+	ripple: defaultRippleAnimationBgOver;
+}
+emojiPanTabRecent: IconButton(emojiPanTab) {
+	icon: icon {{ "emoji/emoji_recent", emojiIconFg }};
+	iconOver: icon {{ "emoji/emoji_recent", windowActiveTextFg }};
+}
+emojiPanTabPeople: IconButton(emojiPanTab) {
+	icon: icon {{ "emoji/emoji_smile", emojiIconFg }};
+	iconOver: icon {{ "emoji/emoji_smile", windowActiveTextFg }};
+}
+emojiPanTabNature: IconButton(emojiPanTab) {
+	icon: icon {{ "emoji/emoji_nature", emojiIconFg }};
+	iconOver: icon {{ "emoji/emoji_nature", windowActiveTextFg }};
+}
+emojiPanTabFood: IconButton(emojiPanTab) {
+	icon: icon {{ "emoji/emoji_food", emojiIconFg }};
+	iconOver: icon {{ "emoji/emoji_food", windowActiveTextFg }};
+}
+emojiPanTabActivity: IconButton(emojiPanTab) {
+	icon: icon {{ "emoji/emoji_activities", emojiIconFg }};
+	iconOver: icon {{ "emoji/emoji_activities", windowActiveTextFg }};
+}
+emojiPanTabTravel: IconButton(emojiPanTab) {
+	icon: icon {{ "emoji/emoji_travel", emojiIconFg }};
+	iconOver: icon {{ "emoji/emoji_travel", windowActiveTextFg }};
+}
+emojiPanTabObjects: IconButton(emojiPanTab) {
+	icon: icon {{ "emoji/emoji_objects", emojiIconFg }};
+	iconOver: icon {{ "emoji/emoji_objects", windowActiveTextFg }};
+}
+emojiPanTabSymbols: IconButton(emojiPanTab) {
+	icon: icon {{ "emoji/emoji_love", emojiIconFg }};
+	iconOver: icon {{ "emoji/emoji_love", windowActiveTextFg }};
+}
+
 // ---- intro (QR login)
 
 introQrPixel: 4px;

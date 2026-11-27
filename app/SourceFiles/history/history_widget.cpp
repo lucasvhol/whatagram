@@ -2,6 +2,8 @@
 #include "history/history_widget.h"
 
 #include "history/history_inner.h"
+#include "history/emoji_panel.h"
+#include "ui/widgets/inner_dropdown.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/widgets/elastic_scroll.h"
@@ -61,7 +63,8 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	st::historyComposeField,
 	Ui::InputField::Mode::MultiLine,
 	rpl::single(u"Write a message..."_q))
-, _sendButton(this, st::historySend) {
+, _sendButton(this, st::historySend)
+, _emojiButton(this, st::historyEmoji) {
 	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
 	_field->submits() | rpl::on_next([=] { send(); }, lifetime());
 	_field->changes() | rpl::on_next([=] { composingChanged(); }, lifetime());
@@ -85,7 +88,72 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	});
 
 	_scroll->scrolls() | rpl::on_next([=] { checkLoadOlder(); }, lifetime());
+	setupEmojiPanel();
 	hide();
+}
+
+void Widget::setupEmojiPanel() {
+	// Created last: the dropdown must stack above the message list.
+	_emojiDropdown.create(this, st::emojiPanDropdown);
+	_emojiDropdown->setOrigin(Ui::PanelAnimation::Origin::BottomRight);
+	_emojiPanel = _emojiDropdown->setOwnedWidget(
+		object_ptr<EmojiPanel>(_emojiDropdown.data()));
+	// InnerDropdown sizes its content to its own width, which starts at 0.
+	const auto &padding = st::emojiPanDropdown.padding;
+	_emojiDropdown->resizeToWidth(
+		EmojiPanel::NaturalWidth() + padding.left() + padding.right());
+	_emojiDropdown->hide();
+	_emojiPanel->chosen() | rpl::on_next([=](EmojiPtr emoji) {
+		auto cursor = _field->textCursor();
+		Ui::InsertEmojiAtCursor(cursor, emoji);
+		_field->setTextCursor(cursor);
+		RememberEmoji(emoji);
+	}, lifetime());
+
+	// tdesktop: hovering the button opens the panel; it closes once the
+	// mouse has left both. Clicking toggles it.
+	_emojiButton->setClickedCallback([=] {
+		if (_emojiDropdown->isHidden() || _emojiDropdown->isHiding()) {
+			showEmojiPanel();
+		} else {
+			_emojiDropdown->hideAnimated();
+		}
+	});
+	_emojiButton->events() | rpl::on_next([=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::Enter) {
+			showEmojiPanel();
+		} else if (e->type() == QEvent::Leave) {
+			_emojiHideCheck.start(300);
+		}
+	}, lifetime());
+	_emojiHideCheck.setSingleShot(true);
+	connect(&_emojiHideCheck, &QTimer::timeout, [=] {
+		if (!_emojiDropdown->underMouse() && !_emojiButton->underMouse()) {
+			_emojiDropdown->hideAnimated();
+		}
+	});
+}
+
+void Widget::showEmojiPanel() {
+	if (!_emojiDropdown->isHidden() && !_emojiDropdown->isHiding()) {
+		return;
+	}
+	_emojiPanel->refreshRecent();
+	updateEmojiPanelGeometry();
+	_emojiDropdown->raise();
+	_emojiDropdown->showAnimated(Ui::PanelAnimation::Origin::BottomRight);
+}
+
+void Widget::updateEmojiPanelGeometry() {
+	if (!_emojiDropdown) {
+		return;
+	}
+	// Bottom-right corner over the emoji button; the dropdown's padding is
+	// its shadow, so overlap by it.
+	const auto &padding = st::emojiPanDropdown.padding;
+	_emojiDropdown->move(
+		width() - _emojiDropdown->width() + padding.right() - _sendButton->width() / 2,
+		height() - _composeHeight - _emojiDropdown->height() + padding.bottom());
 }
 
 QString Widget::chat() const {
@@ -279,12 +347,16 @@ void Widget::resizeEvent(QResizeEvent *e) {
 void Widget::updateControlsGeometry() {
 	const auto &padding = st::historyComposePadding;
 	const auto sendWidth = _sendButton->width();
-	_field->resizeToWidth(width() - padding.left() - padding.right() - sendWidth);
+	const auto emojiWidth = _emojiButton->width();
+	_field->resizeToWidth(
+		width() - padding.left() - padding.right() - sendWidth - emojiWidth);
 	_composeHeight = std::max(
 		_field->height() + padding.top() + padding.bottom(),
 		_sendButton->height());
 	_field->moveToLeft(padding.left(), height() - _composeHeight + padding.top());
 	_sendButton->moveToRight(0, height() - _sendButton->height());
+	_emojiButton->moveToRight(sendWidth, height() - _emojiButton->height());
+	updateEmojiPanelGeometry();
 
 	const auto top = st::historyTopBarHeight;
 	const auto wasAtBottom = _inner && atBottom();

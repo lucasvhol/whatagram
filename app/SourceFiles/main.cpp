@@ -71,6 +71,9 @@ int main(int argc, char *argv[]) {
 			});
 		}
 	}
+	if (args.contains(u"--emoji-panel"_q)) {
+		QTimer::singleShot(1200, &window, [&window] { window.debugShowEmojiPanel(); });
+	}
 	if (const auto i = args.indexOf(u"--screenshot"_q); i > 0 && i + 1 < args.size()) {
 		const auto path = args[i + 1];
 		const auto delay = (i + 2 < args.size()) ? args[i + 2].toInt() : 4000;
