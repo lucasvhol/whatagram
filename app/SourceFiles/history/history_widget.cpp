@@ -109,6 +109,10 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	}
 	_loadingOlder = _storeExhausted = _askedPhone = false;
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), group));
+	// ElasticScroll shows the widget only when it reparents it; ours is
+	// created already parented, and a child created under a visible parent
+	// stays hidden (the second chat opened showed an empty, black area).
+	_inner->show();
 	updateControlsGeometry();
 	_inner->setMessages(_core->messagesBefore(chat, std::nullopt, kPage));
 	show();

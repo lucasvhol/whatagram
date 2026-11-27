@@ -62,8 +62,14 @@ int main(int argc, char *argv[]) {
 	// Debug aid: --screenshot FILE [MS] grabs the window after MS (default
 	// 4000) milliseconds and quits.
 	const auto args = app.arguments();
+	// --open-chat A[,B,…]: opens each in turn, 400 ms apart (switching).
 	if (const auto i = args.indexOf(u"--open-chat"_q); i > 0 && i + 1 < args.size()) {
-		window.openChat(args[i + 1]);
+		const auto chats = args[i + 1].split(u',', Qt::SkipEmptyParts);
+		for (auto k = 0; k != chats.size(); ++k) {
+			QTimer::singleShot(k * 400, &window, [&window, chat = chats[k]] {
+				window.openChat(chat);
+			});
+		}
 	}
 	if (const auto i = args.indexOf(u"--screenshot"_q); i > 0 && i + 1 < args.size()) {
 		const auto path = args[i + 1];
