@@ -570,6 +570,32 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_searchButton->hide();
 	_searchBar->hide();
 	_restrictBar->hide();
+	_floatingDate.create(this);
+	_floatingDate->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_floatingDate->hide();
+	_floatingDate->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(_floatingDate.data());
+		auto hq = PainterHighQualityEnabler(p);
+		p.setOpacity(_floatingDateAnimation.value(_floatingDateShown ? 1. : 0.));
+		const auto font = st::msgServiceFont;
+		const auto h = _floatingDate->height();
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::msgServiceBg);
+		p.drawRoundedRect(_floatingDate->rect(), h / 2., h / 2.);
+		p.setFont(font);
+		p.setPen(st::msgServiceFg);
+		p.drawText(_floatingDate->rect(), Qt::AlignCenter, _floatingDateText);
+	}, _floatingDate->lifetime());
+	_floatingDateHide.setSingleShot(true);
+	connect(&_floatingDateHide, &QTimer::timeout, [=] {
+		_floatingDateShown = false;
+		_floatingDateAnimation.start([=] {
+			_floatingDate->update();
+			if (!_floatingDateAnimation.animating() && !_floatingDateShown) {
+				_floatingDate->hide();
+			}
+		}, 1., 0., 220);
+	});
 	_restrictBar->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(_restrictBar.data());
 		p.fillRect(_restrictBar->rect(), st::historyComposeAreaBg);
@@ -742,6 +768,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		if (_inner) {
 			_inner->update(); // keep the wallpaper fixed
 		}
+		updateFloatingDate();
 		checkLoadOlder();
 		checkLoadNewer();
 		updateToDown();
@@ -1375,7 +1402,10 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 }
 
 int Widget::replyBarHeight() const {
-	return (_replyTo.isEmpty() && _editing.isEmpty()) ? 0 : st::historyReplyHeight;
+	const auto full = _replyBarShown ? st::historyReplyHeight : 0;
+	return _replyBarAnimation.animating()
+		? int(std::round(_replyBarAnimation.value(full)))
+		: full;
 }
 
 int Widget::previewBarHeight() const {
@@ -1423,10 +1453,24 @@ void Widget::checkLinkPreview() {
 void Widget::setBar(bool edit, const QString &id, const QString &title, const QString &text) {
 	_replyTo = edit ? QString() : id;
 	_editing = edit ? id : QString();
-	_barTitle = title;
-	_barText = text;
-	_barText.replace(u'\n', u' ');
+	if (!id.isEmpty()) {
+		// Closing keeps the old text on the bar while it slides away.
+		_barTitle = title;
+		_barText = text;
+		_barText.replace(u'\n', u' ');
+	}
 	_barCancel->setVisible(!id.isEmpty());
+	const auto shown = !id.isEmpty();
+	if (_replyBarShown != shown) {
+		const auto from = replyBarHeight();
+		_replyBarShown = shown;
+		if (isVisible()) {
+			_replyBarAnimation.start([=] {
+				updateControlsGeometry();
+				update();
+			}, from, shown ? st::historyReplyHeight : 0, 160, anim::easeOutCirc);
+		}
+	}
 	updateSendButton(); // editing shows the send arrow
 	updateControlsGeometry();
 	update();
@@ -2173,6 +2217,10 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_chat = chat;
 	_title = title;
 	_group = group;
+	_chatShownAt = crl::now();
+	_floatingDateHide.stop();
+	_floatingDateShown = false;
+	_floatingDate->hide();
 	_typingText.clear();
 	_typingExpire.stop();
 	_presence.reset();
@@ -2250,6 +2298,43 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 
 bool Widget::atBottom() const {
 	return _scroll->scrollTop() >= _scroll->scrollTopMax() - 4;
+}
+
+void Widget::updateFloatingDate() {
+	if (!_inner || _chat.isEmpty() || _scroll->scrollTop() <= 0) {
+		return;
+	} else if (crl::now() - _chatShownAt < 700) {
+		return; // opening a chat scrolls it; that is not the user
+	}
+	const auto text = _inner->dayTitleAt(_scroll->scrollTop() + st::msgServiceMargin.top());
+	if (text.isEmpty()) {
+		return;
+	}
+	if (_floatingDateText != text) {
+		_floatingDateText = text;
+		const auto font = st::msgServiceFont;
+		const auto &padding = st::msgServicePadding;
+		_floatingDate->resize(
+			font->width(text) + padding.left() + padding.right(),
+			font->height + padding.top() + padding.bottom());
+	}
+	_floatingDate->move((width() - _floatingDate->width()) / 2, _scroll->y() + st::msgServiceMargin.top());
+	// The day's own chip is right there: let it show instead.
+	const auto top = _scroll->scrollTop();
+	if (_inner->dateChipWithin(top - 4, top + _floatingDate->height() + st::msgServiceMargin.top() + 4)) {
+		_floatingDateShown = false;
+		_floatingDateAnimation.stop();
+		_floatingDate->hide();
+		return;
+	}
+	if (!_floatingDateShown) {
+		_floatingDateShown = true;
+		_floatingDate->show();
+		_floatingDate->raise();
+		_floatingDateAnimation.start([=] { _floatingDate->update(); }, 0., 1., 150);
+	}
+	_floatingDate->update();
+	_floatingDateHide.start(1200);
 }
 
 void Widget::animatedScrollTo(int top) {
@@ -2728,8 +2813,12 @@ void Widget::paintEvent(QPaintEvent *e) {
 		p.drawText(left, composeTop + bar - 6 - st::historyReplyTextFont->descent,
 			st::historyReplyTextFont->elided(_linkPreview->description.isEmpty() ? _linkPreview->site : _linkPreview->description, available));
 	}
-	if (const auto bar = replyBarHeight()) {
-		const auto replyTop = composeTop + previewBarHeight();
+	if (const auto shownBar = replyBarHeight()) {
+		// Laid out at full height, clipped to what is open of it.
+		const auto bar = st::historyReplyHeight;
+		const auto replyTop = composeTop + previewBarHeight() - (bar - shownBar);
+		p.save();
+		p.setClipRect(0, composeTop + previewBarHeight(), width(), shownBar);
 		// tdesktop's reply/edit bar: icon, accent line, title and text.
 		const auto &icon = _editing.isEmpty() ? st::historyReplyIcon : st::historyEditIcon;
 		icon.paint(
@@ -2748,6 +2837,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 		p.setPen(st::windowFg);
 		p.drawText(left, replyTop + bar - 6 - st::historyReplyTextFont->descent,
 			st::historyReplyTextFont->elided(_barText, available));
+		p.restore();
 	}
 }
 

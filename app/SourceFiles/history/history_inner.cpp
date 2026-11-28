@@ -716,7 +716,18 @@ void Inner::layoutItem(Item &item, int width) const {
 		// Room for a readable preview.
 		content = std::max(content, std::min(st::msgWebPageMinWidth, maxContent));
 	}
-	item.contentWidth = std::min(std::max(content, 1), maxContent);
+	// Photos, videos and albums fill the bubble (tdesktop): the bubble is
+	// as wide as the media, a caption wraps to that width.
+	item.bleed = item.visual && !item.sticker && !item.poll && !mediaSize.isEmpty();
+	if (item.bleed) {
+		content = std::max(mediaSize.width() - padding.left() - padding.right(), 1);
+		if (hasText) {
+			item.textHeight = item.text.countHeight(content);
+			const auto lines = item.text.countLineWidths(content);
+			item.infoOwnLine = !lines.empty() && (lines.back() + info > content);
+		}
+	}
+	item.contentWidth = item.bleed ? content : std::min(std::max(content, 1), maxContent);
 
 	// Reaction pills wrap inside the content width; the time goes on the
 	// last row when it fits, else on its own line.
@@ -740,7 +751,11 @@ void Inner::layoutItem(Item &item, int width) const {
 	}
 
 	item.bubbleWidth = item.contentWidth + padding.left() + padding.right();
-	auto y = padding.top();
+	const auto headerless = !item.showName
+		&& !item.message.forwarded
+		&& !hasQuote
+		&& item.label.isEmpty();
+	auto y = (item.bleed && headerless) ? 0 : padding.top();
 	if (item.showName) {
 		y += st::msgNameFont->height;
 	}
@@ -759,6 +774,17 @@ void Inner::layoutItem(Item &item, int width) const {
 		y += item.textHeight + st::msgMediaSkip;
 		item.mediaRect = QRect(QPoint(padding.left(), y), mediaSize);
 		y += mediaSize.height() - item.textHeight;
+	} else if (item.bleed) {
+		if (!headerless) {
+			y += st::msgMediaSkip;
+		}
+		item.mediaRect = QRect(QPoint(0, y), QSize(item.bubbleWidth, mediaSize.height()));
+		for (auto &cell : item.albumRects) {
+			cell.translate(item.mediaRect.topLeft());
+		}
+		item.mediaAtTop = headerless;
+		item.mediaAtBottom = !hasText && item.pills.empty() && !item.message.preview;
+		y += mediaSize.height() + (item.mediaAtBottom ? 0 : padding.top());
 	} else if (!mediaSize.isEmpty()) {
 		item.mediaRect = QRect(QPoint(padding.left(), y), mediaSize);
 		for (auto &cell : item.albumRects) {
@@ -788,7 +814,7 @@ void Inner::layoutItem(Item &item, int width) const {
 	if (needsInfoLine) {
 		y += st::msgDateFont->height;
 	}
-	item.bubbleHeight = y + padding.bottom();
+	item.bubbleHeight = y + ((item.bleed && item.mediaAtBottom) ? 0 : padding.bottom());
 	const auto topMargin = (item.attachedTop && !item.unreadBar) ? st::msgMarginTopAttached : st::msgMargin.top();
 	const auto bar = item.unreadBar ? (st::historyUnreadBarHeight + st::historyUnreadBarMargin) : 0;
 	item.bubbleTop = (item.showDate ? dateHeight() : 0) + bar + topMargin;
@@ -976,6 +1002,27 @@ void Inner::autoScrollTick() {
 	}
 }
 
+QString Inner::dayTitleAt(int y) const {
+	const auto i = ranges::upper_bound(_items, y, std::less<>(), [](const Item &item) {
+		return item.top + item.height;
+	});
+	return (i == end(_items)) ? QString() : Ui::Telezap::DayTitle(i->message.ts);
+}
+
+bool Inner::dateChipWithin(int from, int till) const {
+	for (const auto &item : _items) {
+		if (item.top > till) {
+			break;
+		} else if (item.showDate) {
+			const auto top = item.top + st::msgServiceMargin.top();
+			if (top < till && top + dateHeight() > from) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 void Inner::paintDate(QPainter &p, const Item &item) const {
 	const auto text = Ui::Telezap::DayTitle(item.message.ts);
 	const auto font = st::msgServiceFont;
@@ -1073,11 +1120,13 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	// Bubble with shadow; the last bubble of a group gets a tail.
 	const auto large = qreal(st::msgRadius);
 	const auto small = qreal(st::msgRadiusSmall);
-	const auto tail = !item.attachedBottom;
+	// Media to the bubble's bottom edge: no tail, rounded (tdesktop).
+	const auto tail = !item.attachedBottom && !(item.bleed && item.mediaAtBottom);
+	const auto tailSide = item.attachedBottom ? small : large;
 	const auto tl = (!out && item.attachedTop) ? small : large;
 	const auto tr = (out && item.attachedTop) ? small : large;
-	const auto bl = !out ? (tail ? 0. : small) : large;
-	const auto br = out ? (tail ? 0. : small) : large;
+	const auto bl = !out ? (tail ? 0. : tailSide) : large;
+	const auto br = out ? (tail ? 0. : tailSide) : large;
 	const auto highlight = [&] {
 		if (item.message.id != _highlighted) {
 			return 0.;
@@ -1137,8 +1186,20 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 		y += st::msgServiceFont->height;
 	}
 	if (item.visual) {
-		paintMedia(p, item, rect);
-		y += item.mediaRect.height() + (item.text.isEmpty() ? 0 : st::msgMediaSkip);
+		auto clip = QPainterPath();
+		if (item.bleed) {
+			// The bubble's own corners where the media meets its edge.
+			clip = BubblePath(
+				QRectF(item.mediaRect.translated(rect.topLeft())),
+				item.mediaAtTop ? tl : 0.,
+				item.mediaAtTop ? tr : 0.,
+				item.mediaAtBottom ? br : 0.,
+				item.mediaAtBottom ? bl : 0.);
+		}
+		paintMedia(p, item, rect, clip);
+		y = item.bleed
+			? (top + item.mediaRect.y() + item.mediaRect.height() + (item.mediaAtBottom ? 0 : padding.top()))
+			: (y + item.mediaRect.height() + (item.text.isEmpty() ? 0 : st::msgMediaSkip));
 	} else if (item.file) {
 		paintFile(p, item, rect);
 		y += item.mediaRect.height();
@@ -1223,24 +1284,34 @@ void Inner::requestDownload(const Item &item) const {
 	}
 }
 
-void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble) const {
+void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble, const QPainterPath &clip) const {
 	if (item.album.size() > 1) {
-		// The grid, clipped to one rounded box.
+		// The grid, clipped to one outline; square cells inside.
 		const auto outer = item.mediaRect.translated(bubble.topLeft());
-		auto path = QPainterPath();
-		path.addRoundedRect(outer, st::msgMediaRadius, st::msgMediaRadius);
+		auto path = clip;
+		if (path.isEmpty()) {
+			path.addRoundedRect(outer, st::msgMediaRadius, st::msgMediaRadius);
+		}
+		auto square = QPainterPath();
 		p.save();
 		p.setClipPath(path);
 		for (auto k = 0; k != int(item.albumRects.size()); ++k) {
-			paintVisual(p, _items[item.album[k]], item.albumRects[k].translated(bubble.topLeft()));
+			const auto cell = item.albumRects[k].translated(bubble.topLeft());
+			square = QPainterPath();
+			square.addRect(cell);
+			paintVisual(p, _items[item.album[k]], cell, &square);
 		}
 		p.restore();
 		return;
 	}
-	paintVisual(p, item, item.mediaRect.translated(bubble.topLeft()));
+	paintVisual(
+		p,
+		item,
+		item.mediaRect.translated(bubble.topLeft()),
+		clip.isEmpty() ? nullptr : &clip);
 }
 
-void Inner::paintVisual(QPainter &p, const Item &item, QRect rect) const {
+void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainterPath *clip) const {
 	const auto &media = *item.message.media;
 	const auto auto_download = Window::AutoDownload::Allowed(media.kind, media.size, _group);
 	if (media.cached && item.full.isNull() && !item.fullTried && _mediaLoader) {
@@ -1270,10 +1341,14 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect) const {
 
 	auto hq = PainterHighQualityEnabler(p);
 	auto path = QPainterPath();
-	path.addRoundedRect(rect, st::msgMediaRadius, st::msgMediaRadius);
+	if (clip) {
+		path = *clip;
+	} else {
+		path.addRoundedRect(rect, st::msgMediaRadius, st::msgMediaRadius);
+	}
 	if (!item.sticker) {
 		p.save();
-		p.setClipPath(path);
+		p.setClipPath(path, Qt::IntersectClip);
 	}
 	if (!item.full.isNull()) {
 		const auto size = item.full.size() / item.full.devicePixelRatio();

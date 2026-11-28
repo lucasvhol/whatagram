@@ -89,6 +89,11 @@ public:
 	[[nodiscard]] std::optional<int> bubbleTop(const QString &id) const;
 	// Briefly tints a message (after jumping to it).
 	void highlight(const QString &id);
+	// The day of the message at this height ("November 26"), for the
+	// floating date while scrolling.
+	[[nodiscard]] QString dayTitleAt(int y) const;
+	// Whether a day's own date chip is drawn within [from, till).
+	[[nodiscard]] bool dateChipWithin(int from, int till) const;
 
 	// Replaces all items.
 	void setMessages(std::vector<Bridge::Message> messages);
@@ -126,6 +131,11 @@ private:
 		QRect rect; // relative to the bubble
 	};
 	struct Item {
+		// tdesktop: photos and videos fill the bubble to its edges; the
+		// media's corners follow the bubble's where it touches them.
+		bool bleed = false;
+		bool mediaAtTop = false;
+		bool mediaAtBottom = false;
 		Bridge::Message message;
 		Ui::Text::String text;
 		QString label; // media kind label, drawn above the text
@@ -184,9 +194,10 @@ private:
 	[[nodiscard]] QRect bubbleRect(const Item &item) const;
 	void paintQuote(QPainter &p, const Item &item, QRect bubble) const;
 	void paintReactions(QPainter &p, const Item &item, QRect bubble) const;
-	void paintMedia(QPainter &p, const Item &item, QRect bubble) const;
+	void paintMedia(QPainter &p, const Item &item, QRect bubble, const QPainterPath &clip) const;
 	// One photo / video / sticker into `rect` (absolute).
-	void paintVisual(QPainter &p, const Item &item, QRect rect) const;
+	// `clip`: the media's outline (null: rounded by msgMediaRadius).
+	void paintVisual(QPainter &p, const Item &item, QRect rect, const QPainterPath *clip = nullptr) const;
 	void paintFile(QPainter &p, const Item &item, QRect bubble) const;
 	void paintCard(QPainter &p, const Item &item, QRect bubble) const;
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;

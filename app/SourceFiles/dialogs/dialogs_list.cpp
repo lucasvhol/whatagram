@@ -41,6 +41,36 @@ void List::refresh() {
 	update();
 }
 
+void List::typing(const Bridge::Typing &data) {
+	if (data.active) {
+		auto who = QString();
+		if (data.chat.endsWith(u"@g.us"_q)) {
+			const auto name = _core->chatTitle(data.sender);
+			who = (name.isEmpty() ? Ui::Telezap::FallbackTitle(data.sender) : name).section(u' ', 0, 0);
+		}
+		_typing[data.chat] = { who, crl::now() + 6000 };
+		if (!_typingAnimation.animating()) {
+			_typingAnimation.init([=](crl::time now) {
+				std::erase_if(_typing, [&](const auto &pair) { return pair.second.second < now; });
+				update();
+				return !_typing.empty();
+			});
+			_typingAnimation.start();
+		}
+	} else {
+		_typing.erase(data.chat);
+	}
+	update();
+}
+
+QString List::typingText(const QString &chat) const {
+	const auto i = _typing.find(chat);
+	if (i == _typing.end()) {
+		return QString();
+	}
+	return i->second.first.isEmpty() ? u"typing"_q : (i->second.first + u" is typing"_q);
+}
+
 QString List::neighbour(const QString &id, int delta) const {
 	if (_chats.empty()) {
 		return QString();
@@ -380,6 +410,30 @@ void List::paintRow(
 		const auto x = textRight - icon.width() - ((textRight == right) ? 0 : st::dialogsMuteIconSkip);
 		icon.paint(p, x, top + st::dialogsTextTop + (st::dialogsDateFont->height - icon.height()) / 2, w);
 		textRight = x - st::dialogsUnreadPadding;
+	}
+
+	// Typing (tdesktop): in the active color, with running dots.
+	if (const auto typing = typingText(chat.id); !typing.isEmpty()) {
+		const auto baseline = top + st::dialogsTextTop + st::dialogsDateFont->ascent;
+		p.setFont(st::dialogsDateFont);
+		p.setPen(active ? st::dialogsTextFgActive : st::windowActiveTextFg);
+		const auto shown = st::dialogsDateFont->elided(typing, textRight - left - 18);
+		p.drawText(left, baseline, shown);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		const auto color = (active ? st::dialogsTextFgActive : st::windowActiveTextFg)->c;
+		const auto phase = (crl::now() % 1200) / 1200.;
+		const auto x = left + st::dialogsDateFont->width(shown) + 4;
+		const auto y = baseline - st::dialogsDateFont->ascent / 3.;
+		for (auto i = 0; i != 3; ++i) {
+			const auto t = phase - i * 0.15;
+			const auto wave = std::max(0., std::sin((t - std::floor(t)) * M_PI * 2));
+			auto c = color;
+			c.setAlphaF(0.3 + 0.7 * wave);
+			p.setBrush(c);
+			p.drawEllipse(QPointF(x + i * 5., y - wave * 1.5), 1.6, 1.6);
+		}
+		return;
 	}
 
 	// Last message preview.

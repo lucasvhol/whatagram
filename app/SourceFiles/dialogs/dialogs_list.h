@@ -10,6 +10,7 @@
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/ripple_animation.h"
+#include "ui/effects/animations.h"
 
 #include <QtCore/QTimer>
 
@@ -38,6 +39,9 @@ public:
 	[[nodiscard]] rpl::producer<> archiveChosen() const;
 	[[nodiscard]] rpl::producer<ChatContextRequest> contextRequests() const;
 	[[nodiscard]] int count() const;
+	// Someone typing in a chat: shown instead of its last message.
+	void typing(const Bridge::Typing &update);
+
 	// The chat `delta` rows from `id` (or the first one), empty if none.
 	[[nodiscard]] QString neighbour(const QString &id, int delta) const;
 
@@ -74,6 +78,10 @@ private:
 	// tdesktop: a ripple spreads from the click in the pressed row.
 	std::unique_ptr<Ui::RippleAnimation> _ripple;
 	int _rippleRow = -1;
+	// Chat -> (who is typing, when it expires).
+	std::map<QString, std::pair<QString, crl::time>> _typing;
+	Ui::Animations::Basic _typingAnimation;
+	[[nodiscard]] QString typingText(const QString &chat) const;
 	rpl::event_stream<QString> _chosen;
 	rpl::event_stream<> _archiveChosen;
 	rpl::event_stream<ChatContextRequest> _contextRequests;

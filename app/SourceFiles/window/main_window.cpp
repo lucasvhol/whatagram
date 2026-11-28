@@ -279,6 +279,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_core->typing() | rpl::on_next([=](Bridge::Typing update) {
 		_history->typing(update);
+		_dialogs->typing(update);
 	}, lifetime());
 	_core->presence() | rpl::on_next([=](Bridge::Presence update) {
 		_history->presence(update);

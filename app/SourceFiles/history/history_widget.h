@@ -120,6 +120,18 @@ private:
 	Ui::Animations::Simple _scrollAnimation;
 	int _scrollFrom = 0;
 	int _scrollTo = 0;
+	// tdesktop's floating date: the day of the top message, shown while
+	// the list scrolls and faded out once it stops.
+	object_ptr<Ui::RpWidget> _floatingDate = { nullptr };
+	QString _floatingDateText;
+	crl::time _chatShownAt = 0;
+	Ui::Animations::Simple _floatingDateAnimation;
+	bool _floatingDateShown = false;
+	QTimer _floatingDateHide;
+	void updateFloatingDate();
+	// The reply / edit bar slides open and closed.
+	Ui::Animations::Simple _replyBarAnimation;
+	bool _replyBarShown = false;
 	// The jump-to-bottom button fades in and out.
 	Ui::Animations::Simple _toDownAnimation;
 	bool _toDownShown = false;
