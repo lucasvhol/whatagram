@@ -335,6 +335,7 @@ public:
 	void downloadMedia(const QString &chat, const QString &id);
 	[[nodiscard]] std::vector<Sticker> recentStickers() const;
 	[[nodiscard]] std::vector<SearchHit> searchMessages(const QString &query, int limit) const;
+	[[nodiscard]] std::vector<QString> searchInChat(const QString &chat, const QString &query, int limit) const;
 	void sendSticker(const QString &chat, const Sticker &sticker, const QString &replyTo = QString());
 	struct OutgoingMedia {
 		Kind kind = Kind::Image; // Image (compressed JPEG) or Document

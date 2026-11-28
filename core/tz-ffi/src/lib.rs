@@ -248,6 +248,8 @@ mod ffi {
         fn set_recording(self: &Core, chat: &str, recording: bool);
         /// Full-text message search (every word, as prefixes), newest first.
         fn search_messages(self: &Core, query: &str, limit: i64) -> Result<Vec<SearchHitDto>>;
+        /// Ids of the chat's messages matching `query`, newest first.
+        fn search_in_chat(self: &Core, chat: &str, query: &str, limit: i64) -> Result<Vec<String>>;
         /// Ask for a chat's details for the info panel (ChatInfo follows).
         fn fetch_chat_info(self: &Core, chat: &str);
         /// Ask for a contact's or group's picture (PictureChanged follows).
@@ -750,6 +752,10 @@ impl Core {
             caption: caption.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         })));
+    }
+
+    fn search_in_chat(&self, chat: &str, query: &str, limit: i64) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.search_in_chat(chat, query, limit)?.into_iter().map(|h| h.id).collect()))
     }
 
     fn search_messages(&self, query: &str, limit: i64) -> anyhow::Result<Vec<SearchHitDto>> {

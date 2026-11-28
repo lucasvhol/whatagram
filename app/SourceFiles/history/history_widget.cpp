@@ -7,6 +7,7 @@
 #include "media/audio_player.h"
 #include "media/player_bar.h"
 #include "window/poll_box.h"
+#include "history/chat_search_bar.h"
 #include "window/message_info_box.h"
 #include "history/emoji_panel.h"
 #include "history/send_files.h"
@@ -309,6 +310,8 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _sendButton(this, st::historySend)
 , _emojiButton(object_ptr<EmojiToggle>(this, st::historyEmoji))
 , _infoButton(this, st::historyTopBarInfo)
+, _searchButton(this, st::historyTopBarSearch)
+, _searchBar(this)
 , _toDown(object_ptr<ToDownButton>(this, [=] { return _toDownUnread; }))
 , _mentionList(this)
 , _attachButton(this, st::historyAttach)
@@ -484,6 +487,16 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 	});
 	_infoButton->hide();
+	_searchButton->hide();
+	_searchBar->hide();
+	_searchButton->setClickedCallback([=] { showSearch(); });
+	_searchBar->queries() | rpl::on_next([=](const QString &query) {
+		_searchBar->setResults(query.isEmpty() ? std::vector<QString>() : _core->searchInChat(_chat, query, 500));
+	}, lifetime());
+	_searchBar->jumps() | rpl::on_next([=](const QString &id) {
+		jumpToMessage(id);
+	}, lifetime());
+	_searchBar->closes() | rpl::on_next([=] { hideSearch(); }, lifetime());
 	_toDown->hide();
 	_playerBar->hide();
 	_pinnedBar->hide();
@@ -691,6 +704,7 @@ void Widget::updateSelectionBar() {
 		}
 	}
 	_infoButton->setVisible(!shown && !_chat.isEmpty());
+	_searchButton->setVisible(!shown && !_chat.isEmpty());
 	repaintTopBar();
 }
 
@@ -828,6 +842,10 @@ void Widget::chooseMention(int index) {
 }
 
 bool Widget::eventFilter(QObject *o, QEvent *e) {
+	if (e->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(e)->matches(QKeySequence::Find)) {
+		showSearch();
+		return true;
+	}
 	// Ctrl+C copies text selected in a message when the field has none.
 	if (e->type() == QEvent::KeyPress
 		&& static_cast<QKeyEvent*>(e)->matches(QKeySequence::Copy)
@@ -1683,6 +1701,30 @@ void Widget::showMessage(const QString &id) {
 	jumpToMessage(id);
 }
 
+void Widget::showSearch() {
+	if (_chat.isEmpty()) {
+		return;
+	}
+	_searchBar->show();
+	_searchBar->raise();
+	_searchBar->activate();
+}
+
+void Widget::debugSearch(const QString &query) {
+	showSearch();
+	_searchBar->setQuery(query);
+}
+
+void Widget::hideSearch() {
+	if (!_searchBar->isHidden()) {
+		_searchBar->hide();
+		_searchBar->setResults({});
+		if (!_chat.isEmpty()) {
+			_field->setFocus();
+		}
+	}
+}
+
 void Widget::loadAround(const QString &id) {
 	const auto rows = _core->messagesById(_chat, { id });
 	if (rows.empty()) {
@@ -1885,6 +1927,8 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 		_core->fetchChatInfo(chat);
 	}
 	_infoButton->show();
+	_searchButton->show();
+	hideSearch();
 	_loadingOlder = _storeExhausted = _askedPhone = _hasNewer = false;
 	cancelReplyOrEdit();
 	finishRecording(false);
@@ -2196,6 +2240,8 @@ void Widget::updateControlsGeometry() {
 	updateEmojiPanelGeometry();
 
 	_infoButton->moveToRight(st::historyTopBarRight, 0);
+	_searchButton->moveToRight(st::historyTopBarRight + _infoButton->width(), 0);
+	_searchBar->setGeometry(0, 0, width(), st::historyTopBarHeight);
 	_playerBar->setGeometry(0, st::historyTopBarHeight, width(), st::playerBarHeight);
 	_pinnedBar->setGeometry(0, st::historyTopBarHeight + playerBarHeight(), width(), st::historyPinnedHeight);
 	_pinnedClose->moveToRight(0, 0);
@@ -2238,6 +2284,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 		- textLeft
 		- st::historyTopBarRight
 		- _infoButton->width()
+		- _searchButton->width()
 		- padding.right() / 2;
 	// tdesktop: typing and "online" in the active color, last seen in gray.
 	const auto &status = !_typingText.isEmpty()

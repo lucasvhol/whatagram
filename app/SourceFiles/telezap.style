@@ -74,6 +74,34 @@ historyTopBarInfo: IconButton(defaultIconButton) {
 }
 historyTopBarInfoActive: icon {{ "top_bar_profile", windowActiveTextFg }};
 historyTopBarRight: 8px;
+historyTopBarSearch: IconButton(historyTopBarInfo) {
+	icon: icon {{ "top_bar_search", menuIconFg }};
+	iconOver: icon {{ "top_bar_search", menuIconFgOver }};
+}
+// In-chat search bar (tdesktop's HistoryView search).
+chatSearchField: InputField(defaultInputField) {
+	textMargins: margins(0px, 7px, 0px, 7px);
+	placeholderMargins: margins(0px, 0px, 0px, 0px);
+	heightMin: 34px;
+	placeholderScale: 0.;
+	placeholderFont: normalFont;
+	placeholderShift: -50px;
+}
+chatSearchUp: IconButton(historyTopBarInfo) {
+	icon: icon {{ "history_down_arrow-flip_vertical", menuIconFg }};
+	iconOver: icon {{ "history_down_arrow-flip_vertical", menuIconFgOver }};
+	iconPosition: point(-1px, -1px);
+}
+chatSearchDown: IconButton(historyTopBarInfo) {
+	icon: icon {{ "history_down_arrow", menuIconFg }};
+	iconOver: icon {{ "history_down_arrow", menuIconFgOver }};
+	iconPosition: point(-1px, -1px);
+}
+chatSearchClose: IconButton(historyTopBarInfo) {
+	icon: icon {{ "info/info_close", menuIconFg }};
+	iconOver: icon {{ "info/info_close", menuIconFgOver }};
+	iconPosition: point(-1px, -1px);
+}
 // @mention picker above the field (tdesktop's FieldAutocomplete).
 mentionRowHeight: 44px;
 mentionPhotoSize: 32px;

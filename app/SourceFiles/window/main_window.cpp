@@ -706,6 +706,10 @@ void MainWindow::debugFilter(int filter) {
 	_filterTabs->setActive(Dialogs::Filter(filter));
 }
 
+void MainWindow::debugChatSearch(const QString &query) {
+	_history->debugSearch(query);
+}
+
 void MainWindow::debugPollBox() {
 	Ui::CreateChild<PollBox>(this);
 }

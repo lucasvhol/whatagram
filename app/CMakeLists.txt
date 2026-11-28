@@ -46,6 +46,8 @@ PRIVATE
     history/emoji_panel.cpp
     history/emoji_panel.h
     history/history_inner.cpp
+    history/chat_search_bar.cpp
+    history/chat_search_bar.h
     history/history_inner.h
     history/history_widget.cpp
     history/history_widget.h

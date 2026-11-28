@@ -54,6 +54,7 @@ public:
 	void debugSelectText(const QString &id);
 	void debugStarred();
 	void debugPollBox();
+	void debugChatSearch(const QString &query);
 	void debugFilter(int filter);
 	void debugChatMenu(const QString &chat);
 	void confirmClearChat(const QString &chat, const QString &title);

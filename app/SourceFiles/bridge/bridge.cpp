@@ -317,6 +317,20 @@ std::vector<Core::Receipt> Core::messageReceipts(const QString &chat, const QStr
 	return result;
 }
 
+std::vector<QString> Core::searchInChat(const QString &chat, const QString &query, int limit) const {
+	auto result = std::vector<QString>();
+	try {
+		const auto c = chat.toUtf8();
+		const auto q = query.toUtf8();
+		for (const auto &id : (*_private->core)->search_in_chat(R(c), R(q), limit)) {
+			result.push_back(Q(id));
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "search_in_chat:" << e.what();
+	}
+	return result;
+}
+
 std::vector<Core::Reactor> Core::reactors(const QString &chat, const QString &id) const {
 	auto result = std::vector<Reactor>();
 	try {

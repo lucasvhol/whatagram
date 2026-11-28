@@ -1909,6 +1909,15 @@ impl Reader {
 
     /// Messages whose text matches `query`, newest first.
     pub fn search_messages(&self, query: &str, limit: i64) -> Result<Vec<SearchHit>> {
+        self.search(query, "", limit)
+    }
+
+    /// Messages in one chat whose text matches `query`, newest first.
+    pub fn search_in_chat(&self, chat: &str, query: &str, limit: i64) -> Result<Vec<SearchHit>> {
+        self.search(query, chat, limit)
+    }
+
+    fn search(&self, query: &str, chat: &str, limit: i64) -> Result<Vec<SearchHit>> {
         let Some(fts) = fts_query(query) else { return Ok(Vec::new()) };
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.chat, coalesce(ch.name, cc.full_name, cc.push_name), m.id, m.seq, m.ts,
@@ -1918,11 +1927,11 @@ impl Reader {
              LEFT JOIN contacts c ON c.jid = m.sender
              LEFT JOIN chats ch ON ch.id = m.chat
              LEFT JOIN contacts cc ON cc.jid = m.chat
-             WHERE messages_fts MATCH ?1 AND m.revoked = 0
+             WHERE messages_fts MATCH ?1 AND m.revoked = 0 AND (?3 = '' OR m.chat = ?3)
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?2",
         )?;
         let rows = stmt
-            .query_map(params![fts, limit], |r| {
+            .query_map(params![fts, limit, chat], |r| {
                 Ok(SearchHit {
                     chat: r.get(0)?,
                     chat_title: r.get(1)?,

@@ -275,6 +275,10 @@ int main(int argc, char *argv[]) {
 		const auto filter = args[i + 1].toInt();
 		QTimer::singleShot(900, &window, [&window, filter] { window.debugFilter(filter); });
 	}
+	if (const auto i = args.indexOf(u"--chat-search"_q); i >= 0 && i + 1 < args.size()) {
+		const auto query = args[i + 1];
+		QTimer::singleShot(1200, &window, [&window, query] { window.debugChatSearch(query); });
+	}
 	if (args.contains(u"--poll-box"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugPollBox(); });
 	}

@@ -41,6 +41,8 @@ struct LinkPreviewData;
 
 namespace History {
 
+class ChatSearchBar;
+
 class Inner;
 class EmojiPanel;
 class VoiceRecorder;
@@ -61,6 +63,10 @@ public:
 	void showEmojiPanel();
 	// Scrolls to a message (loading the page around it) and highlights it.
 	void showMessage(const QString &id);
+	// tdesktop's in-chat search (Ctrl+F).
+	void showSearch();
+	void hideSearch();
+	void debugSearch(const QString &query);
 	// "Forward" chosen in a message menu: (chat, message id).
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
 	// The header was clicked: show the chat's info.
@@ -157,6 +163,8 @@ private:
 	object_ptr<Ui::IconButton> _sendButton;
 	object_ptr<Ui::IconButton> _emojiButton;
 	object_ptr<Ui::IconButton> _infoButton;
+	object_ptr<Ui::IconButton> _searchButton;
+	object_ptr<ChatSearchBar> _searchBar;
 	object_ptr<Ui::AbstractButton> _toDown;
 	int _toDownUnread = 0; // new incoming messages below the view
 	void updateToDown();
