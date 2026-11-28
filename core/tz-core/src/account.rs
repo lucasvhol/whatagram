@@ -540,6 +540,9 @@ struct Worker {
     pending_reads: BTreeSet<String>,
     /// The call in progress, if any.
     call: Option<ActiveCall>,
+    /// Last known presence per chat: (online, last seen). The server sends
+    /// it once per subscription, so reopening a chat replays it from here.
+    presence: HashMap<String, (bool, i64)>,
     /// When every group's details were last fetched (this run).
     groups_synced: Option<Instant>,
     connected: bool,
@@ -971,6 +974,7 @@ impl Worker {
             pending_reads: BTreeSet::new(),
             groups_synced: None,
             call: None,
+            presence: HashMap::new(),
             connected: false,
             active: false,
             watched: None,
@@ -1951,6 +1955,14 @@ impl Worker {
                 // Sends in flight will fail or never be acked; they stay in
                 // the outbox and go out again on the next connection.
                 self.awaiting_ack.clear();
+                // Nobody is known to be online while we cannot see it.
+                let now = now_secs();
+                for (online, seen) in self.presence.values_mut() {
+                    if *online {
+                        *online = false;
+                        *seen = now;
+                    }
+                }
                 self.emit(Event::Link(LinkState::Disconnected));
             }
             E::LoggedOut(_) => {
@@ -1981,6 +1993,15 @@ impl Worker {
                 let chat = self.canonical(&p.from);
                 let online = matches!(p.status, PresenceStatus::Available);
                 let last_seen = p.last_seen.map(|t| t.as_secs()).unwrap_or(0);
+                // "Last seen" stays known after they go offline without one.
+                let last_seen = if last_seen == 0 && !online {
+                    self.presence.get(&chat).map_or(0, |(was_online, seen)| {
+                        if *was_online { now_secs() } else { *seen }
+                    })
+                } else {
+                    last_seen
+                };
+                self.presence.insert(chat.clone(), (online, last_seen));
                 self.emit(Event::Presence { chat, online, last_seen });
             }
             E::ChatPresence(p) => {
@@ -3384,6 +3405,10 @@ impl Worker {
     /// Subscribes to a 1:1 chat's presence; the library renews the
     /// subscription on reconnect. Groups have no presence.
     fn watch_presence(&self, chat: String) {
+        // What we know at once; the subscription brings updates.
+        if let Some((online, last_seen)) = self.presence.get(&chat).copied() {
+            self.emit(Event::Presence { chat: chat.clone(), online: online && self.connected, last_seen });
+        }
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
         let Ok(jid) = chat.parse::<Jid>() else { return };
         if jid.server != Server::Pn && jid.server != Server::Lid {
