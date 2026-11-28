@@ -100,7 +100,7 @@ void MediaView::clearMedia() {
 		_player->stop();
 		_player->setSourceDevice(nullptr);
 	}
-	_buffer.close();
+	_stream.reset();
 	if (_video) {
 		_video->hide();
 	}
@@ -157,7 +157,6 @@ void MediaView::loadCurrent() {
 		_message = rows.front();
 	}
 	_loading = false;
-	_bytes = _core->mediaBytes(_chat, _message.id);
 	if (isVideo()) {
 		if (!_player) {
 			_player = std::make_unique<QMediaPlayer>();
@@ -177,11 +176,14 @@ void MediaView::loadCurrent() {
 				Ui::Toast::Show(parentWidget(), u"Could not play this video: "_q + text);
 			});
 		}
-		_buffer.setData(_bytes);
-		_buffer.open(QIODevice::ReadOnly);
-		// The mime type tells FFmpeg the container; the data stays in memory.
+		_stream = _core->openMediaStream(_chat, _message.id);
+		if (!_stream) {
+			Ui::Toast::Show(parentWidget(), u"Could not open this video."_q);
+			return;
+		}
+		// The mime type tells FFmpeg the container.
 		const auto mime = _message.media->mime;
-		_player->setSourceDevice(&_buffer, QUrl(u"telezap:media."_q + (mime.contains(u"webm"_q) ? u"webm"_q : u"mp4"_q)));
+		_player->setSourceDevice(_stream.get(), QUrl(u"telezap:media."_q + (mime.contains(u"webm"_q) ? u"webm"_q : u"mp4"_q)));
 		if (_player->pitchCompensationAvailability()
 			!= QMediaPlayer::PitchCompensationAvailability::Unavailable) {
 			_player->setPitchCompensation(true);
@@ -190,6 +192,7 @@ void MediaView::loadCurrent() {
 		_video->show();
 		_player->play();
 	} else {
+		_bytes = _core->mediaBytes(_chat, _message.id);
 		_image.loadFromData(_bytes);
 	}
 	resizeEvent(nullptr);
@@ -638,6 +641,9 @@ void MediaView::keyPressEvent(QKeyEvent *e) {
 }
 
 void MediaView::save() {
+	if (_bytes.isEmpty()) {
+		_bytes = _core->mediaBytes(_chat, _message.id); // videos stream
+	}
 	if (_bytes.isEmpty()) {
 		return;
 	}

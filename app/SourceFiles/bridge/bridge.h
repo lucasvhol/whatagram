@@ -5,6 +5,9 @@
 // here as rpl streams; reads are synchronous queries on the encrypted archive.
 #pragma once
 
+#include <QtCore/QIODevice>
+#include <memory>
+
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
@@ -282,6 +285,9 @@ public:
 	};
 	void sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo = QString());
 	[[nodiscard]] QByteArray mediaBytes(const QString &chat, const QString &id) const;
+	// A seekable device over the cached media, decrypted as it is read (for
+	// playing large videos without loading them); null if not cached.
+	[[nodiscard]] std::unique_ptr<QIODevice> openMediaStream(const QString &chat, const QString &id) const;
 	[[nodiscard]] QString openMedia(const QString &chat, const QString &id) const;
 	void setPinned(const QString &chat, bool pinned);
 	// `until`: unix seconds, -1 = always, 0 = unmute.

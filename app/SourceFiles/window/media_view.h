@@ -6,8 +6,9 @@
 //   the plain wheel moves between items (as tdesktop),
 //   rotate, copy, save, forward.
 // - Videos: play/pause, seek, speed, volume, fullscreen.
-// Media is read decrypted into memory and played from there, so viewing
-// never writes a plaintext copy to disk; Save writes one where asked.
+// Photos are decrypted into memory; videos stream from the encrypted
+// cache chunk by chunk (large ones start at once). Viewing never writes a
+// plaintext copy to disk; Save writes one where asked.
 #pragma once
 
 #include "bridge/bridge.h"
@@ -98,7 +99,7 @@ private:
 	QPointF _panFrom;
 	Nav _overNav = Nav::None;
 	int _wheelAccumulated = 0; // plain wheel: one item per notch
-	QBuffer _buffer;
+	std::unique_ptr<QIODevice> _stream; // video, decrypted as played
 	std::unique_ptr<QMediaPlayer> _player;
 	QAudioOutput *_audio = nullptr;
 	QPointer<QVideoWidget> _video;

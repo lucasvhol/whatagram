@@ -426,6 +426,61 @@ void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QStr
 		R(reply));
 }
 
+namespace {
+
+// QIODevice over the core's chunked, encrypted cache file.
+class MediaStreamDevice final : public QIODevice {
+public:
+	explicit MediaStreamDevice(rust::Box<tz::MediaStream> stream)
+	: _stream(std::move(stream)) {
+		open(QIODevice::ReadOnly);
+	}
+
+	bool isSequential() const override {
+		return false;
+	}
+
+	qint64 size() const override {
+		return qint64(_stream->size());
+	}
+
+protected:
+	qint64 readData(char *data, qint64 maxSize) override {
+		const auto left = size() - pos();
+		if (left <= 0) {
+			return 0;
+		}
+		try {
+			const auto chunk = _stream->read_at(uint64_t(pos()), size_t(std::min(maxSize, left)));
+			std::memcpy(data, chunk.data(), chunk.size());
+			return qint64(chunk.size());
+		} catch (const rust::Error &e) {
+			qWarning() << "media stream:" << e.what();
+			return -1;
+		}
+	}
+
+	qint64 writeData(const char *, qint64) override {
+		return -1;
+	}
+
+private:
+	rust::Box<tz::MediaStream> _stream;
+};
+
+} // namespace
+
+std::unique_ptr<QIODevice> Core::openMediaStream(const QString &chat, const QString &id) const {
+	try {
+		const auto c = chat.toUtf8();
+		const auto i = id.toUtf8();
+		return std::make_unique<MediaStreamDevice>((*_private->core)->open_media_stream(R(c), R(i)));
+	} catch (const rust::Error &e) {
+		qWarning() << "open_media_stream:" << e.what();
+		return nullptr;
+	}
+}
+
 std::vector<SearchHit> Core::searchMessages(const QString &query, int limit) const {
 	auto result = std::vector<SearchHit>();
 	try {

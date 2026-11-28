@@ -19,8 +19,18 @@ use zeroize::Zeroizing;
 use crate::content::kind;
 use crate::store::StoreKey;
 
+/// v1: one AES-256-GCM seal of the whole file (still read).
 const MAGIC: &[u8; 4] = b"TZM1";
+/// v2: sealed in 64 KiB chunks, so audio and video can be read (and
+/// seeked) piece by piece without decrypting the whole file:
+/// magic, 8-byte random nonce prefix, plaintext length (u64 LE), then
+/// chunks of up to CHUNK bytes, each sealed with nonce = prefix || index
+/// (u32 BE) and the header as associated data (binding the length).
+const MAGIC_V2: &[u8; 4] = b"TZM2";
 const NONCE_LEN: usize = 12;
+const HEADER_V2: usize = 4 + 8 + 8;
+const CHUNK: usize = 64 * 1024;
+const TAG: usize = 16;
 
 /// Displayable facts about a message's media, read from its protobuf.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -251,42 +261,149 @@ impl MediaCache {
         self.path(name).is_ok_and(|p| p.exists())
     }
 
+    fn cipher(&self) -> Result<Aes256Gcm> {
+        Aes256Gcm::new_from_slice(&*self.key).map_err(|_| anyhow!("media key"))
+    }
+
+    /// Stores `plaintext` (chunked format, v2).
     pub fn put(&self, name: &str, plaintext: &[u8]) -> Result<()> {
+        use std::io::Write as _;
         let path = self.path(name)?;
         std::fs::create_dir_all(&self.dir).with_context(|| format!("create {}", self.dir.display()))?;
-        let cipher = Aes256Gcm::new_from_slice(&*self.key).map_err(|_| anyhow!("media key"))?;
-        let mut nonce = [0u8; NONCE_LEN];
-        getrandom::fill(&mut nonce).map_err(|e| anyhow!("random nonce: {e}"))?;
-        let sealed = cipher
-            .encrypt(&Nonce::from(nonce), plaintext)
-            .map_err(|_| anyhow!("encrypt media"))?;
-        let mut out = Vec::with_capacity(MAGIC.len() + NONCE_LEN + sealed.len());
-        out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&nonce);
-        out.extend_from_slice(&sealed);
+        let cipher = self.cipher()?;
+        let mut prefix = [0u8; 8];
+        getrandom::fill(&mut prefix).map_err(|e| anyhow!("random nonce: {e}"))?;
+        let mut header = [0u8; HEADER_V2];
+        header[..4].copy_from_slice(MAGIC_V2);
+        header[4..12].copy_from_slice(&prefix);
+        header[12..].copy_from_slice(&(plaintext.len() as u64).to_le_bytes());
         // Write then rename: a crash never leaves a truncated file behind.
         let tmp = path.with_extension("part");
-        std::fs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
+        let mut out = std::io::BufWriter::new(
+            std::fs::File::create(&tmp).with_context(|| format!("write {}", tmp.display()))?,
+        );
+        out.write_all(&header)?;
+        for (index, chunk) in plaintext.chunks(CHUNK).enumerate() {
+            let sealed = cipher
+                .encrypt(&chunk_nonce(&prefix, index), aes_gcm::aead::Payload { msg: chunk, aad: &header })
+                .map_err(|_| anyhow!("encrypt media"))?;
+            out.write_all(&sealed)?;
+        }
+        out.into_inner().map_err(|e| anyhow!("write media: {e}"))?.sync_all().ok();
         std::fs::rename(&tmp, &path)?;
         Ok(())
     }
 
+    /// The whole file, decrypted.
     pub fn get(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let Some(mut reader) = self.open(name)? else { return Ok(None) };
+        let len = reader.len();
+        reader.read_at(0, len as usize).map(Some)
+    }
+
+    /// A reader for random access (playback and seeking). A v1 file is
+    /// rewritten in the chunked format the first time it is opened.
+    pub fn open(&self, name: &str) -> Result<Option<CacheReader>> {
+        use std::io::Read as _;
         let path = self.path(name)?;
-        let data = match std::fs::read(&path) {
-            Ok(d) => d,
+        let mut file = match std::fs::File::open(&path) {
+            Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
         };
-        if data.len() < MAGIC.len() + NONCE_LEN || &data[..4] != MAGIC {
+        let mut magic = [0u8; 4];
+        file.read_exact(&mut magic).map_err(|_| anyhow!("not a media cache file"))?;
+        if &magic == MAGIC {
+            let mut data = Vec::new();
+            file.read_to_end(&mut data)?;
+            drop(file);
+            if data.len() < NONCE_LEN {
+                bail!("not a media cache file");
+            }
+            let (nonce, sealed) = data.split_at(NONCE_LEN);
+            let plain = self
+                .cipher()?
+                .decrypt(&Nonce::try_from(nonce).map_err(|_| anyhow!("bad nonce"))?, sealed)
+                .map_err(|_| anyhow!("media cache file failed authentication"))?;
+            self.put(name, &plain)?;
+            return self.open(name);
+        }
+        if &magic != MAGIC_V2 {
             bail!("not a media cache file");
         }
-        let cipher = Aes256Gcm::new_from_slice(&*self.key).map_err(|_| anyhow!("media key"))?;
-        let (nonce, sealed) = data[4..].split_at(NONCE_LEN);
-        let plain = cipher
-            .decrypt(&Nonce::try_from(nonce).map_err(|_| anyhow!("bad nonce"))?, sealed)
-            .map_err(|_| anyhow!("media cache file failed authentication"))?;
-        Ok(Some(plain))
+        let mut header = [0u8; HEADER_V2];
+        header[..4].copy_from_slice(&magic);
+        file.read_exact(&mut header[4..]).map_err(|_| anyhow!("truncated media cache file"))?;
+        let mut prefix = [0u8; 8];
+        prefix.copy_from_slice(&header[4..12]);
+        let len = u64::from_le_bytes(header[12..].try_into().expect("8 bytes"));
+        Ok(Some(CacheReader { file, cipher: self.cipher()?, header, prefix, len, chunk: None }))
+    }
+}
+
+fn chunk_nonce(prefix: &[u8; 8], index: usize) -> Nonce<aes_gcm::aead::consts::U12> {
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce[..8].copy_from_slice(prefix);
+    nonce[8..].copy_from_slice(&(index as u32).to_be_bytes());
+    Nonce::from(nonce)
+}
+
+/// Random-access reads from a chunked cache file; keeps the last chunk
+/// decrypted (players read sequentially in small pieces).
+pub struct CacheReader {
+    file: std::fs::File,
+    cipher: Aes256Gcm,
+    header: [u8; HEADER_V2],
+    prefix: [u8; 8],
+    len: u64,
+    chunk: Option<(usize, Zeroizing<Vec<u8>>)>,
+}
+
+impl CacheReader {
+    /// Plaintext length.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn load_chunk(&mut self, index: usize) -> Result<&[u8]> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        if self.chunk.as_ref().is_none_or(|(i, _)| *i != index) {
+            let start = index as u64 * CHUNK as u64;
+            let plain_len = (self.len - start).min(CHUNK as u64) as usize;
+            let offset = HEADER_V2 as u64 + index as u64 * (CHUNK + TAG) as u64;
+            let mut sealed = vec![0u8; plain_len + TAG];
+            self.file.seek(SeekFrom::Start(offset))?;
+            self.file.read_exact(&mut sealed).map_err(|_| anyhow!("truncated media cache file"))?;
+            let plain = self
+                .cipher
+                .decrypt(
+                    &chunk_nonce(&self.prefix, index),
+                    aes_gcm::aead::Payload { msg: &sealed, aad: &self.header },
+                )
+                .map_err(|_| anyhow!("media cache file failed authentication"))?;
+            self.chunk = Some((index, Zeroizing::new(plain)));
+        }
+        Ok(&self.chunk.as_ref().expect("just loaded").1)
+    }
+
+    /// Up to `max` bytes from `offset` (fewer only at the end).
+    pub fn read_at(&mut self, offset: u64, max: usize) -> Result<Vec<u8>> {
+        let end = (offset.saturating_add(max as u64)).min(self.len);
+        let mut out = Vec::with_capacity(end.saturating_sub(offset) as usize);
+        let mut pos = offset;
+        while pos < end {
+            let index = (pos / CHUNK as u64) as usize;
+            let within = (pos % CHUNK as u64) as usize;
+            let chunk = self.load_chunk(index)?;
+            let take = (chunk.len() - within).min((end - pos) as usize);
+            out.extend_from_slice(&chunk[within..within + take]);
+            pos += take as u64;
+        }
+        Ok(out)
     }
 }
 
@@ -317,6 +434,40 @@ mod tests {
         // Names cannot escape the folder.
         assert!(cache.put("../x", b"").is_err());
         assert_eq!(cache.get("cd34").unwrap(), None);
+    }
+
+    #[test]
+    fn chunked_cache_reads_any_range_and_upgrades_v1() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(dir.path().to_owned(), &StoreKey::from_bytes([3; 32]));
+        // Three chunks and a bit, with recognisable bytes.
+        let data: Vec<u8> = (0..(CHUNK * 3 + 1000)).map(|i| (i % 251) as u8).collect();
+        cache.put("aa", &data).unwrap();
+        let mut reader = cache.open("aa").unwrap().unwrap();
+        assert_eq!(reader.len(), data.len() as u64);
+        // Across a chunk boundary, at the end, and past the end.
+        let from = CHUNK as u64 - 10;
+        assert_eq!(reader.read_at(from, 30).unwrap(), &data[from as usize..from as usize + 30]);
+        assert_eq!(reader.read_at(data.len() as u64 - 5, 100).unwrap(), &data[data.len() - 5..]);
+        assert!(reader.read_at(data.len() as u64 + 1, 10).unwrap().is_empty());
+        assert_eq!(cache.get("aa").unwrap().unwrap(), data);
+        // A flipped bit is caught.
+        let path = dir.path().join("aa");
+        let mut raw = std::fs::read(&path).unwrap();
+        raw[HEADER_V2 + CHUNK + TAG + 5] ^= 1;
+        std::fs::write(&path, &raw).unwrap();
+        assert!(cache.open("aa").unwrap().unwrap().read_at(CHUNK as u64, 10).is_err());
+
+        // A v1 file still reads, and is rewritten as v2.
+        let cipher = cache.cipher().unwrap();
+        let nonce = [7u8; NONCE_LEN];
+        let sealed = cipher.encrypt(&Nonce::from(nonce), &b"old format"[..]).unwrap();
+        let mut v1 = MAGIC.to_vec();
+        v1.extend_from_slice(&nonce);
+        v1.extend_from_slice(&sealed);
+        std::fs::write(dir.path().join("bb"), &v1).unwrap();
+        assert_eq!(cache.get("bb").unwrap().as_deref(), Some(&b"old format"[..]));
+        assert_eq!(&std::fs::read(dir.path().join("bb")).unwrap()[..4], MAGIC_V2);
     }
 
     #[test]

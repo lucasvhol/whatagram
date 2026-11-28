@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QtMultimedia/QMediaCaptureSession>
+#include <QtMultimedia/QMediaFormat>
+#include <QtMultimedia/QMediaRecorder>
+#include <QtMultimedia/QVideoFrame>
+#include <QtMultimedia/QVideoFrameInput>
+#include <QtGui/QPainter>
 #include "core/application.h"
 #include "bridge/bridge.h"
 #include "window/main_window.h"
@@ -51,6 +57,61 @@ int main(int argc, char *argv[]) {
 	}
 
 	// Diagnostics: record 2 s, write the Ogg Opus file, decode it back.
+	// Debug: encode a few seconds of generated frames to an MP4 (demo media
+	// for testing video playback; there is no ffmpeg on the build machine).
+	if (const auto i = app.arguments().indexOf(u"--make-test-video"_q); i > 0 && i + 1 < app.arguments().size()) {
+		auto session = QMediaCaptureSession();
+		auto input = QVideoFrameInput();
+		auto recorder = QMediaRecorder();
+		session.setVideoFrameInput(&input);
+		session.setRecorder(&recorder);
+		auto format = QMediaFormat(QMediaFormat::MPEG4);
+		format.setVideoCodec(QMediaFormat::VideoCodec::H264);
+		recorder.setMediaFormat(format);
+		recorder.setVideoResolution(QSize(640, 360));
+		recorder.setVideoFrameRate(25);
+		recorder.setOutputLocation(QUrl::fromLocalFile(app.arguments()[i + 1]));
+		auto frame = 0;
+		const auto frames = 25 * 6;
+		const auto push = [&] {
+			while (frame < frames) {
+				auto image = QImage(640, 360, QImage::Format_RGB32);
+				image.fill(QColor::fromHsv((frame * 3) % 360, 160, 220));
+				auto p = QPainter(&image);
+				p.setPen(Qt::white);
+				auto font = p.font();
+				font.setPixelSize(64);
+				p.setFont(font);
+				p.drawText(image.rect(), Qt::AlignCenter, u"%1.%2 s"_q.arg(frame / 25).arg((frame % 25) * 4, 2, 10, QChar('0')));
+				p.end();
+				auto video = QVideoFrame(image);
+				video.setStartTime(qint64(frame) * 40000);
+				video.setEndTime(qint64(frame + 1) * 40000);
+				if (!input.sendVideoFrame(video)) {
+					return; // readyToSendVideoFrame will call again
+				}
+				++frame;
+			}
+			recorder.stop();
+		};
+		QObject::connect(&input, &QVideoFrameInput::readyToSendVideoFrame, push);
+		auto loop = QEventLoop();
+		QObject::connect(&recorder, &QMediaRecorder::recorderStateChanged, [&](QMediaRecorder::RecorderState state) {
+			if (state == QMediaRecorder::StoppedState) {
+				loop.quit();
+			}
+		});
+		QObject::connect(&recorder, &QMediaRecorder::errorOccurred, [&](QMediaRecorder::Error, const QString &text) {
+			std::fprintf(stderr, "[video] %s\n", text.toUtf8().constData());
+			loop.quit();
+		});
+		recorder.record();
+		push();
+		QTimer::singleShot(30000, &loop, [&] { loop.quit(); });
+		loop.exec();
+		std::fprintf(stderr, "[video] wrote %d frames\n", frame);
+		return 0;
+	}
 	if (const auto i = app.arguments().indexOf(u"--record-test"_q); i > 0 && i + 1 < app.arguments().size()) {
 		const auto path = app.arguments()[i + 1];
 		auto recorder = History::VoiceRecorder();

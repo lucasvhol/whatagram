@@ -132,6 +132,11 @@ mod ffi {
     }
 
     extern "Rust" {
+        /// Random-access reads of a cached file, decrypted chunk by chunk
+        /// (video and audio playback without loading the whole file).
+        type MediaStream;
+        fn size(self: &MediaStream) -> u64;
+        fn read_at(self: &mut MediaStream, offset: u64, max: usize) -> Result<Vec<u8>>;
         type Core;
 
         /// Starts the core. `wake_fn(wake_ctx)` is called from a core thread
@@ -213,6 +218,8 @@ mod ffi {
         fn download_media(self: &Core, chat: &str, id: &str);
         /// The cached media, decrypted in memory (empty if not cached).
         fn media_bytes(self: &Core, chat: &str, id: &str) -> Result<Vec<u8>>;
+        /// A stream over the cached media (error if not cached).
+        fn open_media_stream(self: &Core, chat: &str, id: &str) -> Result<Box<MediaStream>>;
         /// Writes a plaintext copy for the system's default app (cleared on
         /// every start) and returns its path; empty if not cached.
         fn open_media(self: &Core, chat: &str, id: &str) -> Result<String>;
@@ -241,6 +248,20 @@ mod ffi {
 }
 
 use ffi::{ChatDto, ContactDto, Event, MessageDto, ReactionDto, SearchHitDto, StickerDto};
+
+pub struct MediaStream {
+    reader: tz_core::media::CacheReader,
+}
+
+impl MediaStream {
+    fn size(&self) -> u64 {
+        self.reader.len()
+    }
+
+    fn read_at(&mut self, offset: u64, max: usize) -> anyhow::Result<Vec<u8>> {
+        self.reader.read_at(offset, max)
+    }
+}
 
 pub mod kind {
     pub const LINK: u32 = 1;
@@ -741,6 +762,14 @@ impl Core {
         let rows = self.with_reader(|r| r.messages_by_id(chat, &[id.to_owned()]))?;
         let Some(meta) = rows.into_iter().next().and_then(|m| m.media) else { return Ok(None) };
         Ok(cache.get(&meta.cache_name)?.map(|bytes| (meta, bytes)))
+    }
+
+    fn open_media_stream(&self, chat: &str, id: &str) -> anyhow::Result<Box<MediaStream>> {
+        let cache = self.media.as_deref().ok_or_else(|| anyhow::anyhow!("no account open"))?;
+        let rows = self.with_reader(|r| r.messages_by_id(chat, &[id.to_owned()]))?;
+        let meta = rows.into_iter().next().and_then(|m| m.media).ok_or_else(|| anyhow::anyhow!("no media"))?;
+        let reader = cache.open(&meta.cache_name)?.ok_or_else(|| anyhow::anyhow!("not downloaded"))?;
+        Ok(Box::new(MediaStream { reader }))
     }
 
     fn media_bytes(&self, chat: &str, id: &str) -> anyhow::Result<Vec<u8>> {

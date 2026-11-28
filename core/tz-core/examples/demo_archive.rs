@@ -239,6 +239,12 @@ fn main() -> anyhow::Result<()> {
             video.height = Some(1280);
             video.seconds = Some(83);
             video.file_sha256 = Some(vec![0x11; 32]);
+            video.mimetype = Some("video/mp4".into());
+            // A real clip when DEMO_VIDEO points at an .mp4 (else not downloaded).
+            if let Some(clip) = std::env::var("DEMO_VIDEO").ok().and_then(|p| std::fs::read(p).ok()) {
+                video.file_length = Some(clip.len() as u64);
+                cache.put(&"11".repeat(32), &clip)?;
+            }
             video.jpeg_thumbnail = Some(scene(18, 32));
             let mut clip = wa::Message::default();
             clip.video_message = video.into();
