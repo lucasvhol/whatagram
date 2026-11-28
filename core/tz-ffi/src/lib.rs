@@ -1201,11 +1201,16 @@ impl Core {
         self.with_reader(|r| {
             Ok(r.favorite_stickers()?
                 .into_iter()
-                .map(|(hash, _)| StickerDto {
-                    cached: cache.is_some_and(|c| c.contains(&hash)),
-                    chat: account::FAVORITE_STICKERS.to_owned(),
-                    id: hash,
-                    favorite: true,
+                .filter_map(|(hash, _, gone)| {
+                    let cached = cache.is_some_and(|c| c.contains(&hash));
+                    // A file gone from the server shows again once a chat
+                    // brings it (it is cached then).
+                    (cached || !gone).then(|| StickerDto {
+                        cached,
+                        chat: account::FAVORITE_STICKERS.to_owned(),
+                        id: hash,
+                        favorite: true,
+                    })
                 })
                 .collect())
         })

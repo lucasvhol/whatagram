@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -276,6 +276,11 @@ CREATE TABLE IF NOT EXISTS favorite_stickers (
     hash TEXT PRIMARY KEY,
     raw  BLOB NOT NULL,
     ts   INTEGER NOT NULL DEFAULT 0
+);
+-- Favorite stickers whose file is gone from the server (v19): hidden and
+-- not fetched again until a chat brings the same file.
+CREATE TABLE IF NOT EXISTS unavailable_stickers (
+    hash TEXT PRIMARY KEY
 );
 -- Stickers taken off the recent list on a device (v18): hash -> until.
 CREATE TABLE IF NOT EXISTS removed_recent_stickers (
@@ -592,7 +597,10 @@ impl Store {
     /// recently sent ones as (chat, id, cache name), newest first.
     pub fn stickers_to_prefetch(&self, recent: usize) -> Result<(Vec<(String, Vec<u8>)>, Vec<(String, String, String)>)> {
         let favorites = {
-            let mut stmt = self.conn.prepare_cached("SELECT hash, raw FROM favorite_stickers ORDER BY ts DESC")?;
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT hash, raw FROM favorite_stickers
+                 WHERE hash NOT IN (SELECT hash FROM unavailable_stickers) ORDER BY ts DESC",
+            )?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut stmt = self.conn.prepare_cached(
@@ -1133,6 +1141,11 @@ impl Batch<'_> {
              ON CONFLICT(hash) DO UPDATE SET raw = ?2, ts = ?3",
             params![hash, raw, ts],
         )?;
+        Ok(())
+    }
+
+    pub fn set_sticker_unavailable(&self, hash: &str) -> Result<()> {
+        self.tx.execute("INSERT OR IGNORE INTO unavailable_stickers (hash) VALUES (?1)", [hash])?;
         Ok(())
     }
 
@@ -1841,10 +1854,15 @@ fn shared_filter(category: usize) -> (&'static str, (i64, i64)) {
 }
 
 impl Reader {
-    /// Favorite stickers, newest first: (hash, message protobuf).
-    pub fn favorite_stickers(&self) -> Result<Vec<(String, Vec<u8>)>> {
-        let mut stmt = self.conn.prepare_cached("SELECT hash, raw FROM favorite_stickers ORDER BY ts DESC")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    /// Favorite stickers, newest first: (hash, message protobuf, whether
+    /// its file is known to be gone from the server).
+    pub fn favorite_stickers(&self) -> Result<Vec<(String, Vec<u8>, bool)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.hash, f.raw, u.hash IS NOT NULL FROM favorite_stickers f
+             LEFT JOIN unavailable_stickers u ON u.hash = f.hash
+             ORDER BY f.ts DESC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -2816,6 +2834,7 @@ mod tests {
         let recent: Vec<String> = reader.recent_stickers(10, 100).unwrap().into_iter().map(|(_, id, _)| id).collect();
         assert_eq!(recent, vec!["1".to_string()]);
         assert_eq!(reader.favorite_stickers().unwrap().len(), 1);
+        assert!(!reader.favorite_stickers().unwrap()[0].2);
     }
 
     #[test]

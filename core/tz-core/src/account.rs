@@ -311,8 +311,9 @@ enum Input {
     GroupDone { chat: String, outcome: GroupOutcome },
     /// A picture changed: fetch it again.
     PictureStale { jid: String },
-    /// A favorite sticker's download ended (cached or not).
-    FavoriteDownloaded { name: String },
+    /// A favorite sticker's download ended (cached or not; `gone`: the
+    /// server no longer has the file).
+    FavoriteDownloaded { name: String, gone: bool },
     /// Our call has its handle (placed or answered), or could not start.
     CallStarted(Arc<whatsapp_rust::voip::CallHandle>),
     CallFailed(String),
@@ -1123,8 +1124,13 @@ impl Worker {
                     self.end_call_state("failed", &reason);
                 }
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
-                Input::FavoriteDownloaded { name } => {
+                Input::FavoriteDownloaded { name, gone } => {
                     self.downloading.remove(&name);
+                    if gone {
+                        if let Err(e) = self.store.batch(|b| b.set_sticker_unavailable(&name)) {
+                            log::warn!("saving sticker state failed: {e:#}");
+                        }
+                    }
                     self.emit(Event::StickersChanged);
                 }
                 Input::PictureStale { jid } => {
@@ -1528,10 +1534,15 @@ impl Worker {
                 cache.put(&name, &bytes)
             }
             .await;
-            if let Err(e) = &result {
-                log::warn!("favorite sticker download failed: {}", short_error(&format!("{e:#}")));
-            }
-            let _ = tx.send(Input::FavoriteDownloaded { name });
+            let gone = match &result {
+                Err(e) => {
+                    let text = format!("{e:#}");
+                    log::warn!("favorite sticker download failed: {}", short_error(&text));
+                    text.contains("ReferenceRejected")
+                }
+                Ok(()) => false,
+            };
+            let _ = tx.send(Input::FavoriteDownloaded { name, gone });
         });
         Ok(())
     }
