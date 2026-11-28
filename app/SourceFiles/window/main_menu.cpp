@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "window/main_menu.h"
+
+#include "window/theme.h"
+#include "ui/helpers.h"
+#include "ui/painter.h"
+#include "styles/style_telezap.h"
+#include "styles/style_widgets.h"
+#include "styles/palette.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QTimer>
+#include <QtGui/QtEvents>
+
+namespace Window {
+namespace {
+
+constexpr auto kShowDuration = crl::time(200);
+
+} // namespace
+
+MainMenu::MainMenu(
+	QWidget *parent,
+	not_null<Bridge::Core*> core,
+	std::vector<Action> actions,
+	Fn<void()> showProfile)
+: RpWidget(parent)
+, _core(core)
+, _actions(std::move(actions))
+, _showProfile(std::move(showProfile)) {
+	setMouseTracking(true);
+	setGeometry(parent->rect());
+	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
+		_profile = profile;
+		update();
+	}, lifetime());
+	_core->pictureChanged() | rpl::on_next([=] { update(); }, lifetime());
+	_core->fetchProfile();
+	show();
+	raise();
+	setFocus();
+	_shown.start([=] { update(); }, 0., 1., kShowDuration, anim::easeOutCirc);
+}
+
+int MainMenu::panelWidth() const {
+	return std::min(st::mainMenuWidth, width() - 40);
+}
+
+int MainMenu::panelLeft() const {
+	const auto shown = _shown.value(_hiding ? 0. : 1.);
+	return int(std::round(-panelWidth() * (1. - shown)));
+}
+
+QRect MainMenu::rowRect(int row) const {
+	const auto left = panelLeft();
+	if (row == -1) {
+		return QRect(left, 0, panelWidth(), st::mainMenuCoverHeight);
+	}
+	const auto top = st::mainMenuCoverHeight + st::mainMenuSkip + row * st::mainMenuRowHeight;
+	return QRect(left, top, panelWidth(), st::mainMenuRowHeight);
+}
+
+int MainMenu::rowAt(QPoint point) const {
+	for (auto row = -1; row <= int(_actions.size()); ++row) {
+		if (rowRect(row).contains(point)) {
+			return row;
+		}
+	}
+	return -2;
+}
+
+void MainMenu::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	const auto shown = _shown.value(_hiding ? 0. : 1.);
+	// The window dims as the panel comes in.
+	auto dim = st::layerBg->c;
+	dim.setAlphaF(dim.alphaF() * shown);
+	p.fillRect(rect(), dim);
+
+	const auto left = panelLeft();
+	const auto w = panelWidth();
+	p.fillRect(QRect(left, 0, w, height()), st::windowBg);
+	// A soft edge on the right of the panel.
+	p.fillRect(QRect(left + w, 0, st::lineWidth, height()), st::shadowFg);
+
+	// Cover: photo, name, number; the night switch on its right.
+	const auto &padding = st::mainMenuCoverPadding;
+	const auto photo = st::mainMenuPhotoSize;
+	const auto cover = rowRect(-1);
+	if (_over == -1) {
+		p.fillRect(cover, st::windowBgOver);
+	}
+	Ui::Telezap::PaintInitialsUserpic(
+		p,
+		left + padding.left(),
+		padding.top(),
+		photo,
+		_profile.jid.isEmpty() ? u"me"_q : _profile.jid,
+		_profile.name);
+	const auto textTop = padding.top() + photo + st::mainMenuNameSkip;
+	p.setFont(st::semiboldFont);
+	p.setPen(st::windowBoldFg);
+	p.drawText(
+		left + padding.left(),
+		textTop + st::semiboldFont->ascent,
+		st::semiboldFont->elided(_profile.name.isEmpty() ? u"My profile"_q : _profile.name, w - padding.left() - padding.right()));
+	p.setFont(st::normalFont);
+	p.setPen(st::windowSubTextFg);
+	p.drawText(
+		left + padding.left(),
+		textTop + st::semiboldFont->height + 2 + st::normalFont->ascent,
+		_profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(_profile.jid));
+	p.fillRect(QRect(left, st::mainMenuCoverHeight, w, st::lineWidth), st::shadowFg);
+
+	// Actions, then the night mode switch.
+	for (auto row = 0; row <= int(_actions.size()); ++row) {
+		const auto r = rowRect(row);
+		if (row == _over) {
+			p.fillRect(r, st::windowBgOver);
+		}
+		if (_ripple && row == _rippleRow) {
+			_ripple->paint(p, r.x(), r.y(), width());
+			if (_ripple->empty()) {
+				_ripple.reset();
+			}
+		}
+		const auto night = (row == int(_actions.size()));
+		const auto &icon = night ? st::menuIconNight : *_actions[row].icon;
+		icon.paint(p, r.x() + st::mainMenuIconLeft, r.y() + (r.height() - icon.height()) / 2, width());
+		p.setFont(st::mainMenuFont);
+		p.setPen(st::windowBoldFg);
+		p.drawText(
+			r.x() + st::mainMenuTextLeft,
+			r.y() + (r.height() - st::mainMenuFont->height) / 2 + st::mainMenuFont->ascent,
+			night ? u"Night Mode"_q : _actions[row].text);
+		if (night) {
+			// tdesktop's toggle switch.
+			const auto on = _nightToggle.value(Theme::NightMode() ? 1. : 0.);
+			auto hq = PainterHighQualityEnabler(p);
+			const auto tw = 34., th = 14.;
+			const auto tr = QRectF(r.right() - padding.right() - tw, r.y() + (r.height() - th) / 2., tw, th);
+			auto track = anim::color(st::windowSubTextFg, st::windowActiveTextFg, on);
+			track.setAlphaF(0.45);
+			p.setPen(Qt::NoPen);
+			p.setBrush(track);
+			p.drawRoundedRect(tr, th / 2., th / 2.);
+			const auto knob = 20.;
+			const auto x = tr.x() - 2 + (tr.width() - knob + 4) * on;
+			p.setBrush(anim::color(st::windowBg, st::windowActiveTextFg, on));
+			p.setPen(QPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, on), 1.5));
+			p.drawEllipse(QRectF(x, tr.center().y() - knob / 2., knob, knob));
+		}
+	}
+	// The app and version at the bottom (tdesktop).
+	p.setFont(st::normalFont);
+	p.setPen(st::windowSubTextFg);
+	p.drawText(
+		left + padding.left(),
+		height() - padding.bottom() - st::normalFont->height + st::normalFont->ascent - st::normalFont->height - 2,
+		u"Telezap Desktop"_q);
+	p.drawText(
+		left + padding.left(),
+		height() - padding.bottom() - st::normalFont->height + st::normalFont->ascent,
+		u"Version "_q + QCoreApplication::applicationVersion());
+}
+
+void MainMenu::mouseMoveEvent(QMouseEvent *e) {
+	const auto over = rowAt(e->pos());
+	if (_over != over) {
+		_over = over;
+		setCursor(over >= -1 ? style::cur_pointer : style::cur_default);
+		update();
+	}
+}
+
+void MainMenu::leaveEventHook(QEvent *e) {
+	_over = -2;
+	update();
+}
+
+void MainMenu::mousePressEvent(QMouseEvent *e) {
+	if (e->button() != Qt::LeftButton) {
+		return;
+	}
+	const auto row = rowAt(e->pos());
+	if (row < -1) {
+		if (e->pos().x() > panelLeft() + panelWidth()) {
+			hideAnimated(); // a click on the dimmed window
+		}
+		return;
+	}
+	_pressed = row;
+	const auto r = rowRect(row);
+	_rippleRow = row;
+	_ripple = std::make_unique<Ui::RippleAnimation>(
+		st::defaultRippleAnimation,
+		Ui::RippleAnimation::RectMask(r.size()),
+		[=] { update(); });
+	_ripple->add(e->pos() - r.topLeft());
+}
+
+void MainMenu::mouseReleaseEvent(QMouseEvent *e) {
+	if (_ripple) {
+		_ripple->lastStop();
+	}
+	const auto pressed = std::exchange(_pressed, -2);
+	if (pressed >= -1 && pressed == rowAt(e->pos())) {
+		activate(pressed);
+	}
+}
+
+void MainMenu::activate(int row) {
+	if (row == int(_actions.size())) {
+		// The switch moves; the menu stays.
+		const auto night = !Theme::NightMode();
+		_nightToggle.start([=] { update(); }, night ? 0. : 1., night ? 1. : 0., 150);
+		QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
+		return;
+	}
+	const auto callback = (row == -1) ? _showProfile : _actions[row].callback;
+	hideAnimated();
+	if (callback) {
+		// After the panel starts going, as tdesktop.
+		QTimer::singleShot(0, parentWidget(), [=] { callback(); });
+	}
+}
+
+void MainMenu::keyPressEvent(QKeyEvent *e) {
+	if (e->key() == Qt::Key_Escape) {
+		hideAnimated();
+	}
+}
+
+void MainMenu::hideAnimated() {
+	if (_hiding) {
+		return;
+	}
+	_hiding = true;
+	setAttribute(Qt::WA_TransparentForMouseEvents);
+	const auto from = _shown.value(1.);
+	_shown.start([=] {
+		update();
+		if (!_shown.animating()) {
+			hide();
+			deleteLater();
+		}
+	}, from, 0., 160, anim::easeOutCirc);
+}
+
+} // namespace Window

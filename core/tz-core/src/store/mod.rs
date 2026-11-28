@@ -555,6 +555,39 @@ pub struct Store {
 }
 
 impl Store {
+    /// For each wanted sticker file (cache name), a message carrying the same
+    /// file, newest first: (chat, id). Favorites have no message of their
+    /// own, and their synced links expire; a message's copy can be fetched
+    /// (or re-uploaded by the phone).
+    pub fn sticker_messages_for(
+        &self,
+        wanted: &std::collections::HashSet<String>,
+    ) -> Result<std::collections::HashMap<String, (String, String)>> {
+        let mut found = std::collections::HashMap::new();
+        if wanted.is_empty() {
+            return Ok(found);
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT chat, id, raw FROM messages
+             WHERE kind = ?1 AND revoked = 0 AND raw IS NOT NULL
+             ORDER BY ts DESC, seq DESC",
+        )?;
+        let rows = stmt.query_map([content::kind::STICKER], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?))
+        })?;
+        for row in rows {
+            let (chat, id, raw) = row?;
+            let Some(meta) = crate::media::meta(&raw, &chat, &id) else { continue };
+            if wanted.contains(&meta.cache_name) && !found.contains_key(&meta.cache_name) {
+                found.insert(meta.cache_name, (chat, id));
+                if found.len() == wanted.len() {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// Stickers worth having ready: every favorite (hash, raw) and our
     /// recently sent ones as (chat, id, cache name), newest first.
     pub fn stickers_to_prefetch(&self, recent: usize) -> Result<(Vec<(String, Vec<u8>)>, Vec<(String, String, String)>)> {

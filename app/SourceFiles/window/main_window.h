@@ -50,6 +50,7 @@ public:
 
 	void openChat(const QString &chat);
 	void showNewGroup();
+	void showMainMenu();
 	// Quits for real (closing only hides to the tray).
 	void quit();
 	InfoBox *showInfo(const QString &chat);
@@ -111,7 +112,6 @@ private:
 	void showAndActivate();
 	void applySearch();
 	void showSettings();
-	void showMainMenu();
 	ForwardBox *showNewChat();
 	void clearSearch();
 	void updateUnread();

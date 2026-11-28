@@ -342,6 +342,11 @@ enum Input {
     Resumed,
 }
 
+/// An error's kind for the log (no paths or long payloads).
+fn short_error(e: &str) -> String {
+    e.chars().take(120).collect()
+}
+
 /// Favorite stickers are addressed as (this, hash) where a message would be
 /// (chat, id): to show, download and send them.
 pub const FAVORITE_STICKERS: &str = "telezap:favorite-stickers";
@@ -1185,7 +1190,7 @@ impl Worker {
                                 self.emit(Event::StickersChanged);
                                 self.emit(Event::MessagesChanged { chat, ids: vec![id] });
                             }
-                            Some(e) => log::debug!("sticker prefetch failed: {e}"),
+                            Some(e) => log::warn!("sticker prefetch failed: {}", short_error(&e)),
                         }
                         continue;
                     }
@@ -1454,10 +1459,25 @@ impl Worker {
     fn prefetch_stickers(&mut self) {
         let Ok((favorites, recents)) = self.store.stickers_to_prefetch(60) else { return };
         let mut started = 0;
-        for (hash, raw) in favorites {
-            let cached = media::meta(&raw, FAVORITE_STICKERS, &hash)
-                .is_some_and(|meta| self.media.contains(&meta.cache_name));
-            if !cached && self.download_favorite(hash).is_ok() {
+        let missing: HashSet<String> = favorites
+            .iter()
+            .filter_map(|(hash, raw)| media::meta(raw, FAVORITE_STICKERS, hash))
+            .map(|meta| meta.cache_name)
+            .filter(|name| !self.media.contains(name))
+            .collect();
+        // A chat's copy of the same file first: its link can be renewed by
+        // the phone, a favorite's cannot.
+        let copies = self.store.sticker_messages_for(&missing).unwrap_or_default();
+        for (hash, _) in favorites {
+            if !missing.contains(&hash) {
+                continue;
+            }
+            if let Some((chat, id)) = copies.get(&hash).cloned() {
+                self.quiet_downloads.insert(id.clone());
+                if self.command(Command::Download { chat, id }).is_ok() {
+                    started += 1;
+                }
+            } else if self.download_favorite(hash).is_ok() {
                 started += 1;
             }
         }
@@ -1476,6 +1496,13 @@ impl Worker {
 
     fn download_favorite(&mut self, hash: String) -> Result<()> {
         let Some(raw) = self.store.favorite_sticker(&hash)? else { return Ok(()) };
+        if !self.media.contains(&hash) && !self.downloading.contains(&hash) {
+            let wanted = HashSet::from([hash.clone()]);
+            if let Some((chat, id)) = self.store.sticker_messages_for(&wanted)?.remove(&hash) {
+                self.quiet_downloads.insert(id.clone());
+                return self.command(Command::Download { chat, id });
+            }
+        }
         let Some(meta) = media::meta(&raw, FAVORITE_STICKERS, &hash) else { return Ok(()) };
         if self.media.contains(&meta.cache_name) {
             self.emit(Event::StickersChanged);
@@ -1502,7 +1529,7 @@ impl Worker {
             }
             .await;
             if let Err(e) = &result {
-                log::debug!("favorite sticker download failed: {e:#}");
+                log::warn!("favorite sticker download failed: {}", short_error(&format!("{e:#}")));
             }
             let _ = tx.send(Input::FavoriteDownloaded { name });
         });

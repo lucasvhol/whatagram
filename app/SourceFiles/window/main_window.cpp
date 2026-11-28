@@ -28,6 +28,7 @@
 #include "window/blocked_box.h"
 #include "window/account_boxes.h"
 #include "window/sound.h"
+#include "window/main_menu.h"
 #include "window/call_panel.h"
 #include <QtGui/QShortcut>
 #include "core/application.h"
@@ -628,24 +629,21 @@ void MainWindow::confirmDeleteChat(const QString &chat, const QString &title) {
 }
 
 void MainWindow::showMainMenu() {
-	_mainMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-	_mainMenu->addAction(u"My profile"_q, [=] { showProfile(); }, &st::menuIconProfile);
-	_mainMenu->addAction(u"New chat"_q, [=] { showNewChat(); }, &st::menuIconNewChat);
-	_mainMenu->addAction(u"New group"_q, [=] { showNewGroup(); }, &st::menuIconGroups);
-	_mainMenu->addAction(u"Join group by link"_q, [=] { showJoinGroup(QString()); }, &st::menuIconLink);
-	_mainMenu->addAction(u"Starred messages"_q, [=] {
-		const auto box = Ui::CreateChild<StarredBox>(this, _core);
-		box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
-			openChatAt(target.first, target.second);
-		}, box->lifetime());
-	}, &st::menuIconStar);
-	_mainMenu->addAction(u"Settings"_q, [=] { showSettings(); }, &st::menuIconSettings);
-	_mainMenu->addAction(u"Keyboard shortcuts"_q, [=] { showShortcuts(); }, &st::menuIconShortcuts);
-	_mainMenu->addAction(
-		Theme::NightMode() ? u"Day mode"_q : u"Night mode"_q,
-		[=] { Theme::SetNightMode(!Theme::NightMode()); },
-		&st::menuIconNight);
-	_mainMenu->popup(_menuButton->mapToGlobal(QPoint(0, _menuButton->height())));
+	// tdesktop's side panel (not a dropdown).
+	Ui::CreateChild<MainMenu>(this, _core, std::vector<MainMenu::Action>{
+		{ u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } },
+		{ u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } },
+		{ u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } },
+		{ u"Join Group by Link"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } },
+		{ u"Starred Messages"_q, &st::menuIconStar, [=] {
+			const auto box = Ui::CreateChild<StarredBox>(this, _core);
+			box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
+				openChatAt(target.first, target.second);
+			}, box->lifetime());
+		} },
+		{ u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } },
+		{ u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } },
+	}, [=] { showProfile(); });
 }
 
 ForwardBox *MainWindow::showNewChat() {

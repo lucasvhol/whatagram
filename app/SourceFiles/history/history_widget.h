@@ -227,6 +227,7 @@ private:
 	object_ptr<Ui::IconButton> _attachButton;
 	object_ptr<Ui::IconButton> _barCancel;
 	base::unique_qptr<Ui::PopupMenu> _menu;
+	base::unique_qptr<Ui::PopupMenu> _subMenu;
 	// Reply or edit bar above the field: the target message id, or empty.
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
 	rpl::event_stream<Bridge::Message> _viewRequests;

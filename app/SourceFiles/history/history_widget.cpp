@@ -1358,17 +1358,19 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		} else {
 			_menu->addAction(u"Pin\u2026"_q, [=] {
 				// WhatsApp's durations.
+				// A menu of its own: replacing _menu here would delete the
+				// menu that is still closing (it crashed).
 				crl::on_main(this, [=] {
-					_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+					_subMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 					for (const auto &[secs, text] : {
 							std::pair{ 86400, u"Pin for 24 hours"_q },
 							std::pair{ 7 * 86400, u"Pin for 7 days"_q },
 							std::pair{ 30 * 86400, u"Pin for 30 days"_q } }) {
-						_menu->addAction(text, [=, secs = secs] {
+						_subMenu->addAction(text, [=, secs = secs] {
 							_core->pinMessage(chat, id, secs);
 						});
 					}
-					_menu->popup(QCursor::pos());
+					_subMenu->popup(QCursor::pos());
 				});
 			}, &st::menuIconPinMessage);
 		}

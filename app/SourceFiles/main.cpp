@@ -272,6 +272,9 @@ int main(int argc, char *argv[]) {
 		const auto path = args[i + 1];
 		QTimer::singleShot(2200, &window, [&window, path] { window.debugCallShot(path); });
 	}
+	if (args.contains(u"--main-menu"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.showMainMenu(); });
+	}
 	if (args.contains(u"--shortcuts"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showShortcuts(); });
 	}

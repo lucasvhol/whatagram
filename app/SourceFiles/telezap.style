@@ -355,6 +355,17 @@ menuIconLeaveAttention: icon {{ "menu/leave", menuIconAttentionColor }};
 menuIconRemoveAttention: icon {{ "menu/remove", menuIconAttentionColor }};
 menuIconAdmin: icon {{ "menu/admin", menuIconFg }};
 menuIconProfile: icon {{ "menu/profile", menuIconFg }};
+// tdesktop's main menu panel.
+mainMenuWidth: 274px;
+mainMenuCoverHeight: 138px;
+mainMenuCoverPadding: margins(22px, 20px, 22px, 16px);
+mainMenuPhotoSize: 54px;
+mainMenuNameSkip: 14px;
+mainMenuSkip: 6px;
+mainMenuRowHeight: 44px;
+mainMenuIconLeft: 22px;
+mainMenuTextLeft: 70px;
+mainMenuFont: font(14px semibold);
 menuIconShortcuts: icon {{ "menu/info", menuIconFg }};
 menuIconBlockAttention: icon {{ "menu/block", menuIconAttentionColor }};
 menuIconUnblock: icon {{ "menu/block", menuIconFg }};
