@@ -94,6 +94,8 @@ mod ffi {
         media_waveform: Vec<u8>,
         /// False for a voice note not listened to yet.
         played: bool,
+        /// Photos and videos sent together share this (empty: none).
+        album: String,
         /// The file is in the local cache (media_bytes / open_media work).
         media_cached: bool,
     }
@@ -115,6 +117,19 @@ mod ffi {
     struct ContactDto {
         jid: String,
         name: String,
+    }
+
+    /// A photo / video / file to send (send_album).
+    struct OutgoingMediaDto {
+        kind: i64,
+        bytes: Vec<u8>,
+        file_name: String,
+        mime: String,
+        width: u32,
+        height: u32,
+        thumbnail: Vec<u8>,
+        duration_secs: u32,
+        caption: String,
     }
 
     #[derive(Debug, Clone)]
@@ -184,6 +199,8 @@ mod ffi {
             caption: &str,
             reply_to: &str,
         );
+        /// Several photos / videos as one album; `reply_to` goes on the first.
+        fn send_album(self: &Core, chat: &str, items: Vec<OutgoingMediaDto>, reply_to: &str);
         /// Show "recording audio..." in a chat (false: stop).
         fn set_recording(self: &Core, chat: &str, recording: bool);
         /// Full-text message search (every word, as prefixes), newest first.
@@ -247,7 +264,7 @@ mod ffi {
     }
 }
 
-use ffi::{ChatDto, ContactDto, Event, MessageDto, ReactionDto, SearchHitDto, StickerDto};
+use ffi::{ChatDto, ContactDto, Event, MessageDto, OutgoingMediaDto, ReactionDto, SearchHitDto, StickerDto};
 
 pub struct MediaStream {
     reader: tz_core::media::CacheReader,
@@ -493,6 +510,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         media_thumbnail: media.thumbnail,
         media_waveform: media.waveform,
         played: m.played,
+        album: m.album.clone().unwrap_or_default(),
         media_cached: has_media && cache.is_some_and(|c| c.contains(&media.cache_name)),
     }
 }
@@ -645,6 +663,7 @@ impl Core {
             thumbnail: thumbnail.to_vec(),
             duration_secs,
             waveform: waveform.to_vec(),
+            album: None,
             caption: caption.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         })));
@@ -694,6 +713,32 @@ impl Core {
 
     fn cancel_transfer(&self, chat: &str, id: &str) {
         self.command(Command::CancelTransfer { chat: chat.to_owned(), id: id.to_owned() });
+    }
+
+    fn send_album(&self, chat: &str, items: Vec<OutgoingMediaDto>, reply_to: &str) {
+        let items = items
+            .into_iter()
+            .map(|m| account::OutgoingMedia {
+                chat: chat.to_owned(),
+                kind: m.kind,
+                bytes: m.bytes,
+                file_name: m.file_name,
+                mime: m.mime,
+                width: m.width,
+                height: m.height,
+                thumbnail: m.thumbnail,
+                duration_secs: m.duration_secs,
+                waveform: Vec::new(),
+                album: None,
+                caption: m.caption,
+                reply_to: None,
+            })
+            .collect();
+        self.command(Command::SendAlbum {
+            chat: chat.to_owned(),
+            items,
+            reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+        });
     }
 
     fn set_recording(&self, chat: &str, recording: bool) {

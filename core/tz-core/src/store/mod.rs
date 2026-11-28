@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -173,6 +173,7 @@ CREATE TABLE IF NOT EXISTS messages (
     forwarded    INTEGER NOT NULL DEFAULT 0,
     expires_at   INTEGER,                     -- disappearing message: deleted after (unix s)
     played       INTEGER NOT NULL DEFAULT 1,  -- 0: a voice note we have not listened to (v9)
+    album        TEXT,                        -- the album's parent message id (v10)
     UNIQUE (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_expiry ON messages(expires_at) WHERE expires_at IS NOT NULL;
@@ -355,6 +356,8 @@ pub struct MessageRow {
     pub media: Option<crate::media::MediaMeta>,
     /// False for a voice note not listened to yet.
     pub played: bool,
+    /// Photos and videos sent together share their album's id.
+    pub album: Option<String>,
 }
 
 /// The quoted message shown above a reply: the stored original when we have
@@ -518,6 +521,10 @@ impl Store {
                 // v9: unheard voice notes. Everything already stored counts
                 // as heard (history sync does not say).
                 conn.execute_batch("ALTER TABLE messages ADD COLUMN played INTEGER NOT NULL DEFAULT 1;")?;
+            }
+            if (1..=9).contains(&version) {
+                // v10: albums.
+                conn.execute_batch("ALTER TABLE messages ADD COLUMN album TEXT;")?;
             }
             conn.execute_batch(SCHEMA)?;
             if (1..=2).contains(&version) {
@@ -1139,6 +1146,14 @@ impl Batch<'_> {
     /// Moves a message's delivery status forward (never backward). Returns
     /// whether a row changed. A receipt for a message not stored yet (e.g.
     /// one sent from the phone, still in flight to us) waits for it.
+    /// Records the album a photo or video belongs to.
+    pub fn set_album(&self, chat: &str, id: &str, album: &str) -> Result<()> {
+        self.tx
+            .prepare_cached("UPDATE messages SET album = ?3 WHERE chat = ?1 AND id = ?2")?
+            .execute(params![chat, id, album])?;
+        Ok(())
+    }
+
     /// Marks a voice note as listened to (or, for a new one, not yet).
     pub fn set_played(&self, chat: &str, id: &str, played: bool) -> Result<bool> {
         let n = self
@@ -1315,7 +1330,7 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
      coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
-     CASE WHEN m.kind IN (1, 2, 3, 4, 5, 6) THEN m.raw END, m.played";
+     CASE WHEN m.kind IN (1, 2, 3, 4, 5, 6) THEN m.raw END, m.played, m.album";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -1356,6 +1371,7 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             raw.and_then(|raw| crate::media::meta(&raw, &chat, &id))
         },
         played: r.get(19)?,
+        album: r.get(20)?,
     })
 }
 
@@ -2230,6 +2246,7 @@ mod tests {
                  DROP INDEX messages_expiry;
                  ALTER TABLE messages DROP COLUMN expires_at;
                  ALTER TABLE messages DROP COLUMN played;
+                 ALTER TABLE messages DROP COLUMN album;
                  ALTER TABLE chats DROP COLUMN ephemeral;
                  PRAGMA user_version = 2;",
             )

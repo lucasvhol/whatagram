@@ -314,6 +314,34 @@ fn main() -> anyhow::Result<()> {
             }
             // Not listened to yet: shows the unheard dot.
             b.set_played(grace, "GH_VOICE", false)?;
+            // An album: three photos sent together (one grid).
+            for (n, (w, h)) in [(640u32, 400u32), (400, 640), (640, 480)].into_iter().enumerate() {
+                let full = scene(w, h);
+                let hash = sha2::Sha256::digest(&full).to_vec();
+                let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+                cache.put(&name, &full)?;
+                let mut image = wa::message::ImageMessage::default();
+                image.width = Some(w);
+                image.height = Some(h);
+                image.file_sha256 = Some(hash);
+                image.jpeg_thumbnail = Some(scene(w / 20, h / 20));
+                let mut photo = wa::Message::default();
+                photo.image_message = image.into();
+                let id = format!("GH_ALBUM{n}");
+                b.upsert_message(&NewMessage {
+                    chat: grace,
+                    id: &id,
+                    sender: grace,
+                    from_me: false,
+                    ts: now - 4500 + n as i64,
+                    kind: kind::IMAGE,
+                    text: None,
+                    status: status::NONE,
+                    raw: Some(&photo.encode_to_vec()),
+                    ..Default::default()
+                })?;
+                b.set_album(grace, &id, "GH_ALBUM")?;
+            }
         }
         // An archived chat with unread messages, and a muted one.
         b.set_archived(people[6].0, true)?;

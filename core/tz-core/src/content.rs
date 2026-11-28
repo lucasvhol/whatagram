@@ -53,8 +53,65 @@ pub fn expiration(message: &wa::Message) -> i64 {
         .map_or(0, i64::from)
 }
 
+/// The album (its parent message id) a photo or video belongs to.
+pub fn album_parent(message: &wa::Message) -> Option<String> {
+    use wa::message_association::AssociationType;
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    [message, message.get_base_message()].into_iter().find_map(|m| {
+        let association = m.message_context_info.as_option()?.message_association.as_option()?;
+        if association.association_type != Some(AssociationType::MEDIA_ALBUM) {
+            return None;
+        }
+        association.parent_message_key.as_option()?.id.clone().filter(|id| !id.is_empty())
+    })
+}
+
+/// Messages WhatsApp shows no bubble for, although they carry media: an
+/// album's header (its photos are messages of their own), the HD or
+/// original-quality copy sent next to a photo or video, the video half of
+/// a motion photo, and "mentioned this group in a status" notices.
+fn is_companion(message: &wa::Message) -> bool {
+    use wa::message_association::AssociationType as A;
+    let association = |m: &wa::Message| {
+        m.message_context_info
+            .as_option()
+            .and_then(|c| c.message_association.as_option())
+            .and_then(|a| a.association_type)
+    };
+    let child = message.associated_child_message.as_option().and_then(|w| w.message.as_option());
+    let companion = |m: &wa::Message| {
+        matches!(
+            association(m),
+            Some(
+                A::MOTION_PHOTO
+                    | A::HD_IMAGE_DUAL_UPLOAD
+                    | A::HD_VIDEO_DUAL_UPLOAD
+                    | A::HEVC_VIDEO_DUAL_UPLOAD
+                    | A::AV1_VIDEO_DUAL_UPLOAD
+                    | A::ORIGINAL_IMAGE_DUAL_UPLOAD
+                    | A::ORIGINAL_VIDEO_DUAL_UPLOAD
+            )
+        )
+    };
+    let motion_child = child
+        .and_then(|c| c.video_message.as_option())
+        .and_then(|v| v.context_info.as_option())
+        .and_then(|c| c.paired_media_type)
+        == Some(wa::context_info::PairedMediaType::MOTION_PHOTO_CHILD);
+    message.album_message.as_option().is_some()
+        || message.group_status_mention_message.as_option().is_some()
+        || motion_child
+        || (child.is_some() && (companion(message) || child.is_some_and(companion)))
+}
+
 pub fn classify(message: &wa::Message) -> Classified {
+    if is_companion(message) {
+        return Classified::Ignore;
+    }
     let base = message.get_base_message();
+    if base.album_message.as_option().is_some() || base.group_status_mention_message.as_option().is_some() {
+        return Classified::Ignore;
+    }
 
     if let Some(protocol) = base.protocol_message.as_option() {
         use wa::message::protocol_message::Type;
@@ -171,6 +228,41 @@ fn is_effectively_empty(m: &wa::Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn associated(kind: wa::message_association::AssociationType, parent: &str) -> wa::MessageContextInfo {
+        let mut key = wa::MessageKey::default();
+        key.id = Some(parent.into());
+        let mut association = wa::MessageAssociation::default();
+        association.association_type = Some(kind);
+        association.parent_message_key = key.into();
+        let mut context = wa::MessageContextInfo::default();
+        context.message_association = association.into();
+        context
+    }
+
+    #[test]
+    fn albums_group_and_companions_hide() {
+        use wa::message_association::AssociationType as A;
+        // The album header shows nothing; its photos show and name it.
+        let mut header = wa::Message::default();
+        header.album_message = wa::message::AlbumMessage::default().into();
+        assert_eq!(classify(&header), Classified::Ignore);
+        let mut photo = wa::Message::default();
+        photo.image_message = wa::message::ImageMessage::default().into();
+        photo.message_context_info = associated(A::MEDIA_ALBUM, "ALBUM1").into();
+        assert!(matches!(classify(&photo), Classified::Show { kind: kind::IMAGE, .. }));
+        assert_eq!(album_parent(&photo).as_deref(), Some("ALBUM1"));
+        // The HD copy beside a photo is not a second message.
+        let mut hd_child = wa::Message::default();
+        hd_child.image_message = wa::message::ImageMessage::default().into();
+        hd_child.message_context_info = associated(A::HD_IMAGE_DUAL_UPLOAD, "P1").into();
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = hd_child.into();
+        let mut hd = wa::Message::default();
+        hd.associated_child_message = wrapper.into();
+        assert_eq!(classify(&hd), Classified::Ignore);
+        assert_eq!(album_parent(&hd), None);
+    }
 
     #[test]
     fn text_and_extended_text() {

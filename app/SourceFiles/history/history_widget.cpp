@@ -958,6 +958,36 @@ void Widget::showSendFiles(std::vector<PendingFile> files) {
 }
 
 void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress) {
+	// Several photos / videos sent as media go as one album (tdesktop's
+	// grouped media; WhatsApp's album).
+	if (compress && files.size() > 1) {
+		auto items = std::vector<Bridge::Core::OutgoingMedia>();
+		auto visual = true;
+		for (const auto &file : files) {
+			auto error = QString();
+			auto media = Prepare(file, compress, &error);
+			if (!error.isEmpty() || media.bytes.isEmpty()) {
+				Ui::Toast::Show(window(), error.isEmpty() ? u"Could not read the file."_q : error);
+				continue;
+			}
+			visual = visual && (media.kind == Bridge::Kind::Image || media.kind == Bridge::Kind::Video);
+			items.push_back(std::move(media));
+		}
+		if (visual && items.size() > 1) {
+			items.front().caption = caption;
+			_core->sendAlbum(_chat, items, _replyTo);
+			return;
+		}
+		auto first = true;
+		for (auto &media : items) {
+			if (first) {
+				media.caption = caption;
+			}
+			_core->sendMedia(_chat, media, first ? _replyTo : QString());
+			first = false;
+		}
+		return;
+	}
 	auto first = true;
 	for (const auto &file : files) {
 		auto error = QString();

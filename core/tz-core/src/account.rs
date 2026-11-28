@@ -116,6 +116,8 @@ pub enum Command {
     /// Stop a media transfer: a download stops; an upload stops and the
     /// unsent message is removed (as tdesktop's cancel).
     CancelTransfer { chat: String, id: String },
+    /// Several photos / videos as one album (header, then each item).
+    SendAlbum { chat: String, items: Vec<OutgoingMedia>, reply_to: Option<String> },
     /// Show "recording audio..." to the chat (or stop showing it).
     SetRecording { chat: String, recording: bool },
     /// We listened to a voice note.
@@ -174,6 +176,8 @@ pub struct OutgoingMedia {
     pub duration_secs: u32,
     /// Voice notes: loudness bars (0..100) shown by every client.
     pub waveform: Vec<u8>,
+    /// Part of an album: the album header's message id.
+    pub album: Option<String>,
     pub caption: String,
     pub reply_to: Option<String>,
 }
@@ -1208,6 +1212,7 @@ impl Worker {
             classified: Classified,
             /// Disappearing-messages timer stamped on the message (s).
             expiration: i64,
+            album: Option<String>,
             status: i64,
             push_name: Option<String>,
             raw: Vec<u8>,
@@ -1271,6 +1276,7 @@ impl Worker {
                     ts: info.message_timestamp.unwrap_or(0) as i64,
                     classified: content::classify(message),
                     expiration: content::expiration(message),
+                    album: content::album_parent(message),
                     status: if from_me { history_status(info.status) } else { status::NONE },
                     push_name: info.push_name.clone().filter(|n| !n.is_empty() && !from_me),
                     raw: message.encode_to_vec(),
@@ -1329,6 +1335,9 @@ impl Worker {
                         }
                         if r.expiration > 0 {
                             b.set_expiry(&r.chat, &r.id, r.ts + r.expiration)?;
+                        }
+                        if let Some(album) = &r.album {
+                            b.set_album(&r.chat, &r.id, album)?;
                         }
                         message_count += 1;
                     }
@@ -1397,6 +1406,7 @@ impl Worker {
             let push_name = (!from_me && !m.info.push_name.is_empty()).then(|| m.info.push_name.to_string());
             let classified = content::classify(&m.message);
             let expiration = content::expiration(&m.message);
+            let album = content::album_parent(&m.message);
             let context = self.owned_context(&m.message);
             use whatsapp_rust::waproto::buffa::Message as _;
             let raw = m.message.encode_to_vec();
@@ -1426,6 +1436,9 @@ impl Worker {
                             if kind == content::kind::VOICE {
                                 b.set_played(&chat, &id, false)?;
                             }
+                        }
+                        if let Some(album) = &album {
+                            b.set_album(&chat, &id, album)?;
                         }
                         if expiration > 0 {
                             // The chat has disappearing messages on (WhatsApp
@@ -1686,6 +1699,31 @@ impl Worker {
                 });
             }
             Command::SendMedia(media) => self.send_media(*media)?,
+            Command::SendAlbum { chat, mut items, reply_to } => {
+                // WhatsApp's album: a header saying how many photos and
+                // videos follow, then each one naming the header. Offline
+                // (the header is not queued) they go as separate messages.
+                let client = self.client.clone().filter(|_| self.connected && items.len() > 1);
+                let parent = client.map(|c| c.generate_message_id().to_string());
+                if let Some(parent) = &parent {
+                    let images = items.iter().filter(|m| m.kind == content::kind::IMAGE).count() as u32;
+                    let videos = items.iter().filter(|m| m.kind == content::kind::VIDEO).count() as u32;
+                    let mut album = wa::message::AlbumMessage::default();
+                    album.expected_image_count = Some(images);
+                    album.expected_video_count = Some(videos);
+                    let mut header = wa::Message::default();
+                    header.album_message = album.into();
+                    self.dispatch(chat.clone(), parent.clone(), header);
+                }
+                for (index, item) in items.iter_mut().enumerate() {
+                    item.chat = chat.clone();
+                    item.album = parent.clone();
+                    item.reply_to = if index == 0 { reply_to.clone() } else { None };
+                }
+                for item in items {
+                    self.send_media(item)?;
+                }
+            }
             Command::MarkPlayed { chat, id } => {
                 let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
                 if !self.store.batch(|b| b.set_played(&chat, &id, true))? {
@@ -2338,9 +2376,23 @@ impl Worker {
             // As the classifier does for received files: caption, else name.
             text = text.or_else(|| Some(m.file_name.clone()));
         }
+        if let Some(parent) = &m.album {
+            use wa::message_association::AssociationType;
+            let mut key = wa::MessageKey::default();
+            key.remote_jid = Some(m.chat.clone());
+            key.from_me = Some(true);
+            key.id = Some(parent.clone());
+            let mut association = wa::MessageAssociation::default();
+            association.association_type = Some(AssociationType::MEDIA_ALBUM);
+            association.parent_message_key = key.into();
+            let mut context = message.message_context_info.as_option().cloned().unwrap_or_default();
+            context.message_association = association.into();
+            message.message_context_info = context.into();
+        }
         use whatsapp_rust::waproto::buffa::Message as _;
         let raw = message.encode_to_vec();
         let chat = m.chat.clone();
+        let album = m.album.clone();
         self.store.batch(|b| {
             b.ensure_chat(&chat, chat_kind_of(&jid))?;
             b.upsert_message(&NewMessage {
@@ -2359,6 +2411,9 @@ impl Worker {
                 reply_text: quoted.as_ref().and_then(|(_, i)| i.text.as_deref()),
                 forwarded: false,
             })?;
+            if let Some(album) = &album {
+                b.set_album(&chat, &id, album)?;
+            }
             b.set_unread(&chat, 0)
         })?;
         self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });

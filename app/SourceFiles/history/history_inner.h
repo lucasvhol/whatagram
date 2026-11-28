@@ -130,6 +130,12 @@ private:
 		int textHeight = 0;
 		mutable QPoint textPosition; // relative to the bubble, set when painted
 		bool infoOwnLine = false;
+		// Albums (tdesktop's grouped media): the first item of a run draws
+		// the whole grid; the others are hidden inside it.
+		std::vector<int> album; // member item indices, the leader first
+		std::vector<QRect> albumRects; // relative to the bubble
+		bool albumHidden = false;
+		int albumLeader = -1;
 	};
 
 	[[nodiscard]] Item makeItem(Bridge::Message &&message) const;
@@ -143,6 +149,8 @@ private:
 	void paintQuote(QPainter &p, const Item &item, QRect bubble) const;
 	void paintReactions(QPainter &p, const Item &item, QRect bubble) const;
 	void paintMedia(QPainter &p, const Item &item, QRect bubble) const;
+	// One photo / video / sticker into `rect` (absolute).
+	void paintVisual(QPainter &p, const Item &item, QRect rect) const;
 	void paintFile(QPainter &p, const Item &item, QRect bubble) const;
 	void paintInfoOver(QPainter &p, const Item &item, QRect media) const;
 	void requestDownload(const Item &item) const;

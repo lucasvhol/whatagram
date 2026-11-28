@@ -81,6 +81,7 @@ Message Convert(const tz::MessageDto &m) {
 				.cached = m.media_cached,
 			}),
 		.played = m.played,
+		.album = Q(m.album),
 	};
 }
 
@@ -479,6 +480,35 @@ std::unique_ptr<QIODevice> Core::openMediaStream(const QString &chat, const QStr
 		qWarning() << "open_media_stream:" << e.what();
 		return nullptr;
 	}
+}
+
+void Core::sendAlbum(const QString &chat, const std::vector<OutgoingMedia> &items, const QString &replyTo) {
+	const auto bytes = [](const QByteArray &data) {
+		auto result = rust::Vec<uint8_t>();
+		result.reserve(size_t(data.size()));
+		for (const auto byte : data) {
+			result.push_back(uint8_t(byte));
+		}
+		return result;
+	};
+	auto list = rust::Vec<tz::OutgoingMediaDto>();
+	list.reserve(items.size());
+	for (const auto &media : items) {
+		list.push_back(tz::OutgoingMediaDto{
+			.kind = int64_t(media.kind),
+			.bytes = bytes(media.bytes),
+			.file_name = rust::String(media.fileName.toStdString()),
+			.mime = rust::String(media.mime.toStdString()),
+			.width = uint32_t(media.width),
+			.height = uint32_t(media.height),
+			.thumbnail = bytes(media.thumbnail),
+			.duration_secs = uint32_t(media.duration),
+			.caption = rust::String(media.caption.toStdString()),
+		});
+	}
+	const auto c = chat.toUtf8();
+	const auto r = replyTo.toUtf8();
+	(*_private->core)->send_album(R(c), std::move(list), R(r));
 }
 
 std::vector<SearchHit> Core::searchMessages(const QString &query, int limit) const {

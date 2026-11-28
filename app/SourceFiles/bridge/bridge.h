@@ -146,6 +146,7 @@ struct Message {
 	std::vector<Reaction> reactions; // most used first
 	std::optional<Media> media;
 	bool played = true; // false: a voice note not listened to yet
+	QString album; // photos and videos sent together share this
 };
 
 struct Anchor {
@@ -284,6 +285,8 @@ public:
 		QString caption;
 	};
 	void sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo = QString());
+	// Photos / videos sent together as one album.
+	void sendAlbum(const QString &chat, const std::vector<OutgoingMedia> &items, const QString &replyTo = QString());
 	[[nodiscard]] QByteArray mediaBytes(const QString &chat, const QString &id) const;
 	// A seekable device over the cached media, decrypted as it is read (for
 	// playing large videos without loading them); null if not cached.

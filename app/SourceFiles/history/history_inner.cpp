@@ -376,9 +376,11 @@ std::optional<int> Inner::bubbleTop(const QString &id) const {
 	const auto i = ranges::find(_items, id, [](const Item &item) {
 		return item.message.id;
 	});
-	return (i != end(_items))
-		? std::make_optional(i->top + i->bubbleTop)
-		: std::nullopt;
+	if (i == end(_items)) {
+		return std::nullopt;
+	}
+	const auto &shown = i->albumHidden ? _items[i->albumLeader] : *i;
+	return shown.top + shown.bubbleTop;
 }
 
 void Inner::highlight(const QString &id) {
@@ -402,10 +404,64 @@ std::optional<Bridge::Anchor> Inner::lastAnchor() const {
 }
 
 void Inner::refreshNeighbours() {
-	for (auto i = 0; i != int(_items.size()); ++i) {
+	// Albums: consecutive photos / videos from one sender naming the same
+	// album form one grid (up to 10, as tdesktop).
+	constexpr auto kAlbumMax = 10;
+	const auto count = int(_items.size());
+	for (auto &item : _items) {
+		item.album.clear();
+		item.albumRects.clear();
+		item.albumHidden = false;
+		item.albumLeader = -1;
+	}
+	const auto groupable = [](const Item &item) {
+		return item.visual && !item.sticker && !item.message.album.isEmpty();
+	};
+	for (auto i = 0; i < count;) {
+		if (!groupable(_items[i])) {
+			++i;
+			continue;
+		}
+		auto j = i + 1;
+		while (j < count
+			&& j - i < kAlbumMax
+			&& groupable(_items[j])
+			&& _items[j].message.album == _items[i].message.album
+			&& _items[j].message.sender == _items[i].message.sender
+			&& Ui::Telezap::DayKey(_items[j].message.ts) == Ui::Telezap::DayKey(_items[i].message.ts)) {
+			++j;
+		}
+		if (j - i > 1) {
+			for (auto k = i; k != j; ++k) {
+				_items[i].album.push_back(k);
+				if (k != i) {
+					_items[k].albumHidden = true;
+					_items[k].albumLeader = i;
+				}
+			}
+		}
+		i = j;
+	}
+	const auto visibleBefore = [&](int i) -> const Bridge::Message* {
+		while (--i >= 0) {
+			if (!_items[i].albumHidden) {
+				return &_items[i].message;
+			}
+		}
+		return nullptr;
+	};
+	const auto visibleAfter = [&](int i) -> const Bridge::Message* {
+		while (++i < count) {
+			if (!_items[i].albumHidden) {
+				return &_items[i].message;
+			}
+		}
+		return nullptr;
+	};
+	for (auto i = 0; i != count; ++i) {
 		auto &item = _items[i];
-		const auto prev = (i > 0) ? &_items[i - 1].message : nullptr;
-		const auto next = (i + 1 < int(_items.size())) ? &_items[i + 1].message : nullptr;
+		const auto prev = visibleBefore(i);
+		const auto next = visibleAfter(i);
 		item.showDate = !prev
 			|| Ui::Telezap::DayKey(prev->ts) != Ui::Telezap::DayKey(item.message.ts);
 		item.attachedTop = prev && !item.showDate && SameAuthorGroup(*prev, item.message);
@@ -431,6 +487,10 @@ int Inner::infoWidth(const Item &item) const {
 }
 
 void Inner::layoutItem(Item &item, int width) const {
+	if (item.albumHidden) {
+		item.height = item.bubbleTop = item.bubbleHeight = item.bubbleWidth = 0;
+		return;
+	}
 	const auto &padding = st::msgPadding;
 	const auto photoSkip = (_group && !item.message.fromMe) ? st::msgPhotoSkip : 0;
 	const auto maxBubble = std::min(
@@ -460,7 +520,34 @@ void Inner::layoutItem(Item &item, int width) const {
 	const auto textWidth = hasText ? item.text.maxWidth() : 0;
 	const auto lineHeight = st::msgTextStyle.font->height;
 	auto mediaSize = QSize();
-	if (item.visual) {
+	if (item.album.size() > 1) {
+		// Rows of the grid by count (tdesktop-like): one wide on top for
+		// three, then pairs and triples.
+		static const auto kRows = std::array<std::vector<int>, 11>{ {
+			{}, { 1 }, { 2 }, { 1, 2 }, { 2, 2 }, { 2, 3 }, { 3, 3 },
+			{ 2, 2, 3 }, { 2, 3, 3 }, { 3, 3, 3 }, { 3, 3, 4 },
+		} };
+		item.albumRects.clear(); // laid out again on every resize
+		const auto n = std::min(int(item.album.size()), 10);
+		const auto total = std::min(st::msgMediaMaxWidth, maxContent);
+		const auto gap = st::msgAlbumSkip;
+		auto y = 0;
+		auto index = 0;
+		for (const auto inRow : kRows[n]) {
+			const auto cellWidth = (total - (inRow - 1) * gap) / inRow;
+			const auto rowHeight = (inRow == 1) ? (total * 3 / 5) : std::min(cellWidth, total / 2);
+			auto x = 0;
+			for (auto k = 0; k != inRow; ++k) {
+				// The last cell of a row takes what rounding left.
+				const auto w = (k + 1 == inRow) ? (total - x) : cellWidth;
+				item.albumRects.push_back(QRect(x, y, w, rowHeight));
+				x += w + gap;
+				++index;
+			}
+			y += rowHeight + gap;
+		}
+		mediaSize = QSize(total, y - gap);
+	} else if (item.visual) {
 		// Fit the original aspect ratio into the box (tdesktop: photo max
 		// size), never smaller than the minimum on either side.
 		const auto &media = *item.message.media;
@@ -550,6 +637,9 @@ void Inner::layoutItem(Item &item, int width) const {
 	}
 	if (!mediaSize.isEmpty()) {
 		item.mediaRect = QRect(QPoint(padding.left(), y), mediaSize);
+		for (auto &cell : item.albumRects) {
+			cell.translate(item.mediaRect.topLeft());
+		}
 		y += mediaSize.height() + (hasText ? st::msgMediaSkip : 0);
 	}
 	y += item.textHeight;
@@ -615,6 +705,9 @@ void Inner::paintEvent(QPaintEvent *e) {
 		return item.top + item.height;
 	});
 	for (auto i = from; i != end(_items) && i->top < clip.bottom() + 1; ++i) {
+		if (i->albumHidden) {
+			continue;
+		}
 		if (i->showDate) {
 			paintDate(p, *i);
 		}
@@ -848,7 +941,23 @@ void Inner::requestDownload(const Item &item) const {
 }
 
 void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble) const {
-	const auto rect = item.mediaRect.translated(bubble.topLeft());
+	if (item.album.size() > 1) {
+		// The grid, clipped to one rounded box.
+		const auto outer = item.mediaRect.translated(bubble.topLeft());
+		auto path = QPainterPath();
+		path.addRoundedRect(outer, st::msgMediaRadius, st::msgMediaRadius);
+		p.save();
+		p.setClipPath(path);
+		for (auto k = 0; k != int(item.albumRects.size()); ++k) {
+			paintVisual(p, _items[item.album[k]], item.albumRects[k].translated(bubble.topLeft()));
+		}
+		p.restore();
+		return;
+	}
+	paintVisual(p, item, item.mediaRect.translated(bubble.topLeft()));
+}
+
+void Inner::paintVisual(QPainter &p, const Item &item, QRect rect) const {
 	const auto &media = *item.message.media;
 	const auto auto_download = Window::AutoDownload::Allowed(media.kind, media.size, _group);
 	if (media.cached && item.full.isNull() && !item.fullTried && _mediaLoader) {
@@ -1126,6 +1235,15 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		if (item.pills[i].rect.contains(local)) {
 			result.pill = i;
 		}
+	}
+	if (item.album.size() > 1 && item.mediaRect.contains(local)) {
+		for (auto k = 0; k != int(item.albumRects.size()); ++k) {
+			if (item.albumRects[k].contains(local)) {
+				result.item = item.album[k];
+				result.media = true;
+			}
+		}
+		return result;
 	}
 	if ((item.visual || item.file) && item.mediaRect.contains(local)) {
 		result.media = true;

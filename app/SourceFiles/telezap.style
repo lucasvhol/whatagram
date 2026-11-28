@@ -111,6 +111,7 @@ msgMediaMaxHeight: 400px;
 msgMediaMinSize: 100px;
 msgMediaRadius: 8px;
 msgMediaSkip: 6px;
+msgAlbumSkip: 2px;
 msgStickerSize: 180px;
 msgPlaySize: 48px;
 msgFileHeight: 52px;
