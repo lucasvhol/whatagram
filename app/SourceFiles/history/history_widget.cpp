@@ -307,6 +307,10 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _toDown(object_ptr<ToDownButton>(this, [=] { return _toDownUnread; }))
 , _attachButton(this, st::historyAttach)
 , _barCancel(this, st::historyReplyCancel)
+, _selectForward(this, rpl::single(u"Forward"_q), st::defaultLightButton)
+, _selectCopy(this, rpl::single(u"Copy"_q), st::defaultLightButton)
+, _selectDelete(this, rpl::single(u"Delete"_q), st::defaultLightButton)
+, _selectCancel(this, rpl::single(u"Cancel"_q), st::defaultLightButton)
 , _player(std::make_unique<Media::AudioPlayer>())
 , _playerBar(this, _player.get())
 , _recordDelete(this, st::historyRecordDelete)
@@ -329,6 +333,27 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	})) {
 	_recordDelete->hide();
 	_recordStop->hide();
+	for (const auto button : { _selectForward.data(), _selectCopy.data(), _selectDelete.data(), _selectCancel.data() }) {
+		button->hide();
+	}
+	_selectCancel->setClickedCallback([=] {
+		if (_inner) {
+			_inner->clearSelection();
+		}
+	});
+	_selectCopy->setClickedCallback([=] { copySelected(); });
+	_selectDelete->setClickedCallback([=] { deleteSelected(); });
+	_selectForward->setClickedCallback([=] {
+		if (!_inner) {
+			return;
+		}
+		auto ids = QStringList();
+		for (const auto &message : _inner->selectedMessages()) {
+			ids.push_back(message.id);
+		}
+		_inner->clearSelection();
+		_forwardManyRequests.fire({ _chat, ids });
+	});
 	_recordDelete->setClickedCallback([=] {
 		if (_recorded) {
 			discardRecording();
@@ -494,6 +519,12 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	hide();
 }
 
+void Widget::debugSelectLast(int count) {
+	for (const auto &message : _core->messagesBefore(_chat, std::nullopt, count)) {
+		_inner->toggleSelected(message.id);
+	}
+}
+
 void Widget::debugShowMenuForLast() {
 	if (!_inner || _inner->empty()) {
 		return;
@@ -520,6 +551,89 @@ void Widget::debugReplyToLast() {
 	if (!last.empty()) {
 		startReply(last.front());
 	}
+}
+
+rpl::producer<std::pair<QString, QStringList>> Widget::forwardManyRequests() const {
+	return _forwardManyRequests.events();
+}
+
+void Widget::updateSelectionBar() {
+	const auto count = _inner ? int(_inner->selected().size()) : 0;
+	const auto shown = (count > 0);
+	auto right = width() - st::historyTopBarRight;
+	for (const auto button : { _selectCancel.data(), _selectDelete.data(), _selectCopy.data(), _selectForward.data() }) {
+		button->setVisible(shown);
+		if (shown) {
+			right -= button->width();
+			button->moveToLeft(right, (st::historyTopBarHeight - button->height()) / 2);
+			button->raise();
+			right -= 4;
+		}
+	}
+	_infoButton->setVisible(!shown && !_chat.isEmpty());
+	repaintTopBar();
+}
+
+void Widget::copySelected() {
+	if (!_inner) {
+		return;
+	}
+	// WhatsApp's copied form: "[time, date] Name: text".
+	auto lines = QStringList();
+	for (const auto &message : _inner->selectedMessages()) {
+		const auto when = QDateTime::fromSecsSinceEpoch(message.ts);
+		const auto name = message.fromMe
+			? u"You"_q
+			: !message.senderName.isEmpty()
+			? message.senderName
+			: _group ? Ui::Telezap::FallbackTitle(message.sender) : _title;
+		const auto label = Bridge::KindLabel(message.kind);
+		const auto text = message.text.isEmpty() ? label : message.text;
+		lines.push_back(u"[%1, %2] %3: %4"_q
+			.arg(Ui::Telezap::MessageTime(message.ts))
+			.arg(QLocale().toString(when.date(), QLocale::ShortFormat))
+			.arg(name)
+			.arg(text));
+	}
+	QGuiApplication::clipboard()->setText(lines.join(u'\n'));
+	_inner->clearSelection();
+	Ui::Toast::Show(window(), u"%1 messages copied."_q.arg(lines.size()));
+}
+
+void Widget::deleteSelected() {
+	if (!_inner) {
+		return;
+	}
+	const auto messages = _inner->selectedMessages();
+	// For everyone only when all are ours, sent, and recent enough.
+	const auto now = QDateTime::currentSecsSinceEpoch();
+	const auto everyone = ranges::all_of(messages, [&](const Bridge::Message &m) {
+		return m.fromMe
+			&& m.kind != Bridge::Kind::Revoked
+			&& m.status > Bridge::Status::Pending
+			&& now - m.ts < kRevokeWindow;
+	});
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto chat = _chat;
+	_menu->addAction(u"Delete for Me"_q, [=] {
+		for (const auto &m : messages) {
+			_core->deleteForMe(chat, m.id);
+		}
+		if (_inner) {
+			_inner->clearSelection();
+		}
+	}, &st::menuIconDeleteMe);
+	if (everyone) {
+		_menu->addAction(u"Delete for Everyone"_q, [=] {
+			for (const auto &m : messages) {
+				_core->revokeMessage(chat, m.id);
+			}
+			if (_inner) {
+				_inner->clearSelection();
+			}
+		}, &st::menuIconDelete);
+	}
+	_menu->popup(QCursor::pos());
 }
 
 rpl::producer<std::pair<QString, QString>> Widget::showMessageRequests() const {
@@ -603,6 +717,9 @@ void Widget::setupInner() {
 	}, _inner->lifetime());
 	_inner->quoteClicks() | rpl::on_next([=](QString id) {
 		jumpToMessage(id);
+	}, _inner->lifetime());
+	_inner->selectionChanges() | rpl::on_next([=] {
+		updateSelectionBar();
 	}, _inner->lifetime());
 	_inner->chatClicks() | rpl::on_next([=](QString jid) {
 		_chatRequests.fire_copy(jid);
@@ -715,6 +832,11 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			startEdit(message);
 		}, &st::menuIconEdit);
 	}
+	_menu->addAction(u"Select"_q, [=] {
+		if (_inner) {
+			_inner->toggleSelected(id);
+		}
+	}, &st::menuIconSelect);
 	_menu->addAction(u"Delete for Me"_q, [=] {
 		if (_replyTo == id || _editing == id) {
 			cancelReplyOrEdit();
@@ -1392,6 +1514,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	setupInner();
 	updateControlsGeometry();
 	updatePlayback();
+	updateSelectionBar();
 	// tdesktop: open at the first unread message, under an "Unread
 	// messages" bar (bounded: very long backlogs open near the end).
 	const auto unread = [&] {
@@ -1706,10 +1829,17 @@ void Widget::paintEvent(QPaintEvent *e) {
 		? ((st::historyTopBarHeight - st::historyTopBarNameFont->height) / 2
 			+ st::historyTopBarNameFont->ascent)
 		: (padding.top() + st::historyTopBarNameFont->ascent);
+	const auto selectedCount = _inner ? int(_inner->selected().size()) : 0;
+	const auto shownTitle = selectedCount
+		? ((selectedCount == 1) ? u"1 message selected"_q : u"%1 messages selected"_q.arg(selectedCount))
+		: _title;
+	const auto shownWidth = selectedCount
+		? std::max(_selectForward->x() - textLeft - 8, 0)
+		: textWidth;
 	p.drawText(
 		textLeft,
-		nameBaseline,
-		st::historyTopBarNameFont->elided(_title, textWidth));
+		selectedCount ? ((st::historyTopBarHeight - st::historyTopBarNameFont->height) / 2 + st::historyTopBarNameFont->ascent) : nameBaseline,
+		st::historyTopBarNameFont->elided(shownTitle, shownWidth));
 	if (!status.isEmpty()) {
 		const auto active = !_typingText.isEmpty() || (_presence && _presence->online);
 		p.setFont(st::historyTopBarStatusFont);

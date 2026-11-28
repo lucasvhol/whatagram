@@ -19,6 +19,7 @@ class QAudioOutput;
 #include <QtCore/QPointer>
 
 namespace Ui {
+class RoundButton;
 class ElasticScroll;
 class InputField;
 class IconButton;
@@ -60,6 +61,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> infoRequests() const;
 	// An @mention was clicked: open that chat.
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
+	// Forward several messages: (chat, ids in chat order).
+	[[nodiscard]] rpl::producer<std::pair<QString, QStringList>> forwardManyRequests() const;
 	// Show a message, possibly in another chat: (chat, id).
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> showMessageRequests() const;
 	// A photo or video to show in the media viewer.
@@ -67,6 +70,7 @@ public:
 	// Debug: the context menu of the newest message, at its bubble.
 	void debugShowMenuForLast();
 	void debugReplyToLast();
+	void debugSelectLast(int count);
 	void debugPlayVoice(const QString &id) { toggleVoice(id); }
 	// Starts a locked recording; with `preview`, stops into the preview.
 	void debugRecord(bool preview);
@@ -159,6 +163,15 @@ private:
 	rpl::event_stream<Bridge::Message> _viewRequests;
 	rpl::event_stream<QString> _infoRequests;
 	rpl::event_stream<QString> _chatRequests;
+	rpl::event_stream<std::pair<QString, QStringList>> _forwardManyRequests;
+	// Multi-select: tdesktop's bar over the chat header.
+	object_ptr<Ui::RoundButton> _selectForward;
+	object_ptr<Ui::RoundButton> _selectCopy;
+	object_ptr<Ui::RoundButton> _selectDelete;
+	object_ptr<Ui::RoundButton> _selectCancel;
+	void updateSelectionBar();
+	void copySelected();
+	void deleteSelected();
 	rpl::event_stream<std::pair<QString, QString>> _showMessageRequests;
 	// Voice/audio playback; it outlives switching chats (one per window).
 	std::unique_ptr<Media::AudioPlayer> _player;

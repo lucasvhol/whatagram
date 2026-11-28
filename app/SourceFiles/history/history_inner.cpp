@@ -106,6 +106,40 @@ rpl::producer<ReactionClick> Inner::reactionClicks() const {
 	return _reactionClicks.events();
 }
 
+void Inner::toggleSelected(const QString &id) {
+	if (!_selected.erase(id)) {
+		_selected.insert(id);
+	}
+	update();
+	_selectionChanges.fire({});
+}
+
+void Inner::clearSelection() {
+	if (!_selected.empty()) {
+		_selected.clear();
+		update();
+		_selectionChanges.fire({});
+	}
+}
+
+const std::set<QString> &Inner::selected() const {
+	return _selected;
+}
+
+std::vector<Bridge::Message> Inner::selectedMessages() const {
+	auto result = std::vector<Bridge::Message>();
+	for (const auto &item : _items) {
+		if (_selected.contains(item.message.id)) {
+			result.push_back(item.message);
+		}
+	}
+	return result;
+}
+
+rpl::producer<> Inner::selectionChanges() const {
+	return _selectionChanges.events();
+}
+
 void Inner::setUnreadBar(const QString &id) {
 	_unreadBarId = id;
 	refreshNeighbours();
@@ -720,6 +754,24 @@ void Inner::paintEvent(QPaintEvent *e) {
 		if (i->showDate) {
 			paintDate(p, *i);
 		}
+		const auto selected = [&] {
+			if (_selected.empty()) {
+				return false;
+			} else if (_selected.contains(i->message.id)) {
+				return true;
+			}
+			for (const auto member : i->album) {
+				if (_selected.contains(_items[member].message.id)) {
+					return true;
+				}
+			}
+			return false;
+		}();
+		if (selected) {
+			// The message's own row (rows touch, so the tint is even).
+			const auto from = i->top + (i->showDate ? dateHeight() : 0);
+			p.fillRect(QRect(0, from, width(), i->top + i->height - from), st::msgSelectOverlay);
+		}
 		if (i->unreadBar) {
 			const auto top = i->top + (i->showDate ? dateHeight() : 0) + st::historyUnreadBarMargin / 2;
 			const auto bar = QRect(0, top, width(), st::historyUnreadBarHeight);
@@ -1300,6 +1352,10 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		released.seek = pressed.seek;
 	}
 	if (e->button() != Qt::LeftButton || !pressed || !(released == pressed)) {
+		return;
+	}
+	if ((e->modifiers() & Qt::ControlModifier) || !_selected.empty()) {
+		toggleSelected(_items[pressed.item].message.id);
 		return;
 	}
 	const auto &item = _items[pressed.item];

@@ -49,6 +49,7 @@ public:
 	void openChatAt(const QString &chat, const QString &messageId);
 	void debugShowEmojiPanel();
 	void debugShowMessageMenu();
+	void debugSelectLast(int count);
 	void debugReplyToLast();
 	void debugShowArchive();
 	void debugSendFiles(const QStringList &paths);

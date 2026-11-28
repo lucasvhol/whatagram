@@ -158,6 +158,15 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			forwardMessage(what.first, what.second);
 		}, lifetime());
 	}, lifetime());
+	_history->forwardManyRequests() | rpl::on_next([=](std::pair<QString, QStringList> what) {
+		const auto box = Ui::CreateChild<ForwardBox>(this, _core);
+		box->chosen() | rpl::on_next([=](QString target) {
+			for (const auto &id : what.second) {
+				_core->forward(what.first, id, { target });
+			}
+			openChat(target);
+		}, box->lifetime());
+	}, lifetime());
 	_history->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> what) {
 		forwardMessage(what.first, what.second);
 	}, lifetime());
@@ -613,6 +622,10 @@ void MainWindow::debugForwardLast() {
 	if (!last.empty()) {
 		forwardMessage(chat, last.front().id);
 	}
+}
+
+void MainWindow::debugSelectLast(int count) {
+	_history->debugSelectLast(count);
 }
 
 void MainWindow::debugShowMessageMenu() {

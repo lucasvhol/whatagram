@@ -244,6 +244,10 @@ int main(int argc, char *argv[]) {
 	if (args.contains(u"--reply-last"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugReplyToLast(); });
 	}
+	if (const auto i = args.indexOf(u"--select-last"_q); i >= 0 && i + 1 < args.size()) {
+		const auto count = args[i + 1].toInt();
+		QTimer::singleShot(1000, &window, [&window, count] { window.debugSelectLast(count); });
+	}
 	if (args.contains(u"--message-menu"_q)) {
 		QTimer::singleShot(1200, &window, [&window] { window.debugShowMessageMenu(); });
 	}

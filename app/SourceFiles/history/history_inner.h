@@ -49,6 +49,13 @@ public:
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
 	// The voice/audio message being played and how far (0..1).
 	void setPlayback(const QString &id, double progress, bool playing);
+	// Multi-select (tdesktop's selection mode): clicks toggle messages.
+	void toggleSelected(const QString &id);
+	void clearSelection();
+	[[nodiscard]] const std::set<QString> &selected() const;
+	// The selected messages in chat order.
+	[[nodiscard]] std::vector<Bridge::Message> selectedMessages() const;
+	[[nodiscard]] rpl::producer<> selectionChanges() const;
 	// "Unread messages" above this message (empty: none).
 	void setUnreadBar(const QString &id);
 	// Download progress of a message's media (done < 0: no longer).
@@ -191,6 +198,8 @@ private:
 	mutable rpl::event_stream<QString> _downloadRequests;
 	mutable std::set<QString> _requested;
 	QString _unreadBarId;
+	std::set<QString> _selected;
+	rpl::event_stream<> _selectionChanges;
 	// Running downloads: message id -> fraction 0..1 (0 until known).
 	std::map<QString, double> _progress;
 	// tdesktop's round download control over media: an arrow to start,
