@@ -409,6 +409,7 @@ menuIconMute: icon {{ "menu/mute", menuIconFg }};
 menuIconUnmute: icon {{ "menu/unmute", menuIconFg }};
 menuIconArchive: icon {{ "menu/archive", menuIconFg }};
 menuIconMuteFor: icon {{ "menu/mute_for", menuIconFg }};
+dialogsArchiveButtonBadgeFont: font(10px semibold);
 dialogsArchiveButton: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 54px;

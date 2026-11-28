@@ -82,13 +82,14 @@ protected:
 		auto p = QPainter(this);
 		auto hq = PainterHighQualityEnabler(p);
 		const auto text = (_unread > 99) ? u"99+"_q : QString::number(_unread);
-		const auto font = st::dialogsUnreadFont;
-		const auto h = 16;
+		const auto font = st::dialogsArchiveButtonBadgeFont;
+		const auto h = font->height + 2;
 		const auto w = std::max(font->width(text) + 8, h);
-		const auto rect = QRect(width() / 2 + 2, height() / 2 - 17, w, h);
-		p.setPen(QPen(st::dialogsBg, 2.));
+		// On the icon's lower right corner, cut out of it by a ring.
+		const auto rect = QRect(width() / 2 + 3, height() / 2 + 1, w, h);
+		p.setPen(QPen(st::dialogsBg, 3.));
 		p.setBrush(st::dialogsUnreadBgMuted);
-		p.drawRoundedRect(QRectF(rect).adjusted(-1, -1, 1, 1), h / 2. + 1, h / 2. + 1);
+		p.drawRoundedRect(QRectF(rect).adjusted(-0.5, -0.5, 0.5, 0.5), h / 2., h / 2.);
 		p.setPen(st::dialogsUnreadFg);
 		p.setFont(font);
 		p.drawText(rect, Qt::AlignCenter, text);
