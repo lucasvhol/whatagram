@@ -4,6 +4,7 @@
 #include "ui/helpers.h"
 #include "ui/wa_markup.h"
 #include "ui/painter.h"
+#include "window/settings_box.h"
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -14,6 +15,8 @@ namespace Dialogs {
 namespace {
 
 constexpr auto kMaxChats = 5000;
+// tdesktop's collapsed archive row.
+constexpr auto kCollapsedHeight = 36;
 
 } // namespace
 
@@ -21,6 +24,58 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 : RpWidget(parent)
 , _core(core) {
 	setMouseTracking(true);
+	const auto place = Window::ArchiveDisplay();
+	_archiveCollapsed = (place == Window::ArchivePlace::Collapsed);
+	_archiveInMenu = (place == Window::ArchivePlace::MainMenu);
+	Window::SettingsChanges() | rpl::on_next([=] {
+		archiveDisplayChanged();
+	}, lifetime());
+}
+
+void List::archiveDisplayChanged() {
+	const auto place = Window::ArchiveDisplay();
+	const auto collapsed = (place == Window::ArchivePlace::Collapsed);
+	const auto inMenu = (place == Window::ArchivePlace::MainMenu);
+	if (collapsed == _archiveCollapsed && inMenu == _archiveInMenu) {
+		return;
+	}
+	const auto animate = (inMenu == _archiveInMenu) && hasFolderRow();
+	_archiveCollapsed = collapsed;
+	_archiveInMenu = inMenu;
+	_over = -1;
+	_ripple.reset();
+	if (animate) {
+		const auto from = collapsed ? 0. : 1.;
+		_collapseAnimation.start([=] {
+			resizeToWidth(width());
+			update();
+		}, from, 1. - from, 200, anim::easeOutCirc);
+	}
+	resizeToWidth(width());
+	update();
+}
+
+int List::folderHeight() const {
+	if (!hasFolderRow()) {
+		return 0;
+	}
+	// 0: full, 1: collapsed.
+	const auto collapsed = _collapseAnimation.value(_archiveCollapsed ? 1. : 0.);
+	return int(std::round(st::dialogsRowHeight + (kCollapsedHeight - st::dialogsRowHeight) * collapsed));
+}
+
+int List::rowTop(int row) const {
+	return hasFolderRow()
+		? (row ? folderHeight() + (row - 1) * st::dialogsRowHeight : 0)
+		: row * st::dialogsRowHeight;
+}
+
+int List::rowHeight(int row) const {
+	return (hasFolderRow() && !row) ? folderHeight() : st::dialogsRowHeight;
+}
+
+rpl::producer<QPoint> List::archiveMenuRequests() const {
+	return _archiveMenuRequests.events();
 }
 
 void List::refresh() {
@@ -141,7 +196,7 @@ rpl::producer<ChatContextRequest> List::contextRequests() const {
 }
 
 bool List::hasFolderRow() const {
-	return !_archiveMode && _filter == Filter::All && _archive.count > 0;
+	return !_archiveMode && !_archiveInMenu && _filter == Filter::All && _archive.count > 0;
 }
 
 int List::chatIndex(int row) const {
@@ -166,12 +221,18 @@ void List::setMinHeight(int height) {
 }
 
 int List::resizeGetHeight(int newWidth) {
-	return std::max(rowCount() * st::dialogsRowHeight, _minHeight);
+	return std::max(rowCount() ? rowTop(rowCount() - 1) + rowHeight(rowCount() - 1) : 0, _minHeight);
 }
 
 int List::rowAt(QPoint point) const {
-	const auto index = point.y() / st::dialogsRowHeight;
-	return (point.y() >= 0 && index < rowCount()) ? index : -1;
+	if (point.y() < 0) {
+		return -1;
+	}
+	const auto folder = folderHeight();
+	const auto index = hasFolderRow()
+		? ((point.y() < folder) ? 0 : 1 + (point.y() - folder) / st::dialogsRowHeight)
+		: point.y() / st::dialogsRowHeight;
+	return (index < rowCount()) ? index : -1;
 }
 
 void List::mouseMoveEvent(QMouseEvent *e) {
@@ -203,10 +264,10 @@ void List::mousePressEvent(QMouseEvent *e) {
 	if (!_ripple) {
 		_ripple = std::make_unique<Ui::RippleAnimation>(
 			st::defaultRippleAnimation,
-			Ui::RippleAnimation::RectMask(QSize(width(), st::dialogsRowHeight)),
-			[=] { update(0, _rippleRow * st::dialogsRowHeight, width(), st::dialogsRowHeight); });
+			Ui::RippleAnimation::RectMask(QSize(width(), rowHeight(row))),
+			[=] { update(0, rowTop(_rippleRow), width(), rowHeight(_rippleRow)); });
 	}
-	_ripple->add(e->pos() - QPoint(0, row * st::dialogsRowHeight));
+	_ripple->add(e->pos() - QPoint(0, rowTop(row)));
 	const auto index = chatIndex(row);
 	if (index < 0) {
 		_archiveChosen.fire({});
@@ -225,8 +286,12 @@ void List::mouseReleaseEvent(QMouseEvent *e) {
 
 void List::contextMenuEvent(QContextMenuEvent *e) {
 	const auto row = rowAt(e->pos());
-	if (const auto index = (row >= 0) ? chatIndex(row) : -1; index >= 0) {
+	if (row < 0) {
+		return;
+	} else if (const auto index = chatIndex(row); index >= 0) {
 		_contextRequests.fire({ _chats[index], e->globalPos() });
+	} else {
+		_archiveMenuRequests.fire_copy(e->globalPos());
 	}
 }
 
@@ -234,10 +299,9 @@ void List::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto clip = e->rect();
 	p.fillRect(clip, st::dialogsBg);
-	const auto from = std::max(clip.top() / st::dialogsRowHeight, 0);
-	const auto till = std::min(
-		(clip.bottom() / st::dialogsRowHeight) + 1,
-		rowCount());
+	const auto from = std::max(rowAt(QPoint(0, std::max(clip.top(), 0))), 0);
+	const auto lastRow = rowAt(QPoint(0, clip.bottom()));
+	const auto till = (lastRow < 0) ? rowCount() : std::min(lastRow + 1, rowCount());
 	if (!rowCount()) {
 		p.setFont(st::normalFont);
 		p.setPen(st::windowSubTextFg);
@@ -259,14 +323,19 @@ void List::paintEvent(QPaintEvent *e) {
 	for (auto row = first; row < last; ++row) {
 		const auto index = chatIndex(row);
 		if (index < 0) {
-			paintArchiveRow(p, row * st::dialogsRowHeight, row == _over);
+			const auto h = folderHeight();
+			if (h >= st::dialogsRowHeight) {
+				paintArchiveRow(p, 0, row == _over);
+			} else {
+				paintArchiveCollapsed(p, 0, h, row == _over);
+			}
 			continue;
 		}
 		if (shiftOf(index)) {
 			movers.push_back(row); // drawn last, above the others
 			continue;
 		}
-		const auto top = row * st::dialogsRowHeight;
+		const auto top = rowTop(row);
 		if (top > clip.bottom() || top + st::dialogsRowHeight < clip.top()) {
 			continue;
 		}
@@ -274,7 +343,7 @@ void List::paintEvent(QPaintEvent *e) {
 	}
 	for (const auto row : movers) {
 		const auto index = chatIndex(row);
-		const auto top = row * st::dialogsRowHeight + shiftOf(index);
+		const auto top = rowTop(row) + shiftOf(index);
 		if (top > clip.bottom() || top + st::dialogsRowHeight < clip.top()) {
 			continue;
 		}
@@ -284,11 +353,57 @@ void List::paintEvent(QPaintEvent *e) {
 		const auto index = chatIndex(_rippleRow);
 		const auto active = (index >= 0) && (_chats[index].id == _active);
 		const auto color = (active ? st::dialogsRippleBgActive : st::dialogsRippleBg)->c;
-		_ripple->paint(p, 0, _rippleRow * st::dialogsRowHeight, width(), &color);
+		_ripple->paint(p, 0, rowTop(_rippleRow), width(), &color);
 		if (_ripple->empty()) {
 			_ripple.reset();
 		}
 	}
+}
+
+void List::paintArchiveBadge(QPainter &p, int right, int centerY) {
+	const auto text = QString::number(_archive.unread);
+	const auto font = st::dialogsUnreadFont;
+	const auto h = st::dialogsUnreadHeight;
+	const auto bw = std::max(font->width(text) + 2 * st::dialogsUnreadPadding, h);
+	const auto rect = QRect(right - bw, centerY - h / 2, bw, h);
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::dialogsUnreadBgMuted);
+	p.drawRoundedRect(rect, h / 2., h / 2.);
+	p.setFont(font);
+	p.setPen(st::dialogsUnreadFg);
+	p.drawText(rect, Qt::AlignCenter, text);
+}
+
+void List::paintArchiveCollapsed(QPainter &p, int top, int height, bool over) {
+	// tdesktop's collapsed archive: one slim line, the icon and the title.
+	const auto w = width();
+	const auto &padding = st::dialogsPadding;
+	p.fillRect(0, top, w, height, st::dialogsBgOver);
+	p.save();
+	p.setClipRect(0, top, w, height);
+	// Between the two sizes the full row's content fades out.
+	const auto full = (height - kCollapsedHeight) / double(st::dialogsRowHeight - kCollapsedHeight);
+	if (full > 0.) {
+		p.setOpacity(full);
+		paintArchiveRow(p, top + (height - st::dialogsRowHeight) / 2, over);
+		p.setOpacity(1. - full);
+		p.fillRect(0, top, w, height, st::dialogsBgOver);
+	}
+	const auto center = top + height / 2;
+	const auto &icon = st::dialogsArchiveCollapsedIcon;
+	icon.paint(p, padding.left() + (st::dialogsPhotoSize - icon.width()) / 2, center - icon.height() / 2, w);
+	p.setFont(st::dialogsNameFont);
+	p.setPen(over ? st::dialogsArchiveFgOver : st::dialogsArchiveFg);
+	const auto left = st::dialogsNameLeft;
+	p.drawText(
+		QRect(left, top, w - left - padding.right(), height),
+		Qt::AlignVCenter | Qt::AlignLeft,
+		u"Archived chats"_q);
+	if (_archive.unread > 0) {
+		paintArchiveBadge(p, w - padding.right(), center);
+	}
+	p.restore();
 }
 
 void List::paintArchiveRow(QPainter &p, int top, bool over) {

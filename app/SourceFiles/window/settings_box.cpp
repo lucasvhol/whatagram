@@ -106,6 +106,19 @@ rpl::producer<> SettingsChanges() {
 	return Changes().events();
 }
 
+ArchivePlace ArchiveDisplay() {
+	const auto value = Settings().value(u"dialogs/archive"_q, 0).toInt();
+	return (value == 1) ? ArchivePlace::Collapsed
+		: (value == 2) ? ArchivePlace::MainMenu
+		: ArchivePlace::List;
+}
+
+void SetArchiveDisplay(ArchivePlace place) {
+	auto settings = Settings();
+	settings.setValue(u"dialogs/archive"_q, int(place));
+	Changes().fire({});
+}
+
 // One settings page: a cover, section headers, icon rows (tdesktop's
 // Settings buttons, with a ripple) and rows of option widgets.
 class SettingsPage final : public Ui::RpWidget {
@@ -479,10 +492,18 @@ protected:
 				entry.toggled(on);
 				return;
 			} else if (entry.type == Type::Radio) {
-				for (auto &other : _entries) {
-					if (other.type == Type::Radio && other.checked() && &other != &entry) {
+				// Only its own group: the radios next to it.
+				const auto fade = [&](int i) {
+					auto &other = _entries[i];
+					if (other.checked()) {
 						other.animation->start([=] { update(); }, 1., 0., 150);
 					}
+				};
+				for (auto i = pressed - 1; i >= 0 && _entries[i].type == Type::Radio; --i) {
+					fade(i);
+				}
+				for (auto i = pressed + 1; i < int(_entries.size()) && _entries[i].type == Type::Radio; ++i) {
+					fade(i);
 				}
 				entry.animation->start([=] { update(); }, 0., 1., 150);
 			}
@@ -844,6 +865,16 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			SetLinkPreviewsEnabled(on);
 		});
 		raw->addDescription(u"Making a link preview fetches the page from this computer, which shows your IP address to that site."_q);
+		raw->addDivider();
+		raw->addHeader(u"Archived chats"_q);
+		for (const auto &[place, text] : {
+				std::pair{ ArchivePlace::List, u"Show in the chat list"_q },
+				std::pair{ ArchivePlace::Collapsed, u"Collapsed in the chat list"_q },
+				std::pair{ ArchivePlace::MainMenu, u"Move to the main menu"_q } }) {
+			raw->addRadio(text, [place = place] { return ArchiveDisplay() == place; }, [place = place] {
+				SetArchiveDisplay(place);
+			});
+		}
 	} break;
 	case Page::Data: {
 		using Download = AutoDownload::Type;

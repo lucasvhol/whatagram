@@ -42,6 +42,14 @@ struct SettingsCallbacks {
 [[nodiscard]] bool SendWithEnter(); // off: Ctrl+Enter sends
 [[nodiscard]] bool SendTypingStatus();
 [[nodiscard]] bool NotificationSound();
+// Where the "Archived chats" folder shows (tdesktop's choices).
+enum class ArchivePlace {
+	List, // a full row on top of the chat list
+	Collapsed, // a slim row on top
+	MainMenu, // only in the main menu
+};
+[[nodiscard]] ArchivePlace ArchiveDisplay();
+void SetArchiveDisplay(ArchivePlace place);
 // Fires when one of the above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();
 

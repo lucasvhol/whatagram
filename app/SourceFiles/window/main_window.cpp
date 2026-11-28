@@ -157,6 +157,19 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_dialogs->archiveChosen() | rpl::on_next([=] {
 		setArchiveMode(true);
 	}, lifetime());
+	_dialogs->archiveMenuRequests() | rpl::on_next([=](QPoint position) {
+		// tdesktop's archive folder menu.
+		_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		const auto collapsed = (ArchiveDisplay() == ArchivePlace::Collapsed);
+		_chatMenu->addAction(collapsed ? u"Expand"_q : u"Collapse"_q, [=] {
+			SetArchiveDisplay(collapsed ? ArchivePlace::List : ArchivePlace::Collapsed);
+		}, collapsed ? &st::menuIconExpand : &st::menuIconCollapse);
+		_chatMenu->addAction(u"Move to Main Menu"_q, [=] {
+			SetArchiveDisplay(ArchivePlace::MainMenu);
+			Ui::Toast::Show(this, u"Archived chats moved to the main menu. Settings \u2192 Chat Settings brings them back."_q);
+		}, &st::menuIconArchive);
+		_chatMenu->popup(position);
+	}, lifetime());
 	_dialogs->contextRequests() | rpl::on_next([=](Dialogs::ChatContextRequest request) {
 		showChatMenu(request.chat, request.globalPosition);
 	}, lifetime());
@@ -654,7 +667,7 @@ void MainWindow::confirmDeleteChat(const QString &chat, const QString &title) {
 
 void MainWindow::showMainMenu() {
 	// tdesktop's side panel (not a dropdown).
-	Ui::CreateChild<MainMenu>(this, _core, std::vector<MainMenu::Action>{
+	auto actions = std::vector<MainMenu::Action>{
 		{ u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } },
 		{ u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } },
 		{ u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } },
@@ -667,7 +680,15 @@ void MainWindow::showMainMenu() {
 		} },
 		{ u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } },
 		{ u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } },
-	}, [=] { showProfile(); });
+	};
+	if (ArchiveDisplay() == ArchivePlace::MainMenu && _core->archiveSummary().count > 0) {
+		actions.insert(actions.begin() + 1, MainMenu::Action{
+			u"Archived Chats"_q,
+			&st::menuIconArchive,
+			[=] { setArchiveMode(true); },
+		});
+	}
+	Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });
 }
 
 ForwardBox *MainWindow::showNewChat() {

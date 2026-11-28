@@ -38,6 +38,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> chosen() const;
 	[[nodiscard]] rpl::producer<> archiveChosen() const;
 	[[nodiscard]] rpl::producer<ChatContextRequest> contextRequests() const;
+	// Right click on the archive folder row (global position).
+	[[nodiscard]] rpl::producer<QPoint> archiveMenuRequests() const;
 	[[nodiscard]] int count() const;
 	// Someone typing in a chat: shown instead of its last message.
 	void typing(const Bridge::Typing &update);
@@ -61,6 +63,13 @@ protected:
 private:
 	void paintRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, bool over);
 	void paintArchiveRow(QPainter &p, int top, bool over);
+	void paintArchiveCollapsed(QPainter &p, int top, int height, bool over);
+	void paintArchiveBadge(QPainter &p, int right, int centerY);
+	// The folder row's height now (animated between full and collapsed).
+	[[nodiscard]] int folderHeight() const;
+	[[nodiscard]] int rowTop(int row) const;
+	[[nodiscard]] int rowHeight(int row) const;
+	void archiveDisplayChanged();
 	[[nodiscard]] int rowAt(QPoint point) const;
 	[[nodiscard]] bool hasFolderRow() const;
 	// Index into _chats for a row, or -1 for the folder row.
@@ -89,6 +98,10 @@ private:
 	rpl::event_stream<QString> _chosen;
 	rpl::event_stream<> _archiveChosen;
 	rpl::event_stream<ChatContextRequest> _contextRequests;
+	rpl::event_stream<QPoint> _archiveMenuRequests;
+	bool _archiveCollapsed = false;
+	bool _archiveInMenu = false;
+	Ui::Animations::Simple _collapseAnimation;
 };
 
 } // namespace Dialogs
