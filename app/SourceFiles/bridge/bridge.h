@@ -97,6 +97,7 @@ struct Chat {
 	int64_t unread = 0;
 	bool pinned = false;
 	bool muted = false;
+	int64_t mutedUntil = 0; // unix seconds; -1 always
 	QString lastText;
 	int64_t lastKind = -1;
 	bool lastFromMe = false;

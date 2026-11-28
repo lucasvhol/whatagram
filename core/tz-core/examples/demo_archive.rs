@@ -418,6 +418,7 @@ fn main() -> anyhow::Result<()> {
         b.set_archived(people[6].0, true)?;
         b.add_unread(people[6].0, 1)?;
         b.set_muted(people[3].0, -1)?;
+        b.set_muted(people[1].0, now + 3 * 3600)?;
         // A message of ours that could not be sent (red mark, "Retry").
         b.upsert_message(&NewMessage {
             chat: people[3].0,

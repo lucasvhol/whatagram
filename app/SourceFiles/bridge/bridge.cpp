@@ -429,6 +429,7 @@ std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 				.unread = c.unread,
 				.pinned = c.pinned,
 				.muted = c.muted,
+				.mutedUntil = c.muted_until,
 				.lastText = Q(c.last_text),
 				.lastKind = c.last_kind,
 				.lastFromMe = c.last_from_me,

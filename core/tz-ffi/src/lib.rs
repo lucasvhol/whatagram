@@ -51,6 +51,8 @@ mod ffi {
         unread: i64,
         pinned: bool,
         muted: bool,
+        /// Unix seconds; -1 always, 0 not muted.
+        muted_until: i64,
         last_text: String,
         last_kind: i64,
         last_from_me: bool,
@@ -1026,6 +1028,7 @@ impl Core {
                     unread: c.chat.unread,
                     pinned: c.chat.pinned != 0,
                     muted: c.chat.muted_until > now || c.chat.muted_until < 0,
+                    muted_until: c.chat.muted_until,
                     last_text: c.last_text.unwrap_or_default(),
                     last_kind: c.last_kind,
                     last_from_me: c.last_from_me,

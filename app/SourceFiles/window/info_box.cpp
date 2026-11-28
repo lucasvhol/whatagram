@@ -6,6 +6,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/popup_menu.h"
+#include <QtCore/QDateTime>
 #include "base/unique_qptr.h"
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
@@ -14,6 +15,22 @@
 #include <QtGui/QtEvents>
 
 namespace Window {
+namespace {
+
+// "5:00 PM" today, "Tue 5:00 PM" this week, else the date.
+QString MuteEnd(int64_t until) {
+	const auto when = QDateTime::fromSecsSinceEpoch(until);
+	const auto days = QDate::currentDate().daysTo(when.date());
+	const auto time = QLocale().toString(when.time(), QLocale::ShortFormat);
+	if (days == 0) {
+		return time;
+	} else if (days > 0 && days < 7) {
+		return QLocale().dayName(when.date().dayOfWeek(), QLocale::ShortFormat) + ' ' + time;
+	}
+	return QLocale().toString(when.date(), QLocale::ShortFormat);
+}
+
+} // namespace
 namespace {
 
 [[nodiscard]] int TextHeight(const QString &text, int width) {
@@ -302,16 +319,22 @@ private:
 		icon.paint(p, st::infoIconLeft, row.top + (st::infoActionHeight - icon.height()) / 2, width());
 		const auto text = [&] {
 			switch (row.kind) {
-			case Action::Mute: return _info.muted ? u"Unmute notifications"_q : u"Mute notifications"_q;
+			case Action::Mute: return u"Notifications"_q;
 			case Action::Pin: return _info.pinned ? u"Unpin chat"_q : u"Pin chat"_q;
 			case Action::Archive: return _archived ? u"Unarchive chat"_q : u"Archive chat"_q;
 			case Action::Ephemeral: return u"Disappearing messages"_q;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
-		if (row.kind == Action::Ephemeral) {
+		if (row.kind == Action::Ephemeral || row.kind == Action::Mute) {
 			// The current setting on the right, as tdesktop's value rows.
-			const auto value = Ui::Telezap::TtlText(_info.ephemeral);
+			const auto value = (row.kind == Action::Ephemeral)
+				? Ui::Telezap::TtlText(_info.ephemeral)
+				: !_info.muted
+				? u"On"_q
+				: (_info.mutedUntil < 0)
+				? u"Off"_q
+				: u"Off until "_q + MuteEnd(_info.mutedUntil);
 			p.setFont(st::infoActionFont);
 			p.setPen(st::windowActiveTextFg);
 			p.drawText(
@@ -395,7 +418,18 @@ private:
 
 	void activate(Action action) {
 		switch (action) {
-		case Action::Mute: _core->setMuted(_chat, _info.muted ? 0 : -1); break;
+		case Action::Mute: {
+			// WhatsApp's durations: 8 hours, 1 week, always.
+			_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+			const auto now = QDateTime::currentSecsSinceEpoch();
+			if (_info.muted) {
+				_menu->addAction(u"Unmute"_q, [=] { _core->setMuted(_chat, 0); }, &st::menuIconUnmute);
+			}
+			_menu->addAction(u"Mute for 8 hours"_q, [=] { _core->setMuted(_chat, now + 8 * 3600); }, &st::menuIconMute);
+			_menu->addAction(u"Mute for 1 week"_q, [=] { _core->setMuted(_chat, now + 7 * 24 * 3600); }, &st::menuIconMute);
+			_menu->addAction(u"Mute always"_q, [=] { _core->setMuted(_chat, -1); }, &st::menuIconMute);
+			_menu->popup(QCursor::pos());
+		} break;
 		case Action::Pin: _core->setPinned(_chat, !_info.pinned); break;
 		case Action::Archive: _core->setArchived(_chat, !_archived); break;
 		case Action::Ephemeral: {
