@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -267,6 +267,11 @@ CREATE TABLE IF NOT EXISTS actions (
     payload  TEXT NOT NULL,                   -- actions::Action as JSON
     attempts INTEGER NOT NULL DEFAULT 0,
     created  INTEGER NOT NULL
+);
+
+-- Contacts we blocked (v17), as the server last listed them.
+CREATE TABLE IF NOT EXISTS blocked (
+    jid TEXT PRIMARY KEY
 );
 
 -- Groups' details as last fetched (v16): the info panel offline.
@@ -1038,6 +1043,25 @@ impl Batch<'_> {
     }
 
     /// Marks a chat unread (or clears the mark). True if it changed.
+    /// Replaces the blocklist.
+    pub fn set_blocklist(&self, jids: &[String]) -> Result<()> {
+        self.tx.execute("DELETE FROM blocked", [])?;
+        let mut insert = self.tx.prepare_cached("INSERT OR IGNORE INTO blocked (jid) VALUES (?1)")?;
+        for jid in jids {
+            insert.execute([jid])?;
+        }
+        Ok(())
+    }
+
+    pub fn set_blocked(&self, jid: &str, blocked: bool) -> Result<()> {
+        if blocked {
+            self.tx.execute("INSERT OR IGNORE INTO blocked (jid) VALUES (?1)", [jid])?;
+        } else {
+            self.tx.execute("DELETE FROM blocked WHERE jid = ?1", [jid])?;
+        }
+        Ok(())
+    }
+
     /// Replaces a group's cached details and members.
     pub fn set_group_info(&self, jid: &str, info: &GroupInfo) -> Result<()> {
         self.tx.execute(
@@ -1694,6 +1718,23 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
 }
 
 impl Reader {
+    /// Contacts we blocked.
+    pub fn blocklist(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT jid FROM blocked ORDER BY jid")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A group's settings and our role there, as last fetched.
+    pub fn group_state(&self, jid: &str) -> Result<Option<(i64, i64)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT settings, my_role FROM group_info WHERE jid = ?1", [jid], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?)
+    }
+
     pub fn open(path: &Path, key: &StoreKey) -> Result<Self> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = open_keyed(path, key, flags)?;
@@ -2532,6 +2573,16 @@ mod tests {
             .unwrap();
         let reader = Reader::open(&path, &key(28)).unwrap();
         assert_eq!(reader.chat_media_ids("c").unwrap(), vec!["early".to_owned(), "late".to_owned()]);
+    }
+
+    #[test]
+    fn blocklist_replaces_and_toggles() {
+        let (_dir, path, mut store) = open_tmp(32);
+        store.batch(|b| b.set_blocklist(&["a".into(), "b".into()])).unwrap();
+        store.batch(|b| b.set_blocked("c", true)).unwrap();
+        store.batch(|b| b.set_blocked("a", false)).unwrap();
+        let reader = Reader::open(&path, &key(32)).unwrap();
+        assert_eq!(reader.blocklist().unwrap(), vec!["b".to_string(), "c".to_string()]);
     }
 
     #[test]

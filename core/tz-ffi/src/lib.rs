@@ -269,6 +269,12 @@ mod ffi {
         fn join_group(self: &Core, link: &str);
         /// A square JPEG; empty removes the photo.
         fn set_group_photo(self: &Core, chat: &str, jpeg: &[u8]);
+        /// Block or unblock (online only); BlockedChanged follows.
+        fn set_blocked(self: &Core, jid: &str, blocked: bool);
+        /// Contacts we blocked.
+        fn blocklist(self: &Core) -> Result<Vec<String>>;
+        /// [settings, our role] of a group as last fetched; empty if unknown.
+        fn group_state(self: &Core, chat: &str) -> Result<Vec<i64>>;
         /// The cached picture (decrypted JPEG), empty if none yet.
         fn picture_bytes(self: &Core, jid: &str) -> Vec<u8>;
         /// Stickers seen recently, newest first, one per distinct file.
@@ -377,6 +383,7 @@ pub mod kind {
     pub const OPEN_CHAT: u32 = 13;
     pub const INVITE_LINK: u32 = 14;
     pub const GROUP_CHANGED: u32 = 15;
+    pub const BLOCKED_CHANGED: u32 = 16;
     pub const STRESS: u32 = 100;
 }
 
@@ -506,6 +513,7 @@ impl account::EventSink for Shared {
                 ev.text = link;
                 ev
             }
+            A::BlockedChanged => event(kind::BLOCKED_CHANGED, account),
             A::GroupChanged { chat } => {
                 let mut ev = event(kind::GROUP_CHANGED, account);
                 ev.chat = chat;
@@ -859,6 +867,18 @@ impl Core {
 
     fn set_group_photo(&self, chat: &str, jpeg: &[u8]) {
         self.group(chat.to_owned(), account::GroupOp::Photo(jpeg.to_vec()));
+    }
+
+    fn set_blocked(&self, jid: &str, blocked: bool) {
+        self.command(Command::Block { jid: jid.to_owned(), blocked });
+    }
+
+    fn blocklist(&self) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.blocklist()?))
+    }
+
+    fn group_state(&self, chat: &str) -> anyhow::Result<Vec<i64>> {
+        self.with_reader(|r| Ok(r.group_state(chat)?.map(|(s, m)| vec![s, m]).unwrap_or_default()))
     }
 
     fn group(&self, chat: String, op: account::GroupOp) {

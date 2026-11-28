@@ -48,6 +48,7 @@ public:
 
 	void openChat(const QString &chat);
 	void showNewGroup();
+	void showBlocked();
 	void debugInfoAction(const QString &name);
 	void showJoinGroup(const QString &link);
 	// Whether the tray can hold the app (so the window may start hidden).

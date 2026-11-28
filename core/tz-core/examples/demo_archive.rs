@@ -437,6 +437,8 @@ fn main() -> anyhow::Result<()> {
         b.set_reaction(people[0].0, "ADA008", me, "\u{1F44D}", now * 1000 - 5000)?;
         b.set_starred(people[0].0, "ADA008", true)?;
         b.set_marked_unread("15550000005@s.whatsapp.net", true)?;
+        // Linus is blocked.
+        b.set_blocklist(&[people[5].0.to_string()])?;
         // The group's details as fetched: we are an admin, Ada the owner.
         b.set_group_info(
             "120363000000000001@g.us",

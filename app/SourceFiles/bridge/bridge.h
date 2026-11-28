@@ -292,6 +292,17 @@ public:
 	[[nodiscard]] rpl::producer<InviteLink> inviteLinks() const;
 	// A group's details changed (refetch them).
 	[[nodiscard]] rpl::producer<QString> groupChanged() const;
+	// Blocking (online only).
+	void setBlocked(const QString &jid, bool blocked);
+	[[nodiscard]] QStringList blocklist() const;
+	[[nodiscard]] bool isBlocked(const QString &jid) const;
+	[[nodiscard]] rpl::producer<> blockedChanged() const;
+	struct GroupState {
+		int settings = 0;
+		int myRole = -1;
+	};
+	// As last fetched; nullopt when never fetched.
+	[[nodiscard]] std::optional<GroupState> groupState(const QString &chat) const;
 	[[nodiscard]] std::vector<Contact> contacts() const;
 	void setDraft(const QString &chat, const QString &text, const QString &replyTo);
 	void retry(const QString &chat, const QString &id);
@@ -427,6 +438,7 @@ private:
 	rpl::event_stream<QString> _openChatRequests;
 	rpl::event_stream<InviteLink> _inviteLinks;
 	rpl::event_stream<QString> _groupChanged;
+	rpl::event_stream<> _blockedChanged;
 	rpl::event_stream<NumberCheck> _numberChecked;
 	rpl::event_stream<MediaProgress> _mediaProgress;
 	rpl::event_stream<int> _syncProgress;

@@ -427,7 +427,7 @@ fn main() -> Result<()> {
             Event::Link(LinkState::LoggedOut) => break Err(anyhow::anyhow!("logged out")),
             Event::Link(state) => println!("{} link: {state:?}", t(at)),
             Event::ChatsChanged => chats_changed += 1,
-            Event::OpenChat { .. } | Event::InviteLink { .. } | Event::GroupChanged { .. } => {}
+            Event::OpenChat { .. } | Event::InviteLink { .. } | Event::GroupChanged { .. } | Event::BlockedChanged => {}
             Event::SyncProgress(p) => {
                 last_activity = at;
                 println!("{} history sync {p}%", t(at));

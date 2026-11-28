@@ -260,6 +260,9 @@ int main(int argc, char *argv[]) {
 		const auto name = args[i + 1];
 		QTimer::singleShot(1700, &window, [&window, name] { window.debugInfoAction(name); });
 	}
+	if (args.contains(u"--blocked"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.showBlocked(); });
+	}
 	if (args.contains(u"--new-group"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showNewGroup(); });
 	}

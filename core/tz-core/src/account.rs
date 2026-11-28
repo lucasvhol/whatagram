@@ -90,6 +90,8 @@ pub enum Event {
     InviteLink { chat: String, link: String },
     /// A group's subject, members or settings changed: refetch its details.
     GroupChanged { chat: String },
+    /// The blocklist changed (re-read it from the store).
+    BlockedChanged,
     /// A media download moved on: `done` of `total` bytes. `done < 0`: it
     /// ended without the file (cancelled or failed).
     MediaProgress { chat: String, id: String, done: i64, total: i64 },
@@ -156,6 +158,8 @@ pub enum Command {
     FetchChatInfo { chat: String },
     /// A group request (online only): see `GroupOp`.
     Group { chat: String, op: GroupOp },
+    /// Block or unblock a contact (online only).
+    Block { jid: String, blocked: bool },
     /// Fetch a contact's or group's profile picture (no-op when fresh).
     FetchPicture { jid: String },
     /// Fetch a message's media into the encrypted cache.
@@ -274,6 +278,9 @@ enum Input {
     },
     /// A group request finished.
     GroupDone { chat: String, outcome: GroupOutcome },
+    /// The server's blocklist (raw JIDs), or one change we made.
+    Blocklist(Vec<Jid>),
+    BlockDone { jid: String, blocked: bool, error: Option<String> },
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
     /// An event produced off the worker thread, emitted in order.
@@ -948,6 +955,25 @@ impl Worker {
                     }
                     self.emit(Event::Error("Could not send the file.".into()));
                 }
+                Input::Blocklist(jids) => {
+                    let jids: Vec<String> = jids.iter().map(|j| self.canonical(j)).collect();
+                    match self.store.batch(|b| b.set_blocklist(&jids)) {
+                        Ok(()) => self.emit(Event::BlockedChanged),
+                        Err(e) => log::warn!("saving the blocklist failed: {e:#}"),
+                    }
+                }
+                Input::BlockDone { jid, blocked, error } => match error {
+                    Some(e) => {
+                        let what = if blocked { "block" } else { "unblock" };
+                        self.emit(Event::Error(format!("Could not {what} the contact: {e}")));
+                    }
+                    None => {
+                        if let Err(e) = self.store.batch(|b| b.set_blocked(&jid, blocked)) {
+                            log::warn!("saving the blocklist failed: {e:#}");
+                        }
+                        self.emit(Event::BlockedChanged);
+                    }
+                },
                 Input::GroupDone { chat, outcome } => {
                     if let Err(e) = self.group_done(chat, outcome) {
                         log::warn!("group result: {e:#}");
@@ -1353,6 +1379,18 @@ impl Worker {
                 self.action_backoff_until = None;
                 self.pump_actions();
                 self.pump_pictures();
+                // The blocklist has no change events here: read it per connection.
+                if let Some(client) = self.client.clone() {
+                    let tx = self.tx.clone();
+                    self.runtime.spawn(async move {
+                        match client.blocking().get_blocklist().await {
+                            Ok(list) => {
+                                let _ = tx.send(Input::Blocklist(list.into_iter().map(|e| e.jid).collect()));
+                            }
+                            Err(e) => log::debug!("blocklist failed: {e:?}"),
+                        }
+                    });
+                }
             }
             E::Disconnected(_) => {
                 self.connected = false;
@@ -2348,6 +2386,20 @@ impl Worker {
                 });
             }
             Command::Group { chat, op } => self.group_command(chat, op)?,
+            Command::Block { jid, blocked } => {
+                let Some(client) = self.client.clone().filter(|_| self.connected) else {
+                    self.emit(Event::Error("You are offline. Try again when connected.".into()));
+                    return Ok(());
+                };
+                let target: Jid = jid.parse().map_err(|e| anyhow!("bad id {jid}: {e:?}"))?;
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let blocking = client.blocking();
+                    let result = if blocked { blocking.block(&target).await } else { blocking.unblock(&target).await };
+                    let error = result.err().map(|e| e.to_string());
+                    let _ = tx.send(Input::BlockDone { jid, blocked, error });
+                });
+            }
             Command::FetchPicture { jid } => {
                 let fresh = matches!(
                     self.store.picture(&jid)?,

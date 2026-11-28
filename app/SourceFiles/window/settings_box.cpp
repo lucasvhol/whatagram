@@ -52,6 +52,7 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 , _telegramStyle(this, u"Telegram-style popups (off: Windows notifications)"_q, !_callbacks.nativeNotifications())
 , _preview(this, u"Show message text in notifications"_q, NotificationPreview())
 , _linkPreviews(this, u"Make link previews (fetches the page from this computer)"_q, LinkPreviewsEnabled())
+, _blocked(this, rpl::single(u"Blocked users"_q), st::defaultLightButton)
 , _done(this, rpl::single(u"Done"_q), st::defaultActiveButton) {
 	_scaleAtStart = _scaleGroup->current();
 	for (const auto scale : kScales) {
@@ -152,6 +153,12 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 		settings.setValue(u"notifications/preview"_q, on);
 	}, lifetime());
 	_done->setClickedCallback([=] { close(); });
+	_blocked->setClickedCallback([=] {
+		if (const auto show = _callbacks.showBlocked) {
+			close();
+			show();
+		}
+	});
 
 	setGeometry(parent->rect());
 	show();
@@ -225,7 +232,9 @@ void SettingsBox::layout() {
 	_sections.push_back({ u"Privacy"_q, y });
 	y += st::settingsSectionHeight;
 	placed.push_back({ _linkPreviews.data(), { padding.left(), y } });
-	y += _linkPreviews->heightNoMargins() + rowSkip;
+	y += _linkPreviews->heightNoMargins() + rowSkip / 2;
+	placed.push_back({ _blocked.data(), { padding.left() - buttonInset(_blocked.data(), u"Blocked users"_q), y } });
+	y += _blocked->height() + rowSkip / 2;
 	if (_autostart) {
 		_sections.push_back({ u"General"_q, y });
 		y += st::settingsSectionHeight;

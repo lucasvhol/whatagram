@@ -25,6 +25,7 @@
 #include "window/poll_box.h"
 #include "window/confirm_box.h"
 #include "window/group_boxes.h"
+#include "window/blocked_box.h"
 #include "core/application.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -312,6 +313,7 @@ void MainWindow::showSettings() {
 			settings.setValue(u"notifications/native"_q, native);
 		},
 		.hasTray = [=] { return _tray != nullptr; },
+		.showBlocked = [=] { showBlocked(); },
 	});
 }
 
@@ -654,6 +656,10 @@ void MainWindow::showNewGroup() {
 				Ui::Toast::Show(this, u"Creating the group\u2026"_q);
 			});
 	}, box->lifetime());
+}
+
+void MainWindow::showBlocked() {
+	Ui::CreateChild<BlockedBox>(this, _core);
 }
 
 void MainWindow::showJoinGroup(const QString &link) {

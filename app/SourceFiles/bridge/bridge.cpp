@@ -25,6 +25,7 @@ constexpr uint32_t kEventMediaProgress = 12;
 constexpr uint32_t kEventOpenChat = 13;
 constexpr uint32_t kEventInviteLink = 14;
 constexpr uint32_t kEventGroupChanged = 15;
+constexpr uint32_t kEventBlockedChanged = 16;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -248,6 +249,9 @@ void Core::drain() {
 			break;
 		case kEventGroupChanged:
 			_groupChanged.fire(Q(e.chat));
+			break;
+		case kEventBlockedChanged:
+			_blockedChanged.fire({});
 			break;
 		case kEventIncoming:
 			if (!e.ids.empty()) {
@@ -490,6 +494,44 @@ rpl::producer<InviteLink> Core::inviteLinks() const {
 
 rpl::producer<QString> Core::groupChanged() const {
 	return _groupChanged.events();
+}
+
+void Core::setBlocked(const QString &jid, bool blocked) {
+	const auto j = jid.toUtf8();
+	(*_private->core)->set_blocked(R(j), blocked);
+}
+
+QStringList Core::blocklist() const {
+	auto result = QStringList();
+	try {
+		for (const auto &jid : (*_private->core)->blocklist()) {
+			result.push_back(Q(jid));
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "blocklist:" << e.what();
+	}
+	return result;
+}
+
+bool Core::isBlocked(const QString &jid) const {
+	return blocklist().contains(jid);
+}
+
+rpl::producer<> Core::blockedChanged() const {
+	return _blockedChanged.events();
+}
+
+std::optional<Core::GroupState> Core::groupState(const QString &chat) const {
+	try {
+		const auto c = chat.toUtf8();
+		const auto state = (*_private->core)->group_state(R(c));
+		if (state.size() == 2) {
+			return GroupState{ int(state[0]), int(state[1]) };
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "group_state:" << e.what();
+	}
+	return std::nullopt;
 }
 
 void Core::fetchPicture(const QString &jid) {

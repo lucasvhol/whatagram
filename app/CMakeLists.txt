@@ -59,6 +59,8 @@ PRIVATE
     window/background.h
     window/info_box.cpp
     window/group_boxes.cpp
+    window/blocked_box.cpp
+    window/blocked_box.h
     window/group_boxes.h
     window/confirm_box.cpp
     window/confirm_box.h

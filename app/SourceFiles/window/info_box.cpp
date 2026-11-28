@@ -79,6 +79,11 @@ public:
 			setMembers(info.members);
 			relayout();
 		}, lifetime());
+		_blocked = _core->isBlocked(_chat);
+		_core->blockedChanged() | rpl::on_next([=] {
+			_blocked = _core->isBlocked(_chat);
+			update();
+		}, lifetime());
 		_core->groupChanged() | rpl::on_next([=](QString chat) {
 			if (chat == _chat) {
 				_core->fetchChatInfo(_chat);
@@ -171,6 +176,7 @@ private:
 		AddMembers,
 		InviteLink,
 		Leave,
+		Block,
 	};
 	static constexpr auto kCoverPhoto = 100000;
 	struct ActionRow {
@@ -293,6 +299,9 @@ private:
 			}
 			actions.push_back(Action::Leave);
 		}
+		if (!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) {
+			actions.push_back(Action::Block);
+		}
 		for (const auto action : actions) {
 			_actions.push_back({ action, y });
 			y += st::infoActionHeight;
@@ -370,6 +379,7 @@ private:
 			case Action::AddMembers: return st::menuIconAddMembers;
 			case Action::InviteLink: return st::menuIconLink;
 			case Action::Leave: return st::menuIconLeaveAttention;
+			case Action::Block: return _blocked ? st::menuIconUnblock : st::menuIconBlockAttention;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -384,6 +394,7 @@ private:
 			case Action::AddMembers: return u"Add members"_q;
 			case Action::InviteLink: return u"Invite link"_q;
 			case Action::Leave: return u"Exit group"_q;
+			case Action::Block: return _blocked ? u"Unblock user"_q : u"Block user"_q;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -404,7 +415,8 @@ private:
 				value);
 		}
 		p.setFont(st::infoActionFont);
-		p.setPen((row.kind == Action::Leave) ? st::attentionButtonFg : st::windowBoldFg);
+		const auto attention = (row.kind == Action::Leave) || (row.kind == Action::Block && !_blocked);
+		p.setPen(attention ? st::attentionButtonFg : st::windowBoldFg);
 		p.drawText(
 			st::infoRowLeft,
 			row.top + (st::infoActionHeight - st::infoActionFont->height) / 2 + st::infoActionFont->ascent,
@@ -621,6 +633,18 @@ private:
 				u"Exit group"_q,
 				[=] { _core->leaveGroup(_chat); });
 			break;
+		case Action::Block:
+			if (_blocked) {
+				_core->setBlocked(_chat, false);
+			} else {
+				Ui::CreateChild<ConfirmBox>(
+					window(),
+					u"Block user"_q,
+					u"Block %1? Blocked contacts can't call you or send you messages."_q.arg(title()),
+					u"Block"_q,
+					[=] { _core->setBlocked(_chat, true); });
+			}
+			break;
 		case Action::Pin: _core->setPinned(_chat, !_info.pinned); break;
 		case Action::Archive: _core->setArchived(_chat, !_archived); break;
 		case Action::Ephemeral: {
@@ -643,6 +667,7 @@ private:
 	bool _loaded = false;
 	QString _about;
 	int _myRole = -1;
+	bool _blocked = false;
 	int _settings = 0;
 	QString _me;
 	std::vector<Member> _members;

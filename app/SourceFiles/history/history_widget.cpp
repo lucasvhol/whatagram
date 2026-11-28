@@ -312,6 +312,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _infoButton(this, st::historyTopBarInfo)
 , _searchButton(this, st::historyTopBarSearch)
 , _searchBar(this)
+, _restrictBar(this)
 , _toDown(object_ptr<ToDownButton>(this, [=] { return _toDownUnread; }))
 , _mentionList(this)
 , _attachButton(this, st::historyAttach)
@@ -489,6 +490,27 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_infoButton->hide();
 	_searchButton->hide();
 	_searchBar->hide();
+	_restrictBar->hide();
+	_restrictBar->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(_restrictBar.data());
+		p.fillRect(_restrictBar->rect(), st::historyComposeAreaBg);
+		p.fillRect(0, 0, _restrictBar->width(), st::lineWidth, st::shadowFg);
+		const auto &font = _restrictionClickable ? st::semiboldFont : st::normalFont;
+		p.setFont(font);
+		p.setPen(_restrictionClickable ? st::windowActiveTextFg : st::windowSubTextFg);
+		p.drawText(_restrictBar->rect(), Qt::AlignCenter, _restriction);
+	}, _restrictBar->lifetime());
+	_restrictBar->setClickedCallback([=] {
+		if (_restrictionClickable && !_chat.isEmpty()) {
+			_core->setBlocked(_chat, false);
+		}
+	});
+	_core->blockedChanged() | rpl::on_next([=] { updateRestriction(); }, lifetime());
+	_core->groupChanged() | rpl::on_next([=](const QString &chat) {
+		if (chat == _chat) {
+			updateRestriction();
+		}
+	}, lifetime());
 	_searchButton->setClickedCallback([=] { showSearch(); });
 	_searchBar->queries() | rpl::on_next([=](const QString &query) {
 		_searchBar->setResults(query.isEmpty() ? std::vector<QString>() : _core->searchInChat(_chat, query, 500));
@@ -614,6 +636,9 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_toDown->setClickedCallback([=] { toDownClicked(); });
 	// Groups show their member count under the name, as in Telegram.
 	_core->chatInfo() | rpl::on_next([=](Bridge::ChatInfo info) {
+		if (info.chat == _chat) {
+			updateRestriction();
+		}
 		if (_group && info.chat == _chat) {
 			_groupMembers.clear();
 			for (const auto &[jid, role] : info.members) {
@@ -1442,7 +1467,49 @@ void Widget::restoreCompose() {
 	_field->setFocus();
 	updateRecordControls();
 	updateSendButton();
+	updateRestriction();
 	update();
+}
+
+void Widget::updateRestriction() {
+	auto text = QString();
+	auto clickable = false;
+	if (!_chat.isEmpty() && !_group && _core->isBlocked(_chat)) {
+		text = u"UNBLOCK"_q;
+		clickable = true;
+	} else if (!_chat.isEmpty() && _group) {
+		if (const auto state = _core->groupState(_chat)) {
+			if (state->myRole < 0) {
+				text = u"You can't send messages to this group because you're no longer a member."_q;
+			} else if (state->myRole == 0 && (state->settings & Bridge::GroupSetting::Announce)) {
+				text = u"Only admins can send messages."_q;
+			}
+		}
+	}
+	const auto restricted = !text.isEmpty();
+	const auto changed = (restricted != !_restrictBar->isHidden())
+		|| (text != _restriction);
+	_restriction = text;
+	_restrictionClickable = clickable;
+	_restrictBar->setCursor(clickable ? style::cur_pointer : style::cur_default);
+	if (restricted && !_recording) {
+		_restrictBar->setGeometry(0, height() - _sendButton->height(), width(), _sendButton->height());
+		_restrictBar->show();
+		_restrictBar->raise();
+		_field->hide();
+		_attachButton->hide();
+		_emojiButton->hide();
+		_sendButton->hide();
+	} else if (!_restrictBar->isHidden()) {
+		_restrictBar->hide();
+		_field->show();
+		_attachButton->show();
+		_emojiButton->show();
+		_sendButton->show();
+	}
+	if (changed) {
+		_restrictBar->update();
+	}
 }
 
 void Widget::updateRecordControls() {
@@ -1978,6 +2045,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_field->setFocus();
 	_core->markRead(chat);
 	updateSendButton(); // mic when the field is empty
+	updateRestriction();
 	update();
 }
 
@@ -2237,6 +2305,7 @@ void Widget::updateControlsGeometry() {
 	_emojiButton->moveToRight(sendWidth, height() - _emojiButton->height());
 	_recordDelete->moveToLeft(0, height() - _recordDelete->height());
 	_recordStop->moveToRight(sendWidth, height() - _recordStop->height());
+	_restrictBar->setGeometry(0, height() - _sendButton->height(), width(), _sendButton->height());
 	updateEmojiPanelGeometry();
 
 	_infoButton->moveToRight(st::historyTopBarRight, 0);

@@ -24,6 +24,7 @@ struct SettingsCallbacks {
 	std::function<bool()> nativeNotifications;
 	std::function<void(bool)> setNativeNotifications;
 	std::function<bool()> hasTray;
+	std::function<void()> showBlocked;
 };
 
 // Persisted options read elsewhere.
@@ -63,6 +64,7 @@ private:
 	object_ptr<Ui::Checkbox> _telegramStyle;
 	object_ptr<Ui::Checkbox> _preview;
 	object_ptr<Ui::Checkbox> _linkPreviews;
+	object_ptr<Ui::RoundButton> _blocked;
 	object_ptr<Ui::Checkbox> _autostart = { nullptr };
 	object_ptr<Ui::RoundButton> _done;
 	std::vector<Section> _sections;

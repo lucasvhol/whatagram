@@ -165,6 +165,10 @@ private:
 	object_ptr<Ui::IconButton> _infoButton;
 	object_ptr<Ui::IconButton> _searchButton;
 	object_ptr<ChatSearchBar> _searchBar;
+	// Instead of the composer: "Unblock", or why we can't write here.
+	object_ptr<Ui::AbstractButton> _restrictBar;
+	QString _restriction;
+	bool _restrictionClickable = false;
 	object_ptr<Ui::AbstractButton> _toDown;
 	int _toDownUnread = 0; // new incoming messages below the view
 	void updateToDown();
@@ -247,6 +251,7 @@ private:
 	void discardRecording();
 	void toggleRecordedPreview();
 	void restoreCompose();
+	void updateRestriction();
 	void updateRecordControls();
 	// Media clicked before it was downloaded: opened once it arrives.
 	std::set<QString> _openWhenReady;
