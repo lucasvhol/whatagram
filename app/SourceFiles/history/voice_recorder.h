@@ -26,6 +26,7 @@ public:
 	struct Result {
 		QByteArray ogg;
 		int durationMs = 0;
+		QByteArray waveform; // loudness bars 0..100, sent with the note
 	};
 	// Stops and returns the finished Ogg Opus file.
 	Result finish();

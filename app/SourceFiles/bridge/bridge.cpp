@@ -211,6 +211,11 @@ rpl::producer<QString> Core::pictureChanged() const {
 	return _pictureChanged.events();
 }
 
+void Core::setRecording(const QString &chat, bool recording) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_recording(R(c), recording);
+}
+
 void Core::markPlayed(const QString &chat, const QString &id) {
 	const auto c = chat.toUtf8();
 	const auto i = id.toUtf8();
@@ -381,6 +386,7 @@ void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QStr
 		uint32_t(media.height),
 		slice(media.thumbnail),
 		uint32_t(media.duration),
+		slice(media.waveform),
 		R(caption),
 		R(reply));
 }

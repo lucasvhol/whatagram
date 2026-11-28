@@ -207,6 +207,29 @@ protected:
 	}
 };
 
+// A button that paints itself through a callback (record stop / preview).
+class PaintedButton final : public Ui::AbstractButton {
+public:
+	PaintedButton(QWidget *parent, QSize size, Fn<void(QPainter&, QRect, bool)> paint)
+	: AbstractButton(parent)
+	, _paint(std::move(paint)) {
+		resize(size);
+		setCursor(style::cur_pointer);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		_paint(p, rect(), isOver() || isDown());
+	}
+	void onStateChanged(State was, StateChangeSource source) override {
+		update();
+	}
+
+private:
+	Fn<void(QPainter&, QRect, bool)> _paint;
+};
+
 // tdesktop's "to down" button: a round arrow above the compose area with
 // the count of new messages below.
 class ToDownButton final : public Ui::AbstractButton {
@@ -265,31 +288,78 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _attachButton(this, st::historyAttach)
 , _barCancel(this, st::historyReplyCancel)
 , _player(std::make_unique<Media::AudioPlayer>())
-, _playerBar(this, _player.get()) {
+, _playerBar(this, _player.get())
+, _recordDelete(this, st::historyRecordDelete)
+, _recordStop(object_ptr<PaintedButton>(
+	this,
+	QSize(st::historyEmoji.width, st::historyEmoji.height),
+	[=](QPainter &p, QRect r, bool over) {
+		if (_recorded) {
+			const auto playing = _previewPlayer && _previewPlayer->playing();
+			const auto &icon = playing ? st::historyRecordPreviewPause : st::historyRecordPreviewPlay;
+			icon.paint(p, r.x() + (r.width() - icon.width()) / 2, r.y() + (r.height() - icon.height()) / 2, width());
+		} else {
+			// Stop: a red rounded square (tdesktop's locked recording).
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(over ? st::attentionButtonFgOver : st::attentionButtonFg);
+			const auto side = 14;
+			p.drawRoundedRect(QRect(r.center().x() - side / 2, r.center().y() - side / 2, side, side), 3, 3);
+		}
+	})) {
+	_recordDelete->hide();
+	_recordStop->hide();
+	_recordDelete->setClickedCallback([=] {
+		if (_recorded) {
+			discardRecording();
+		} else {
+			finishRecording(false);
+		}
+	});
+	_recordStop->setClickedCallback([=] {
+		if (_recorded) {
+			toggleRecordedPreview();
+		} else {
+			stopRecordingToPreview();
+		}
+	});
 	_barCancel->hide();
 	_attachButton->setClickedCallback([=] { chooseFiles(); });
 	_sendButton->events() | rpl::on_next([=](not_null<QEvent*> e) {
 		const auto type = e->type();
-		if (type == QEvent::MouseButtonPress && recordMode()) {
+		if (type == QEvent::MouseButtonPress && recordMode() && !_recording && !_recorded) {
 			const auto mouse = static_cast<QMouseEvent*>(e.get());
 			if (mouse->button() == Qt::LeftButton) {
+				_recordPressPos = mouse->pos();
 				startRecording();
 			}
-		} else if (type == QEvent::MouseMove && _recording) {
+		} else if (type == QEvent::MouseMove && _recording && !_recordLocked) {
 			const auto mouse = static_cast<QMouseEvent*>(e.get());
+			// tdesktop / WhatsApp: slide up to lock.
+			if (_recordPressPos.y() - mouse->pos().y() > st::historyRecordLockDistance) {
+				lockRecording();
+				return;
+			}
 			const auto cancel = !_sendButton->rect().contains(mouse->pos());
 			if (_recordCancelHint != cancel) {
 				_recordCancelHint = cancel;
 				update();
 			}
-		} else if (type == QEvent::MouseButtonRelease && _recording) {
+		} else if (type == QEvent::MouseButtonRelease && _recording && !_recordLocked) {
 			const auto mouse = static_cast<QMouseEvent*>(e.get());
 			finishRecording(_sendButton->rect().contains(mouse->pos()));
 		}
 	}, lifetime());
 	_field->changes() | rpl::on_next([=] { updateSendButton(); }, lifetime());
 	_recordTick.setInterval(200);
-	connect(&_recordTick, &QTimer::timeout, [=] { update(); });
+	connect(&_recordTick, &QTimer::timeout, [=] {
+		// The chat state lapses after a while: say it again every 8 s.
+		if (_recording && _recordStarted.elapsed() - _recordStateSent > 8000) {
+			_recordStateSent = _recordStarted.elapsed();
+			_core->setRecording(_recordChat, true);
+		}
+		update();
+	});
 	updateSendButton();
 	setAcceptDrops(true);
 	// Ctrl+V of an image or of copied files opens the send box (tdesktop).
@@ -659,7 +729,7 @@ bool Widget::recordMode() const {
 }
 
 void Widget::updateSendButton() {
-	const auto record = recordMode() || _recording;
+	const auto record = !_recorded && !_recordLocked && (recordMode() || _recording);
 	_sendButton->setIconOverride(
 		record ? &st::historyRecordIcon : nullptr,
 		record ? &st::historyRecordIconOver : nullptr);
@@ -677,9 +747,14 @@ void Widget::startRecording() {
 		Ui::Toast::Show(window(), error);
 		return;
 	}
+	_player->pause();
 	_recording = true;
+	_recordLocked = false;
 	_recordCancelHint = false;
+	_recordChat = _chat;
 	_recordStarted.start();
+	_recordStateSent = 0;
+	_core->setRecording(_recordChat, true);
 	_recordTick.start();
 	_field->hide();
 	_attachButton->hide();
@@ -693,28 +768,120 @@ void Widget::finishRecording(bool send) {
 		return;
 	}
 	_recording = false;
+	_recordLocked = false;
 	_recordTick.stop();
+	_core->setRecording(_recordChat, false);
 	if (send) {
 		const auto result = _voiceRecorder->finish();
-		// Taps shorter than a second are not sent (as in tdesktop).
-		if (result.durationMs >= 1000 && !result.ogg.isEmpty() && !_chat.isEmpty()) {
-			auto media = Bridge::Core::OutgoingMedia();
-			media.kind = Bridge::Kind::Voice;
-			media.bytes = result.ogg;
-			media.mime = u"audio/ogg; codecs=opus"_q;
-			media.duration = std::max(result.durationMs / 1000, 1);
-			_core->sendMedia(_chat, media, _replyTo);
-			cancelReplyOrEdit();
-		}
+		sendRecorded(result);
 	} else {
 		_voiceRecorder->cancel();
 	}
+	restoreCompose();
+}
+
+void Widget::sendRecorded(const VoiceRecorder::Result &result) {
+	// Taps shorter than a second are not sent (as in tdesktop).
+	if (result.durationMs < 1000 || result.ogg.isEmpty() || _chat.isEmpty()) {
+		return;
+	}
+	auto media = Bridge::Core::OutgoingMedia();
+	media.kind = Bridge::Kind::Voice;
+	media.bytes = result.ogg;
+	media.mime = u"audio/ogg; codecs=opus"_q;
+	media.duration = std::max(result.durationMs / 1000, 1);
+	media.waveform = result.waveform;
+	_core->sendMedia(_chat, media, _replyTo);
+	cancelReplyOrEdit();
+}
+
+void Widget::debugRecord(bool preview) {
+	startRecording();
+	lockRecording();
+	if (preview) {
+		QTimer::singleShot(2500, this, [=] { stopRecordingToPreview(); });
+	}
+}
+
+void Widget::lockRecording() {
+	_recordLocked = true;
+	_recordCancelHint = false;
+	updateRecordControls();
+	update();
+}
+
+void Widget::stopRecordingToPreview() {
+	if (!_recording) {
+		return;
+	}
+	_recording = false;
+	_recordLocked = false;
+	_recordTick.stop();
+	_core->setRecording(_recordChat, false);
+	auto result = _voiceRecorder->finish();
+	if (result.durationMs < 1000 || result.ogg.isEmpty()) {
+		restoreCompose();
+		return;
+	}
+	_recorded = std::move(result);
+	updateRecordControls();
+	update();
+}
+
+void Widget::toggleRecordedPreview() {
+	if (!_recorded) {
+		return;
+	}
+	if (!_previewPlayer) {
+		_previewPlayer = std::make_unique<Media::AudioPlayer>();
+		_previewPlayer->updates() | rpl::on_next([=] {
+			_recordStop->update();
+			update(0, height() - _composeHeight, width(), _composeHeight);
+		}, lifetime());
+	}
+	if (_previewPlayer->track()) {
+		_previewPlayer->toggle();
+	} else {
+		_player->pause();
+		_previewPlayer->play(
+			Media::Track{ .id = u"preview"_q, .title = u"You"_q, .kind = Bridge::Kind::Voice, .fromMe = true },
+			_recorded->ogg,
+			u"audio/ogg"_q);
+	}
+}
+
+void Widget::discardRecording() {
+	if (_previewPlayer) {
+		_previewPlayer->stop();
+	}
+	_recorded.reset();
+	restoreCompose();
+}
+
+void Widget::restoreCompose() {
+	_recordLocked = false;
 	_field->show();
 	_attachButton->show();
 	_emojiButton->show();
 	_field->setFocus();
+	updateRecordControls();
 	updateSendButton();
 	update();
+}
+
+void Widget::updateRecordControls() {
+	const auto controls = _recordLocked || _recorded.has_value();
+	_recordDelete->setVisible(controls);
+	_recordStop->setVisible(controls);
+	if (controls) {
+		_attachButton->hide();
+		_emojiButton->hide();
+		_field->hide();
+		_recordDelete->raise();
+		_recordStop->raise();
+	}
+	_recordStop->update();
+	updateSendButton();
 }
 
 void Widget::chooseFiles() {
@@ -1099,6 +1266,9 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_loadingOlder = _storeExhausted = _askedPhone = _hasNewer = false;
 	cancelReplyOrEdit();
 	finishRecording(false);
+	if (_recorded) {
+		discardRecording();
+	}
 	_continueId.clear();
 	_openWhenReady.clear();
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), group));
@@ -1292,7 +1462,15 @@ void Widget::composingChanged() {
 }
 
 void Widget::send() {
-	if (_recording) {
+	if (_recorded) {
+		const auto recorded = *_recorded;
+		discardRecording();
+		sendRecorded(recorded);
+		return;
+	} else if (_recording) {
+		if (_recordLocked) {
+			finishRecording(true);
+		}
 		return;
 	}
 	const auto text = _field->getLastText().trimmed();
@@ -1331,6 +1509,8 @@ void Widget::updateControlsGeometry() {
 	_attachButton->moveToLeft(0, height() - _attachButton->height());
 	_sendButton->moveToRight(0, height() - _sendButton->height());
 	_emojiButton->moveToRight(sendWidth, height() - _emojiButton->height());
+	_recordDelete->moveToLeft(0, height() - _recordDelete->height());
+	_recordStop->moveToRight(sendWidth, height() - _recordStop->height());
 	updateEmojiPanelGeometry();
 
 	_infoButton->moveToRight(st::historyTopBarRight, 0);
@@ -1400,31 +1580,74 @@ void Widget::paintEvent(QPaintEvent *e) {
 	p.fillRect(0, composeTop, width(), _composeHeight, st::historyComposeAreaBg);
 	p.fillRect(0, composeTop, width(), st::lineWidth, st::shadowFg);
 	if (_recording) {
-		// tdesktop: red dot, timer, and how to cancel.
+		// tdesktop: red dot, timer, and how to cancel or lock.
 		const auto rowTop = height() - _sendButton->height();
 		const auto rowCenter = rowTop + _sendButton->height() / 2;
+		const auto dotX = _recordLocked ? (_recordDelete->width() + 12) : 24;
 		{
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::attentionButtonFg);
 			const auto pulse = (_recordStarted.elapsed() / 500) % 2;
 			const auto r = pulse ? 5 : 6;
-			p.drawEllipse(QPoint(24, rowCenter), r, r);
+			p.drawEllipse(QPoint(dotX, rowCenter), r, r);
 		}
 		const auto ms = _recordStarted.elapsed();
 		const auto time = u"%1:%2"_q.arg(ms / 60000).arg((ms / 1000) % 60, 2, 10, QChar('0'));
 		p.setFont(st::historyReplyNameFont);
 		p.setPen(st::windowFg);
-		p.drawText(42, rowCenter - st::historyReplyNameFont->height / 2 + st::historyReplyNameFont->ascent, time);
+		p.drawText(dotX + 18, rowCenter - st::historyReplyNameFont->height / 2 + st::historyReplyNameFont->ascent, time);
 		p.setFont(st::historyReplyTextFont);
 		p.setPen(_recordCancelHint ? st::attentionButtonFg : st::windowSubTextFg);
-		const auto hint = _recordCancelHint
+		const auto hint = _recordLocked
+			? u"Recording \u2014 \u25A0 to listen first"_q
+			: _recordCancelHint
 			? u"Release to cancel"_q
-			: u"Release to send, move away to cancel"_q;
+			: u"Slide up to lock \u00B7 release to send \u00B7 move away to cancel"_q;
+		const auto right = _recordLocked ? _recordStop->x() : (width() - _sendButton->width());
 		p.drawText(
-			QRect(100, rowTop, width() - 100 - _sendButton->width() - 12, _sendButton->height()),
+			QRect(dotX + 80, rowTop, std::max(right - 12 - dotX - 80, 0), _sendButton->height()),
 			Qt::AlignVCenter | Qt::AlignRight,
 			hint);
+		if (!_recordLocked) {
+			// The lock above the mic, like tdesktop's lock bubble.
+			const auto &lock = st::historyRecordLockIcon;
+			lock.paint(
+				p,
+				_sendButton->x() + (_sendButton->width() - lock.width()) / 2,
+				composeTop - lock.height() - 6,
+				width());
+		}
+	} else if (_recorded) {
+		// Preview: the recording's waveform and length, filling as it plays.
+		const auto rowTop = height() - _sendButton->height();
+		const auto left = _recordDelete->width() + 8;
+		const auto durationText = [&] {
+			const auto secs = _recorded->durationMs / 1000;
+			return u"%1:%2"_q.arg(secs / 60).arg(secs % 60, 2, 10, QChar('0'));
+		}();
+		p.setFont(st::historyReplyNameFont);
+		const auto textWidth = st::historyReplyNameFont->width(durationText);
+		const auto right = _recordStop->x() - 12 - textWidth - 12;
+		const auto wave = QRect(left, rowTop + (_sendButton->height() - st::msgWaveformMax) / 2, std::max(right - left, 0), st::msgWaveformMax);
+		const auto bars = _recorded->waveform;
+		const auto step = st::msgWaveformBar + st::msgWaveformSkip;
+		const auto count = std::max(wave.width() / step, 1);
+		const auto played = (_previewPlayer && _previewPlayer->track()) ? _previewPlayer->progress() : 0.;
+		for (auto i = 0; i != count; ++i) {
+			const auto value = bars.isEmpty()
+				? 0
+				: uchar(bars[std::min(int(i * qint64(bars.size()) / count), int(bars.size()) - 1)]);
+			const auto h = std::max(st::msgWaveformMin, int(std::min<int>(value, 100) * st::msgWaveformMax / 100));
+			p.fillRect(
+				QRect(wave.x() + i * step, wave.bottom() + 1 - h, st::msgWaveformBar, h),
+				(double(i) + 0.5) / count <= played ? st::msgWaveformInActive : st::msgWaveformInInactive);
+		}
+		p.setPen(st::windowSubTextFg);
+		p.drawText(
+			QRect(right + 12, rowTop, textWidth, _sendButton->height()),
+			Qt::AlignVCenter | Qt::AlignLeft,
+			durationText);
 	}
 	if (const auto bar = barHeight()) {
 		// tdesktop's reply/edit bar: icon, accent line, title and text.

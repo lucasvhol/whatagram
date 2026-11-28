@@ -270,6 +270,16 @@ menuIconDelete: icon {{ "menu/delete", attentionButtonFg }};
 menuIconDeleteMe: icon {{ "menu/delete", menuIconFg }};
 
 historyRecordIcon: icon {{ "chat/input_record", historyComposeIconFg }};
+// Recording: slide up this far to lock (tdesktop historyRecordLock*).
+historyRecordLockDistance: 60px;
+historyRecordLockIcon: icon {{ "dialogs/dialogs_lock_on", historyComposeIconFg }};
+historyRecordDelete: IconButton(historySend) {
+	width: 44px;
+	icon: icon {{ "info/info_delete", attentionButtonFg }};
+	iconOver: icon {{ "info/info_delete", attentionButtonFgOver }};
+}
+historyRecordPreviewPlay: icon {{ "player/player_play", windowActiveTextFg }};
+historyRecordPreviewPause: icon {{ "player/player_pause", windowActiveTextFg }};
 historyRecordIconOver: icon {{ "chat/input_record", historyComposeIconFgOver }};
 historyAttach: IconButton(historySend) {
 	width: 44px;

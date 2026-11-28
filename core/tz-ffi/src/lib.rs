@@ -175,9 +175,12 @@ mod ffi {
             height: u32,
             thumbnail: &[u8],
             duration_secs: u32,
+            waveform: &[u8],
             caption: &str,
             reply_to: &str,
         );
+        /// Show "recording audio..." in a chat (false: stop).
+        fn set_recording(self: &Core, chat: &str, recording: bool);
         /// Full-text message search (every word, as prefixes), newest first.
         fn search_messages(self: &Core, query: &str, limit: i64) -> Result<Vec<SearchHitDto>>;
         /// Ask for a chat's details for the info panel (ChatInfo follows).
@@ -594,6 +597,7 @@ impl Core {
         height: u32,
         thumbnail: &[u8],
         duration_secs: u32,
+        waveform: &[u8],
         caption: &str,
         reply_to: &str,
     ) {
@@ -607,6 +611,7 @@ impl Core {
             height,
             thumbnail: thumbnail.to_vec(),
             duration_secs,
+            waveform: waveform.to_vec(),
             caption: caption.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         })));
@@ -652,6 +657,10 @@ impl Core {
         self.with_reader(|r| {
             Ok(r.contacts()?.into_iter().map(|(jid, name)| ContactDto { jid, name }).collect())
         })
+    }
+
+    fn set_recording(&self, chat: &str, recording: bool) {
+        self.command(Command::SetRecording { chat: chat.to_owned(), recording });
     }
 
     fn mark_played(&self, chat: &str, id: &str) {

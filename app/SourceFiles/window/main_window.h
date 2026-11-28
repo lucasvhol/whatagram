@@ -59,6 +59,7 @@ public:
 	void debugNewChat(const QString &query);
 	void debugInfo();
 	void debugPlayVoice(const QString &id);
+	void debugRecord(bool preview);
 	void debugViewMedia(const QString &id);
 	void debugForwardLast();
 

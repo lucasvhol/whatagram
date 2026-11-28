@@ -563,6 +563,10 @@ void MainWindow::debugViewMedia(const QString &id) {
 	}
 }
 
+void MainWindow::debugRecord(bool preview) {
+	_history->debugRecord(preview);
+}
+
 void MainWindow::debugPlayVoice(const QString &id) {
 	_history->debugPlayVoice(id);
 }

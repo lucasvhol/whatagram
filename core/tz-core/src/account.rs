@@ -110,6 +110,8 @@ pub enum Command {
     React { chat: String, id: String, emoji: String },
     /// Send a failed message of ours again.
     Retry { chat: String, id: String },
+    /// Show "recording audio..." to the chat (or stop showing it).
+    SetRecording { chat: String, recording: bool },
     /// We listened to a voice note.
     MarkPlayed { chat: String, id: String },
     /// Save (or, when empty, drop) the chat's unsent text.
@@ -164,6 +166,8 @@ pub struct OutgoingMedia {
     pub thumbnail: Vec<u8>,
     /// Videos and voice notes.
     pub duration_secs: u32,
+    /// Voice notes: loudness bars (0..100) shown by every client.
+    pub waveform: Vec<u8>,
     pub caption: String,
     pub reply_to: Option<String>,
 }
@@ -1503,6 +1507,17 @@ impl Worker {
                     }
                 });
             }
+            Command::SetRecording { chat, recording } => {
+                let Some(client) = self.client.clone().filter(|_| self.connected) else { return Ok(()) };
+                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+                self.runtime.spawn(async move {
+                    let chatstate = client.chatstate();
+                    let r = if recording { chatstate.send_recording(&jid).await } else { chatstate.send_paused(&jid).await };
+                    if let Err(e) = r {
+                        log::debug!("chatstate failed: {e}");
+                    }
+                });
+            }
             Command::SetComposing { chat, composing } => {
                 let Some(client) = self.client.clone().filter(|_| self.connected) else { return Ok(()) };
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
@@ -2115,6 +2130,7 @@ impl Worker {
             let mut audio = wa::message::AudioMessage::default();
             audio.ptt = Some(true);
             audio.seconds = Some(m.duration_secs);
+            audio.waveform = (!m.waveform.is_empty()).then(|| m.waveform.clone());
             audio.mimetype = Some(if m.mime.is_empty() { "audio/ogg; codecs=opus".into() } else { m.mime.clone() });
             audio.file_sha256 = Some(hash);
             audio.file_length = Some(m.bytes.len() as u64);

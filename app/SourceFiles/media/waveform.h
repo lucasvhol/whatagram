@@ -9,6 +9,7 @@
 #include <QtCore/QString>
 
 #include <functional>
+#include <vector>
 
 namespace Media::Waveform {
 
@@ -22,6 +23,9 @@ inline constexpr auto kBars = 64;
 	const QByteArray &sent,
 	std::function<QByteArray()> load,
 	std::function<void()> ready);
+
+// Bars from loudness levels (RMS of consecutive slices).
+[[nodiscard]] QByteArray FromLevels(const std::vector<double> &levels);
 
 // Bars from 16-bit mono samples (used for our own recordings too).
 [[nodiscard]] QByteArray FromSamples(const qint16 *samples, qsizetype count);

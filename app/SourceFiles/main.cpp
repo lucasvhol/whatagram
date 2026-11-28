@@ -157,6 +157,10 @@ int main(int argc, char *argv[]) {
 		const auto id = args[i + 1];
 		QTimer::singleShot(1000, &window, [&window, id] { window.debugPlayVoice(id); });
 	}
+	if (args.contains(u"--record-lock"_q) || args.contains(u"--record-preview"_q)) {
+		const auto preview = args.contains(u"--record-preview"_q);
+		QTimer::singleShot(1000, &window, [&window, preview] { window.debugRecord(preview); });
+	}
 	if (args.contains(u"--info"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugInfo(); });
 	}

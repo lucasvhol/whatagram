@@ -211,6 +211,7 @@ public:
 	void setDraft(const QString &chat, const QString &text, const QString &replyTo);
 	void retry(const QString &chat, const QString &id);
 	void markPlayed(const QString &chat, const QString &id);
+	void setRecording(const QString &chat, bool recording);
 	[[nodiscard]] Draft draft(const QString &chat) const;
 	void checkNumber(const QString &phone);
 	[[nodiscard]] rpl::producer<NumberCheck> numberChecked() const;
@@ -264,6 +265,7 @@ public:
 		int height = 0;
 		QByteArray thumbnail; // small JPEG
 		int duration = 0; // seconds (video, voice)
+		QByteArray waveform; // voice: loudness bars 0..100
 		QString caption;
 	};
 	void sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo = QString());

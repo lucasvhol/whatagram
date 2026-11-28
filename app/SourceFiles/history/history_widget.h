@@ -3,6 +3,7 @@
 
 #include "bridge/bridge.h"
 #include "history/send_files.h"
+#include "history/voice_recorder.h"
 #include "ui/rp_widget.h"
 #include "ui/abstract_button.h"
 #include "base/object_ptr.h"
@@ -67,6 +68,8 @@ public:
 	void debugShowMenuForLast();
 	void debugReplyToLast();
 	void debugPlayVoice(const QString &id) { toggleVoice(id); }
+	// Starts a locked recording; with `preview`, stops into the preview.
+	void debugRecord(bool preview);
 	void debugSendFiles(const QStringList &paths);
 	void debugShowStickers();
 
@@ -168,6 +171,23 @@ private:
 	QTimer _recordTick;
 	bool _recording = false;
 	bool _recordCancelHint = false;
+	// Slid up while holding the mic: recording continues hands-free.
+	bool _recordLocked = false;
+	QPoint _recordPressPos;
+	QString _recordChat;
+	qint64 _recordStateSent = 0; // when "recording audio..." was last sent
+	// Stopped while locked: listen before sending or deleting it.
+	std::optional<VoiceRecorder::Result> _recorded;
+	std::unique_ptr<Media::AudioPlayer> _previewPlayer;
+	object_ptr<Ui::IconButton> _recordDelete;
+	object_ptr<Ui::AbstractButton> _recordStop; // stop while locked, play in preview
+	void lockRecording();
+	void sendRecorded(const VoiceRecorder::Result &result);
+	void stopRecordingToPreview();
+	void discardRecording();
+	void toggleRecordedPreview();
+	void restoreCompose();
+	void updateRecordControls();
 	// Media clicked before it was downloaded: opened once it arrives.
 	std::set<QString> _openWhenReady;
 	QString _replyTo;

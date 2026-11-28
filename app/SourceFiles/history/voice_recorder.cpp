@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/voice_recorder.h"
 
+#include "media/waveform.h"
+
+#include <cmath>
+
 #include <QtMultimedia/QAudioFormat>
 #include <QtMultimedia/QAudioSource>
 #include <QtMultimedia/QMediaDevices>
@@ -44,6 +48,10 @@ struct VoiceRecorder::Encoder {
 	QByteArray out;
 	std::vector<int16_t> pcm; // 48 kHz mono, waiting for a full frame
 	int64_t samples = 0; // recorded so far (duration)
+	// RMS of every 20 ms, for the waveform sent with the note.
+	std::vector<double> levels;
+	double levelSum = 0.;
+	int levelCount = 0;
 	// Input conversion: device format → 48 kHz mono.
 	QAudioFormat format;
 	double resamplePos = 0.;
@@ -186,6 +194,12 @@ struct VoiceRecorder::Encoder {
 			const auto v = std::clamp(a + (b - a) * t, -1., 1.);
 			pcm.push_back(int16_t(v * 32767));
 			++samples;
+			levelSum += v * v;
+			if (++levelCount == kRate / 50) {
+				levels.push_back(std::sqrt(levelSum / levelCount));
+				levelSum = 0.;
+				levelCount = 0;
+			}
 			resamplePos += step;
 		}
 		resamplePos -= frames;
@@ -250,6 +264,7 @@ VoiceRecorder::Result VoiceRecorder::finish() {
 	}
 	_encoder->encodeFrames(true);
 	result.durationMs = int(_encoder->samples * 1000 / kRate);
+	result.waveform = Media::Waveform::FromLevels(_encoder->levels);
 	result.ogg = std::move(_encoder->out);
 	_input = nullptr;
 	_source = nullptr;

@@ -141,6 +141,10 @@ QByteArray Get(
 	return {};
 }
 
+QByteArray FromLevels(const std::vector<double> &levels) {
+	return Normalize(levels);
+}
+
 QByteArray FromSamples(const qint16 *samples, qsizetype count) {
 	// About 20 ms slices at 48 kHz.
 	constexpr auto kSlice = 960;
