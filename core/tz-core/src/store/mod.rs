@@ -1445,6 +1445,17 @@ impl Reader {
         Ok(rows)
     }
 
+    /// Ids of the chat's photos and videos, oldest first (the media
+    /// viewer's gallery; later the shared-media tab).
+    pub fn chat_media_ids(&self, chat: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM messages WHERE chat = ?1 AND kind IN (?2, ?3) AND raw IS NOT NULL
+             ORDER BY ts, seq",
+        )?;
+        let rows = stmt.query_map(params![chat, content::kind::IMAGE, content::kind::VIDEO], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The chat's unsent text and the message it answers.
     pub fn draft(&self, chat: &str) -> Result<Option<(String, Option<String>)>> {
         Ok(self
@@ -2062,6 +2073,22 @@ mod tests {
         assert_eq!((f.text.as_deref(), f.sender.as_str(), f.edited), (Some("real text"), ALICE, false));
         let i = Reader::open(&path, &key(18)).unwrap().integrity().unwrap();
         assert_eq!(i.violations(), 0, "{i:?}");
+    }
+
+    #[test]
+    fn chat_media_lists_photos_and_videos_in_order() {
+        let (_d, path, mut store) = open_tmp(28);
+        store
+            .batch(|b| {
+                b.upsert_message(&NewMessage { kind: content::kind::VIDEO, raw: Some(b"v"), ..msg("c", "late", 30, "") })?;
+                b.upsert_message(&NewMessage { kind: content::kind::IMAGE, raw: Some(b"i"), ..msg("c", "early", 10, "") })?;
+                b.upsert_message(&msg("c", "text", 20, "not media"))?;
+                b.upsert_message(&NewMessage { kind: content::kind::IMAGE, raw: Some(b"i"), ..msg("d", "other", 15, "") })?;
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(28)).unwrap();
+        assert_eq!(reader.chat_media_ids("c").unwrap(), vec!["early".to_owned(), "late".to_owned()]);
     }
 
     #[test]

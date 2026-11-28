@@ -378,6 +378,32 @@ mediaViewPlay: IconButton(mediaViewClose) {
 	iconOver: icon {{ "player/player_play", mediaViewFg }};
 }
 mediaViewPauseIcon: icon {{ "player/player_pause", mediaViewFg }};
+mediaViewForward: IconButton(mediaViewClose) {
+	icon: icon {{ "mediaview/viewer_share", mediaViewFg }};
+	iconOver: icon {{ "mediaview/viewer_share", mediaViewFg }};
+}
+mediaViewCopy: IconButton(mediaViewClose) {
+	icon: icon {{ "menu/copy", mediaViewFg }};
+	iconOver: icon {{ "menu/copy", mediaViewFg }};
+}
+mediaViewRotate: IconButton(mediaViewClose) {
+	icon: icon {{ "mediaview/rotate", mediaViewFg }};
+	iconOver: icon {{ "mediaview/rotate", mediaViewFg }};
+}
+mediaViewFullscreen: IconButton(mediaViewClose) {
+	icon: icon {{ "player/player_fullscreen", mediaViewFg }};
+	iconOver: icon {{ "player/player_fullscreen", mediaViewFg }};
+}
+mediaViewMinimizeIcon: icon {{ "player/player_minimize", mediaViewFg }};
+mediaViewVolume: IconButton(mediaViewClose) {
+	icon: icon {{ "player/player_volume_on", mediaViewFg }};
+	iconOver: icon {{ "player/player_volume_on", mediaViewFg }};
+}
+mediaViewVolumeOffIcon: icon {{ "player/player_volume_off", mediaViewFg }};
+mediaViewNextIcon: icon {{ "mediaview/next", mediaViewFg }};
+mediaViewPrevIcon: icon {{ "mediaview/next-flip_horizontal", mediaViewFg }};
+mediaViewNavWidth: 90px;
+mediaViewTitleFont: font(14px semibold);
 
 // ---- forward box
 

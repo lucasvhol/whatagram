@@ -199,6 +199,8 @@ mod ffi {
         fn mark_played(self: &Core, chat: &str, id: &str);
         /// Save (empty text and reply: remove) the chat's unsent text.
         fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str);
+        /// Ids of the chat's photos and videos, oldest first.
+        fn chat_media_ids(self: &Core, chat: &str) -> Result<Vec<String>>;
         /// [text, reply_to] of the chat's draft, or empty.
         fn draft(self: &Core, chat: &str) -> Result<Vec<String>>;
         /// Is this phone number on WhatsApp? NumberChecked follows.
@@ -677,6 +679,10 @@ impl Core {
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         });
+    }
+
+    fn chat_media_ids(&self, chat: &str) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| r.chat_media_ids(chat))
     }
 
     fn draft(&self, chat: &str) -> anyhow::Result<Vec<String>> {

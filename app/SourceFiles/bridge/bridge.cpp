@@ -235,6 +235,19 @@ void Core::setDraft(const QString &chat, const QString &text, const QString &rep
 	(*_private->core)->set_draft(R(c), R(t), R(r));
 }
 
+QStringList Core::chatMediaIds(const QString &chat) const {
+	auto result = QStringList();
+	try {
+		const auto c = chat.toUtf8();
+		for (const auto &id : (*_private->core)->chat_media_ids(R(c))) {
+			result.push_back(Q(id));
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "chat_media_ids:" << e.what();
+	}
+	return result;
+}
+
 Draft Core::draft(const QString &chat) const {
 	try {
 		const auto c = chat.toUtf8();

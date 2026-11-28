@@ -213,6 +213,8 @@ public:
 	void markPlayed(const QString &chat, const QString &id);
 	void setRecording(const QString &chat, bool recording);
 	[[nodiscard]] Draft draft(const QString &chat) const;
+	// The chat's photos and videos, oldest first.
+	[[nodiscard]] QStringList chatMediaIds(const QString &chat) const;
 	void checkNumber(const QString &phone);
 	[[nodiscard]] rpl::producer<NumberCheck> numberChecked() const;
 	[[nodiscard]] rpl::producer<ChatInfo> chatInfo() const;

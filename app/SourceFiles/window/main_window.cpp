@@ -153,7 +153,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		}, box->lifetime());
 	}, lifetime());
 	_history->viewRequests() | rpl::on_next([=](Bridge::Message message) {
-		Ui::CreateChild<MediaView>(this, _core, _history->chat(), message);
+		const auto view = Ui::CreateChild<MediaView>(this, _core, _history->chat(), message);
+		view->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> what) {
+			forwardMessage(what.first, what.second);
+		}, lifetime());
 	}, lifetime());
 	_history->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> what) {
 		forwardMessage(what.first, what.second);
