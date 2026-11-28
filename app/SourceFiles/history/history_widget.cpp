@@ -979,13 +979,13 @@ void Widget::openMedia(const QString &id) {
 	if (!message || !message->media) {
 		return;
 	}
+	if (_inner->downloading(id)) {
+		// tdesktop: clicking the progress ring cancels the transfer.
+		_openWhenReady.erase(id);
+		_core->cancelTransfer(_chat, id);
+		return;
+	}
 	if (!message->media->cached) {
-		if (_inner->downloading(id)) {
-			// tdesktop: clicking the progress ring cancels.
-			_openWhenReady.erase(id);
-			_core->cancelDownload(_chat, id);
-			return;
-		}
 		// Download first; messagesChanged opens it when it is cached.
 		_openWhenReady.insert(id);
 		_inner->setProgress(id, 0, message->media->size);

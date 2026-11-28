@@ -219,7 +219,8 @@ public:
 	void retry(const QString &chat, const QString &id);
 	void markPlayed(const QString &chat, const QString &id);
 	void setRecording(const QString &chat, bool recording);
-	void cancelDownload(const QString &chat, const QString &id);
+	// Stops a download, or an upload (removing the unsent message).
+	void cancelTransfer(const QString &chat, const QString &id);
 	[[nodiscard]] rpl::producer<MediaProgress> mediaProgress() const;
 	[[nodiscard]] Draft draft(const QString &chat) const;
 	// The chat's photos and videos, oldest first.

@@ -223,10 +223,10 @@ rpl::producer<QString> Core::pictureChanged() const {
 	return _pictureChanged.events();
 }
 
-void Core::cancelDownload(const QString &chat, const QString &id) {
+void Core::cancelTransfer(const QString &chat, const QString &id) {
 	const auto c = chat.toUtf8();
 	const auto i = id.toUtf8();
-	(*_private->core)->cancel_download(R(c), R(i));
+	(*_private->core)->cancel_transfer(R(c), R(i));
 }
 
 rpl::producer<MediaProgress> Core::mediaProgress() const {

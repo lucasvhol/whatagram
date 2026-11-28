@@ -195,8 +195,8 @@ mod ffi {
         fn contacts(self: &Core) -> Result<Vec<ContactDto>>;
         /// Send a failed message of ours again.
         fn retry(self: &Core, chat: &str, id: &str);
-        /// Stop downloading a message's media.
-        fn cancel_download(self: &Core, chat: &str, id: &str);
+        /// Stop a media transfer (an upload also drops the unsent message).
+        fn cancel_transfer(self: &Core, chat: &str, id: &str);
         /// We listened to a voice note (sends the "played" receipt).
         fn mark_played(self: &Core, chat: &str, id: &str);
         /// Save (empty text and reply: remove) the chat's unsent text.
@@ -671,8 +671,8 @@ impl Core {
         })
     }
 
-    fn cancel_download(&self, chat: &str, id: &str) {
-        self.command(Command::CancelDownload { chat: chat.to_owned(), id: id.to_owned() });
+    fn cancel_transfer(&self, chat: &str, id: &str) {
+        self.command(Command::CancelTransfer { chat: chat.to_owned(), id: id.to_owned() });
     }
 
     fn set_recording(&self, chat: &str, recording: bool) {

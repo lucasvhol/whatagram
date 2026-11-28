@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
@@ -113,8 +113,9 @@ pub enum Command {
     React { chat: String, id: String, emoji: String },
     /// Send a failed message of ours again.
     Retry { chat: String, id: String },
-    /// Stop downloading a message's media.
-    CancelDownload { chat: String, id: String },
+    /// Stop a media transfer: a download stops; an upload stops and the
+    /// unsent message is removed (as tdesktop's cancel).
+    CancelTransfer { chat: String, id: String },
     /// Show "recording audio..." to the chat (or stop showing it).
     SetRecording { chat: String, recording: bool },
     /// We listened to a voice note.
@@ -336,6 +337,8 @@ struct Worker {
     attempts: HashMap<String, u32>,
     /// Running media downloads by message id: (cache name, task).
     download_tasks: HashMap<String, (String, tokio::task::AbortHandle)>,
+    /// Running media uploads by message id.
+    upload_tasks: HashMap<String, tokio::task::AbortHandle>,
     /// The queued user action being sent (its sequence number).
     action_in_flight: Option<i64>,
     /// After a failure the queue waits before trying again.
@@ -501,6 +504,66 @@ impl whatsapp_rust::download::DownloadWriter for ProgressWriter {
     }
 }
 
+/// Throttled progress reports for one transfer (at most every 100 ms).
+struct ProgressSink {
+    tx: Mutex<mpsc::Sender<Input>>,
+    chat: String,
+    id: String,
+    last: Mutex<Instant>,
+}
+
+impl ProgressSink {
+    fn new(tx: mpsc::Sender<Input>, chat: String, id: String) -> Self {
+        Self { tx: Mutex::new(tx), chat, id, last: Mutex::new(Instant::now()) }
+    }
+
+    fn report(&self, done: u64, total: u64) {
+        let mut last = self.last.lock().unwrap();
+        if last.elapsed() < Duration::from_millis(100) && done < total {
+            return;
+        }
+        *last = Instant::now();
+        let _ = self.tx.lock().unwrap().send(Input::Emit(Event::MediaProgress {
+            chat: self.chat.clone(),
+            id: self.id.clone(),
+            done: done as i64,
+            total: total as i64,
+        }));
+    }
+}
+
+/// Encrypted media to upload, read through a counting reader.
+struct ProgressSource {
+    data: Arc<[u8]>,
+    progress: Arc<ProgressSink>,
+}
+
+impl whatsapp_rust::wacore::upload::UploadSource for ProgressSource {
+    fn len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn reader_from(&self, offset: u64) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        let mut cursor = std::io::Cursor::new(Arc::clone(&self.data));
+        cursor.set_position(offset.min(self.len()));
+        Ok(Box::new(CountingReader { inner: cursor, total: self.len(), progress: Arc::clone(&self.progress) }))
+    }
+}
+
+struct CountingReader {
+    inner: std::io::Cursor<Arc<[u8]>>,
+    total: u64,
+    progress: Arc<ProgressSink>,
+}
+
+impl std::io::Read for CountingReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.progress.report(self.inner.position(), self.total);
+        Ok(n)
+    }
+}
+
 /// Performs a queued user action on the server.
 async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) -> Result<(), String> {
     let jid: Jid = chat.parse().map_err(|e| format!("bad chat id: {e:?}"))?;
@@ -646,6 +709,7 @@ impl Worker {
             attempts: HashMap::new(),
             action_in_flight: None,
             download_tasks: HashMap::new(),
+            upload_tasks: HashMap::new(),
             action_backoff_until: None,
             pending_reads: BTreeSet::new(),
             connected: false,
@@ -693,6 +757,7 @@ impl Worker {
                 Input::BotReady(Err(e)) => self.emit(Event::Link(LinkState::Failed(e))),
                 Input::Uploaded { chat, id, message } => {
                     self.uploading.remove(&id);
+                    self.upload_tasks.remove(&id);
                     use whatsapp_rust::waproto::buffa::Message as _;
                     if let Err(e) = self.store.batch(|b| b.set_raw(&chat, &id, &message.encode_to_vec())) {
                         log::warn!("saving uploaded media failed: {e:#}");
@@ -1633,10 +1698,19 @@ impl Worker {
                     self.queue_action(chat, id, Action::Played { sender })?;
                 }
             }
-            Command::CancelDownload { chat, id } => {
+            Command::CancelTransfer { chat, id } => {
                 if let Some((name, task)) = self.download_tasks.remove(&id) {
                     task.abort();
                     self.downloading.remove(&name);
+                    self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
+                } else if let Some(task) = self.upload_tasks.remove(&id) {
+                    task.abort();
+                    self.uploading.remove(&id);
+                    // Never sent: nothing to tell other devices.
+                    if self.store.batch(|b| b.delete_for_me(&chat, &id))? {
+                        self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
+                        self.emit(Event::ChatsChanged);
+                    }
                     self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
                 }
             }
@@ -2391,22 +2465,42 @@ impl Worker {
         };
         self.uploading.insert(id.clone());
         let tx = self.tx.clone();
-        self.runtime.spawn(async move {
+        let task_id = id.clone();
+        let task = self.runtime.spawn(async move {
             let result = async {
                 let kind = media::upload_type(&message).ok_or_else(|| anyhow!("not uploadable"))?;
-                let up = client
-                    .upload(bytes, kind, whatsapp_rust::UploadOptions::default())
-                    .await
-                    .map_err(|e| anyhow!("{e:?}"))?;
+                // Encrypt here, then stream the ciphertext through a reader
+                // that reports how much was sent (the progress ring).
+                let file_length = bytes.len() as u64;
+                let encrypted = tokio::task::spawn_blocking(move || {
+                    whatsapp_rust::wacore::upload::encrypt_media_with_key_and_sidecar(&bytes, kind, None, None)
+                })
+                .await
+                .map_err(|e| anyhow!("{e}"))?
+                .map_err(|e| anyhow!("{e:?}"))?;
+                let info = whatsapp_rust::wacore::upload::EncryptedMediaInfo {
+                    media_key: encrypted.media_key,
+                    file_sha256: encrypted.file_sha256,
+                    file_enc_sha256: encrypted.file_enc_sha256,
+                    file_length,
+                    streaming_sidecar: encrypted.streaming_sidecar,
+                };
+                let source = ProgressSource {
+                    data: encrypted.data_to_upload.into(),
+                    progress: Arc::new(ProgressSink::new(tx.clone(), chat.clone(), id.clone())),
+                };
+                let up = client.upload_stream(source, info, kind).await.map_err(|e| anyhow!("{e:?}"))?;
                 media::apply_upload(&mut message, &up)?;
                 Ok::<_, anyhow::Error>(message)
             }
             .await;
+            let _ = tx.send(Input::Emit(Event::MediaProgress { chat: chat.clone(), id: id.clone(), done: -1, total: 0 }));
             let _ = tx.send(match result {
                 Ok(message) => Input::Uploaded { chat, id, message: Box::new(message) },
                 Err(e) => Input::UploadFailed { chat, id, error: format!("{e:#}") },
             });
         });
+        self.upload_tasks.insert(task_id, task.abort_handle());
     }
 
     fn send_done(&mut self, chat: String, id: String, error: Option<String>) {

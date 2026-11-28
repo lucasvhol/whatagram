@@ -902,7 +902,7 @@ void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble) const {
 	if (!item.sticker) {
 		p.restore();
 	}
-	if (!media.cached && !item.sticker) {
+	if ((!media.cached || _progress.contains(item.message.id)) && !item.sticker) {
 		const auto size = st::msgPlaySize;
 		const auto circle = QRect(
 			rect.x() + (rect.width() - size) / 2,
@@ -911,7 +911,7 @@ void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble) const {
 			size);
 		paintDownloadControl(p, circle, item.message.id, true);
 	}
-	if (media.kind == Bridge::Kind::Video && media.cached) {
+	if (media.kind == Bridge::Kind::Video && media.cached && !_progress.contains(item.message.id)) {
 		// Play button, and the duration in the corner.
 		const auto size = st::msgPlaySize;
 		const auto circle = QRect(
@@ -965,8 +965,8 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 		p.drawEllipse(icon);
 		const auto audio = (media.kind == Bridge::Kind::Voice || media.kind == Bridge::Kind::Audio);
 		const auto playing = audio && _playing && (item.message.id == _playingId);
-		if (!media.cached) {
-			if (Window::AutoDownload::Allowed(media.kind, media.size, _group)) {
+		if (!media.cached || _progress.contains(item.message.id)) {
+			if (!media.cached && Window::AutoDownload::Allowed(media.kind, media.size, _group)) {
 				requestDownload(item);
 			}
 			paintDownloadControl(p, icon, item.message.id, false);
