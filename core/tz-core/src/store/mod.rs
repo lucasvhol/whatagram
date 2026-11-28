@@ -555,6 +555,36 @@ pub struct Store {
 }
 
 impl Store {
+    /// Stickers worth having ready: every favorite (hash, raw) and our
+    /// recently sent ones as (chat, id, cache name), newest first.
+    pub fn stickers_to_prefetch(&self, recent: usize) -> Result<(Vec<(String, Vec<u8>)>, Vec<(String, String, String)>)> {
+        let favorites = {
+            let mut stmt = self.conn.prepare_cached("SELECT hash, raw FROM favorite_stickers ORDER BY ts DESC")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT chat, id, raw FROM messages
+             WHERE kind = ?1 AND from_me = 1 AND revoked = 0 AND raw IS NOT NULL
+             ORDER BY ts DESC, seq DESC LIMIT 400",
+        )?;
+        let rows = stmt.query_map([content::kind::STICKER], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?))
+        })?;
+        let mut seen = std::collections::HashSet::new();
+        let mut recents = Vec::new();
+        for row in rows {
+            let (chat, id, raw) = row?;
+            let Some(meta) = crate::media::meta(&raw, &chat, &id) else { continue };
+            if seen.insert(meta.cache_name.clone()) {
+                recents.push((chat, id, meta.cache_name));
+                if recents.len() >= recent {
+                    break;
+                }
+            }
+        }
+        Ok((favorites, recents))
+    }
+
     pub fn favorite_sticker(&self, hash: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
             .conn

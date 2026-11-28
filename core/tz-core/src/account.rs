@@ -564,6 +564,9 @@ struct Worker {
     pending_reads: BTreeSet<String>,
     /// The call in progress, if any.
     call: Option<ActiveCall>,
+    /// Downloads started in the background (sticker prefetch): their
+    /// failures are not shown.
+    quiet_downloads: HashSet<String>,
     /// Last known presence per chat: (online, last seen). The server sends
     /// it once per subscription, so reopening a chat replays it from here.
     presence: HashMap<String, (bool, i64)>,
@@ -999,6 +1002,7 @@ impl Worker {
             groups_synced: None,
             call: None,
             presence: HashMap::new(),
+            quiet_downloads: HashSet::new(),
             connected: false,
             active: false,
             watched: None,
@@ -1174,6 +1178,17 @@ impl Worker {
                 Input::Downloaded { chat, id, name, error } => {
                     self.downloading.remove(&name);
                     self.download_tasks.remove(&id);
+                    if self.quiet_downloads.remove(&id) {
+                        // A sticker fetched ahead of time.
+                        match error {
+                            None => {
+                                self.emit(Event::StickersChanged);
+                                self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                            }
+                            Some(e) => log::debug!("sticker prefetch failed: {e}"),
+                        }
+                        continue;
+                    }
                     if error.is_some() {
                         self.emit(Event::MediaProgress { chat: chat.clone(), id: id.clone(), done: -1, total: 0 });
                     }
@@ -1432,6 +1447,31 @@ impl Worker {
                 Err(e) => log::warn!("sticker sync replay failed: {e:?}"),
             }
         });
+    }
+
+    /// Favorites and recent stickers download in the background, so the
+    /// sticker panel opens with them ready.
+    fn prefetch_stickers(&mut self) {
+        let Ok((favorites, recents)) = self.store.stickers_to_prefetch(60) else { return };
+        let mut started = 0;
+        for (hash, raw) in favorites {
+            let cached = media::meta(&raw, FAVORITE_STICKERS, &hash)
+                .is_some_and(|meta| self.media.contains(&meta.cache_name));
+            if !cached && self.download_favorite(hash).is_ok() {
+                started += 1;
+            }
+        }
+        for (chat, id, name) in recents {
+            if !self.media.contains(&name) {
+                self.quiet_downloads.insert(id.clone());
+                if self.command(Command::Download { chat, id }).is_ok() {
+                    started += 1;
+                }
+            }
+        }
+        if started > 0 {
+            log::info!("prefetching {started} stickers");
+        }
     }
 
     fn download_favorite(&mut self, hash: String) -> Result<()> {
@@ -2024,6 +2064,7 @@ impl Worker {
                 self.pump_pictures();
                 self.sync_groups();
                 self.replay_sticker_sync();
+                self.prefetch_stickers();
                 // The blocklist has no change events here: read it per connection.
                 if let Some(client) = self.client.clone() {
                     let tx = self.tx.clone();
