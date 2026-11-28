@@ -78,6 +78,10 @@ private:
 	// tdesktop: a ripple spreads from the click in the pressed row.
 	std::unique_ptr<Ui::RippleAnimation> _ripple;
 	int _rippleRow = -1;
+	// tdesktop: rows slide to their new places when the order changes.
+	std::map<QString, int> _shifts; // chat -> starting offset (px)
+	Ui::Animations::Simple _moveAnimation;
+	std::pair<bool, Filter> _shownMode = { false, Filter::All };
 	// Chat -> (who is typing, when it expires).
 	std::map<QString, std::pair<QString, crl::time>> _typing;
 	Ui::Animations::Basic _typingAnimation;

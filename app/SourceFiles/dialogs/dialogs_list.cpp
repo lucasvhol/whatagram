@@ -24,6 +24,15 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 }
 
 void List::refresh() {
+	// Where each chat was, to slide the ones that moved.
+	auto was = std::map<QString, int>();
+	const auto sameView = (_shownMode == std::make_pair(_archiveMode, _filter)) && !_chats.empty();
+	if (sameView) {
+		for (auto i = 0; i != int(_chats.size()); ++i) {
+			was.emplace(_chats[i].id, i);
+		}
+	}
+	_shownMode = { _archiveMode, _filter };
 	_chats = _core->chats(_archiveMode, 0, kMaxChats);
 	if (!_archiveMode && _filter != Filter::All) {
 		std::erase_if(_chats, [&](const Bridge::Chat &chat) {
@@ -37,6 +46,22 @@ void List::refresh() {
 		});
 	}
 	_archive = _core->archiveSummary();
+	_shifts.clear();
+	for (auto i = 0; i != int(_chats.size()); ++i) {
+		const auto j = was.find(_chats[i].id);
+		if (j != was.end() && j->second != i && std::abs(j->second - i) < 40) {
+			_shifts.emplace(_chats[i].id, (j->second - i) * st::dialogsRowHeight);
+		}
+	}
+	if (!_shifts.empty()) {
+		_moveAnimation.stop();
+		_moveAnimation.start([=] {
+			update();
+			if (!_moveAnimation.animating()) {
+				_shifts.clear();
+			}
+		}, 0., 1., 220, anim::easeOutCirc);
+	}
 	resizeToWidth(width());
 	update();
 }
@@ -218,18 +243,42 @@ void List::paintEvent(QPaintEvent *e) {
 		p.setPen(st::windowSubTextFg);
 		p.drawText(QRect(0, 0, width(), 3 * st::dialogsRowHeight), Qt::AlignCenter, u"No chats here."_q);
 	}
-	for (auto row = from; row < till; ++row) {
+	const auto moving = !_shifts.empty();
+	const auto progress = moving ? _moveAnimation.value(1.) : 1.;
+	const auto shiftOf = [&](int index) {
+		if (!moving || index < 0) {
+			return 0;
+		}
+		const auto i = _shifts.find(_chats[index].id);
+		return (i == _shifts.end()) ? 0 : int(std::round(i->second * (1. - progress)));
+	};
+	// While rows slide, any of them may cross the visible part.
+	const auto first = moving ? 0 : from;
+	const auto last = moving ? rowCount() : till;
+	auto movers = std::vector<int>();
+	for (auto row = first; row < last; ++row) {
 		const auto index = chatIndex(row);
 		if (index < 0) {
 			paintArchiveRow(p, row * st::dialogsRowHeight, row == _over);
 			continue;
 		}
-		paintRow(
-			p,
-			_chats[index],
-			row * st::dialogsRowHeight,
-			_chats[index].id == _active,
-			row == _over);
+		if (shiftOf(index)) {
+			movers.push_back(row); // drawn last, above the others
+			continue;
+		}
+		const auto top = row * st::dialogsRowHeight;
+		if (top > clip.bottom() || top + st::dialogsRowHeight < clip.top()) {
+			continue;
+		}
+		paintRow(p, _chats[index], top, _chats[index].id == _active, row == _over);
+	}
+	for (const auto row : movers) {
+		const auto index = chatIndex(row);
+		const auto top = row * st::dialogsRowHeight + shiftOf(index);
+		if (top > clip.bottom() || top + st::dialogsRowHeight < clip.top()) {
+			continue;
+		}
+		paintRow(p, _chats[index], top, _chats[index].id == _active, row == _over);
 	}
 	if (_ripple && _rippleRow >= from && _rippleRow < till) {
 		const auto index = chatIndex(_rippleRow);
