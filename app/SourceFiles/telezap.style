@@ -78,6 +78,7 @@ historyTopBarMore: IconButton(historyTopBarInfo) {
 	width: 36px;
 	icon: icon {{ "mediaview/more", menuIconFg }};
 	iconOver: icon {{ "mediaview/more", menuIconFgOver }};
+	iconPosition: point(-1px, -1px);
 }
 // tdesktop's third column (the chat's info beside it).
 infoColumnWidth: 340px;

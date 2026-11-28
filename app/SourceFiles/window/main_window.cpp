@@ -1094,12 +1094,12 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	// The main list's header is the search field; the archive has a title.
 	if (_dialogs->archiveMode()) {
 		p.setFont(st::dialogsHeaderFont);
-		p.setPen(_connection.isEmpty() ? st::windowBoldFg : st::windowSubTextFg);
+		p.setPen(st::windowBoldFg);
 		const auto textLeft = _back->width();
 		p.drawText(
 			QRect(textLeft, 0, dialogsWidth - textLeft - st::dialogsPadding.left(), st::dialogsHeaderHeight),
 			Qt::AlignVCenter | Qt::AlignLeft,
-			!_connection.isEmpty() ? _connection : u"Archived chats"_q);
+			u"Archived Chats"_q); // tdesktop: the folder's name
 	}
 	// Separator and empty history placeholder.
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);

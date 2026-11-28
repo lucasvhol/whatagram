@@ -832,15 +832,19 @@ rpl::producer<> InfoColumn::closeRequests() const {
 
 void InfoColumn::resizeEvent(QResizeEvent *e) {
 	const auto top = st::historyTopBarHeight;
-	_scroll->setGeometry(0, top, width(), height() - top);
 	if (_content) {
 		_content->resizeToWidth(width());
 	}
+	// No taller than the details, so the column's own background shows below.
+	const auto available = height() - top;
+	_scroll->setGeometry(0, top, width(), _content ? std::min(_content->height(), available) : available);
+	update();
 	_close->moveToRight(0, (top - _close->height()) / 2);
 }
 
 void InfoColumn::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
+	p.fillRect(e->rect(), st::boxBg);
 	p.fillRect(0, 0, width(), st::historyTopBarHeight, st::windowBg);
 	p.fillRect(0, st::historyTopBarHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
 	p.setFont(st::forwardTitleFont);

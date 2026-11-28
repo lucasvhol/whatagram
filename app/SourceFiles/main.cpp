@@ -281,6 +281,9 @@ int main(int argc, char *argv[]) {
 	if (args.contains(u"--info-column"_q)) {
 		QTimer::singleShot(1300, &window, [&window] { window.debugInfoColumn(); });
 	}
+	if (args.contains(u"--night"_q)) {
+		Window::Theme::SetNightMode(true);
+	}
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showMainMenu(); });
 	}
