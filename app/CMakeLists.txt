@@ -22,6 +22,8 @@ PRIVATE
     dialogs/search_results.cpp
     dialogs/search_results.h
     dialogs/dialogs_list.cpp
+    dialogs/filter_tabs.cpp
+    dialogs/filter_tabs.h
     dialogs/dialogs_list.h
     history/voice_recorder.cpp
     media/audio_player.cpp

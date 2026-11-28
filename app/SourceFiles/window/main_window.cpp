@@ -14,6 +14,7 @@
 #include "window/media_view.h"
 #include "window/tray.h"
 #include "dialogs/search_results.h"
+#include "dialogs/filter_tabs.h"
 #include "ui/widgets/fields/input_field.h"
 #include "window/notifications.h"
 #include "window/settings_box.h"
@@ -54,6 +55,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 : RpWidget(nullptr)
 , _core(core)
 , _intro(this)
+, _filterTabs(this)
 , _dialogsScroll(this)
 , _history(this, core)
 , _back(this, st::dialogsBack)
@@ -137,6 +139,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 
 	_dialogs = _dialogsScroll->setOwnedWidget(
 		object_ptr<Dialogs::List>(_dialogsScroll.data(), core));
+	_filterTabs->changes() | rpl::on_next([=](Dialogs::Filter filter) {
+		_dialogs->setFilter(filter);
+		_dialogsScroll->scrollToY(0);
+	}, lifetime());
 	_dialogs->chosen() | rpl::on_next([=](QString chat) {
 		openChat(chat);
 	}, lifetime());
@@ -494,6 +500,7 @@ void MainWindow::setArchiveMode(bool archive) {
 	_dialogs->setArchiveMode(archive);
 	_dialogsScroll->scrollToY(0);
 	_back->setVisible(archive && _mainShown);
+	updateGeometries();
 	update(0, 0, _dialogsScroll->width(), st::dialogsHeaderHeight);
 }
 
@@ -695,6 +702,10 @@ void MainWindow::debugChatMenu(const QString &chat) {
 	}
 }
 
+void MainWindow::debugFilter(int filter) {
+	_filterTabs->setActive(Dialogs::Filter(filter));
+}
+
 void MainWindow::debugPollBox() {
 	Ui::CreateChild<PollBox>(this);
 }
@@ -749,11 +760,11 @@ void MainWindow::updateGeometries() {
 		width() / 3,
 		st::dialogsMinWidth,
 		st::dialogsWidth);
-	_dialogsScroll->setGeometry(
-		0,
-		st::dialogsHeaderHeight,
-		dialogsWidth,
-		height() - st::dialogsHeaderHeight);
+	const auto tabs = _mainShown && !_dialogs->archiveMode();
+	_filterTabs->setVisible(tabs);
+	_filterTabs->setGeometry(0, st::dialogsHeaderHeight, dialogsWidth, st::dialogsFiltersHeight);
+	const auto listTop = st::dialogsHeaderHeight + (tabs ? st::dialogsFiltersHeight : 0);
+	_dialogsScroll->setGeometry(0, listTop, dialogsWidth, height() - listTop);
 	_dialogs->setMinHeight(_dialogsScroll->height());
 	_dialogs->resizeToWidth(dialogsWidth);
 	_searchScroll->setGeometry(_dialogsScroll->geometry());

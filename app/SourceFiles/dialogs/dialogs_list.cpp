@@ -24,6 +24,17 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 
 void List::refresh() {
 	_chats = _core->chats(_archiveMode, 0, kMaxChats);
+	if (!_archiveMode && _filter != Filter::All) {
+		std::erase_if(_chats, [&](const Bridge::Chat &chat) {
+			switch (_filter) {
+			case Filter::Unread: return !(chat.unread > 0 || chat.markedUnread || chat.id == _active);
+			case Filter::Personal: return chat.kind != 0;
+			case Filter::Groups: return chat.kind != 1;
+			case Filter::All: break;
+			}
+			return false;
+		});
+	}
 	_archive = _core->archiveSummary();
 	resizeToWidth(width());
 	update();
@@ -36,6 +47,14 @@ int List::count() const {
 void List::setArchiveMode(bool archive) {
 	if (_archiveMode != archive) {
 		_archiveMode = archive;
+		_over = -1;
+		refresh();
+	}
+}
+
+void List::setFilter(Filter filter) {
+	if (_filter != filter) {
+		_filter = filter;
 		_over = -1;
 		refresh();
 	}
@@ -54,7 +73,7 @@ rpl::producer<ChatContextRequest> List::contextRequests() const {
 }
 
 bool List::hasFolderRow() const {
-	return !_archiveMode && _archive.count > 0;
+	return !_archiveMode && _filter == Filter::All && _archive.count > 0;
 }
 
 int List::chatIndex(int row) const {
@@ -134,6 +153,11 @@ void List::paintEvent(QPaintEvent *e) {
 	const auto till = std::min(
 		(clip.bottom() / st::dialogsRowHeight) + 1,
 		rowCount());
+	if (!rowCount()) {
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(QRect(0, 0, width(), 3 * st::dialogsRowHeight), Qt::AlignCenter, u"No chats here."_q);
+	}
 	for (auto row = from; row < till; ++row) {
 		const auto index = chatIndex(row);
 		if (index < 0) {

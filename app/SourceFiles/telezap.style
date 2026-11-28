@@ -36,6 +36,12 @@ dialogsTextStyle: defaultTextStyle;
 dialogsNameStyle: semiboldTextStyle;
 dialogsSendStateSkip: 20px;
 dialogsHeaderHeight: 54px;
+// Chat filter tabs (tdesktop's folders strip).
+dialogsFiltersHeight: 38px;
+dialogsFilterFont: font(13px semibold);
+dialogsFilterPadding: 10px;
+dialogsFilterSkip: 6px;
+dialogsFilterBar: 3px;
 dialogsHeaderFont: font(15px semibold);
 dialogsSentIcon: icon {{ "dialogs/dialogs_sent", dialogsSentIconFg, point(10px, 4px) }};
 dialogsSentIconActive: icon {{ "dialogs/dialogs_sent", dialogsSentIconFgActive, point(10px, 4px) }};

@@ -20,6 +20,7 @@ class PopupMenu;
 
 namespace Dialogs {
 class List;
+class FilterTabs;
 class SearchResults;
 } // namespace Dialogs
 
@@ -53,6 +54,7 @@ public:
 	void debugSelectText(const QString &id);
 	void debugStarred();
 	void debugPollBox();
+	void debugFilter(int filter);
 	void debugChatMenu(const QString &chat);
 	void confirmClearChat(const QString &chat, const QString &title);
 	void confirmDeleteChat(const QString &chat, const QString &title);
@@ -99,6 +101,7 @@ private:
 
 	const not_null<Bridge::Core*> _core;
 	object_ptr<Intro::Widget> _intro;
+	object_ptr<Dialogs::FilterTabs> _filterTabs;
 	object_ptr<Ui::ElasticScroll> _dialogsScroll;
 	QPointer<Dialogs::List> _dialogs;
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;

@@ -271,6 +271,10 @@ int main(int argc, char *argv[]) {
 		const auto chat = args[i + 1];
 		QTimer::singleShot(1000, &window, [&window, chat] { window.confirmDeleteChat(chat, u"Dorothy Vaughan"_q); });
 	}
+	if (const auto i = args.indexOf(u"--filter"_q); i >= 0 && i + 1 < args.size()) {
+		const auto filter = args[i + 1].toInt();
+		QTimer::singleShot(900, &window, [&window, filter] { window.debugFilter(filter); });
+	}
 	if (args.contains(u"--poll-box"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugPollBox(); });
 	}
