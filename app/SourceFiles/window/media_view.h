@@ -2,7 +2,8 @@
 //
 // In-app media viewer (tdesktop's Media::View::OverlayWidget, reduced): a
 // dark overlay that steps through the chat's photos and videos.
-// - Photos: zoom (wheel, +/-), drag to pan, double-click fit / 100%,
+// - Photos: zoom (Ctrl+wheel, +/-), drag to pan, double-click fit / 100%,
+//   the plain wheel moves between items (as tdesktop),
 //   rotate, copy, save, forward.
 // - Videos: play/pause, seek, speed, volume, fullscreen.
 // Media is read decrypted into memory and played from there, so viewing
@@ -96,6 +97,7 @@ private:
 	QPoint _panStart;
 	QPointF _panFrom;
 	Nav _overNav = Nav::None;
+	int _wheelAccumulated = 0; // plain wheel: one item per notch
 	QBuffer _buffer;
 	std::unique_ptr<QMediaPlayer> _player;
 	QAudioOutput *_audio = nullptr;

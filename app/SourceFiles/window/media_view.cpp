@@ -561,7 +561,7 @@ void MediaView::mouseDoubleClickEvent(QMouseEvent *e) {
 		_pan = {};
 		update();
 	} else {
-		setZoom(fitScale < 1. ? 1. : fitScale * 2., QPointF(e->pos()));
+		setZoom(fitScale < 1. ? 1. : fitScale * 2., QPointF(rect().center()));
 	}
 }
 
@@ -573,8 +573,26 @@ void MediaView::wheelEvent(QWheelEvent *e) {
 	if (!delta) {
 		return;
 	}
-	const auto current = zoomed() ? _zoom : double(fitRect().width()) / std::max(_image.width(), 1);
-	setZoom(delta > 0 ? current * kZoomStep : current / kZoomStep, e->position());
+	// tdesktop: Ctrl+wheel zooms (around the middle of the screen); the
+	// plain wheel scrolls a zoomed photo, otherwise goes to the
+	// previous / next item.
+	if (e->modifiers() & Qt::ControlModifier) {
+		const auto current = zoomed() ? _zoom : double(fitRect().width()) / std::max(_image.width(), 1);
+		setZoom(delta > 0 ? current * kZoomStep : current / kZoomStep, QPointF(rect().center()));
+		return;
+	}
+	const auto shown = imageRect();
+	if (zoomed() && (shown.height() > height() || shown.width() > width())) {
+		_pan += QPointF(e->angleDelta().x(), delta) / 2.;
+		update();
+		return;
+	}
+	_wheelAccumulated += delta;
+	if (std::abs(_wheelAccumulated) >= 120) {
+		const auto direction = (_wheelAccumulated > 0) ? -1 : 1;
+		_wheelAccumulated = 0;
+		step(direction);
+	}
 }
 
 void MediaView::leaveEventHook(QEvent *e) {
