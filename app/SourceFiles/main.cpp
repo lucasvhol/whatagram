@@ -263,6 +263,14 @@ int main(int argc, char *argv[]) {
 		const auto id = args[i + 1];
 		QTimer::singleShot(1000, &window, [&window, id] { window.debugMessageInfo(id); });
 	}
+	if (const auto i = args.indexOf(u"--chat-menu"_q); i >= 0 && i + 1 < args.size()) {
+		const auto chat = args[i + 1];
+		QTimer::singleShot(1000, &window, [&window, chat] { window.debugChatMenu(chat); });
+	}
+	if (const auto i = args.indexOf(u"--confirm-delete"_q); i >= 0 && i + 1 < args.size()) {
+		const auto chat = args[i + 1];
+		QTimer::singleShot(1000, &window, [&window, chat] { window.confirmDeleteChat(chat, u"Dorothy Vaughan"_q); });
+	}
 	if (args.contains(u"--poll-box"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugPollBox(); });
 	}

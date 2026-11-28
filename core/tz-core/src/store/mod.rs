@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -147,7 +147,8 @@ CREATE TABLE IF NOT EXISTS chats (
     pinned      INTEGER NOT NULL DEFAULT 0,   -- pin timestamp, 0 = not pinned
     muted_until INTEGER NOT NULL DEFAULT 0,
     archived    INTEGER NOT NULL DEFAULT 0,
-    ephemeral   INTEGER NOT NULL DEFAULT 0    -- disappearing messages timer, seconds (0 = off)
+    ephemeral   INTEGER NOT NULL DEFAULT 0,   -- disappearing messages timer, seconds (0 = off)
+    marked_unread INTEGER NOT NULL DEFAULT 0  -- the user marked it unread
 );
 CREATE INDEX IF NOT EXISTS chats_order ON chats(archived, pinned DESC, last_ts DESC);
 
@@ -358,6 +359,8 @@ pub struct ChatListRow {
     pub chat: ChatRow,
     /// Display name: chat name, else the contact's name, else None (UI shows the number).
     pub title: Option<String>,
+    /// Marked as unread by the user (shown as a badge without a number).
+    pub marked_unread: bool,
     pub last_text: Option<String>,
     pub last_kind: i64,
     pub last_from_me: bool,
@@ -571,6 +574,10 @@ impl Store {
                 // v11: starred messages.
                 conn.execute_batch("ALTER TABLE messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;")?;
             }
+            if (1..=14).contains(&version) {
+                // v15: chats marked as unread (on any of our devices).
+                conn.execute_batch("ALTER TABLE chats ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;")?;
+            }
             conn.execute_batch(SCHEMA)?;
             if (1..=2).contains(&version) {
                 // v3: edits parked by v2's history sync were usually the only
@@ -673,6 +680,28 @@ impl Store {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(map)
+    }
+
+    /// A chat's newest message, for app-state message ranges:
+    /// (id, sender, from_me, ts).
+    pub fn newest_message(&self, chat: &str) -> Result<Option<(String, String, bool, i64)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, sender, from_me, ts FROM messages WHERE chat = ?1 ORDER BY ts DESC, seq DESC LIMIT 1",
+                [chat],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?)
+    }
+
+    /// Whether the user marked the chat unread.
+    pub fn marked_unread(&self, chat: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT marked_unread FROM chats WHERE id = ?1", [chat], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// A chat's list state: (pinned_at, muted_until, archived).
@@ -949,6 +978,36 @@ impl Batch<'_> {
             self.tx.prepare_cached(sql)?.execute([id])?;
         }
         let n = self.tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?.execute([id])?;
+        Ok(n > 0)
+    }
+
+    /// Marks a chat unread (or clears the mark). True if it changed.
+    pub fn set_marked_unread(&self, id: &str, marked: bool) -> Result<bool> {
+        let n = self
+            .tx
+            .prepare_cached("UPDATE chats SET marked_unread = ?2 WHERE id = ?1 AND marked_unread != ?2")?
+            .execute(params![id, marked])?;
+        Ok(n > 0)
+    }
+
+    /// Clears a chat's history on this device, keeping the chat (and
+    /// starred messages unless `starred` too). Cleared messages are marked
+    /// deleted so a history sync does not bring them back.
+    pub fn clear_chat(&self, id: &str, starred: bool) -> Result<bool> {
+        let keep = if starred { "" } else { " AND starred = 0" };
+        self.tx
+            .prepare(&format!(
+                "INSERT OR IGNORE INTO deleted (chat, id) SELECT chat, id FROM messages WHERE chat = ?1{keep}"
+            ))?
+            .execute([id])?;
+        let n = self.tx.prepare(&format!("DELETE FROM messages WHERE chat = ?1{keep}"))?.execute([id])?;
+        for sql in [
+            "DELETE FROM reactions WHERE chat = ?1 AND msg_id NOT IN (SELECT id FROM messages WHERE chat = ?1)",
+            "DELETE FROM pins WHERE chat = ?1",
+            "UPDATE chats SET unread = 0, marked_unread = 0 WHERE id = ?1",
+        ] {
+            self.tx.prepare_cached(sql)?.execute([id])?;
+        }
         Ok(n > 0)
     }
 
@@ -1612,7 +1671,7 @@ impl Reader {
                     coalesce(ch.name, ct.full_name, ct.push_name),
                     m.text, m.kind, m.from_me, m.status,
                     coalesce(mc.full_name, mc.push_name),
-                    d.text, ch.ephemeral
+                    d.text, ch.ephemeral, ch.marked_unread
              FROM chats ch
              LEFT JOIN contacts ct ON ct.jid = ch.id
              LEFT JOIN drafts d ON d.chat = ch.id
@@ -1644,6 +1703,7 @@ impl Reader {
                     last_sender_name: r.get(13)?,
                     draft: r.get(14)?,
                     ephemeral: r.get(15)?,
+                    marked_unread: r.get(16)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -2395,6 +2455,26 @@ mod tests {
     }
 
     #[test]
+    fn clear_chat_keeps_starred_and_chat() {
+        let (_d, path, mut store) = open_tmp(33);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&msg("c", "a", 1, "one"))?;
+                b.upsert_message(&msg("c", "b", 2, "two"))?;
+                b.set_starred("c", "b", true)?;
+                b.set_marked_unread("c", true)?;
+                assert!(b.clear_chat("c", false)?);
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(33)).unwrap();
+        let list = reader.chat_list(false, 0, 10).unwrap();
+        assert_eq!((list.len(), list[0].marked_unread, list[0].chat.unread), (1, false, 0));
+        assert_eq!(reader.messages_by_id("c", &["a".to_owned(), "b".to_owned()]).unwrap().len(), 1);
+    }
+
+    #[test]
     fn receipts_keep_first_times() {
         let (_d, path, mut store) = open_tmp(32);
         store
@@ -2627,6 +2707,7 @@ mod tests {
                  ALTER TABLE messages DROP COLUMN album;
                  ALTER TABLE messages DROP COLUMN starred;
                  ALTER TABLE chats DROP COLUMN ephemeral;
+                 ALTER TABLE chats DROP COLUMN marked_unread;
                  PRAGMA user_version = 2;",
             )
             .unwrap();

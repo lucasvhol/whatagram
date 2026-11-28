@@ -104,6 +104,7 @@ struct Chat {
 	QString lastSender;
 	QString draft; // unsent text typed in this chat
 	int64_t ephemeral = 0; // disappearing messages, seconds (0 = off)
+	bool markedUnread = false; // marked unread by the user
 };
 
 struct Draft {
@@ -359,6 +360,10 @@ public:
 	void setMuted(const QString &chat, int64_t until);
 	void setArchived(const QString &chat, bool archived);
 	void markRead(const QString &chat);
+	// Synced chat management.
+	void markUnread(const QString &chat, bool unread);
+	void clearChat(const QString &chat);
+	void deleteChat(const QString &chat);
 	void setComposing(const QString &chat, bool composing);
 	void loadOlder(const QString &chat);
 	void setActive(bool active);

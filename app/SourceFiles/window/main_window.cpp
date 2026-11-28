@@ -22,6 +22,9 @@
 #include "window/theme.h"
 #include "window/starred_box.h"
 #include "window/poll_box.h"
+#include "window/confirm_box.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "window/message_info_box.h"
 #include "core/application.h"
 
@@ -528,15 +531,56 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition) {
 			_core->setMuted(id, -1);
 		}, &st::menuIconMute);
 	}
-	if (chat.unread > 0) {
+	if (chat.unread > 0 || chat.markedUnread) {
+		const auto onlyMarked = (chat.unread == 0);
 		_chatMenu->addAction(u"Mark as read"_q, [=] {
-			_core->markRead(id);
+			if (onlyMarked) {
+				_core->markUnread(id, false);
+			} else {
+				_core->markRead(id);
+			}
 		}, &st::menuIconMarkRead);
+	} else {
+		_chatMenu->addAction(u"Mark as unread"_q, [=] {
+			_core->markUnread(id, true);
+		}, &st::menuIconMarkUnread);
 	}
 	_chatMenu->addAction(archived ? u"Unarchive"_q : u"Archive"_q, [=] {
 		_core->setArchived(id, !archived);
 	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
+	const auto title = chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(id) : chat.title;
+	_chatMenu->addAction(u"Clear history"_q, [=] { confirmClearChat(id, title); }, &st::menuIconClear);
+	Ui::Menu::CreateAddActionCallback(_chatMenu)({
+		.text = u"Delete chat"_q,
+		.handler = [=] { confirmDeleteChat(id, title); },
+		.icon = &st::menuIconDeleteAttention,
+		.isAttention = true,
+	});
 	_chatMenu->popup(globalPosition);
+}
+
+void MainWindow::confirmClearChat(const QString &chat, const QString &title) {
+	Ui::CreateChild<ConfirmBox>(
+		this,
+		u"Clear history"_q,
+		u"Delete all messages in the chat with %1? Starred messages are kept. This also clears it on your phone."_q.arg(title),
+		u"Clear history"_q,
+		[=] { _core->clearChat(chat); });
+}
+
+void MainWindow::confirmDeleteChat(const QString &chat, const QString &title) {
+	Ui::CreateChild<ConfirmBox>(
+		this,
+		u"Delete chat"_q,
+		u"Delete the chat with %1 and all its messages? This also deletes it on your phone."_q.arg(title),
+		u"Delete chat"_q,
+		[=] {
+			_core->deleteChat(chat);
+			if (_history->chat() == chat) {
+				_history->showChat(QString(), QString(), false);
+				_dialogs->setActive(QString());
+			}
+		});
 }
 
 void MainWindow::showMainMenu() {
@@ -643,6 +687,12 @@ void MainWindow::debugScrollBottom() {
 
 void MainWindow::debugMessageInfo(const QString &id) {
 	Ui::CreateChild<MessageInfoBox>(this, _core, _history->chat(), id);
+}
+
+void MainWindow::debugChatMenu(const QString &chat) {
+	if (const auto info = _core->chat(chat)) {
+		showChatMenu(*info, mapToGlobal(QPoint(200, 300)));
+	}
 }
 
 void MainWindow::debugPollBox() {

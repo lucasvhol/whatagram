@@ -59,6 +59,8 @@ mod ffi {
         draft: String,
         /// Disappearing-messages timer, seconds (0 = off).
         ephemeral: i64,
+        /// The user marked it unread (a badge without a number).
+        marked_unread: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -268,6 +270,10 @@ mod ffi {
         fn create_poll(self: &Core, chat: &str, name: &str, options: Vec<String>, multiple: bool);
         /// Pin a message for `secs` (86400, 604800 or 2592000; 0 unpins).
         fn pin_message(self: &Core, chat: &str, id: &str, secs: u32);
+        /// Mark a chat unread (or read), clear its history, delete it.
+        fn mark_unread(self: &Core, chat: &str, unread: bool);
+        fn clear_chat(self: &Core, chat: &str);
+        fn delete_chat(self: &Core, chat: &str);
         /// The chat's pinned messages, newest pin first.
         fn pinned_messages(self: &Core, chat: &str) -> Result<Vec<MessageDto>>;
         /// Star or unstar a message (synced to the phone).
@@ -848,6 +854,18 @@ impl Core {
         self.command(Command::CreatePoll { chat: chat.to_owned(), name: name.to_owned(), options, multiple });
     }
 
+    fn mark_unread(&self, chat: &str, unread: bool) {
+        self.command(Command::MarkUnread { chat: chat.to_owned(), unread });
+    }
+
+    fn clear_chat(&self, chat: &str) {
+        self.command(Command::ClearChat { chat: chat.to_owned() });
+    }
+
+    fn delete_chat(&self, chat: &str) {
+        self.command(Command::DeleteChat { chat: chat.to_owned() });
+    }
+
     fn pin_message(&self, chat: &str, id: &str, secs: u32) {
         self.command(Command::PinMessage { chat: chat.to_owned(), id: id.to_owned(), secs });
     }
@@ -1015,6 +1033,7 @@ impl Core {
                     last_sender: c.last_sender_name.unwrap_or_default(),
                     draft: c.draft.unwrap_or_default(),
                     ephemeral: c.ephemeral,
+                    marked_unread: c.marked_unread,
                     id: c.chat.id,
                 })
                 .collect())

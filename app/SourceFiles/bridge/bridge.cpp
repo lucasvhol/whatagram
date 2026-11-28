@@ -436,6 +436,7 @@ std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 				.lastSender = Q(c.last_sender),
 				.draft = Q(c.draft),
 				.ephemeral = c.ephemeral,
+				.markedUnread = c.marked_unread,
 			});
 		}
 	} catch (const rust::Error &e) {
@@ -642,6 +643,21 @@ void Core::createPoll(const QString &chat, const QString &question, const QStrin
 		list.push_back(rust::String(option.toStdString()));
 	}
 	(*_private->core)->create_poll(R(c), R(q), std::move(list), multiple);
+}
+
+void Core::markUnread(const QString &chat, bool unread) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->mark_unread(R(c), unread);
+}
+
+void Core::clearChat(const QString &chat) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->clear_chat(R(c));
+}
+
+void Core::deleteChat(const QString &chat) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->delete_chat(R(c));
 }
 
 void Core::star(const QString &chat, const QString &id, bool starred) {

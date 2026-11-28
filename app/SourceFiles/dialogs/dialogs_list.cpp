@@ -269,8 +269,9 @@ void List::paintRow(
 
 	// Unread badge (bottom right).
 	auto textRight = right;
-	if (chat.unread > 0) {
-		const auto text = QString::number(chat.unread);
+	if (chat.unread > 0 || chat.markedUnread) {
+		// Marked unread: tdesktop's badge without a number.
+		const auto text = (chat.unread > 0) ? QString::number(chat.unread) : QString();
 		const auto font = st::dialogsUnreadFont;
 		const auto h = st::dialogsUnreadHeight;
 		const auto bw = std::max(font->width(text) + 2 * st::dialogsUnreadPadding, h);

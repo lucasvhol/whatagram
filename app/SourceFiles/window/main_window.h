@@ -53,6 +53,9 @@ public:
 	void debugSelectText(const QString &id);
 	void debugStarred();
 	void debugPollBox();
+	void debugChatMenu(const QString &chat);
+	void confirmClearChat(const QString &chat, const QString &title);
+	void confirmDeleteChat(const QString &chat, const QString &title);
 	void debugMessageInfo(const QString &id);
 	void debugScrollBottom();
 	void debugType(const QString &text);

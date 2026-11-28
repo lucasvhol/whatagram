@@ -40,6 +40,13 @@ pub enum Action {
     /// `until`: unix seconds, -1 always, 0 unmuted.
     Mute { until: i64, was: i64 },
     Archive { archived: bool, was: bool },
+    /// Mark the chat unread (or read again). `newest` is the chat's newest
+    /// message (id, sender, from_me, ts), for the sync's message range.
+    MarkUnread { unread: bool, was: bool, newest: Option<(String, String, bool, i64)> },
+    /// Clear the chat's messages (applied locally at once; not undoable).
+    ClearChat { newest: Option<(String, String, bool, i64)> },
+    /// Delete the chat (applied locally at once; not undoable).
+    DeleteChat { newest: Option<(String, String, bool, i64)> },
 }
 
 impl Action {
@@ -58,6 +65,9 @@ impl Action {
             Action::Ephemeral { .. } => "change disappearing messages",
             Action::Mute { .. } => "change notifications",
             Action::Archive { .. } => "archive the chat",
+            Action::MarkUnread { .. } => "mark the chat",
+            Action::ClearChat { .. } => "clear the chat on your other devices",
+            Action::DeleteChat { .. } => "delete the chat on your other devices",
         }
     }
 

@@ -163,6 +163,11 @@ pub enum Command {
     Mute { chat: String, until: i64 },
     Archive { chat: String, archived: bool },
     MarkRead { chat: String },
+    /// Mark a chat unread (or read), synced to our other devices.
+    MarkUnread { chat: String, unread: bool },
+    /// Clear a chat's history, or delete the chat (synced).
+    ClearChat { chat: String },
+    DeleteChat { chat: String },
     SetComposing { chat: String, composing: bool },
     /// Ask the phone for messages older than the oldest stored one.
     LoadOlder { chat: String },
@@ -668,7 +673,35 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) 
             if *archived { actions.archive_chat(&jid, None).await } else { actions.unarchive_chat(&jid, None).await }
                 .map_err(|e| format!("{e:?}"))
         }
+        Action::MarkUnread { unread, newest, .. } => {
+            let range = message_range_of(&jid, newest)?;
+            actions.mark_chat_as_read(&jid, !*unread, range).await.map_err(|e| format!("{e:?}"))
+        }
+        Action::ClearChat { newest } => {
+            let range = message_range_of(&jid, newest)?;
+            actions
+                .clear_chat_with_options(&jid, whatsapp_rust::ClearChatOptions::default(), range)
+                .await
+                .map_err(|e| format!("{e:?}"))
+        }
+        Action::DeleteChat { newest } => {
+            let range = message_range_of(&jid, newest)?;
+            actions.delete_chat(&jid, false, range).await.map_err(|e| format!("{e:?}"))
+        }
     }
+}
+
+/// The app-state message range naming a chat's newest message (other
+/// devices apply clear/delete/mark up to it).
+fn message_range_of(
+    chat: &Jid,
+    newest: &Option<(String, String, bool, i64)>,
+) -> Result<Option<whatsapp_rust::SyncActionMessageRange>, String> {
+    let Some((id, sender, from_me, ts)) = newest else { return Ok(None) };
+    let sender: Option<Jid> = (!*from_me && chat.server == Server::Group).then(|| sender.parse().ok()).flatten();
+    let id = id.parse::<MessageId>().map_err(|e| format!("bad message id: {e:?}"))?;
+    let reference = MessageRef::new(chat, id, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
+    Ok(Some(whatsapp_rust::message_range(*ts, None, std::iter::once((reference, *ts)))))
 }
 
 fn now_ms() -> i64 {
@@ -1251,8 +1284,20 @@ impl Worker {
             E::MarkChatAsReadUpdate(u) => {
                 let chat = self.canonical(&u.jid);
                 if u.action.read.unwrap_or(false) {
-                    self.store.batch(|b| b.set_unread(&chat, 0))?;
+                    self.store.batch(|b| {
+                        b.set_unread(&chat, 0)?;
+                        b.set_marked_unread(&chat, false)
+                    })?;
+                } else {
+                    self.store.batch(|b| b.set_marked_unread(&chat, true))?;
+                }
+                self.emit(Event::ChatsChanged);
+            }
+            E::ClearChatUpdate(u) => {
+                let chat = self.canonical(&u.jid);
+                if self.store.batch(|b| b.clear_chat(&chat, u.delete_starred))? {
                     self.emit(Event::ChatsChanged);
+                    self.emit(Event::MessagesChanged { chat, ids: Vec::new() });
                 }
             }
             _ => {}
@@ -1813,7 +1858,25 @@ impl Worker {
                 let sender = (!info.from_me).then(|| info.sender.clone());
                 self.queue_action(chat, id, Action::React { emoji, old, sender, from_me: info.from_me })?;
             }
+            Command::MarkUnread { chat, unread } => {
+                let was = self.store.marked_unread(&chat)?;
+                let newest = self.store.newest_message(&chat)?;
+                self.queue_action(chat, String::new(), Action::MarkUnread { unread, was, newest })?;
+            }
+            Command::ClearChat { chat } => {
+                let newest = self.store.newest_message(&chat)?;
+                self.queue_action(chat, String::new(), Action::ClearChat { newest })?;
+            }
+            Command::DeleteChat { chat } => {
+                let newest = self.store.newest_message(&chat)?;
+                self.queue_action(chat, String::new(), Action::DeleteChat { newest })?;
+            }
             Command::MarkRead { chat } => {
+                // Opening a chat the user marked unread clears the mark.
+                if self.store.marked_unread(&chat)? {
+                    let newest = self.store.newest_message(&chat)?;
+                    self.queue_action(chat.clone(), String::new(), Action::MarkUnread { unread: false, was: true, newest })?;
+                }
                 let pending = self.store.unread_incoming(&chat, 200)?;
                 if pending.is_empty() {
                     return Ok(());
@@ -2290,6 +2353,23 @@ impl Worker {
             if self.store.batch(|b| b.set_starred(chat, target, value))? {
                 self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: vec![target.to_owned()] });
             }
+            return Ok(());
+        }
+        if let Action::MarkUnread { unread, was, .. } = action {
+            let value = if undo { *was } else { *unread };
+            if self.store.batch(|b| b.set_marked_unread(chat, value))? {
+                self.emit(Event::ChatsChanged);
+            }
+            return Ok(());
+        }
+        if let Action::ClearChat { .. } | Action::DeleteChat { .. } = action {
+            if undo {
+                return Ok(()); // the messages are gone here either way
+            }
+            let deleted = matches!(action, Action::DeleteChat { .. });
+            self.store.batch(|b| if deleted { b.delete_chat(chat) } else { b.clear_chat(chat, false) })?;
+            self.emit(Event::ChatsChanged);
+            self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: Vec::new() });
             return Ok(());
         }
         if let Action::Ephemeral { secs, was } = action {
