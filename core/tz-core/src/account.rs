@@ -122,6 +122,8 @@ pub enum Command {
     SetRecording { chat: String, recording: bool },
     /// We listened to a voice note.
     MarkPlayed { chat: String, id: String },
+    /// Disappearing messages for a chat: seconds (0 = off).
+    SetEphemeral { chat: String, secs: u32 },
     /// Save (or, when empty, drop) the chat's unsent text.
     SetDraft { chat: String, text: String, reply_to: Option<String> },
     /// Is this phone number on WhatsApp? (NumberChecked follows.)
@@ -601,6 +603,13 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) 
             let sender = sender_jid(sender);
             let target = MessageRef::new(&jid, id()?, sender.as_ref(), false).map_err(|e| format!("{e}"))?;
             client.mark_message_played(&target).await.map_err(|e| format!("{e}"))
+        }
+        Action::Ephemeral { secs, .. } => {
+            if jid.server == Server::Group {
+                client.groups().set_ephemeral(jid.clone(), *secs).await.map_err(|e| format!("{e:?}"))
+            } else {
+                client.set_chat_disappearing_timer(jid.clone(), *secs).await.map(|_| ()).map_err(|e| format!("{e}"))
+            }
         }
         Action::Pin { pinned, .. } => if *pinned { actions.pin_chat(&jid).await } else { actions.unpin_chat(&jid).await }
             .map_err(|e| format!("{e:?}")),
@@ -1724,6 +1733,12 @@ impl Worker {
                     self.send_media(item)?;
                 }
             }
+            Command::SetEphemeral { chat, secs } => {
+                let was = self.store.chat_ephemeral(&chat)?;
+                if was != i64::from(secs) {
+                    self.queue_action(chat, String::new(), Action::Ephemeral { secs, was })?;
+                }
+            }
             Command::MarkPlayed { chat, id } => {
                 let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
                 if !self.store.batch(|b| b.set_played(&chat, &id, true))? {
@@ -2011,6 +2026,13 @@ impl Worker {
     /// The local side of an action: its optimistic change, or (with
     /// `undo`) putting things back after the server refused it.
     fn apply_action(&mut self, chat: &str, target: &str, action: &Action, undo: bool) -> Result<()> {
+        if let Action::Ephemeral { secs, was } = action {
+            let value = if undo { *was } else { i64::from(*secs) };
+            if self.store.batch(|b| b.set_ephemeral(chat, value))? {
+                self.emit(Event::ChatsChanged);
+            }
+            return Ok(());
+        }
         let (chat, id) = (chat.to_owned(), target.to_owned());
         let applied = match (action, undo) {
             (Action::Edit { text, .. }, false) => Some(Applied::Edit { chat, id, text: text.clone() }),

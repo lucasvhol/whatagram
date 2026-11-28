@@ -5,6 +5,8 @@
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
+#include "ui/widgets/popup_menu.h"
+#include "base/unique_qptr.h"
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -111,6 +113,7 @@ private:
 		Mute,
 		Pin,
 		Archive,
+		Ephemeral,
 	};
 	struct ActionRow {
 		Action kind;
@@ -219,6 +222,7 @@ private:
 			actions.push_back(Action::Pin);
 		}
 		actions.push_back(Action::Archive);
+		actions.push_back(Action::Ephemeral);
 		for (const auto action : actions) {
 			_actions.push_back({ action, y });
 			y += st::infoActionHeight;
@@ -291,6 +295,7 @@ private:
 			case Action::Mute: return _info.muted ? st::menuIconUnmute : st::menuIconMute;
 			case Action::Pin: return _info.pinned ? st::menuIconUnpin : st::menuIconPin;
 			case Action::Archive: return _archived ? st::menuIconUnarchive : st::menuIconArchive;
+			case Action::Ephemeral: return st::infoIconEphemeral;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -300,9 +305,20 @@ private:
 			case Action::Mute: return _info.muted ? u"Unmute notifications"_q : u"Mute notifications"_q;
 			case Action::Pin: return _info.pinned ? u"Unpin chat"_q : u"Pin chat"_q;
 			case Action::Archive: return _archived ? u"Unarchive chat"_q : u"Archive chat"_q;
+			case Action::Ephemeral: return u"Disappearing messages"_q;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
+		if (row.kind == Action::Ephemeral) {
+			// The current setting on the right, as tdesktop's value rows.
+			const auto value = Ui::Telezap::TtlText(_info.ephemeral);
+			p.setFont(st::infoActionFont);
+			p.setPen(st::windowActiveTextFg);
+			p.drawText(
+				width() - st::infoRowRight - st::infoActionFont->width(value),
+				row.top + (st::infoActionHeight - st::infoActionFont->height) / 2 + st::infoActionFont->ascent,
+				value);
+		}
 		p.setFont(st::infoActionFont);
 		p.setPen(st::windowBoldFg);
 		p.drawText(
@@ -382,6 +398,15 @@ private:
 		case Action::Mute: _core->setMuted(_chat, _info.muted ? 0 : -1); break;
 		case Action::Pin: _core->setPinned(_chat, !_info.pinned); break;
 		case Action::Archive: _core->setArchived(_chat, !_archived); break;
+		case Action::Ephemeral: {
+			_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+			for (const auto secs : { 0, 86400, 7 * 86400, 90 * 86400 }) {
+				const auto text = Ui::Telezap::TtlText(secs)
+					+ ((secs == _info.ephemeral) ? u"  \u2713"_q : QString());
+				_menu->addAction(text, [=] { _core->setEphemeral(_chat, secs); });
+			}
+			_menu->popup(QCursor::pos());
+		} break;
 		}
 	}
 
@@ -399,6 +424,7 @@ private:
 	int _membersTop = 0;
 	int _height = 0;
 	int _over = -1;
+	base::unique_qptr<Ui::PopupMenu> _menu;
 	rpl::event_stream<QString> _openChat;
 	rpl::event_stream<> _heightChanges;
 };

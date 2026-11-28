@@ -224,6 +224,10 @@ void List::paintRow(
 		st::dialogsPhotoSize,
 		chat.id,
 		title);
+	PaintTtlBadge(
+		p,
+		QRect(padding.left(), top + padding.top(), st::dialogsPhotoSize, st::dialogsPhotoSize),
+		chat.ephemeral);
 
 	const auto left = st::dialogsNameLeft;
 	const auto right = w - padding.right();

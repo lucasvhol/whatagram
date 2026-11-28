@@ -28,6 +28,8 @@ pub enum Action {
     /// Tell our other devices about a local delete (already applied).
     DeleteForMe { sender: Option<String>, from_me: bool, ts: i64 },
     Pin { pinned: bool, was: i64 },
+    /// Disappearing messages: timer in seconds (0 = off).
+    Ephemeral { secs: u32, was: i64 },
     /// `until`: unix seconds, -1 always, 0 unmuted.
     Mute { until: i64, was: i64 },
     Archive { archived: bool, was: bool },
@@ -43,6 +45,7 @@ impl Action {
             Action::DeleteForMe { .. } => "delete the message on your other devices",
             Action::Played { .. } => "mark the voice message as played",
             Action::Pin { .. } => "pin the chat",
+            Action::Ephemeral { .. } => "change disappearing messages",
             Action::Mute { .. } => "change notifications",
             Action::Archive { .. } => "archive the chat",
         }

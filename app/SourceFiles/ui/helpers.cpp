@@ -138,6 +138,41 @@ void ForgetUserpic(const QString &jid) {
 	}
 }
 
+QString TtlText(int64_t secs) {
+	if (secs <= 0) {
+		return u"Off"_q;
+	} else if (secs % 86400 == 0) {
+		const auto days = secs / 86400;
+		return (days == 1) ? u"24 hours"_q : u"%1 days"_q.arg(days);
+	} else if (secs % 3600 == 0) {
+		return u"%1 hours"_q.arg(secs / 3600);
+	}
+	return u"%1 minutes"_q.arg(std::max<int64_t>(secs / 60, 1));
+}
+
+void PaintTtlBadge(QPainter &p, QRect photo, int64_t secs) {
+	if (secs <= 0) {
+		return;
+	}
+	const auto text = (secs % 86400 == 0 && secs >= 2 * 86400)
+		? u"%1d"_q.arg(secs / 86400)
+		: (secs % 3600 == 0)
+		? u"%1h"_q.arg(secs / 3600)
+		: u"%1m"_q.arg(std::max<int64_t>(secs / 60, 1));
+	auto font = st::semiboldFont->f;
+	font.setPixelSize(std::max(photo.width() / 5, 8));
+	const auto metrics = QFontMetrics(font);
+	const auto size = std::max(photo.width() * 2 / 5, metrics.horizontalAdvance(text) + 6);
+	const auto badge = QRect(photo.right() + 2 - size, photo.bottom() + 2 - size, size, size);
+	PainterHighQualityEnabler hq(p);
+	p.setPen(QPen(st::windowBg, 2));
+	p.setBrush(st::windowActiveTextFg);
+	p.drawEllipse(badge);
+	p.setFont(font);
+	p.setPen(st::windowFgActive);
+	p.drawText(badge, Qt::AlignCenter, text);
+}
+
 void PaintSendFailed(QPainter &p, int x, int y, int size) {
 	PainterHighQualityEnabler hq(p);
 	p.setPen(Qt::NoPen);

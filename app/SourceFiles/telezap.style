@@ -542,6 +542,7 @@ infoMemberPhotoSize: 42px;
 infoMemberPhotoLeft: 18px;
 infoIconInformation: icon {{ "info/info_information", menuIconFg }};
 infoIconMembers: icon {{ "info/info_members", menuIconFg }};
+infoIconEphemeral: icon {{ "chat/input_autodelete", menuIconFg }};
 infoBoxClose: IconButton(defaultIconButton) {
 	width: 56px;
 	height: 56px;

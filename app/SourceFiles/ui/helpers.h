@@ -28,6 +28,12 @@ void ForgetUserpic(const QString &jid);
 
 // The contact's or group's picture when there is one, else the initials
 // circle (tdesktop draws Ui::EmptyUserpic the same way).
+// Disappearing messages: "Off", "24 hours", "7 days", "90 days"...
+[[nodiscard]] QString TtlText(int64_t secs);
+// tdesktop's auto-delete badge on a chat photo ("24h", "7d", "90d"),
+// at the photo's bottom right.
+void PaintTtlBadge(QPainter &p, QRect photo, int64_t secs);
+
 // A red circle with '!' for a message that could not be sent.
 void PaintSendFailed(QPainter &p, int x, int y, int size);
 

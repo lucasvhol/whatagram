@@ -149,6 +149,7 @@ private:
 	void updateToDown();
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known
+	int64_t _ephemeral = 0; // the chat's disappearing-messages timer
 	object_ptr<Ui::IconButton> _attachButton;
 	object_ptr<Ui::IconButton> _barCancel;
 	base::unique_qptr<Ui::PopupMenu> _menu;

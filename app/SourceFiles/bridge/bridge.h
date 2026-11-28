@@ -75,6 +75,7 @@ struct Chat {
 	int64_t lastStatus = 0;
 	QString lastSender;
 	QString draft; // unsent text typed in this chat
+	int64_t ephemeral = 0; // disappearing messages, seconds (0 = off)
 };
 
 struct Draft {
@@ -223,6 +224,8 @@ public:
 	void retry(const QString &chat, const QString &id);
 	void markPlayed(const QString &chat, const QString &id);
 	void setRecording(const QString &chat, bool recording);
+	// Disappearing messages: seconds (0 = off; WhatsApp: 1, 7 or 90 days).
+	void setEphemeral(const QString &chat, int secs);
 	// Stops a download, or an upload (removing the unsent message).
 	void cancelTransfer(const QString &chat, const QString &id);
 	[[nodiscard]] rpl::producer<MediaProgress> mediaProgress() const;

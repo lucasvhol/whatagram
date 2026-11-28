@@ -412,6 +412,17 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_infoButton->hide();
 	_toDown->hide();
 	_playerBar->hide();
+	_core->chatsChanged() | rpl::on_next([=] {
+		if (_chat.isEmpty()) {
+			return;
+		}
+		const auto info = _core->chat(_chat);
+		const auto ephemeral = info ? info->ephemeral : 0;
+		if (_ephemeral != ephemeral) {
+			_ephemeral = ephemeral;
+			repaintTopBar();
+		}
+	}, lifetime());
 	_core->mediaProgress() | rpl::on_next([=](const Bridge::MediaProgress &progress) {
 		if (_inner && progress.chat == _chat) {
 			_inner->setProgress(progress.id, progress.done, progress.total);
@@ -1301,6 +1312,10 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_presence.reset();
 	_membersText.clear();
 	_toDownUnread = 0;
+	_ephemeral = [&] {
+		const auto info = _core->chat(chat);
+		return info ? info->ephemeral : 0;
+	}();
 	updatePresenceText();
 	if (!group) {
 		_core->watchPresence(chat);
@@ -1615,6 +1630,10 @@ void Widget::paintEvent(QPaintEvent *e) {
 		photo,
 		_chat,
 		_title);
+	Ui::Telezap::PaintTtlBadge(
+		p,
+		QRect(padding.left(), (st::historyTopBarHeight - photo) / 2, photo, photo),
+		_ephemeral);
 	const auto textLeft = padding.left() + photo + st::historyTopBarPhotoSkip;
 	p.setFont(st::historyTopBarNameFont);
 	p.setPen(st::windowBoldFg);

@@ -234,6 +234,11 @@ rpl::producer<MediaProgress> Core::mediaProgress() const {
 	return _mediaProgress.events();
 }
 
+void Core::setEphemeral(const QString &chat, int secs) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_ephemeral(R(c), uint32_t(std::max(secs, 0)));
+}
+
 void Core::setRecording(const QString &chat, bool recording) {
 	const auto c = chat.toUtf8();
 	(*_private->core)->set_recording(R(c), recording);
@@ -361,6 +366,7 @@ std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 				.lastStatus = c.last_status,
 				.lastSender = Q(c.last_sender),
 				.draft = Q(c.draft),
+				.ephemeral = c.ephemeral,
 			});
 		}
 	} catch (const rust::Error &e) {

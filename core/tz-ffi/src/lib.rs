@@ -57,6 +57,8 @@ mod ffi {
         last_status: i64,
         last_sender: String,
         draft: String,
+        /// Disappearing-messages timer, seconds (0 = off).
+        ephemeral: i64,
     }
 
     #[derive(Debug, Clone)]
@@ -201,6 +203,8 @@ mod ffi {
         );
         /// Several photos / videos as one album; `reply_to` goes on the first.
         fn send_album(self: &Core, chat: &str, items: Vec<OutgoingMediaDto>, reply_to: &str);
+        /// Disappearing messages for a chat: seconds (0 = off).
+        fn set_ephemeral(self: &Core, chat: &str, secs: u32);
         /// Show "recording audio..." in a chat (false: stop).
         fn set_recording(self: &Core, chat: &str, recording: bool);
         /// Full-text message search (every word, as prefixes), newest first.
@@ -741,6 +745,10 @@ impl Core {
         });
     }
 
+    fn set_ephemeral(&self, chat: &str, secs: u32) {
+        self.command(Command::SetEphemeral { chat: chat.to_owned(), secs });
+    }
+
     fn set_recording(&self, chat: &str, recording: bool) {
         self.command(Command::SetRecording { chat: chat.to_owned(), recording });
     }
@@ -864,6 +872,7 @@ impl Core {
                     last_status: c.last_status,
                     last_sender: c.last_sender_name.unwrap_or_default(),
                     draft: c.draft.unwrap_or_default(),
+                    ephemeral: c.ephemeral,
                     id: c.chat.id,
                 })
                 .collect())

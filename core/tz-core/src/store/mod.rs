@@ -333,6 +333,8 @@ pub struct ChatListRow {
     pub last_sender_name: Option<String>,
     /// Unsent text typed in this chat.
     pub draft: Option<String>,
+    /// Disappearing-messages timer (seconds, 0 = off).
+    pub ephemeral: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1461,7 +1463,7 @@ impl Reader {
                     coalesce(ch.name, ct.full_name, ct.push_name),
                     m.text, m.kind, m.from_me, m.status,
                     coalesce(mc.full_name, mc.push_name),
-                    d.text
+                    d.text, ch.ephemeral
              FROM chats ch
              LEFT JOIN contacts ct ON ct.jid = ch.id
              LEFT JOIN drafts d ON d.chat = ch.id
@@ -1492,6 +1494,7 @@ impl Reader {
                     last_status: r.get::<_, Option<i64>>(12)?.unwrap_or(0),
                     last_sender_name: r.get(13)?,
                     draft: r.get(14)?,
+                    ephemeral: r.get(15)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

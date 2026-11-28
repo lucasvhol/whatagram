@@ -360,6 +360,8 @@ fn main() -> anyhow::Result<()> {
             ..Default::default()
         })?;
         b.advance_status(people[3].0, "KJ_FAIL", status::FAILED)?;
+        // Disappearing messages on (7 days) in Katherine's chat.
+        b.set_ephemeral(people[3].0, 7 * 86400)?;
         // An unsent draft in Alan's chat (shown as "Draft:" in the list).
         b.set_draft(people[2].0, "Shall we meet at *5 pm*?", None, now)?;
         Ok(())
