@@ -18,3 +18,11 @@ license. The theme's background image is not copied.
 
 `sounds/msg_incoming.mp3` is Telegram Desktop's default new-message sound,
 `Telegram/Resources/sounds/msg_incoming.mp3` at the same commit, same license.
+
+`sounds/pidgin_receive.wav` and `sounds/pidgin_alert.wav` are Pidgin's
+message and alert sounds (`share/sounds/receive.wav` and `alert.wav` in the
+Pidgin 2.14.14 source release, <https://pidgin.im>), unmodified. Pidgin
+distributes them under the GNU General Public License (version 2, as
+ZapFast records it); they are separate data files Telezap plays.
+They were taken from ZapFast's `assets/sounds/`, which copies them from that
+release unmodified.

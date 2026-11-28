@@ -728,6 +728,7 @@ settingsIconShortcuts: icon {{ "settings/arrows", menuIconFg }};
 settingsIconLaunch: icon {{ "settings/settings", menuIconFg }};
 settingsIconBlocked: icon {{ "settings/blocked", menuIconFg }};
 settingsIconNight: icon {{ "settings/night", menuIconFg }};
+settingsIconChooseSound: icon {{ "settings/sound", windowActiveTextFg }};
 settingsIconChooseImage: icon {{ "settings/photo", windowActiveTextFg }};
 settingsIconRestart: icon {{ "settings/reload", windowActiveTextFg }};
 settingsIconPhotos: icon {{ "settings/photo", menuIconFg }};

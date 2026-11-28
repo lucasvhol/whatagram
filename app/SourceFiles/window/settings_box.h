@@ -42,6 +42,11 @@ struct SettingsCallbacks {
 [[nodiscard]] bool SendWithEnter(); // off: Ctrl+Enter sends
 [[nodiscard]] bool SendTypingStatus();
 [[nodiscard]] bool NotificationSound();
+// ZapFast's choices: a sound for messages, one for mentions and replies to
+// us; group messages may stay quiet unless they mention us.
+[[nodiscard]] QString MessageSound();
+[[nodiscard]] QString MentionSound();
+[[nodiscard]] bool GroupSounds();
 // Where the "Archived chats" folder shows (tdesktop's choices).
 enum class ArchivePlace {
 	List, // a full row on top of the chat list
@@ -88,7 +93,9 @@ private:
 		Appearance,
 		Privacy,
 		PrivacyChoice, // one setting's options (_privacyCategory)
+		SoundChoice, // _soundMention: the mention sound, else the message one
 	};
+	bool _soundMention = false;
 	[[nodiscard]] Page parentPage() const;
 	[[nodiscard]] QString pageTitle() const;
 	QString _privacyCategory;

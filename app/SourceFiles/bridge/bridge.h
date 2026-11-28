@@ -352,6 +352,8 @@ public:
 	void pushCameraFrame(const QImage &image);
 	// The newest picture of the peer's video, upright (null: none new).
 	[[nodiscard]] QImage takeCallVideoFrame();
+	// The message @mentions us or replies to one of ours.
+	[[nodiscard]] bool mentionsMe(const QString &chat, const QString &id) const;
 	// A picture of the peer's video waits.
 	[[nodiscard]] rpl::producer<> callVideoFrames() const;
 	[[nodiscard]] rpl::producer<CallState> calls() const;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/settings_box.h"
+#include "window/sound.h"
 
 #include "ui/fade.h"
 #include "core/application.h"
@@ -96,6 +97,18 @@ bool SendWithEnter() {
 
 bool SendTypingStatus() {
 	return Settings().value(u"chats/send_typing"_q, true).toBool();
+}
+
+QString MessageSound() {
+	return Settings().value(u"notifications/message_sound"_q, u"telegram"_q).toString();
+}
+
+QString MentionSound() {
+	return Settings().value(u"notifications/mention_sound"_q, u"pidgin-alert"_q).toString();
+}
+
+bool GroupSounds() {
+	return Settings().value(u"notifications/group_sounds"_q, true).toBool();
 }
 
 bool NotificationSound() {
@@ -793,6 +806,7 @@ QString SettingsBox::PageTitle(Page page) {
 	case Page::Appearance: return u"Appearance"_q;
 	case Page::Privacy: return u"Privacy and Security"_q;
 	case Page::PrivacyChoice: return QString();
+	case Page::SoundChoice: return QString();
 	}
 	return QString();
 }
@@ -855,11 +869,25 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addDescription(u"Popups appear in the corner of the screen, as in Telegram. Off: Windows' own notifications are used."_q);
 		raw->addDivider();
 		raw->addHeader(u"Sounds"_q);
-		raw->addToggle(nullptr, u"Play sound for new messages"_q, [] {
+		raw->addToggle(nullptr, u"Play sounds"_q, [] {
 			return NotificationSound();
 		}, [](bool on) {
 			SetBool(u"notifications/sound"_q, on);
 		});
+		raw->addRow(nullptr, u"Message sound"_q, [] { return SoundName(MessageSound()); }, [=] {
+			_soundMention = false;
+			showPage(Page::SoundChoice, true);
+		});
+		raw->addRow(nullptr, u"Mention sound"_q, [] { return SoundName(MentionSound()); }, [=] {
+			_soundMention = true;
+			showPage(Page::SoundChoice, true);
+		});
+		raw->addToggle(nullptr, u"Sounds for group messages"_q, [] {
+			return GroupSounds();
+		}, [](bool on) {
+			SetBool(u"notifications/group_sounds"_q, on);
+		});
+		raw->addDescription(u"The mention sound plays for messages that mention you or reply to you. With group sounds off, only those make a sound in groups."_q);
 	} break;
 	case Page::Chats: {
 		raw->addHeader(u"Message layout"_q);
@@ -964,6 +992,40 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			return count ? QString::number(count) : u"None"_q;
 		}, [=] {
 			closeAnd(_callbacks.showBlocked);
+		});
+	} break;
+	case Page::SoundChoice: {
+		const auto key = _soundMention ? u"notifications/mention_sound"_q : u"notifications/message_sound"_q;
+		const auto current = [=] {
+			return _soundMention ? MentionSound() : MessageSound();
+		};
+		const auto choose = [=](const QString &value) {
+			auto settings = Settings();
+			settings.setValue(key, value);
+			// Heard at once, as in ZapFast.
+			PlaySound(value);
+		};
+		raw->addHeader(_soundMention ? u"For mentions and replies to you"_q : u"For new messages"_q);
+		for (const auto &value : { u"telegram"_q, u"pidgin"_q, u"pidgin-alert"_q, u"none"_q }) {
+			raw->addRadio(SoundName(value), [=] { return current() == value; }, [=] { choose(value); });
+		}
+		const auto custom = [=] {
+			const auto value = current();
+			return value != u"telegram"_q && value != u"pidgin"_q && value != u"pidgin-alert"_q && value != u"none"_q;
+		};
+		if (custom()) {
+			raw->addRadio(SoundName(current()), custom, [=] { PlaySound(current()); });
+		}
+		raw->addButton(&st::settingsIconChooseSound, u"Choose from File"_q, [=] {
+			const auto path = QFileDialog::getOpenFileName(
+				this,
+				u"Choose a sound"_q,
+				QString(),
+				u"Sounds (*.wav *.mp3 *.ogg *.m4a *.flac)"_q);
+			if (!path.isEmpty()) {
+				choose(path);
+				showPage(Page::SoundChoice, false);
+			}
 		});
 	} break;
 	case Page::PrivacyChoice: {
@@ -1132,11 +1194,17 @@ void SettingsBox::showPage(Page page, bool forward) {
 }
 
 SettingsBox::Page SettingsBox::parentPage() const {
-	return (_page == Page::PrivacyChoice) ? Page::Privacy : Page::Main;
+	return (_page == Page::PrivacyChoice)
+		? Page::Privacy
+		: (_page == Page::SoundChoice)
+		? Page::Notifications
+		: Page::Main;
 }
 
 QString SettingsBox::pageTitle() const {
-	if (_page != Page::PrivacyChoice) {
+	if (_page == Page::SoundChoice) {
+		return _soundMention ? u"Mention Sound"_q : u"Message Sound"_q;
+	} else if (_page != Page::PrivacyChoice) {
 		return PageTitle(_page);
 	}
 	const auto &c = _privacyCategory;

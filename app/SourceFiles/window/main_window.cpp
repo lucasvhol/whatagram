@@ -608,7 +608,22 @@ void MainWindow::flushNotifications() {
 			_notifications->show({ .chat = chat, .title = title, .text = text });
 		}
 		if (NotificationSound()) {
-			PlayNotificationSound();
+			// A mention or a reply to us has its own sound; groups may be
+			// quiet otherwise (ZapFast).
+			auto mention = false;
+			auto plain = false;
+			for (const auto &one : pending) {
+				if (_core->mentionsMe(one.chat, one.id)) {
+					mention = true;
+				} else if (!one.chat.endsWith(u"@g.us"_q) || GroupSounds()) {
+					plain = true;
+				}
+			}
+			if (mention) {
+				PlaySound(MentionSound());
+			} else if (plain) {
+				PlaySound(MessageSound());
+			}
 		}
 		return;
 	}
@@ -900,7 +915,7 @@ void MainWindow::showCall(const Bridge::CallState &state) {
 			.text = state.video ? u"Missed video call"_q : u"Missed voice call"_q,
 		});
 		if (NotificationSound()) {
-			PlayNotificationSound();
+			PlaySound(MessageSound());
 		}
 		if (_callPanel && _callPanel->state().id == state.id) {
 			_callPanel->update(state);

@@ -1854,6 +1854,49 @@ fn shared_filter(category: usize) -> (&'static str, (i64, i64)) {
 }
 
 impl Reader {
+    /// The message @mentions us or replies to one of ours (a mention
+    /// sound plays for it).
+    pub fn mentions_me(&self, chat: &str, id: &str) -> Result<bool> {
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let replied: bool = self
+            .conn
+            .prepare_cached(
+                "SELECT coalesce(q.from_me, 0) FROM messages m
+                 JOIN messages q ON q.chat = m.chat AND q.id = m.reply_id
+                 WHERE m.chat = ?1 AND m.id = ?2",
+            )?
+            .query_row(params![chat, id], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false);
+        if replied {
+            return Ok(true);
+        }
+        let raw: Option<Vec<u8>> = self
+            .conn
+            .prepare_cached("SELECT raw FROM messages WHERE chat = ?1 AND id = ?2")?
+            .query_row(params![chat, id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        let Some(message) = raw.and_then(|raw| whatsapp_rust::waproto::whatsapp::Message::decode_from_slice(&raw).ok()) else {
+            return Ok(false);
+        };
+        let mentioned = content::mentioned(&message);
+        if mentioned.is_empty() {
+            return Ok(false);
+        }
+        // Our phone number and our LID, by their user part.
+        let user = |jid: &str| jid.split(['@', ':']).next().unwrap_or_default().to_owned();
+        let mut stmt = self.conn.prepare_cached("SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid')")?;
+        let me: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .map(|jid| user(jid))
+            .filter(|u| !u.is_empty())
+            .collect();
+        Ok(mentioned.iter().any(|jid| me.contains(&user(jid))))
+    }
+
     /// Favorite stickers, newest first: (hash, message protobuf, whether
     /// its file is known to be gone from the server).
     pub fn favorite_stickers(&self) -> Result<Vec<(String, Vec<u8>, bool)>> {

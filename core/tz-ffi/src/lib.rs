@@ -306,6 +306,8 @@ mod ffi {
         fn push_camera_frame(self: &Core, width: u32, height: u32, rgba: &[u8]);
         /// The newest picture of the peer's video, once (CallVideoFrame tells).
         fn take_call_video_frame(self: &Core) -> VideoFrameDto;
+        /// The message @mentions us or replies to one of ours.
+        fn mentions_me(self: &Core, chat: &str, id: &str) -> bool;
         /// Block or unblock (online only); BlockedChanged follows.
         fn set_blocked(self: &Core, jid: &str, blocked: bool);
         /// Contacts we blocked.
@@ -1016,6 +1018,10 @@ impl Core {
                 rgba: rgba.to_vec(),
             });
         }
+    }
+
+    fn mentions_me(&self, chat: &str, id: &str) -> bool {
+        self.with_reader(|r| r.mentions_me(chat, id)).unwrap_or(false)
     }
 
     fn take_call_video_frame(&self) -> ffi::VideoFrameDto {

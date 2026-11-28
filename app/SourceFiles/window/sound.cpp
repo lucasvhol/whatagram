@@ -116,20 +116,48 @@ void StopCallTone() {
 	}
 }
 
-void PlayNotificationSound() {
-	// Telegram Desktop's own new-message sound, at its gentle volume.
+QString SoundName(const QString &choice) {
+	if (choice == u"telegram"_q) {
+		return u"Telegram"_q;
+	} else if (choice == u"pidgin"_q) {
+		return u"Pidgin"_q;
+	} else if (choice == u"pidgin-alert"_q) {
+		return u"Pidgin alert"_q;
+	} else if (choice == u"none"_q || choice.isEmpty()) {
+		return u"None"_q;
+	}
+	const auto slash = std::max(choice.lastIndexOf(u'/'), choice.lastIndexOf(u'\\'));
+	return choice.mid(slash + 1);
+}
+
+void PlaySound(const QString &choice) {
+	const auto url = (choice == u"telegram"_q)
+		? QUrl(u"qrc:/sounds/msg_incoming.mp3"_q)
+		: (choice == u"pidgin"_q)
+		? QUrl(u"qrc:/sounds/pidgin_receive.wav"_q)
+		: (choice == u"pidgin-alert"_q)
+		? QUrl(u"qrc:/sounds/pidgin_alert.wav"_q)
+		: (choice == u"none"_q || choice.isEmpty())
+		? QUrl()
+		: QUrl::fromLocalFile(choice);
+	if (url.isEmpty()) {
+		return;
+	}
+	// At Telegram Desktop's gentle volume.
 	static auto player = [] {
 		const auto result = new QMediaPlayer(qApp);
 		const auto output = new QAudioOutput(result);
 		output->setVolume(0.55f);
 		result->setAudioOutput(output);
-		result->setSource(QUrl(u"qrc:/sounds/msg_incoming.mp3"_q));
 		return QPointer<QMediaPlayer>(result);
 	}();
 	if (!player) {
 		return;
 	} else if (player->playbackState() == QMediaPlayer::PlayingState) {
 		return; // one sound for a burst of messages
+	}
+	if (player->source() != url) {
+		player->setSource(url);
 	}
 	player->setPosition(0);
 	player->play();

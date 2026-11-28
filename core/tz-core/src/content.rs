@@ -427,6 +427,16 @@ pub fn context(message: &wa::Message) -> Context {
     Context { quote, forwarded: info.is_forwarded.unwrap_or(false) }
 }
 
+/// JIDs a message @mentions.
+pub fn mentioned(message: &wa::Message) -> Vec<String> {
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    message
+        .get_base_message()
+        .context_info()
+        .map(|c| c.mentioned_jid.clone())
+        .unwrap_or_default()
+}
+
 /// True for envelopes that carry only metadata (no user-visible payload).
 fn is_effectively_empty(m: &wa::Message) -> bool {
     let mut probe = m.clone();

@@ -135,6 +135,8 @@ qt_add_resources(Telezap "telezap_sounds"
     PREFIX "/sounds"
     BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds"
     FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/msg_incoming.mp3"
+        "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_receive.wav"
+        "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_alert.wav"
 )
 
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)

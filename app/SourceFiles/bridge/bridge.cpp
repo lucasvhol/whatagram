@@ -652,6 +652,12 @@ QImage Core::takeCallVideoFrame() {
 	return image;
 }
 
+bool Core::mentionsMe(const QString &chat, const QString &id) const {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	return (*_private->core)->mentions_me(R(c), R(i));
+}
+
 rpl::producer<> Core::callVideoFrames() const {
 	return _callVideoFrames.events();
 }
