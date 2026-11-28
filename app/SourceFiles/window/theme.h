@@ -9,8 +9,19 @@
 
 namespace Window::Theme {
 
-[[nodiscard]] bool NightMode();
+enum class Kind {
+	Day,
+	Night, // tdesktop's night theme
+	Green, // tdesktop's night theme in WhatsApp's green (the default)
+};
+
+[[nodiscard]] Kind Current();
 // Applies and remembers the choice; repaints every window.
+void SetCurrent(Kind kind);
+
+// Night or Green.
+[[nodiscard]] bool NightMode();
+// Day, or back to the last dark theme.
 void SetNightMode(bool night);
 // At startup, before the first window shows.
 void ApplySaved();

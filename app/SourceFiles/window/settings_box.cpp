@@ -818,7 +818,10 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			showPage(Page::Data, true);
 		});
 		raw->addRow(&st::settingsIconAppearance, u"Appearance"_q, [] {
-			return Theme::NightMode() ? u"Night"_q : u"Day"_q;
+			const auto kind = Theme::Current();
+			return (kind == Theme::Kind::Day) ? u"Day"_q
+				: (kind == Theme::Kind::Night) ? u"Night"_q
+				: u"Night Green"_q;
 		}, [=] {
 			showPage(Page::Appearance, true);
 		});
@@ -1018,15 +1021,19 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		}
 	} break;
 	case Page::Appearance: {
-		raw->addToggle(&st::settingsIconNight, u"Night Mode"_q, [] {
-			return Theme::NightMode();
-		}, [=](bool night) {
-			// After the switch has moved (the palette changes everything).
-			QTimer::singleShot(160, this, [=] {
-				Theme::SetNightMode(night);
-				update();
+		raw->addHeader(u"Theme"_q);
+		for (const auto &[kind, text] : {
+				std::pair{ Theme::Kind::Green, u"Night Green (WhatsApp)"_q },
+				std::pair{ Theme::Kind::Night, u"Night (Telegram)"_q },
+				std::pair{ Theme::Kind::Day, u"Day"_q } }) {
+			raw->addRadio(text, [kind = kind] { return Theme::Current() == kind; }, [=, kind = kind] {
+				// After the choice has moved (the palette changes everything).
+				QTimer::singleShot(160, this, [=] {
+					Theme::SetCurrent(kind);
+					update();
+				});
 			});
-		});
+		}
 		raw->addDivider();
 		raw->addHeader(u"Chat Background"_q);
 		const auto tile = [=](Background::Mode mode, const QString &label) {

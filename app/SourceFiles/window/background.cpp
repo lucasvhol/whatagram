@@ -31,7 +31,7 @@ struct State {
 	QImage source; // the chosen image, loaded once
 	QPixmap scaled; // for the last viewport size
 	QSize scaledFor;
-	bool scaledNight = false;
+	int scaledNight = -1; // the theme it was drawn for
 	Mode scaledMode = Mode::Plain;
 };
 
@@ -68,7 +68,11 @@ QPixmap Render(QSize size, qreal ratio) {
 		// Telezap's gradient: a gentle diagonal, darker for night mode.
 		const auto night = Theme::NightMode();
 		auto gradient = QLinearGradient(rect.topLeft(), rect.bottomRight());
-		if (night) {
+		if (night && Theme::Current() == Theme::Kind::Green) {
+			gradient.setColorAt(0., QColor(0x0c, 0x1a, 0x18));
+			gradient.setColorAt(0.5, QColor(0x10, 0x22, 0x1f));
+			gradient.setColorAt(1., QColor(0x0b, 0x17, 0x16));
+		} else if (night) {
 			gradient.setColorAt(0., QColor(0x0f, 0x1b, 0x27));
 			gradient.setColorAt(0.5, QColor(0x13, 0x23, 0x30));
 			gradient.setColorAt(1., QColor(0x0e, 0x1a, 0x24));
@@ -165,7 +169,11 @@ void PaintPreview(QPainter &p, QRect rect, Mode mode) {
 	}
 	const auto night = Theme::NightMode();
 	auto gradient = QLinearGradient(rect.topLeft(), rect.bottomRight());
-	if (night) {
+	if (night && Theme::Current() == Theme::Kind::Green) {
+		gradient.setColorAt(0., QColor(0x0c, 0x1a, 0x18));
+		gradient.setColorAt(0.5, QColor(0x10, 0x22, 0x1f));
+		gradient.setColorAt(1., QColor(0x0b, 0x17, 0x16));
+	} else if (night) {
 		gradient.setColorAt(0., QColor(0x0f, 0x1b, 0x27));
 		gradient.setColorAt(0.5, QColor(0x13, 0x23, 0x30));
 		gradient.setColorAt(1., QColor(0x0e, 0x1a, 0x24));
@@ -184,7 +192,7 @@ void Paint(QPainter &p, QRect viewport, QRect clip) {
 		return;
 	}
 	const auto ratio = p.device() ? p.device()->devicePixelRatioF() : 1.;
-	const auto night = Theme::NightMode();
+	const auto night = int(Theme::Current());
 	if (S().scaled.isNull()
 		|| S().scaledFor != viewport.size()
 		|| S().scaledNight != night
