@@ -308,6 +308,7 @@ dialogsBack: IconButton(defaultIconButton) {
 menuIconReply: icon {{ "menu/reply", menuIconFg }};
 menuIconSelect: icon {{ "menu/select", menuIconFg }};
 menuIconStar: icon {{ "menu/star", menuIconFg }};
+menuIconInfo: icon {{ "menu/info", menuIconFg }};
 menuIconAttachFile: icon {{ "menu/file", menuIconFg }};
 menuIconPoll: icon {{ "menu/create_poll", menuIconFg }};
 menuIconRetry: icon {{ "menu/send", menuIconFg }};

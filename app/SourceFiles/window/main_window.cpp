@@ -22,6 +22,7 @@
 #include "window/theme.h"
 #include "window/starred_box.h"
 #include "window/poll_box.h"
+#include "window/message_info_box.h"
 #include "core/application.h"
 
 #include <QtCore/QSettings>
@@ -638,6 +639,10 @@ void MainWindow::debugType(const QString &text) {
 
 void MainWindow::debugScrollBottom() {
 	_history->debugScrollBottom();
+}
+
+void MainWindow::debugMessageInfo(const QString &id) {
+	Ui::CreateChild<MessageInfoBox>(this, _core, _history->chat(), id);
 }
 
 void MainWindow::debugPollBox() {

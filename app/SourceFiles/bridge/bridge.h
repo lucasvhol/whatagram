@@ -270,6 +270,13 @@ public:
 	void pinMessage(const QString &chat, const QString &id, int secs);
 	[[nodiscard]] std::vector<Message> pinnedMessages(const QString &chat) const;
 	[[nodiscard]] std::vector<SearchHit> starredMessages(int limit = 500) const;
+	struct Receipt {
+		QString participant;
+		int64_t delivered = 0; // unix seconds, 0 = not yet
+		int64_t read = 0;
+		int64_t played = 0;
+	};
+	[[nodiscard]] std::vector<Receipt> messageReceipts(const QString &chat, const QString &id) const;
 	struct Reactor {
 		QString sender;
 		QString emoji;

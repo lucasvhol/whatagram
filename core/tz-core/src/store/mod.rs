@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -266,6 +266,17 @@ CREATE TABLE IF NOT EXISTS actions (
     payload  TEXT NOT NULL,                   -- actions::Action as JSON
     attempts INTEGER NOT NULL DEFAULT 0,
     created  INTEGER NOT NULL
+);
+
+-- Receipts per recipient for our messages (v14): message info.
+CREATE TABLE IF NOT EXISTS receipts (
+    chat        TEXT NOT NULL,
+    id          TEXT NOT NULL,
+    participant TEXT NOT NULL,
+    delivered   INTEGER NOT NULL DEFAULT 0,   -- unix s, 0 = not yet
+    read        INTEGER NOT NULL DEFAULT 0,
+    played      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat, id, participant)
 );
 
 -- Poll votes (v13): each voter's latest choice, options by SHA-256.
@@ -1240,6 +1251,26 @@ impl Batch<'_> {
     /// Moves a message's delivery status forward (never backward). Returns
     /// whether a row changed. A receipt for a message not stored yet (e.g.
     /// one sent from the phone, still in flight to us) waits for it.
+    /// A recipient's receipt for one of our messages (the first time of
+    /// each kind is kept; a read implies delivered).
+    pub fn set_receipt(&self, chat: &str, id: &str, participant: &str, kind: i64, ts: i64) -> Result<()> {
+        let (delivered, read, played) = match kind {
+            status::DELIVERED => (ts, 0, 0),
+            status::READ => (ts, ts, 0),
+            _ => (ts, ts, ts), // played
+        };
+        self.tx
+            .prepare_cached(
+                "INSERT INTO receipts (chat, id, participant, delivered, read, played) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(chat, id, participant) DO UPDATE SET
+                    delivered = CASE WHEN receipts.delivered = 0 THEN excluded.delivered ELSE receipts.delivered END,
+                    read = CASE WHEN receipts.read = 0 THEN excluded.read ELSE receipts.read END,
+                    played = CASE WHEN receipts.played = 0 THEN excluded.played ELSE receipts.played END",
+            )?
+            .execute(params![chat, id, participant, delivered, read, played])?;
+        Ok(())
+    }
+
     /// A voter's choice in a poll (empty: retracted); an older vote never
     /// replaces a newer one.
     pub fn set_poll_vote(&self, chat: &str, poll_id: &str, voter: &str, options: &[Vec<u8>], ts_ms: i64) -> Result<bool> {
@@ -1617,6 +1648,16 @@ impl Reader {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+
+    /// Message info: (recipient, delivered, read, played) per recipient.
+    pub fn receipts(&self, chat: &str, id: &str) -> Result<Vec<(String, i64, i64, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT participant, delivered, read, played FROM receipts WHERE chat = ?1 AND id = ?2
+             ORDER BY read = 0, read, delivered",
+        )?;
+        let rows = stmt.query_map(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Who reacted to a message: (sender, emoji, is it us), newest first.
@@ -2351,6 +2392,25 @@ mod tests {
             .unwrap();
         let reader = Reader::open(&path, &key(28)).unwrap();
         assert_eq!(reader.chat_media_ids("c").unwrap(), vec!["early".to_owned(), "late".to_owned()]);
+    }
+
+    #[test]
+    fn receipts_keep_first_times() {
+        let (_d, path, mut store) = open_tmp(32);
+        store
+            .batch(|b| {
+                b.set_receipt("g", "m", "a", status::DELIVERED, 10)?;
+                b.set_receipt("g", "m", "a", status::READ, 20)?;
+                b.set_receipt("g", "m", "a", status::DELIVERED, 30)?; // late duplicate
+                b.set_receipt("g", "m", "b", status::DELIVERED, 15)?;
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(32)).unwrap();
+        assert_eq!(
+            reader.receipts("g", "m").unwrap(),
+            vec![("a".to_owned(), 10, 20, 0), ("b".to_owned(), 15, 0, 0)]
+        );
     }
 
     #[test]

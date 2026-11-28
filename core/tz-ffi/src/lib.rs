@@ -274,6 +274,9 @@ mod ffi {
         fn star(self: &Core, chat: &str, id: &str, starred: bool);
         /// Starred messages across chats, newest first.
         fn starred_messages(self: &Core, limit: i64) -> Result<Vec<SearchHitDto>>;
+        /// Message info: [recipient, delivered, read, played] per recipient
+        /// (unix seconds, 0 = not yet).
+        fn message_receipts(self: &Core, chat: &str, id: &str) -> Result<Vec<String>>;
         /// Who reacted: [sender, emoji, "1" if us] per reaction, newest first.
         fn reactors(self: &Core, chat: &str, id: &str) -> Result<Vec<String>>;
         /// Ids of the chat's photos and videos, oldest first.
@@ -886,6 +889,15 @@ impl Core {
                     sender_name: h.sender_name.unwrap_or_default(),
                     text: h.text,
                 })
+                .collect())
+        })
+    }
+
+    fn message_receipts(&self, chat: &str, id: &str) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| {
+            Ok(r.receipts(chat, id)?
+                .into_iter()
+                .flat_map(|(who, d, rd, p)| [who, d.to_string(), rd.to_string(), p.to_string()])
                 .collect())
         })
     }

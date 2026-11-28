@@ -297,6 +297,26 @@ void Core::setDraft(const QString &chat, const QString &text, const QString &rep
 	(*_private->core)->set_draft(R(c), R(t), R(r));
 }
 
+std::vector<Core::Receipt> Core::messageReceipts(const QString &chat, const QString &id) const {
+	auto result = std::vector<Receipt>();
+	try {
+		const auto c = chat.toUtf8();
+		const auto i = id.toUtf8();
+		const auto flat = (*_private->core)->message_receipts(R(c), R(i));
+		for (auto k = 0; k + 3 < int(flat.size()); k += 4) {
+			result.push_back({
+				Q(flat[k]),
+				Q(flat[k + 1]).toLongLong(),
+				Q(flat[k + 2]).toLongLong(),
+				Q(flat[k + 3]).toLongLong(),
+			});
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "message_receipts:" << e.what();
+	}
+	return result;
+}
+
 std::vector<Core::Reactor> Core::reactors(const QString &chat, const QString &id) const {
 	auto result = std::vector<Reactor>();
 	try {

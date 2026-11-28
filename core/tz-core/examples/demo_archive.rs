@@ -435,6 +435,13 @@ fn main() -> anyhow::Result<()> {
         b.set_reaction(people[0].0, "ADA008", people[0].0, "\u{2764}\u{FE0F}", now * 1000)?;
         b.set_reaction(people[0].0, "ADA008", me, "\u{1F44D}", now * 1000 - 5000)?;
         b.set_starred(people[0].0, "ADA008", true)?;
+        // Message info for our newest group message.
+        {
+            let group = "120363000000000001@g.us";
+            b.set_receipt(group, "G039", people[0].0, status::READ, now - 50)?;
+            b.set_receipt(group, "G039", people[1].0, status::READ, now - 3600)?;
+            b.set_receipt(group, "G039", people[2].0, status::DELIVERED, now - 7200)?;
+        }
         // Two pinned messages in Ada's chat.
         b.set_pin(people[0].0, "ADA000", true, now - 100, now + 7 * 86400)?;
         b.set_pin(people[0].0, "ADA004", true, now - 50, now + 86400)?;

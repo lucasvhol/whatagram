@@ -255,6 +255,10 @@ int main(int argc, char *argv[]) {
 	if (args.contains(u"--scroll-bottom"_q)) {
 		QTimer::singleShot(1100, &window, [&window] { window.debugScrollBottom(); });
 	}
+	if (const auto i = args.indexOf(u"--message-info"_q); i >= 0 && i + 1 < args.size()) {
+		const auto id = args[i + 1];
+		QTimer::singleShot(1000, &window, [&window, id] { window.debugMessageInfo(id); });
+	}
 	if (args.contains(u"--poll-box"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugPollBox(); });
 	}

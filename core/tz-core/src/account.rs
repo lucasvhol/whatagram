@@ -1647,6 +1647,16 @@ impl Worker {
             ReceiptType::Read | ReceiptType::Played => status::READ,
             _ => return Ok(()),
         };
+        // Per recipient, for message info (in a 1:1 chat, the chat itself).
+        let participant = self.canonical(&r.source.sender);
+        let kind = if matches!(r.r#type, ReceiptType::Played) { status::READ + 1 } else { st };
+        let at = r.timestamp.as_secs();
+        self.store.batch(|b| {
+            for id in &ids {
+                b.set_receipt(&chat, id, &participant, kind, at)?;
+            }
+            Ok(())
+        })?;
         let changed: Vec<String> = self.store.batch(|b| {
             let mut out = Vec::new();
             for id in &ids {

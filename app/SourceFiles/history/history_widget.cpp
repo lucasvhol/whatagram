@@ -7,6 +7,7 @@
 #include "media/audio_player.h"
 #include "media/player_bar.h"
 #include "window/poll_box.h"
+#include "window/message_info_box.h"
 #include "history/emoji_panel.h"
 #include "history/send_files.h"
 #include "history/send_files_box.h"
@@ -1126,6 +1127,11 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		_menu->addAction(starred ? u"Unstar"_q : u"Star"_q, [=] {
 			_core->star(chat, id, !starred);
 		}, &st::menuIconStar);
+	}
+	if (message.fromMe && !revoked && !pending) {
+		_menu->addAction(u"Message info"_q, [=] {
+			Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
+		}, &st::menuIconInfo);
 	}
 	_menu->addAction(u"Select"_q, [=] {
 		if (_inner) {
