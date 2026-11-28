@@ -106,6 +106,13 @@ rpl::producer<ReactionClick> Inner::reactionClicks() const {
 	return _reactionClicks.events();
 }
 
+void Inner::setUnreadBar(const QString &id) {
+	_unreadBarId = id;
+	refreshNeighbours();
+	resizeToWidth(width());
+	update();
+}
+
 void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
 	if (done < 0) {
 		_progress.erase(id);
@@ -460,6 +467,7 @@ void Inner::refreshNeighbours() {
 	};
 	for (auto i = 0; i != count; ++i) {
 		auto &item = _items[i];
+		item.unreadBar = !_unreadBarId.isEmpty() && item.message.id == _unreadBarId;
 		const auto prev = visibleBefore(i);
 		const auto next = visibleAfter(i);
 		item.showDate = !prev
@@ -658,8 +666,9 @@ void Inner::layoutItem(Item &item, int width) const {
 		y += st::msgDateFont->height;
 	}
 	item.bubbleHeight = y + padding.bottom();
-	const auto topMargin = item.attachedTop ? st::msgMarginTopAttached : st::msgMargin.top();
-	item.bubbleTop = (item.showDate ? dateHeight() : 0) + topMargin;
+	const auto topMargin = (item.attachedTop && !item.unreadBar) ? st::msgMarginTopAttached : st::msgMargin.top();
+	const auto bar = item.unreadBar ? (st::historyUnreadBarHeight + st::historyUnreadBarMargin) : 0;
+	item.bubbleTop = (item.showDate ? dateHeight() : 0) + bar + topMargin;
 	item.height = item.bubbleTop + item.bubbleHeight + st::msgMargin.bottom();
 }
 
@@ -710,6 +719,16 @@ void Inner::paintEvent(QPaintEvent *e) {
 		}
 		if (i->showDate) {
 			paintDate(p, *i);
+		}
+		if (i->unreadBar) {
+			const auto top = i->top + (i->showDate ? dateHeight() : 0) + st::historyUnreadBarMargin / 2;
+			const auto bar = QRect(0, top, width(), st::historyUnreadBarHeight);
+			p.fillRect(bar, st::historyUnreadBarBg);
+			p.fillRect(QRect(0, bar.y(), width(), st::lineWidth), st::historyUnreadBarBorder);
+			p.fillRect(QRect(0, bar.bottom(), width(), st::lineWidth), st::historyUnreadBarBorder);
+			p.setFont(st::historyUnreadBarFont);
+			p.setPen(st::historyUnreadBarFg);
+			p.drawText(bar, Qt::AlignCenter, u"Unread messages"_q);
 		}
 		paintItem(p, *i);
 		// tdesktop: the sender's photo next to the last bubble of a run.

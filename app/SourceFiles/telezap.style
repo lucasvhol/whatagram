@@ -112,6 +112,10 @@ msgMediaMinSize: 100px;
 msgMediaRadius: 8px;
 msgMediaSkip: 6px;
 msgAlbumSkip: 2px;
+// tdesktop historyUnreadBar.
+historyUnreadBarHeight: 32px;
+historyUnreadBarMargin: 8px;
+historyUnreadBarFont: semiboldFont;
 msgStickerSize: 180px;
 msgPlaySize: 48px;
 msgFileHeight: 52px;

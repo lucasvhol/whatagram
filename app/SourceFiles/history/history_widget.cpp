@@ -1324,11 +1324,33 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	setupInner();
 	updateControlsGeometry();
 	updatePlayback();
-	_inner->setMessages(_core->messagesBefore(chat, std::nullopt, kPage));
+	// tdesktop: open at the first unread message, under an "Unread
+	// messages" bar (bounded: very long backlogs open near the end).
+	const auto unread = [&] {
+		const auto info = _core->chat(chat);
+		return info ? int(std::min<int64_t>(info->unread, 300)) : 0;
+	}();
+	_inner->setMessages(_core->messagesBefore(chat, std::nullopt, std::max(kPage, unread + 20)));
+	auto firstUnread = QString();
+	if (unread > 0) {
+		auto left = unread;
+		const auto rows = _core->messagesBefore(chat, std::nullopt, std::max(kPage, unread + 20));
+		for (auto i = rows.rbegin(); i != rows.rend() && left > 0; ++i) {
+			if (!i->fromMe) {
+				firstUnread = i->id;
+				--left;
+			}
+		}
+	}
+	_inner->setUnreadBar(firstUnread);
 	_field->clear();
 	loadDraft();
 	show();
-	scrollToBottom();
+	if (const auto top = firstUnread.isEmpty() ? std::nullopt : _inner->bubbleTop(firstUnread)) {
+		_scroll->scrollToY(std::max(*top - st::historyUnreadBarHeight - st::historyUnreadBarMargin - 8, 0));
+	} else {
+		scrollToBottom();
+	}
 	_field->setFocus();
 	_core->markRead(chat);
 	updateSendButton(); // mic when the field is empty

@@ -49,6 +49,8 @@ public:
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
 	// The voice/audio message being played and how far (0..1).
 	void setPlayback(const QString &id, double progress, bool playing);
+	// "Unread messages" above this message (empty: none).
+	void setUnreadBar(const QString &id);
 	// Download progress of a message's media (done < 0: no longer).
 	void setProgress(const QString &id, int64_t done, int64_t total);
 	[[nodiscard]] bool downloading(const QString &id) const;
@@ -135,6 +137,7 @@ private:
 		std::vector<int> album; // member item indices, the leader first
 		std::vector<QRect> albumRects; // relative to the bubble
 		bool albumHidden = false;
+		bool unreadBar = false; // "Unread messages" above this one
 		int albumLeader = -1;
 	};
 
@@ -187,6 +190,7 @@ private:
 	rpl::event_stream<QString> _mediaClicks;
 	mutable rpl::event_stream<QString> _downloadRequests;
 	mutable std::set<QString> _requested;
+	QString _unreadBarId;
 	// Running downloads: message id -> fraction 0..1 (0 until known).
 	std::map<QString, double> _progress;
 	// tdesktop's round download control over media: an arrow to start,
