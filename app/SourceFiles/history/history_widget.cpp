@@ -94,18 +94,21 @@ public:
 	QuickReactions(
 		not_null<Ui::Menu::Menu*> menu,
 		QString mine,
-		Fn<void(QString)> chosen)
+		Fn<void(QString)> chosen,
+		Fn<void()> more)
 	: ItemBase(menu, menu->st())
 	, _action(Ui::CreateChild<QAction>(menu.get()))
 	, _mine(std::move(mine)) {
 		const auto &padding = st::historyQuickReactionPadding;
 		setMinWidth(padding.left()
-			+ int(kQuickReactions.size()) * st::historyQuickReactionSize
+			+ cells() * st::historyQuickReactionSize
 			+ padding.right());
 		fitToMenuWidth();
 		setMouseTracking(true);
 		connect(_action, &QAction::triggered, [=] {
-			if (_pressed >= 0) {
+			if (_pressed == int(kQuickReactions.size())) {
+				more();
+			} else if (_pressed >= 0) {
 				chosen(kQuickReactions[_pressed]);
 			}
 		});
@@ -138,13 +141,17 @@ protected:
 	}
 
 private:
+	// The quick emoji, then "+" for any emoji (tdesktop's expand button).
+	static int cells() {
+		return int(kQuickReactions.size()) + 1;
+	}
 	int left() const {
-		return (width() - int(kQuickReactions.size()) * st::historyQuickReactionSize) / 2;
+		return (width() - cells() * st::historyQuickReactionSize) / 2;
 	}
 	int indexAt(QPoint point) const {
 		const auto x = point.x() - left();
 		const auto index = (x >= 0) ? (x / st::historyQuickReactionSize) : -1;
-		return (index < int(kQuickReactions.size())) ? index : -1;
+		return (index < cells()) ? index : -1;
 	}
 	void setOver(int index) {
 		if (_over != index) {
@@ -176,6 +183,19 @@ private:
 					rect.y() + (cell - shown) / 2);
 			}
 		}
+		// "+": a circle with a plus.
+		const auto rect = QRect(left() + int(kQuickReactions.size()) * cell, top, cell, cell);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush((_over == int(kQuickReactions.size())) ? st::windowBgActive : st::windowBgOver);
+		p.drawEllipse(rect.marginsRemoved({ 5, 5, 5, 5 }));
+		auto pen = QPen((_over == int(kQuickReactions.size())) ? st::windowFgActive : st::menuIconFg, 2.);
+		pen.setCapStyle(Qt::RoundCap);
+		p.setPen(pen);
+		const auto c = QPointF(rect.center()) + QPointF(0.5, 0.5);
+		const auto r = cell / 6.;
+		p.drawLine(c + QPointF(-r, 0), c + QPointF(r, 0));
+		p.drawLine(c + QPointF(0, -r), c + QPointF(0, r));
 	}
 
 	const not_null<QAction*> _action;
@@ -645,7 +665,32 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			mine,
 			[=](QString emoji) {
 				_core->react(chat, id, (emoji == mine) ? QString() : emoji);
+			},
+			[=] {
+				// Any emoji: the panel picks the reaction.
+				_reactTarget = id;
+				showEmojiPanel();
 			}));
+		// tdesktop: who reacted, newest first.
+		const auto reactors = _core->reactors(chat, id);
+		if (!reactors.empty()) {
+			_menu->addSeparator();
+			auto shown = 0;
+			for (const auto &reactor : reactors) {
+				if (++shown > 12) {
+					_menu->addAction(u"and %1 more"_q.arg(int(reactors.size()) - 12), [] {})->setEnabled(false);
+					break;
+				}
+				const auto name = reactor.me
+					? u"You"_q
+					: [&] {
+						const auto title = _core->chatTitle(reactor.sender);
+						return title.isEmpty() ? Ui::Telezap::FallbackTitle(reactor.sender) : title;
+					}();
+				_menu->addAction(reactor.emoji + u"  "_q + name, [] {});
+			}
+			_menu->addSeparator();
+		}
 		_menu->addSeparator();
 		_menu->addAction(u"Reply"_q, [=, message = message] {
 			startReply(message);
@@ -1215,6 +1260,12 @@ void Widget::setupEmojiPanel() {
 		_emojiDropdown->hideAnimated();
 	}, lifetime());
 	_emojiPanel->chosen() | rpl::on_next([=](EmojiPtr emoji) {
+		if (!_reactTarget.isEmpty()) {
+			_core->react(_chat, base::take(_reactTarget), emoji->text());
+			RememberEmoji(emoji);
+			_emojiDropdown->hideAnimated();
+			return;
+		}
 		auto cursor = _field->textCursor();
 		Ui::InsertEmojiAtCursor(cursor, emoji);
 		_field->setTextCursor(cursor);
@@ -1224,6 +1275,7 @@ void Widget::setupEmojiPanel() {
 	// tdesktop: hovering the button opens the panel; it closes once the
 	// mouse has left both. Clicking toggles it.
 	_emojiButton->setClickedCallback([=] {
+		_reactTarget.clear();
 		if (_emojiDropdown->isHidden() || _emojiDropdown->isHiding()) {
 			showEmojiPanel();
 		} else {
@@ -1232,6 +1284,7 @@ void Widget::setupEmojiPanel() {
 	});
 	_emojiButton->events() | rpl::on_next([=](not_null<QEvent*> e) {
 		if (e->type() == QEvent::Enter) {
+			_reactTarget.clear();
 			showEmojiPanel();
 		} else if (e->type() == QEvent::Leave) {
 			_emojiHideCheck.start(300);

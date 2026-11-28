@@ -360,6 +360,9 @@ fn main() -> anyhow::Result<()> {
             ..Default::default()
         })?;
         b.advance_status(people[3].0, "KJ_FAIL", status::FAILED)?;
+        // Reactions on Ada's newest message (the menu lists who reacted).
+        b.set_reaction(people[0].0, "ADA008", people[0].0, "\u{2764}\u{FE0F}", now * 1000)?;
+        b.set_reaction(people[0].0, "ADA008", me, "\u{1F44D}", now * 1000 - 5000)?;
         // Disappearing messages on (7 days) in Katherine's chat.
         b.set_ephemeral(people[3].0, 7 * 86400)?;
         // An unsent draft in Alan's chat (shown as "Draft:" in the list).

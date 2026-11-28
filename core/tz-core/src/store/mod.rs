@@ -1501,6 +1501,16 @@ impl Reader {
         Ok(rows)
     }
 
+    /// Who reacted to a message: (sender, emoji, is it us), newest first.
+    pub fn reactors(&self, chat: &str, id: &str) -> Result<Vec<(String, String, bool)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT sender, emoji, sender IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))
+             FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND emoji != '' ORDER BY ts DESC",
+        )?;
+        let rows = stmt.query_map(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Ids of the chat's photos and videos, oldest first (the media
     /// viewer's gallery; later the shared-media tab).
     pub fn chat_media_ids(&self, chat: &str) -> Result<Vec<String>> {

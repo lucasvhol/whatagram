@@ -263,6 +263,21 @@ void Core::setDraft(const QString &chat, const QString &text, const QString &rep
 	(*_private->core)->set_draft(R(c), R(t), R(r));
 }
 
+std::vector<Core::Reactor> Core::reactors(const QString &chat, const QString &id) const {
+	auto result = std::vector<Reactor>();
+	try {
+		const auto c = chat.toUtf8();
+		const auto i = id.toUtf8();
+		const auto flat = (*_private->core)->reactors(R(c), R(i));
+		for (auto k = 0; k + 2 < int(flat.size()); k += 3) {
+			result.push_back({ Q(flat[k]), Q(flat[k + 1]), Q(flat[k + 2]) == u"1"_q });
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "reactors:" << e.what();
+	}
+	return result;
+}
+
 QStringList Core::chatMediaIds(const QString &chat) const {
 	auto result = QStringList();
 	try {

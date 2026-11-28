@@ -230,6 +230,12 @@ public:
 	void cancelTransfer(const QString &chat, const QString &id);
 	[[nodiscard]] rpl::producer<MediaProgress> mediaProgress() const;
 	[[nodiscard]] Draft draft(const QString &chat) const;
+	struct Reactor {
+		QString sender;
+		QString emoji;
+		bool me = false;
+	};
+	[[nodiscard]] std::vector<Reactor> reactors(const QString &chat, const QString &id) const;
 	// The chat's photos and videos, oldest first.
 	[[nodiscard]] QStringList chatMediaIds(const QString &chat) const;
 	void checkNumber(const QString &phone);
