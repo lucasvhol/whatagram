@@ -4,6 +4,7 @@
 
 pub mod account;
 pub mod calls;
+pub mod video;
 pub mod actions;
 pub mod content;
 pub mod keystore;

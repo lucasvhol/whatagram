@@ -105,6 +105,9 @@ callIconAnswer: icon {{ "calls/call_answer", callIconFg }};
 callIconDiscard: icon {{ "calls/call_discard", callIconFg }};
 callIconMic: icon {{ "calls/call_record_active", callIconFg }};
 callIconMutedDark: icon {{ "calls/call_record_muted", callIconFgActive }};
+menuIconVideoCall: icon {{ "menu/video_chat", menuIconFg }};
+callIconCamera: icon {{ "calls/call_camera_muted", callIconFg }};
+callIconCameraOn: icon {{ "calls/call_camera_active", callIconFgActive }};
 historyTopBarSearch: IconButton(historyTopBarInfo) {
 	icon: icon {{ "top_bar_search", menuIconFg }};
 	iconOver: icon {{ "top_bar_search", menuIconFgOver }};

@@ -5,6 +5,7 @@
 #include "tz-ffi/src/lib.rs.h"
 
 #include <QtCore/QDebug>
+#include <QtGui/QTransform>
 
 namespace Bridge {
 namespace {
@@ -30,6 +31,7 @@ constexpr uint32_t kEventProfile = 17;
 constexpr uint32_t kEventPrivacy = 18;
 constexpr uint32_t kEventCall = 19;
 constexpr uint32_t kEventStickersChanged = 20;
+constexpr uint32_t kEventCallVideoFrame = 21;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -260,8 +262,12 @@ void Core::drain() {
 		case kEventStickersChanged:
 			_stickersChanged.fire({});
 			break;
+		case kEventCallVideoFrame:
+			_callVideoFrames.fire({});
+			break;
 		case kEventCall: {
 			const auto muted = (e.value < 0);
+			const auto bits = (e.ids.size() > 1) ? Q(e.ids[1]).toInt() : 0;
 			_calls.fire({
 				.id = e.ids.empty() ? QString() : Q(e.ids[0]),
 				.peer = Q(e.chat),
@@ -270,6 +276,9 @@ void Core::drain() {
 				.muted = muted,
 				.since = muted ? (-e.value - 1) : e.value,
 				.reason = Q(e.payload),
+				.camera = (bits & 1) != 0,
+				.peerVideo = (bits & 2) != 0,
+				.videoRequested = (bits & 4) != 0,
 			});
 		} break;
 		case kEventProfile:
@@ -593,6 +602,58 @@ void Core::endCall() {
 
 void Core::setCallMuted(bool muted) {
 	(*_private->core)->set_call_muted(muted);
+}
+
+void Core::setCallVideo(bool on) {
+	(*_private->core)->set_call_video(on);
+}
+
+void Core::pushCameraFrame(const QImage &image) {
+	const auto rgba = (image.format() == QImage::Format_RGBA8888)
+		? image
+		: image.convertToFormat(QImage::Format_RGBA8888);
+	if (rgba.isNull()) {
+		return;
+	}
+	const auto w = rgba.width();
+	const auto h = rgba.height();
+	if (rgba.bytesPerLine() == w * 4) {
+		(*_private->core)->push_camera_frame(
+			uint32_t(w),
+			uint32_t(h),
+			rust::Slice<const uint8_t>(rgba.constBits(), size_t(w) * h * 4));
+		return;
+	}
+	auto packed = QByteArray();
+	packed.reserve(w * h * 4);
+	for (auto y = 0; y != h; ++y) {
+		packed.append(reinterpret_cast<const char*>(rgba.constScanLine(y)), w * 4);
+	}
+	(*_private->core)->push_camera_frame(
+		uint32_t(w),
+		uint32_t(h),
+		rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t*>(packed.constData()), size_t(packed.size())));
+}
+
+QImage Core::takeCallVideoFrame() {
+	const auto frame = (*_private->core)->take_call_video_frame();
+	const auto w = int(frame.width);
+	const auto h = int(frame.height);
+	if (!w || !h || frame.rgba.size() < size_t(w) * h * 4) {
+		return QImage();
+	}
+	auto image = QImage(w, h, QImage::Format_RGBA8888);
+	for (auto y = 0; y != h; ++y) {
+		memcpy(image.scanLine(y), frame.rgba.data() + size_t(y) * w * 4, size_t(w) * 4);
+	}
+	if (frame.orientation & 3) {
+		image = image.transformed(QTransform().rotate(90. * (frame.orientation & 3)));
+	}
+	return image;
+}
+
+rpl::producer<> Core::callVideoFrames() const {
+	return _callVideoFrames.events();
 }
 
 rpl::producer<CallState> Core::calls() const {

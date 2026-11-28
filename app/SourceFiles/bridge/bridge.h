@@ -11,6 +11,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtGui/QImage>
 #include <rpl/event_stream.h>
 #include <rpl/producer.h>
 
@@ -258,6 +259,9 @@ struct CallState {
 	bool muted = false;
 	int64_t since = 0; // unix seconds when it became active
 	QString reason; // why it ended
+	bool camera = false; // our camera is sent
+	bool peerVideo = false; // the peer sends video
+	bool videoRequested = false; // the peer asks to switch to video
 };
 
 struct InviteLink {
@@ -330,6 +334,14 @@ public:
 	void rejectCall();
 	void endCall();
 	void setCallMuted(bool muted);
+	// Our camera on or off (on also accepts the peer's video request).
+	void setCallVideo(bool on);
+	// A camera picture to send (while our camera is on).
+	void pushCameraFrame(const QImage &image);
+	// The newest picture of the peer's video, upright (null: none new).
+	[[nodiscard]] QImage takeCallVideoFrame();
+	// A picture of the peer's video waits.
+	[[nodiscard]] rpl::producer<> callVideoFrames() const;
 	[[nodiscard]] rpl::producer<CallState> calls() const;
 	// Favorite stickers (from the phone), and when they or recents change.
 	[[nodiscard]] std::vector<Sticker> favoriteStickers() const;
@@ -489,6 +501,7 @@ private:
 	rpl::event_stream<Profile> _profile;
 	rpl::event_stream<CallState> _calls;
 	rpl::event_stream<> _stickersChanged;
+	rpl::event_stream<> _callVideoFrames;
 	rpl::event_stream<std::map<QString, QString>> _privacy;
 	rpl::event_stream<NumberCheck> _numberChecked;
 	rpl::event_stream<MediaProgress> _mediaProgress;

@@ -113,7 +113,9 @@ private:
 	void showMain();
 	void setConnectionStatus(const QString &status);
 	void setArchiveMode(bool archive);
-	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition);
+	// `inChat`: from the open chat's top bar (adds its calls).
+	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat = false);
+	void startCall(const QString &chat, bool video);
 	void forwardMessage(const QString &chat, const QString &id);
 	void showAndActivate();
 	void applySearch();

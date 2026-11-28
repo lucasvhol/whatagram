@@ -101,7 +101,9 @@ pub enum Event {
     /// The call changed: `state` is incoming, calling, ringing, connecting,
     /// active, ended or missed; `since` (unix seconds) when it became active;
     /// `reason` says why it ended.
-    Call { id: String, peer: String, state: String, video: bool, muted: bool, since: i64, reason: String },
+    Call { id: String, peer: String, state: String, video: bool, muted: bool, since: i64, reason: String, media: CallVideo },
+    /// A picture of the peer's video waits (`Account::video().take_remote()`).
+    CallVideoFrame,
     /// A media download moved on: `done` of `total` bytes. `done < 0`: it
     /// ended without the file (cancelled or failed).
     MediaProgress { chat: String, id: String, done: i64, total: i64 },
@@ -191,6 +193,9 @@ pub enum Command {
     RejectCall,
     EndCall,
     MuteCall(bool),
+    /// Turn our camera on (accepting the peer's request to switch to video,
+    /// if any) or off.
+    SetCallVideo(bool),
     /// Fetch a contact's or group's profile picture (no-op when fresh).
     FetchPicture { jid: String },
     /// Fetch a message's media into the encrypted cache.
@@ -319,6 +324,10 @@ enum Input {
     CallFailed(String),
     /// The call's phase moved on (Debug name of the engine's phase).
     CallPhase { id: String, phase: String },
+    /// The peer's video changed (`token`: they ask us to switch to video).
+    PeerVideo { id: String, on: bool, token: Option<whatsapp_rust::voip::VideoUpgradeToken>, ended: bool },
+    /// Turning our camera on or off failed.
+    CallVideoFailed { id: String },
     /// Every group we are in, with its details: (id, subject, about, raw
     /// members and roles, settings).
     GroupsSynced(Vec<(String, Option<String>, String, Vec<(Jid, i64)>, i64)>),
@@ -381,6 +390,22 @@ struct ActiveCall {
     incoming: Option<Box<whatsapp_rust::types::call::IncomingCall>>,
     handle: Option<Arc<whatsapp_rust::voip::CallHandle>>,
     end_reason: Option<String>,
+    media: CallVideo,
+    /// The peer's pending request to switch to video.
+    video_token: Option<whatsapp_rust::voip::VideoUpgradeToken>,
+    /// Our video was on at some point (a re-add then is a resume).
+    video_ever: bool,
+}
+
+/// Video in a call, as the UI shows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallVideo {
+    /// Our camera is sent.
+    pub camera: bool,
+    /// The peer sends video.
+    pub peer: bool,
+    /// The peer asks to switch to video.
+    pub requested: bool,
 }
 
 /// Bits of `Event::ChatInfo::settings` for groups.
@@ -478,6 +503,7 @@ pub struct Account {
     archive: PathBuf,
     key: StoreKey,
     media: Arc<MediaCache>,
+    video: Arc<crate::video::VideoShared>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -499,13 +525,16 @@ impl Account {
         let worker_tx = tx.clone();
         let media = Arc::new(MediaCache::new(config.dirs.media_dir(), &key));
         let worker_media = media.clone();
+        let video = Arc::new(crate::video::VideoShared::default());
+        let worker_video = video.clone();
         let thread = std::thread::Builder::new()
             .name(format!("tz-account-{id}"))
             .spawn(move || {
                 let mut worker = Worker::new(config, store, runtime, sink, worker_tx, worker_media);
+                worker.video = worker_video;
                 worker.run(rx);
             })?;
-        Ok(Self { id, tx, archive, key, media, thread: Some(thread) })
+        Ok(Self { id, tx, archive, key, media, video, thread: Some(thread) })
     }
 
     pub fn id(&self) -> u32 {
@@ -514,6 +543,11 @@ impl Account {
 
     pub fn send(&self, command: Command) {
         let _ = self.tx.send(Input::Cmd(command));
+    }
+
+    /// Call video: camera pictures in, the peer's pictures out.
+    pub fn video(&self) -> Arc<crate::video::VideoShared> {
+        self.video.clone()
     }
 
     /// The encrypted media cache (read by the UI, filled by the worker).
@@ -586,6 +620,7 @@ struct Worker {
     /// Set when the worker exits; background tasks poll it.
     stop: Arc<AtomicBool>,
     media: Arc<MediaCache>,
+    video: Arc<crate::video::VideoShared>,
     /// Cache names being downloaded.
     downloading: HashSet<String>,
     /// Ids of our media messages being uploaded.
@@ -1014,6 +1049,7 @@ impl Worker {
             watched: None,
             stop: Arc::new(AtomicBool::new(false)),
             media,
+            video: Arc::new(crate::video::VideoShared::default()),
             downloading: HashSet::new(),
             uploading: HashSet::new(),
             picture_queue: std::collections::VecDeque::new(),
@@ -1124,6 +1160,29 @@ impl Worker {
                     self.end_call_state("failed", &reason);
                 }
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
+                Input::PeerVideo { id, on, token, ended } => {
+                    if let Some(call) = self.call.as_mut().filter(|c| c.id == id) {
+                        if token.is_some() {
+                            call.video_token = token;
+                        } else if ended {
+                            call.video_token = None;
+                        }
+                        call.media.peer = on;
+                        call.media.requested = call.video_token.is_some();
+                        if on || call.media.camera {
+                            call.video = true;
+                        }
+                        self.emit_call();
+                    }
+                }
+                Input::CallVideoFailed { id } => {
+                    if let Some(call) = self.call.as_mut().filter(|c| c.id == id) {
+                        call.media.camera = false;
+                        self.video.camera_off();
+                        self.emit_call();
+                        self.emit(Event::Error("Couldn't turn the camera on in this call.".into()));
+                    }
+                }
                 Input::FavoriteDownloaded { name, gone } => {
                     self.downloading.remove(&name);
                     if gone {
@@ -1559,11 +1618,13 @@ impl Worker {
                 muted: call.muted,
                 since: call.since,
                 reason: String::new(),
+                media: call.media,
             });
         }
     }
 
     fn end_call_state(&mut self, state: &str, reason: &str) {
+        self.video.reset();
         if let Some(call) = self.call.take() {
             self.emit(Event::Call {
                 id: call.id,
@@ -1573,6 +1634,7 @@ impl Worker {
                 muted: call.muted,
                 since: call.since,
                 reason: reason.into(),
+                media: CallVideo::default(),
             });
         }
     }
@@ -1602,6 +1664,9 @@ impl Worker {
                     handle: None,
                     outgoing: false,
                     end_reason: None,
+                    media: CallVideo::default(),
+                    video_token: None,
+                    video_ever: false,
                 });
                 self.emit_call();
             }
@@ -1660,21 +1725,24 @@ impl Worker {
             handle: None,
             outgoing: true,
             end_reason: None,
+            media: CallVideo { camera: video, peer: false, requested: false },
+            video_token: None,
+            video_ever: video,
         });
         self.emit_call();
         let tx = self.tx.clone();
         let runtime = self.runtime.clone();
+        let endpoints = video.then(|| self.video_endpoints());
         self.runtime.spawn(async move {
             let result = async {
                 let mic = crate::calls::spawn_mic(&runtime)?;
                 let speaker = crate::calls::spawn_speaker(&runtime)?;
-                client
-                    .voip()
-                    .call(&jid)
-                    .audio(mic, speaker)
-                    .start()
-                    .await
-                    .map_err(|e| anyhow!("{e}"))
+                let voip = client.voip();
+                let mut builder = voip.call(&jid).audio(mic, speaker);
+                if let Some((source, sink)) = endpoints {
+                    builder = builder.video(source, sink);
+                }
+                builder.start().await.map_err(|e| anyhow!("{e}"))
             }
             .await;
             let _ = tx.send(match result {
@@ -1689,20 +1757,26 @@ impl Worker {
         let Some(incoming) = call.incoming.take() else { return };
         let Some(client) = self.client.clone() else { return };
         call.state = "connecting";
+        // A video call is answered with our camera on, as on the phone.
+        let video = call.video;
+        if video {
+            call.media = CallVideo { camera: true, peer: true, requested: false };
+            call.video_ever = true;
+        }
         self.emit_call();
         let tx = self.tx.clone();
         let runtime = self.runtime.clone();
+        let endpoints = video.then(|| self.video_endpoints());
         self.runtime.spawn(async move {
             let result = async {
                 let mic = crate::calls::spawn_mic(&runtime)?;
                 let speaker = crate::calls::spawn_speaker(&runtime)?;
-                client
-                    .voip()
-                    .accept(&incoming)
-                    .audio(mic, speaker)
-                    .start()
-                    .await
-                    .map_err(|e| anyhow!("{e}"))
+                let voip = client.voip();
+                let mut builder = voip.accept(&incoming).audio(mic, speaker);
+                if let Some((source, sink)) = endpoints {
+                    builder = builder.video(source, sink);
+                }
+                builder.start().await.map_err(|e| anyhow!("{e}"))
             }
             .await;
             match result {
@@ -1760,6 +1834,10 @@ impl Worker {
         };
         call.id = handle.call_id().to_owned();
         call.handle = Some(handle.clone());
+        let id = call.id.clone();
+        self.video.set_handle(Some(handle.clone()));
+        self.follow_call_events(&handle, id);
+        let Some(call) = &mut self.call else { return };
         if call.muted {
             let h = handle.clone();
             self.runtime.spawn(async move {
@@ -1785,6 +1863,95 @@ impl Worker {
             let _ = tx.send(Input::CallPhase { id, phase: "Ended".into() });
         });
         self.emit_call();
+    }
+
+    /// Our camera and the peer's: endpoints for one video session.
+    fn video_endpoints(
+        &self,
+    ) -> (async_channel::Receiver<Vec<u8>>, async_channel::Sender<whatsapp_rust::voip::VideoFrame>) {
+        let sink = self.sink.clone();
+        let account = self.config.id;
+        (
+            crate::video::source(&self.video),
+            crate::video::sink(&self.video, move || sink.emit(account, Event::CallVideoFrame)),
+        )
+    }
+
+    /// The engine's call events: the peer's video and keyframe requests.
+    fn follow_call_events(&self, handle: &Arc<whatsapp_rust::voip::CallHandle>, id: String) {
+        use whatsapp_rust::voip::{CallEvent, VideoState as V};
+        let Some(mut events) = handle.take_events() else { return };
+        let tx = self.tx.clone();
+        let video = self.video.clone();
+        self.runtime.spawn(async move {
+            while let Ok(event) = events.recv().await {
+                match event {
+                    CallEvent::VideoKeyframeNeeded => video.request_keyframe(),
+                    CallEvent::PeerVideoStateChanged { state, upgrade_token, .. } => {
+                        let (on, token, ended) = match state {
+                            V::UpgradeRequest | V::UpgradeRequestV2 => (false, upgrade_token, false),
+                            V::Enabled | V::UpgradeAccept => (true, None, false),
+                            V::Paused => (false, None, false),
+                            _ => (false, None, true),
+                        };
+                        if matches!(state, V::Enabled | V::UpgradeAccept) {
+                            video.request_keyframe();
+                        }
+                        let _ = tx.send(Input::PeerVideo { id: id.clone(), on, token, ended });
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    fn set_call_video(&mut self, on: bool) {
+        let Some(call) = &self.call else { return };
+        let Some(handle) = call.handle.clone() else {
+            // Still ringing: the choice applies when it starts.
+            if let Some(call) = &mut self.call {
+                if call.incoming.is_some() || !on {
+                    call.video = on || call.video;
+                }
+            }
+            return;
+        };
+        if call.media.camera == on {
+            return;
+        }
+        let id = call.id.clone();
+        let token = call.video_token;
+        let resume = call.video_ever || call.media.peer;
+        let endpoints = on.then(|| self.video_endpoints());
+        if !on {
+            self.video.camera_off();
+        }
+        let call = self.call.as_mut().unwrap();
+        call.media.camera = on;
+        if on {
+            call.video = true;
+            call.video_ever = true;
+            call.video_token = None;
+            call.media.requested = false;
+        }
+        self.emit_call();
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let result = match endpoints {
+                None => handle.stop_video().await,
+                Some((source, sink)) => match token {
+                    Some(token) => handle.accept_video(token, source, sink).await,
+                    None if resume => handle.resume_video(source, sink).await,
+                    None => handle.start_video(source, sink).await,
+                },
+            };
+            if let Err(e) = result {
+                log::warn!("call video {}: {e}", if on { "on" } else { "off" });
+                if on {
+                    let _ = tx.send(Input::CallVideoFailed { id });
+                }
+            }
+        });
     }
 
     fn call_phase(&mut self, id: &str, phase: &str) {
@@ -2297,6 +2464,7 @@ impl Worker {
                     muted: false,
                     since: 0,
                     reason: String::new(),
+                    media: CallVideo::default(),
                 });
             }
             E::GroupUpdate(u) => {
@@ -3179,6 +3347,7 @@ impl Worker {
             Command::AcceptCall => self.accept_call(),
             Command::RejectCall => self.reject_call(),
             Command::EndCall => self.end_call(),
+            Command::SetCallVideo(on) => self.set_call_video(on),
             Command::MuteCall(muted) => {
                 if let Some(call) = &mut self.call {
                     call.muted = muted;

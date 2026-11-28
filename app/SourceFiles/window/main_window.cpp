@@ -176,7 +176,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_history->moreRequests() | rpl::on_next([=](QPoint position) {
 		if (const auto info = _core->chat(_history->chat())) {
-			showChatMenu(*info, position);
+			showChatMenu(*info, position, true);
 		}
 	}, lifetime());
 	_history->phoneRequests() | rpl::on_next([=](QString digits) {
@@ -189,12 +189,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		}
 	}, lifetime());
 	_history->callRequests() | rpl::on_next([=](QString chat) {
-		if (_callPanel && !_callPanel->isHidden()) {
-			_callPanel->showNormal();
-			_callPanel->activateWindow();
-			return;
-		}
-		_core->startCall(chat, false);
+		startCall(chat, false);
 	}, lifetime());
 	_core->calls() | rpl::on_next([=](Bridge::CallState state) {
 		showCall(state);
@@ -556,9 +551,24 @@ void MainWindow::setArchiveMode(bool archive) {
 	update(0, 0, _dialogsScroll->width(), st::dialogsHeaderHeight);
 }
 
-void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition) {
+void MainWindow::startCall(const QString &chat, bool video) {
+	if (_callPanel && !_callPanel->isHidden()) {
+		_callPanel->showNormal();
+		_callPanel->activateWindow();
+		return;
+	}
+	_core->startCall(chat, video);
+}
+
+void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat) {
 	_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto id = chat.id;
+	if (inChat && !id.endsWith(u"@g.us"_q) && !id.endsWith(u"@newsletter"_q)) {
+		_chatMenu->addAction(u"Video Call"_q, [=] {
+			startCall(id, true);
+		}, &st::menuIconVideoCall);
+		_chatMenu->addSeparator();
+	}
 	const auto archived = _dialogs->archiveMode();
 	if (!archived) {
 		_chatMenu->addAction(chat.pinned ? u"Unpin"_q : u"Pin"_q, [=, pinned = chat.pinned] {
@@ -790,13 +800,18 @@ void MainWindow::showCall(const Bridge::CallState &state) {
 }
 
 void MainWindow::debugCall(const QString &state) {
+	const auto video = (state == u"video"_q);
 	showCall({
 		.id = u"DEMO"_q,
 		.peer = u"15550000001@s.whatsapp.net"_q,
-		.state = state,
+		.state = video ? u"active"_q : state,
+		.video = video,
 		.muted = (state == u"active"_q),
 		.since = QDateTime::currentSecsSinceEpoch() - 83,
 	});
+	if (video && _callPanel) {
+		_callPanel->debugVideo();
+	}
 }
 
 void MainWindow::debugCallShot(const QString &path) {
@@ -985,7 +1000,7 @@ void MainWindow::debugMessageInfo(const QString &id) {
 
 void MainWindow::debugChatMenu(const QString &chat) {
 	if (const auto info = _core->chat(chat)) {
-		showChatMenu(*info, mapToGlobal(QPoint(200, 300)));
+		showChatMenu(*info, mapToGlobal(QPoint(200, 300)), _history->chat() == chat);
 	}
 }
 

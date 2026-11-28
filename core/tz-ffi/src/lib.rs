@@ -162,6 +162,15 @@ mod ffi {
     }
 
     #[derive(Debug, Clone)]
+    /// A picture of the peer's call video (empty `rgba`: none waiting).
+    struct VideoFrameDto {
+        width: u32,
+        height: u32,
+        /// Quarter turns clockwise to show it upright.
+        orientation: u8,
+        rgba: Vec<u8>,
+    }
+
     struct StickerDto {
         chat: String,
         id: String,
@@ -290,6 +299,13 @@ mod ffi {
         fn reject_call(self: &Core);
         fn end_call(self: &Core);
         fn set_call_muted(self: &Core, muted: bool);
+        /// Our camera in the call on or off (on also accepts the peer's
+        /// request to switch to video).
+        fn set_call_video(self: &Core, on: bool);
+        /// A camera picture, tightly packed RGBA (sent while our video is on).
+        fn push_camera_frame(self: &Core, width: u32, height: u32, rgba: &[u8]);
+        /// The newest picture of the peer's video, once (CallVideoFrame tells).
+        fn take_call_video_frame(self: &Core) -> VideoFrameDto;
         /// Block or unblock (online only); BlockedChanged follows.
         fn set_blocked(self: &Core, jid: &str, blocked: bool);
         /// Contacts we blocked.
@@ -417,6 +433,7 @@ pub mod kind {
     pub const PRIVACY: u32 = 18;
     pub const CALL: u32 = 19;
     pub const STICKERS_CHANGED: u32 = 20;
+    pub const CALL_VIDEO_FRAME: u32 = 21;
     pub const STRESS: u32 = 100;
 }
 
@@ -554,19 +571,22 @@ impl account::EventSink for Shared {
                 ev.payload = about;
                 ev
             }
-            A::Call { id, peer, state, video, muted, since, reason } => {
-                // chat: peer; text: state; payload: reason; ids: [call id];
-                // flag: video; value: since, negative when muted.
+            A::Call { id, peer, state, video, muted, since, reason, media } => {
+                // chat: peer; text: state; payload: reason; ids: [call id,
+                // video bits: 1 our camera, 2 peer's video, 4 peer asks
+                // for video]; flag: video; value: since, negative when muted.
                 let mut ev = event(kind::CALL, account);
                 ev.chat = peer;
                 ev.text = state;
                 ev.payload = reason;
-                ev.ids = vec![id];
+                let bits = u8::from(media.camera) | (u8::from(media.peer) << 1) | (u8::from(media.requested) << 2);
+                ev.ids = vec![id, bits.to_string()];
                 ev.flag = video;
                 ev.value = if muted { -since - 1 } else { since };
                 ev
             }
             A::StickersChanged => event(kind::STICKERS_CHANGED, account),
+            A::CallVideoFrame => event(kind::CALL_VIDEO_FRAME, account),
             A::Privacy(settings) => {
                 // ids: "category=value".
                 let mut ev = event(kind::PRIVACY, account);
@@ -981,6 +1001,29 @@ impl Core {
 
     fn set_call_muted(&self, muted: bool) {
         self.command(Command::MuteCall(muted));
+    }
+
+    fn set_call_video(&self, on: bool) {
+        self.command(Command::SetCallVideo(on));
+    }
+
+    fn push_camera_frame(&self, width: u32, height: u32, rgba: &[u8]) {
+        if let Some(account) = &self.account {
+            account.video().push_camera(tz_core::video::Frame {
+                width,
+                height,
+                orientation: 0,
+                rgba: rgba.to_vec(),
+            });
+        }
+    }
+
+    fn take_call_video_frame(&self) -> ffi::VideoFrameDto {
+        let frame = self.account.as_ref().and_then(|a| a.video().take_remote());
+        match frame {
+            Some(f) => ffi::VideoFrameDto { width: f.width, height: f.height, orientation: f.orientation, rgba: f.rgba },
+            None => ffi::VideoFrameDto { width: 0, height: 0, orientation: 0, rgba: Vec::new() },
+        }
     }
 
     fn set_blocked(&self, jid: &str, blocked: bool) {

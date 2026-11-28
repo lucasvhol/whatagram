@@ -2,8 +2,9 @@
 //
 // The call window (tdesktop's Calls::Panel): the peer's photo over a
 // blurred backdrop, pulsing while it rings; the state or the duration; and
-// round buttons to answer, decline, mute and hang up. A window of its own,
-// so it stays up while the main window is used.
+// round buttons to answer, decline, mute, turn the camera on and hang up.
+// In a video call the peer's picture fills it and ours sits in a corner. A
+// window of its own, so it stays up while the main window is used.
 #pragma once
 
 #include "bridge/bridge.h"
@@ -13,13 +14,19 @@
 #include <QtCore/QTimer>
 #include <QtGui/QImage>
 
+#include <memory>
+
 namespace Window {
 
 class CallPanel final : public Ui::RpWidget {
 public:
 	CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge::CallState &state);
 
+	~CallPanel();
+
 	void update(const Bridge::CallState &state);
+	// Screenshots: made-up pictures for both cameras (no real camera).
+	void debugVideo();
 	[[nodiscard]] const Bridge::CallState &state() const {
 		return _state;
 	}
@@ -38,6 +45,7 @@ private:
 		Decline,
 		Mute,
 		End,
+		Camera,
 		Minimize,
 	};
 	struct ButtonGeometry {
@@ -51,6 +59,11 @@ private:
 	void refreshBackdrop();
 	void paintButton(QPainter &p, const ButtonGeometry &button);
 	void finish();
+	void syncCamera();
+	void cameraFrame(const QImage &image);
+	[[nodiscard]] bool ended() const;
+	[[nodiscard]] const QImage &mainVideo() const;
+	void paintVideo(QPainter &p, const QImage &image, QRect target);
 
 	const not_null<Bridge::Core*> _core;
 	Bridge::CallState _state;
@@ -65,6 +78,15 @@ private:
 	QTimer _ticker;
 	Ui::Animations::Simple _showAnimation;
 	bool _finishing = false;
+
+	// Video.
+	class Camera;
+	std::unique_ptr<Camera> _camera;
+	QImage _remote; // the peer's newest picture
+	QImage _local; // our camera's newest picture
+	crl::time _lastPush = 0;
+	bool _noCamera = false;
+	bool _demo = false;
 };
 
 } // namespace Window

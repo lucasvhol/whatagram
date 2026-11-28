@@ -8,6 +8,11 @@
 #include "styles/palette.h"
 
 #include <QtCore/QDateTime>
+#include <QtMultimedia/QCamera>
+#include <QtMultimedia/QMediaCaptureSession>
+#include <QtMultimedia/QMediaDevices>
+#include <QtMultimedia/QVideoFrame>
+#include <QtMultimedia/QVideoSink>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QPainterPath>
 #include <QtGui/QScreen>
@@ -25,6 +30,10 @@ constexpr auto kButton = 62;
 constexpr auto kButtonsTop = kHeight - 132;
 constexpr auto kPulsePeriod = crl::time(1800);
 constexpr auto kEndedShownFor = 1800;
+// What we send: at most this wide, at most this often.
+constexpr auto kCameraWidth = 640;
+constexpr auto kCameraInterval = crl::time(66);
+constexpr auto kPreviewWidth = 96;
 
 QImage Blurred(const QImage &image, QSize size) {
 	// Down to a few pixels and back up: a cheap, smooth blur.
@@ -32,7 +41,70 @@ QImage Blurred(const QImage &image, QSize size) {
 	return tiny.scaled(size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
 }
 
+QImage DemoPicture(QSize size, QColor top, QColor bottom, QPointF face) {
+	auto image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+	auto p = QPainter(&image);
+	auto hq = PainterHighQualityEnabler(p);
+	auto gradient = QLinearGradient(0, 0, 0, size.height());
+	gradient.setColorAt(0., top);
+	gradient.setColorAt(1., bottom);
+	p.fillRect(image.rect(), gradient);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(255, 255, 255, 60));
+	const auto r = size.width() * 0.22;
+	const auto c = QPointF(size.width() * face.x(), size.height() * face.y());
+	p.drawEllipse(c, r, r);
+	p.drawEllipse(QRectF(c.x() - r * 1.6, c.y() + r * 1.2, r * 3.2, r * 3.));
+	return image;
+}
+
 } // namespace
+
+// The default camera, sending a picture at most every kCameraInterval.
+class CallPanel::Camera final : public QObject {
+public:
+	Camera(Fn<void(QImage)> frame) {
+		const auto device = QMediaDevices::defaultVideoInput();
+		if (device.isNull()) {
+			_failed = true;
+			return;
+		}
+		_camera = std::make_unique<QCamera>(device);
+		_session.setCamera(_camera.get());
+		_session.setVideoSink(&_sink);
+		connect(&_sink, &QVideoSink::videoFrameChanged, this, [=](const QVideoFrame &f) {
+			const auto now = crl::now();
+			if (now - _last < kCameraInterval) {
+				return;
+			}
+			_last = now;
+			auto image = f.toImage();
+			if (!image.isNull()) {
+				frame(std::move(image));
+			}
+		});
+		connect(_camera.get(), &QCamera::errorOccurred, this, [=](QCamera::Error, const QString &text) {
+			qWarning("camera: %s", qPrintable(text));
+		});
+		_camera->start();
+	}
+	~Camera() {
+		if (_camera) {
+			_camera->stop();
+		}
+	}
+
+	[[nodiscard]] bool failed() const {
+		return _failed;
+	}
+
+private:
+	std::unique_ptr<QCamera> _camera;
+	QVideoSink _sink;
+	QMediaCaptureSession _session;
+	crl::time _last = 0;
+	bool _failed = false;
+};
 
 CallPanel::CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge::CallState &state)
 : RpWidget(owner)
@@ -62,6 +134,13 @@ CallPanel::CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge:
 		}
 	}, lifetime());
 	_core->fetchPicture(_state.peer);
+	_core->callVideoFrames() | rpl::on_next([=] {
+		auto image = _core->takeCallVideoFrame();
+		if (!image.isNull() && !_demo) {
+			_remote = std::move(image);
+			RpWidget::update();
+		}
+	}, lifetime());
 	refreshBackdrop();
 	setWindowOpacity(0.);
 	show();
@@ -70,6 +149,78 @@ CallPanel::CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge:
 		setWindowOpacity(_showAnimation.value(1.));
 	}, 0., 1., 200, anim::easeOutCirc);
 	update(state);
+}
+
+CallPanel::~CallPanel() = default;
+
+bool CallPanel::ended() const {
+	return _state.state == u"ended"_q
+		|| _state.state == u"missed"_q
+		|| _state.state == u"failed"_q;
+}
+
+void CallPanel::debugVideo() {
+	_demo = true;
+	_state.camera = true;
+	_state.peerVideo = true;
+	_remote = DemoPicture(QSize(480, 640), QColor(64, 92, 120), QColor(30, 38, 52), QPointF(0.5, 0.36));
+	_local = DemoPicture(QSize(320, 240), QColor(150, 120, 96), QColor(70, 52, 40), QPointF(0.5, 0.4));
+	RpWidget::update();
+}
+
+void CallPanel::syncCamera() {
+	if (_demo) {
+		return;
+	}
+	const auto want = _state.camera && !ended();
+	if (want && !_camera) {
+		_camera = std::make_unique<Camera>([=](QImage image) { cameraFrame(image); });
+		if (_camera->failed()) {
+			_camera = nullptr;
+			_noCamera = true;
+			_core->setCallVideo(false);
+		}
+	} else if (!want && _camera) {
+		_camera = nullptr;
+		_local = QImage();
+	}
+}
+
+void CallPanel::cameraFrame(const QImage &image) {
+	const auto scaled = (image.width() > kCameraWidth)
+		? image.scaledToWidth(kCameraWidth, Qt::SmoothTransformation)
+		: image;
+	_core->pushCameraFrame(scaled);
+	// We see ourselves as in a mirror, as every call app shows it.
+	_local = scaled.flipped(Qt::Horizontal);
+	RpWidget::update();
+}
+
+const QImage &CallPanel::mainVideo() const {
+	// The peer's picture; before it comes, ours (as on the phone).
+	if (_state.peerVideo && !_remote.isNull()) {
+		return _remote;
+	} else if (_state.camera && !_local.isNull()) {
+		return _local;
+	}
+	static const auto empty = QImage();
+	return empty;
+}
+
+void CallPanel::paintVideo(QPainter &p, const QImage &image, QRect target) {
+	// Fill when the shapes are alike, else fit it over the backdrop.
+	const auto ratio = image.width() / double(image.height());
+	const auto want = target.width() / double(target.height());
+	const auto fill = std::max(ratio, want) / std::min(ratio, want) < 1.4;
+	const auto size = QSizeF(image.size()).scaled(
+		QSizeF(target.size()),
+		fill ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio);
+	const auto r = QRectF(
+		target.x() + (target.width() - size.width()) / 2.,
+		target.y() + (target.height() - size.height()) / 2.,
+		size.width(),
+		size.height());
+	p.drawImage(r, image);
 }
 
 void CallPanel::refreshBackdrop() {
@@ -120,7 +271,14 @@ void CallPanel::update(const Bridge::CallState &state) {
 	} else {
 		_ticker.stop();
 	}
-	if (_state.state == u"ended"_q || _state.state == u"missed"_q || _state.state == u"failed"_q) {
+	if (!_state.peerVideo && !_demo) {
+		_remote = QImage();
+	}
+	if (_state.camera) {
+		_noCamera = false;
+	}
+	syncCamera();
+	if (ended()) {
 		StopCallTone();
 		QTimer::singleShot(kEndedShownFor, this, [=] { finish(); });
 	}
@@ -151,6 +309,10 @@ QString CallPanel::statusText() const {
 		return u"Ringing…"_q;
 	} else if (s == u"connecting"_q) {
 		return u"Connecting…"_q;
+	} else if (s == u"active"_q && _noCamera) {
+		return u"No camera found"_q;
+	} else if (s == u"active"_q && _state.videoRequested) {
+		return u"Wants to switch to video"_q;
 	} else if (s == u"active"_q) {
 		const auto secs = std::max<int64_t>(QDateTime::currentSecsSinceEpoch() - _state.since, 0);
 		return (secs >= 3600)
@@ -180,8 +342,9 @@ std::vector<CallPanel::ButtonGeometry> CallPanel::buttons() const {
 		result.push_back({ Button::Decline, at(0.27) });
 		result.push_back({ Button::Accept, at(0.73) });
 	} else {
-		result.push_back({ Button::Mute, at(0.27) });
-		result.push_back({ Button::End, at(0.73) });
+		result.push_back({ Button::Camera, at(0.2) });
+		result.push_back({ Button::Mute, at(0.5) });
+		result.push_back({ Button::End, at(0.8) });
 	}
 	return result;
 }
@@ -209,6 +372,52 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 		(_backdrop.height() - height()) / 2,
 		width(),
 		height()));
+	const auto &video = mainVideo();
+	if (!video.isNull()) {
+		p.fillRect(rect(), QColor(0, 0, 0, 120));
+		paintVideo(p, video, rect());
+		// Shades top and bottom, under the name and the buttons.
+		auto top = QLinearGradient(0, 0, 0, 110);
+		top.setColorAt(0., QColor(0, 0, 0, 140));
+		top.setColorAt(1., QColor(0, 0, 0, 0));
+		p.fillRect(QRect(0, 0, width(), 110), top);
+		auto bottom = QLinearGradient(0, kButtonsTop - 50, 0, height());
+		bottom.setColorAt(0., QColor(0, 0, 0, 0));
+		bottom.setColorAt(1., QColor(0, 0, 0, 160));
+		p.fillRect(QRect(0, kButtonsTop - 50, width(), height() - kButtonsTop + 50), bottom);
+		// Our picture in the corner while the peer's fills the window.
+		if (&video == &_remote && _state.camera && !_local.isNull()) {
+			const auto h = kPreviewWidth * _local.height() / std::max(_local.width(), 1);
+			const auto r = QRect(width() - kPreviewWidth - 14, 52, kPreviewWidth, h);
+			auto path = QPainterPath();
+			path.addRoundedRect(QRectF(r), 10, 10);
+			p.save();
+			p.setClipPath(path, Qt::IntersectClip);
+			p.drawImage(r, _local);
+			p.restore();
+			p.setPen(QPen(QColor(255, 255, 255, 70), 1.));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+		}
+		// Name and status at the top.
+		p.setPen(QColor(255, 255, 255));
+		p.setFont(st::callNameFont);
+		const auto right = (&video == &_remote && _state.camera) ? kPreviewWidth + 28 : 52;
+		p.drawText(
+			QRect(18, 16, width() - 18 - right, st::callNameFont->height),
+			Qt::AlignLeft | Qt::AlignTop,
+			st::callNameFont->elided(_name, width() - 18 - right));
+		p.setFont(st::callStatusFont);
+		p.setPen(QColor(255, 255, 255, 210));
+		p.drawText(
+			QRect(18, 18 + st::callNameFont->height, width() - 18 - right, st::callStatusFont->height),
+			Qt::AlignLeft | Qt::AlignTop,
+			statusText() + (_state.muted && _state.state == u"active"_q ? u" · Muted"_q : QString()));
+		for (const auto &button : buttons()) {
+			paintButton(p, button);
+		}
+		return;
+	}
 	// Darken so white text reads on any photo; a little more at the bottom.
 	auto shade = QLinearGradient(0, 0, 0, height());
 	shade.setColorAt(0., QColor(0, 0, 0, 90));
@@ -303,10 +512,16 @@ void CallPanel::paintButton(QPainter &p, const ButtonGeometry &button) {
 		icon = _state.muted ? &st::callIconMutedDark : &st::callIconMic;
 		label = _state.muted ? u"Unmute"_q : u"Mute"_q;
 		break;
+	case Button::Camera:
+		bg = _state.camera ? st::callIconBgActive->c : st::callIconBg->c;
+		icon = _state.camera ? &st::callIconCameraOn : &st::callIconCamera;
+		label = _state.camera ? u"Stop video"_q : u"Start video"_q;
+		break;
 	default:
 		return;
 	}
-	if (button.button == Button::Accept) {
+	if (button.button == Button::Accept
+		|| (button.button == Button::Camera && _state.videoRequested)) {
 		// tdesktop: the answer button breathes while it rings.
 		const auto phase = (crl::now() % 1400) / 1400.;
 		const auto grow = 6. * std::sin(phase * M_PI);
@@ -370,6 +585,10 @@ void CallPanel::mouseReleaseEvent(QMouseEvent *e) {
 	case Button::Decline: _core->rejectCall(); break;
 	case Button::End: _core->endCall(); break;
 	case Button::Mute: _core->setCallMuted(!_state.muted); break;
+	case Button::Camera:
+		_noCamera = false;
+		_core->setCallVideo(!_state.camera);
+		break;
 	case Button::Minimize: showMinimized(); break;
 	case Button::None: break;
 	}

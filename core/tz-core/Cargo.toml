@@ -30,6 +30,8 @@ serde_json = "1"
 cpal = "0.18"
 ringbuf = "0.6"
 async-channel = "2"
+# Video calls: H.264, which the VoIP engine carries (BSD; built from source).
+openh264 = "0.9"
 # Synced sticker hashes are base64.
 base64 = "0.22"
 
