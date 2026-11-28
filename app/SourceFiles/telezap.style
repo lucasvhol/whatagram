@@ -133,6 +133,12 @@ msgMediaMinSize: 100px;
 msgMediaRadius: 8px;
 msgMediaSkip: 6px;
 msgAlbumSkip: 2px;
+// Location and contact cards.
+msgCardWidth: 260px;
+msgCardMapHeight: 140px;
+msgCardRowHeight: 56px;
+msgCardPhotoSize: 44px;
+msgCardButtonHeight: 34px;
 // tdesktop historyUnreadBar.
 historyUnreadBarHeight: 32px;
 historyUnreadBarMargin: 8px;

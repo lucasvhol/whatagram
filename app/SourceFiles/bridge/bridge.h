@@ -49,6 +49,17 @@ enum class Kind : int64_t {
 	Poll = 9,
 	Revoked = 10,
 	Unsupported = 11,
+	ViewOnce = 12,
+};
+
+// A location or contact message, drawn as a card.
+struct Card {
+	QString title;
+	QString subtitle;
+	double latitude = 0.;
+	double longitude = 0.;
+	QString phone; // contacts: digits to message
+	QByteArray thumbnail; // locations: the small map image
 };
 
 // Matches tz_core::store::status.
@@ -149,6 +160,7 @@ struct Message {
 	bool played = true; // false: a voice note not listened to yet
 	QString album; // photos and videos sent together share this
 	bool starred = false;
+	std::optional<Card> card;
 };
 
 struct Anchor {

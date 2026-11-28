@@ -83,6 +83,18 @@ Message Convert(const tz::MessageDto &m) {
 		.played = m.played,
 		.album = Q(m.album),
 		.starred = m.starred,
+		.card = !m.has_card
+			? std::nullopt
+			: std::make_optional(Card{
+				.title = Q(m.card_title),
+				.subtitle = Q(m.card_subtitle),
+				.latitude = m.card_latitude,
+				.longitude = m.card_longitude,
+				.phone = Q(m.card_phone),
+				.thumbnail = QByteArray(
+					reinterpret_cast<const char*>(m.card_thumbnail.data()),
+					qsizetype(m.card_thumbnail.size())),
+			}),
 	};
 }
 
@@ -814,6 +826,7 @@ QString KindLabel(Kind kind) {
 	case Kind::Poll: return u"Poll"_q;
 	case Kind::Revoked: return u"This message was deleted"_q;
 	case Kind::Unsupported: return u"Unsupported message"_q;
+	case Kind::ViewOnce: return u"View once media \u00B7 open it on your phone"_q;
 	}
 	return QString();
 }

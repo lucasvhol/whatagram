@@ -322,6 +322,15 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		item.quoteText.replace(u'\n', u' ');
 		item.quoteColor = Ui::Telezap::ColorIndex(quote->sender);
 	}
+	if (const auto &card = message.card) {
+		// Drawn as a card, not as a "Location" label and its text.
+		item.card = true;
+		item.label.clear();
+		item.text = Ui::Text::String(st::msgMinWidth);
+		if (!card->thumbnail.isEmpty()) {
+			item.thumbnail.loadFromData(card->thumbnail);
+		}
+	}
 	if (const auto &media = message.media) {
 		// Drawn as media, not as a "Photo" label.
 		item.label.clear();
@@ -622,6 +631,15 @@ void Inner::layoutItem(Item &item, int width) const {
 		}
 	} else if (item.file) {
 		mediaSize = QSize(std::min(st::msgFileMinWidth, maxContent), st::msgFileHeight);
+	} else if (item.card) {
+		// Location: the map image, then name and address. Contact: photo,
+		// name and number, then a "Message" button.
+		const auto &card = *item.message.card;
+		const auto w = std::min(st::msgCardWidth, maxContent);
+		const auto location = (item.message.kind == Bridge::Kind::Location);
+		const auto map = (location && !item.thumbnail.isNull()) ? st::msgCardMapHeight : 0;
+		const auto button = (!location && !card.phone.isEmpty()) ? st::msgCardButtonHeight : 0;
+		mediaSize = QSize(w, map + st::msgCardRowHeight + button);
 	}
 	// Header parts (name, forwarded, quote, label) only widen the bubble.
 	const auto headerWidth = std::max({
@@ -969,6 +987,9 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	} else if (item.file) {
 		paintFile(p, item, rect);
 		y += item.mediaRect.height();
+	} else if (item.card) {
+		paintCard(p, item, rect);
+		y += item.mediaRect.height();
 	}
 	if (!item.text.isEmpty()) {
 		p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
@@ -1257,6 +1278,69 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	}
 }
 
+void Inner::paintCard(QPainter &p, const Item &item, QRect bubble) const {
+	const auto rect = item.mediaRect.translated(bubble.topLeft());
+	const auto &card = *item.message.card;
+	const auto out = item.message.fromMe;
+	const auto location = (item.message.kind == Bridge::Kind::Location);
+	auto y = rect.y();
+	auto hq = PainterHighQualityEnabler(p);
+	if (location && !item.thumbnail.isNull()) {
+		const auto map = QRect(rect.x(), y, rect.width(), st::msgCardMapHeight);
+		auto path = QPainterPath();
+		path.addRoundedRect(map, st::msgMediaRadius, st::msgMediaRadius);
+		p.save();
+		p.setClipPath(path);
+		p.drawImage(map, item.thumbnail.scaled(map.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+		p.restore();
+		// A pin in the middle.
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::attentionButtonFg);
+		const auto c = map.center();
+		p.drawEllipse(QPoint(c.x(), c.y() - 6), 7, 7);
+		p.drawPolygon(QPolygon({ QPoint(c.x() - 5, c.y() - 3), QPoint(c.x() + 5, c.y() - 3), QPoint(c.x(), c.y() + 8) }));
+		p.setBrush(Qt::white);
+		p.drawEllipse(QPoint(c.x(), c.y() - 6), 3, 3);
+		y += st::msgCardMapHeight;
+	}
+	const auto row = QRect(rect.x(), y, rect.width(), st::msgCardRowHeight);
+	auto textLeft = row.x();
+	if (!location) {
+		const auto size = st::msgCardPhotoSize;
+		Ui::Telezap::PaintInitialsUserpic(
+			p,
+			row.x(),
+			row.y() + (row.height() - size) / 2,
+			size,
+			card.phone.isEmpty() ? card.title : (card.phone + u"@s.whatsapp.net"_q),
+			card.title);
+		textLeft += size + 10;
+	}
+	const auto available = row.right() + 1 - textLeft;
+	const auto nameTop = row.y() + (row.height() - st::msgFileNameFont->height - st::msgFileInfoFont->height) / 2;
+	p.setFont(st::msgFileNameFont);
+	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
+	p.drawText(textLeft, nameTop + st::msgFileNameFont->ascent, st::msgFileNameFont->elided(card.title, available));
+	auto subtitle = card.subtitle;
+	if (location && subtitle.isEmpty()) {
+		subtitle = u"%1, %2"_q.arg(card.latitude, 0, 'f', 5).arg(card.longitude, 0, 'f', 5);
+	}
+	p.setFont(st::msgFileInfoFont);
+	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
+	p.drawText(
+		textLeft,
+		nameTop + st::msgFileNameFont->height + st::msgFileInfoFont->ascent,
+		st::msgFileInfoFont->elided(subtitle, available));
+	if (!location && !card.phone.isEmpty()) {
+		// tdesktop's contact card button.
+		const auto button = QRect(rect.x(), row.bottom() + 1, rect.width(), st::msgCardButtonHeight);
+		p.fillRect(QRect(button.x(), button.y(), button.width(), st::lineWidth), out ? st::msgOutBgSelected : st::msgInBgSelected);
+		p.setFont(st::semiboldFont);
+		p.setPen(out ? st::msgOutReplyBarColor : st::msgInReplyBarColor);
+		p.drawText(button, Qt::AlignCenter, u"Message"_q);
+	}
+}
+
 void Inner::paintInfoOver(QPainter &p, const Item &item, QRect media) const {
 	// tdesktop: the time (and ticks) in a dark pill over a photo's corner.
 	const auto out = item.message.fromMe;
@@ -1329,10 +1413,11 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		}
 		return result;
 	}
-	if ((item.visual || item.file) && item.mediaRect.contains(local)) {
+	if ((item.visual || item.file || item.card) && item.mediaRect.contains(local)) {
 		result.media = true;
 		const auto wave = waveformRect(item);
-		if (item.message.media->kind == Bridge::Kind::Voice
+		if (item.message.media
+			&& item.message.media->kind == Bridge::Kind::Voice
 			&& item.message.media->cached
 			&& QRect(wave.x(), item.mediaRect.y(), wave.width(), item.mediaRect.height()).contains(local)) {
 			result.seek = std::clamp(double(local.x() - wave.x()) / std::max(wave.width(), 1), 0., 1.);

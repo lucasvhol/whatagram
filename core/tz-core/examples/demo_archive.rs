@@ -312,6 +312,33 @@ fn main() -> anyhow::Result<()> {
                     ..Default::default()
                 })?;
             }
+            // A location (with WhatsApp's small map image) and a contact.
+            {
+                let alan = people[2].0;
+                let mut loc = wa::message::LocationMessage::default();
+                loc.degrees_latitude = Some(52.0406);
+                loc.degrees_longitude = Some(-0.7594);
+                loc.name = Some("Bletchley Park".into());
+                loc.address = Some("Sherwood Dr, Bletchley, Milton Keynes".into());
+                loc.jpeg_thumbnail = Some(scene(100, 60));
+                let mut m = wa::Message::default();
+                m.location_message = loc.into();
+                b.upsert_message(&NewMessage {
+                    chat: alan, id: "AT_LOC", sender: alan, from_me: false, ts: now - 200,
+                    kind: kind::LOCATION, text: Some("Bletchley Park"), status: status::NONE,
+                    raw: Some(&m.encode_to_vec()), ..Default::default()
+                })?;
+                let mut contact = wa::message::ContactMessage::default();
+                contact.display_name = Some("Joan Clarke".into());
+                contact.vcard = Some("BEGIN:VCARD\nVERSION:3.0\nFN:Joan Clarke\nTEL;type=CELL;waid=15550000009:+1 555-000-0009\nEND:VCARD".into());
+                let mut m = wa::Message::default();
+                m.contact_message = contact.into();
+                b.upsert_message(&NewMessage {
+                    chat: alan, id: "AT_CONTACT", sender: alan, from_me: false, ts: now - 190,
+                    kind: kind::CONTACT, text: Some("Joan Clarke"), status: status::NONE,
+                    raw: Some(&m.encode_to_vec()), ..Default::default()
+                })?;
+            }
             // Not listened to yet: shows the unheard dot.
             b.set_played(grace, "GH_VOICE", false)?;
             // An album: three photos sent together (one grid).

@@ -99,6 +99,14 @@ mod ffi {
         /// Photos and videos sent together share this (empty: none).
         album: String,
         starred: bool,
+        /// Locations and contacts (has_card): the card's contents.
+        has_card: bool,
+        card_title: String,
+        card_subtitle: String,
+        card_latitude: f64,
+        card_longitude: f64,
+        card_phone: String,
+        card_thumbnail: Vec<u8>,
         /// The file is in the local cache (media_bytes / open_media work).
         media_cached: bool,
     }
@@ -528,6 +536,13 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         played: m.played,
         album: m.album.clone().unwrap_or_default(),
         starred: m.starred,
+        has_card: m.card.is_some(),
+        card_title: m.card.as_ref().map(|c| c.title.clone()).unwrap_or_default(),
+        card_subtitle: m.card.as_ref().map(|c| c.subtitle.clone()).unwrap_or_default(),
+        card_latitude: m.card.as_ref().map_or(0., |c| c.latitude),
+        card_longitude: m.card.as_ref().map_or(0., |c| c.longitude),
+        card_phone: m.card.as_ref().map(|c| c.phone.clone()).unwrap_or_default(),
+        card_thumbnail: m.card.as_ref().map(|c| c.thumbnail.clone()).unwrap_or_default(),
         media_cached: has_media && cache.is_some_and(|c| c.contains(&media.cache_name)),
     }
 }

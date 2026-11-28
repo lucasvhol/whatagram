@@ -372,6 +372,8 @@ pub struct MessageRow {
     /// Photos and videos sent together share their album's id.
     pub album: Option<String>,
     pub starred: bool,
+    /// Locations and contacts: what the card shows.
+    pub card: Option<content::Card>,
 }
 
 /// The quoted message shown above a reply: the stored original when we have
@@ -1426,7 +1428,7 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
      coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
-     CASE WHEN m.kind IN (1, 2, 3, 4, 5, 6) THEN m.raw END, m.played, m.album, m.starred";
+     CASE WHEN m.kind IN (1, 2, 3, 4, 5, 6, 7, 8) THEN m.raw END, m.played, m.album, m.starred";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -1465,6 +1467,12 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             let raw: Option<Vec<u8>> = r.get(18)?;
             let (chat, id): (String, String) = (r.get(1)?, r.get(2)?);
             raw.and_then(|raw| crate::media::meta(&raw, &chat, &id))
+        },
+        card: {
+            let kind: i64 = r.get(7)?;
+            let raw: Option<Vec<u8>> = r.get(18)?;
+            raw.filter(|_| kind == content::kind::LOCATION || kind == content::kind::CONTACT)
+                .and_then(|raw| content::card(&raw))
         },
         played: r.get(19)?,
         album: r.get(20)?,

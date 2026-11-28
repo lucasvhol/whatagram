@@ -1434,6 +1434,18 @@ void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &cap
 }
 
 void Widget::openMedia(const QString &id) {
+	if (const auto message = _inner->find(id); message && message->card) {
+		const auto &card = *message->card;
+		if (message->kind == Bridge::Kind::Location) {
+			// The place in the browser's maps.
+			QDesktopServices::openUrl(QUrl(u"https://www.google.com/maps/search/?api=1&query=%1,%2"_q
+				.arg(card.latitude, 0, 'f', 6)
+				.arg(card.longitude, 0, 'f', 6)));
+		} else if (!card.phone.isEmpty()) {
+			_chatRequests.fire(card.phone + u"@s.whatsapp.net"_q);
+		}
+		return;
+	}
 	const auto message = _inner->find(id);
 	if (!message || !message->media) {
 		return;

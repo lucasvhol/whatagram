@@ -124,6 +124,7 @@ private:
 		bool visual = false;
 		bool sticker = false;
 		bool file = false;
+		bool card = false; // a location or contact card
 		QImage thumbnail;
 		QRect mediaRect; // relative to the bubble
 		mutable QPixmap full; // decoded, scaled to mediaRect
@@ -164,6 +165,7 @@ private:
 	// One photo / video / sticker into `rect` (absolute).
 	void paintVisual(QPainter &p, const Item &item, QRect rect) const;
 	void paintFile(QPainter &p, const Item &item, QRect bubble) const;
+	void paintCard(QPainter &p, const Item &item, QRect bubble) const;
 	void paintInfoOver(QPainter &p, const Item &item, QRect media) const;
 	void requestDownload(const Item &item) const;
 

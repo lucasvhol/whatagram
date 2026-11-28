@@ -20,6 +20,9 @@ pub mod kind {
     pub const POLL: i64 = 9;
     pub const REVOKED: i64 = 10;
     pub const UNSUPPORTED: i64 = 11;
+    /// View-once media: its keys go to the phone only, so a linked device
+    /// shows a placeholder.
+    pub const VIEW_ONCE: i64 = 12;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +62,82 @@ pub fn expiration(message: &wa::Message) -> i64 {
 pub fn album_parent_raw(raw: &[u8]) -> Option<String> {
     use whatsapp_rust::waproto::buffa::Message as _;
     album_parent(&wa::Message::decode_from_slice(raw).ok()?)
+}
+
+/// What a location or contact message shows as a card.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Card {
+    pub title: String,
+    pub subtitle: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    /// Contact cards: the number to message (digits), if the vCard has one.
+    pub phone: String,
+    /// Locations: the small map image WhatsApp sends along.
+    pub thumbnail: Vec<u8>,
+}
+
+/// The card of a stored location / contact message.
+pub fn card(raw: &[u8]) -> Option<Card> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    let message = wa::Message::decode_from_slice(raw).ok()?;
+    let base = message.get_base_message();
+    if let Some(m) = base.location_message.as_option() {
+        return Some(Card {
+            title: non_empty(&m.name).unwrap_or_else(|| "Location".into()),
+            subtitle: m.address.clone().unwrap_or_default(),
+            latitude: m.degrees_latitude.unwrap_or(0.),
+            longitude: m.degrees_longitude.unwrap_or(0.),
+            thumbnail: m.jpeg_thumbnail.clone().unwrap_or_default(),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base.live_location_message.as_option() {
+        return Some(Card {
+            title: "Live location".into(),
+            subtitle: "Live updates are shown on the phone".into(),
+            latitude: m.degrees_latitude.unwrap_or(0.),
+            longitude: m.degrees_longitude.unwrap_or(0.),
+            thumbnail: m.jpeg_thumbnail.clone().unwrap_or_default(),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base.contact_message.as_option() {
+        let vcard = m.vcard.clone().unwrap_or_default();
+        let phone = vcard_phone(&vcard);
+        return Some(Card {
+            title: non_empty(&m.display_name).unwrap_or_else(|| "Contact".into()),
+            subtitle: if phone.is_empty() { String::new() } else { format!("+{phone}") },
+            phone,
+            ..Default::default()
+        });
+    }
+    None
+}
+
+/// The first phone number in a vCard: WhatsApp's `waid=` (the account's
+/// number) when present, else the TEL value's digits.
+pub fn vcard_phone(vcard: &str) -> String {
+    for line in vcard.lines() {
+        let upper = line.to_ascii_uppercase();
+        if !upper.starts_with("TEL") && !upper.contains(".TEL") {
+            continue;
+        }
+        if let Some(i) = upper.find("WAID=") {
+            let digits: String = line[i + 5..].chars().take_while(char::is_ascii_digit).collect();
+            if !digits.is_empty() {
+                return digits;
+            }
+        }
+        if let Some((_, value)) = line.split_once(':') {
+            let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+            if digits.len() >= 6 {
+                return digits;
+            }
+        }
+    }
+    String::new()
 }
 
 /// The album (its parent message id) a photo or video belongs to.
@@ -119,6 +198,12 @@ pub fn classify(message: &wa::Message) -> Classified {
     let base = message.get_base_message();
     if base.album_message.as_option().is_some() || base.group_status_mention_message.as_option().is_some() {
         return Classified::Ignore;
+    }
+    {
+        use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+        if message.is_view_once() {
+            return Classified::Show { kind: kind::VIEW_ONCE, text: None };
+        }
     }
 
     if let Some(protocol) = base.protocol_message.as_option() {
@@ -260,6 +345,14 @@ mod tests {
         let mut context = wa::MessageContextInfo::default();
         context.message_association = association.into();
         context
+    }
+
+    #[test]
+    fn vcard_phone_prefers_waid() {
+        let vcard = "BEGIN:VCARD\nFN:Ada\nitem1.TEL;waid=5511987654321:+55 11 98765-4321\nEND:VCARD";
+        assert_eq!(vcard_phone(vcard), "5511987654321");
+        assert_eq!(vcard_phone("TEL;TYPE=CELL:+1 (555) 000-0001"), "15550000001");
+        assert_eq!(vcard_phone("FN:Nobody"), "");
     }
 
     #[test]
