@@ -26,6 +26,7 @@
 #include "window/confirm_box.h"
 #include "window/group_boxes.h"
 #include "window/blocked_box.h"
+#include "window/account_boxes.h"
 #include "core/application.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -311,6 +312,7 @@ void MainWindow::showSettings() {
 		},
 		.hasTray = [=] { return _tray != nullptr; },
 		.showBlocked = [=] { showBlocked(); },
+		.showPrivacy = [=] { showPrivacy(); },
 	});
 }
 
@@ -613,6 +615,7 @@ void MainWindow::confirmDeleteChat(const QString &chat, const QString &title) {
 
 void MainWindow::showMainMenu() {
 	_mainMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	_mainMenu->addAction(u"My profile"_q, [=] { showProfile(); }, &st::menuIconProfile);
 	_mainMenu->addAction(u"New chat"_q, [=] { showNewChat(); }, &st::menuIconNewChat);
 	_mainMenu->addAction(u"New group"_q, [=] { showNewGroup(); }, &st::menuIconGroups);
 	_mainMenu->addAction(u"Join group by link"_q, [=] { showJoinGroup(QString()); }, &st::menuIconLink);
@@ -653,6 +656,14 @@ void MainWindow::showNewGroup() {
 				Ui::Toast::Show(this, u"Creating the group\u2026"_q);
 			});
 	}, box->lifetime());
+}
+
+void MainWindow::showProfile() {
+	Ui::CreateChild<ProfileBox>(this, _core);
+}
+
+void MainWindow::showPrivacy() {
+	Ui::CreateChild<PrivacyBox>(this, _core, [=] { showBlocked(); });
 }
 
 void MainWindow::showBlocked() {

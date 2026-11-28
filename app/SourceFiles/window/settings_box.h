@@ -25,6 +25,7 @@ struct SettingsCallbacks {
 	std::function<void(bool)> setNativeNotifications;
 	std::function<bool()> hasTray;
 	std::function<void()> showBlocked;
+	std::function<void()> showPrivacy;
 };
 
 // Persisted options read elsewhere.

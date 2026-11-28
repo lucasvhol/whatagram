@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_queue::SegQueue;
+use anyhow::Context as _;
 use tz_core::account::{self, Account, AccountConfig, Command, LinkState};
 use tz_core::store::{Anchor, MessageRow, Reader};
 
@@ -269,6 +270,19 @@ mod ffi {
         fn join_group(self: &Core, link: &str);
         /// A square JPEG; empty removes the photo.
         fn set_group_photo(self: &Core, chat: &str, jpeg: &[u8]);
+        /// Our profile (Profile follows) and changes (online only).
+        fn fetch_profile(self: &Core);
+        fn set_profile_name(self: &Core, name: &str);
+        fn set_about(self: &Core, text: &str);
+        /// A square JPEG; empty removes the photo.
+        fn set_profile_photo(self: &Core, jpeg: &[u8]);
+        /// Privacy settings (Privacy follows); one change by wire names.
+        fn fetch_privacy(self: &Core);
+        fn set_privacy(self: &Core, category: &str, value: &str);
+        /// Default disappearing timer for new chats, seconds (0 = off).
+        fn set_default_timer(self: &Core, secs: u32);
+        /// Unlink this device; its data is wiped on the next start.
+        fn logout(self: &Core);
         /// Block or unblock (online only); BlockedChanged follows.
         fn set_blocked(self: &Core, jid: &str, blocked: bool);
         /// Contacts we blocked.
@@ -390,6 +404,8 @@ pub mod kind {
     pub const INVITE_LINK: u32 = 14;
     pub const GROUP_CHANGED: u32 = 15;
     pub const BLOCKED_CHANGED: u32 = 16;
+    pub const PROFILE: u32 = 17;
+    pub const PRIVACY: u32 = 18;
     pub const STRESS: u32 = 100;
 }
 
@@ -520,6 +536,19 @@ impl account::EventSink for Shared {
                 ev
             }
             A::BlockedChanged => event(kind::BLOCKED_CHANGED, account),
+            A::Profile { name, about, jid } => {
+                let mut ev = event(kind::PROFILE, account);
+                ev.chat = jid;
+                ev.text = name;
+                ev.payload = about;
+                ev
+            }
+            A::Privacy(settings) => {
+                // ids: "category=value".
+                let mut ev = event(kind::PRIVACY, account);
+                ev.ids = settings.into_iter().map(|(c, v)| format!("{c}={v}")).collect();
+                ev
+            }
             A::GroupChanged { chat } => {
                 let mut ev = event(kind::GROUP_CHANGED, account);
                 ev.chat = chat;
@@ -720,6 +749,9 @@ impl Core {
         init_logging(std::path::Path::new(data_dir));
         let runtime = self.runtime.as_ref().ok_or_else(|| anyhow::anyhow!("core is shut down"))?;
         let dirs = account::account_dirs(&PathBuf::from(data_dir), 1);
+        if account::wipe_if_logged_out(&dirs).context("removing the logged-out account")? {
+            log::info!("logged-out account data removed");
+        }
         let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;
         let account = Account::start(
             runtime.handle().clone(),
@@ -873,6 +905,38 @@ impl Core {
 
     fn set_group_photo(&self, chat: &str, jpeg: &[u8]) {
         self.group(chat.to_owned(), account::GroupOp::Photo(jpeg.to_vec()));
+    }
+
+    fn fetch_profile(&self) {
+        self.command(Command::FetchProfile);
+    }
+
+    fn set_profile_name(&self, name: &str) {
+        self.command(Command::SetProfileName(name.to_owned()));
+    }
+
+    fn set_about(&self, text: &str) {
+        self.command(Command::SetAbout(text.to_owned()));
+    }
+
+    fn set_profile_photo(&self, jpeg: &[u8]) {
+        self.command(Command::SetProfilePhoto(jpeg.to_vec()));
+    }
+
+    fn fetch_privacy(&self) {
+        self.command(Command::FetchPrivacy);
+    }
+
+    fn set_privacy(&self, category: &str, value: &str) {
+        self.command(Command::SetPrivacy { category: category.to_owned(), value: value.to_owned() });
+    }
+
+    fn set_default_timer(&self, secs: u32) {
+        self.command(Command::SetDefaultTimer(secs));
+    }
+
+    fn logout(&self) {
+        self.command(Command::Logout);
     }
 
     fn set_blocked(&self, jid: &str, blocked: bool) {

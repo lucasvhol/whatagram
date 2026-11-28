@@ -328,6 +328,7 @@ menuIconLink: icon {{ "menu/links_profile", menuIconFg }};
 menuIconLeaveAttention: icon {{ "menu/leave", menuIconAttentionColor }};
 menuIconRemoveAttention: icon {{ "menu/remove", menuIconAttentionColor }};
 menuIconAdmin: icon {{ "menu/admin", menuIconFg }};
+menuIconProfile: icon {{ "menu/profile", menuIconFg }};
 menuIconBlockAttention: icon {{ "menu/block", menuIconAttentionColor }};
 menuIconUnblock: icon {{ "menu/block", menuIconFg }};
 menuIconPhotoSet: icon {{ "menu/photo_set", menuIconFg }};

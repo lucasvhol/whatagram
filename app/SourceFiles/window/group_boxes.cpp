@@ -18,7 +18,10 @@
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTextEdit>
 #include <QtGui/QGuiApplication>
+#include <QtCore/QBuffer>
+#include <QtGui/QImageReader>
 #include <QtGui/QtEvents>
+#include <QtWidgets/QFileDialog>
 
 namespace Window {
 namespace {
@@ -35,6 +38,33 @@ constexpr auto kApproval = 4;
 constexpr auto kAllAdd = 8;
 
 } // namespace
+
+QByteArray ChooseSquarePhoto(QWidget *parent) {
+	const auto path = QFileDialog::getOpenFileName(
+		parent,
+		u"Choose a photo"_q,
+		QString(),
+		u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
+	if (path.isEmpty()) {
+		return QByteArray();
+	}
+	auto reader = QImageReader(path);
+	reader.setAutoTransform(true);
+	auto image = reader.read();
+	if (image.isNull()) {
+		Ui::Toast::Show(parent, u"Could not open that image."_q);
+		return QByteArray();
+	}
+	const auto side = std::min(image.width(), image.height());
+	image = image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side)
+		.scaled(640, 640, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+		.convertToFormat(QImage::Format_RGB32);
+	auto jpeg = QByteArray();
+	auto buffer = QBuffer(&jpeg);
+	buffer.open(QIODevice::WriteOnly);
+	image.save(&buffer, "JPG", 87);
+	return jpeg;
+}
 
 LayerPanel::LayerPanel(QWidget *parent, const QString &title)
 : RpWidget(parent)

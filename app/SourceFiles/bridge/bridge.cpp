@@ -26,6 +26,8 @@ constexpr uint32_t kEventOpenChat = 13;
 constexpr uint32_t kEventInviteLink = 14;
 constexpr uint32_t kEventGroupChanged = 15;
 constexpr uint32_t kEventBlockedChanged = 16;
+constexpr uint32_t kEventProfile = 17;
+constexpr uint32_t kEventPrivacy = 18;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -253,6 +255,20 @@ void Core::drain() {
 		case kEventBlockedChanged:
 			_blockedChanged.fire({});
 			break;
+		case kEventProfile:
+			_profile.fire({ .jid = Q(e.chat), .name = Q(e.text), .about = Q(e.payload) });
+			break;
+		case kEventPrivacy: {
+			auto values = std::map<QString, QString>();
+			for (const auto &pair : e.ids) {
+				const auto text = Q(pair);
+				const auto split = text.indexOf(u'=');
+				if (split > 0) {
+					values[text.left(split)] = text.mid(split + 1);
+				}
+			}
+			_privacy.fire(std::move(values));
+		} break;
 		case kEventIncoming:
 			if (!e.ids.empty()) {
 				_incoming.fire({ Q(e.chat), Q(e.ids[0]) });
@@ -494,6 +510,51 @@ rpl::producer<InviteLink> Core::inviteLinks() const {
 
 rpl::producer<QString> Core::groupChanged() const {
 	return _groupChanged.events();
+}
+
+void Core::fetchProfile() {
+	(*_private->core)->fetch_profile();
+}
+
+void Core::setProfileName(const QString &name) {
+	const auto n = name.toUtf8();
+	(*_private->core)->set_profile_name(R(n));
+}
+
+void Core::setAbout(const QString &text) {
+	const auto t = text.toUtf8();
+	(*_private->core)->set_about(R(t));
+}
+
+void Core::setProfilePhoto(const QByteArray &jpeg) {
+	(*_private->core)->set_profile_photo(
+		rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t*>(jpeg.constData()), size_t(jpeg.size())));
+}
+
+rpl::producer<Profile> Core::profile() const {
+	return _profile.events();
+}
+
+void Core::fetchPrivacy() {
+	(*_private->core)->fetch_privacy();
+}
+
+void Core::setPrivacy(const QString &category, const QString &value) {
+	const auto c = category.toUtf8();
+	const auto v = value.toUtf8();
+	(*_private->core)->set_privacy(R(c), R(v));
+}
+
+void Core::setDefaultTimer(int secs) {
+	(*_private->core)->set_default_timer(uint32_t(std::max(secs, 0)));
+}
+
+rpl::producer<std::map<QString, QString>> Core::privacy() const {
+	return _privacy.events();
+}
+
+void Core::logout() {
+	(*_private->core)->logout();
 }
 
 void Core::setBlocked(const QString &jid, bool blocked) {

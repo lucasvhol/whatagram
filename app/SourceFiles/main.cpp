@@ -260,6 +260,12 @@ int main(int argc, char *argv[]) {
 		const auto name = args[i + 1];
 		QTimer::singleShot(1700, &window, [&window, name] { window.debugInfoAction(name); });
 	}
+	if (args.contains(u"--profile"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.showProfile(); });
+	}
+	if (args.contains(u"--privacy"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.showPrivacy(); });
+	}
 	if (args.contains(u"--blocked"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showBlocked(); });
 	}

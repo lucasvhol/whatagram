@@ -17,6 +17,10 @@ class RoundButton;
 
 namespace Window {
 
+// Asks for an image file; answers a centered 640 px square JPEG (empty if
+// cancelled or unreadable), as WhatsApp's profile and group photos.
+[[nodiscard]] QByteArray ChooseSquarePhoto(QWidget *parent);
+
 // A centered panel over a dimmed window with a title; Esc or a click
 // outside closes it.
 class LayerPanel : public Ui::RpWidget {

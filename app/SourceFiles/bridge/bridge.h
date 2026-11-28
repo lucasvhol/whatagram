@@ -241,6 +241,12 @@ enum class MemberChange {
 	Demote,
 };
 
+struct Profile {
+	QString jid;
+	QString name;
+	QString about;
+};
+
 struct InviteLink {
 	QString chat;
 	QString link;
@@ -292,6 +298,19 @@ public:
 	[[nodiscard]] rpl::producer<InviteLink> inviteLinks() const;
 	// A group's details changed (refetch them).
 	[[nodiscard]] rpl::producer<QString> groupChanged() const;
+	// Our profile and privacy (changes online only).
+	void fetchProfile();
+	void setProfileName(const QString &name);
+	void setAbout(const QString &text);
+	void setProfilePhoto(const QByteArray &jpeg); // empty removes it
+	[[nodiscard]] rpl::producer<Profile> profile() const;
+	void fetchPrivacy();
+	// Wire names: category "last", value "contacts".
+	void setPrivacy(const QString &category, const QString &value);
+	void setDefaultTimer(int secs);
+	[[nodiscard]] rpl::producer<std::map<QString, QString>> privacy() const;
+	// Unlinks this device; its data is wiped on the next start.
+	void logout();
 	// Blocking (online only).
 	void setBlocked(const QString &jid, bool blocked);
 	[[nodiscard]] QStringList blocklist() const;
@@ -444,6 +463,8 @@ private:
 	rpl::event_stream<InviteLink> _inviteLinks;
 	rpl::event_stream<QString> _groupChanged;
 	rpl::event_stream<> _blockedChanged;
+	rpl::event_stream<Profile> _profile;
+	rpl::event_stream<std::map<QString, QString>> _privacy;
 	rpl::event_stream<NumberCheck> _numberChecked;
 	rpl::event_stream<MediaProgress> _mediaProgress;
 	rpl::event_stream<int> _syncProgress;

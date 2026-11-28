@@ -567,32 +567,11 @@ private:
 	}
 
 	void choosePhoto() {
-		const auto path = QFileDialog::getOpenFileName(
-			window(),
-			u"Choose a photo"_q,
-			QString(),
-			u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
-		if (path.isEmpty()) {
-			return;
+		const auto jpeg = ChooseSquarePhoto(window());
+		if (!jpeg.isEmpty()) {
+			_core->setGroupPhoto(_chat, jpeg);
+			Ui::Toast::Show(window(), u"Updating the group photo\u2026"_q);
 		}
-		auto reader = QImageReader(path);
-		reader.setAutoTransform(true);
-		auto image = reader.read();
-		if (image.isNull()) {
-			Ui::Toast::Show(window(), u"Could not open that image."_q);
-			return;
-		}
-		// WhatsApp's group photos: a centered square, 640 px.
-		const auto side = std::min(image.width(), image.height());
-		image = image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side)
-			.scaled(640, 640, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-			.convertToFormat(QImage::Format_RGB32);
-		auto jpeg = QByteArray();
-		auto buffer = QBuffer(&jpeg);
-		buffer.open(QIODevice::WriteOnly);
-		image.save(&buffer, "JPG", 87);
-		_core->setGroupPhoto(_chat, jpeg);
-		Ui::Toast::Show(window(), u"Updating the group photo\u2026"_q);
 	}
 
 	void memberClicked(const Member &member) {

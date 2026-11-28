@@ -50,6 +50,8 @@ public:
 	void showNewGroup();
 	InfoBox *showInfo(const QString &chat);
 	void showBlocked();
+	void showProfile();
+	void showPrivacy();
 	void debugInfoAction(const QString &name);
 	void showJoinGroup(const QString &link);
 	// Whether the tray can hold the app (so the window may start hidden).

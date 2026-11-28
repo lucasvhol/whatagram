@@ -92,6 +92,10 @@ pub enum Event {
     GroupChanged { chat: String },
     /// The blocklist changed (re-read it from the store).
     BlockedChanged,
+    /// Our profile: push name, About and JID.
+    Profile { name: String, about: String, jid: String },
+    /// Privacy settings as (category, value) wire names.
+    Privacy(Vec<(String, String)>),
     /// A media download moved on: `done` of `total` bytes. `done < 0`: it
     /// ended without the file (cancelled or failed).
     MediaProgress { chat: String, id: String, done: i64, total: i64 },
@@ -160,6 +164,19 @@ pub enum Command {
     Group { chat: String, op: GroupOp },
     /// Block or unblock a contact (online only).
     Block { jid: String, blocked: bool },
+    /// Our profile (Profile follows) and changes to it (online only).
+    FetchProfile,
+    SetProfileName(String),
+    SetAbout(String),
+    /// A square JPEG; empty removes the photo.
+    SetProfilePhoto(Vec<u8>),
+    /// Privacy settings (Privacy follows) and one change, by wire names.
+    FetchPrivacy,
+    SetPrivacy { category: String, value: String },
+    /// Default disappearing-messages timer for new chats (0 = off).
+    SetDefaultTimer(u32),
+    /// Unlink this device; its data is wiped on the next start.
+    Logout,
     /// Fetch a contact's or group's profile picture (no-op when fresh).
     FetchPicture { jid: String },
     /// Fetch a message's media into the encrypted cache.
@@ -278,6 +295,8 @@ enum Input {
     },
     /// A group request finished.
     GroupDone { chat: String, outcome: GroupOutcome },
+    /// A picture changed: fetch it again.
+    PictureStale { jid: String },
     /// Every group we are in, with its details: (id, subject, about, raw
     /// members and roles, settings).
     GroupsSynced(Vec<(String, Option<String>, String, Vec<(Jid, i64)>, i64)>),
@@ -1026,6 +1045,12 @@ impl Worker {
                         self.emit(Event::BlockedChanged);
                     }
                 },
+                Input::PictureStale { jid } => {
+                    if self.picture_pending.insert(jid.clone()) {
+                        self.picture_queue.push_back(jid);
+                        self.pump_pictures();
+                    }
+                }
                 Input::GroupDone { chat, outcome } => {
                     if let Err(e) = self.group_done(chat, outcome) {
                         log::warn!("group result: {e:#}");
@@ -1310,6 +1335,132 @@ impl Worker {
         }
         self.me_pn = pn.or(self.me_pn.take());
         self.me_lid = lid.or(self.me_lid.take());
+        Ok(())
+    }
+
+    // ---- our account
+
+    fn account_command(&mut self, cmd: Command) -> Result<()> {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else {
+            if let Command::FetchProfile = cmd {
+                // What we know: our number and the name we last saw.
+                let jid = self.me();
+                let name = self.store.contact_name(&jid).ok().flatten().unwrap_or_default();
+                self.emit(Event::Profile { name, about: String::new(), jid });
+            } else if !matches!(cmd, Command::FetchPrivacy) {
+                self.emit(Event::Error("You are offline. Try again when connected.".into()));
+            }
+            return Ok(());
+        };
+        let tx = self.tx.clone();
+        let me = self.me();
+        let wipe_marker = self.config.dirs.root.join(WIPE_MARKER);
+        if let Command::SetProfilePhoto(_) = &cmd {
+            // Our new photo replaces the cached one.
+            self.store.batch(|b| b.expire_picture(&me))?;
+        }
+        self.runtime.spawn(async move {
+            let emit = |e: Event| {
+                let _ = tx.send(Input::Emit(e));
+            };
+            let fail = |what: &str, e: String| {
+                let _ = tx.send(Input::Emit(Event::Error(format!("Could not {what}: {e}"))));
+            };
+            let profile = || async {
+                let about = match me.parse::<Jid>() {
+                    Ok(jid) => client
+                        .contacts()
+                        .get_user_info(std::slice::from_ref(&jid))
+                        .await
+                        .ok()
+                        .and_then(|m| m.values().next().and_then(|i| i.status.clone()))
+                        .unwrap_or_default(),
+                    Err(_) => String::new(),
+                };
+                Event::Profile { name: client.push_name(), about, jid: me.clone() }
+            };
+            let privacy = || async {
+                match client.fetch_privacy_settings().await {
+                    Ok(settings) => Some(Event::Privacy(
+                        settings
+                            .settings
+                            .iter()
+                            .map(|s| (s.category.as_str().to_owned(), s.value.as_str().to_owned()))
+                            .collect(),
+                    )),
+                    Err(e) => {
+                        log::debug!("privacy settings failed: {e:?}");
+                        None
+                    }
+                }
+            };
+            match cmd {
+                Command::FetchProfile => emit(profile().await),
+                Command::SetProfileName(name) => match client.profile().set_push_name(name.trim()).await {
+                    Ok(_) => emit(profile().await),
+                    Err(e) => fail("change your name", e.to_string()),
+                },
+                Command::SetAbout(text) => {
+                    let profile_api = client.profile();
+                    let result = if text.trim().is_empty() {
+                        profile_api.clear_text_status().await
+                    } else {
+                        profile_api
+                            .set_text_status(text.trim(), None, whatsapp_rust::features::TextStatusExpiry::Never)
+                            .await
+                    };
+                    match result {
+                        Ok(()) => emit(profile().await),
+                        Err(e) => fail("change your About", e.to_string()),
+                    }
+                }
+                Command::SetProfilePhoto(jpeg) => {
+                    let result = if jpeg.is_empty() {
+                        client.profile().remove_profile_picture().await.map(|_| ())
+                    } else {
+                        client.profile().set_profile_picture(jpeg).await.map(|_| ())
+                    };
+                    match result {
+                        Ok(()) => {
+                            let _ = tx.send(Input::PictureStale { jid: me.clone() });
+                        }
+                        Err(e) => fail("change your photo", e.to_string()),
+                    }
+                }
+                Command::FetchPrivacy => {
+                    if let Some(event) = privacy().await {
+                        emit(event);
+                    }
+                }
+                Command::SetPrivacy { category, value } => {
+                    use whatsapp_rust::wacore::iq::privacy::{PrivacyCategory, PrivacyValue};
+                    let category = PrivacyCategory::from(category.as_str());
+                    let value = PrivacyValue::from(value.as_str());
+                    match client.set_privacy_setting(category, value).await {
+                        Ok(_) => {
+                            if let Some(event) = privacy().await {
+                                emit(event);
+                            }
+                        }
+                        Err(e) => fail("change the privacy setting", e.to_string()),
+                    }
+                }
+                Command::SetDefaultTimer(secs) => {
+                    if let Err(e) = client.set_default_disappearing_mode(secs).await {
+                        fail("change the default timer", e.to_string());
+                    }
+                }
+                Command::Logout => {
+                    // Wiped on the next start, once nothing has it open.
+                    if let Err(e) = std::fs::write(&wipe_marker, b"") {
+                        log::warn!("logout marker: {e}");
+                    }
+                    let report = client.logout().await;
+                    log::info!("logged out: {:?}", report.deregistration);
+                }
+                _ => {}
+            }
+        });
         Ok(())
     }
 
@@ -2481,6 +2632,14 @@ impl Worker {
                 });
             }
             Command::Group { chat, op } => self.group_command(chat, op)?,
+            Command::FetchProfile
+            | Command::SetProfileName(_)
+            | Command::SetAbout(_)
+            | Command::SetProfilePhoto(_)
+            | Command::FetchPrivacy
+            | Command::SetPrivacy { .. }
+            | Command::SetDefaultTimer(_)
+            | Command::Logout => self.account_command(cmd)?,
             Command::Block { jid, blocked } => {
                 let Some(client) = self.client.clone().filter(|_| self.connected) else {
                     self.emit(Event::Error("You are offline. Try again when connected.".into()));
@@ -3332,6 +3491,18 @@ fn spawn_integrity_check(archive: PathBuf, key: StoreKey) {
 }
 
 /// Directory layout: `<base>/accounts/<id>/`.
+/// In an account's folder after logout: wipe the folder on the next start.
+pub const WIPE_MARKER: &str = "logged-out";
+
+/// Removes an account's data if it logged out. Call before opening it.
+pub fn wipe_if_logged_out(dirs: &AccountDirs) -> std::io::Result<bool> {
+    if !dirs.root.join(WIPE_MARKER).exists() {
+        return Ok(false);
+    }
+    std::fs::remove_dir_all(&dirs.root)?;
+    Ok(true)
+}
+
 pub fn account_dirs(base: &Path, id: u32) -> AccountDirs {
     AccountDirs { root: base.join("accounts").join(id.to_string()) }
 }
