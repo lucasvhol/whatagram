@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/history_inner.h"
 
+#include <QtGui/QCursor>
+#include <QtGui/QGuiApplication>
+
 #include "ui/helpers.h"
 #include "window/background.h"
 #include "ui/basic_click_handlers.h"
@@ -24,6 +27,9 @@ namespace {
 // (smaller gaps, one tail, one name), as in tdesktop.
 constexpr auto kAttachWindow = 15 * 60;
 constexpr auto kHighlightDuration = 1500;
+constexpr auto kAppearDuration = crl::time(220);
+// Within this distance of the list's edge a selection drag scrolls it.
+constexpr auto kAutoScrollZone = 36;
 
 QPainterPath BubblePath(QRectF r, qreal tl, qreal tr, qreal br, qreal bl) {
 	auto path = QPainterPath();
@@ -93,6 +99,15 @@ Inner::Inner(QWidget *parent, bool group)
 : RpWidget(parent)
 , _group(group) {
 	setMouseTracking(true);
+	_autoScrollTimer.setInterval(16);
+	connect(&_autoScrollTimer, &QTimer::timeout, [=] { autoScrollTick(); });
+	_appearAnimation.init([=](crl::time now) {
+		std::erase_if(_appearing, [&](const auto &pair) {
+			return now - pair.second >= kAppearDuration;
+		});
+		update();
+		return !_appearing.empty();
+	});
 
 }
 
@@ -410,6 +425,13 @@ void Inner::upsert(std::vector<Bridge::Message> messages) {
 		const auto where = ranges::upper_bound(_items, key, std::less<>(), [](const Item &item) {
 			return std::make_pair(item.message.ts, item.message.seq);
 		});
+		if (where == end(_items) && !_items.empty()) {
+			// A new message at the bottom (not history loading in).
+			_appearing[m.id] = crl::now();
+			if (!_appearAnimation.animating()) {
+				_appearAnimation.start();
+			}
+		}
 		_items.insert(where, makeItem(std::move(m)));
 	}
 	refreshNeighbours();
@@ -849,6 +871,12 @@ void Inner::paintEvent(QPaintEvent *e) {
 			p.setPen(st::historyUnreadBarFg);
 			p.drawText(bar, Qt::AlignCenter, u"Unread messages"_q);
 		}
+		const auto appear = _appearing.empty() ? 1. : appearProgress(i->message.id);
+		if (appear < 1.) {
+			p.save();
+			p.setOpacity(appear);
+			p.translate(0, (1. - appear) * 14.);
+		}
 		paintItem(p, *i);
 		// tdesktop: the sender's photo next to the last bubble of a run.
 		if (_group && !i->message.fromMe && !i->attachedBottom) {
@@ -862,6 +890,89 @@ void Inner::paintEvent(QPaintEvent *e) {
 				i->message.sender,
 				i->name);
 		}
+		if (appear < 1.) {
+			p.restore();
+		}
+	}
+}
+
+double Inner::appearProgress(const QString &id) const {
+	const auto i = _appearing.find(id);
+	if (i == _appearing.end()) {
+		return 1.;
+	}
+	const auto t = std::clamp((crl::now() - i->second) / double(kAppearDuration), 0., 1.);
+	return 1. - (1. - t) * (1. - t) * (1. - t); // ease out
+}
+
+rpl::producer<QString> Inner::phoneClicks() const {
+	return _phoneClicks.events();
+}
+
+rpl::producer<int> Inner::autoScrollRequests() const {
+	return _autoScrollRequests.events();
+}
+
+void Inner::updateDrag(QPoint point) {
+	if (!_pressed) {
+		return;
+	}
+	const auto index = _pressed.item;
+	const auto now = itemIndexAt(point.y());
+	const auto moved = (point - _pressPoint).manhattanLength() >= QApplication::startDragDistance();
+	if (!_dragMessages && moved && now >= 0 && now != index) {
+		// Into another message: select whole messages from here on.
+		_dragMessages = true;
+		_textDragging = false;
+		clearTextSelection();
+	}
+	if (_dragMessages) {
+		if (now >= 0) {
+			auto selected = std::set<QString>();
+			for (auto k = std::min(index, now); k <= std::max(index, now); ++k) {
+				if (_items[k].message.kind != Bridge::Kind::Revoked) {
+					selected.insert(_items[k].message.id);
+				}
+			}
+			if (selected != _selected) {
+				_selected = std::move(selected);
+				update();
+				_selectionChanges.fire({});
+			}
+		}
+		return;
+	}
+	if (!_textDragging && moved && !_pressed.link) {
+		if (const auto anchor = textSymbolAt(index, _pressPoint)) {
+			_textDragging = true;
+			_textAnchor = *anchor;
+			_textItem = _items[index].message.id;
+		}
+	}
+	if (_textDragging) {
+		if (const auto symbol = textSymbolAt(index, point)) {
+			_textSelection = TextSelection(std::min(_textAnchor, *symbol), std::max(_textAnchor, *symbol));
+			update();
+		}
+	}
+}
+
+void Inner::autoScrollTick() {
+	const auto viewport = parentWidget();
+	if (!viewport || !(QGuiApplication::mouseButtons() & Qt::LeftButton) || !(_textDragging || _dragMessages)) {
+		_autoScrollTimer.stop();
+		return;
+	}
+	const auto y = viewport->mapFromGlobal(QCursor::pos()).y();
+	auto delta = 0;
+	if (y < kAutoScrollZone) {
+		delta = -std::max((kAutoScrollZone - y) / 3, 2);
+	} else if (y > viewport->height() - kAutoScrollZone) {
+		delta = std::max((y - viewport->height() + kAutoScrollZone) / 3, 2);
+	}
+	if (delta) {
+		_autoScrollRequests.fire_copy(delta);
+		updateDrag(mapFromGlobal(QCursor::pos()));
 	}
 }
 
@@ -1041,11 +1152,27 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	if (!item.text.isEmpty()) {
 		p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
 		item.textPosition = QPoint(x, y) - rect.topLeft();
+		const auto bar = (out ? st::msgOutReplyBarColor : st::msgInReplyBarColor)->c;
+		const auto tint = [&](Ui::Text::QuotePaintCache &cache, const style::QuoteStyle &style, double alpha) {
+			auto bg = bar;
+			bg.setAlphaF(alpha);
+			cache.outlines = { bar, QColor(0, 0, 0, 0), QColor(0, 0, 0, 0) };
+			cache.bg = bg;
+			cache.header = bar;
+			cache.icon = bar;
+			Ui::Text::ValidateQuotePaintCache(cache, style);
+		};
+		auto &quote = out ? _quoteOut : _quoteIn;
+		auto &pre = out ? _preOut : _preIn;
+		tint(quote, st::msgQuoteStyle, 0.12);
+		tint(pre, st::msgPreStyle, 0.08);
 		item.text.draw(p, {
 			.position = { x, y },
 			.outerWidth = width(),
 			.availableWidth = item.contentWidth,
 			.palette = out ? &st::msgOutTextPalette : &st::msgInTextPalette,
+			.pre = &pre,
+			.blockquote = &quote,
 			.selection = (item.message.id == _textItem) ? _textSelection : TextSelection(),
 		});
 	}
@@ -1665,22 +1792,13 @@ std::optional<uint16> Inner::textSymbolAt(int index, QPoint point) const {
 }
 
 void Inner::mouseMoveEvent(QMouseEvent *e) {
-	if ((e->buttons() & Qt::LeftButton) && _pressed && _selected.empty()) {
-		const auto index = _pressed.item;
-		if (!_textDragging
-			&& (e->pos() - _pressPoint).manhattanLength() >= QApplication::startDragDistance()) {
-			if (const auto anchor = textSymbolAt(index, _pressPoint)) {
-				_textDragging = true;
-				_textAnchor = *anchor;
-				_textItem = _items[index].message.id;
+	if ((e->buttons() & Qt::LeftButton) && _pressed && (_selected.empty() || _dragMessages)) {
+		updateDrag(e->pos());
+		if (_textDragging || _dragMessages) {
+			if (!_autoScrollTimer.isActive()) {
+				_autoScrollTimer.start();
 			}
-		}
-		if (_textDragging) {
-			if (const auto symbol = textSymbolAt(index, e->pos())) {
-				_textSelection = TextSelection(std::min(_textAnchor, *symbol), std::max(_textAnchor, *symbol));
-				update();
-			}
-			setCursor(style::cur_text);
+			setCursor(_textDragging ? style::cur_text : style::cur_default);
 			return;
 		}
 	}
@@ -1691,16 +1809,38 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void Inner::mousePressEvent(QMouseEvent *e) {
-	if (e->button() == Qt::LeftButton) {
-		_pressed = targetAt(e->pos());
-		_pressPoint = e->pos();
-		_textDragging = false;
-		clearTextSelection();
+	if (e->button() != Qt::LeftButton) {
+		return;
 	}
+	_pressed = targetAt(e->pos());
+	_pressPoint = e->pos();
+	_textDragging = false;
+	_dragMessages = false;
+	// tdesktop: a third click selects the whole paragraph.
+	if (_pressed
+		&& crl::now() - _doubleClickAt < QApplication::doubleClickInterval()
+		&& (e->pos() - _doubleClickPoint).manhattanLength() < QApplication::startDragDistance()) {
+		const auto &item = _items[_pressed.item];
+		if (const auto symbol = textSymbolAt(_pressed.item, e->pos())) {
+			_textItem = item.message.id;
+			_textSelection = item.text.adjustSelection(
+				TextSelection(*symbol, *symbol),
+				TextSelectType::Paragraphs);
+			_doubleClickAt = 0;
+			_pressed = Target();
+			update();
+			return;
+		}
+	}
+	clearTextSelection();
 }
 
 void Inner::mouseReleaseEvent(QMouseEvent *e) {
 	const auto pressed = std::exchange(_pressed, Target());
+	_autoScrollTimer.stop();
+	if (std::exchange(_dragMessages, false)) {
+		return; // messages selected by dragging
+	}
 	if (std::exchange(_textDragging, false)) {
 		return; // a text selection, not a click
 	}
@@ -1726,6 +1866,8 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		const auto url = pressed.link->url();
 		if (url.startsWith(Ui::Telezap::kMentionScheme)) {
 			_chatClicks.fire(url.mid(Ui::Telezap::kMentionScheme.size()));
+		} else if (url.startsWith(Ui::Telezap::kPhoneScheme)) {
+			_phoneClicks.fire(url.mid(Ui::Telezap::kPhoneScheme.size()));
 		} else {
 			ActivateClickHandler(this, pressed.link, Qt::LeftButton);
 		}
@@ -1753,12 +1895,18 @@ void Inner::mouseDoubleClickEvent(QMouseEvent *e) {
 	_textItem = item.message.id;
 	_textSelection = item.text.adjustSelection(TextSelection(*symbol, *symbol + 1), TextSelectType::Words);
 	_pressed = Target();
+	_doubleClickAt = crl::now();
+	_doubleClickPoint = e->pos();
 	update();
 }
 
 void Inner::contextMenuEvent(QContextMenuEvent *e) {
 	if (const auto target = targetAt(e->pos())) {
-		_contextRequests.fire({ _items[target.item].message, e->globalPos() });
+		_contextRequests.fire({
+			_items[target.item].message,
+			e->globalPos(),
+			target.link ? target.link->url() : QString(),
+		});
 	}
 }
 

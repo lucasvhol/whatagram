@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui/wa_markup.h"
 
+#include "ui/widgets/fields/input_field.h"
+
 #include <QtCore/QRegularExpression>
 
 namespace Ui::Telezap {
@@ -102,7 +104,9 @@ Parsed Parse(const QString &raw, bool withLinks) {
 			for (auto k = 0; k != 3; ++k) {
 				removed[i + k] = removed[close + k] = true;
 			}
-			result.spans.push_back({ int(i + 3), int(close), EntityType::Code });
+			// Several lines: a code block (tdesktop's pre); else inline.
+			const auto block = raw.mid(i + 3, close - i - 3).contains(u'\n');
+			result.spans.push_back({ int(i + 3), int(close), block ? EntityType::Pre : EntityType::Code });
 		}
 		i = raw.indexOf(u"```"_q, close + 3);
 	}
@@ -138,6 +142,11 @@ Parsed Parse(const QString &raw, bool withLinks) {
 	return result;
 }
 
+} // namespace
+
+namespace {
+void ApplyQuotes(TextWithEntities &text);
+void ApplyPhones(TextWithEntities &text);
 } // namespace
 
 TextWithEntities WhatsAppMarkup(const QString &raw, const MentionResolver &mentions) {
@@ -188,14 +197,220 @@ TextWithEntities WhatsAppMarkup(const QString &raw, const MentionResolver &menti
 	for (auto &entity : replaced) {
 		result.entities.push_back(std::move(entity));
 	}
+	ApplyQuotes(result);
+	ApplyPhones(result);
 	std::stable_sort(result.entities.begin(), result.entities.end(), [](const EntityInText &a, const EntityInText &b) {
 		return a.offset() < b.offset();
 	});
 	return result;
 }
 
+namespace {
+
+// Removes [offset, offset + length) from the text, moving the entities.
+void RemoveRange(TextWithEntities &text, int offset, int length) {
+	text.text.remove(offset, length);
+	for (auto &entity : text.entities) {
+		const auto from = entity.offset();
+		const auto till = from + entity.length();
+		const auto newFrom = (from >= offset + length) ? (from - length) : std::min(from, offset);
+		const auto newTill = (till >= offset + length) ? (till - length) : std::min(till, offset);
+		entity = EntityInText(entity.type(), newFrom, std::max(newTill - newFrom, 0), entity.data());
+	}
+}
+
+// WhatsApp's quotes: lines starting with "> ", shown as a blockquote.
+void ApplyQuotes(TextWithEntities &text) {
+	auto quotes = std::vector<std::pair<int, int>>(); // [from, till)
+	auto lineStart = 0;
+	while (lineStart <= int(text.text.size())) {
+		if (text.text.mid(lineStart, 2) == u"> "_q) {
+			RemoveRange(text, lineStart, 2);
+			auto lineEnd = int(text.text.indexOf(u'\n', lineStart));
+			if (lineEnd < 0) {
+				lineEnd = int(text.text.size());
+			}
+			if (!quotes.empty() && quotes.back().second + 1 == lineStart) {
+				quotes.back().second = lineEnd;
+			} else {
+				quotes.push_back({ lineStart, lineEnd });
+			}
+		}
+		const auto next = int(text.text.indexOf(u'\n', lineStart));
+		if (next < 0) {
+			break;
+		}
+		lineStart = next + 1;
+	}
+	for (const auto &[from, till] : quotes) {
+		if (till > from) {
+			text.entities.push_back(EntityInText(EntityType::Blockquote, from, till - from));
+		}
+	}
+}
+
+// Phone numbers (8 to 15 digits, optionally +, spaces, dashes, brackets),
+// not inside other entities.
+void ApplyPhones(TextWithEntities &text) {
+	static const auto re = QRegularExpression(
+		u"(?<![\\w+])\\+?\\d[\\d \\-().]{5,}\\d(?!\\w)"_q);
+	static const auto nonDigit = QRegularExpression(u"\\D"_q);
+	auto it = re.globalMatch(text.text);
+	auto found = std::vector<EntityInText>();
+	while (it.hasNext()) {
+		const auto match = it.next();
+		auto digits = match.captured(0);
+		digits.remove(nonDigit);
+		if (digits.size() < 8 || digits.size() > 15) {
+			continue;
+		}
+		const auto from = int(match.capturedStart(0));
+		const auto till = int(match.capturedEnd(0));
+		const auto overlaps = ranges::any_of(text.entities, [&](const EntityInText &e) {
+			return e.offset() < till && e.offset() + e.length() > from;
+		});
+		if (!overlaps) {
+			found.push_back(EntityInText(EntityType::CustomUrl, from, till - from, kPhoneScheme + digits));
+		}
+	}
+	for (auto &entity : found) {
+		text.entities.push_back(std::move(entity));
+	}
+}
+
+} // namespace
+
+QString WhatsAppFromTags(const TextWithTags &text) {
+	const auto &s = text.text;
+	const auto n = int(s.size());
+	enum Format : uint8_t {
+		Pre = 1,
+		Code = 2,
+		Bold = 4,
+		Italic = 8,
+		Strike = 16,
+		Quote = 32,
+	};
+	auto formats = std::vector<uint8_t>(n, 0);
+	for (const auto &tag : text.tags) {
+		auto bits = uint8_t(0);
+		for (const auto &part : TextUtilities::SplitTags(tag.id)) {
+			if (part == Ui::InputField::kTagBold) bits |= Bold;
+			else if (part == Ui::InputField::kTagItalic) bits |= Italic;
+			else if (part == Ui::InputField::kTagStrikeOut) bits |= Strike;
+			else if (part == Ui::InputField::kTagCode) bits |= Code;
+			else if (part.startsWith(Ui::InputField::kTagPre)) bits |= Pre;
+			else if (part.startsWith(Ui::InputField::kTagBlockquote)) bits |= Quote;
+		}
+		for (auto i = std::max(tag.offset, 0); i < std::min(tag.offset + tag.length, n); ++i) {
+			formats[i] |= bits;
+		}
+	}
+	// Inline markers stay within a line and never touch spaces; code and
+	// pre take nothing else inside (WhatsApp shows them verbatim).
+	const auto inlineMask = uint8_t(Code | Bold | Italic | Strike);
+	for (auto i = 0; i != n; ++i) {
+		if (formats[i] & Pre) {
+			formats[i] = uint8_t(Pre | (formats[i] & Quote));
+		} else if (formats[i] & Code) {
+			formats[i] = uint8_t(Code | (formats[i] & Quote));
+		}
+		if (s[i] == u'\n' && !(formats[i] & Pre)) {
+			formats[i] &= uint8_t(~inlineMask);
+		}
+	}
+	// Spaces at the edges of a run stay outside its markers.
+	for (const auto bit : { Code, Bold, Italic, Strike }) {
+		auto i = 0;
+		while (i < n) {
+			if (!(formats[i] & bit)) {
+				++i;
+				continue;
+			}
+			auto j = i;
+			while (j < n && (formats[j] & bit)) {
+				++j;
+			}
+			auto a = i;
+			auto b = j;
+			while (a < b && s[a].isSpace()) {
+				formats[a++] &= uint8_t(~bit);
+			}
+			while (b > a && s[b - 1].isSpace()) {
+				formats[--b] &= uint8_t(~bit);
+			}
+			i = j;
+		}
+	}
+	const auto marker = [](uint8_t bit) {
+		switch (bit) {
+		case Pre: return u"```"_q;
+		case Code: return u"`"_q;
+		case Bold: return u"*"_q;
+		case Italic: return u"_"_q;
+		case Strike: return u"~"_q;
+		}
+		return QString();
+	};
+	const auto order = std::array<uint8_t, 5>{ Pre, Code, Bold, Italic, Strike };
+	auto result = QString();
+	auto open = std::vector<uint8_t>(); // the markers open, outermost first
+	auto atLineStart = true;
+	for (auto i = 0; i <= n; ++i) {
+		const auto want = (i < n) ? uint8_t(formats[i] & ~Quote) : uint8_t(0);
+		// Close down to the first open format no longer wanted.
+		auto keep = 0;
+		while (keep < int(open.size()) && (want & open[keep])) {
+			++keep;
+		}
+		for (auto k = int(open.size()) - 1; k >= keep; --k) {
+			result += marker(open[k]);
+		}
+		open.resize(keep);
+		if (i == n) {
+			break;
+		}
+		if (atLineStart && (formats[i] & Quote)) {
+			result += u"> "_q;
+		}
+		for (const auto bit : order) {
+			if ((want & bit) && !ranges::contains(open, bit)) {
+				result += marker(bit);
+				open.push_back(bit);
+			}
+		}
+		result += s[i];
+		atLineStart = (s[i] == u'\n');
+	}
+	return result;
+}
+
+TextWithTags TagsFromWhatsApp(const QString &raw) {
+	auto parsed = WhatsAppMarkup(raw);
+	ApplyQuotes(parsed);
+	auto formatting = EntitiesInText();
+	for (const auto &entity : parsed.entities) {
+		switch (entity.type()) {
+		case EntityType::Bold:
+		case EntityType::Italic:
+		case EntityType::StrikeOut:
+		case EntityType::Code:
+		case EntityType::Pre:
+		case EntityType::Blockquote:
+			formatting.push_back(entity);
+			break;
+		default:
+			break;
+		}
+	}
+	return { parsed.text, TextUtilities::ConvertEntitiesToTextTags(formatting) };
+}
+
 QString WhatsAppPlain(const QString &raw) {
-	return Parse(raw, true).text;
+	auto result = Parse(raw, true).text;
+	static const auto quote = QRegularExpression(u"(^|\n)> "_q);
+	result.replace(quote, u"\\1"_q);
+	return result;
 }
 
 } // namespace Ui::Telezap

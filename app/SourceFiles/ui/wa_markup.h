@@ -13,6 +13,8 @@ namespace Ui::Telezap {
 
 // Mentions link here; the chat view opens the chat instead of a browser.
 inline constexpr auto kMentionScheme = QLatin1String("telezap-chat://");
+// Phone numbers in text link here (WhatsApp: tap a number to chat).
+inline constexpr auto kPhoneScheme = QLatin1String("telezap-phone://");
 
 // Maps the digits after '@' to a display name (empty: leave as typed)
 // and the JID to open.
@@ -28,5 +30,11 @@ using MentionResolver = std::function<MentionTarget(const QString &digits)>;
 
 // The text without the formatting markers (chat list, notifications).
 [[nodiscard]] QString WhatsAppPlain(const QString &raw);
+
+// The message field's formatting (lib_ui tags: bold, italic, strike,
+// code, pre, quote) as WhatsApp markup, and back (to edit a message or
+// restore a draft).
+[[nodiscard]] QString WhatsAppFromTags(const TextWithTags &text);
+[[nodiscard]] TextWithTags TagsFromWhatsApp(const QString &raw);
 
 } // namespace Ui::Telezap

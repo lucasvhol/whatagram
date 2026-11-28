@@ -150,7 +150,21 @@ msgDateSpace: 12px;
 msgDateDelta: point(2px, 5px);
 msgNameFont: semiboldFont;
 msgNameStyle: semiboldTextStyle;
-msgTextStyle: defaultTextStyle;
+// tdesktop's messageQuoteStyle: a bar on the left over a tinted box.
+msgQuoteStyle: QuoteStyle(defaultQuoteStyle) {
+	padding: margins(10px, 2px, 10px, 2px);
+	verticalSkip: 4px;
+	outline: 3px;
+	radius: 5px;
+}
+msgPreStyle: QuoteStyle(msgQuoteStyle) {
+	padding: margins(10px, 4px, 10px, 4px);
+	scrollable: true;
+}
+msgTextStyle: TextStyle(defaultTextStyle) {
+	blockquote: msgQuoteStyle;
+	pre: msgPreStyle;
+}
 msgServiceFont: semiboldFont;
 msgServicePadding: margins(12px, 3px, 12px, 4px);
 msgServiceMargin: margins(10px, 10px, 10px, 2px);
@@ -355,6 +369,16 @@ menuIconArchive: icon {{ "menu/archive", menuIconFg }};
 menuIconUnarchive: icon {{ "menu/unarchive", menuIconFg }};
 menuIconMarkRead: icon {{ "menu/read", menuIconFg }};
 dialogsArchiveUserpic: icon {{ "archive_userpic", historyPeerUserpicFg }};
+// tdesktop's chat type and mute marks around a chat's name.
+dialogsChatIcon: icon {{ "dialogs/dialogs_chat", dialogsChatIconFg }};
+dialogsChatIconOver: icon {{ "dialogs/dialogs_chat", dialogsChatIconFgOver }};
+dialogsChatIconActive: icon {{ "dialogs/dialogs_chat", dialogsChatIconFgActive }};
+dialogsChatIconTop: 1px;
+dialogsChatIconSkip: 4px;
+dialogsMuteIcon: icon {{ "volume_mute", dialogsUnreadBgMuted }};
+dialogsMuteIconOver: icon {{ "volume_mute", dialogsUnreadBgMutedOver }};
+dialogsMuteIconActive: icon {{ "volume_mute", dialogsUnreadBgMutedActive }};
+dialogsMuteIconSkip: 4px;
 dialogsBack: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 54px;

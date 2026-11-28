@@ -168,6 +168,15 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_history->infoRequests() | rpl::on_next([=](QString chat) {
 		showInfo(chat);
 	}, lifetime());
+	_history->phoneRequests() | rpl::on_next([=](QString digits) {
+		// WhatsApp: a number in a message opens a chat with it.
+		const auto jid = digits + u"@s.whatsapp.net"_q;
+		if (_core->chat(jid)) {
+			openChat(jid);
+		} else {
+			showNewChat()->setQuery(u"+"_q + digits);
+		}
+	}, lifetime());
 	_history->callRequests() | rpl::on_next([=](QString chat) {
 		if (_callPanel && !_callPanel->isHidden()) {
 			_callPanel->showNormal();

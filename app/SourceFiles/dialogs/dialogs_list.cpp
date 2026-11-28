@@ -322,13 +322,25 @@ void List::paintRow(
 		icon->paint(p, nameRight, top + st::dialogsNameTop, w);
 	}
 
-	// Name.
+	// Name: a group icon before it, a mute icon after it (tdesktop).
+	auto nameLeft = left;
+	if (chat.kind == 1) {
+		const auto &icon = active
+			? st::dialogsChatIconActive
+			: over
+			? st::dialogsChatIconOver
+			: st::dialogsChatIcon;
+		icon.paint(p, nameLeft, top + st::dialogsNameTop + st::dialogsChatIconTop, w);
+		nameLeft += icon.width() + st::dialogsChatIconSkip;
+	}
+	const auto shownName = st::dialogsNameFont->elided(title, std::max(nameRight - nameLeft, 0));
 	p.setFont(st::dialogsNameFont);
 	p.setPen(active ? st::dialogsNameFgActive : over ? st::dialogsNameFgOver : st::dialogsNameFg);
 	p.drawText(
-		left,
+		nameLeft,
 		top + st::dialogsNameTop + st::dialogsNameFont->ascent,
-		st::dialogsNameFont->elided(title, std::max(nameRight - left, 0)));
+		shownName);
+
 
 	// Unread badge (bottom right).
 	auto textRight = right;
@@ -357,6 +369,17 @@ void List::paintRow(
 		const auto &icon = active ? st::dialogsPinnedIconActive : st::dialogsPinnedIcon;
 		icon.paint(p, right - icon.width(), top + st::dialogsTextTop, w);
 		textRight = right - icon.width() - st::dialogsUnreadPadding;
+	}
+	if (chat.muted) {
+		// WhatsApp: a muted speaker before the badge.
+		const auto &icon = active
+			? st::dialogsMuteIconActive
+			: over
+			? st::dialogsMuteIconOver
+			: st::dialogsMuteIcon;
+		const auto x = textRight - icon.width() - ((textRight == right) ? 0 : st::dialogsMuteIconSkip);
+		icon.paint(p, x, top + st::dialogsTextTop + (st::dialogsDateFont->height - icon.height()) / 2, w);
+		textRight = x - st::dialogsUnreadPadding;
 	}
 
 	// Last message preview.

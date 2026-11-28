@@ -74,6 +74,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> infoRequests() const;
 	// The call button in the top bar (private chats).
 	[[nodiscard]] rpl::producer<QString> callRequests() const;
+	// A phone number clicked in a message: its digits.
+	[[nodiscard]] rpl::producer<QString> phoneRequests() const;
 	// An @mention was clicked: open that chat.
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
 	// Forward several messages: (chat, ids in chat order).
@@ -218,6 +220,8 @@ private:
 	rpl::event_stream<Bridge::Message> _viewRequests;
 	rpl::event_stream<QString> _infoRequests;
 	rpl::event_stream<QString> _callRequests;
+	rpl::event_stream<QString> _phoneRequests;
+	QString _menuLink; // the link right-clicked for the message menu
 	rpl::event_stream<QString> _chatRequests;
 	rpl::event_stream<std::pair<QString, QStringList>> _forwardManyRequests;
 	// Multi-select: tdesktop's bar over the chat header.

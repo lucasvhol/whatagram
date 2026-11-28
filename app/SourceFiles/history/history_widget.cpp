@@ -8,6 +8,8 @@
 #include "media/player_bar.h"
 #include "window/poll_box.h"
 #include "history/chat_search_bar.h"
+#include "ui/wa_markup.h"
+#include "ui/basic_click_handlers.h"
 #include "window/settings_box.h"
 #include "window/message_info_box.h"
 #include "history/emoji_panel.h"
@@ -259,6 +261,52 @@ private:
 
 // tdesktop's "to down" button: a round arrow above the compose area with
 // the count of new messages below.
+// tdesktop's send button: the arrow and the microphone swap with a
+// quick scale and fade as the field fills or empties.
+class SendIconButton final : public Ui::IconButton {
+public:
+	SendIconButton(QWidget *parent, const style::IconButton &st)
+	: IconButton(parent, st)
+	, _st(st) {
+	}
+
+	void setRecord(bool record) {
+		if (_record != record) {
+			_record = record;
+			_animation.start([=] { update(); }, record ? 0. : 1., record ? 1. : 0., 160);
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		paintRipple(p, _st.rippleAreaPosition, nullptr);
+		const auto over = isOver() || isDown();
+		const auto progress = _animation.value(_record ? 1. : 0.);
+		paintIcon(p, over ? _st.iconOver : _st.icon, 1. - progress);
+		paintIcon(p, over ? st::historyRecordIconOver : st::historyRecordIcon, progress);
+	}
+
+private:
+	void paintIcon(QPainter &p, const style::icon &icon, double shown) {
+		if (shown <= 0.) {
+			return;
+		}
+		auto hq = PainterHighQualityEnabler(p);
+		p.save();
+		p.setOpacity(shown);
+		const auto scale = 0.6 + 0.4 * shown;
+		p.translate(width() / 2., height() / 2.);
+		p.scale(scale, scale);
+		icon.paint(p, -icon.width() / 2, -icon.height() / 2, width());
+		p.restore();
+	}
+
+	const style::IconButton &_st;
+	Ui::Animations::Simple _animation;
+	bool _record = false;
+};
+
 class ToDownButton final : public Ui::AbstractButton {
 public:
 	ToDownButton(QWidget *parent, Fn<int()> unread)
@@ -315,7 +363,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	st::historyComposeField,
 	Ui::InputField::Mode::MultiLine,
 	rpl::single(u"Write a message..."_q))
-, _sendButton(this, st::historySend)
+, _sendButton(object_ptr<SendIconButton>(this, st::historySend))
 , _emojiButton(object_ptr<EmojiToggle>(this, st::historyEmoji))
 , _infoButton(this, st::historyTopBarInfo)
 , _searchButton(this, st::historyTopBarSearch)
@@ -462,6 +510,22 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			cancelReplyOrEdit();
 		}
 	}, lifetime());
+	// tdesktop's formatting (Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+Shift+M,
+	// Ctrl+Shift+., and the Formatting menu), limited to what WhatsApp
+	// shows; sent as WhatsApp's *bold*, _italic_, ~strike~ and code.
+	_field->setMarkdownReplacesEnabled(rpl::single(Ui::MarkdownEnabledState{
+		Ui::MarkdownEnabled{
+			.tagsSubset = {
+				Ui::InputField::kTagBold,
+				Ui::InputField::kTagItalic,
+				Ui::InputField::kTagStrikeOut,
+				Ui::InputField::kTagCode,
+				Ui::InputField::kTagPre,
+				Ui::InputField::kTagBlockquote,
+			},
+			.typedTags = false,
+		},
+	}));
 	const auto applySubmit = [=] {
 		_field->setSubmitSettings(Window::SendWithEnter()
 			? Ui::InputField::SubmitSettings::Enter
@@ -687,7 +751,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 }
 
 void Widget::debugType(const QString &text) {
-	_field->setText(text);
+	_field->setTextWithTags(Ui::Telezap::TagsFromWhatsApp(text));
 	auto cursor = _field->textCursor();
 	cursor.movePosition(QTextCursor::End);
 	_field->setTextCursor(cursor);
@@ -1048,6 +1112,10 @@ void Widget::toDownClicked() {
 	markReadIfVisible();
 }
 
+rpl::producer<QString> Widget::phoneRequests() const {
+	return _phoneRequests.events();
+}
+
 rpl::producer<QString> Widget::callRequests() const {
 	return _callRequests.events();
 }
@@ -1081,7 +1149,14 @@ rpl::producer<std::pair<QString, QString>> Widget::forwardRequests() const {
 
 void Widget::setupInner() {
 	_inner->contextRequests() | rpl::on_next([=](ContextRequest request) {
+		_menuLink = request.link;
 		showMessageMenu(request.message, request.globalPosition);
+	}, _inner->lifetime());
+	_inner->phoneClicks() | rpl::on_next([=](QString digits) {
+		_phoneRequests.fire_copy(digits);
+	}, _inner->lifetime());
+	_inner->autoScrollRequests() | rpl::on_next([=](int delta) {
+		_scroll->scrollToY(_scroll->scrollTop() + delta);
 	}, _inner->lifetime());
 	_inner->reactionClicks() | rpl::on_next([=](ReactionClick click) {
 		// Clicking our own reaction removes it; another one sets it.
@@ -1152,6 +1227,26 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 	const auto pending = (message.fromMe && message.status <= Bridge::Status::Pending);
 	const auto failed = (message.fromMe && message.status == Bridge::Status::Failed);
 	const auto age = QDateTime::currentSecsSinceEpoch() - message.ts;
+	// Right click on a link: open or copy it first (tdesktop).
+	if (const auto link = std::exchange(_menuLink, QString()); !link.isEmpty()) {
+		if (link.startsWith(Ui::Telezap::kPhoneScheme)) {
+			const auto digits = link.mid(Ui::Telezap::kPhoneScheme.size());
+			_menu->addAction(u"Message +"_q + digits, [=] {
+				_phoneRequests.fire_copy(digits);
+			}, &st::menuIconChats);
+			_menu->addAction(u"Copy Phone Number"_q, [=] {
+				QGuiApplication::clipboard()->setText(u"+"_q + digits);
+			}, &st::menuIconCopy);
+		} else if (!link.startsWith(Ui::Telezap::kMentionScheme)) {
+			_menu->addAction(u"Open Link"_q, [=] {
+				UrlClickHandler::Open(link);
+			}, &st::menuIconLink);
+			_menu->addAction(u"Copy Link"_q, [=] {
+				QGuiApplication::clipboard()->setText(link.startsWith(u"mailto:"_q) ? link.mid(7) : link);
+			}, &st::menuIconCopy);
+		}
+		_menu->addSeparator();
+	}
 	if (failed) {
 		_menu->addAction(u"Retry"_q, [=] {
 			_core->retry(chat, id);
@@ -1405,7 +1500,7 @@ void Widget::startReply(const Bridge::Message &message) {
 
 void Widget::startEdit(const Bridge::Message &message) {
 	setBar(true, message.id, u"Edit message"_q, message.text);
-	_field->setText(message.text);
+	_field->setTextWithTags(Ui::Telezap::TagsFromWhatsApp(message.text));
 	_field->setFocus();
 	auto cursor = _field->textCursor();
 	cursor.movePosition(QTextCursor::End);
@@ -1436,9 +1531,7 @@ bool Widget::recordMode() const {
 
 void Widget::updateSendButton() {
 	const auto record = !_recorded && !_recordLocked && (recordMode() || _recording);
-	_sendButton->setIconOverride(
-		record ? &st::historyRecordIcon : nullptr,
-		record ? &st::historyRecordIconOver : nullptr);
+	static_cast<SendIconButton*>(_sendButton.data())->setRecord(record);
 }
 
 void Widget::startRecording() {
@@ -2050,7 +2143,7 @@ void Widget::saveDraft() {
 	if (_chat.isEmpty() || !_editing.isEmpty()) {
 		return;
 	}
-	_core->setDraft(_chat, _field->getLastText(), _replyTo);
+	_core->setDraft(_chat, Ui::Telezap::WhatsAppFromTags(_field->getTextWithTags()), _replyTo);
 }
 
 void Widget::loadDraft() {
@@ -2062,7 +2155,7 @@ void Widget::loadDraft() {
 		}
 	}
 	if (!draft.text.isEmpty()) {
-		_field->setText(draft.text);
+		_field->setTextWithTags(Ui::Telezap::TagsFromWhatsApp(draft.text));
 		auto cursor = _field->textCursor();
 		cursor.movePosition(QTextCursor::End);
 		_field->setTextCursor(cursor);
@@ -2366,7 +2459,7 @@ void Widget::send() {
 		}
 		return;
 	}
-	const auto text = _field->getLastText().trimmed();
+	const auto text = Ui::Telezap::WhatsAppFromTags(_field->getTextWithTags()).trimmed();
 	if (text.isEmpty() || _chat.isEmpty()) {
 		return;
 	}

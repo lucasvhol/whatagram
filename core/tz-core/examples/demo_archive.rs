@@ -111,6 +111,10 @@ fn main() -> anyhow::Result<()> {
             (false, 3800, kind::TEXT, "Emoji \u{1F389}\u{1F44D}\u{1F3FD} \u{2764}\u{FE0F} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{1F1E7}\u{1F1F7} and a lone \u{2764}"),
             (false, 3700, kind::TEXT, "\u{1F602}"),
             (true, 3000, kind::TEXT, "This is a longer message to show how bubbles wrap across several lines when the text is wider than the maximum bubble width, with the time placed after the last line."),
+            (false, 10, kind::TEXT, "> The engine might compose elaborate pieces of music
+Quoting my notes. Call me on +1 555 000 0007 or visit www.example.org.
+```let n = 7;
+print(bernoulli(n))```"),
             (true, 120, kind::TEXT, "Sent"),
             (true, 60, kind::TEXT, "Delivered"),
             (true, 30, kind::TEXT, "Read ✓"),

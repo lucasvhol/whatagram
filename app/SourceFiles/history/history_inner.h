@@ -20,6 +20,7 @@ namespace History {
 struct ContextRequest {
 	Bridge::Message message;
 	QPoint globalPosition;
+	QString link; // the link under the cursor, if any
 };
 
 struct ReactionClick {
@@ -42,6 +43,10 @@ public:
 	[[nodiscard]] rpl::producer<std::pair<QString, int>> pollClicks() const;
 	// Click on an @mention: the mentioned JID.
 	[[nodiscard]] rpl::producer<QString> chatClicks() const;
+	// Click on a phone number in a message: its digits.
+	[[nodiscard]] rpl::producer<QString> phoneClicks() const;
+	// While a selection is dragged near an edge: scroll by this much.
+	[[nodiscard]] rpl::producer<int> autoScrollRequests() const;
 	// Resolves "@digits" in message text to a name and chat.
 	void setMentionResolver(Ui::Telezap::MentionResolver resolver);
 	// Click on a photo, video or file: the message id.
@@ -235,6 +240,26 @@ private:
 	bool _textDragging = false;
 	QPoint _pressPoint;
 	rpl::event_stream<> _selectionChanges;
+	// Dragging from one message to another selects whole messages
+	// (tdesktop); near the edges the list scrolls along.
+	void updateDrag(QPoint point);
+	void autoScrollTick();
+	bool _dragMessages = false;
+	QTimer _autoScrollTimer;
+	rpl::event_stream<int> _autoScrollRequests;
+	// A third click after a double click selects the paragraph.
+	crl::time _doubleClickAt = 0;
+	QPoint _doubleClickPoint;
+	rpl::event_stream<QString> _phoneClicks;
+	// Quotes and code blocks in text, tinted for in / out bubbles.
+	mutable Ui::Text::QuotePaintCache _quoteIn;
+	mutable Ui::Text::QuotePaintCache _quoteOut;
+	mutable Ui::Text::QuotePaintCache _preIn;
+	mutable Ui::Text::QuotePaintCache _preOut;
+	// Messages that just arrived fade and slide in.
+	std::map<QString, crl::time> _appearing;
+	Ui::Animations::Basic _appearAnimation;
+	[[nodiscard]] double appearProgress(const QString &id) const;
 	// Running downloads: message id -> fraction 0..1 (0 until known).
 	std::map<QString, double> _progress;
 	// tdesktop's round download control over media: an arrow to start,
