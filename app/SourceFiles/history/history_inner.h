@@ -202,6 +202,9 @@ private:
 	void paintFile(QPainter &p, const Item &item, QRect bubble) const;
 	void paintCard(QPainter &p, const Item &item, QRect bubble) const;
 	void paintCall(QPainter &p, const Item &item, QRect bubble) const;
+	// The bubble sits on the right (ours, in WhatsApp's layout).
+	[[nodiscard]] bool onRight(const Item &item) const;
+	bool _allLeft = false;
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;
 	[[nodiscard]] int webPageHeight(const Item &item, int width) const;

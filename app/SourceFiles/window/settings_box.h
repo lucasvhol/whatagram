@@ -50,6 +50,8 @@ enum class ArchivePlace {
 	TopButton, // a small button next to the search field
 };
 [[nodiscard]] ArchivePlace ArchiveDisplay();
+// Telegram's layout: every message on the left (else ours on the right).
+[[nodiscard]] bool MessagesOnLeft();
 void SetArchiveDisplay(ArchivePlace place);
 // Fires when one of the above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();

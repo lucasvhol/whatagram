@@ -330,6 +330,8 @@ historyBubbleTailInLeft: icon {{ "bubble_tail", msgInBg }};
 historyBubbleTailOutRight: icon {{ "bubble_tail-flip_horizontal", msgOutBg }};
 historyBubbleTailInLeftShadow: icon {{ "bubble_tail", msgInShadow }};
 historyBubbleTailOutRightShadow: icon {{ "bubble_tail-flip_horizontal", msgOutShadow }};
+historyBubbleTailOutLeft: icon {{ "bubble_tail", msgOutBg }};
+historyBubbleTailOutLeftShadow: icon {{ "bubble_tail", msgOutShadow }};
 
 // ---- compose area (tdesktop chat_helpers.style)
 

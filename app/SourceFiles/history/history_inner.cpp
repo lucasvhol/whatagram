@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/history_inner.h"
+#include "window/settings_box.h"
 
 #include <QtGui/QCursor>
 #include <QtGui/QGuiApplication>
@@ -99,6 +100,13 @@ Inner::Inner(QWidget *parent, bool group)
 : RpWidget(parent)
 , _group(group) {
 	setMouseTracking(true);
+	_allLeft = Window::MessagesOnLeft();
+	Window::SettingsChanges() | rpl::on_next([=] {
+		if (const auto left = Window::MessagesOnLeft(); left != _allLeft) {
+			_allLeft = left;
+			update();
+		}
+	}, lifetime());
 	_autoScrollTimer.setInterval(16);
 	connect(&_autoScrollTimer, &QTimer::timeout, [=] { autoScrollTick(); });
 	_appearAnimation.init([=](crl::time now) {
@@ -850,10 +858,14 @@ int Inner::resizeGetHeight(int newWidth) {
 	return std::max(content, _minHeight);
 }
 
+bool Inner::onRight(const Item &item) const {
+	return item.message.fromMe && !_allLeft;
+}
+
 QRect Inner::bubbleRect(const Item &item) const {
 	// In groups, incoming bubbles leave room for the sender's photo.
 	const auto photoSkip = (_group && !item.message.fromMe) ? st::msgPhotoSkip : 0;
-	const auto left = item.message.fromMe
+	const auto left = onRight(item)
 		? (width() - st::msgMargin.left() - item.bubbleWidth)
 		: (st::msgMargin.left() + photoSkip);
 	return QRect(left, item.top + item.bubbleTop, item.bubbleWidth, item.bubbleHeight);
@@ -1132,10 +1144,12 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	// Media to the bubble's bottom edge: no tail, rounded (tdesktop).
 	const auto tail = !item.attachedBottom && !(item.bleed && item.mediaAtBottom);
 	const auto tailSide = item.attachedBottom ? small : large;
-	const auto tl = (!out && item.attachedTop) ? small : large;
-	const auto tr = (out && item.attachedTop) ? small : large;
-	const auto bl = !out ? (tail ? 0. : tailSide) : large;
-	const auto br = out ? (tail ? 0. : tailSide) : large;
+	// The tail and the joined corners follow the side, the colors whose.
+	const auto rightSide = onRight(item);
+	const auto tl = (!rightSide && item.attachedTop) ? small : large;
+	const auto tr = (rightSide && item.attachedTop) ? small : large;
+	const auto bl = !rightSide ? (tail ? 0. : tailSide) : large;
+	const auto br = rightSide ? (tail ? 0. : tailSide) : large;
 	const auto highlight = [&] {
 		if (item.message.id != _highlighted) {
 			return 0.;
@@ -1157,7 +1171,12 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 		p.drawPath(BubblePath(QRectF(rect), tl, tr, br, bl));
 	}
 	if (tail && !bubbleless) {
-		if (out) {
+		if (out && !rightSide) {
+			const auto &shadow = st::historyBubbleTailOutLeftShadow;
+			const auto &icon = st::historyBubbleTailOutLeft;
+			shadow.paint(p, rect.left() - icon.width(), rect.bottom() + 1 + st::msgShadow - icon.height(), width());
+			icon.paint(p, rect.left() - icon.width(), rect.bottom() + 1 - icon.height(), width());
+		} else if (out) {
 			const auto &shadow = st::historyBubbleTailOutRightShadow;
 			const auto &icon = st::historyBubbleTailOutRight;
 			shadow.paint(p, rect.right() + 1, rect.bottom() + 1 + st::msgShadow - icon.height(), width());

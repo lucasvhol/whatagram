@@ -114,6 +114,10 @@ ArchivePlace ArchiveDisplay() {
 		: ArchivePlace::List;
 }
 
+bool MessagesOnLeft() {
+	return Settings().value(u"chats/all_left"_q, false).toBool();
+}
+
 void SetArchiveDisplay(ArchivePlace place) {
 	auto settings = Settings();
 	settings.setValue(u"dialogs/archive"_q, int(place));
@@ -846,6 +850,14 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		});
 	} break;
 	case Page::Chats: {
+		raw->addHeader(u"Message layout"_q);
+		raw->addRadio(u"WhatsApp: yours on the right"_q, [] { return !MessagesOnLeft(); }, [] {
+			SetBool(u"chats/all_left"_q, false);
+		});
+		raw->addRadio(u"Telegram: all on the left"_q, [] { return MessagesOnLeft(); }, [] {
+			SetBool(u"chats/all_left"_q, true);
+		});
+		raw->addDivider();
 		raw->addHeader(u"Sending"_q);
 		raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
 			SetBool(u"chats/send_enter"_q, true);
