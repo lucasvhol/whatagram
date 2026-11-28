@@ -741,6 +741,12 @@ void MainWindow::setupShortcuts() {
 	add(QKeySequence(u"F1"_q), [=] { showShortcuts(); });
 }
 
+void MainWindow::debugSettingsClick(int y) {
+	if (_debugSettings) {
+		_debugSettings->debugClick(y);
+	}
+}
+
 void MainWindow::debugSettingsPage(int page) {
 	if (_debugSettings) {
 		_debugSettings->debugPage(page);

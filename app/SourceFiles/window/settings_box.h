@@ -56,6 +56,8 @@ public:
 
 	// Screenshots: 0 main, 1 notifications, 2 chats, 3 data, 4 appearance.
 	void debugPage(int page);
+	// Screenshots: a real click at this height of the page.
+	void debugClick(int y);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;

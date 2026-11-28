@@ -284,6 +284,10 @@ int main(int argc, char *argv[]) {
 	if (args.contains(u"--night"_q)) {
 		Window::Theme::SetNightMode(true);
 	}
+	if (const auto i = args.indexOf(u"--settings-click"_q); i >= 0 && i + 1 < args.size()) {
+		const auto y = args[i + 1].toInt();
+		QTimer::singleShot(1700, &window, [&window, y] { window.debugSettingsClick(y); });
+	}
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showMainMenu(); });
 	}

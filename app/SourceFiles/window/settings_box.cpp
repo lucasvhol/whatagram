@@ -457,7 +457,13 @@ protected:
 		if (const auto pressed = std::exchange(_pressedTile, { -1, -1 }); pressed.first >= 0) {
 			if (tileAt(e->pos()) == pressed) {
 				const auto choose = _entries[pressed.first].tiles[pressed.second].choose;
-				QTimer::singleShot(0, this, [=] { choose(); update(); });
+				const auto weak = QPointer<SettingsPage>(this);
+				QTimer::singleShot(0, this, [=] {
+					choose();
+					if (weak) {
+						weak->update();
+					}
+				});
 			}
 			return;
 		}
@@ -483,7 +489,15 @@ protected:
 			// After the release finishes: the callback may replace us.
 			const auto click = entry.click;
 			if (click) {
-				QTimer::singleShot(0, this, [=] { click(); update(); });
+				// The click may replace this page (a sub-page): touch
+				// nothing of it afterwards.
+				const auto weak = QPointer<SettingsPage>(this);
+				QTimer::singleShot(0, this, [=] {
+					click();
+					if (weak) {
+						weak->update();
+					}
+				});
 			}
 		}
 	}
@@ -1072,6 +1086,18 @@ QString SettingsBox::pageTitle() const {
 		: (c == u"groupadd"_q) ? u"Groups"_q
 		: (c == u"readreceipts"_q) ? u"Read Receipts"_q
 		: u"Default Message Timer"_q;
+}
+
+void SettingsBox::debugClick(int y) {
+	if (!_content) {
+		return;
+	}
+	const auto point = QPointF(100, y);
+	const auto global = QPointF(_content->mapToGlobal(point.toPoint()));
+	auto press = QMouseEvent(QEvent::MouseButtonPress, point, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+	QCoreApplication::sendEvent(_content.data(), &press);
+	auto release = QMouseEvent(QEvent::MouseButtonRelease, point, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+	QCoreApplication::sendEvent(_content.data(), &release);
 }
 
 void SettingsBox::debugPage(int page) {

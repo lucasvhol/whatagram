@@ -66,6 +66,7 @@ public:
 	void debugCall(const QString &state);
 	void debugCallShot(const QString &path);
 	void debugSettingsPage(int page);
+	void debugSettingsClick(int y);
 	void setupShortcuts();
 	void showPrivacy();
 	void debugInfoAction(const QString &name);
