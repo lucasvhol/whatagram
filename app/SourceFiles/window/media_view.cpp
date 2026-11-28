@@ -85,6 +85,7 @@ MediaView::MediaView(
 	raise();
 	setFocus();
 	showIndex(_index);
+	_shownAnimation.start([=] { update(); }, 0., 1., 200, anim::easeOutCirc);
 }
 
 MediaView::~MediaView() {
@@ -312,10 +313,24 @@ void MediaView::resizeEvent(QResizeEvent *e) {
 
 void MediaView::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
+	const auto shown = _shownAnimation.value(_closing ? 0. : 1.);
+	p.setOpacity(shown);
 	p.fillRect(rect(), st::mediaViewBg);
 	if (!_image.isNull()) {
 		auto hq = PainterHighQualityEnabler(p);
-		p.drawImage(imageRect(), _image);
+		if (shown < 1.) {
+			// Grows into place while it fades in (and back out).
+			const auto center = QRectF(imageRect()).center();
+			const auto scale = 0.9 + 0.1 * shown;
+			p.save();
+			p.translate(center);
+			p.scale(scale, scale);
+			p.translate(-center);
+			p.drawImage(imageRect(), _image);
+			p.restore();
+		} else {
+			p.drawImage(imageRect(), _image);
+		}
 	} else if (_loading) {
 		const auto r = fitRect();
 		if (!_thumbnail.isNull()) {
@@ -669,6 +684,10 @@ void MediaView::save() {
 }
 
 void MediaView::close() {
+	if (_closing) {
+		return;
+	}
+	_closing = true;
 	if (_player) {
 		_player->stop();
 	}
@@ -676,8 +695,19 @@ void MediaView::close() {
 		window()->showNormal();
 		_madeFullscreen = false;
 	}
-	hide();
-	deleteLater();
+	setAttribute(Qt::WA_TransparentForMouseEvents);
+	// Controls go at once; the picture and the dimming fade out.
+	for (const auto child : findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
+		child->hide();
+	}
+	const auto from = _shownAnimation.value(1.);
+	_shownAnimation.start([=] {
+		update();
+		if (!_shownAnimation.animating()) {
+			hide();
+			deleteLater();
+		}
+	}, from, 0., 160);
 }
 
 } // namespace Window

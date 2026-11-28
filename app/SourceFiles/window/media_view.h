@@ -13,6 +13,7 @@
 
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
 #include "base/object_ptr.h"
 
 #include <QtCore/QBuffer>
@@ -104,6 +105,9 @@ private:
 	QAudioOutput *_audio = nullptr;
 	QPointer<QVideoWidget> _video;
 	double _speed = 1.;
+	// tdesktop's viewer opens and closes with a quick fade and zoom.
+	Ui::Animations::Simple _shownAnimation;
+	bool _closing = false;
 	bool _madeFullscreen = false;
 	object_ptr<Ui::IconButton> _closeButton;
 	object_ptr<Ui::IconButton> _saveButton;
