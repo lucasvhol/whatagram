@@ -81,7 +81,15 @@ pub enum Event {
     /// Details for the chat info panel: a contact's "about", or a group's
     /// description and members (`(jid, role)`; role 0 member, 1 admin,
     /// 2 owner).
-    ChatInfo { chat: String, about: String, members: Vec<(String, i64)> },
+    /// Groups: `my_role` as members' (-1: we are not a member or it is
+    /// unknown) and `settings`, `group_setting` bits.
+    ChatInfo { chat: String, about: String, members: Vec<(String, i64)>, my_role: i64, settings: i64, me: String },
+    /// Open this chat (a group we just created or joined).
+    OpenChat { chat: String },
+    /// A group's link to join it.
+    InviteLink { chat: String, link: String },
+    /// A group's subject, members or settings changed: refetch its details.
+    GroupChanged { chat: String },
     /// A media download moved on: `done` of `total` bytes. `done < 0`: it
     /// ended without the file (cancelled or failed).
     MediaProgress { chat: String, id: String, done: i64, total: i64 },
@@ -146,6 +154,8 @@ pub enum Command {
     CheckNumber { phone: String },
     /// Ask the server for a chat's details (ChatInfo follows).
     FetchChatInfo { chat: String },
+    /// A group request (online only): see `GroupOp`.
+    Group { chat: String, op: GroupOp },
     /// Fetch a contact's or group's profile picture (no-op when fresh).
     FetchPicture { jid: String },
     /// Fetch a message's media into the encrypted cache.
@@ -260,7 +270,10 @@ enum Input {
         about: String,
         /// Raw member JIDs (canonicalized by the worker) and roles.
         members: Vec<(Jid, i64)>,
+        settings: i64,
     },
+    /// A group request finished.
+    GroupDone { chat: String, outcome: GroupOutcome },
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
     /// An event produced off the worker thread, emitted in order.
@@ -277,6 +290,77 @@ enum Input {
     ActionDone { seq: i64, chat: String, target: String, action: Action, error: Option<String> },
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
+}
+
+/// Bits of `Event::ChatInfo::settings` for groups.
+pub mod group_setting {
+    /// Only admins edit the group's info.
+    pub const LOCKED: i64 = 1;
+    /// Only admins send messages.
+    pub const ANNOUNCE: i64 = 2;
+    /// Admins approve new members.
+    pub const APPROVAL: i64 = 4;
+    /// Every member may add members.
+    pub const ALL_ADD: i64 = 8;
+}
+
+fn group_settings(meta: &whatsapp_rust::features::GroupMetadata) -> i64 {
+    use whatsapp_rust::features::MemberAddMode;
+    let mut bits = 0;
+    if meta.is_locked {
+        bits |= group_setting::LOCKED;
+    }
+    if meta.is_announcement {
+        bits |= group_setting::ANNOUNCE;
+    }
+    if meta.membership_approval {
+        bits |= group_setting::APPROVAL;
+    }
+    if matches!(meta.member_add_mode, Some(MemberAddMode::AllMemberAdd)) {
+        bits |= group_setting::ALL_ADD;
+    }
+    bits
+}
+
+/// Member changes in a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberChange {
+    Add,
+    Remove,
+    Promote,
+    Demote,
+}
+
+/// Group requests. They need the server's answer, so they run only online.
+#[derive(Debug, Clone)]
+pub enum GroupOp {
+    /// `chat` is ignored; OpenChat follows with the new group.
+    Create { name: String, members: Vec<String> },
+    Subject(String),
+    /// Empty: remove the description.
+    Description(String),
+    Members { members: Vec<String>, change: MemberChange },
+    /// One `group_setting` bit on or off.
+    Setting { setting: i64, on: bool },
+    /// InviteLink follows; `reset` revokes the old link first.
+    Invite { reset: bool },
+    Leave,
+    /// A chat.whatsapp.com link or its code; `chat` is ignored.
+    Join(String),
+    /// A square JPEG; empty removes the photo.
+    Photo(Vec<u8>),
+}
+
+#[derive(Debug, Clone)]
+pub enum GroupOutcome {
+    Failed(String),
+    Changed,
+    Created { name: String },
+    Joined,
+    Picture,
+    Invite(String),
+    /// Members the change did not apply to: (JID, server error code).
+    Members { change: MemberChange, failed: Vec<(String, String)> },
 }
 
 /// Handle owned by the UI side.
@@ -864,15 +948,34 @@ impl Worker {
                     }
                     self.emit(Event::Error("Could not send the file.".into()));
                 }
-                Input::ChatInfoFetched { chat, subject, about, members } => {
+                Input::GroupDone { chat, outcome } => {
+                    if let Err(e) = self.group_done(chat, outcome) {
+                        log::warn!("group result: {e:#}");
+                    }
+                }
+                Input::ChatInfoFetched { chat, subject, about, members, settings } => {
                     if let Some(subject) = subject.filter(|s| !s.is_empty()) {
                         // Group names otherwise only come from history sync.
                         if self.store.batch(|b| b.set_chat_name(&chat, &subject)).is_ok() {
                             self.emit(Event::ChatsChanged);
                         }
                     }
-                    let members = members.iter().map(|(jid, role)| (self.canonical(jid), *role)).collect();
-                    self.emit(Event::ChatInfo { chat, about, members });
+                    let members: Vec<(String, i64)> =
+                        members.iter().map(|(jid, role)| (self.canonical(jid), *role)).collect();
+                    let me = self.me();
+                    let my_role = members.iter().find(|(j, _)| *j == me).map_or(-1, |(_, r)| *r);
+                    if chat.ends_with("@g.us") && !members.is_empty() {
+                        let info = store::GroupInfo {
+                            description: about.clone(),
+                            settings,
+                            my_role,
+                            members: members.clone(),
+                        };
+                        if let Err(e) = self.store.batch(|b| b.set_group_info(&chat, &info)) {
+                            log::warn!("saving group details failed: {e:#}");
+                        }
+                    }
+                    self.emit(Event::ChatInfo { chat, about, members, my_role, settings, me });
                 }
                 Input::Emit(event) => self.emit(event),
                 Input::PictureFetched { jid, pic_id, cache_name } => {
@@ -1132,6 +1235,83 @@ impl Worker {
         Ok(())
     }
 
+    // ---- groups
+
+    fn group_command(&mut self, chat: String, op: GroupOp) -> Result<()> {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else {
+            self.emit(Event::Error("You are offline. Try again when connected.".into()));
+            return Ok(());
+        };
+        let jid: Option<Jid> = chat.parse().ok();
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let (chat, outcome) = run_group_op(&client, chat, jid, op).await;
+            let _ = tx.send(Input::GroupDone { chat, outcome });
+        });
+        Ok(())
+    }
+
+    fn group_done(&mut self, chat: String, outcome: GroupOutcome) -> Result<()> {
+        match outcome {
+            GroupOutcome::Failed(error) => self.emit(Event::Error(error)),
+            GroupOutcome::Changed => self.emit(Event::GroupChanged { chat }),
+            GroupOutcome::Created { name } => {
+                self.store.batch(|b| {
+                    b.ensure_chat(&chat, chat_kind::GROUP)?;
+                    b.set_chat_name(&chat, &name)
+                })?;
+                self.emit(Event::ChatsChanged);
+                self.emit(Event::OpenChat { chat });
+            }
+            GroupOutcome::Joined => {
+                self.store.batch(|b| b.ensure_chat(&chat, chat_kind::GROUP))?;
+                self.emit(Event::ChatsChanged);
+                self.emit(Event::OpenChat { chat: chat.clone() });
+                // The subject comes with the details.
+                self.command(Command::FetchChatInfo { chat })?;
+            }
+            GroupOutcome::Picture => {
+                self.store.batch(|b| b.expire_picture(&chat))?;
+                if self.picture_pending.insert(chat.clone()) {
+                    self.picture_queue.push_back(chat.clone());
+                    self.pump_pictures();
+                }
+                self.emit(Event::GroupChanged { chat });
+            }
+            GroupOutcome::Invite(link) => self.emit(Event::InviteLink { chat, link }),
+            GroupOutcome::Members { change, failed } => {
+                if !failed.is_empty() {
+                    let names: Vec<String> = failed
+                        .iter()
+                        .map(|(jid, _)| {
+                            let jid = self.canonical_str(jid);
+                            self.store
+                                .contact_name(&jid)
+                                .ok()
+                                .flatten()
+                                .unwrap_or_else(|| format!("+{}", jid.split('@').next().unwrap_or_default()))
+                        })
+                        .collect();
+                    let verb = match change {
+                        MemberChange::Add => "add",
+                        MemberChange::Remove => "remove",
+                        MemberChange::Promote => "make admin",
+                        MemberChange::Demote => "dismiss",
+                    };
+                    // 403: their privacy settings allow only an invite.
+                    let privacy = failed.iter().any(|(_, e)| e == "403");
+                    let mut text = format!("Could not {verb} {}.", names.join(", "));
+                    if privacy && change == MemberChange::Add {
+                        text.push_str(" Their privacy settings only allow invites by link.");
+                    }
+                    self.emit(Event::Error(text));
+                }
+                self.emit(Event::GroupChanged { chat });
+            }
+        }
+        Ok(())
+    }
+
     // ---- protocol events
 
     fn protocol_event(&mut self, event: &whatsapp_rust::types::events::Event) -> Result<()> {
@@ -1292,6 +1472,18 @@ impl Worker {
                     self.store.batch(|b| b.set_marked_unread(&chat, true))?;
                 }
                 self.emit(Event::ChatsChanged);
+            }
+            E::GroupUpdate(u) => {
+                use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction as G;
+                let chat = u.group_jid.to_non_ad_string();
+                if let G::Subject { subject, .. } = u.action.as_ref() {
+                    self.store.batch(|b| {
+                        b.ensure_chat(&chat, chat_kind::GROUP)?;
+                        b.set_chat_name(&chat, subject)
+                    })?;
+                    self.emit(Event::ChatsChanged);
+                }
+                self.emit(Event::GroupChanged { chat });
             }
             E::ClearChatUpdate(u) => {
                 let chat = self.canonical(&u.jid);
@@ -2086,9 +2278,22 @@ impl Worker {
                 });
             }
             Command::FetchChatInfo { chat } => {
+                // What we know at once (and all of it offline); the server's
+                // answer follows.
+                let cached = self.store.group_info(&chat)?;
+                let online = self.client.is_some() && self.connected;
+                if cached.is_some() || !online {
+                    let info = cached.unwrap_or_default();
+                    self.emit(Event::ChatInfo {
+                        chat: chat.clone(),
+                        about: info.description,
+                        members: info.members,
+                        my_role: info.my_role,
+                        settings: info.settings,
+                        me: self.me(),
+                    });
+                }
                 let Some(client) = self.client.clone().filter(|_| self.connected) else {
-                    // Offline: the panel shows what is stored.
-                    self.emit(Event::ChatInfo { chat, about: String::new(), members: Vec::new() });
                     return Ok(());
                 };
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
@@ -2115,11 +2320,18 @@ impl Worker {
                                     subject: meta.subject.clone(),
                                     about: meta.description.clone().unwrap_or_default(),
                                     members,
+                                    settings: group_settings(&meta),
                                 }
                             }
                             Err(e) => {
                                 log::debug!("group metadata failed: {e:?}");
-                                Input::ChatInfoFetched { chat, subject: None, about: String::new(), members: Vec::new() }
+                                Input::ChatInfoFetched {
+                                    chat,
+                                    subject: None,
+                                    about: String::new(),
+                                    members: Vec::new(),
+                                    settings: 0,
+                                }
                             }
                         }
                     } else {
@@ -2130,11 +2342,12 @@ impl Worker {
                                 String::new()
                             }
                         };
-                        Input::ChatInfoFetched { chat, subject: None, about, members: Vec::new() }
+                        Input::ChatInfoFetched { chat, subject: None, about, members: Vec::new(), settings: 0 }
                     };
                     let _ = tx.send(fetched);
                 });
             }
+            Command::Group { chat, op } => self.group_command(chat, op)?,
             Command::FetchPicture { jid } => {
                 let fresh = matches!(
                     self.store.picture(&jid)?,
@@ -2974,4 +3187,147 @@ fn spawn_integrity_check(archive: PathBuf, key: StoreKey) {
 /// Directory layout: `<base>/accounts/<id>/`.
 pub fn account_dirs(base: &Path, id: u32) -> AccountDirs {
     AccountDirs { root: base.join("accounts").join(id.to_string()) }
+}
+
+/// Runs one group request against the server.
+async fn run_group_op(
+    client: &Arc<whatsapp_rust::Client>,
+    chat: String,
+    jid: Option<Jid>,
+    op: GroupOp,
+) -> (String, GroupOutcome) {
+    use whatsapp_rust::features::{
+        GroupCreateOptions, GroupDescription, GroupParticipantOptions, GroupSubject, MemberAddMode,
+        MembershipApprovalMode, PreviousDescription,
+    };
+    let fail = |chat: String, what: &str, e: String| (chat, GroupOutcome::Failed(format!("Could not {what}: {e}")));
+    let parse = |ids: &[String]| -> Vec<Jid> { ids.iter().filter_map(|j| j.parse().ok()).collect() };
+    let groups = client.groups();
+    match op {
+        GroupOp::Create { name, members } => {
+            let participants = parse(&members).into_iter().map(GroupParticipantOptions::new).collect();
+            let options = GroupCreateOptions::builder().subject(name.clone()).participants(participants).build();
+            match groups.create_group(options).await {
+                Ok(created) => (created.metadata.id.to_non_ad_string(), GroupOutcome::Created { name }),
+                Err(e) => fail(chat, "create the group", e.to_string()),
+            }
+        }
+        GroupOp::Join(link) => match groups.join_with_invite_code(&link).await {
+            Ok(joined) => {
+                let outcome = match &joined {
+                    whatsapp_rust::features::JoinGroupResult::Joined(_) => GroupOutcome::Joined,
+                    whatsapp_rust::features::JoinGroupResult::PendingApproval(_) => {
+                        GroupOutcome::Failed("Request sent. An admin must approve it.".into())
+                    }
+                };
+                (joined.group_jid().to_non_ad_string(), outcome)
+            }
+            Err(e) => fail(chat, "join the group", e.to_string()),
+        },
+        op => {
+            let Some(jid) = jid else {
+                return fail(chat, "change the group", "bad group id".into());
+            };
+            let result: Result<GroupOutcome, String> = async {
+                let err = |e: whatsapp_rust::features::GroupError| e.to_string();
+                Ok(match op {
+                    GroupOp::Subject(subject) => {
+                        let subject = GroupSubject::new(subject).map_err(|e| e.to_string())?;
+                        groups.set_subject(jid.clone(), subject).await.map_err(err)?;
+                        GroupOutcome::Changed
+                    }
+                    GroupOp::Description(text) => {
+                        let text = (!text.trim().is_empty())
+                            .then(|| GroupDescription::new(text))
+                            .transpose()
+                            .map_err(|e| e.to_string())?;
+                        groups.set_description(jid.clone(), text, PreviousDescription::Resolve).await.map_err(err)?;
+                        GroupOutcome::Changed
+                    }
+                    GroupOp::Setting { setting, on } => {
+                        match setting {
+                            group_setting::LOCKED => groups.set_locked(jid.clone(), on).await,
+                            group_setting::ANNOUNCE => groups.set_announce(jid.clone(), on).await,
+                            group_setting::APPROVAL => {
+                                let mode = if on { MembershipApprovalMode::On } else { MembershipApprovalMode::Off };
+                                groups.set_membership_approval(jid.clone(), mode).await
+                            }
+                            _ => {
+                                let mode = if on { MemberAddMode::AllMemberAdd } else { MemberAddMode::AdminAdd };
+                                groups.set_member_add_mode(jid.clone(), mode).await
+                            }
+                        }
+                        .map_err(err)?;
+                        GroupOutcome::Changed
+                    }
+                    GroupOp::Invite { reset } => {
+                        let code = groups.get_invite_link(jid.clone(), reset).await.map_err(err)?;
+                        let link = if code.starts_with("http") {
+                            code
+                        } else {
+                            format!("https://chat.whatsapp.com/{code}")
+                        };
+                        GroupOutcome::Invite(link)
+                    }
+                    GroupOp::Leave => {
+                        groups.leave(jid.clone()).await.map_err(err)?;
+                        GroupOutcome::Changed
+                    }
+                    GroupOp::Photo(jpeg) => {
+                        if jpeg.is_empty() {
+                            groups.remove_profile_picture(jid.clone()).await.map_err(err)?;
+                        } else {
+                            groups.set_profile_picture(jid.clone(), jpeg).await.map_err(err)?;
+                        }
+                        GroupOutcome::Picture
+                    }
+                    GroupOp::Members { members, change } => {
+                        let wanted = parse(&members);
+                        // Members are named as the group addresses them (a
+                        // privacy id in LID groups): look them up.
+                        let targets = if change == MemberChange::Add {
+                            wanted
+                        } else {
+                            let meta = groups.fetch_metadata(&jid).await.map_err(err)?;
+                            wanted
+                                .iter()
+                                .map(|w| {
+                                    meta.participants
+                                        .iter()
+                                        .find(|p| {
+                                            p.jid.user == w.user
+                                                || p.phone_number.as_ref().is_some_and(|pn| pn.user == w.user)
+                                                || p.lid.as_ref().is_some_and(|l| l.user == w.user)
+                                        })
+                                        .map_or_else(|| w.clone(), |p| p.jid.clone())
+                                })
+                                .collect()
+                        };
+                        let responses = match change {
+                            MemberChange::Add => groups.add_participants(jid.clone(), &targets).await,
+                            MemberChange::Remove => groups.remove_participants(jid.clone(), &targets).await,
+                            MemberChange::Promote => groups.promote_participants(jid.clone(), &targets).await,
+                            MemberChange::Demote => groups.demote_participants(jid.clone(), &targets).await,
+                        }
+                        .map_err(err)?;
+                        let failed = responses
+                            .iter()
+                            .filter(|r| !r.is_ok())
+                            .map(|r| {
+                                let who = r.phone_number.as_ref().unwrap_or(&r.jid).to_non_ad_string();
+                                (who, r.error.clone().unwrap_or_default())
+                            })
+                            .collect();
+                        GroupOutcome::Members { change, failed }
+                    }
+                    GroupOp::Create { .. } | GroupOp::Join(_) => unreachable!(),
+                })
+            }
+            .await;
+            match result {
+                Ok(outcome) => (chat, outcome),
+                Err(e) => fail(chat, "change the group", e),
+            }
+        }
+    }
 }

@@ -3,9 +3,20 @@
 
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/qt_object_factory.h"
+#include "styles/style_layers.h"
+#include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "window/confirm_box.h"
+#include "window/forward_box.h"
+#include "window/group_boxes.h"
+#include <QtCore/QBuffer>
+#include <QtGui/QImageReader>
+#include <QtWidgets/QFileDialog>
 #include <QtCore/QDateTime>
 #include "base/unique_qptr.h"
 #include "styles/style_telezap.h"
@@ -62,8 +73,16 @@ public:
 			}
 			_loaded = true;
 			_about = info.about.trimmed();
+			_myRole = info.myRole;
+			_settings = info.settings;
+			_me = info.me;
 			setMembers(info.members);
 			relayout();
+		}, lifetime());
+		_core->groupChanged() | rpl::on_next([=](QString chat) {
+			if (chat == _chat) {
+				_core->fetchChatInfo(_chat);
+			}
 		}, lifetime());
 		_core->fetchChatInfo(_chat);
 	}
@@ -73,6 +92,21 @@ public:
 	}
 	[[nodiscard]] rpl::producer<> heightChanges() const {
 		return _heightChanges.events();
+	}
+
+	void debugAction(const QString &name) {
+		if (name == u"photo"_q) {
+			showPhotoMenu();
+			return;
+		}
+		const auto action = (name == u"edit"_q)
+			? Action::EditGroup
+			: (name == u"add"_q)
+			? Action::AddMembers
+			: (name == u"invite"_q)
+			? Action::InviteLink
+			: Action::Leave;
+		activate(action);
 	}
 
 protected:
@@ -115,12 +149,14 @@ protected:
 		if (e->button() != Qt::LeftButton || _over < 0) {
 			return;
 		}
-		if (_over < int(_actions.size())) {
+		if (_over == kCoverPhoto) {
+			showPhotoMenu();
+		} else if (_over < int(_actions.size())) {
 			activate(_actions[_over].kind);
 		} else {
 			const auto index = _over - int(_actions.size());
 			if (index < int(_members.size())) {
-				_openChat.fire_copy(_members[index].jid);
+				memberClicked(_members[index]);
 			}
 		}
 	}
@@ -131,7 +167,12 @@ private:
 		Pin,
 		Archive,
 		Ephemeral,
+		EditGroup,
+		AddMembers,
+		InviteLink,
+		Leave,
 	};
+	static constexpr auto kCoverPhoto = 100000;
 	struct ActionRow {
 		Action kind;
 		int top = 0;
@@ -240,6 +281,18 @@ private:
 		}
 		actions.push_back(Action::Archive);
 		actions.push_back(Action::Ephemeral);
+		if (_group && _myRole >= 0) {
+			if (canEditInfo()) {
+				actions.push_back(Action::EditGroup);
+			}
+			if (_myRole > 0 || (_settings & Bridge::GroupSetting::AllAdd)) {
+				actions.push_back(Action::AddMembers);
+			}
+			if (_myRole > 0) {
+				actions.push_back(Action::InviteLink);
+			}
+			actions.push_back(Action::Leave);
+		}
 		for (const auto action : actions) {
 			_actions.push_back({ action, y });
 			y += st::infoActionHeight;
@@ -313,6 +366,10 @@ private:
 			case Action::Pin: return _info.pinned ? st::menuIconUnpin : st::menuIconPin;
 			case Action::Archive: return _archived ? st::menuIconUnarchive : st::menuIconArchive;
 			case Action::Ephemeral: return st::infoIconEphemeral;
+			case Action::EditGroup: return st::menuIconEdit;
+			case Action::AddMembers: return st::menuIconAddMembers;
+			case Action::InviteLink: return st::menuIconLink;
+			case Action::Leave: return st::menuIconLeaveAttention;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -323,6 +380,10 @@ private:
 			case Action::Pin: return _info.pinned ? u"Unpin chat"_q : u"Pin chat"_q;
 			case Action::Archive: return _archived ? u"Unarchive chat"_q : u"Archive chat"_q;
 			case Action::Ephemeral: return u"Disappearing messages"_q;
+			case Action::EditGroup: return u"Edit group"_q;
+			case Action::AddMembers: return u"Add members"_q;
+			case Action::InviteLink: return u"Invite link"_q;
+			case Action::Leave: return u"Exit group"_q;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -343,7 +404,7 @@ private:
 				value);
 		}
 		p.setFont(st::infoActionFont);
-		p.setPen(st::windowBoldFg);
+		p.setPen((row.kind == Action::Leave) ? st::attentionButtonFg : st::windowBoldFg);
 		p.drawText(
 			st::infoRowLeft,
 			row.top + (st::infoActionHeight - st::infoActionFont->height) / 2 + st::infoActionFont->ascent,
@@ -380,8 +441,12 @@ private:
 			const auto size = st::infoMemberPhotoSize;
 			Ui::Telezap::PaintInitialsUserpic(p, st::infoMemberPhotoLeft, y + (h - size) / 2, size, m.jid, m.name);
 			auto right = width() - st::infoRowRight;
-			if (m.role > 0) {
-				const auto role = (m.role == 2) ? u"owner"_q : u"admin"_q;
+			if (m.role > 0 || m.jid == _me) {
+				const auto role = (m.jid == _me)
+					? u"you"_q
+					: (m.role == 2)
+					? u"owner"_q
+					: u"admin"_q;
 				p.setFont(st::normalFont);
 				p.setPen(st::windowActiveTextFg);
 				const auto w = st::normalFont->width(role);
@@ -397,7 +462,101 @@ private:
 		}
 	}
 
+	[[nodiscard]] bool canEditInfo() const {
+		return _group && (_myRole > 0 || (_myRole == 0 && !(_settings & Bridge::GroupSetting::Locked)));
+	}
+
+	[[nodiscard]] QRect coverPhotoRect() const {
+		const auto size = st::infoCoverPhotoSize;
+		return QRect(st::infoCoverPhotoLeft, st::infoCoverPhotoTop, size, size);
+	}
+
+	// tdesktop: the group photo opens a menu for those who may edit it.
+	void showPhotoMenu() {
+		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		_menu->addAction(u"Set new photo"_q, [=] { choosePhoto(); }, &st::menuIconPhotoSet);
+		if (!_core->pictureBytes(_chat).isEmpty()) {
+			Ui::Menu::CreateAddActionCallback(_menu)({
+				.text = u"Remove photo"_q,
+				.handler = [=] { _core->setGroupPhoto(_chat, QByteArray()); },
+				.icon = &st::menuIconDeleteAttention,
+				.isAttention = true,
+			});
+		}
+		_menu->popup(QCursor::pos());
+	}
+
+	void choosePhoto() {
+		const auto path = QFileDialog::getOpenFileName(
+			window(),
+			u"Choose a photo"_q,
+			QString(),
+			u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
+		if (path.isEmpty()) {
+			return;
+		}
+		auto reader = QImageReader(path);
+		reader.setAutoTransform(true);
+		auto image = reader.read();
+		if (image.isNull()) {
+			Ui::Toast::Show(window(), u"Could not open that image."_q);
+			return;
+		}
+		// WhatsApp's group photos: a centered square, 640 px.
+		const auto side = std::min(image.width(), image.height());
+		image = image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side)
+			.scaled(640, 640, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+			.convertToFormat(QImage::Format_RGB32);
+		auto jpeg = QByteArray();
+		auto buffer = QBuffer(&jpeg);
+		buffer.open(QIODevice::WriteOnly);
+		image.save(&buffer, "JPG", 87);
+		_core->setGroupPhoto(_chat, jpeg);
+		Ui::Toast::Show(window(), u"Updating the group photo\u2026"_q);
+	}
+
+	void memberClicked(const Member &member) {
+		if (member.jid == _me) {
+			return;
+		}
+		if (_myRole <= 0 || member.role == 2) {
+			_openChat.fire_copy(member.jid);
+			return;
+		}
+		// Admins: tdesktop's participant menu.
+		const auto jid = member.jid;
+		const auto name = member.name;
+		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		_menu->addAction(u"Message"_q, [=] { _openChat.fire_copy(jid); }, &st::menuIconChats);
+		if (member.role == 0) {
+			_menu->addAction(u"Make group admin"_q, [=] {
+				_core->changeGroupMembers(_chat, { jid }, Bridge::MemberChange::Promote);
+			}, &st::menuIconAdmin);
+		} else {
+			_menu->addAction(u"Dismiss as admin"_q, [=] {
+				_core->changeGroupMembers(_chat, { jid }, Bridge::MemberChange::Demote);
+			}, &st::menuIconAdmin);
+		}
+		Ui::Menu::CreateAddActionCallback(_menu)({
+			.text = u"Remove from group"_q,
+			.handler = [=] {
+				Ui::CreateChild<ConfirmBox>(
+					window(),
+					u"Remove member"_q,
+					u"Remove %1 from \u201C%2\u201D?"_q.arg(name, title()),
+					u"Remove"_q,
+					[=] { _core->changeGroupMembers(_chat, { jid }, Bridge::MemberChange::Remove); });
+			},
+			.icon = &st::menuIconRemoveAttention,
+			.isAttention = true,
+		});
+		_menu->popup(QCursor::pos());
+	}
+
 	[[nodiscard]] int itemAt(QPoint point) const {
+		if (canEditInfo() && coverPhotoRect().contains(point)) {
+			return kCoverPhoto;
+		}
 		for (auto i = 0; i != int(_actions.size()); ++i) {
 			const auto top = _actions[i].top;
 			if (point.y() >= top && point.y() < top + st::infoActionHeight) {
@@ -430,6 +589,38 @@ private:
 			_menu->addAction(u"Mute always"_q, [=] { _core->setMuted(_chat, -1); }, &st::menuIconMute);
 			_menu->popup(QCursor::pos());
 		} break;
+		case Action::EditGroup: {
+			const auto box = Ui::CreateChild<EditGroupBox>(
+				window(),
+				_core,
+				_chat,
+				title(),
+				_about,
+				_settings,
+				_myRole > 0);
+			static_cast<void>(box);
+		} break;
+		case Action::AddMembers: {
+			auto exclude = QStringList();
+			for (const auto &m : _members) {
+				exclude.push_back(m.jid);
+			}
+			const auto box = Ui::CreateChild<ForwardBox>(window(), _core, u"Add Members"_q, u"Add"_q, exclude);
+			box->chosenMany() | rpl::on_next([=](QStringList jids) {
+				_core->changeGroupMembers(_chat, jids, Bridge::MemberChange::Add);
+			}, box->lifetime());
+		} break;
+		case Action::InviteLink:
+			Ui::CreateChild<InviteLinkBox>(window(), _core, _chat, _myRole > 0);
+			break;
+		case Action::Leave:
+			Ui::CreateChild<ConfirmBox>(
+				window(),
+				u"Exit group"_q,
+				u"Exit \u201C%1\u201D? You will no longer get its messages. The chat stays in your list."_q.arg(title()),
+				u"Exit group"_q,
+				[=] { _core->leaveGroup(_chat); });
+			break;
 		case Action::Pin: _core->setPinned(_chat, !_info.pinned); break;
 		case Action::Archive: _core->setArchived(_chat, !_archived); break;
 		case Action::Ephemeral: {
@@ -451,6 +642,9 @@ private:
 	bool _archived = false;
 	bool _loaded = false;
 	QString _about;
+	int _myRole = -1;
+	int _settings = 0;
+	QString _me;
 	std::vector<Member> _members;
 	std::vector<int> _dividers;
 	std::vector<Labeled> _labeled;
@@ -488,6 +682,12 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 
 rpl::producer<QString> InfoBox::openChatRequests() const {
 	return _openChatRequests.events();
+}
+
+void InfoBox::debugAction(const QString &name) {
+	if (_content) {
+		_content->debugAction(name);
+	}
 }
 
 QRect InfoBox::panelRect() const {

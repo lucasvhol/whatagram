@@ -27,6 +27,8 @@ public:
 
 	// A member was clicked: open a chat with them.
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const;
+	// Screenshots: "edit", "add", "invite", "leave", "photo".
+	void debugAction(const QString &name);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;

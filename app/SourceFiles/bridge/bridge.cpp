@@ -22,6 +22,18 @@ constexpr uint32_t kEventPicture = 9;
 constexpr uint32_t kEventChatInfo = 10;
 constexpr uint32_t kEventNumberChecked = 11;
 constexpr uint32_t kEventMediaProgress = 12;
+constexpr uint32_t kEventOpenChat = 13;
+constexpr uint32_t kEventInviteLink = 14;
+constexpr uint32_t kEventGroupChanged = 15;
+
+rust::Vec<rust::String> StringVec(const QStringList &list) {
+	auto result = rust::Vec<rust::String>();
+	for (const auto &one : list) {
+		const auto utf8 = one.toUtf8();
+		result.push_back(rust::String(utf8.constData(), size_t(utf8.size())));
+	}
+	return result;
+}
 
 QString Q(const rust::String &s) {
 	return QString::fromUtf8(s.data(), qsizetype(s.size()));
@@ -210,8 +222,16 @@ void Core::drain() {
 			_numberChecked.fire({ .query = Q(e.text), .jid = Q(e.chat) });
 			break;
 		case kEventChatInfo: {
-			auto info = ChatInfo{ .chat = Q(e.chat), .about = Q(e.text) };
-			const auto roles = Q(e.payload).split(u',', Qt::SkipEmptyParts);
+			auto info = ChatInfo{
+				.chat = Q(e.chat),
+				.about = Q(e.text),
+				.myRole = int(e.value >> 8) - 1,
+				.settings = int(e.value & 0xFF),
+			};
+			const auto payload = Q(e.payload);
+			const auto split = payload.indexOf(u';');
+			info.me = (split >= 0) ? payload.mid(split + 1) : QString();
+			const auto roles = payload.left(split).split(u',', Qt::SkipEmptyParts);
 			for (auto i = 0; i != int(e.ids.size()); ++i) {
 				info.members.push_back({ Q(e.ids[i]), roles.value(i).toInt() });
 			}
@@ -219,6 +239,15 @@ void Core::drain() {
 		} break;
 		case kEventPicture:
 			_pictureChanged.fire(Q(e.chat));
+			break;
+		case kEventOpenChat:
+			_openChatRequests.fire(Q(e.chat));
+			break;
+		case kEventInviteLink:
+			_inviteLinks.fire({ Q(e.chat), Q(e.text) });
+			break;
+		case kEventGroupChanged:
+			_groupChanged.fire(Q(e.chat));
 			break;
 		case kEventIncoming:
 			if (!e.ids.empty()) {
@@ -400,6 +429,67 @@ void Core::fetchChatInfo(const QString &chat) {
 
 rpl::producer<ChatInfo> Core::chatInfo() const {
 	return _chatInfo.events();
+}
+
+void Core::createGroup(const QString &name, const QStringList &members) {
+	const auto n = name.toUtf8();
+	(*_private->core)->create_group(R(n), StringVec(members));
+}
+
+void Core::setGroupSubject(const QString &chat, const QString &subject) {
+	const auto c = chat.toUtf8();
+	const auto s = subject.toUtf8();
+	(*_private->core)->set_group_subject(R(c), R(s));
+}
+
+void Core::setGroupDescription(const QString &chat, const QString &text) {
+	const auto c = chat.toUtf8();
+	const auto t = text.toUtf8();
+	(*_private->core)->set_group_description(R(c), R(t));
+}
+
+void Core::changeGroupMembers(const QString &chat, const QStringList &members, MemberChange change) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->change_group_members(R(c), StringVec(members), uint32_t(change));
+}
+
+void Core::setGroupSetting(const QString &chat, int setting, bool on) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_group_setting(R(c), setting, on);
+}
+
+void Core::groupInviteLink(const QString &chat, bool reset) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->group_invite_link(R(c), reset);
+}
+
+void Core::leaveGroup(const QString &chat) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->leave_group(R(c));
+}
+
+void Core::joinGroup(const QString &link) {
+	const auto l = link.toUtf8();
+	(*_private->core)->join_group(R(l));
+}
+
+void Core::setGroupPhoto(const QString &chat, const QByteArray &jpeg) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_group_photo(
+		R(c),
+		rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t*>(jpeg.constData()), size_t(jpeg.size())));
+}
+
+rpl::producer<QString> Core::openChatRequests() const {
+	return _openChatRequests.events();
+}
+
+rpl::producer<InviteLink> Core::inviteLinks() const {
+	return _inviteLinks.events();
+}
+
+rpl::producer<QString> Core::groupChanged() const {
+	return _groupChanged.events();
 }
 
 void Core::fetchPicture(const QString &jid) {

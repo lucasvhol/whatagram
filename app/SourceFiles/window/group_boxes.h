@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Group boxes, as tdesktop's layers: a one-field InputBox (new group's
+// name, join by link), EditGroupBox (name, description, admin settings)
+// and InviteLinkBox (copy / reset the link).
+#pragma once
+
+#include "bridge/bridge.h"
+#include "ui/rp_widget.h"
+#include "base/object_ptr.h"
+
+namespace Ui {
+class InputField;
+class Checkbox;
+class RoundButton;
+} // namespace Ui
+
+namespace Window {
+
+// A centered panel over a dimmed window with a title; Esc or a click
+// outside closes it.
+class LayerPanel : public Ui::RpWidget {
+public:
+	LayerPanel(QWidget *parent, const QString &title);
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
+
+	// Place the widgets for this panel width; returns the content height
+	// (below the title). `left` and `top` are the panel's corner.
+	virtual int layoutContent(int left, int top, int width) = 0;
+	virtual void paintContent(QPainter &p, QRect panel) {
+	}
+	void relayout();
+	void close();
+	[[nodiscard]] QRect panelRect() const;
+	[[nodiscard]] int innerWidth() const;
+
+private:
+	QString _title;
+	int _contentHeight = 0;
+};
+
+class InputBox final : public LayerPanel {
+public:
+	InputBox(
+		QWidget *parent,
+		const QString &title,
+		const QString &placeholder,
+		const QString &initial,
+		const QString &confirm,
+		Fn<void(QString)> submitted);
+
+private:
+	int layoutContent(int left, int top, int width) override;
+	void submit();
+
+	Fn<void(QString)> _submitted;
+	object_ptr<Ui::InputField> _field;
+	object_ptr<Ui::RoundButton> _confirm;
+	object_ptr<Ui::RoundButton> _cancel;
+};
+
+class EditGroupBox final : public LayerPanel {
+public:
+	EditGroupBox(
+		QWidget *parent,
+		not_null<Bridge::Core*> core,
+		const QString &chat,
+		const QString &name,
+		const QString &description,
+		int settings,
+		bool admin);
+
+private:
+	int layoutContent(int left, int top, int width) override;
+	void paintContent(QPainter &p, QRect panel) override;
+	void save();
+
+	const not_null<Bridge::Core*> _core;
+	const QString _chat;
+	const QString _name;
+	const QString _description;
+	const int _settings = 0;
+	object_ptr<Ui::InputField> _nameField;
+	object_ptr<Ui::InputField> _descriptionField;
+	std::vector<std::pair<int, object_ptr<Ui::Checkbox>>> _toggles;
+	object_ptr<Ui::RoundButton> _save;
+	object_ptr<Ui::RoundButton> _cancel;
+	int _settingsTop = 0;
+};
+
+class InviteLinkBox final : public LayerPanel {
+public:
+	InviteLinkBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &chat, bool admin);
+
+private:
+	int layoutContent(int left, int top, int width) override;
+	void paintContent(QPainter &p, QRect panel) override;
+
+	const not_null<Bridge::Core*> _core;
+	const QString _chat;
+	QString _link;
+	int _linkTop = 0;
+	object_ptr<Ui::RoundButton> _copy;
+	object_ptr<Ui::RoundButton> _reset;
+	object_ptr<Ui::RoundButton> _done;
+};
+
+} // namespace Window

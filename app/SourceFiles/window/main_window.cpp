@@ -24,6 +24,8 @@
 #include "window/starred_box.h"
 #include "window/poll_box.h"
 #include "window/confirm_box.h"
+#include "window/group_boxes.h"
+#include "core/application.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "window/message_info_box.h"
@@ -185,6 +187,26 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_core->errors() | rpl::on_next([=](QString text) {
 		Ui::Toast::Show(this, text);
 	}, lifetime());
+	_core->openChatRequests() | rpl::on_next([=](QString chat) {
+		openChat(chat);
+	}, lifetime());
+	// chat.whatsapp.com links in messages: offer to join.
+	Core::SetUrlHandler([=](const QString &url) {
+		const auto parsed = QUrl(url);
+		if (parsed.host().compare(u"chat.whatsapp.com"_q, Qt::CaseInsensitive) != 0
+			|| parsed.path().size() < 2) {
+			return false;
+		}
+		const auto code = parsed.path().mid(1);
+		Ui::CreateChild<ConfirmBox>(
+			this,
+			u"Join Group"_q,
+			u"Join the group from this invite link?"_q,
+			u"Join"_q,
+			[=] { _core->joinGroup(code); },
+			false);
+		return true;
+	});
 
 	_refreshChats.setSingleShot(true);
 	connect(&_refreshChats, &QTimer::timeout, [=] {
@@ -593,6 +615,8 @@ void MainWindow::confirmDeleteChat(const QString &chat, const QString &title) {
 void MainWindow::showMainMenu() {
 	_mainMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	_mainMenu->addAction(u"New chat"_q, [=] { showNewChat(); }, &st::menuIconNewChat);
+	_mainMenu->addAction(u"New group"_q, [=] { showNewGroup(); }, &st::menuIconGroups);
+	_mainMenu->addAction(u"Join group by link"_q, [=] { showJoinGroup(QString()); }, &st::menuIconLink);
 	_mainMenu->addAction(u"Starred messages"_q, [=] {
 		const auto box = Ui::CreateChild<StarredBox>(this, _core);
 		box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
@@ -613,6 +637,33 @@ ForwardBox *MainWindow::showNewChat() {
 		openChat(jid);
 	}, box->lifetime());
 	return box;
+}
+
+void MainWindow::showNewGroup() {
+	// tdesktop: members first, then the name.
+	const auto box = Ui::CreateChild<ForwardBox>(this, _core, u"New Group"_q, u"Next"_q, QStringList());
+	box->chosenMany() | rpl::on_next([=](QStringList members) {
+		Ui::CreateChild<InputBox>(
+			this,
+			u"New Group"_q,
+			u"Group name"_q,
+			QString(),
+			u"Create"_q,
+			[=](QString name) {
+				_core->createGroup(name, members);
+				Ui::Toast::Show(this, u"Creating the group\u2026"_q);
+			});
+	}, box->lifetime());
+}
+
+void MainWindow::showJoinGroup(const QString &link) {
+	Ui::CreateChild<InputBox>(
+		this,
+		u"Join Group"_q,
+		u"Invite link (chat.whatsapp.com/\u2026)"_q,
+		link,
+		u"Join"_q,
+		[=](QString text) { _core->joinGroup(text); });
 }
 
 void MainWindow::debugNewChat(const QString &query) {
@@ -644,7 +695,13 @@ void MainWindow::debugPlayVoice(const QString &id) {
 }
 
 void MainWindow::debugInfo() {
-	Ui::CreateChild<InfoBox>(this, _core, _history->chat());
+	_debugInfo = Ui::CreateChild<InfoBox>(this, _core, _history->chat());
+}
+
+void MainWindow::debugInfoAction(const QString &name) {
+	if (_debugInfo) {
+		_debugInfo->debugAction(name);
+	}
 }
 
 void MainWindow::debugSearch(const QString &query) {

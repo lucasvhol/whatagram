@@ -3,10 +3,12 @@
 
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/fields/input_field.h"
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
+#include "styles/style_layers.h"
 #include "styles/palette.h"
 
 #include <QtCore/QRegularExpression>
@@ -17,10 +19,11 @@ namespace Window {
 
 class ForwardList final : public Ui::RpWidget {
 public:
-	ForwardList(QWidget *parent, std::vector<Bridge::Chat> chats, bool numbers)
+	ForwardList(QWidget *parent, std::vector<Bridge::Chat> chats, bool numbers, bool multi = false)
 	: RpWidget(parent)
 	, _all(std::move(chats))
-	, _numbers(numbers) {
+	, _numbers(numbers)
+	, _multi(multi) {
 		setMouseTracking(true);
 		setFilter(QString());
 	}
@@ -62,6 +65,23 @@ public:
 		return _numberChosen.events();
 	}
 
+	// Several: rows toggle; the picked ones, in picking order.
+	[[nodiscard]] const QStringList &selected() const {
+		return _selected;
+	}
+	[[nodiscard]] rpl::producer<> selectionChanges() const {
+		return _selectionChanges.events();
+	}
+	void toggle(const QString &id) {
+		if (_selected.contains(id)) {
+			_selected.removeAll(id);
+		} else {
+			_selected.push_back(id);
+		}
+		_selectionChanges.fire({});
+		update();
+	}
+
 	void setNumberStatus(const QString &status) {
 		_numberStatus = status;
 		update(0, 0, width(), st::forwardRowHeight);
@@ -72,7 +92,11 @@ public:
 		if (!_number.isEmpty() && _shown.empty()) {
 			_numberChosen.fire_copy(_number);
 		} else if (!_shown.empty()) {
-			_chosen.fire_copy(_shown.front()->id);
+			if (_multi) {
+				toggle(_shown.front()->id);
+			} else {
+				_chosen.fire_copy(_shown.front()->id);
+			}
 		}
 	}
 
@@ -111,6 +135,24 @@ protected:
 				size,
 				chat.id,
 				title);
+			if (_multi && _selected.contains(chat.id)) {
+				// tdesktop's PeerListBox: a check badge on the photo.
+				auto hq = PainterHighQualityEnabler(p);
+				const auto badge = size * 2 / 5;
+				const auto bx = st::forwardPadding.left() + size - badge + 2;
+				const auto by = top + (h - size) / 2 + size - badge + 2;
+				p.setPen(QPen(st::boxBg, 2));
+				p.setBrush(st::activeButtonBg);
+				p.drawEllipse(bx, by, badge, badge);
+				auto pen = QPen(st::activeButtonFg, 2);
+				pen.setCapStyle(Qt::RoundCap);
+				pen.setJoinStyle(Qt::RoundJoin);
+				p.setPen(pen);
+				p.setBrush(Qt::NoBrush);
+				const auto c = QPointF(bx + badge / 2., by + badge / 2.);
+				const auto u = badge / 10.;
+				p.drawPolyline(QPolygonF({ c + QPointF(-2.5 * u, 0), c + QPointF(-0.7 * u, 1.8 * u), c + QPointF(2.6 * u, -1.8 * u) }));
+			}
 			const auto left = st::forwardPadding.left() + size + st::forwardPhotoSkip;
 			p.setFont(st::semiboldFont);
 			p.setPen(st::windowBoldFg);
@@ -135,6 +177,8 @@ protected:
 			if (const auto index = indexAt(e->pos()); index >= 0) {
 				if (index < skip()) {
 					_numberChosen.fire_copy(_number);
+				} else if (_multi) {
+					toggle(_shown[index - skip()]->id);
 				} else {
 					_chosen.fire_copy(_shown[index - skip()]->id);
 				}
@@ -198,6 +242,9 @@ private:
 
 	const std::vector<Bridge::Chat> _all;
 	const bool _numbers = false;
+	const bool _multi = false;
+	QStringList _selected;
+	rpl::event_stream<> _selectionChanges;
 	QString _number;
 	QString _numberStatus;
 	rpl::event_stream<QString> _numberChosen;
@@ -253,10 +300,51 @@ ForwardBox::ForwardBox(QWidget *parent, not_null<Bridge::Core*> core, Mode mode)
 			chats.push_back(std::move(chat));
 		}
 	}
+	init(core, std::move(chats));
+}
+
+ForwardBox::ForwardBox(
+	QWidget *parent,
+	not_null<Bridge::Core*> core,
+	const QString &title,
+	const QString &confirm,
+	const QStringList &exclude)
+: RpWidget(parent)
+, _mode(Mode::Members)
+, _title(title)
+, _search(this, st::forwardSearchField, Ui::InputField::Mode::SingleLine, rpl::single(u"Search contacts"_q))
+, _scroll(this)
+, _confirm(this, rpl::single(confirm), st::defaultBoxButton) {
+	auto chats = NewChatEntries(core);
+	chats.erase(ranges::remove_if(chats, [&](const Bridge::Chat &chat) {
+		return exclude.contains(chat.id);
+	}), chats.end());
+	_confirm->setClickedCallback([=] {
+		if (!_list->selected().isEmpty()) {
+			const auto picked = _list->selected();
+			close();
+			_chosenMany.fire_copy(picked);
+		}
+	});
+	init(core, std::move(chats));
+	_confirm->setDisabled(true);
+	_list->selectionChanges() | rpl::on_next([=] {
+		_confirm->setDisabled(_list->selected().isEmpty());
+		update();
+	}, lifetime());
+}
+
+rpl::producer<QStringList> ForwardBox::chosenMany() const {
+	return _chosenMany.events();
+}
+
+void ForwardBox::init(not_null<Bridge::Core*> core, std::vector<Bridge::Chat> chats) {
+	const auto mode = _mode;
 	_list = _scroll->setOwnedWidget(object_ptr<ForwardList>(
 		_scroll.data(),
 		std::move(chats),
-		mode == Mode::NewChat));
+		mode == Mode::NewChat,
+		mode == Mode::Members));
 	_list->numberChosen() | rpl::on_next([=](QString digits) {
 		// Ask WhatsApp whether the number has an account.
 		_pendingNumber = digits;
@@ -287,7 +375,7 @@ ForwardBox::ForwardBox(QWidget *parent, not_null<Bridge::Core*> core, Mode mode)
 	_search->submits() | rpl::on_next([=] { _list->chooseFirst(); }, lifetime());
 	_search->cancelled() | rpl::on_next([=] { close(); }, lifetime());
 
-	setGeometry(parent->rect());
+	setGeometry(parentWidget()->rect());
 	show();
 	raise();
 	_search->setFocus();
@@ -319,7 +407,14 @@ void ForwardBox::resizeEvent(QResizeEvent *e) {
 	_search->resizeToWidth(panel.width() - padding.left() - padding.right());
 	_search->moveToLeft(panel.x() + padding.left(), searchTop);
 	const auto listTop = searchTop + _search->height() + padding.bottom();
-	_scroll->setGeometry(panel.x(), listTop, panel.width(), panel.bottom() + 1 - listTop - st::forwardRadius);
+	auto listBottom = panel.bottom() + 1 - st::forwardRadius;
+	if (_confirm) {
+		// tdesktop's box buttons under the list.
+		const auto buttonsTop = panel.bottom() + 1 - 10 - _confirm->height();
+		_confirm->moveToLeft(panel.right() + 1 - 10 - _confirm->width(), buttonsTop);
+		listBottom = buttonsTop - 10;
+	}
+	_scroll->setGeometry(panel.x(), listTop, panel.width(), listBottom - listTop);
 	_list->resizeToWidth(panel.width());
 }
 
@@ -338,7 +433,23 @@ void ForwardBox::paintEvent(QPaintEvent *e) {
 	p.drawText(
 		panel.x() + st::forwardPadding.left(),
 		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		(_mode == Mode::NewChat) ? u"New Chat"_q : u"Forward to\u2026"_q);
+		(_mode == Mode::Members)
+			? _title
+			: (_mode == Mode::NewChat)
+			? u"New Chat"_q
+			: u"Forward to\u2026"_q);
+	if (_mode == Mode::Members && _confirm) {
+		// "2 selected" on the left of the button.
+		const auto count = _list ? _list->selected().size() : 0;
+		if (count > 0) {
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(
+				panel.x() + st::forwardPadding.left(),
+				_confirm->y() + (_confirm->height() - st::normalFont->height) / 2 + st::normalFont->ascent,
+				u"%1 selected"_q.arg(count));
+		}
+	}
 }
 
 void ForwardBox::mousePressEvent(QMouseEvent *e) {

@@ -47,10 +47,14 @@ public:
 	QString angleBackendFilePath() override;
 	void touchCounterIncrement() override;
 	int touchCounterNow() override;
+	bool handleUrlClick(const QString &url, const QVariant &context) override;
 
 private:
 	int _touch = 0;
 };
+
+// Links the app handles itself (group invites); returns whether it did.
+void SetUrlHandler(Fn<bool(const QString &url)> handler);
 
 [[nodiscard]] QString DataDir();
 [[nodiscard]] QString CacheDir();

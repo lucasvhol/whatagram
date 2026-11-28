@@ -254,6 +254,21 @@ mod ffi {
         fn fetch_chat_info(self: &Core, chat: &str);
         /// Ask for a contact's or group's picture (PictureChanged follows).
         fn fetch_picture(self: &Core, jid: &str);
+        /// Groups (online only; errors come as Error events). OpenChat
+        /// follows creating or joining; GroupChanged follows changes.
+        fn create_group(self: &Core, name: &str, members: Vec<String>);
+        fn set_group_subject(self: &Core, chat: &str, subject: &str);
+        fn set_group_description(self: &Core, chat: &str, text: &str);
+        /// `change`: 0 add, 1 remove, 2 make admin, 3 dismiss as admin.
+        fn change_group_members(self: &Core, chat: &str, members: Vec<String>, change: u32);
+        /// `setting`: one bit of ChatInfo's settings.
+        fn set_group_setting(self: &Core, chat: &str, setting: i64, on: bool);
+        /// InviteLink follows.
+        fn group_invite_link(self: &Core, chat: &str, reset: bool);
+        fn leave_group(self: &Core, chat: &str);
+        fn join_group(self: &Core, link: &str);
+        /// A square JPEG; empty removes the photo.
+        fn set_group_photo(self: &Core, chat: &str, jpeg: &[u8]);
         /// The cached picture (decrypted JPEG), empty if none yet.
         fn picture_bytes(self: &Core, jid: &str) -> Vec<u8>;
         /// Stickers seen recently, newest first, one per distinct file.
@@ -359,6 +374,9 @@ pub mod kind {
     pub const CHAT_INFO: u32 = 10;
     pub const NUMBER_CHECKED: u32 = 11;
     pub const MEDIA_PROGRESS: u32 = 12;
+    pub const OPEN_CHAT: u32 = 13;
+    pub const INVITE_LINK: u32 = 14;
+    pub const GROUP_CHANGED: u32 = 15;
     pub const STRESS: u32 = 100;
 }
 
@@ -465,13 +483,32 @@ impl account::EventSink for Shared {
                 ev.chat = jid;
                 ev
             }
-            A::ChatInfo { chat, about, members } => {
-                // ids: member JIDs; payload: their roles, comma-separated.
+            A::ChatInfo { chat, about, members, my_role, settings, me } => {
+                // ids: member JIDs; payload: their roles, comma-separated;
+                // value: settings bits, and our role + 1 from bit 8.
                 let mut ev = event(kind::CHAT_INFO, account);
                 ev.chat = chat;
                 ev.text = about;
-                ev.payload = members.iter().map(|(_, r)| r.to_string()).collect::<Vec<_>>().join(",");
+                ev.value = settings | ((my_role + 1) << 8);
+                // payload: "roles;our JID".
+                ev.payload = members.iter().map(|(_, r)| r.to_string()).collect::<Vec<_>>().join(",") + ";" + &me;
                 ev.ids = members.into_iter().map(|(j, _)| j).collect();
+                ev
+            }
+            A::OpenChat { chat } => {
+                let mut ev = event(kind::OPEN_CHAT, account);
+                ev.chat = chat;
+                ev
+            }
+            A::InviteLink { chat, link } => {
+                let mut ev = event(kind::INVITE_LINK, account);
+                ev.chat = chat;
+                ev.text = link;
+                ev
+            }
+            A::GroupChanged { chat } => {
+                let mut ev = event(kind::GROUP_CHANGED, account);
+                ev.chat = chat;
                 ev
             }
             A::PictureChanged { jid } => {
@@ -779,6 +816,53 @@ impl Core {
 
     fn fetch_chat_info(&self, chat: &str) {
         self.command(Command::FetchChatInfo { chat: chat.to_owned() });
+    }
+
+    fn create_group(&self, name: &str, members: Vec<String>) {
+        self.group(String::new(), account::GroupOp::Create { name: name.trim().to_owned(), members });
+    }
+
+    fn set_group_subject(&self, chat: &str, subject: &str) {
+        self.group(chat.to_owned(), account::GroupOp::Subject(subject.trim().to_owned()));
+    }
+
+    fn set_group_description(&self, chat: &str, text: &str) {
+        self.group(chat.to_owned(), account::GroupOp::Description(text.trim().to_owned()));
+    }
+
+    fn change_group_members(&self, chat: &str, members: Vec<String>, change: u32) {
+        use account::MemberChange as M;
+        let change = match change {
+            0 => M::Add,
+            1 => M::Remove,
+            2 => M::Promote,
+            _ => M::Demote,
+        };
+        self.group(chat.to_owned(), account::GroupOp::Members { members, change });
+    }
+
+    fn set_group_setting(&self, chat: &str, setting: i64, on: bool) {
+        self.group(chat.to_owned(), account::GroupOp::Setting { setting, on });
+    }
+
+    fn group_invite_link(&self, chat: &str, reset: bool) {
+        self.group(chat.to_owned(), account::GroupOp::Invite { reset });
+    }
+
+    fn leave_group(&self, chat: &str) {
+        self.group(chat.to_owned(), account::GroupOp::Leave);
+    }
+
+    fn join_group(&self, link: &str) {
+        self.group(String::new(), account::GroupOp::Join(link.trim().to_owned()));
+    }
+
+    fn set_group_photo(&self, chat: &str, jpeg: &[u8]) {
+        self.group(chat.to_owned(), account::GroupOp::Photo(jpeg.to_vec()));
+    }
+
+    fn group(&self, chat: String, op: account::GroupOp) {
+        self.command(Command::Group { chat, op });
     }
 
     fn fetch_picture(&self, jid: &str) {

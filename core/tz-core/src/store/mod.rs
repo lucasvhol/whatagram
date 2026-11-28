@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -269,6 +269,21 @@ CREATE TABLE IF NOT EXISTS actions (
     created  INTEGER NOT NULL
 );
 
+-- Groups' details as last fetched (v16): the info panel offline.
+CREATE TABLE IF NOT EXISTS group_info (
+    jid         TEXT PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    settings    INTEGER NOT NULL DEFAULT 0,   -- account::group_setting bits
+    my_role     INTEGER NOT NULL DEFAULT -1,  -- -1 not a member
+    fetched     INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS group_members (
+    jid    TEXT NOT NULL,
+    member TEXT NOT NULL,
+    role   INTEGER NOT NULL DEFAULT 0,        -- 1 admin, 2 owner
+    PRIMARY KEY (jid, member)
+);
+
 -- Receipts per recipient for our messages (v14): message info.
 CREATE TABLE IF NOT EXISTS receipts (
     chat        TEXT NOT NULL,
@@ -354,6 +369,16 @@ pub struct ChatRow {
 }
 
 /// A chat-list row: the chat plus a preview of its newest message.
+/// A group's details, as the info panel shows them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroupInfo {
+    pub description: String,
+    pub settings: i64,
+    pub my_role: i64,
+    /// (member JID, role: 0 member, 1 admin, 2 owner).
+    pub members: Vec<(String, i64)>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatListRow {
     pub chat: ChatRow,
@@ -716,6 +741,37 @@ impl Store {
             .optional()?)
     }
 
+    /// A contact's address-book or push name.
+    pub fn contact_name(&self, jid: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT coalesce(full_name, push_name) FROM contacts WHERE jid = ?1",
+                [jid],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// A group's details as last fetched.
+    pub fn group_info(&self, jid: &str) -> Result<Option<GroupInfo>> {
+        let Some((description, settings, my_role)) = self
+            .conn
+            .query_row(
+                "SELECT description, settings, my_role FROM group_info WHERE jid = ?1",
+                [jid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut stmt = self.conn.prepare_cached("SELECT member, role FROM group_members WHERE jid = ?1")?;
+        let members = stmt.query_map([jid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Some(GroupInfo { description, settings, my_role, members }))
+    }
+
     /// (pic_id, cache_name, checked) of a jid's profile picture.
     pub fn picture(&self, jid: &str) -> Result<Option<(String, String, i64)>> {
         Ok(self
@@ -982,6 +1038,21 @@ impl Batch<'_> {
     }
 
     /// Marks a chat unread (or clears the mark). True if it changed.
+    /// Replaces a group's cached details and members.
+    pub fn set_group_info(&self, jid: &str, info: &GroupInfo) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO group_info (jid, description, settings, my_role, fetched) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(jid) DO UPDATE SET description = ?2, settings = ?3, my_role = ?4, fetched = ?5",
+            params![jid, info.description, info.settings, info.my_role, now_secs()],
+        )?;
+        self.tx.execute("DELETE FROM group_members WHERE jid = ?1", [jid])?;
+        let mut insert = self.tx.prepare_cached("INSERT OR REPLACE INTO group_members (jid, member, role) VALUES (?1, ?2, ?3)")?;
+        for (member, role) in &info.members {
+            insert.execute(params![jid, member, role])?;
+        }
+        Ok(())
+    }
+
     pub fn set_marked_unread(&self, id: &str, marked: bool) -> Result<bool> {
         let n = self
             .tx
@@ -2461,6 +2532,25 @@ mod tests {
             .unwrap();
         let reader = Reader::open(&path, &key(28)).unwrap();
         assert_eq!(reader.chat_media_ids("c").unwrap(), vec!["early".to_owned(), "late".to_owned()]);
+    }
+
+    #[test]
+    fn group_info_replaces_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        let mut store = Store::open(&path, &key(31)).unwrap();
+        let info = |members: &[(&str, i64)]| GroupInfo {
+            description: "d".into(),
+            settings: 3,
+            my_role: 1,
+            members: members.iter().map(|(m, r)| (m.to_string(), *r)).collect(),
+        };
+        store.batch(|b| b.set_group_info("g@g.us", &info(&[("a", 2), ("b", 0)]))).unwrap();
+        store.batch(|b| b.set_group_info("g@g.us", &info(&[("a", 2), ("c", 1)]))).unwrap();
+        let mut got = store.group_info("g@g.us").unwrap().unwrap();
+        got.members.sort();
+        assert_eq!(got, info(&[("a", 2), ("c", 1)]));
+        assert_eq!(store.group_info("x@g.us").unwrap(), None);
     }
 
     #[test]

@@ -221,6 +221,29 @@ struct ChatInfo {
 	QString chat;
 	QString about; // contact's About, or group description
 	std::vector<std::pair<QString, int>> members; // jid, role (0, 1 admin, 2 owner)
+	int myRole = -1; // groups: ours, -1 not a member (or unknown)
+	int settings = 0; // groups: GroupSetting bits
+	QString me; // our JID
+};
+
+// Group settings bits (tz_core::account::group_setting).
+namespace GroupSetting {
+inline constexpr auto Locked = 1; // only admins edit info
+inline constexpr auto Announce = 2; // only admins send
+inline constexpr auto Approval = 4; // admins approve joins
+inline constexpr auto AllAdd = 8; // every member may add
+} // namespace GroupSetting
+
+enum class MemberChange {
+	Add,
+	Remove,
+	Promote,
+	Demote,
+};
+
+struct InviteLink {
+	QString chat;
+	QString link;
 };
 
 struct Incoming {
@@ -253,6 +276,22 @@ public:
 	[[nodiscard]] rpl::producer<QString> pictureChanged() const;
 	void fetchPicture(const QString &jid);
 	void fetchChatInfo(const QString &chat);
+	// Groups (online only; failures come as errors()).
+	void createGroup(const QString &name, const QStringList &members);
+	void setGroupSubject(const QString &chat, const QString &subject);
+	void setGroupDescription(const QString &chat, const QString &text);
+	void changeGroupMembers(const QString &chat, const QStringList &members, MemberChange change);
+	void setGroupSetting(const QString &chat, int setting, bool on);
+	void groupInviteLink(const QString &chat, bool reset);
+	void leaveGroup(const QString &chat);
+	void joinGroup(const QString &link);
+	// A square JPEG; empty removes the photo.
+	void setGroupPhoto(const QString &chat, const QByteArray &jpeg);
+	// A group we created or joined: open it.
+	[[nodiscard]] rpl::producer<QString> openChatRequests() const;
+	[[nodiscard]] rpl::producer<InviteLink> inviteLinks() const;
+	// A group's details changed (refetch them).
+	[[nodiscard]] rpl::producer<QString> groupChanged() const;
 	[[nodiscard]] std::vector<Contact> contacts() const;
 	void setDraft(const QString &chat, const QString &text, const QString &replyTo);
 	void retry(const QString &chat, const QString &id);
@@ -385,6 +424,9 @@ private:
 	rpl::event_stream<Incoming> _incoming;
 	rpl::event_stream<QString> _pictureChanged;
 	rpl::event_stream<ChatInfo> _chatInfo;
+	rpl::event_stream<QString> _openChatRequests;
+	rpl::event_stream<InviteLink> _inviteLinks;
+	rpl::event_stream<QString> _groupChanged;
 	rpl::event_stream<NumberCheck> _numberChecked;
 	rpl::event_stream<MediaProgress> _mediaProgress;
 	rpl::event_stream<int> _syncProgress;

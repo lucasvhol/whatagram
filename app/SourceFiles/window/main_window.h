@@ -34,6 +34,8 @@ class Widget;
 
 namespace Window {
 
+class InfoBox;
+
 class ForwardBox;
 
 class Tray;
@@ -45,6 +47,9 @@ public:
 	~MainWindow();
 
 	void openChat(const QString &chat);
+	void showNewGroup();
+	void debugInfoAction(const QString &name);
+	void showJoinGroup(const QString &link);
 	// Whether the tray can hold the app (so the window may start hidden).
 	[[nodiscard]] bool hasTray() const;
 	void openChatAt(const QString &chat, const QString &messageId);
@@ -126,6 +131,7 @@ private:
 	QTimer _refreshChats;
 	QString _connection;
 	bool _mainShown = false;
+	QPointer<InfoBox> _debugInfo;
 };
 
 } // namespace Window

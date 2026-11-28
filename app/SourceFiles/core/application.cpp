@@ -106,6 +106,23 @@ QString UiIntegration::angleBackendFilePath() {
 	return CacheDir() + "/angle_backend";
 }
 
+namespace {
+
+Fn<bool(const QString&)> &UrlHandler() {
+	static auto handler = Fn<bool(const QString&)>();
+	return handler;
+}
+
+} // namespace
+
+void SetUrlHandler(Fn<bool(const QString &url)> handler) {
+	UrlHandler() = std::move(handler);
+}
+
+bool UiIntegration::handleUrlClick(const QString &url, const QVariant &context) {
+	return UrlHandler() && UrlHandler()(url);
+}
+
 void UiIntegration::touchCounterIncrement() {
 	++_touch;
 }

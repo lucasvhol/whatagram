@@ -256,6 +256,13 @@ int main(int argc, char *argv[]) {
 		const auto text = args[i + 1];
 		QTimer::singleShot(1200, &window, [&window, text] { window.debugType(text); });
 	}
+	if (const auto i = args.indexOf(u"--info-action"_q); i >= 0 && i + 1 < args.size()) {
+		const auto name = args[i + 1];
+		QTimer::singleShot(1700, &window, [&window, name] { window.debugInfoAction(name); });
+	}
+	if (args.contains(u"--new-group"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.showNewGroup(); });
+	}
 	if (args.contains(u"--scroll-bottom"_q)) {
 		QTimer::singleShot(1100, &window, [&window] { window.debugScrollBottom(); });
 	}

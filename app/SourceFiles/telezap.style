@@ -323,6 +323,14 @@ historyReplyCancel: IconButton(defaultIconButton) {
 	ripple: defaultRippleAnimationBgOver;
 }
 menuIconForward: icon {{ "menu/forward", menuIconFg }};
+menuIconAddMembers: icon {{ "menu/add", menuIconFg }};
+menuIconLink: icon {{ "menu/links_profile", menuIconFg }};
+menuIconLeaveAttention: icon {{ "menu/leave", menuIconAttentionColor }};
+menuIconRemoveAttention: icon {{ "menu/remove", menuIconAttentionColor }};
+menuIconAdmin: icon {{ "menu/admin", menuIconFg }};
+menuIconPhotoSet: icon {{ "menu/photo_set", menuIconFg }};
+menuIconGroups: icon {{ "menu/groups", menuIconFg }};
+menuIconChats: icon {{ "menu/chats", menuIconFg }};
 menuIconPin: icon {{ "menu/pin", menuIconFg }};
 menuIconUnpin: icon {{ "menu/unpin", menuIconFg }};
 menuIconMute: icon {{ "menu/mute", menuIconFg }};
@@ -582,6 +590,10 @@ pollBoxField: InputField(defaultInputField) {
 	placeholderScale: 0.;
 	placeholderFont: normalFont;
 	placeholderShift: -50px;
+}
+groupDescriptionField: InputField(pollBoxField) {
+	heightMin: 78px;
+	heightMax: 140px;
 }
 
 // ---- settings box
