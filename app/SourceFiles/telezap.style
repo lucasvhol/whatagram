@@ -74,6 +74,24 @@ historyTopBarInfo: IconButton(defaultIconButton) {
 }
 historyTopBarInfoActive: icon {{ "top_bar_profile", windowActiveTextFg }};
 historyTopBarRight: 8px;
+historyTopBarMore: IconButton(historyTopBarInfo) {
+	width: 36px;
+	icon: icon {{ "mediaview/more", menuIconFg }};
+	iconOver: icon {{ "mediaview/more", menuIconFgOver }};
+}
+// tdesktop's third column (the chat's info beside it).
+infoColumnWidth: 340px;
+infoColumnMinChat: 480px;
+infoColumnClose: IconButton(defaultIconButton) {
+	width: 54px;
+	height: 54px;
+	icon: icon {{ "info/info_close", boxTitleCloseFg }};
+	iconOver: icon {{ "info/info_close", boxTitleCloseFgOver }};
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(7px, 7px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
 historyTopBarCall: IconButton(historyTopBarInfo) {
 	icon: icon {{ "top_bar_call", menuIconFg }};
 	iconOver: icon {{ "top_bar_call", menuIconFgOver }};

@@ -368,6 +368,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _infoButton(this, st::historyTopBarInfo)
 , _searchButton(this, st::historyTopBarSearch)
 , _callButton(this, st::historyTopBarCall)
+, _moreButton(this, st::historyTopBarMore)
 , _searchBar(this)
 , _restrictBar(this)
 , _toDown(object_ptr<ToDownButton>(this, [=] { return _toDownUnread; }))
@@ -618,6 +619,10 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	}, lifetime());
 	_searchButton->setClickedCallback([=] { showSearch(); });
 	_callButton->hide();
+	_moreButton->hide();
+	_moreButton->setClickedCallback([=] {
+		_moreRequests.fire(_moreButton->mapToGlobal(QPoint(_moreButton->width(), _moreButton->height())));
+	});
 	_callButton->setClickedCallback([=] {
 		if (!_chat.isEmpty()) {
 			_callRequests.fire_copy(_chat);
@@ -843,6 +848,7 @@ void Widget::updateSelectionBar() {
 	_infoButton->setVisible(!shown && !_chat.isEmpty());
 	_searchButton->setVisible(!shown && !_chat.isEmpty());
 	_callButton->setVisible(!shown && !_chat.isEmpty() && !_group);
+	_moreButton->setVisible(!shown && !_chat.isEmpty());
 	repaintTopBar();
 }
 
@@ -1141,6 +1147,19 @@ void Widget::toDownClicked() {
 
 rpl::producer<QString> Widget::phoneRequests() const {
 	return _phoneRequests.events();
+}
+
+rpl::producer<QPoint> Widget::moreRequests() const {
+	return _moreRequests.events();
+}
+
+void Widget::setInfoShown(bool shown) {
+	if (_infoShown != shown) {
+		_infoShown = shown;
+		_infoButton->setIconOverride(
+			shown ? &st::historyTopBarInfoActive : nullptr,
+			shown ? &st::historyTopBarInfoActive : nullptr);
+	}
 }
 
 rpl::producer<QString> Widget::callRequests() const {
@@ -2256,6 +2275,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_infoButton->show();
 	_searchButton->show();
 	_callButton->setVisible(!group && chat.endsWith(u"@s.whatsapp.net"_q));
+	_moreButton->show();
 	hideSearch();
 	_loadingOlder = _storeExhausted = _askedPhone = _hasNewer = false;
 	cancelReplyOrEdit();
@@ -2628,9 +2648,10 @@ void Widget::updateControlsGeometry() {
 	_restrictBar->setGeometry(0, height() - _sendButton->height(), width(), _sendButton->height());
 	updateEmojiPanelGeometry();
 
-	_infoButton->moveToRight(st::historyTopBarRight, 0);
-	_searchButton->moveToRight(st::historyTopBarRight + _infoButton->width(), 0);
-	_callButton->moveToRight(st::historyTopBarRight + _infoButton->width() + _searchButton->width(), 0);
+	_moreButton->moveToRight(st::historyTopBarRight, 0);
+	_infoButton->moveToRight(st::historyTopBarRight + _moreButton->width(), 0);
+	_searchButton->moveToRight(st::historyTopBarRight + _moreButton->width() + _infoButton->width(), 0);
+	_callButton->moveToRight(st::historyTopBarRight + _moreButton->width() + _infoButton->width() + _searchButton->width(), 0);
 	_searchBar->setGeometry(0, 0, width(), st::historyTopBarHeight);
 	_playerBar->setGeometry(0, st::historyTopBarHeight, width(), st::playerBarHeight);
 	_pinnedBar->setGeometry(0, st::historyTopBarHeight + playerBarHeight(), width(), st::historyPinnedHeight);
@@ -2676,6 +2697,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 		- _infoButton->width()
 		- _searchButton->width()
 		- (_callButton->isHidden() ? 0 : _callButton->width())
+		- (_moreButton->isHidden() ? 0 : _moreButton->width())
 		- padding.right() / 2;
 	// tdesktop: typing and "online" in the active color, last seen in gray.
 	const auto &status = !_typingText.isEmpty()

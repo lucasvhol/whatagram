@@ -74,6 +74,10 @@ public:
 	[[nodiscard]] rpl::producer<QString> infoRequests() const;
 	// The call button in the top bar (private chats).
 	[[nodiscard]] rpl::producer<QString> callRequests() const;
+	// The top bar's "more" button (the chat's menu at this point).
+	[[nodiscard]] rpl::producer<QPoint> moreRequests() const;
+	// The info column is open: the profile button shows it (tdesktop).
+	void setInfoShown(bool shown);
 	// A phone number clicked in a message: its digits.
 	[[nodiscard]] rpl::producer<QString> phoneRequests() const;
 	// An @mention was clicked: open that chat.
@@ -192,6 +196,9 @@ private:
 	object_ptr<Ui::IconButton> _infoButton;
 	object_ptr<Ui::IconButton> _searchButton;
 	object_ptr<Ui::IconButton> _callButton;
+	object_ptr<Ui::IconButton> _moreButton;
+	rpl::event_stream<QPoint> _moreRequests;
+	bool _infoShown = false;
 	object_ptr<ChatSearchBar> _searchBar;
 	// Instead of the composer: "Unblock", or why we can't write here.
 	object_ptr<Ui::AbstractButton> _restrictBar;

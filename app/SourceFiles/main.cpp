@@ -272,6 +272,15 @@ int main(int argc, char *argv[]) {
 		const auto path = args[i + 1];
 		QTimer::singleShot(2200, &window, [&window, path] { window.debugCallShot(path); });
 	}
+	if (const auto i = args.indexOf(u"--window-size"_q); i >= 0 && i + 1 < args.size()) {
+		const auto parts = args[i + 1].split(u'x');
+		if (parts.size() == 2) {
+			window.resize(parts[0].toInt(), parts[1].toInt());
+		}
+	}
+	if (args.contains(u"--info-column"_q)) {
+		QTimer::singleShot(1300, &window, [&window] { window.debugInfoColumn(); });
+	}
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showMainMenu(); });
 	}

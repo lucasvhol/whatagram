@@ -35,6 +35,7 @@ class Widget;
 namespace Window {
 
 class InfoBox;
+class InfoColumn;
 class CallPanel;
 class SettingsBox;
 
@@ -51,9 +52,13 @@ public:
 	void openChat(const QString &chat);
 	void showNewGroup();
 	void showMainMenu();
+	void debugInfoColumn();
 	// Quits for real (closing only hides to the tray).
 	void quit();
 	InfoBox *showInfo(const QString &chat);
+	[[nodiscard]] bool wideForInfo() const;
+	void toggleInfoColumn(const QString &chat);
+	void showInfoColumn(const QString &chat);
 	void showBlocked();
 	void showProfile();
 	void showShortcuts();
@@ -144,6 +149,8 @@ private:
 	QString _connection;
 	bool _mainShown = false;
 	QPointer<InfoBox> _debugInfo;
+	QPointer<InfoColumn> _infoColumn;
+	bool _infoColumnWanted = false;
 	QPointer<CallPanel> _callPanel;
 	QPointer<SettingsBox> _debugSettings;
 };

@@ -167,7 +167,17 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		openChat(jid);
 	}, lifetime());
 	_history->infoRequests() | rpl::on_next([=](QString chat) {
-		showInfo(chat);
+		// tdesktop: a third column on wide windows, a box otherwise.
+		if (wideForInfo()) {
+			toggleInfoColumn(chat);
+		} else {
+			showInfo(chat);
+		}
+	}, lifetime());
+	_history->moreRequests() | rpl::on_next([=](QPoint position) {
+		if (const auto info = _core->chat(_history->chat())) {
+			showChatMenu(*info, position);
+		}
 	}, lifetime());
 	_history->phoneRequests() | rpl::on_next([=](QString digits) {
 		// WhatsApp: a number in a message opens a chat with it.
@@ -382,6 +392,10 @@ void MainWindow::openChat(const QString &chat) {
 	_dialogs->setActive(chat);
 	_history->showChat(chat, title, group);
 	updateGeometries();
+	if (_infoColumn) {
+		showInfoColumn(chat);
+		updateGeometries();
+	}
 }
 
 void MainWindow::debugReplyToLast() {
@@ -839,6 +853,54 @@ void MainWindow::debugPlayVoice(const QString &id) {
 	_history->debugPlayVoice(id);
 }
 
+void MainWindow::debugInfoColumn() {
+	toggleInfoColumn(_history->chat());
+}
+
+bool MainWindow::wideForInfo() const {
+	const auto dialogsWidth = std::clamp(width() / 3, st::dialogsMinWidth, st::dialogsWidth);
+	return width() >= dialogsWidth + st::infoColumnMinChat + st::infoColumnWidth;
+}
+
+void MainWindow::toggleInfoColumn(const QString &chat) {
+	if (_infoColumn && _infoColumn->chat() == chat) {
+		_infoColumnWanted = false;
+		delete _infoColumn.data();
+	} else {
+		_infoColumnWanted = true;
+		showInfoColumn(chat);
+	}
+	_history->setInfoShown(_infoColumn != nullptr);
+	updateGeometries();
+}
+
+void MainWindow::showInfoColumn(const QString &chat) {
+	if (_infoColumn && _infoColumn->chat() == chat) {
+		return;
+	}
+	delete _infoColumn.data();
+	if (chat.isEmpty()) {
+		return;
+	}
+	const auto column = Ui::CreateChild<InfoColumn>(this, _core, chat);
+	_infoColumn = column;
+	column->openChatRequests() | rpl::on_next([=](QString jid) {
+		openChat(jid);
+	}, column->lifetime());
+	column->showMessageRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
+		openChatAt(target.first, target.second);
+	}, column->lifetime());
+	column->viewRequests() | rpl::on_next([=](std::pair<QString, Bridge::Message> what) {
+		const auto view = Ui::CreateChild<MediaView>(this, _core, what.first, what.second);
+		view->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
+			forwardMessage(target.first, target.second);
+		}, view->lifetime());
+	}, column->lifetime());
+	column->closeRequests() | rpl::on_next([=] {
+		crl::on_main(this, [=] { toggleInfoColumn(chat); });
+	}, column->lifetime());
+}
+
 InfoBox *MainWindow::showInfo(const QString &chat) {
 	const auto box = Ui::CreateChild<InfoBox>(this, _core, chat);
 	box->openChatRequests() | rpl::on_next([=](QString jid) {
@@ -1000,11 +1062,22 @@ void MainWindow::updateGeometries() {
 	_search->setVisible(_mainShown && !_dialogs->archiveMode());
 	_menuButton->moveToLeft(0, 0);
 	_menuButton->setVisible(_mainShown && !_dialogs->archiveMode());
+	const auto column = _mainShown && _infoColumnWanted && wideForInfo() && !_history->chat().isEmpty();
+	if (column) {
+		showInfoColumn(_history->chat());
+	} else if (_infoColumn) {
+		delete _infoColumn.data();
+	}
+	const auto columnWidth = _infoColumn ? (st::infoColumnWidth + st::lineWidth) : 0;
+	_history->setInfoShown(_infoColumn != nullptr);
 	_history->setGeometry(
 		dialogsWidth + st::lineWidth,
 		0,
-		width() - dialogsWidth - st::lineWidth,
+		width() - dialogsWidth - st::lineWidth - columnWidth,
 		height());
+	if (_infoColumn) {
+		_infoColumn->setGeometry(width() - st::infoColumnWidth, 0, st::infoColumnWidth, height());
+	}
 	update();
 }
 

@@ -248,7 +248,7 @@ private:
 	void setMembers(const std::vector<std::pair<QString, int>> &members) {
 		_members.clear();
 		for (const auto &[jid, role] : members) {
-			auto name = _core->chatTitle(jid);
+			auto name = (jid == _me) ? u"You"_q : _core->chatTitle(jid);
 			if (name.isEmpty()) {
 				name = Ui::Telezap::FallbackTitle(jid);
 			}
@@ -788,6 +788,67 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 	raise();
 	Ui::Telezap::FadeInLayer(this);
 	setFocus();
+}
+
+InfoColumn::InfoColumn(QWidget *parent, not_null<Bridge::Core*> core, const QString &chat)
+: RpWidget(parent)
+, _chat(chat)
+, _group(chat.endsWith(u"@g.us"_q))
+, _scroll(this)
+, _close(this, st::infoColumnClose) {
+	_content = _scroll->setOwnedWidget(object_ptr<InfoContent>(_scroll.data(), core, chat));
+	_content->show();
+	_content->openChatRequests() | rpl::on_next([=](QString jid) {
+		_openChatRequests.fire_copy(jid);
+	}, lifetime());
+	_content->viewRequests() | rpl::on_next([=](Bridge::Message message) {
+		_viewRequests.fire({ chat, std::move(message) });
+	}, lifetime());
+	_content->showMessageRequests() | rpl::on_next([=](QString id) {
+		_showMessageRequests.fire({ chat, id });
+	}, lifetime());
+	_content->heightChanges() | rpl::on_next([=] {
+		resizeEvent(nullptr);
+	}, lifetime());
+	_close->setClickedCallback([=] { _closeRequests.fire({}); });
+	show();
+}
+
+rpl::producer<QString> InfoColumn::openChatRequests() const {
+	return _openChatRequests.events();
+}
+
+rpl::producer<std::pair<QString, Bridge::Message>> InfoColumn::viewRequests() const {
+	return _viewRequests.events();
+}
+
+rpl::producer<std::pair<QString, QString>> InfoColumn::showMessageRequests() const {
+	return _showMessageRequests.events();
+}
+
+rpl::producer<> InfoColumn::closeRequests() const {
+	return _closeRequests.events();
+}
+
+void InfoColumn::resizeEvent(QResizeEvent *e) {
+	const auto top = st::historyTopBarHeight;
+	_scroll->setGeometry(0, top, width(), height() - top);
+	if (_content) {
+		_content->resizeToWidth(width());
+	}
+	_close->moveToRight(0, (top - _close->height()) / 2);
+}
+
+void InfoColumn::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	p.fillRect(0, 0, width(), st::historyTopBarHeight, st::windowBg);
+	p.fillRect(0, st::historyTopBarHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
+	p.setFont(st::forwardTitleFont);
+	p.setPen(st::boxTitleFg);
+	p.drawText(
+		st::settingsPadding.left(),
+		(st::historyTopBarHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
+		_group ? u"Group Info"_q : u"User Info"_q);
 }
 
 rpl::producer<QString> InfoBox::openChatRequests() const {
