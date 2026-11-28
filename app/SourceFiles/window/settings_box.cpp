@@ -963,6 +963,8 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 					return u"\u2026"_q;
 				} else if (category == u"readreceipts"_q) {
 					return (i->second == u"all"_q) ? u"On"_q : u"Off"_q;
+				} else if (category == u"calladd"_q) {
+					return (i->second == u"known"_q) ? u"Silence unknown"_q : u"Everybody"_q;
 				}
 				return PrivacyValueName(i->second);
 			};
@@ -980,6 +982,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				std::pair{ u"profile"_q, u"Profile Photo"_q },
 				std::pair{ u"status"_q, u"About"_q },
 				std::pair{ u"groupadd"_q, u"Groups"_q },
+				std::pair{ u"calladd"_q, u"Calls"_q },
 				std::pair{ u"readreceipts"_q, u"Read Receipts"_q } }) {
 			raw->addRow(nullptr, title, value(category), open(category));
 		}
@@ -1036,6 +1039,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		};
 		const auto choose = [=](const QString &value) {
 			return [=] {
+				if (current() == value) {
+					// Unchanged (and an except list must not be re-sent).
+					QTimer::singleShot(180, this, [=] { showPage(Page::Privacy, false); });
+					return;
+				}
 				if (category == u"timer"_q) {
 					_core->setDefaultTimer(value.toInt());
 				} else {
@@ -1057,6 +1065,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		} else if (category == u"online"_q) {
 			header = u"Who can see when I'm online"_q;
 			options = { { u"all"_q, u"Everybody"_q }, { u"match_last_seen"_q, u"Same as Last Seen"_q } };
+		} else if (category == u"calladd"_q) {
+			// WhatsApp's "Silence unknown callers".
+			header = u"Who can call me"_q;
+			options = { { u"all"_q, u"Everybody"_q }, { u"known"_q, u"Silence unknown callers"_q } };
+			about = u"Calls from numbers you don't know are silenced; they still show in the chat and in notifications."_q;
 		} else if (category == u"readreceipts"_q) {
 			header = u"Read receipts"_q;
 			options = { { u"all"_q, u"On"_q }, { u"none"_q, u"Off"_q } };
@@ -1070,9 +1083,17 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				? u"Who can see my About"_q
 				: u"Who can add me to groups"_q;
 			options = { { u"all"_q, u"Everybody"_q }, { u"contacts"_q, u"My Contacts"_q } };
+			// "My contacts except…": shown when the account holds it; the
+			// people it leaves out are chosen on the phone (as in ZapFast).
+			if (current() == u"contact_blacklist"_q) {
+				options.push_back({ u"contact_blacklist"_q, u"My Contacts Except…"_q });
+			}
 			if (category != u"groupadd"_q) {
 				options.push_back({ u"none"_q, u"Nobody"_q });
 			}
+			about = (current() == u"contact_blacklist"_q)
+				? u"The people left out are chosen on your phone: Settings → Privacy."_q
+				: u"To leave out particular people, choose “My contacts except…” on your phone; Telezap shows and keeps it."_q;
 		}
 		raw->addHeader(header);
 		for (const auto &[value, text] : options) {
@@ -1214,6 +1235,7 @@ QString SettingsBox::pageTitle() const {
 		: (c == u"status"_q) ? u"About"_q
 		: (c == u"groupadd"_q) ? u"Groups"_q
 		: (c == u"readreceipts"_q) ? u"Read Receipts"_q
+		: (c == u"calladd"_q) ? u"Calls"_q
 		: u"Default Message Timer"_q;
 }
 
