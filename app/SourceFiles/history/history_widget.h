@@ -72,6 +72,8 @@ public:
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
 	// The header was clicked: show the chat's info.
 	[[nodiscard]] rpl::producer<QString> infoRequests() const;
+	// The call button in the top bar (private chats).
+	[[nodiscard]] rpl::producer<QString> callRequests() const;
 	// An @mention was clicked: open that chat.
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
 	// Forward several messages: (chat, ids in chat order).
@@ -175,6 +177,7 @@ private:
 	object_ptr<Ui::IconButton> _emojiButton;
 	object_ptr<Ui::IconButton> _infoButton;
 	object_ptr<Ui::IconButton> _searchButton;
+	object_ptr<Ui::IconButton> _callButton;
 	object_ptr<ChatSearchBar> _searchBar;
 	// Instead of the composer: "Unblock", or why we can't write here.
 	object_ptr<Ui::AbstractButton> _restrictBar;
@@ -214,6 +217,7 @@ private:
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
 	rpl::event_stream<Bridge::Message> _viewRequests;
 	rpl::event_stream<QString> _infoRequests;
+	rpl::event_stream<QString> _callRequests;
 	rpl::event_stream<QString> _chatRequests;
 	rpl::event_stream<std::pair<QString, QStringList>> _forwardManyRequests;
 	// Multi-select: tdesktop's bar over the chat header.

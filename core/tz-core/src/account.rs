@@ -96,6 +96,10 @@ pub enum Event {
     Profile { name: String, about: String, jid: String },
     /// Privacy settings as (category, value) wire names.
     Privacy(Vec<(String, String)>),
+    /// The call changed: `state` is incoming, calling, ringing, connecting,
+    /// active, ended or missed; `since` (unix seconds) when it became active;
+    /// `reason` says why it ended.
+    Call { id: String, peer: String, state: String, video: bool, muted: bool, since: i64, reason: String },
     /// A media download moved on: `done` of `total` bytes. `done < 0`: it
     /// ended without the file (cancelled or failed).
     MediaProgress { chat: String, id: String, done: i64, total: i64 },
@@ -177,6 +181,12 @@ pub enum Command {
     SetDefaultTimer(u32),
     /// Unlink this device; its data is wiped on the next start.
     Logout,
+    /// Calls (one at a time): place, answer, decline, hang up, mute.
+    StartCall { peer: String, video: bool },
+    AcceptCall,
+    RejectCall,
+    EndCall,
+    MuteCall(bool),
     /// Fetch a contact's or group's profile picture (no-op when fresh).
     FetchPicture { jid: String },
     /// Fetch a message's media into the encrypted cache.
@@ -297,6 +307,11 @@ enum Input {
     GroupDone { chat: String, outcome: GroupOutcome },
     /// A picture changed: fetch it again.
     PictureStale { jid: String },
+    /// Our call has its handle (placed or answered), or could not start.
+    CallStarted(Arc<whatsapp_rust::voip::CallHandle>),
+    CallFailed(String),
+    /// The call's phase moved on (Debug name of the engine's phase).
+    CallPhase { id: String, phase: String },
     /// Every group we are in, with its details: (id, subject, about, raw
     /// members and roles, settings).
     GroupsSynced(Vec<(String, Option<String>, String, Vec<(Jid, i64)>, i64)>),
@@ -319,6 +334,23 @@ enum Input {
     ActionDone { seq: i64, chat: String, target: String, action: Action, error: Option<String> },
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
+}
+
+/// The call in progress.
+struct ActiveCall {
+    /// Empty until an outgoing call has its handle.
+    id: String,
+    peer: String,
+    video: bool,
+    state: &'static str,
+    muted: bool,
+    /// Unix seconds when it became active (0 before).
+    since: i64,
+    outgoing: bool,
+    /// An incoming call still ringing here.
+    incoming: Option<Box<whatsapp_rust::types::call::IncomingCall>>,
+    handle: Option<Arc<whatsapp_rust::voip::CallHandle>>,
+    end_reason: Option<String>,
 }
 
 /// Bits of `Event::ChatInfo::settings` for groups.
@@ -506,6 +538,8 @@ struct Worker {
     action_backoff_until: Option<Instant>,
     /// Chats read while offline: their receipts go out once connected.
     pending_reads: BTreeSet<String>,
+    /// The call in progress, if any.
+    call: Option<ActiveCall>,
     /// When every group's details were last fetched (this run).
     groups_synced: Option<Instant>,
     connected: bool,
@@ -936,6 +970,7 @@ impl Worker {
             action_backoff_until: None,
             pending_reads: BTreeSet::new(),
             groups_synced: None,
+            call: None,
             connected: false,
             active: false,
             watched: None,
@@ -1045,6 +1080,12 @@ impl Worker {
                         self.emit(Event::BlockedChanged);
                     }
                 },
+                Input::CallStarted(handle) => self.call_started(handle),
+                Input::CallFailed(reason) => {
+                    log::warn!("call failed: {reason}");
+                    self.end_call_state("failed", &reason);
+                }
+                Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
                 Input::PictureStale { jid } => {
                     if self.picture_pending.insert(jid.clone()) {
                         self.picture_queue.push_back(jid);
@@ -1336,6 +1377,273 @@ impl Worker {
         self.me_pn = pn.or(self.me_pn.take());
         self.me_lid = lid.or(self.me_lid.take());
         Ok(())
+    }
+
+    // ---- calls
+
+    fn emit_call(&self) {
+        if let Some(call) = &self.call {
+            self.emit(Event::Call {
+                id: call.id.clone(),
+                peer: call.peer.clone(),
+                state: call.state.into(),
+                video: call.video,
+                muted: call.muted,
+                since: call.since,
+                reason: String::new(),
+            });
+        }
+    }
+
+    fn end_call_state(&mut self, state: &str, reason: &str) {
+        if let Some(call) = self.call.take() {
+            self.emit(Event::Call {
+                id: call.id,
+                peer: call.peer,
+                state: state.into(),
+                video: call.video,
+                muted: call.muted,
+                since: call.since,
+                reason: reason.into(),
+            });
+        }
+    }
+
+    fn incoming_call(&mut self, call: &whatsapp_rust::types::call::IncomingCall) {
+        use whatsapp_rust::types::call::CallAction as C;
+        match &call.action {
+            C::Offer { call_id, call_creator, caller_pn, is_video, group_jid, .. } => {
+                if group_jid.is_some() {
+                    log::info!("group call offer ignored (not supported yet)");
+                    return;
+                }
+                if self.call.is_some() {
+                    // Busy: let our other devices take it.
+                    log::info!("call offer while in a call: not ringing here");
+                    return;
+                }
+                let peer = self.canonical(caller_pn.as_ref().unwrap_or(call_creator));
+                self.call = Some(ActiveCall {
+                    id: call_id.clone(),
+                    peer,
+                    video: *is_video,
+                    state: "incoming",
+                    muted: false,
+                    since: 0,
+                    incoming: Some(Box::new(call.clone())),
+                    handle: None,
+                    outgoing: false,
+                    end_reason: None,
+                });
+                self.emit_call();
+            }
+            C::Terminate { call_id, reason, .. } | C::Reject { call_id, reason, .. } => {
+                let Some(current) = &self.call else { return };
+                if current.id != *call_id {
+                    return;
+                }
+                let rejected = matches!(call.action, C::Reject { .. });
+                // A device of the callee that is busy or cannot decrypt is
+                // not the callee declining: the others keep ringing.
+                if rejected && reason.as_deref().is_some_and(|r| r == "busy" || r == "enc") {
+                    return;
+                }
+                let reason = match (rejected, reason.as_deref()) {
+                    (true, _) => "declined",
+                    (false, Some("accepted_elsewhere")) => "answered on another device",
+                    (false, Some("rejected_elsewhere")) => "declined on another device",
+                    (false, Some("timeout")) if current.handle.is_none() => "missed",
+                    (false, _) if current.handle.is_none() && !current.outgoing => "missed",
+                    _ => "",
+                };
+                // With a handle the engine ends it too; without one it was
+                // only ringing here.
+                if current.handle.is_none() {
+                    let state = if reason == "missed" { "missed" } else { "ended" };
+                    self.end_call_state(state, reason);
+                } else if !reason.is_empty() {
+                    if let Some(call) = &mut self.call {
+                        call.end_reason = Some(reason.into());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start_call(&mut self, peer: String, video: bool) {
+        if self.call.is_some() {
+            self.emit(Event::Error("You are already in a call.".into()));
+            return;
+        }
+        let Some(client) = self.client.clone().filter(|_| self.connected) else {
+            self.emit(Event::Error("You are offline. Try again when connected.".into()));
+            return;
+        };
+        let Ok(jid) = peer.parse::<Jid>() else { return };
+        self.call = Some(ActiveCall {
+            id: String::new(),
+            peer,
+            video,
+            state: "calling",
+            muted: false,
+            since: 0,
+            incoming: None,
+            handle: None,
+            outgoing: true,
+            end_reason: None,
+        });
+        self.emit_call();
+        let tx = self.tx.clone();
+        let runtime = self.runtime.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let mic = crate::calls::spawn_mic(&runtime)?;
+                let speaker = crate::calls::spawn_speaker(&runtime)?;
+                client
+                    .voip()
+                    .call(&jid)
+                    .audio(mic, speaker)
+                    .start()
+                    .await
+                    .map_err(|e| anyhow!("{e}"))
+            }
+            .await;
+            let _ = tx.send(match result {
+                Ok(handle) => Input::CallStarted(Arc::new(handle)),
+                Err(e) => Input::CallFailed(format!("{e:#}")),
+            });
+        });
+    }
+
+    fn accept_call(&mut self) {
+        let Some(call) = &mut self.call else { return };
+        let Some(incoming) = call.incoming.take() else { return };
+        let Some(client) = self.client.clone() else { return };
+        call.state = "connecting";
+        self.emit_call();
+        let tx = self.tx.clone();
+        let runtime = self.runtime.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let mic = crate::calls::spawn_mic(&runtime)?;
+                let speaker = crate::calls::spawn_speaker(&runtime)?;
+                client
+                    .voip()
+                    .accept(&incoming)
+                    .audio(mic, speaker)
+                    .start()
+                    .await
+                    .map_err(|e| anyhow!("{e}"))
+            }
+            .await;
+            match result {
+                Ok(handle) => {
+                    let _ = tx.send(Input::CallStarted(Arc::new(handle)));
+                }
+                Err(e) => {
+                    // Tell the caller rather than leave them ringing.
+                    let _ = client.voip().reject(&incoming).await;
+                    let _ = tx.send(Input::CallFailed(format!("{e:#}")));
+                }
+            }
+        });
+    }
+
+    fn reject_call(&mut self) {
+        let Some(call) = &mut self.call else { return };
+        if let (Some(incoming), Some(client)) = (call.incoming.take(), self.client.clone()) {
+            self.runtime.spawn(async move {
+                if let Err(e) = client.voip().reject(&incoming).await {
+                    log::warn!("reject failed: {e}");
+                }
+            });
+        }
+        self.end_call_state("ended", "declined");
+    }
+
+    fn end_call(&mut self) {
+        let Some(call) = &self.call else { return };
+        if call.incoming.is_some() {
+            self.reject_call();
+            return;
+        }
+        match call.handle.clone() {
+            Some(handle) => {
+                self.runtime.spawn(async move {
+                    let _ = handle.terminate().await;
+                });
+                // The monitor reports the end.
+            }
+            None => {
+                // Still placing it: nothing to hang up yet.
+                self.end_call_state("ended", "");
+            }
+        }
+    }
+
+    fn call_started(&mut self, handle: Arc<whatsapp_rust::voip::CallHandle>) {
+        let Some(call) = &mut self.call else {
+            // Hung up while it was starting.
+            self.runtime.spawn(async move {
+                let _ = handle.terminate().await;
+            });
+            return;
+        };
+        call.id = handle.call_id().to_owned();
+        call.handle = Some(handle.clone());
+        if call.muted {
+            let h = handle.clone();
+            self.runtime.spawn(async move {
+                let _ = h.set_muted(true).await;
+            });
+        }
+        // Follow the phase until the call ends.
+        let tx = self.tx.clone();
+        let id = call.id.clone();
+        self.runtime.spawn(async move {
+            let mut last = String::new();
+            loop {
+                let phase = handle.phase().map(|p| format!("{p:?}")).unwrap_or_default();
+                if phase != last && !phase.is_empty() {
+                    let _ = tx.send(Input::CallPhase { id: id.clone(), phase: phase.clone() });
+                    last = phase;
+                }
+                tokio::select! {
+                    _ = handle.wait_ended() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                }
+            }
+            let _ = tx.send(Input::CallPhase { id, phase: "Ended".into() });
+        });
+        self.emit_call();
+    }
+
+    fn call_phase(&mut self, id: &str, phase: &str) {
+        let Some(call) = &mut self.call else { return };
+        if call.id != id {
+            return;
+        }
+        let state = match phase {
+            "Calling" => "calling",
+            "Ringing" => if call.outgoing { "ringing" } else { "connecting" },
+            "Connecting" | "WaitingRoom" => "connecting",
+            "Active" => "active",
+            "Ended" => {
+                let reason = call.end_reason.take().unwrap_or_default();
+                let missed = call.outgoing && call.since == 0 && reason.is_empty();
+                self.end_call_state("ended", if missed { "no answer" } else { &reason });
+                return;
+            }
+            _ => return,
+        };
+        if state == "active" && call.since == 0 {
+            call.since = now_secs();
+        }
+        if call.state != state {
+            call.state = state;
+            self.emit_call();
+        }
     }
 
     // ---- our account
@@ -1756,6 +2064,20 @@ impl Worker {
                     self.store.batch(|b| b.set_marked_unread(&chat, true))?;
                 }
                 self.emit(Event::ChatsChanged);
+            }
+            E::IncomingCall(call) => self.incoming_call(call),
+            E::MissedCall(missed) => {
+                let peer = self.canonical(&missed.from);
+                log::info!("missed call (delivered while offline)");
+                self.emit(Event::Call {
+                    id: missed.call_id.clone(),
+                    peer,
+                    state: "missed".into(),
+                    video: false,
+                    muted: false,
+                    since: 0,
+                    reason: String::new(),
+                });
             }
             E::GroupUpdate(u) => {
                 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction as G;
@@ -2632,6 +2954,23 @@ impl Worker {
                 });
             }
             Command::Group { chat, op } => self.group_command(chat, op)?,
+            Command::StartCall { peer, video } => self.start_call(peer, video),
+            Command::AcceptCall => self.accept_call(),
+            Command::RejectCall => self.reject_call(),
+            Command::EndCall => self.end_call(),
+            Command::MuteCall(muted) => {
+                if let Some(call) = &mut self.call {
+                    call.muted = muted;
+                    if let Some(handle) = call.handle.clone() {
+                        self.runtime.spawn(async move {
+                            if let Err(e) = handle.set_muted(muted).await {
+                                log::warn!("mute failed: {e}");
+                            }
+                        });
+                    }
+                }
+                self.emit_call();
+            }
             Command::FetchProfile
             | Command::SetProfileName(_)
             | Command::SetAbout(_)

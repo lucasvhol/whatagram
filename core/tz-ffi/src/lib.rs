@@ -283,6 +283,12 @@ mod ffi {
         fn set_default_timer(self: &Core, secs: u32);
         /// Unlink this device; its data is wiped on the next start.
         fn logout(self: &Core);
+        /// Calls (one at a time); Call events follow.
+        fn start_call(self: &Core, peer: &str, video: bool);
+        fn accept_call(self: &Core);
+        fn reject_call(self: &Core);
+        fn end_call(self: &Core);
+        fn set_call_muted(self: &Core, muted: bool);
         /// Block or unblock (online only); BlockedChanged follows.
         fn set_blocked(self: &Core, jid: &str, blocked: bool);
         /// Contacts we blocked.
@@ -406,6 +412,7 @@ pub mod kind {
     pub const BLOCKED_CHANGED: u32 = 16;
     pub const PROFILE: u32 = 17;
     pub const PRIVACY: u32 = 18;
+    pub const CALL: u32 = 19;
     pub const STRESS: u32 = 100;
 }
 
@@ -541,6 +548,18 @@ impl account::EventSink for Shared {
                 ev.chat = jid;
                 ev.text = name;
                 ev.payload = about;
+                ev
+            }
+            A::Call { id, peer, state, video, muted, since, reason } => {
+                // chat: peer; text: state; payload: reason; ids: [call id];
+                // flag: video; value: since, negative when muted.
+                let mut ev = event(kind::CALL, account);
+                ev.chat = peer;
+                ev.text = state;
+                ev.payload = reason;
+                ev.ids = vec![id];
+                ev.flag = video;
+                ev.value = if muted { -since - 1 } else { since };
                 ev
             }
             A::Privacy(settings) => {
@@ -937,6 +956,26 @@ impl Core {
 
     fn logout(&self) {
         self.command(Command::Logout);
+    }
+
+    fn start_call(&self, peer: &str, video: bool) {
+        self.command(Command::StartCall { peer: peer.to_owned(), video });
+    }
+
+    fn accept_call(&self) {
+        self.command(Command::AcceptCall);
+    }
+
+    fn reject_call(&self) {
+        self.command(Command::RejectCall);
+    }
+
+    fn end_call(&self) {
+        self.command(Command::EndCall);
+    }
+
+    fn set_call_muted(&self, muted: bool) {
+        self.command(Command::MuteCall(muted));
     }
 
     fn set_blocked(&self, jid: &str, blocked: bool) {

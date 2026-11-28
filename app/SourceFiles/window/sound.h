@@ -8,4 +8,9 @@ namespace Window {
 
 void PlayNotificationSound();
 
+// Calls: a ringtone for an incoming call, a ringback tone while ours
+// rings; both repeat until stopped.
+void PlayCallTone(bool incoming);
+void StopCallTone();
+
 } // namespace Window

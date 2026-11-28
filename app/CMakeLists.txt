@@ -63,6 +63,8 @@ PRIVATE
     window/group_boxes.cpp
     window/blocked_box.cpp
     window/sound.cpp
+    window/call_panel.cpp
+    window/call_panel.h
     window/sound.h
     window/account_boxes.cpp
     window/account_boxes.h

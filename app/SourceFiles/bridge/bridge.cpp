@@ -28,6 +28,7 @@ constexpr uint32_t kEventGroupChanged = 15;
 constexpr uint32_t kEventBlockedChanged = 16;
 constexpr uint32_t kEventProfile = 17;
 constexpr uint32_t kEventPrivacy = 18;
+constexpr uint32_t kEventCall = 19;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -255,6 +256,18 @@ void Core::drain() {
 		case kEventBlockedChanged:
 			_blockedChanged.fire({});
 			break;
+		case kEventCall: {
+			const auto muted = (e.value < 0);
+			_calls.fire({
+				.id = e.ids.empty() ? QString() : Q(e.ids[0]),
+				.peer = Q(e.chat),
+				.state = Q(e.text),
+				.video = e.flag,
+				.muted = muted,
+				.since = muted ? (-e.value - 1) : e.value,
+				.reason = Q(e.payload),
+			});
+		} break;
 		case kEventProfile:
 			_profile.fire({ .jid = Q(e.chat), .name = Q(e.text), .about = Q(e.payload) });
 			break;
@@ -555,6 +568,31 @@ rpl::producer<std::map<QString, QString>> Core::privacy() const {
 
 void Core::logout() {
 	(*_private->core)->logout();
+}
+
+void Core::startCall(const QString &peer, bool video) {
+	const auto p = peer.toUtf8();
+	(*_private->core)->start_call(R(p), video);
+}
+
+void Core::acceptCall() {
+	(*_private->core)->accept_call();
+}
+
+void Core::rejectCall() {
+	(*_private->core)->reject_call();
+}
+
+void Core::endCall() {
+	(*_private->core)->end_call();
+}
+
+void Core::setCallMuted(bool muted) {
+	(*_private->core)->set_call_muted(muted);
+}
+
+rpl::producer<CallState> Core::calls() const {
+	return _calls.events();
 }
 
 void Core::setBlocked(const QString &jid, bool blocked) {

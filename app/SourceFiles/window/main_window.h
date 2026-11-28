@@ -35,6 +35,7 @@ class Widget;
 namespace Window {
 
 class InfoBox;
+class CallPanel;
 class SettingsBox;
 
 class ForwardBox;
@@ -49,10 +50,15 @@ public:
 
 	void openChat(const QString &chat);
 	void showNewGroup();
+	// Quits for real (closing only hides to the tray).
+	void quit();
 	InfoBox *showInfo(const QString &chat);
 	void showBlocked();
 	void showProfile();
 	void showShortcuts();
+	void showCall(const Bridge::CallState &state);
+	void debugCall(const QString &state);
+	void debugCallShot(const QString &path);
 	void debugSettingsPage(int page);
 	void setupShortcuts();
 	void showPrivacy();
@@ -108,7 +114,6 @@ private:
 	void showMainMenu();
 	ForwardBox *showNewChat();
 	void clearSearch();
-	void quit();
 	void updateUnread();
 	void flushNotifications();
 	void updateGeometries();
@@ -140,6 +145,7 @@ private:
 	QString _connection;
 	bool _mainShown = false;
 	QPointer<InfoBox> _debugInfo;
+	QPointer<CallPanel> _callPanel;
 	QPointer<SettingsBox> _debugSettings;
 };
 

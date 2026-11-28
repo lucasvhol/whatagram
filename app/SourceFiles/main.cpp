@@ -264,6 +264,14 @@ int main(int argc, char *argv[]) {
 		const auto page = args[i + 1].toInt();
 		QTimer::singleShot(1600, &window, [&window, page] { window.debugSettingsPage(page); });
 	}
+	if (const auto i = args.indexOf(u"--call-demo"_q); i >= 0 && i + 1 < args.size()) {
+		const auto state = args[i + 1];
+		QTimer::singleShot(1000, &window, [&window, state] { window.debugCall(state); });
+	}
+	if (const auto i = args.indexOf(u"--call-shot"_q); i >= 0 && i + 1 < args.size()) {
+		const auto path = args[i + 1];
+		QTimer::singleShot(2200, &window, [&window, path] { window.debugCallShot(path); });
+	}
 	if (args.contains(u"--shortcuts"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showShortcuts(); });
 	}
@@ -326,7 +334,7 @@ int main(int argc, char *argv[]) {
 			} else {
 				window.grab().save(path);
 			}
-			QCoreApplication::quit();
+			window.quit();
 		});
 	}
 

@@ -28,6 +28,7 @@
 #include "window/blocked_box.h"
 #include "window/account_boxes.h"
 #include "window/sound.h"
+#include "window/call_panel.h"
 #include <QtGui/QShortcut>
 #include "core/application.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
@@ -166,6 +167,17 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_history->infoRequests() | rpl::on_next([=](QString chat) {
 		showInfo(chat);
+	}, lifetime());
+	_history->callRequests() | rpl::on_next([=](QString chat) {
+		if (_callPanel && !_callPanel->isHidden()) {
+			_callPanel->showNormal();
+			_callPanel->activateWindow();
+			return;
+		}
+		_core->startCall(chat, false);
+	}, lifetime());
+	_core->calls() | rpl::on_next([=](Bridge::CallState state) {
+		showCall(state);
 	}, lifetime());
 	_history->viewRequests() | rpl::on_next([=](Bridge::Message message) {
 		const auto view = Ui::CreateChild<MediaView>(this, _core, _history->chat(), message);
@@ -716,7 +728,7 @@ void MainWindow::setupShortcuts() {
 		_search->setFocus();
 		_search->selectAll();
 	});
-	add(QKeySequence(u"Ctrl+Q"_q), [] { QCoreApplication::quit(); });
+	add(QKeySequence(u"Ctrl+Q"_q), [=] { quit(); });
 	add(QKeySequence(u"Ctrl+W"_q), [=] { hide(); });
 	add(QKeySequence(u"Ctrl+M"_q), [=] { showMinimized(); });
 	add(QKeySequence(u"Ctrl+/"_q), [=] { showShortcuts(); });
@@ -726,6 +738,58 @@ void MainWindow::setupShortcuts() {
 void MainWindow::debugSettingsPage(int page) {
 	if (_debugSettings) {
 		_debugSettings->debugPage(page);
+	}
+}
+
+void MainWindow::showCall(const Bridge::CallState &state) {
+	if (state.state == u"missed"_q) {
+		// tdesktop: a missed call is a notification of its own.
+		const auto info = _core->chat(state.peer);
+		const auto title = (info && !info->title.isEmpty())
+			? info->title
+			: Ui::Telezap::FallbackTitle(state.peer);
+		_notifications->show({
+			.chat = state.peer,
+			.title = title,
+			.text = state.video ? u"Missed video call"_q : u"Missed voice call"_q,
+		});
+		if (NotificationSound()) {
+			PlayNotificationSound();
+		}
+		if (_callPanel && _callPanel->state().id == state.id) {
+			_callPanel->update(state);
+		}
+		return;
+	}
+	if (_callPanel) {
+		_callPanel->update(state);
+		if (state.state == u"incoming"_q) {
+			_callPanel->showNormal();
+		}
+		return;
+	}
+	const auto ended = (state.state == u"ended"_q || state.state == u"failed"_q);
+	if (ended && state.reason.isEmpty()) {
+		return;
+	}
+	// A window of its own, owned by this one (it goes with it).
+	_callPanel = new CallPanel(this, _core, state);
+	connect(qApp, &QCoreApplication::aboutToQuit, _callPanel, [] { StopCallTone(); });
+}
+
+void MainWindow::debugCall(const QString &state) {
+	showCall({
+		.id = u"DEMO"_q,
+		.peer = u"15550000001@s.whatsapp.net"_q,
+		.state = state,
+		.muted = (state == u"active"_q),
+		.since = QDateTime::currentSecsSinceEpoch() - 83,
+	});
+}
+
+void MainWindow::debugCallShot(const QString &path) {
+	if (_callPanel) {
+		_callPanel->grab().save(path);
 	}
 }
 

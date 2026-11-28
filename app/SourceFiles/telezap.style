@@ -74,6 +74,18 @@ historyTopBarInfo: IconButton(defaultIconButton) {
 }
 historyTopBarInfoActive: icon {{ "top_bar_profile", windowActiveTextFg }};
 historyTopBarRight: 8px;
+historyTopBarCall: IconButton(historyTopBarInfo) {
+	icon: icon {{ "top_bar_call", menuIconFg }};
+	iconOver: icon {{ "top_bar_call", menuIconFgOver }};
+}
+// ---- call window (tdesktop's Calls::Panel)
+callNameFont: font(22px semibold);
+callStatusFont: font(14px);
+callButtonLabelFont: font(13px);
+callIconAnswer: icon {{ "calls/call_answer", callIconFg }};
+callIconDiscard: icon {{ "calls/call_discard", callIconFg }};
+callIconMic: icon {{ "calls/call_record_active", callIconFg }};
+callIconMutedDark: icon {{ "calls/call_record_muted", callIconFgActive }};
 historyTopBarSearch: IconButton(historyTopBarInfo) {
 	icon: icon {{ "top_bar_search", menuIconFg }};
 	iconOver: icon {{ "top_bar_search", menuIconFgOver }};

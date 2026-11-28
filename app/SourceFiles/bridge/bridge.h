@@ -247,6 +247,18 @@ struct Profile {
 	QString about;
 };
 
+// The call in progress (one at a time).
+struct CallState {
+	QString id;
+	QString peer;
+	// incoming, calling, ringing, connecting, active, ended, missed, failed
+	QString state;
+	bool video = false;
+	bool muted = false;
+	int64_t since = 0; // unix seconds when it became active
+	QString reason; // why it ended
+};
+
 struct InviteLink {
 	QString chat;
 	QString link;
@@ -311,6 +323,13 @@ public:
 	[[nodiscard]] rpl::producer<std::map<QString, QString>> privacy() const;
 	// Unlinks this device; its data is wiped on the next start.
 	void logout();
+	// Calls (online only).
+	void startCall(const QString &peer, bool video);
+	void acceptCall();
+	void rejectCall();
+	void endCall();
+	void setCallMuted(bool muted);
+	[[nodiscard]] rpl::producer<CallState> calls() const;
 	// Blocking (online only).
 	void setBlocked(const QString &jid, bool blocked);
 	[[nodiscard]] QStringList blocklist() const;
@@ -464,6 +483,7 @@ private:
 	rpl::event_stream<QString> _groupChanged;
 	rpl::event_stream<> _blockedChanged;
 	rpl::event_stream<Profile> _profile;
+	rpl::event_stream<CallState> _calls;
 	rpl::event_stream<std::map<QString, QString>> _privacy;
 	rpl::event_stream<NumberCheck> _numberChecked;
 	rpl::event_stream<MediaProgress> _mediaProgress;
