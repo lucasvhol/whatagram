@@ -99,6 +99,13 @@ mod ffi {
         /// Photos and videos sent together share this (empty: none).
         album: String,
         starred: bool,
+        /// Polls (has_poll): options, votes per option, ours, voters.
+        has_poll: bool,
+        poll_options: Vec<String>,
+        poll_counts: Vec<i64>,
+        poll_mine: Vec<bool>,
+        poll_voters: i64,
+        poll_multiple: bool,
         /// Text messages (has_preview): the link preview sent along.
         has_preview: bool,
         preview_url: String,
@@ -255,6 +262,10 @@ mod ffi {
         fn mark_played(self: &Core, chat: &str, id: &str);
         /// Save (empty text and reply: remove) the chat's unsent text.
         fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str);
+        /// Vote in a poll (empty: retract our vote).
+        fn poll_vote(self: &Core, chat: &str, id: &str, options: Vec<String>);
+        /// Create a poll (online only).
+        fn create_poll(self: &Core, chat: &str, name: &str, options: Vec<String>, multiple: bool);
         /// Pin a message for `secs` (86400, 604800 or 2592000; 0 unpins).
         fn pin_message(self: &Core, chat: &str, id: &str, secs: u32);
         /// The chat's pinned messages, newest pin first.
@@ -554,6 +565,12 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         played: m.played,
         album: m.album.clone().unwrap_or_default(),
         starred: m.starred,
+        has_poll: m.poll.is_some(),
+        poll_options: m.poll.as_ref().map(|p| p.options.clone()).unwrap_or_default(),
+        poll_counts: m.poll.as_ref().map(|p| p.counts.clone()).unwrap_or_default(),
+        poll_mine: m.poll.as_ref().map(|p| p.mine.clone()).unwrap_or_default(),
+        poll_voters: m.poll.as_ref().map_or(0, |p| p.voters),
+        poll_multiple: m.poll.as_ref().is_some_and(|p| p.selectable != 1),
         has_preview: m.preview.is_some(),
         preview_url: m.preview.as_ref().map(|p| p.url.clone()).unwrap_or_default(),
         preview_title: m.preview.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
@@ -818,6 +835,14 @@ impl Core {
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         });
+    }
+
+    fn poll_vote(&self, chat: &str, id: &str, options: Vec<String>) {
+        self.command(Command::PollVote { chat: chat.to_owned(), id: id.to_owned(), options });
+    }
+
+    fn create_poll(&self, chat: &str, name: &str, options: Vec<String>, multiple: bool) {
+        self.command(Command::CreatePoll { chat: chat.to_owned(), name: name.to_owned(), options, multiple });
     }
 
     fn pin_message(&self, chat: &str, id: &str, secs: u32) {

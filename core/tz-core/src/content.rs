@@ -33,6 +33,9 @@ pub enum Classified {
     Edit { target_id: String, text: String },
     /// Deletes an earlier message for everyone.
     Revoke { target_id: String },
+    /// An encrypted poll vote for poll `target_id` (decrypted later with
+    /// the poll's secret).
+    PollVote { target_id: String, enc_payload: Vec<u8>, enc_iv: Vec<u8>, ts_ms: i64 },
     /// A message was pinned (for `secs`) or unpinned in the chat.
     Pin { target_id: String, pinned: bool, secs: i64 },
     /// The chat's disappearing-messages timer changed (seconds, 0 = off).
@@ -75,6 +78,60 @@ pub struct Card {
     pub phone: String,
     /// Locations: the small map image WhatsApp sends along.
     pub thumbnail: Vec<u8>,
+}
+
+/// A poll: its question and options; the tally is filled in from the
+/// stored votes (each vote names options by their SHA-256).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Poll {
+    pub name: String,
+    pub options: Vec<String>,
+    /// How many options one voter may pick (0 or 1: one).
+    pub selectable: u32,
+    pub counts: Vec<i64>,
+    pub mine: Vec<bool>,
+    pub voters: i64,
+}
+
+fn poll_creation(base: &wa::Message) -> Option<&wa::message::PollCreationMessage> {
+    base.poll_creation_message
+        .as_option()
+        .or(base.poll_creation_message_v2.as_option())
+        .or(base.poll_creation_message_v3.as_option())
+}
+
+/// The poll of a stored poll message.
+pub fn poll(raw: &[u8]) -> Option<Poll> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    let message = wa::Message::decode_from_slice(raw).ok()?;
+    let creation = poll_creation(message.get_base_message())?;
+    let options: Vec<String> = creation.options.iter().filter_map(|o| o.option_name.clone()).collect();
+    Some(Poll {
+        name: creation.name.clone().unwrap_or_default(),
+        counts: vec![0; options.len()],
+        mine: vec![false; options.len()],
+        options,
+        selectable: creation.selectable_options_count.unwrap_or(1),
+        voters: 0,
+    })
+}
+
+/// The poll's secret (votes are encrypted with keys derived from it).
+pub fn poll_secret(raw: &[u8]) -> Option<Vec<u8>> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    let message = wa::Message::decode_from_slice(raw).ok()?;
+    [&message, message.get_base_message()]
+        .into_iter()
+        .find_map(|m| m.message_context_info.as_option()?.message_secret.clone())
+        .filter(|s| s.len() == 32)
+}
+
+/// How a vote names an option: the SHA-256 of its text.
+pub fn option_hash(option: &str) -> Vec<u8> {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(option.as_bytes()).to_vec()
 }
 
 /// A link preview carried by a text message (WhatsApp sends the page's
@@ -252,6 +309,19 @@ pub fn classify(message: &wa::Message) -> Classified {
             _ => Classified::Ignore,
         };
     }
+    if let Some(update) = base.poll_update_message.as_option() {
+        let target = update.poll_creation_message_key.as_option().and_then(|k| k.id.clone());
+        let vote = update.vote.as_option();
+        return match (target, vote) {
+            (Some(target_id), Some(vote)) => Classified::PollVote {
+                target_id,
+                enc_payload: vote.enc_payload.clone().unwrap_or_default(),
+                enc_iv: vote.enc_iv.clone().unwrap_or_default(),
+                ts_ms: update.sender_timestamp_ms.unwrap_or(0),
+            },
+            _ => Classified::Ignore,
+        };
+    }
     if let Some(pin) = base.pin_in_chat_message.as_option() {
         use wa::message::pin_in_chat_message::Type;
         let Some(target_id) = pin.key.as_option().and_then(|k| k.id.clone()) else { return Classified::Ignore };
@@ -374,6 +444,29 @@ mod tests {
         let mut context = wa::MessageContextInfo::default();
         context.message_association = association.into();
         context
+    }
+
+    #[test]
+    fn polls_read_options_and_secret() {
+        let mut creation = wa::message::PollCreationMessage::default();
+        creation.name = Some("Lunch?".into());
+        for name in ["Pizza", "Sushi"] {
+            let mut option = wa::message::poll_creation_message::Option::default();
+            option.option_name = Some(name.into());
+            creation.options.push(option);
+        }
+        creation.selectable_options_count = Some(1);
+        let mut m = wa::Message::default();
+        m.poll_creation_message_v3 = creation.into();
+        let mut context = wa::MessageContextInfo::default();
+        context.message_secret = Some(vec![7; 32]);
+        m.message_context_info = context.into();
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let raw = m.encode_to_vec();
+        let p = poll(&raw).unwrap();
+        assert_eq!((p.name.as_str(), p.options.len(), p.selectable), ("Lunch?", 2, 1));
+        assert_eq!(poll_secret(&raw), Some(vec![7; 32]));
+        assert_eq!(option_hash("Pizza").len(), 32);
     }
 
     #[test]

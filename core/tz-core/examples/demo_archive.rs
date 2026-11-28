@@ -356,6 +356,33 @@ fn main() -> anyhow::Result<()> {
                     status: status::NONE, raw: Some(&m.encode_to_vec()), ..Default::default()
                 })?;
             }
+            // A poll in the group, with votes (ours on "Tuesday").
+            {
+                let group = "120363000000000001@g.us";
+                let mut creation = wa::message::PollCreationMessage::default();
+                creation.name = Some("When shall we meet?".into());
+                for name in ["Monday", "Tuesday", "Friday"] {
+                    let mut option = wa::message::poll_creation_message::Option::default();
+                    option.option_name = Some(name.into());
+                    creation.options.push(option);
+                }
+                creation.selectable_options_count = Some(1);
+                let mut m = wa::Message::default();
+                m.poll_creation_message_v3 = creation.into();
+                let mut context = wa::MessageContextInfo::default();
+                context.message_secret = Some(vec![9; 32]);
+                m.message_context_info = context.into();
+                b.upsert_message(&NewMessage {
+                    chat: group, id: "AE_POLL", sender: people[0].0, from_me: false, ts: now - 30,
+                    kind: kind::POLL, text: Some("When shall we meet?"), status: status::NONE,
+                    raw: Some(&m.encode_to_vec()), ..Default::default()
+                })?;
+                let hash = |s: &str| tz_core::content::option_hash(s);
+                b.set_poll_vote(group, "AE_POLL", people[0].0, &[hash("Tuesday")], 1)?;
+                b.set_poll_vote(group, "AE_POLL", people[1].0, &[hash("Friday")], 1)?;
+                b.set_poll_vote(group, "AE_POLL", people[2].0, &[hash("Tuesday")], 1)?;
+                b.set_poll_vote(group, "AE_POLL", me, &[hash("Tuesday")], 1)?;
+            }
             // Not listened to yet: shows the unheard dot.
             b.set_played(grace, "GH_VOICE", false)?;
             // An album: three photos sent together (one grid).

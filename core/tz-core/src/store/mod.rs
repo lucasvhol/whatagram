@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -268,6 +268,16 @@ CREATE TABLE IF NOT EXISTS actions (
     created  INTEGER NOT NULL
 );
 
+-- Poll votes (v13): each voter's latest choice, options by SHA-256.
+CREATE TABLE IF NOT EXISTS poll_votes (
+    chat    TEXT NOT NULL,
+    poll_id TEXT NOT NULL,
+    voter   TEXT NOT NULL,
+    options BLOB NOT NULL,                    -- 32-byte hashes, concatenated
+    ts      INTEGER NOT NULL,                 -- ms; a newer vote replaces
+    PRIMARY KEY (chat, poll_id, voter)
+);
+
 -- Messages pinned in a chat (v12): WhatsApp keeps up to 3, each for a
 -- while (24 h, 7 or 30 days).
 CREATE TABLE IF NOT EXISTS pins (
@@ -376,6 +386,8 @@ pub struct MessageRow {
     pub card: Option<content::Card>,
     /// Text messages: the link preview sent along.
     pub preview: Option<content::LinkPreview>,
+    /// Polls: options and tally.
+    pub poll: Option<content::Poll>,
 }
 
 /// The quoted message shown above a reply: the stored original when we have
@@ -734,6 +746,19 @@ impl Store {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    /// A voter's current choice in a poll (option hashes).
+    pub fn poll_vote(&self, chat: &str, poll_id: &str, voter: &str) -> Result<Vec<Vec<u8>>> {
+        let blob: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT options FROM poll_votes WHERE chat = ?1 AND poll_id = ?2 AND voter = ?3",
+                params![chat, poll_id, voter],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(blob.unwrap_or_default().chunks_exact(32).map(<[u8]>::to_vec).collect())
     }
 
     /// A message's pin: (pinned_at, expires_at), if pinned.
@@ -1215,6 +1240,21 @@ impl Batch<'_> {
     /// Moves a message's delivery status forward (never backward). Returns
     /// whether a row changed. A receipt for a message not stored yet (e.g.
     /// one sent from the phone, still in flight to us) waits for it.
+    /// A voter's choice in a poll (empty: retracted); an older vote never
+    /// replaces a newer one.
+    pub fn set_poll_vote(&self, chat: &str, poll_id: &str, voter: &str, options: &[Vec<u8>], ts_ms: i64) -> Result<bool> {
+        let blob: Vec<u8> = options.iter().flatten().copied().collect();
+        let n = self
+            .tx
+            .prepare_cached(
+                "INSERT INTO poll_votes (chat, poll_id, voter, options, ts) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(chat, poll_id, voter) DO UPDATE SET options = excluded.options, ts = excluded.ts
+                 WHERE excluded.ts >= poll_votes.ts",
+            )?
+            .execute(params![chat, poll_id, voter, blob, ts_ms])?;
+        Ok(n > 0)
+    }
+
     /// Pins a message until `expires_at` (keeping the newest 3 per chat,
     /// as WhatsApp) or, with `pinned` false, unpins it.
     pub fn set_pin(&self, chat: &str, id: &str, pinned: bool, at: i64, expires_at: i64) -> Result<()> {
@@ -1430,7 +1470,7 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
      coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
-     CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8) THEN m.raw END, m.played, m.album, m.starred";
+     CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -1480,6 +1520,11 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             let kind: i64 = r.get(7)?;
             let raw: Option<Vec<u8>> = r.get(18)?;
             raw.filter(|_| kind == content::kind::TEXT).and_then(|raw| content::link_preview(&raw))
+        },
+        poll: {
+            let kind: i64 = r.get(7)?;
+            let raw: Option<Vec<u8>> = r.get(18)?;
+            raw.filter(|_| kind == content::kind::POLL).and_then(|raw| content::poll(&raw))
         },
         played: r.get(19)?,
         album: r.get(20)?,
@@ -1721,6 +1766,34 @@ impl Reader {
                     Ok(ReactionCount { emoji: r.get(0)?, count: r.get(1)?, mine: r.get(2)? })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
+        }
+        self.fill_polls(rows)
+    }
+
+    /// Poll tallies: each voter's latest choice, matched to options by hash.
+    fn fill_polls(&self, rows: &mut [MessageRow]) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT options, voter IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))
+             FROM poll_votes WHERE chat = ?1 AND poll_id = ?2",
+        )?;
+        for row in rows.iter_mut() {
+            let Some(poll) = row.poll.as_mut() else { continue };
+            let hashes: Vec<Vec<u8>> = poll.options.iter().map(|o| content::option_hash(o)).collect();
+            let votes: Vec<(Vec<u8>, bool)> = stmt
+                .query_map(params![row.chat, row.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (blob, me) in votes {
+                if blob.is_empty() {
+                    continue; // retracted
+                }
+                poll.voters += 1;
+                for chosen in blob.chunks_exact(32) {
+                    if let Some(i) = hashes.iter().position(|h| h.as_slice() == chosen) {
+                        poll.counts[i] += 1;
+                        poll.mine[i] |= me;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -2278,6 +2351,39 @@ mod tests {
             .unwrap();
         let reader = Reader::open(&path, &key(28)).unwrap();
         assert_eq!(reader.chat_media_ids("c").unwrap(), vec!["early".to_owned(), "late".to_owned()]);
+    }
+
+    #[test]
+    fn poll_votes_tally_latest_per_voter() {
+        use whatsapp_rust::waproto::whatsapp as wa;
+        let (_d, path, mut store) = open_tmp(31);
+        let mut creation = wa::message::PollCreationMessage::default();
+        creation.name = Some("Lunch?".into());
+        for name in ["Pizza", "Sushi"] {
+            let mut option = wa::message::poll_creation_message::Option::default();
+            option.option_name = Some(name.into());
+            creation.options.push(option);
+        }
+        let mut m = wa::Message::default();
+        m.poll_creation_message_v3 = creation.into();
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let raw = m.encode_to_vec();
+        let pizza = content::option_hash("Pizza");
+        let sushi = content::option_hash("Sushi");
+        store
+            .batch(|b| {
+                b.set_meta("me_pn", "me@s.whatsapp.net")?;
+                b.upsert_message(&NewMessage { kind: content::kind::POLL, raw: Some(&raw), ..msg("c", "p", 1, "Lunch?") })?;
+                b.set_poll_vote("c", "p", "a@s.whatsapp.net", &[pizza.clone()], 10)?;
+                b.set_poll_vote("c", "p", "a@s.whatsapp.net", &[sushi.clone()], 20)?; // changed mind
+                b.set_poll_vote("c", "p", "a@s.whatsapp.net", &[pizza.clone()], 15)?; // late, older
+                b.set_poll_vote("c", "p", "me@s.whatsapp.net", &[pizza.clone()], 30)?;
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(31)).unwrap();
+        let poll = reader.messages_by_id("c", &["p".to_owned()]).unwrap().remove(0).poll.unwrap();
+        assert_eq!((poll.counts.clone(), poll.mine.clone(), poll.voters), (vec![1, 1], vec![true, false], 2));
     }
 
     #[test]

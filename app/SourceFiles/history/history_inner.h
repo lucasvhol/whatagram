@@ -37,6 +37,8 @@ public:
 	[[nodiscard]] rpl::producer<ReactionClick> reactionClicks() const;
 	// Click on a quote: the quoted message id.
 	[[nodiscard]] rpl::producer<QString> quoteClicks() const;
+	// Click on a poll option: (message id, option index).
+	[[nodiscard]] rpl::producer<std::pair<QString, int>> pollClicks() const;
 	// Click on an @mention: the mentioned JID.
 	[[nodiscard]] rpl::producer<QString> chatClicks() const;
 	// Resolves "@digits" in message text to a name and chat.
@@ -125,6 +127,7 @@ private:
 		bool sticker = false;
 		bool file = false;
 		bool card = false; // a location or contact card
+		bool poll = false; // a poll: question, options and tally
 		// A link preview under the text (tdesktop's web page block).
 		QRect webPageRect; // relative to the bubble
 		QImage webPageThumb;
@@ -169,6 +172,7 @@ private:
 	void paintVisual(QPainter &p, const Item &item, QRect rect) const;
 	void paintFile(QPainter &p, const Item &item, QRect bubble) const;
 	void paintCard(QPainter &p, const Item &item, QRect bubble) const;
+	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;
 	[[nodiscard]] int webPageHeight(const Item &item, int width) const;
 	void paintInfoOver(QPainter &p, const Item &item, QRect media) const;
@@ -182,6 +186,7 @@ private:
 		bool media = false;
 		ClickHandlerPtr link; // a link or mention in the text
 		double seek = -1.; // >= 0: a click on a voice note's waveform
+		int pollOption = -1; // a click on a poll's option
 		explicit operator bool() const { return item >= 0; }
 		friend bool operator==(const Target &, const Target &) = default;
 	};
@@ -198,6 +203,7 @@ private:
 	rpl::event_stream<ReactionClick> _reactionClicks;
 	rpl::event_stream<QString> _quoteClicks;
 	rpl::event_stream<QString> _chatClicks;
+	rpl::event_stream<std::pair<QString, int>> _pollClicks;
 	rpl::event_stream<std::pair<QString, double>> _seekRequests;
 	// Where a voice note's waveform is drawn, relative to the bubble.
 	[[nodiscard]] QRect waveformRect(const Item &item) const;

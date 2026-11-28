@@ -51,6 +51,8 @@ public:
 	void debugShowMessageMenu();
 	void debugSelectLast(int count);
 	void debugStarred();
+	void debugPollBox();
+	void debugScrollBottom();
 	void debugType(const QString &text);
 	void debugReplyToLast();
 	void debugShowArchive();

@@ -250,6 +250,10 @@ void Inner::paintWaveform(QPainter &p, const Item &item, QRect rect) const {
 	}
 }
 
+rpl::producer<std::pair<QString, int>> Inner::pollClicks() const {
+	return _pollClicks.events();
+}
+
 rpl::producer<QString> Inner::chatClicks() const {
 	return _chatClicks.events();
 }
@@ -325,6 +329,11 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	}
 	if (const auto &page = message.preview; page && !page->thumbnail.isEmpty()) {
 		item.webPageThumb.loadFromData(page->thumbnail);
+	}
+	if (message.poll) {
+		// The question stays as the text; the options are drawn below.
+		item.poll = true;
+		item.label.clear();
 	}
 	if (const auto &card = message.card) {
 		// Drawn as a card, not as a "Location" label and its text.
@@ -635,6 +644,10 @@ void Inner::layoutItem(Item &item, int width) const {
 		}
 	} else if (item.file) {
 		mediaSize = QSize(std::min(st::msgFileMinWidth, maxContent), st::msgFileHeight);
+	} else if (item.poll) {
+		const auto &poll = *item.message.poll;
+		const auto w = std::min(st::msgPollWidth, maxContent);
+		mediaSize = QSize(w, st::msgFileInfoFont->height + 6 + int(poll.options.size()) * st::msgPollOptionHeight + st::msgFileInfoFont->height + 4);
 	} else if (item.card) {
 		// Location: the map image, then name and address. Contact: photo,
 		// name and number, then a "Message" button.
@@ -716,7 +729,12 @@ void Inner::layoutItem(Item &item, int width) const {
 	if (!item.label.isEmpty()) {
 		y += st::msgServiceFont->height;
 	}
-	if (!mediaSize.isEmpty()) {
+	if (item.poll) {
+		// A poll: the question (the text) first, then the options.
+		y += item.textHeight + st::msgMediaSkip;
+		item.mediaRect = QRect(QPoint(padding.left(), y), mediaSize);
+		y += mediaSize.height() - item.textHeight;
+	} else if (!mediaSize.isEmpty()) {
 		item.mediaRect = QRect(QPoint(padding.left(), y), mediaSize);
 		for (auto &cell : item.albumRects) {
 			cell.translate(item.mediaRect.topLeft());
@@ -1005,6 +1023,9 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	} else if (item.card) {
 		paintCard(p, item, rect);
 		y += item.mediaRect.height();
+	}
+	if (item.poll) {
+		paintPoll(p, item, rect);
 	}
 	if (!item.text.isEmpty()) {
 		p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
@@ -1296,6 +1317,71 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	}
 }
 
+void Inner::paintPoll(QPainter &p, const Item &item, QRect bubble) const {
+	const auto rect = item.mediaRect.translated(bubble.topLeft());
+	const auto &poll = *item.message.poll;
+	const auto out = item.message.fromMe;
+	const auto accent = out ? st::msgOutReplyBarColor : st::msgInReplyBarColor;
+	const auto voted = ranges::any_of(poll.mine, [](bool v) { return v; });
+	const auto total = std::max<int64_t>(poll.voters, 1);
+	auto y = rect.y();
+	p.setFont(st::msgFileInfoFont);
+	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
+	p.drawText(rect.x(), y + st::msgFileInfoFont->ascent, poll.multiple ? u"Select one or more"_q : u"Select one"_q);
+	y += st::msgFileInfoFont->height + 6;
+	auto hq = PainterHighQualityEnabler(p);
+	for (auto i = 0; i != int(poll.options.size()); ++i) {
+		const auto row = QRect(rect.x(), y, rect.width(), st::msgPollOptionHeight);
+		const auto count = (i < int(poll.counts.size())) ? poll.counts[i] : 0;
+		const auto mine = (i < int(poll.mine.size())) && poll.mine[i];
+		// Check (round for one, square for several), filled when ours.
+		const auto size = st::msgPollCheck;
+		const auto check = QRect(row.x(), row.y() + 4, size, size);
+		p.setPen(QPen(mine ? accent->c : (out ? st::msgOutDateFg->c : st::msgInDateFg->c), 1.5));
+		p.setBrush(mine ? accent->c : QColor(Qt::transparent));
+		if (poll.multiple) {
+			p.drawRoundedRect(check, 4, 4);
+		} else {
+			p.drawEllipse(check);
+		}
+		if (mine) {
+			p.setPen(QPen(Qt::white, 2.));
+			const auto c = QPointF(check.center()) + QPointF(0.5, 0.5);
+			p.drawLine(c + QPointF(-4, 0), c + QPointF(-1, 3));
+			p.drawLine(c + QPointF(-1, 3), c + QPointF(4, -3));
+		}
+		const auto left = check.right() + 10;
+		const auto percent = voted || out ? int(std::lround(100. * count / total)) : -1;
+		const auto percentText = (percent >= 0) ? u"%1%"_q.arg(percent) : QString();
+		p.setFont(st::semiboldFont);
+		p.setPen(accent);
+		const auto percentWidth = st::semiboldFont->width(u"100%"_q);
+		if (!percentText.isEmpty()) {
+			p.drawText(QRect(rect.right() + 1 - percentWidth, check.y(), percentWidth, size), Qt::AlignRight | Qt::AlignVCenter, percentText);
+		}
+		p.setFont(st::normalFont);
+		p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
+		p.drawText(
+			left,
+			check.y() + (size - st::normalFont->height) / 2 + st::normalFont->ascent,
+			st::normalFont->elided(poll.options[i], rect.right() + 1 - percentWidth - 8 - left));
+		// The bar under the option.
+		const auto bar = QRect(left, check.bottom() + 7, rect.right() + 1 - left, 4);
+		p.setPen(Qt::NoPen);
+		p.setBrush(out ? st::msgOutBgSelected : st::msgInBgSelected);
+		p.drawRoundedRect(bar, 2, 2);
+		if (count > 0 && percent >= 0) {
+			p.setBrush(accent);
+			p.drawRoundedRect(QRect(bar.x(), bar.y(), std::max(bar.width() * percent / 100, 4), bar.height()), 2, 2);
+		}
+		y += st::msgPollOptionHeight;
+	}
+	p.setFont(st::msgFileInfoFont);
+	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
+	const auto votes = (poll.voters == 1) ? u"1 vote"_q : (poll.voters == 0) ? u"No votes yet"_q : u"%1 votes"_q.arg(poll.voters);
+	p.drawText(rect.x(), y + st::msgFileInfoFont->ascent, votes);
+}
+
 void Inner::paintCard(QPainter &p, const Item &item, QRect bubble) const {
 	const auto rect = item.mediaRect.translated(bubble.topLeft());
 	const auto &card = *item.message.card;
@@ -1489,6 +1575,14 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		}
 		return result;
 	}
+	if (item.poll && item.mediaRect.contains(local)) {
+		const auto top = item.mediaRect.y() + st::msgFileInfoFont->height + 6;
+		const auto index = (local.y() - top) / st::msgPollOptionHeight;
+		if (local.y() >= top && index < int(item.message.poll->options.size())) {
+			result.pollOption = index;
+		}
+		return result;
+	}
 	if ((item.visual || item.file || item.card) && item.mediaRect.contains(local)) {
 		result.media = true;
 		const auto wave = waveformRect(item);
@@ -1511,7 +1605,7 @@ Inner::Target Inner::targetAt(QPoint point) const {
 
 void Inner::mouseMoveEvent(QMouseEvent *e) {
 	const auto target = targetAt(e->pos());
-	setCursor((target.quote || target.media || target.pill >= 0 || target.link)
+	setCursor((target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0)
 		? style::cur_pointer
 		: style::cur_default);
 }
@@ -1536,7 +1630,9 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto &item = _items[pressed.item];
-	if (pressed.seek >= 0.) {
+	if (pressed.pollOption >= 0) {
+		_pollClicks.fire({ item.message.id, pressed.pollOption });
+	} else if (pressed.seek >= 0.) {
 		// Use where the button was released (a drag along the waveform).
 		const auto released = targetAt(e->pos());
 		_seekRequests.fire({ item.message.id, released.seek >= 0. ? released.seek : pressed.seek });

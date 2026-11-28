@@ -6,6 +6,7 @@
 #include "history/history_inner.h"
 #include "media/audio_player.h"
 #include "media/player_bar.h"
+#include "window/poll_box.h"
 #include "history/emoji_panel.h"
 #include "history/send_files.h"
 #include "history/send_files_box.h"
@@ -374,7 +375,18 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 	});
 	_barCancel->hide();
-	_attachButton->setClickedCallback([=] { chooseFiles(); });
+	_attachButton->setClickedCallback([=] {
+		// tdesktop's attach menu: files, or a poll.
+		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		_menu->addAction(u"Photo, video or file"_q, [=] { chooseFiles(); }, &st::menuIconAttachFile);
+		_menu->addAction(u"Poll"_q, [=] {
+			const auto box = Ui::CreateChild<Window::PollBox>(window());
+			box->created() | rpl::on_next([=](Window::NewPoll poll) {
+				_core->createPoll(_chat, poll.question, poll.options, poll.multiple);
+			}, box->lifetime());
+		}, &st::menuIconPoll);
+		_menu->popup(_attachButton->mapToGlobal(QPoint(0, 0)) - QPoint(0, _menu->height()));
+	});
 	_sendButton->events() | rpl::on_next([=](not_null<QEvent*> e) {
 		const auto type = e->type();
 		if (type == QEvent::MouseButtonPress && recordMode() && !_recording && !_recorded) {
@@ -955,6 +967,23 @@ void Widget::setupInner() {
 	}, _inner->lifetime());
 	_inner->quoteClicks() | rpl::on_next([=](QString id) {
 		jumpToMessage(id);
+	}, _inner->lifetime());
+	_inner->pollClicks() | rpl::on_next([=](std::pair<QString, int> click) {
+		const auto message = _inner->find(click.first);
+		if (!message || !message->poll) {
+			return;
+		}
+		const auto &poll = *message->poll;
+		// One choice: pick it (again: retract). Several: toggle it.
+		auto chosen = QStringList();
+		for (auto i = 0; i != int(poll.options.size()); ++i) {
+			const auto mine = i < int(poll.mine.size()) && poll.mine[i];
+			const auto clicked = (i == click.second);
+			if (poll.multiple ? (mine != clicked) : (clicked && !mine)) {
+				chosen.push_back(poll.options[i]);
+			}
+		}
+		_core->pollVote(_chat, click.first, chosen);
 	}, _inner->lifetime());
 	_inner->selectionChanges() | rpl::on_next([=] {
 		updateSelectionBar();

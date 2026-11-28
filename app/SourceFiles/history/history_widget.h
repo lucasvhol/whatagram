@@ -78,6 +78,7 @@ public:
 	void debugReplyToLast();
 	void debugSelectLast(int count);
 	void debugType(const QString &text);
+	void debugScrollBottom() { scrollToBottom(); }
 	void debugPlayVoice(const QString &id) { toggleVoice(id); }
 	// Starts a locked recording; with `preview`, stops into the preview.
 	void debugRecord(bool preview);

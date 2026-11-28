@@ -23,6 +23,9 @@ pub enum Action {
     /// Delete for everyone. Applied locally once the server accepts it,
     /// since it cannot be undone.
     Revoke { author: String, any_author: bool, sender: Option<String>, from_me: bool },
+    /// Vote in a poll (empty: retract). `secret` and `creator` key the
+    /// vote; `was` (option hashes, hex) restores our earlier vote.
+    PollVote { options: Vec<String>, creator: String, secret: Vec<u8>, was: Vec<Vec<u8>> },
     /// Pin a message for `secs` (0: unpin); `was` restores on refusal.
     PinMessage { secs: u32, sender: Option<String>, from_me: bool, was: Option<(i64, i64)> },
     /// Star or unstar a message (synced to our other devices).
@@ -50,6 +53,7 @@ impl Action {
             Action::Played { .. } => "mark the voice message as played",
             Action::Star { .. } => "star the message",
             Action::PinMessage { .. } => "pin the message",
+            Action::PollVote { .. } => "vote in the poll",
             Action::Pin { .. } => "pin the chat",
             Action::Ephemeral { .. } => "change disappearing messages",
             Action::Mute { .. } => "change notifications",

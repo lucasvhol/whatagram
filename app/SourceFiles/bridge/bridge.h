@@ -52,6 +52,15 @@ enum class Kind : int64_t {
 	ViewOnce = 12,
 };
 
+// A poll's options and tally.
+struct Poll {
+	QStringList options;
+	std::vector<int64_t> counts;
+	std::vector<bool> mine;
+	int64_t voters = 0;
+	bool multiple = false;
+};
+
 // The link preview sent along with a text message.
 struct WebPage {
 	QString url;
@@ -169,6 +178,7 @@ struct Message {
 	QString album; // photos and videos sent together share this
 	bool starred = false;
 	std::optional<WebPage> preview;
+	std::optional<Poll> poll;
 	std::optional<Card> card;
 };
 
@@ -253,6 +263,9 @@ public:
 	[[nodiscard]] rpl::producer<MediaProgress> mediaProgress() const;
 	[[nodiscard]] Draft draft(const QString &chat) const;
 	void star(const QString &chat, const QString &id, bool starred);
+	// Vote (no options: retract), or create a poll (online only).
+	void pollVote(const QString &chat, const QString &id, const QStringList &options);
+	void createPoll(const QString &chat, const QString &question, const QStringList &options, bool multiple);
 	// Pin for `secs` (24 h, 7 or 30 days); 0 unpins.
 	void pinMessage(const QString &chat, const QString &id, int secs);
 	[[nodiscard]] std::vector<Message> pinnedMessages(const QString &chat) const;

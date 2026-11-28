@@ -93,6 +93,17 @@ Message Convert(const tz::MessageDto &m) {
 					reinterpret_cast<const char*>(m.preview_thumbnail.data()),
 					qsizetype(m.preview_thumbnail.size())),
 			}),
+		.poll = !m.has_poll
+			? std::nullopt
+			: std::make_optional([&] {
+				auto poll = Poll{ .voters = m.poll_voters, .multiple = m.poll_multiple };
+				for (const auto &option : m.poll_options) {
+					poll.options.push_back(Q(option));
+				}
+				poll.counts.assign(m.poll_counts.begin(), m.poll_counts.end());
+				poll.mine.assign(m.poll_mine.begin(), m.poll_mine.end());
+				return poll;
+			}()),
 		.card = !m.has_card
 			? std::nullopt
 			: std::make_optional(Card{
@@ -591,6 +602,26 @@ std::vector<Message> Core::pinnedMessages(const QString &chat) const {
 		qWarning() << "pinned_messages:" << e.what();
 		return {};
 	}
+}
+
+void Core::pollVote(const QString &chat, const QString &id, const QStringList &options) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	auto list = rust::Vec<rust::String>();
+	for (const auto &option : options) {
+		list.push_back(rust::String(option.toStdString()));
+	}
+	(*_private->core)->poll_vote(R(c), R(i), std::move(list));
+}
+
+void Core::createPoll(const QString &chat, const QString &question, const QStringList &options, bool multiple) {
+	const auto c = chat.toUtf8();
+	const auto q = question.toUtf8();
+	auto list = rust::Vec<rust::String>();
+	for (const auto &option : options) {
+		list.push_back(rust::String(option.toStdString()));
+	}
+	(*_private->core)->create_poll(R(c), R(q), std::move(list), multiple);
 }
 
 void Core::star(const QString &chat, const QString &id, bool starred) {

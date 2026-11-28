@@ -133,6 +133,10 @@ msgMediaMinSize: 100px;
 msgMediaRadius: 8px;
 msgMediaSkip: 6px;
 msgAlbumSkip: 2px;
+// Polls (tdesktop's poll media).
+msgPollOptionHeight: 40px;
+msgPollWidth: 280px;
+msgPollCheck: 18px;
 // tdesktop's web page preview inside a bubble.
 msgWebPageSkip: 6px;
 msgWebPageBar: 2px;
@@ -304,6 +308,8 @@ dialogsBack: IconButton(defaultIconButton) {
 menuIconReply: icon {{ "menu/reply", menuIconFg }};
 menuIconSelect: icon {{ "menu/select", menuIconFg }};
 menuIconStar: icon {{ "menu/star", menuIconFg }};
+menuIconAttachFile: icon {{ "menu/file", menuIconFg }};
+menuIconPoll: icon {{ "menu/create_poll", menuIconFg }};
 menuIconRetry: icon {{ "menu/send", menuIconFg }};
 menuIconCopy: icon {{ "menu/copy", menuIconFg }};
 menuIconEdit: icon {{ "menu/edit", menuIconFg }};
@@ -529,6 +535,15 @@ forwardSearchField: InputField(dialogsSearchField) {
 newChatNumberIcon: icon {{ "menu/add", activeButtonFg }};
 menuIconNewChat: icon {{ "menu/add", menuIconFg }};
 menuIconNight: icon {{ "menu/night_mode", menuIconFg }};
+
+pollBoxField: InputField(defaultInputField) {
+	textMargins: margins(0px, 8px, 0px, 8px);
+	placeholderMargins: margins(0px, 0px, 0px, 0px);
+	heightMin: 36px;
+	placeholderScale: 0.;
+	placeholderFont: normalFont;
+	placeholderShift: -50px;
+}
 
 // ---- settings box
 

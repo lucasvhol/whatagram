@@ -21,6 +21,7 @@
 #include "window/background.h"
 #include "window/theme.h"
 #include "window/starred_box.h"
+#include "window/poll_box.h"
 #include "core/application.h"
 
 #include <QtCore/QSettings>
@@ -633,6 +634,14 @@ void MainWindow::debugForwardLast() {
 
 void MainWindow::debugType(const QString &text) {
 	_history->debugType(text);
+}
+
+void MainWindow::debugScrollBottom() {
+	_history->debugScrollBottom();
+}
+
+void MainWindow::debugPollBox() {
+	Ui::CreateChild<PollBox>(this);
 }
 
 void MainWindow::debugStarred() {

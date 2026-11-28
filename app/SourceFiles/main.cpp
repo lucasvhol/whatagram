@@ -252,6 +252,12 @@ int main(int argc, char *argv[]) {
 		const auto text = args[i + 1];
 		QTimer::singleShot(1200, &window, [&window, text] { window.debugType(text); });
 	}
+	if (args.contains(u"--scroll-bottom"_q)) {
+		QTimer::singleShot(1100, &window, [&window] { window.debugScrollBottom(); });
+	}
+	if (args.contains(u"--poll-box"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.debugPollBox(); });
+	}
 	if (args.contains(u"--starred"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugStarred(); });
 	}

@@ -54,6 +54,8 @@ PRIVATE
     window/background.cpp
     window/background.h
     window/info_box.cpp
+    window/poll_box.cpp
+    window/poll_box.h
     window/link_preview.cpp
     window/link_preview.h
     window/info_box.h

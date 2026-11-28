@@ -134,6 +134,10 @@ pub enum Command {
     SetEphemeral { chat: String, secs: u32 },
     /// Star or unstar a message.
     Star { chat: String, id: String, starred: bool },
+    /// Vote in a poll (no options: retract).
+    PollVote { chat: String, id: String, options: Vec<String> },
+    /// Create a poll; `multiple` lets voters pick several options.
+    CreatePoll { chat: String, name: String, options: Vec<String>, multiple: bool },
     /// Pin a message for `secs` (24 h, 7 or 30 days; 0 unpins).
     PinMessage { chat: String, id: String, secs: u32 },
     /// Save (or, when empty, drop) the chat's unsent text.
@@ -260,6 +264,10 @@ enum Input {
     PurgeExpired,
     /// Send the next queued user action, if any.
     PumpActions,
+    /// A poll vote opened: (chat, poll id, voter, option hashes, ms).
+    PollVoteDecrypted { chat: String, poll_id: String, voter: String, options: Vec<Vec<u8>>, ts_ms: i64 },
+    /// A poll we created was sent: store it as our message.
+    PollCreated { chat: String, id: String, raw: Vec<u8>, name: String },
     /// The server answered a queued user action.
     ActionDone { seq: i64, chat: String, target: String, action: Action, error: Option<String> },
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
@@ -611,6 +619,10 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) 
             let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
             actions.delete_message_for_me(&target, true, Some(*ts)).await.map_err(|e| format!("{e:?}"))
         }
+        Action::PollVote { options, creator, secret, .. } => {
+            let creator: Jid = creator.parse().map_err(|e| format!("bad poll creator: {e:?}"))?;
+            client.polls().vote_raw(jid.clone(), target, &creator, secret, options).await.map(|_| ()).map_err(|e| format!("{e}"))
+        }
         Action::PinMessage { secs, sender, from_me, .. } => {
             let sender = sender_jid(sender);
             let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
@@ -872,6 +884,35 @@ impl Worker {
                     }
                 }
                 Input::PumpActions => self.pump_actions(),
+                Input::PollVoteDecrypted { chat, poll_id, voter, options, ts_ms } => {
+                    match self.store.batch(|b| b.set_poll_vote(&chat, &poll_id, &voter, &options, ts_ms)) {
+                        Ok(true) => self.emit(Event::MessagesChanged { chat, ids: vec![poll_id] }),
+                        Ok(false) => {}
+                        Err(e) => log::warn!("storing a poll vote failed: {e:#}"),
+                    }
+                }
+                Input::PollCreated { chat, id, raw, name } => {
+                    let me = self.me();
+                    let stored = self.store.batch(|b| {
+                        b.upsert_message(&NewMessage {
+                            chat: &chat,
+                            id: &id,
+                            sender: &me,
+                            from_me: true,
+                            ts: now_secs(),
+                            kind: content::kind::POLL,
+                            text: Some(&name),
+                            status: status::SENT,
+                            raw: Some(&raw),
+                            ..Default::default()
+                        })
+                    });
+                    if let Err(e) = stored {
+                        log::warn!("storing a created poll failed: {e:#}");
+                    }
+                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                    self.emit(Event::ChatsChanged);
+                }
                 Input::ActionDone { seq, chat, target, action, error } => {
                     self.action_done(seq, chat, target, action, error);
                 }
@@ -1264,6 +1305,8 @@ impl Worker {
             expiration: i64,
             album: Option<String>,
             starred: bool,
+            /// Polls: votes carried by the record (voter, option hashes, ms).
+            poll_votes: Vec<(String, Vec<Vec<u8>>, i64)>,
             status: i64,
             push_name: Option<String>,
             raw: Vec<u8>,
@@ -1329,6 +1372,21 @@ impl Worker {
                     expiration: content::expiration(message),
                     album: content::album_parent(message),
                     starred: info.starred.unwrap_or(false),
+                    poll_votes: info
+                        .poll_updates
+                        .iter()
+                        .filter_map(|u| {
+                            let key = u.poll_update_message_key.as_option()?;
+                            let voter = if key.from_me.unwrap_or(false) {
+                                me.clone()
+                            } else {
+                                let raw = key.participant.as_ref().or(key.remote_jid.as_ref())?;
+                                self.canonical_str(raw)
+                            };
+                            let options = u.vote.as_option().map(|v| v.selected_options.clone()).unwrap_or_default();
+                            Some((voter, options, u.sender_timestamp_ms.unwrap_or(0)))
+                        })
+                        .collect(),
                     status: if from_me { history_status(info.status) } else { status::NONE },
                     push_name: info.push_name.clone().filter(|n| !n.is_empty() && !from_me),
                     raw: message.encode_to_vec(),
@@ -1394,12 +1452,16 @@ impl Worker {
                         if r.starred {
                             b.set_starred(&r.chat, &r.id, true)?;
                         }
+                        for (voter, options, ts_ms) in &r.poll_votes {
+                            b.set_poll_vote(&r.chat, &r.id, voter, options, *ts_ms)?;
+                        }
                         message_count += 1;
                     }
                     Classified::Ephemeral { .. } => {}
                     Classified::Pin { target_id, pinned, secs } => {
                         b.set_pin(&r.chat, target_id, *pinned, r.ts, r.ts + *secs)?;
                     }
+                    Classified::PollVote { .. } => {}
                     Classified::React { target_id, emoji, ts_ms } => {
                         b.set_reaction(&r.chat, target_id, &r.sender, emoji, reaction_ts(*ts_ms, r.ts))?;
                     }
@@ -1444,6 +1506,9 @@ impl Worker {
 
     fn messages(&mut self, batch: &whatsapp_rust::types::events::MessageBatch) -> Result<()> {
         let mut changed: HashMap<String, Vec<String>> = HashMap::new();
+        // Poll votes to open once stored polls are known: (chat, poll,
+        // voter as sent, payload, iv, ms).
+        let mut poll_votes: Vec<(String, String, Jid, Vec<u8>, Vec<u8>, i64)> = Vec::new();
         for m in batch.messages.iter() {
             let src = &m.info.source;
             if let Some(alt) = &src.sender_alt {
@@ -1514,6 +1579,10 @@ impl Worker {
                         b.set_pin(&chat, &target_id, pinned, ts, ts + secs)?;
                         Some(target_id)
                     }
+                    Classified::PollVote { target_id, enc_payload, enc_iv, ts_ms } => {
+                        poll_votes.push((chat.clone(), target_id, src.sender.clone(), enc_payload, enc_iv, ts_ms));
+                        None
+                    }
                     Classified::Edit { target_id, text } => {
                         b.edit_message(&chat, &target_id, &sender, &text, ts)?.then_some(target_id)
                     }
@@ -1535,6 +1604,9 @@ impl Worker {
             if let Some(id) = changed_id {
                 changed.entry(chat).or_default().push(id);
             }
+        }
+        for (chat, poll_id, voter, enc_payload, enc_iv, ts_ms) in poll_votes {
+            self.open_poll_vote(chat, poll_id, voter, enc_payload, enc_iv, ts_ms);
         }
         if !changed.is_empty() {
             self.emit(Event::ChatsChanged);
@@ -1821,6 +1893,42 @@ impl Worker {
                 for item in items {
                     self.send_media(item)?;
                 }
+            }
+            Command::PollVote { chat, id, options } => {
+                let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("poll not found"))?;
+                let raw = info.raw.ok_or_else(|| anyhow!("poll has no data"))?;
+                let secret = content::poll_secret(&raw)
+                    .ok_or_else(|| anyhow!("This poll can only be answered on the phone."))?;
+                let creator = if info.from_me { self.me_pn.clone().unwrap_or_else(|| self.me()) } else { info.sender };
+                let was = self.store.poll_vote(&chat, &id, &self.me())?;
+                self.queue_action(chat, id, Action::PollVote { options, creator, secret, was })?;
+            }
+            Command::CreatePoll { chat, name, options, multiple } => {
+                let client = self
+                    .client
+                    .clone()
+                    .filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Polls are created online."))?;
+                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+                let selectable = if multiple { 0 } else { 1 };
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    match client.polls().create(jid, &name, &options, selectable).await {
+                        Ok(created) => {
+                            use whatsapp_rust::waproto::buffa::Message as _;
+                            let result = created.send_result();
+                            let _ = tx.send(Input::PollCreated {
+                                chat,
+                                id: result.message_id.to_string(),
+                                raw: result.message.encode_to_vec(),
+                                name,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Input::Emit(Event::Error(format!("Could not create the poll: {e}"))));
+                        }
+                    }
+                });
             }
             Command::PinMessage { chat, id, secs } => {
                 let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
@@ -2114,6 +2222,29 @@ impl Worker {
         Ok(())
     }
 
+    /// Decrypts a poll vote with the poll's secret (off the worker thread).
+    fn open_poll_vote(&mut self, chat: String, poll_id: String, voter: Jid, enc_payload: Vec<u8>, enc_iv: Vec<u8>, ts_ms: i64) {
+        let Some(client) = self.client.clone() else { return };
+        let Ok(Some(info)) = self.store.message_info(&chat, &poll_id) else {
+            log::debug!("poll vote for a poll not stored here");
+            return;
+        };
+        let Some(secret) = info.raw.as_deref().and_then(content::poll_secret) else { return };
+        let creator_text = if info.from_me { self.me_pn.clone().unwrap_or_else(|| self.me()) } else { info.sender };
+        let Ok(creator) = creator_text.parse::<Jid>() else { return };
+        let voter_key = self.canonical(&voter);
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let ciphertext = whatsapp_rust::PollVoteCiphertext { enc_payload: &enc_payload, enc_iv: &enc_iv };
+            match client.polls().decrypt_vote_raw(ciphertext, &secret, &poll_id, &creator, &voter).await {
+                Ok(options) => {
+                    let _ = tx.send(Input::PollVoteDecrypted { chat, poll_id, voter: voter_key, options, ts_ms });
+                }
+                Err(e) => log::debug!("poll vote did not open: {e}"),
+            }
+        });
+    }
+
     /// Applies a user action locally at once (where it can be undone) and
     /// queues it for the server; see actions.rs.
     fn queue_action(&mut self, chat: String, target: String, action: Action) -> Result<()> {
@@ -2126,6 +2257,14 @@ impl Worker {
     /// The local side of an action: its optimistic change, or (with
     /// `undo`) putting things back after the server refused it.
     fn apply_action(&mut self, chat: &str, target: &str, action: &Action, undo: bool) -> Result<()> {
+        if let Action::PollVote { options, was, .. } = action {
+            let hashes: Vec<Vec<u8>> =
+                if undo { was.clone() } else { options.iter().map(|o| content::option_hash(o)).collect() };
+            let me = self.me();
+            self.store.batch(|b| b.set_poll_vote(chat, target, &me, &hashes, now_ms()))?;
+            self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: vec![target.to_owned()] });
+            return Ok(());
+        }
         if let Action::PinMessage { secs, was, .. } = action {
             let (pinned, at, expires) = match (undo, was) {
                 (false, _) => (*secs > 0, now_secs(), now_secs() + i64::from(*secs)),
