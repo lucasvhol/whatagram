@@ -631,6 +631,10 @@ void MainWindow::debugForwardLast() {
 	}
 }
 
+void MainWindow::debugType(const QString &text) {
+	_history->debugType(text);
+}
+
 void MainWindow::debugStarred() {
 	const auto box = Ui::CreateChild<StarredBox>(this, _core);
 	box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {

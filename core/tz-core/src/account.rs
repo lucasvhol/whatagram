@@ -102,7 +102,8 @@ pub enum Event {
 #[derive(Debug, Clone)]
 pub enum Command {
     /// `reply_to`: id of a stored message in `chat` to quote.
-    SendText { chat: String, text: String, reply_to: Option<String> },
+    /// `mentions`: (text as typed, e.g. "@Ada", and the JID it names).
+    SendText { chat: String, text: String, reply_to: Option<String>, mentions: Vec<(String, String)> },
     /// Edit one of our text messages (WhatsApp allows about 15 minutes).
     Edit { chat: String, id: String, text: String },
     /// Delete for everyone: our message, or another's as a group admin.
@@ -1587,11 +1588,35 @@ impl Worker {
 
     fn command(&mut self, cmd: Command) -> Result<()> {
         match cmd {
-            Command::SendText { chat, text, reply_to } => {
+            Command::SendText { chat, text, reply_to, mentions } => {
                 let text = text.trim().to_owned();
                 if text.is_empty() {
                     return Ok(());
                 }
+                // Mentions: WhatsApp's text says "@" and the number (the
+                // privacy id in groups that use them) and lists the JIDs.
+                // What we store shows the phone number (shown as a name).
+                let group = chat.ends_with("@g.us");
+                let mut wire_text = text.clone();
+                let mut local_text = text.clone();
+                let mut mentioned = Vec::new();
+                for (typed, jid) in &mentions {
+                    let Some(pn) = jid.strip_suffix("@s.whatsapp.net") else { continue };
+                    if !text.contains(typed.as_str()) {
+                        continue;
+                    }
+                    let lid = group
+                        .then(|| self.lids.iter().find(|(_, p)| p.as_str() == pn).map(|(l, _)| l.clone()))
+                        .flatten();
+                    let (wire_user, wire_jid) = match &lid {
+                        Some(l) => (l.clone(), format!("{l}@lid")),
+                        None => (pn.to_owned(), jid.clone()),
+                    };
+                    wire_text = wire_text.replacen(typed.as_str(), &format!("@{wire_user}"), 1);
+                    local_text = local_text.replacen(typed.as_str(), &format!("@{pn}"), 1);
+                    mentioned.push(wire_jid);
+                }
+                let text = local_text;
                 // Ids come from the protocol client; before it exists (the
                 // first seconds after start) there is nothing to queue under.
                 let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
@@ -1602,20 +1627,20 @@ impl Worker {
                     Some(target) => self.store.message_info(&chat, target)?.map(|info| (target.clone(), info)),
                     None => None,
                 };
-                let message = match &quoted {
-                    Some((target, info)) => {
-                        use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
-                        let mut context = wa::ContextInfo::default();
+                let message = if quoted.is_none() && mentioned.is_empty() {
+                    let mut message = wa::Message::default();
+                    message.conversation = Some(wire_text.clone());
+                    message
+                } else {
+                    use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
+                    let mut context = wa::ContextInfo::default();
+                    if let Some((target, info)) = &quoted {
                         context.stanza_id = Some(target.clone());
                         context.participant = Some(info.sender.clone());
                         context.quoted_message = quoted_message(info).into();
-                        wa::Message::text_with_context(text.clone(), context)
                     }
-                    None => {
-                        let mut message = wa::Message::default();
-                        message.conversation = Some(text.clone());
-                        message
-                    }
+                    context.mentioned_jid = mentioned;
+                    wa::Message::text_with_context(wire_text.clone(), context)
                 };
                 use whatsapp_rust::waproto::buffa::Message as _;
                 let raw = message.encode_to_vec();

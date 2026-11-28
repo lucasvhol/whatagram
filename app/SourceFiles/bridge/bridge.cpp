@@ -734,11 +734,20 @@ std::vector<Message> Core::messagesById(
 	}
 }
 
-void Core::sendText(const QString &chat, const QString &text, const QString &replyTo) {
+void Core::sendText(
+		const QString &chat,
+		const QString &text,
+		const QString &replyTo,
+		const std::vector<std::pair<QString, QString>> &mentions) {
 	const auto c = chat.toUtf8();
 	const auto t = text.toUtf8();
 	const auto r = replyTo.toUtf8();
-	(*_private->core)->send_text(R(c), R(t), R(r));
+	auto list = rust::Vec<rust::String>();
+	for (const auto &[typed, jid] : mentions) {
+		list.push_back(rust::String(typed.toStdString()));
+		list.push_back(rust::String(jid.toStdString()));
+	}
+	(*_private->core)->send_text(R(c), R(t), R(r), std::move(list));
 }
 
 void Core::editMessage(const QString &chat, const QString &id, const QString &text) {

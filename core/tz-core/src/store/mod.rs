@@ -1589,6 +1589,16 @@ impl Reader {
     }
 
     pub fn chat_title(&self, chat: &str) -> Result<Option<String>> {
+        // A privacy id (LID) names the same person as their phone number.
+        if let Some(lid) = chat.strip_suffix("@lid") {
+            let pn: Option<String> = self
+                .conn
+                .query_row("SELECT pn FROM lids WHERE lid = ?1", [lid], |r| r.get(0))
+                .optional()?;
+            if let Some(pn) = pn {
+                return self.chat_title(&format!("{pn}@s.whatsapp.net"));
+            }
+        }
         Ok(self
             .conn
             .query_row(

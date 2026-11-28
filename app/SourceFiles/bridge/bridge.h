@@ -274,7 +274,12 @@ public:
 		const QStringList &ids) const;
 
 	// `replyTo`: id of the quoted message, or empty.
-	void sendText(const QString &chat, const QString &text, const QString &replyTo = QString());
+	// `mentions`: (text as typed, e.g. "@Ada", JID) for each @mention.
+	void sendText(
+		const QString &chat,
+		const QString &text,
+		const QString &replyTo = QString(),
+		const std::vector<std::pair<QString, QString>> &mentions = {});
 	void editMessage(const QString &chat, const QString &id, const QString &text);
 	void revokeMessage(const QString &chat, const QString &id);
 	void deleteForMe(const QString &chat, const QString &id);

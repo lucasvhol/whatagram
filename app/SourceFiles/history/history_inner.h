@@ -56,6 +56,8 @@ public:
 	// The selected messages in chat order.
 	[[nodiscard]] std::vector<Bridge::Message> selectedMessages() const;
 	[[nodiscard]] rpl::producer<> selectionChanges() const;
+	// Who wrote the loaded messages (not us): (jid, name), each once.
+	[[nodiscard]] std::vector<std::pair<QString, QString>> senders() const;
 	// "Unread messages" above this message (empty: none).
 	void setUnreadBar(const QString &id);
 	// Download progress of a message's media (done < 0: no longer).

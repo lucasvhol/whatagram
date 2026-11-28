@@ -68,6 +68,11 @@ historyTopBarInfo: IconButton(defaultIconButton) {
 }
 historyTopBarInfoActive: icon {{ "top_bar_profile", windowActiveTextFg }};
 historyTopBarRight: 8px;
+// @mention picker above the field (tdesktop's FieldAutocomplete).
+mentionRowHeight: 44px;
+mentionPhotoSize: 32px;
+mentionMaxRows: 5;
+mentionWidth: 320px;
 // tdesktop's pinned message bar under the chat header.
 historyPinnedHeight: 46px;
 historyPinnedPadding: margins(16px, 7px, 8px, 7px);

@@ -136,6 +136,18 @@ std::vector<Bridge::Message> Inner::selectedMessages() const {
 	return result;
 }
 
+std::vector<std::pair<QString, QString>> Inner::senders() const {
+	auto result = std::vector<std::pair<QString, QString>>();
+	auto seen = std::set<QString>();
+	for (auto i = _items.rbegin(); i != _items.rend(); ++i) {
+		const auto &m = i->message;
+		if (!m.fromMe && !m.sender.isEmpty() && seen.insert(m.sender).second) {
+			result.push_back({ m.sender, i->name });
+		}
+	}
+	return result;
+}
+
 rpl::producer<> Inner::selectionChanges() const {
 	return _selectionChanges.events();
 }

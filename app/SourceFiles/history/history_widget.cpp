@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QtCore/QRegularExpression>
+#include <QtWidgets/QTextEdit>
 #include "history/history_widget.h"
 
 #include "history/history_inner.h"
@@ -305,6 +307,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _emojiButton(object_ptr<EmojiToggle>(this, st::historyEmoji))
 , _infoButton(this, st::historyTopBarInfo)
 , _toDown(object_ptr<ToDownButton>(this, [=] { return _toDownUnread; }))
+, _mentionList(this)
 , _attachButton(this, st::historyAttach)
 , _barCancel(this, st::historyReplyCancel)
 , _selectForward(this, rpl::single(u"Forward"_q), st::defaultLightButton)
@@ -460,6 +463,44 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_toDown->hide();
 	_playerBar->hide();
 	_pinnedBar->hide();
+	_mentionList->hide();
+	_mentionList->setMouseTracking(true);
+	_mentionList->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(_mentionList.data());
+		p.fillRect(_mentionList->rect(), st::windowBg);
+		p.fillRect(QRect(0, 0, _mentionList->width(), st::lineWidth), st::shadowFg);
+		const auto h = st::mentionRowHeight;
+		for (auto i = 0; i != int(_mentionShown.size()); ++i) {
+			const auto &[jid, name] = _mentionShown[i];
+			const auto top = i * h;
+			if (i == _mentionSelected) {
+				p.fillRect(0, top, _mentionList->width(), h, st::windowBgOver);
+			}
+			const auto size = st::mentionPhotoSize;
+			Ui::Telezap::PaintInitialsUserpic(p, 12, top + (h - size) / 2, size, jid, name);
+			const auto left = 12 + size + 10;
+			p.setFont(st::semiboldFont);
+			p.setPen(st::windowBoldFg);
+			p.drawText(left, top + (h - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
+				st::semiboldFont->elided(name, _mentionList->width() - left - 8));
+		}
+	}, _mentionList->lifetime());
+	_mentionList->events() | rpl::on_next([=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::MouseMove) {
+			const auto y = static_cast<QMouseEvent*>(e.get())->pos().y();
+			const auto index = y / st::mentionRowHeight;
+			if (index != _mentionSelected && index < int(_mentionShown.size())) {
+				_mentionSelected = index;
+				_mentionList->update();
+			}
+		} else if (e->type() == QEvent::MouseButtonPress) {
+			const auto y = static_cast<QMouseEvent*>(e.get())->pos().y();
+			chooseMention(y / st::mentionRowHeight);
+		}
+	}, _mentionList->lifetime());
+	_mentionList->setCursor(style::cur_pointer);
+	_field->rawTextEdit()->installEventFilter(this);
+	_field->changes() | rpl::on_next([=] { updateMentionList(); }, lifetime());
 	_pinnedBar->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(_pinnedBar.data());
 		paintPinnedBar(p);
@@ -521,6 +562,13 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_toDown->setClickedCallback([=] { toDownClicked(); });
 	// Groups show their member count under the name, as in Telegram.
 	_core->chatInfo() | rpl::on_next([=](Bridge::ChatInfo info) {
+		if (_group && info.chat == _chat) {
+			_groupMembers.clear();
+			for (const auto &[jid, role] : info.members) {
+				auto name = _core->chatTitle(jid);
+				_groupMembers.push_back({ jid, name.isEmpty() ? Ui::Telezap::FallbackTitle(jid) : name });
+			}
+		}
 		if (_group && info.chat == _chat && !info.members.empty()) {
 			_membersText = (info.members.size() == 1)
 				? u"1 member"_q
@@ -538,6 +586,14 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	}, lifetime());
 	setupEmojiPanel();
 	hide();
+}
+
+void Widget::debugType(const QString &text) {
+	_field->setText(text);
+	auto cursor = _field->textCursor();
+	cursor.movePosition(QTextCursor::End);
+	_field->setTextCursor(cursor);
+	updateMentionList();
 }
 
 void Widget::debugSelectLast(int count) {
@@ -659,6 +715,93 @@ void Widget::deleteSelected() {
 
 rpl::producer<std::pair<QString, QString>> Widget::showMessageRequests() const {
 	return _showMessageRequests.events();
+}
+
+void Widget::updateMentionList() {
+	// "@query" right before the cursor, at a word start, in a group.
+	auto query = std::optional<QString>();
+	// Offline (no group metadata yet): the people who wrote here.
+	const auto members = (!_groupMembers.empty() || !_inner)
+		? _groupMembers
+		: _inner->senders();
+	if (_group && !members.empty()) {
+		const auto cursor = _field->textCursor();
+		const auto before = _field->getLastText().left(cursor.position());
+		static const auto re = QRegularExpression(u"(?:^|\\s)@([^\\s@]{0,30})$"_q);
+		if (const auto match = re.match(before); match.hasMatch()) {
+			query = match.captured(1);
+		}
+	}
+	_mentionShown.clear();
+	if (query) {
+		for (const auto &member : members) {
+			if (query->isEmpty()
+				|| member.second.contains(*query, Qt::CaseInsensitive)
+				|| member.first.startsWith(*query)) {
+				_mentionShown.push_back(member);
+			}
+		}
+		std::sort(_mentionShown.begin(), _mentionShown.end(), [](const auto &a, const auto &b) {
+			return a.second.localeAwareCompare(b.second) < 0;
+		});
+	}
+	if (_mentionShown.empty()) {
+		_mentionList->hide();
+		return;
+	}
+	_mentionSelected = std::clamp(_mentionSelected, 0, int(_mentionShown.size()) - 1);
+	const auto rows = std::min(int(_mentionShown.size()), st::mentionMaxRows);
+	if (int(_mentionShown.size()) > rows) {
+		_mentionShown.resize(rows);
+	}
+	const auto h = rows * st::mentionRowHeight;
+	const auto w = std::min(st::mentionWidth, width() - _field->x());
+	_mentionList->setGeometry(_field->x() - 8, height() - _composeHeight - h, w, h);
+	_mentionList->show();
+	_mentionList->raise();
+	_mentionList->update();
+}
+
+void Widget::chooseMention(int index) {
+	if (index < 0 || index >= int(_mentionShown.size())) {
+		return;
+	}
+	const auto [jid, name] = _mentionShown[index];
+	// Replace "@query" before the cursor with "@Name ".
+	auto cursor = _field->textCursor();
+	const auto before = _field->getLastText().left(cursor.position());
+	const auto at = before.lastIndexOf(u'@');
+	if (at < 0) {
+		return;
+	}
+	cursor.setPosition(at);
+	cursor.setPosition(before.size(), QTextCursor::KeepAnchor);
+	const auto typed = u"@"_q + name;
+	cursor.insertText(typed + u' ');
+	_field->setTextCursor(cursor);
+	_mentionsTyped.push_back({ typed, jid });
+	_mentionList->hide();
+	_field->setFocus();
+}
+
+bool Widget::eventFilter(QObject *o, QEvent *e) {
+	// Arrows, Enter and Tab drive the @mention picker while it is open.
+	if (e->type() == QEvent::KeyPress && !_mentionList->isHidden()) {
+		const auto key = static_cast<QKeyEvent*>(e)->key();
+		if (key == Qt::Key_Down || key == Qt::Key_Up) {
+			const auto count = int(_mentionShown.size());
+			_mentionSelected = (_mentionSelected + (key == Qt::Key_Down ? 1 : count - 1)) % count;
+			_mentionList->update();
+			return true;
+		} else if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Tab) {
+			chooseMention(_mentionSelected);
+			return true;
+		} else if (key == Qt::Key_Escape) {
+			_mentionList->hide();
+			return true;
+		}
+	}
+	return RpWidget::eventFilter(o, e);
 }
 
 int Widget::pinnedBarHeight() const {
@@ -1595,6 +1738,9 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_presence.reset();
 	_membersText.clear();
 	_toDownUnread = 0;
+	_groupMembers.clear();
+	_mentionsTyped.clear();
+	_mentionList->hide();
 	_ephemeral = [&] {
 		const auto info = _core->chat(chat);
 		return info ? info->ephemeral : 0;
@@ -1854,9 +2000,16 @@ void Widget::send() {
 	if (!_editing.isEmpty()) {
 		_core->editMessage(_chat, _editing, text);
 	} else {
-		_core->sendText(_chat, text, _replyTo);
+		auto mentions = std::vector<std::pair<QString, QString>>();
+		for (const auto &mention : _mentionsTyped) {
+			if (text.contains(mention.first)) {
+				mentions.push_back(mention);
+			}
+		}
+		_core->sendText(_chat, text, _replyTo, mentions);
 	}
 	_field->clear();
+	_mentionsTyped.clear();
 	cancelReplyOrEdit();
 	_composing = false;
 	_composingTimer.stop();

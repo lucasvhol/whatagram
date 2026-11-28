@@ -354,7 +354,7 @@ fn main() -> Result<()> {
             {
                 // Keeps going while offline: those sends queue in the outbox.
                 let i = s.next;
-                account.send(Command::SendText { chat: s.jid.clone(), text: s.text(i), reply_to: None });
+                account.send(Command::SendText { chat: s.jid.clone(), text: s.text(i), reply_to: None, mentions: Vec::new() });
                 s.items.entry(i).or_default().sent_at = Some(now);
                 s.next += 1;
                 s.next_at = Some(at + s.interval);
@@ -415,7 +415,7 @@ fn main() -> Result<()> {
                 if let Cmd::Send { jid, text } = &opts.cmd
                     && sent_id.is_none()
                 {
-                    account.send(Command::SendText { chat: jid.clone(), text: text.clone(), reply_to: None });
+                    account.send(Command::SendText { chat: jid.clone(), text: text.clone(), reply_to: None, mentions: Vec::new() });
                     sent_id = Some((jid.clone(), String::new(), Instant::now()));
                 }
             }
@@ -451,7 +451,7 @@ fn main() -> Result<()> {
                             if row.from_me || row.ts < echo_since || !echoed.insert(row.id.clone()) {
                                 continue;
                             }
-                            account.send(Command::SendText { chat: chat.clone(), text: format!("{ECHO_PREFIX}{rest}"), reply_to: None });
+                            account.send(Command::SendText { chat: chat.clone(), text: format!("{ECHO_PREFIX}{rest}"), reply_to: None, mentions: Vec::new() });
                             println!("{} echoed {} ({} so far)", t(at), id(&row.id), echoed.len());
                         }
                     }

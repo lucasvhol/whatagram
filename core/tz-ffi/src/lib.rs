@@ -176,7 +176,8 @@ mod ffi {
         fn messages_by_id(self: &Core, chat: &str, ids: Vec<String>) -> Result<Vec<MessageDto>>;
 
         /// `reply_to`: id of the quoted message, or empty.
-        fn send_text(self: &Core, chat: &str, text: &str, reply_to: &str);
+        /// `mentions`: [text as typed, JID, ...] for each @mention.
+        fn send_text(self: &Core, chat: &str, text: &str, reply_to: &str, mentions: Vec<String>);
         /// Our text messages only; WhatsApp allows about 15 minutes.
         fn edit_message(self: &Core, chat: &str, id: &str, text: &str);
         /// Delete for everyone (ours, or as a group admin).
@@ -963,11 +964,12 @@ impl Core {
         self.with_reader(|r| Ok(r.messages_by_id(chat, &ids)?.into_iter().map(|m| message_dto(m, self.media.as_deref())).collect()))
     }
 
-    fn send_text(&self, chat: &str, text: &str, reply_to: &str) {
+    fn send_text(&self, chat: &str, text: &str, reply_to: &str, mentions: Vec<String>) {
         self.command(Command::SendText {
             chat: chat.to_owned(),
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+            mentions: mentions.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(),
         });
     }
 

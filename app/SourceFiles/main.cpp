@@ -248,6 +248,10 @@ int main(int argc, char *argv[]) {
 		const auto count = args[i + 1].toInt();
 		QTimer::singleShot(1000, &window, [&window, count] { window.debugSelectLast(count); });
 	}
+	if (const auto i = args.indexOf(u"--type"_q); i >= 0 && i + 1 < args.size()) {
+		const auto text = args[i + 1];
+		QTimer::singleShot(1200, &window, [&window, text] { window.debugType(text); });
+	}
 	if (args.contains(u"--starred"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugStarred(); });
 	}

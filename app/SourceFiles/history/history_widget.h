@@ -71,6 +71,7 @@ public:
 	void debugShowMenuForLast();
 	void debugReplyToLast();
 	void debugSelectLast(int count);
+	void debugType(const QString &text);
 	void debugPlayVoice(const QString &id) { toggleVoice(id); }
 	// Starts a locked recording; with `preview`, stops into the preview.
 	void debugRecord(bool preview);
@@ -154,6 +155,16 @@ private:
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known
 	QString _reactTarget; // the emoji panel picks a reaction for this message
+	// @mentions: the group's members (from its metadata), the picker, and
+	// what was inserted ("@Name" -> JID) for the message being typed.
+	std::vector<std::pair<QString, QString>> _groupMembers; // jid, name
+	std::vector<std::pair<QString, QString>> _mentionsTyped; // "@Name", jid
+	object_ptr<Ui::RpWidget> _mentionList;
+	std::vector<std::pair<QString, QString>> _mentionShown; // jid, name
+	int _mentionSelected = 0;
+	void updateMentionList();
+	void chooseMention(int index);
+	bool eventFilter(QObject *o, QEvent *e) override;
 	int64_t _ephemeral = 0; // the chat's disappearing-messages timer
 	object_ptr<Ui::IconButton> _attachButton;
 	object_ptr<Ui::IconButton> _barCancel;
