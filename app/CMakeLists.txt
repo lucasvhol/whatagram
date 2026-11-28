@@ -60,6 +60,8 @@ PRIVATE
     window/info_box.cpp
     window/group_boxes.cpp
     window/blocked_box.cpp
+    window/shared_media_box.cpp
+    window/shared_media_box.h
     window/blocked_box.h
     window/group_boxes.h
     window/confirm_box.cpp

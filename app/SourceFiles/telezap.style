@@ -646,6 +646,14 @@ infoMemberPhotoSize: 42px;
 infoMemberPhotoLeft: 18px;
 infoIconInformation: icon {{ "info/info_information", menuIconFg }};
 infoIconMembers: icon {{ "info/info_members", menuIconFg }};
+infoIconMediaPhoto: icon {{ "info/info_media_photo", menuIconFg }};
+infoIconMediaFile: icon {{ "info/info_media_file", menuIconFg }};
+infoIconMediaLink: icon {{ "info/info_media_link", menuIconFg }};
+infoIconMediaVoice: icon {{ "info/info_media_voice", menuIconFg }};
+infoIconCommonGroups: icon {{ "info/info_common_groups", menuIconFg }};
+sharedIconFile: icon {{ "info/info_media_file", activeButtonFg }};
+sharedIconLink: icon {{ "info/info_media_link", activeButtonFg }};
+sharedIconVoice: icon {{ "info/info_media_voice", activeButtonFg }};
 infoIconEphemeral: icon {{ "chat/input_autodelete", menuIconFg }};
 infoBoxClose: IconButton(defaultIconButton) {
 	width: 56px;

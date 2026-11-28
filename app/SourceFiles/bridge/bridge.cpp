@@ -513,6 +513,46 @@ QStringList Core::blocklist() const {
 	return result;
 }
 
+std::array<int, 4> Core::sharedCounts(const QString &chat) const {
+	auto result = std::array<int, 4>{};
+	try {
+		const auto c = chat.toUtf8();
+		const auto counts = (*_private->core)->shared_counts(R(c));
+		for (auto i = 0; i != 4 && i < int(counts.size()); ++i) {
+			result[i] = int(counts[i]);
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "shared_counts:" << e.what();
+	}
+	return result;
+}
+
+QStringList Core::sharedMedia(const QString &chat, int category, int offset, int limit) const {
+	auto result = QStringList();
+	try {
+		const auto c = chat.toUtf8();
+		for (const auto &id : (*_private->core)->shared_media(R(c), uint32_t(category), offset, limit)) {
+			result.push_back(Q(id));
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "shared_media:" << e.what();
+	}
+	return result;
+}
+
+QStringList Core::commonGroups(const QString &jid) const {
+	auto result = QStringList();
+	try {
+		const auto j = jid.toUtf8();
+		for (const auto &id : (*_private->core)->common_groups(R(j))) {
+			result.push_back(Q(id));
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "common_groups:" << e.what();
+	}
+	return result;
+}
+
 bool Core::isBlocked(const QString &jid) const {
 	return blocklist().contains(jid);
 }

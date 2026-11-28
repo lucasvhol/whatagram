@@ -295,6 +295,11 @@ public:
 	// Blocking (online only).
 	void setBlocked(const QString &jid, bool blocked);
 	[[nodiscard]] QStringList blocklist() const;
+	// Shared media: [photos and videos, files, links, voice] counts, and
+	// one category's message ids, newest first.
+	[[nodiscard]] std::array<int, 4> sharedCounts(const QString &chat) const;
+	[[nodiscard]] QStringList sharedMedia(const QString &chat, int category, int offset, int limit) const;
+	[[nodiscard]] QStringList commonGroups(const QString &jid) const;
 	[[nodiscard]] bool isBlocked(const QString &jid) const;
 	[[nodiscard]] rpl::producer<> blockedChanged() const;
 	struct GroupState {

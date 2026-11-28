@@ -273,6 +273,12 @@ mod ffi {
         fn set_blocked(self: &Core, jid: &str, blocked: bool);
         /// Contacts we blocked.
         fn blocklist(self: &Core) -> Result<Vec<String>>;
+        /// [photos and videos, files, links, voice] counts in a chat.
+        fn shared_counts(self: &Core, chat: &str) -> Result<Vec<i64>>;
+        /// Message ids of one category (0..=3, as counted), newest first.
+        fn shared_media(self: &Core, chat: &str, category: u32, offset: i64, limit: i64) -> Result<Vec<String>>;
+        /// Groups we share with a contact.
+        fn common_groups(self: &Core, jid: &str) -> Result<Vec<String>>;
         /// [settings, our role] of a group as last fetched; empty if unknown.
         fn group_state(self: &Core, chat: &str) -> Result<Vec<i64>>;
         /// The cached picture (decrypted JPEG), empty if none yet.
@@ -871,6 +877,18 @@ impl Core {
 
     fn set_blocked(&self, jid: &str, blocked: bool) {
         self.command(Command::Block { jid: jid.to_owned(), blocked });
+    }
+
+    fn shared_counts(&self, chat: &str) -> anyhow::Result<Vec<i64>> {
+        self.with_reader(|r| Ok(r.shared_counts(chat)?.to_vec()))
+    }
+
+    fn shared_media(&self, chat: &str, category: u32, offset: i64, limit: i64) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.shared_media(chat, category as usize, offset, limit)?))
+    }
+
+    fn common_groups(&self, jid: &str) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.common_groups(jid)?))
     }
 
     fn blocklist(&self) -> anyhow::Result<Vec<String>> {

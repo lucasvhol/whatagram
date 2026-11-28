@@ -1717,7 +1717,58 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
     })
 }
 
+/// SQL for a shared media category and its two kind parameters (?2, ?3).
+fn shared_filter(category: usize) -> (&'static str, (i64, i64)) {
+    use content::kind;
+    match category {
+        0 => ("kind IN (?2, ?3) AND raw IS NOT NULL", (kind::IMAGE, kind::VIDEO)),
+        1 => ("kind IN (?2, ?3)", (kind::DOCUMENT, kind::AUDIO)),
+        2 => (
+            "kind = ?2 AND ?3 = ?3 AND (text LIKE '%http://%' OR text LIKE '%https://%' OR text LIKE '%www.%')",
+            (kind::TEXT, 0),
+        ),
+        _ => ("kind = ?2 AND ?3 = ?3", (kind::VOICE, 0)),
+    }
+}
+
 impl Reader {
+    /// Shared media counts: [photos and videos, files, links, voice].
+    pub fn shared_counts(&self, chat: &str) -> Result<[i64; 4]> {
+        let mut out = [0i64; 4];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let (sql, args) = shared_filter(i);
+            *slot = self.conn.query_row(
+                &format!("SELECT count(*) FROM messages WHERE chat = ?1 AND revoked = 0 AND {sql}"),
+                params![chat, args.0, args.1],
+                |r| r.get(0),
+            )?;
+        }
+        Ok(out)
+    }
+
+    /// Ids of a shared media category (see `shared_counts`), newest first.
+    pub fn shared_media(&self, chat: &str, category: usize, offset: i64, limit: i64) -> Result<Vec<String>> {
+        let (sql, args) = shared_filter(category.min(3));
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id FROM messages WHERE chat = ?1 AND revoked = 0 AND {sql}
+             ORDER BY ts DESC, seq DESC LIMIT ?4 OFFSET ?5"
+        ))?;
+        let rows = stmt.query_map(params![chat, args.0, args.1, limit, offset], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Groups we are in that `jid` is in too (as last fetched).
+    pub fn common_groups(&self, jid: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.jid FROM group_members m JOIN group_info g ON g.jid = m.jid
+             LEFT JOIN chats c ON c.id = m.jid
+             WHERE m.member = ?1 AND g.my_role >= 0
+             ORDER BY coalesce(c.last_ts, 0) DESC",
+        )?;
+        let rows = stmt.query_map([jid], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Contacts we blocked.
     pub fn blocklist(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached("SELECT jid FROM blocked ORDER BY jid")?;
@@ -2573,6 +2624,32 @@ mod tests {
             .unwrap();
         let reader = Reader::open(&path, &key(28)).unwrap();
         assert_eq!(reader.chat_media_ids("c").unwrap(), vec!["early".to_owned(), "late".to_owned()]);
+    }
+
+    #[test]
+    fn shared_media_and_common_groups() {
+        let (_dir, path, mut store) = open_tmp(33);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&NewMessage { kind: content::kind::DOCUMENT, ..msg("c", "f", 1, "a.pdf") })?;
+                b.upsert_message(&msg("c", "l", 2, "see https://example.com"))?;
+                b.upsert_message(&msg("c", "t", 3, "plain"))?;
+                b.upsert_message(&NewMessage { kind: content::kind::VOICE, ..msg("c", "v", 4, "") })?;
+                b.set_group_info(
+                    "g@g.us",
+                    &GroupInfo { my_role: 0, members: vec![("c".into(), 0)], ..Default::default() },
+                )?;
+                b.set_group_info(
+                    "left@g.us",
+                    &GroupInfo { my_role: -1, members: vec![("c".into(), 0)], ..Default::default() },
+                )
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(33)).unwrap();
+        assert_eq!(reader.shared_counts("c").unwrap(), [0, 1, 1, 1]);
+        assert_eq!(reader.shared_media("c", 2, 0, 10).unwrap(), vec!["l".to_string()]);
+        assert_eq!(reader.common_groups("c").unwrap(), vec!["g@g.us".to_string()]);
     }
 
     #[test]

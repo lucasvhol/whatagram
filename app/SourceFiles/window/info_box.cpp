@@ -14,6 +14,7 @@
 #include "window/confirm_box.h"
 #include "window/forward_box.h"
 #include "window/group_boxes.h"
+#include "window/shared_media_box.h"
 #include <QtCore/QBuffer>
 #include <QtGui/QImageReader>
 #include <QtWidgets/QFileDialog>
@@ -24,6 +25,8 @@
 #include "styles/palette.h"
 
 #include <QtGui/QtEvents>
+
+#include <array>
 
 namespace Window {
 namespace {
@@ -76,9 +79,11 @@ public:
 			_myRole = info.myRole;
 			_settings = info.settings;
 			_me = info.me;
+			refreshShared();
 			setMembers(info.members);
 			relayout();
 		}, lifetime());
+		refreshShared();
 		_blocked = _core->isBlocked(_chat);
 		_core->blockedChanged() | rpl::on_next([=] {
 			_blocked = _core->isBlocked(_chat);
@@ -95,6 +100,12 @@ public:
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const {
 		return _openChat.events();
 	}
+	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const {
+		return _view.events();
+	}
+	[[nodiscard]] rpl::producer<QString> showMessageRequests() const {
+		return _showMessage.events();
+	}
 	[[nodiscard]] rpl::producer<> heightChanges() const {
 		return _heightChanges.events();
 	}
@@ -102,6 +113,16 @@ public:
 	void debugAction(const QString &name) {
 		if (name == u"photo"_q) {
 			showPhotoMenu();
+			return;
+		} else if (name.startsWith(u"shared"_q)) {
+			const auto index = name.mid(6).toInt();
+			activate(std::array{
+				Action::SharedMedia,
+				Action::SharedFiles,
+				Action::SharedLinks,
+				Action::SharedVoice,
+				Action::CommonGroups,
+			}[std::clamp(index, 0, 4)]);
 			return;
 		}
 		const auto action = (name == u"edit"_q)
@@ -177,6 +198,11 @@ private:
 		InviteLink,
 		Leave,
 		Block,
+		SharedMedia,
+		SharedFiles,
+		SharedLinks,
+		SharedVoice,
+		CommonGroups,
 	};
 	static constexpr auto kCoverPhoto = 100000;
 	struct ActionRow {
@@ -194,6 +220,15 @@ private:
 		QString name;
 		int role = 0;
 	};
+
+	static QString Plural(int count, const QString &one, const QString &many) {
+		return u"%1 %2"_q.arg(count).arg((count == 1) ? one : many);
+	}
+
+	void refreshShared() {
+		_shared = _core->sharedCounts(_chat);
+		_commonGroups = _group ? 0 : int(_core->commonGroups(_chat).size());
+	}
 
 	void refreshChat() {
 		for (const auto archived : { false, true }) {
@@ -274,6 +309,29 @@ private:
 					+ st::infoLabelSkip
 					+ st::infoLabelFont->height
 					+ st::infoLabeledPadding.bottom();
+			}
+			y += st::infoSectionPadding;
+		}
+
+		// Shared media (tdesktop: under the info, one row per kind).
+		auto shared = std::vector<Action>();
+		for (const auto &[action, count] : {
+			std::pair{ Action::SharedMedia, _shared[0] },
+			std::pair{ Action::SharedFiles, _shared[1] },
+			std::pair{ Action::SharedLinks, _shared[2] },
+			std::pair{ Action::SharedVoice, _shared[3] },
+			std::pair{ Action::CommonGroups, _commonGroups },
+		}) {
+			if (count > 0) {
+				shared.push_back(action);
+			}
+		}
+		if (!shared.empty()) {
+			_dividers.push_back(y);
+			y += st::infoDividerHeight + st::infoSectionPadding;
+			for (const auto action : shared) {
+				_actions.push_back({ action, y });
+				y += st::infoActionHeight;
 			}
 			y += st::infoSectionPadding;
 		}
@@ -380,6 +438,11 @@ private:
 			case Action::InviteLink: return st::menuIconLink;
 			case Action::Leave: return st::menuIconLeaveAttention;
 			case Action::Block: return _blocked ? st::menuIconUnblock : st::menuIconBlockAttention;
+			case Action::SharedMedia: return st::infoIconMediaPhoto;
+			case Action::SharedFiles: return st::infoIconMediaFile;
+			case Action::SharedLinks: return st::infoIconMediaLink;
+			case Action::SharedVoice: return st::infoIconMediaVoice;
+			case Action::CommonGroups: return st::infoIconCommonGroups;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -395,6 +458,11 @@ private:
 			case Action::InviteLink: return u"Invite link"_q;
 			case Action::Leave: return u"Exit group"_q;
 			case Action::Block: return _blocked ? u"Unblock user"_q : u"Block user"_q;
+			case Action::SharedMedia: return Plural(_shared[0], u"photo or video"_q, u"photos and videos"_q);
+			case Action::SharedFiles: return Plural(_shared[1], u"file"_q, u"files"_q);
+			case Action::SharedLinks: return Plural(_shared[2], u"shared link"_q, u"shared links"_q);
+			case Action::SharedVoice: return Plural(_shared[3], u"voice message"_q, u"voice messages"_q);
+			case Action::CommonGroups: return Plural(_commonGroups, u"group in common"_q, u"groups in common"_q);
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -645,6 +713,31 @@ private:
 					[=] { _core->setBlocked(_chat, true); });
 			}
 			break;
+		case Action::SharedMedia:
+		case Action::SharedFiles:
+		case Action::SharedLinks:
+		case Action::SharedVoice:
+		case Action::CommonGroups: {
+			const auto kind = (action == Action::SharedMedia)
+				? SharedKind::Media
+				: (action == Action::SharedFiles)
+				? SharedKind::Files
+				: (action == Action::SharedLinks)
+				? SharedKind::Links
+				: (action == Action::SharedVoice)
+				? SharedKind::Voice
+				: SharedKind::CommonGroups;
+			const auto box = Ui::CreateChild<SharedMediaBox>(window(), _core, _chat, kind);
+			box->viewRequests() | rpl::on_next([=](Bridge::Message message) {
+				_view.fire(std::move(message));
+			}, box->lifetime());
+			box->showRequests() | rpl::on_next([=](QString id) {
+				_showMessage.fire_copy(id);
+			}, box->lifetime());
+			box->openChatRequests() | rpl::on_next([=](QString chat) {
+				_openChat.fire_copy(chat);
+			}, box->lifetime());
+		} break;
 		case Action::Pin: _core->setPinned(_chat, !_info.pinned); break;
 		case Action::Archive: _core->setArchived(_chat, !_archived); break;
 		case Action::Ephemeral: {
@@ -668,6 +761,10 @@ private:
 	QString _about;
 	int _myRole = -1;
 	bool _blocked = false;
+	std::array<int, 4> _shared = {};
+	int _commonGroups = 0;
+	rpl::event_stream<Bridge::Message> _view;
+	rpl::event_stream<QString> _showMessage;
 	int _settings = 0;
 	QString _me;
 	std::vector<Member> _members;
@@ -693,6 +790,13 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 		_openChatRequests.fire_copy(jid);
 		close();
 	}, lifetime());
+	_content->viewRequests() | rpl::on_next([=](Bridge::Message message) {
+		_viewRequests.fire({ chat, std::move(message) });
+	}, lifetime());
+	_content->showMessageRequests() | rpl::on_next([=](QString id) {
+		_showMessageRequests.fire({ chat, id });
+		close();
+	}, lifetime());
 	_content->heightChanges() | rpl::on_next([=] {
 		resizeEvent(nullptr);
 		update();
@@ -707,6 +811,14 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 
 rpl::producer<QString> InfoBox::openChatRequests() const {
 	return _openChatRequests.events();
+}
+
+rpl::producer<std::pair<QString, Bridge::Message>> InfoBox::viewRequests() const {
+	return _viewRequests.events();
+}
+
+rpl::producer<std::pair<QString, QString>> InfoBox::showMessageRequests() const {
+	return _showMessageRequests.events();
 }
 
 void InfoBox::debugAction(const QString &name) {

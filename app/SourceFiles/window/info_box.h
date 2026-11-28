@@ -27,7 +27,10 @@ public:
 
 	// A member was clicked: open a chat with them.
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const;
-	// Screenshots: "edit", "add", "invite", "leave", "photo".
+	// Shared media: a photo or video to view; a message to show.
+	[[nodiscard]] rpl::producer<std::pair<QString, Bridge::Message>> viewRequests() const;
+	[[nodiscard]] rpl::producer<std::pair<QString, QString>> showMessageRequests() const;
+	// Screenshots: "edit", "add", "invite", "leave", "photo", "sharedN".
 	void debugAction(const QString &name);
 
 protected:
@@ -45,6 +48,8 @@ private:
 	QPointer<InfoContent> _content;
 	object_ptr<Ui::IconButton> _close;
 	rpl::event_stream<QString> _openChatRequests;
+	rpl::event_stream<std::pair<QString, Bridge::Message>> _viewRequests;
+	rpl::event_stream<std::pair<QString, QString>> _showMessageRequests;
 };
 
 } // namespace Window

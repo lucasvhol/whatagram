@@ -48,6 +48,7 @@ public:
 
 	void openChat(const QString &chat);
 	void showNewGroup();
+	InfoBox *showInfo(const QString &chat);
 	void showBlocked();
 	void debugInfoAction(const QString &name);
 	void showJoinGroup(const QString &link);

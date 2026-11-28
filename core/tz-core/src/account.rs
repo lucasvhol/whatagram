@@ -278,6 +278,9 @@ enum Input {
     },
     /// A group request finished.
     GroupDone { chat: String, outcome: GroupOutcome },
+    /// Every group we are in, with its details: (id, subject, about, raw
+    /// members and roles, settings).
+    GroupsSynced(Vec<(String, Option<String>, String, Vec<(Jid, i64)>, i64)>),
     /// The server's blocklist (raw JIDs), or one change we made.
     Blocklist(Vec<Jid>),
     BlockDone { jid: String, blocked: bool, error: Option<String> },
@@ -309,6 +312,23 @@ pub mod group_setting {
     pub const APPROVAL: i64 = 4;
     /// Every member may add members.
     pub const ALL_ADD: i64 = 8;
+}
+
+/// Members as (address, role): the phone number when the group names a
+/// privacy id (the worker maps the rest).
+fn meta_members(meta: &whatsapp_rust::features::GroupMetadata) -> Vec<(Jid, i64)> {
+    use whatsapp_rust::features::ParticipantType as P;
+    meta.participants
+        .iter()
+        .map(|p| {
+            let role = match p.participant_type {
+                P::SuperAdmin => 2,
+                P::Admin => 1,
+                _ => 0,
+            };
+            (p.phone_number.clone().unwrap_or_else(|| p.jid.clone()), role)
+        })
+        .collect()
 }
 
 fn group_settings(meta: &whatsapp_rust::features::GroupMetadata) -> i64 {
@@ -467,6 +487,8 @@ struct Worker {
     action_backoff_until: Option<Instant>,
     /// Chats read while offline: their receipts go out once connected.
     pending_reads: BTreeSet<String>,
+    /// When every group's details were last fetched (this run).
+    groups_synced: Option<Instant>,
     connected: bool,
     /// The window has focus (see `Command::SetActive`).
     active: bool,
@@ -894,6 +916,7 @@ impl Worker {
             upload_tasks: HashMap::new(),
             action_backoff_until: None,
             pending_reads: BTreeSet::new(),
+            groups_synced: None,
             connected: false,
             active: false,
             watched: None,
@@ -954,6 +977,35 @@ impl Worker {
                         self.emit(Event::ChatsChanged);
                     }
                     self.emit(Event::Error("Could not send the file.".into()));
+                }
+                Input::GroupsSynced(groups) => {
+                    let me = self.me();
+                    let count = groups.len();
+                    let groups: Vec<(String, Option<String>, store::GroupInfo)> = groups
+                        .into_iter()
+                        .map(|(chat, subject, about, members, settings)| {
+                            let members: Vec<(String, i64)> =
+                                members.iter().map(|(j, r)| (self.canonical(j), *r)).collect();
+                            let my_role = members.iter().find(|(j, _)| *j == me).map_or(-1, |(_, r)| *r);
+                            (chat, subject, store::GroupInfo { description: about, settings, my_role, members })
+                        })
+                        .collect();
+                    let result = self.store.batch(|b| {
+                        for (chat, subject, info) in &groups {
+                            if let Some(subject) = subject.as_deref().filter(|s| !s.is_empty()) {
+                                b.set_chat_name(chat, subject)?;
+                            }
+                            b.set_group_info(chat, info)?;
+                        }
+                        Ok(())
+                    });
+                    match result {
+                        Ok(()) => {
+                            log::info!("group details synced: {count} groups");
+                            self.emit(Event::ChatsChanged);
+                        }
+                        Err(e) => log::warn!("saving group details failed: {e:#}"),
+                    }
                 }
                 Input::Blocklist(jids) => {
                     let jids: Vec<String> = jids.iter().map(|j| self.canonical(j)).collect();
@@ -1277,6 +1329,48 @@ impl Worker {
         Ok(())
     }
 
+    /// Fetches every group's details in one batch (members for "groups in
+    /// common", roles and settings for the composer), at most every 6 hours.
+    fn sync_groups(&mut self) {
+        const EVERY: Duration = Duration::from_secs(6 * 3600);
+        if self.groups_synced.is_some_and(|at| at.elapsed() < EVERY) {
+            return;
+        }
+        let Some(client) = self.client.clone() else { return };
+        self.groups_synced = Some(Instant::now());
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let groups = client.groups();
+            let ids: Vec<Jid> = match groups.list_participating().await {
+                Ok(list) => list.into_iter().map(|g| g.id).collect(),
+                Err(e) => {
+                    log::debug!("listing groups failed: {e:?}");
+                    return;
+                }
+            };
+            let mut out = Vec::new();
+            for chunk in ids.chunks(500) {
+                match groups.fetch_metadata_batch(chunk).await {
+                    Ok(results) => {
+                        for result in results {
+                            if let whatsapp_rust::features::GroupLookupResult::Found(meta) = result {
+                                out.push((
+                                    meta.id.to_non_ad_string(),
+                                    meta.subject.clone(),
+                                    meta.description.clone().unwrap_or_default(),
+                                    meta_members(&meta),
+                                    group_settings(&meta),
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => log::debug!("group details batch failed: {e:?}"),
+                }
+            }
+            let _ = tx.send(Input::GroupsSynced(out));
+        });
+    }
+
     fn group_done(&mut self, chat: String, outcome: GroupOutcome) -> Result<()> {
         match outcome {
             GroupOutcome::Failed(error) => self.emit(Event::Error(error)),
@@ -1379,6 +1473,7 @@ impl Worker {
                 self.action_backoff_until = None;
                 self.pump_actions();
                 self.pump_pictures();
+                self.sync_groups();
                 // The blocklist has no change events here: read it per connection.
                 if let Some(client) = self.client.clone() {
                     let tx = self.tx.clone();

@@ -162,10 +162,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		openChat(jid);
 	}, lifetime());
 	_history->infoRequests() | rpl::on_next([=](QString chat) {
-		const auto box = Ui::CreateChild<InfoBox>(this, _core, chat);
-		box->openChatRequests() | rpl::on_next([=](QString jid) {
-			openChat(jid);
-		}, box->lifetime());
+		showInfo(chat);
 	}, lifetime());
 	_history->viewRequests() | rpl::on_next([=](Bridge::Message message) {
 		const auto view = Ui::CreateChild<MediaView>(this, _core, _history->chat(), message);
@@ -700,8 +697,25 @@ void MainWindow::debugPlayVoice(const QString &id) {
 	_history->debugPlayVoice(id);
 }
 
+InfoBox *MainWindow::showInfo(const QString &chat) {
+	const auto box = Ui::CreateChild<InfoBox>(this, _core, chat);
+	box->openChatRequests() | rpl::on_next([=](QString jid) {
+		openChat(jid);
+	}, box->lifetime());
+	box->showMessageRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
+		openChatAt(target.first, target.second);
+	}, box->lifetime());
+	box->viewRequests() | rpl::on_next([=](std::pair<QString, Bridge::Message> what) {
+		const auto view = Ui::CreateChild<MediaView>(this, _core, what.first, what.second);
+		view->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
+			forwardMessage(target.first, target.second);
+		}, view->lifetime());
+	}, box->lifetime());
+	return box;
+}
+
 void MainWindow::debugInfo() {
-	_debugInfo = Ui::CreateChild<InfoBox>(this, _core, _history->chat());
+	_debugInfo = showInfo(_history->chat());
 }
 
 void MainWindow::debugInfoAction(const QString &name) {
