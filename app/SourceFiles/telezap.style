@@ -150,6 +150,41 @@ historyToDownBadgeFont: semiboldFont;
 historyToDownBadgeSize: 22px;
 historyToDownShownAfter: 480px;
 
+// Voice notes (tdesktop msgWaveform*).
+msgWaveformBar: 2px;
+msgWaveformSkip: 1px;
+msgWaveformMin: 2px;
+msgWaveformMax: 20px;
+msgWaveformWidth: 210px;
+msgUnheardSize: 6px;
+
+// Player bar under the chat header (tdesktop media player panel).
+playerBarHeight: 38px;
+playerBarProgress: 2px;
+playerBarSeekArea: 8px;
+playerBarPadding: 8px;
+playerBarPlay: IconButton(defaultIconButton) {
+	width: 36px;
+	height: 36px;
+	icon: icon {{ "player/player_play", windowActiveTextFg }};
+	iconOver: icon {{ "player/player_play", windowActiveTextFg }};
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(2px, 2px);
+	rippleAreaSize: 32px;
+	ripple: defaultRippleAnimationBgOver;
+}
+playerBarPauseIcon: icon {{ "player/player_pause", windowActiveTextFg }};
+playerBarClose: IconButton(defaultIconButton) {
+	width: 36px;
+	height: 36px;
+	icon: icon {{ "info/info_close", menuIconFg }};
+	iconOver: icon {{ "info/info_close", menuIconFgOver }};
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(2px, 2px);
+	rippleAreaSize: 32px;
+	ripple: defaultRippleAnimationBgOver;
+}
+
 historyPaddingBottom: 8px;
 historyPaddingTop: 8px;
 historySentIcon: icon {{ "history_sent", historyOutIconFg, point(2px, 4px) }};

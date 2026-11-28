@@ -24,6 +24,18 @@ PRIVATE
     dialogs/dialogs_list.cpp
     dialogs/dialogs_list.h
     history/voice_recorder.cpp
+    media/audio_player.cpp
+    media/audio_player.h
+    media/player_bar.cpp
+    media/player_bar.h
+    media/waveform.cpp
+    media/waveform.h
+    media/audio_player.cpp
+    media/audio_player.h
+    media/player_bar.cpp
+    media/player_bar.h
+    media/waveform.cpp
+    media/waveform.h
     history/voice_recorder.h
     history/send_files_box.cpp
     history/send_files_box.h

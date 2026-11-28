@@ -49,6 +49,8 @@ public:
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
 	// The voice/audio message being played and how far (0..1).
 	void setPlayback(const QString &id, double progress, bool playing);
+	// Click on a voice note's waveform: (message id, fraction 0..1).
+	[[nodiscard]] rpl::producer<std::pair<QString, double>> seekRequests() const;
 
 	[[nodiscard]] const Bridge::Message *find(const QString &id) const;
 	// Top of the message's bubble, if it is loaded.
@@ -149,6 +151,7 @@ private:
 		bool quote = false;
 		bool media = false;
 		ClickHandlerPtr link; // a link or mention in the text
+		double seek = -1.; // >= 0: a click on a voice note's waveform
 		explicit operator bool() const { return item >= 0; }
 		friend bool operator==(const Target &, const Target &) = default;
 	};
@@ -165,6 +168,10 @@ private:
 	rpl::event_stream<ReactionClick> _reactionClicks;
 	rpl::event_stream<QString> _quoteClicks;
 	rpl::event_stream<QString> _chatClicks;
+	rpl::event_stream<std::pair<QString, double>> _seekRequests;
+	// Where a voice note's waveform is drawn, relative to the bubble.
+	[[nodiscard]] QRect waveformRect(const Item &item) const;
+	void paintWaveform(QPainter &p, const Item &item, QRect rect) const;
 	Ui::Telezap::MentionResolver _mentions;
 	rpl::event_stream<QString> _mediaClicks;
 	mutable rpl::event_stream<QString> _downloadRequests;

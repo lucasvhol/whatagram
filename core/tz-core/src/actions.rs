@@ -23,6 +23,8 @@ pub enum Action {
     /// Delete for everyone. Applied locally once the server accepts it,
     /// since it cannot be undone.
     Revoke { author: String, any_author: bool, sender: Option<String>, from_me: bool },
+    /// We listened to someone's voice note ("played" receipt).
+    Played { sender: Option<String> },
     /// Tell our other devices about a local delete (already applied).
     DeleteForMe { sender: Option<String>, from_me: bool, ts: i64 },
     Pin { pinned: bool, was: i64 },
@@ -39,6 +41,7 @@ impl Action {
             Action::React { .. } => "react",
             Action::Revoke { .. } => "delete the message",
             Action::DeleteForMe { .. } => "delete the message on your other devices",
+            Action::Played { .. } => "mark the voice message as played",
             Action::Pin { .. } => "pin the chat",
             Action::Mute { .. } => "change notifications",
             Action::Archive { .. } => "archive the chat",

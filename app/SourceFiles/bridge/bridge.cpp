@@ -74,8 +74,12 @@ Message Convert(const tz::MessageDto &m) {
 				.thumbnail = QByteArray(
 					reinterpret_cast<const char*>(m.media_thumbnail.data()),
 					qsizetype(m.media_thumbnail.size())),
+				.waveform = QByteArray(
+					reinterpret_cast<const char*>(m.media_waveform.data()),
+					qsizetype(m.media_waveform.size())),
 				.cached = m.media_cached,
 			}),
+		.played = m.played,
 	};
 }
 
@@ -205,6 +209,12 @@ rpl::producer<Typing> Core::typing() const {
 
 rpl::producer<QString> Core::pictureChanged() const {
 	return _pictureChanged.events();
+}
+
+void Core::markPlayed(const QString &chat, const QString &id) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->mark_played(R(c), R(i));
 }
 
 void Core::retry(const QString &chat, const QString &id) {

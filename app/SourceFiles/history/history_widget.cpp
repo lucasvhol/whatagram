@@ -2,6 +2,8 @@
 #include "history/history_widget.h"
 
 #include "history/history_inner.h"
+#include "media/audio_player.h"
+#include "media/player_bar.h"
 #include "history/emoji_panel.h"
 #include "history/send_files.h"
 #include "history/send_files_box.h"
@@ -261,7 +263,9 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _infoButton(this, st::historyTopBarInfo)
 , _toDown(object_ptr<ToDownButton>(this, [=] { return _toDownUnread; }))
 , _attachButton(this, st::historyAttach)
-, _barCancel(this, st::historyReplyCancel) {
+, _barCancel(this, st::historyReplyCancel)
+, _player(std::make_unique<Media::AudioPlayer>())
+, _playerBar(this, _player.get()) {
 	_barCancel->hide();
 	_attachButton->setClickedCallback([=] { chooseFiles(); });
 	_sendButton->events() | rpl::on_next([=](not_null<QEvent*> e) {
@@ -337,6 +341,28 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	});
 	_infoButton->hide();
 	_toDown->hide();
+	_playerBar->hide();
+	_player->updates() | rpl::on_next([=] {
+		const auto shown = _player->track().has_value();
+		if (_playerBar->isHidden() == shown) {
+			_playerBar->setVisible(shown);
+			updateControlsGeometry();
+		}
+		updatePlayback();
+	}, lifetime());
+	_player->finished() | rpl::on_next([=](Media::Track track) {
+		playNextAfter(track);
+	}, lifetime());
+	_player->errors() | rpl::on_next([=](QString text) {
+		Ui::Toast::Show(window(), u"Could not play this audio: "_q + text);
+	}, lifetime());
+	_playerBar->showRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
+		if (target.first == _chat) {
+			jumpToMessage(target.second);
+		} else {
+			_showMessageRequests.fire_copy(target);
+		}
+	}, lifetime());
 	_toDown->setClickedCallback([=] { toDownClicked(); });
 	// Groups show their member count under the name, as in Telegram.
 	_core->chatInfo() | rpl::on_next([=](Bridge::ChatInfo info) {
@@ -385,6 +411,14 @@ void Widget::debugReplyToLast() {
 	if (!last.empty()) {
 		startReply(last.front());
 	}
+}
+
+rpl::producer<std::pair<QString, QString>> Widget::showMessageRequests() const {
+	return _showMessageRequests.events();
+}
+
+int Widget::playerBarHeight() const {
+	return _playerBar->isHidden() ? 0 : st::playerBarHeight;
 }
 
 rpl::producer<QString> Widget::chatRequests() const {
@@ -484,6 +518,14 @@ void Widget::setupInner() {
 	}, _inner->lifetime());
 	_inner->mediaClicks() | rpl::on_next([=](QString id) {
 		openMedia(id);
+	}, _inner->lifetime());
+	_inner->seekRequests() | rpl::on_next([=](std::pair<QString, double> seek) {
+		const auto &track = _player->track();
+		if (track && track->chat == _chat && track->id == seek.first) {
+			_player->seek(seek.second);
+		} else if (const auto message = _inner->find(seek.first)) {
+			playVoice(*message, seek.second);
+		}
 	}, _inner->lifetime());
 }
 
@@ -790,66 +832,77 @@ void Widget::openMedia(const QString &id) {
 }
 
 void Widget::toggleVoice(const QString &id) {
-	if (_voicePlayer && _voiceId == id) {
-		if (_voicePlayer->playbackState() == QMediaPlayer::PlayingState) {
-			_voicePlayer->pause();
-		} else {
-			_voicePlayer->play();
-		}
+	const auto &track = _player->track();
+	if (track && track->chat == _chat && track->id == id) {
+		_player->toggle();
+	} else if (const auto message = _inner->find(id)) {
+		playVoice(*message);
+	}
+}
+
+void Widget::playVoice(const Bridge::Message &message, double startAt) {
+	if (!message.media) {
 		return;
 	}
-	stopVoice();
-	const auto message = _inner->find(id);
-	const auto bytes = _core->mediaBytes(_chat, id);
-	if (!message || bytes.isEmpty()) {
+	const auto bytes = _core->mediaBytes(_chat, message.id);
+	if (bytes.isEmpty()) {
 		return;
 	}
-	if (!_voicePlayer) {
-		_voicePlayer = std::make_unique<QMediaPlayer>();
-		_voiceOutput = new QAudioOutput(_voicePlayer.get());
-		_voicePlayer->setAudioOutput(_voiceOutput);
-		connect(_voicePlayer.get(), &QMediaPlayer::positionChanged, this, [=] { updatePlayback(); });
-		connect(_voicePlayer.get(), &QMediaPlayer::playbackStateChanged, this, [=] { updatePlayback(); });
-		connect(_voicePlayer.get(), &QMediaPlayer::mediaStatusChanged, this, [=](QMediaPlayer::MediaStatus status) {
-			if (status == QMediaPlayer::EndOfMedia) {
-				stopVoice();
+	_continueId.clear();
+	_player->play(Media::Track{
+		.chat = _chat,
+		.id = message.id,
+		.title = message.fromMe
+			? u"You"_q
+			: !message.senderName.isEmpty()
+			? message.senderName
+			: _group ? Ui::Telezap::FallbackTitle(message.sender) : _title,
+		.ts = message.ts,
+		.seq = message.seq,
+		.kind = message.media->kind,
+		.fromMe = message.fromMe,
+	}, bytes, message.media->mime, startAt);
+	if (!message.fromMe && !message.played) {
+		_core->markPlayed(_chat, message.id);
+	}
+}
+
+void Widget::playNextAfter(const Media::Track &track) {
+	// tdesktop and WhatsApp: a voice note runs on into the next unheard one.
+	if (track.kind != Bridge::Kind::Voice || track.chat != _chat) {
+		return;
+	}
+	const auto after = _core->messagesAfter(_chat, Bridge::Anchor{ track.ts, track.seq }, 20);
+	for (const auto &message : after) {
+		if (!message.fromMe
+			&& !message.played
+			&& message.media
+			&& message.media->kind == Bridge::Kind::Voice) {
+			if (message.media->cached) {
+				playVoice(message);
+			} else {
+				_continueId = message.id;
+				_core->downloadMedia(_chat, message.id);
 			}
-		});
-		connect(_voicePlayer.get(), &QMediaPlayer::errorOccurred, this, [=](QMediaPlayer::Error, const QString &text) {
-			Ui::Toast::Show(window(), u"Could not play this audio: "_q + text);
-			stopVoice();
-		});
+			return;
+		}
 	}
-	_voiceId = id;
-	_voiceBuffer.setData(bytes);
-	_voiceBuffer.open(QIODevice::ReadOnly);
-	// WhatsApp voice notes are Opus in Ogg; the hint picks the demuxer.
-	const auto ogg = message->media->mime.contains(u"ogg"_q) || message->media->kind == Bridge::Kind::Voice;
-	_voicePlayer->setSourceDevice(&_voiceBuffer, QUrl(ogg ? u"telezap:voice.ogg"_q : u"telezap:audio.m4a"_q));
-	_voicePlayer->play();
 }
 
 void Widget::stopVoice() {
-	if (_voicePlayer) {
-		_voicePlayer->stop();
-		_voicePlayer->setSourceDevice(nullptr);
-	}
-	_voiceBuffer.close();
-	_voiceId.clear();
-	if (_inner) {
-		_inner->setPlayback(QString(), 0., false);
-	}
+	_player->stop();
 }
 
 void Widget::updatePlayback() {
-	if (!_inner || !_voicePlayer || _voiceId.isEmpty()) {
+	if (!_inner) {
 		return;
 	}
-	const auto duration = std::max<qint64>(_voicePlayer->duration(), 1);
-	_inner->setPlayback(
-		_voiceId,
-		std::clamp(double(_voicePlayer->position()) / duration, 0., 1.),
-		_voicePlayer->playbackState() == QMediaPlayer::PlayingState);
+	const auto &track = _player->track();
+	if (track && track->chat == _chat) {
+		_inner->setPlayback(track->id, _player->progress(), _player->playing());
+	} else {
+		_inner->setPlayback(QString(), 0., false);
+	}
 }
 
 void Widget::showMessage(const QString &id) {
@@ -1046,7 +1099,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_loadingOlder = _storeExhausted = _askedPhone = _hasNewer = false;
 	cancelReplyOrEdit();
 	finishRecording(false);
-	stopVoice();
+	_continueId.clear();
 	_openWhenReady.clear();
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), group));
 	// ElasticScroll shows the widget only when it reparents it; ours is
@@ -1055,6 +1108,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_inner->show();
 	setupInner();
 	updateControlsGeometry();
+	updatePlayback();
 	_inner->setMessages(_core->messagesBefore(chat, std::nullopt, kPage));
 	_field->clear();
 	loadDraft();
@@ -1133,6 +1187,12 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		}
 		_inner->upsert(std::move(rows));
 		_inner->remove(missing);
+		if (!_continueId.isEmpty() && update.ids.contains(_continueId)) {
+			const auto next = _inner->find(_continueId);
+			if (next && next->media && next->media->cached && !_player->track()) {
+				playVoice(*next);
+			}
+		}
 		for (const auto &id : update.ids) {
 			if (_openWhenReady.contains(id)) {
 				const auto message = _inner->find(id);
@@ -1274,8 +1334,9 @@ void Widget::updateControlsGeometry() {
 	updateEmojiPanelGeometry();
 
 	_infoButton->moveToRight(st::historyTopBarRight, 0);
+	_playerBar->setGeometry(0, st::historyTopBarHeight, width(), st::playerBarHeight);
 	updateToDown();
-	const auto top = st::historyTopBarHeight;
+	const auto top = st::historyTopBarHeight + playerBarHeight();
 	const auto wasAtBottom = _inner && atBottom();
 	_scroll->setGeometry(0, top, width(), height() - top - _composeHeight);
 	if (_inner) {

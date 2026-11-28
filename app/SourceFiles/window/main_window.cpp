@@ -140,6 +140,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_dialogs->contextRequests() | rpl::on_next([=](Dialogs::ChatContextRequest request) {
 		showChatMenu(request.chat, request.globalPosition);
 	}, lifetime());
+	_history->showMessageRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
+		openChatAt(target.first, target.second);
+	}, lifetime());
 	_history->chatRequests() | rpl::on_next([=](QString jid) {
 		openChat(jid);
 	}, lifetime());
@@ -558,6 +561,10 @@ void MainWindow::debugViewMedia(const QString &id) {
 	if (!rows.empty()) {
 		Ui::CreateChild<MediaView>(this, _core, chat, rows.front());
 	}
+}
+
+void MainWindow::debugPlayVoice(const QString &id) {
+	_history->debugPlayVoice(id);
 }
 
 void MainWindow::debugInfo() {

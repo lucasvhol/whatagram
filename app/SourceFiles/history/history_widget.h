@@ -25,6 +25,12 @@ class InnerDropdown;
 class PopupMenu;
 } // namespace Ui
 
+namespace Media {
+class AudioPlayer;
+class PlayerBar;
+struct Track;
+} // namespace Media
+
 namespace History {
 
 class Inner;
@@ -53,11 +59,14 @@ public:
 	[[nodiscard]] rpl::producer<QString> infoRequests() const;
 	// An @mention was clicked: open that chat.
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
+	// Show a message, possibly in another chat: (chat, id).
+	[[nodiscard]] rpl::producer<std::pair<QString, QString>> showMessageRequests() const;
 	// A photo or video to show in the media viewer.
 	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const;
 	// Debug: the context menu of the newest message, at its bubble.
 	void debugShowMenuForLast();
 	void debugReplyToLast();
+	void debugPlayVoice(const QString &id) { toggleVoice(id); }
 	void debugSendFiles(const QStringList &paths);
 	void debugShowStickers();
 
@@ -145,11 +154,14 @@ private:
 	rpl::event_stream<Bridge::Message> _viewRequests;
 	rpl::event_stream<QString> _infoRequests;
 	rpl::event_stream<QString> _chatRequests;
-	// Voice/audio playback inside the chat, from decrypted bytes in memory.
-	std::unique_ptr<QMediaPlayer> _voicePlayer;
-	QAudioOutput *_voiceOutput = nullptr;
-	QBuffer _voiceBuffer;
-	QString _voiceId;
+	rpl::event_stream<std::pair<QString, QString>> _showMessageRequests;
+	// Voice/audio playback; it outlives switching chats (one per window).
+	std::unique_ptr<Media::AudioPlayer> _player;
+	object_ptr<Media::PlayerBar> _playerBar;
+	QString _continueId; // the next unheard note, playing once downloaded
+	void playVoice(const Bridge::Message &message, double startAt = 0.);
+	void playNextAfter(const Media::Track &track);
+	[[nodiscard]] int playerBarHeight() const;
 	// Recording a voice note into memory (Opus in Ogg).
 	std::unique_ptr<VoiceRecorder> _voiceRecorder;
 	QElapsedTimer _recordStarted;

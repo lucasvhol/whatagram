@@ -153,6 +153,10 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--search"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(800, &window, [&window, q = args[i + 1]] { window.debugSearch(q); });
 	}
+	if (const auto i = args.indexOf(u"--play-voice"_q); i >= 0 && i + 1 < args.size()) {
+		const auto id = args[i + 1];
+		QTimer::singleShot(1000, &window, [&window, id] { window.debugPlayVoice(id); });
+	}
 	if (args.contains(u"--info"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugInfo(); });
 	}

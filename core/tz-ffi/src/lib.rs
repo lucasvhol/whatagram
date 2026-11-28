@@ -90,6 +90,10 @@ mod ffi {
         media_file_name: String,
         /// Small embedded JPEG preview, may be empty.
         media_thumbnail: Vec<u8>,
+        /// Voice notes: loudness bars (0..100) sent with the note, or empty.
+        media_waveform: Vec<u8>,
+        /// False for a voice note not listened to yet.
+        played: bool,
         /// The file is in the local cache (media_bytes / open_media work).
         media_cached: bool,
     }
@@ -188,6 +192,8 @@ mod ffi {
         fn contacts(self: &Core) -> Result<Vec<ContactDto>>;
         /// Send a failed message of ours again.
         fn retry(self: &Core, chat: &str, id: &str);
+        /// We listened to a voice note (sends the "played" receipt).
+        fn mark_played(self: &Core, chat: &str, id: &str);
         /// Save (empty text and reply: remove) the chat's unsent text.
         fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str);
         /// [text, reply_to] of the chat's draft, or empty.
@@ -449,6 +455,8 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         media_mime: media.mime,
         media_file_name: media.file_name,
         media_thumbnail: media.thumbnail,
+        media_waveform: media.waveform,
+        played: m.played,
         media_cached: has_media && cache.is_some_and(|c| c.contains(&media.cache_name)),
     }
 }
@@ -644,6 +652,10 @@ impl Core {
         self.with_reader(|r| {
             Ok(r.contacts()?.into_iter().map(|(jid, name)| ContactDto { jid, name }).collect())
         })
+    }
+
+    fn mark_played(&self, chat: &str, id: &str) {
+        self.command(Command::MarkPlayed { chat: chat.to_owned(), id: id.to_owned() });
     }
 
     fn retry(&self, chat: &str, id: &str) {

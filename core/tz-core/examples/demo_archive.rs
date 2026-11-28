@@ -257,6 +257,15 @@ fn main() -> anyhow::Result<()> {
             audio.ptt = Some(true);
             audio.seconds = Some(14);
             audio.file_sha256 = Some(vec![0x33; 32]);
+            audio.mimetype = Some("audio/ogg; codecs=opus".into());
+            // WhatsApp's loudness bars (64 values, 0..100).
+            audio.waveform = Some((0..64u32).map(|i| ((i * 37 % 97) as f32 * 0.8 + 20.0 * ((i as f32) / 6.0).sin().abs()) as u8).collect());
+            // Cached, so the note shows as downloaded (not playable audio).
+            let voice_bytes = std::env::var("DEMO_VOICE")
+                .ok()
+                .and_then(|p| std::fs::read(p).ok())
+                .unwrap_or_else(|| b"demo voice note".to_vec());
+            cache.put(&"33".repeat(32), &voice_bytes)?;
             let mut voice = wa::Message::default();
             voice.audio_message = audio.into();
             let voice_raw = voice.encode_to_vec();
@@ -297,6 +306,8 @@ fn main() -> anyhow::Result<()> {
                     ..Default::default()
                 })?;
             }
+            // Not listened to yet: shows the unheard dot.
+            b.set_played(grace, "GH_VOICE", false)?;
         }
         // An archived chat with unread messages, and a muted one.
         b.set_archived(people[6].0, true)?;

@@ -3,6 +3,7 @@
 
 #include "ui/helpers.h"
 #include "window/background.h"
+#include "media/waveform.h"
 #include "ui/painter.h"
 #include "styles/style_telezap.h"
 #include "styles/style_basic.h"
@@ -102,6 +103,47 @@ rpl::producer<ContextRequest> Inner::contextRequests() const {
 
 rpl::producer<ReactionClick> Inner::reactionClicks() const {
 	return _reactionClicks.events();
+}
+
+rpl::producer<std::pair<QString, double>> Inner::seekRequests() const {
+	return _seekRequests.events();
+}
+
+QRect Inner::waveformRect(const Item &item) const {
+	const auto &rect = item.mediaRect;
+	const auto left = rect.x() + st::msgFileIconSize + 10;
+	const auto available = rect.right() + 1 - left;
+	const auto top = rect.y()
+		+ (rect.height() - st::msgWaveformMax - 4 - st::msgFileInfoFont->height) / 2;
+	return QRect(left, top, std::max(std::min(available, st::msgWaveformWidth), 0), st::msgWaveformMax);
+}
+
+void Inner::paintWaveform(QPainter &p, const Item &item, QRect rect) const {
+	const auto &media = *item.message.media;
+	const auto out = item.message.fromMe;
+	const auto id = item.message.id;
+	const auto bars = media.cached
+		? Media::Waveform::Get(
+			id,
+			media.waveform,
+			[=] { return _mediaLoader ? _mediaLoader(id) : QByteArray(); },
+			crl::guard(const_cast<Inner*>(this), [self = const_cast<Inner*>(this)] { self->update(); }))
+		: media.waveform;
+	const auto step = st::msgWaveformBar + st::msgWaveformSkip;
+	const auto count = std::max(rect.width() / step, 1);
+	const auto played = (id == _playingId) ? _playProgress : 0.;
+	const auto active = out ? st::msgWaveformOutActive : st::msgWaveformInActive;
+	const auto inactive = out ? st::msgWaveformOutInactive : st::msgWaveformInInactive;
+	auto hq = PainterHighQualityEnabler(p);
+	for (auto i = 0; i != count; ++i) {
+		// Bars resampled to fit; flat until the bars are known.
+		const auto value = bars.isEmpty()
+			? 0
+			: uchar(bars[std::min(int(i * qint64(bars.size()) / count), int(bars.size()) - 1)]);
+		const auto h = std::max(st::msgWaveformMin, int(std::min<int>(value, 100) * st::msgWaveformMax / 100));
+		const auto bar = QRect(rect.x() + i * step, rect.bottom() + 1 - h, st::msgWaveformBar, h);
+		p.fillRect(bar, (double(i) + 0.5) / count <= played ? active : inactive);
+	}
 }
 
 rpl::producer<QString> Inner::chatClicks() const {
@@ -887,6 +929,30 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	}
 	const auto left = icon.right() + 1 + 10;
 	const auto available = rect.right() + 1 - left;
+	if (media.kind == Bridge::Kind::Voice) {
+		const auto wave = waveformRect(item).translated(bubble.topLeft());
+		paintWaveform(p, item, wave);
+		const auto current = (item.message.id == _playingId);
+		auto info = FormatDuration(current ? int(_playProgress * media.duration) : media.duration);
+		if (!media.cached) {
+			info += u" \u00B7 "_q + FormatSize(media.size);
+		}
+		p.setFont(st::msgFileInfoFont);
+		p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
+		const auto infoTop = wave.bottom() + 1 + 4;
+		p.drawText(left, infoTop + st::msgFileInfoFont->ascent, info);
+		if (!out && !item.message.played) {
+			// tdesktop: a dot after the duration until the note is heard.
+			const auto size = st::msgUnheardSize;
+			const auto x = left + st::msgFileInfoFont->width(info) + 6;
+			const auto y = infoTop + (st::msgFileInfoFont->height - size) / 2;
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::msgFileInBg);
+			p.drawEllipse(x, y, size, size);
+		}
+		return;
+	}
 	const auto title = (media.kind == Bridge::Kind::Voice)
 		? u"Voice message"_q
 		: !media.fileName.isEmpty()
@@ -990,6 +1056,12 @@ Inner::Target Inner::targetAt(QPoint point) const {
 	}
 	if ((item.visual || item.file) && item.mediaRect.contains(local)) {
 		result.media = true;
+		const auto wave = waveformRect(item);
+		if (item.message.media->kind == Bridge::Kind::Voice
+			&& item.message.media->cached
+			&& QRect(wave.x(), item.mediaRect.y(), wave.width(), item.mediaRect.height()).contains(local)) {
+			result.seek = std::clamp(double(local.x() - wave.x()) / std::max(wave.width(), 1), 0., 1.);
+		}
 	}
 	if (!item.text.isEmpty()) {
 		const auto state = item.text.getState(local - item.textPosition, item.contentWidth);
@@ -1013,11 +1085,19 @@ void Inner::mousePressEvent(QMouseEvent *e) {
 
 void Inner::mouseReleaseEvent(QMouseEvent *e) {
 	const auto pressed = std::exchange(_pressed, Target());
-	if (e->button() != Qt::LeftButton || !pressed || !(targetAt(e->pos()) == pressed)) {
+	auto released = targetAt(e->pos());
+	if (released.seek >= 0. && pressed.seek >= 0.) {
+		released.seek = pressed.seek;
+	}
+	if (e->button() != Qt::LeftButton || !pressed || !(released == pressed)) {
 		return;
 	}
 	const auto &item = _items[pressed.item];
-	if (pressed.link) {
+	if (pressed.seek >= 0.) {
+		// Use where the button was released (a drag along the waveform).
+		const auto released = targetAt(e->pos());
+		_seekRequests.fire({ item.message.id, released.seek >= 0. ? released.seek : pressed.seek });
+	} else if (pressed.link) {
 		const auto url = pressed.link->url();
 		if (url.startsWith(Ui::Telezap::kMentionScheme)) {
 			_chatClicks.fire(url.mid(Ui::Telezap::kMentionScheme.size()));

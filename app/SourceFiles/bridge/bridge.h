@@ -104,6 +104,7 @@ struct Media {
 	QString mime;
 	QString fileName;
 	QByteArray thumbnail; // small embedded JPEG, may be empty
+	QByteArray waveform; // voice notes: loudness bars 0..100, may be empty
 	bool cached = false; // downloaded; mediaBytes()/openMedia() work
 };
 
@@ -141,6 +142,7 @@ struct Message {
 	std::optional<Quote> reply;
 	std::vector<Reaction> reactions; // most used first
 	std::optional<Media> media;
+	bool played = true; // false: a voice note not listened to yet
 };
 
 struct Anchor {
@@ -208,6 +210,7 @@ public:
 	[[nodiscard]] std::vector<Contact> contacts() const;
 	void setDraft(const QString &chat, const QString &text, const QString &replyTo);
 	void retry(const QString &chat, const QString &id);
+	void markPlayed(const QString &chat, const QString &id);
 	[[nodiscard]] Draft draft(const QString &chat) const;
 	void checkNumber(const QString &phone);
 	[[nodiscard]] rpl::producer<NumberCheck> numberChecked() const;

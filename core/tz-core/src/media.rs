@@ -36,6 +36,8 @@ pub struct MediaMeta {
     pub file_name: String,
     /// Small embedded JPEG preview (photos, videos, documents).
     pub thumbnail: Vec<u8>,
+    /// Voice notes: loudness bars (0..100, usually 64) sent with the note.
+    pub waveform: Vec<u8>,
 }
 
 /// The downloadable part of a message, if any.
@@ -195,6 +197,7 @@ pub fn meta(raw: &[u8], chat: &str, id: &str) -> Option<MediaMeta> {
             duration_secs: x.seconds.unwrap_or(0),
             size: x.file_length.unwrap_or(0),
             mime: x.mimetype.clone().unwrap_or_default(),
+            waveform: x.waveform.clone().unwrap_or_default(),
             ..Default::default()
         });
     }

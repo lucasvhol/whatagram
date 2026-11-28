@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS messages (
     reply_text   TEXT,
     forwarded    INTEGER NOT NULL DEFAULT 0,
     expires_at   INTEGER,                     -- disappearing message: deleted after (unix s)
+    played       INTEGER NOT NULL DEFAULT 1,  -- 0: a voice note we have not listened to (v9)
     UNIQUE (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_expiry ON messages(expires_at) WHERE expires_at IS NOT NULL;
@@ -352,6 +353,8 @@ pub struct MessageRow {
     pub reactions: Vec<ReactionCount>,
     /// Photo, video, voice, document or sticker facts, from the protobuf.
     pub media: Option<crate::media::MediaMeta>,
+    /// False for a voice note not listened to yet.
+    pub played: bool,
 }
 
 /// The quoted message shown above a reply: the stored original when we have
@@ -510,6 +513,11 @@ impl Store {
                     "ALTER TABLE chats ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0;
                      ALTER TABLE messages ADD COLUMN expires_at INTEGER;",
                 )?;
+            }
+            if (1..=8).contains(&version) {
+                // v9: unheard voice notes. Everything already stored counts
+                // as heard (history sync does not say).
+                conn.execute_batch("ALTER TABLE messages ADD COLUMN played INTEGER NOT NULL DEFAULT 1;")?;
             }
             conn.execute_batch(SCHEMA)?;
             if (1..=2).contains(&version) {
@@ -1131,6 +1139,15 @@ impl Batch<'_> {
     /// Moves a message's delivery status forward (never backward). Returns
     /// whether a row changed. A receipt for a message not stored yet (e.g.
     /// one sent from the phone, still in flight to us) waits for it.
+    /// Marks a voice note as listened to (or, for a new one, not yet).
+    pub fn set_played(&self, chat: &str, id: &str, played: bool) -> Result<bool> {
+        let n = self
+            .tx
+            .prepare_cached("UPDATE messages SET played = ?3 WHERE chat = ?1 AND id = ?2 AND played != ?3")?
+            .execute(params![chat, id, played])?;
+        Ok(n > 0)
+    }
+
     /// Queues a user action for the server; returns its sequence number.
     pub fn enqueue_action(&self, chat: &str, target: &str, payload: &str, now: i64) -> Result<i64> {
         self.tx
@@ -1298,7 +1315,7 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
      coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
-     CASE WHEN m.kind IN (1, 2, 3, 4, 5, 6) THEN m.raw END";
+     CASE WHEN m.kind IN (1, 2, 3, 4, 5, 6) THEN m.raw END, m.played";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -1338,6 +1355,7 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             let (chat, id): (String, String) = (r.get(1)?, r.get(2)?);
             raw.and_then(|raw| crate::media::meta(&raw, &chat, &id))
         },
+        played: r.get(19)?,
     })
 }
 
@@ -2047,6 +2065,21 @@ mod tests {
     }
 
     #[test]
+    fn voice_notes_track_played() {
+        let (_d, path, mut store) = open_tmp(27);
+        store
+            .batch(|b| {
+                b.upsert_message(&NewMessage { kind: content::kind::VOICE, ..msg("c", "v", 1, "") })?;
+                assert!(b.set_played("c", "v", false)?);
+                Ok(())
+            })
+            .unwrap();
+        assert!(!row(&path, 27, "c", "v").played);
+        store.batch(|b| b.set_played("c", "v", true).map(|_| ())).unwrap();
+        assert!(row(&path, 27, "c", "v").played);
+    }
+
+    #[test]
     fn actions_replay_in_order_and_count_attempts() {
         let (_d, path, mut store) = open_tmp(26);
         let (first, second) = store
@@ -2169,6 +2202,7 @@ mod tests {
                  ALTER TABLE messages DROP COLUMN stub;
                  DROP INDEX messages_expiry;
                  ALTER TABLE messages DROP COLUMN expires_at;
+                 ALTER TABLE messages DROP COLUMN played;
                  ALTER TABLE chats DROP COLUMN ephemeral;
                  PRAGMA user_version = 2;",
             )

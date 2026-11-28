@@ -110,6 +110,8 @@ pub enum Command {
     React { chat: String, id: String, emoji: String },
     /// Send a failed message of ours again.
     Retry { chat: String, id: String },
+    /// We listened to a voice note.
+    MarkPlayed { chat: String, id: String },
     /// Save (or, when empty, drop) the chat's unsent text.
     SetDraft { chat: String, text: String, reply_to: Option<String> },
     /// Is this phone number on WhatsApp? (NumberChecked follows.)
@@ -451,6 +453,11 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) 
             let sender = sender_jid(sender);
             let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
             actions.delete_message_for_me(&target, true, Some(*ts)).await.map_err(|e| format!("{e:?}"))
+        }
+        Action::Played { sender } => {
+            let sender = sender_jid(sender);
+            let target = MessageRef::new(&jid, id()?, sender.as_ref(), false).map_err(|e| format!("{e}"))?;
+            client.mark_message_played(&target).await.map_err(|e| format!("{e}"))
         }
         Action::Pin { pinned, .. } => if *pinned { actions.pin_chat(&jid).await } else { actions.unpin_chat(&jid).await }
             .map_err(|e| format!("{e:?}")),
@@ -1270,6 +1277,9 @@ impl Worker {
                         if inserted && !from_me {
                             b.add_unread(&chat, 1)?;
                             notify = true;
+                            if kind == content::kind::VOICE {
+                                b.set_played(&chat, &id, false)?;
+                            }
                         }
                         if expiration > 0 {
                             // The chat has disappearing messages on (WhatsApp
@@ -1316,11 +1326,26 @@ impl Worker {
 
     fn receipt(&mut self, r: &whatsapp_rust::types::events::Receipt) -> Result<()> {
         let chat = self.canonical(&r.source.chat);
+        let ids: Vec<String> = r.message_ids.iter().map(|id| id.to_string()).collect();
         if r.source.is_from_me {
-            // Our own other device read this chat.
+            // Our own other device read this chat, or played a voice note.
             if matches!(r.r#type, ReceiptType::Read | ReceiptType::ReadSelf) {
                 self.store.batch(|b| b.set_unread(&chat, 0))?;
                 self.emit(Event::ChatsChanged);
+            }
+            if matches!(r.r#type, ReceiptType::PlayedSelf | ReceiptType::Played) {
+                let changed: Vec<String> = self.store.batch(|b| {
+                    let mut out = Vec::new();
+                    for id in &ids {
+                        if b.set_played(&chat, id, true)? {
+                            out.push(id.clone());
+                        }
+                    }
+                    Ok(out)
+                })?;
+                if !changed.is_empty() {
+                    self.emit(Event::MessagesChanged { chat, ids: changed });
+                }
             }
             return Ok(());
         }
@@ -1329,7 +1354,6 @@ impl Worker {
             ReceiptType::Read | ReceiptType::Played => status::READ,
             _ => return Ok(()),
         };
-        let ids: Vec<String> = r.message_ids.iter().map(|id| id.to_string()).collect();
         let changed: Vec<String> = self.store.batch(|b| {
             let mut out = Vec::new();
             for id in &ids {
@@ -1505,6 +1529,18 @@ impl Worker {
                 });
             }
             Command::SendMedia(media) => self.send_media(*media)?,
+            Command::MarkPlayed { chat, id } => {
+                let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
+                if !self.store.batch(|b| b.set_played(&chat, &id, true))? {
+                    return Ok(());
+                }
+                self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
+                if !info.from_me {
+                    // The sender sees the blue microphone.
+                    let sender = chat.ends_with("@g.us").then_some(info.sender);
+                    self.queue_action(chat, id, Action::Played { sender })?;
+                }
+            }
             Command::Retry { chat, id } => {
                 if self.store.batch(|b| b.requeue_failed(&chat, &id))? {
                     self.attempts.remove(&id);
