@@ -49,6 +49,8 @@ public:
 
 	// Fills at least the visible area (the scroll shows nothing below).
 	void setMinHeight(int height);
+	// tdesktop's narrow column: photos only.
+	void setNarrow(bool narrow);
 
 	int resizeGetHeight(int newWidth) override;
 
@@ -101,6 +103,9 @@ private:
 	rpl::event_stream<QPoint> _archiveMenuRequests;
 	bool _archiveCollapsed = false;
 	bool _archiveInMenu = false; // in the main menu or the top button
+	bool _narrow = false;
+	bool _archiveTop = false; // the button next to search (none when narrow)
+	void paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, bool over);
 	Ui::Animations::Simple _collapseAnimation;
 };
 

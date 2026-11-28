@@ -114,6 +114,15 @@ ArchivePlace ArchiveDisplay() {
 		: ArchivePlace::List;
 }
 
+int SavedDialogsWidth() {
+	return Settings().value(u"ui/dialogs_width"_q, 0).toInt();
+}
+
+void SaveDialogsWidth(int width) {
+	auto settings = Settings();
+	settings.setValue(u"ui/dialogs_width"_q, width);
+}
+
 bool MessagesOnLeft() {
 	return Settings().value(u"chats/all_left"_q, false).toBool();
 }

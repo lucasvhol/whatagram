@@ -28,6 +28,7 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 	_archiveCollapsed = (place == Window::ArchivePlace::Collapsed);
 	_archiveInMenu = (place == Window::ArchivePlace::MainMenu)
 		|| (place == Window::ArchivePlace::TopButton);
+	_archiveTop = (place == Window::ArchivePlace::TopButton);
 	Window::SettingsChanges() | rpl::on_next([=] {
 		archiveDisplayChanged();
 	}, lifetime());
@@ -44,6 +45,7 @@ void List::archiveDisplayChanged() {
 	const auto animate = (inMenu == _archiveInMenu) && hasFolderRow();
 	_archiveCollapsed = collapsed;
 	_archiveInMenu = inMenu;
+	_archiveTop = (place == Window::ArchivePlace::TopButton);
 	_over = -1;
 	_ripple.reset();
 	if (animate) {
@@ -62,6 +64,9 @@ int List::folderHeight() const {
 		return 0;
 	}
 	// 0: full, 1: collapsed.
+	if (_narrow) {
+		return st::dialogsRowHeight;
+	}
 	const auto collapsed = _collapseAnimation.value(_archiveCollapsed ? 1. : 0.);
 	return int(std::round(st::dialogsRowHeight + (kCollapsedHeight - st::dialogsRowHeight) * collapsed));
 }
@@ -198,7 +203,8 @@ rpl::producer<ChatContextRequest> List::contextRequests() const {
 }
 
 bool List::hasFolderRow() const {
-	return !_archiveMode && !_archiveInMenu && _filter == Filter::All && _archive.count > 0;
+	const auto placed = !_archiveInMenu || (_narrow && _archiveTop);
+	return !_archiveMode && placed && _filter == Filter::All && _archive.count > 0;
 }
 
 int List::chatIndex(int row) const {
@@ -216,6 +222,14 @@ void List::setActive(const QString &chat) {
 
 rpl::producer<QString> List::chosen() const {
 	return _chosen.events();
+}
+
+void List::setNarrow(bool narrow) {
+	if (_narrow != narrow) {
+		_narrow = narrow;
+		setToolTip(QString());
+		update();
+	}
 }
 
 void List::setMinHeight(int height) {
@@ -241,6 +255,13 @@ void List::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = rowAt(e->pos());
 	if (_over != over) {
 		_over = over;
+		if (_narrow) {
+			// Only photos: the name when pointed at.
+			const auto index = (over >= 0) ? chatIndex(over) : -2;
+			setToolTip((index >= 0)
+				? (_chats[index].title.isEmpty() ? Ui::Telezap::FallbackTitle(_chats[index].id) : _chats[index].title)
+				: (index == -1) ? u"Archived chats"_q : QString());
+		}
 		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
 		update();
 	}
@@ -324,7 +345,10 @@ void List::paintEvent(QPaintEvent *e) {
 	auto movers = std::vector<int>();
 	for (auto row = first; row < last; ++row) {
 		const auto index = chatIndex(row);
-		if (index < 0) {
+		if (index < 0 && _narrow) {
+			paintArchiveRow(p, 0, row == _over);
+			continue;
+		} else if (index < 0) {
 			const auto h = folderHeight();
 			if (h >= st::dialogsRowHeight) {
 				paintArchiveRow(p, 0, row == _over);
@@ -414,18 +438,22 @@ void List::paintArchiveRow(QPainter &p, int top, bool over) {
 	const auto &padding = st::dialogsPadding;
 	p.fillRect(0, top, w, st::dialogsRowHeight, over ? st::dialogsBgOver : st::dialogsBg);
 	const auto size = st::dialogsPhotoSize;
+	const auto photoLeft = _narrow ? (w - size) / 2 : padding.left();
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::historyPeerArchiveUserpicBg);
-		p.drawEllipse(padding.left(), top + padding.top(), size, size);
+		p.drawEllipse(photoLeft, top + padding.top(), size, size);
 	}
 	const auto &icon = st::dialogsArchiveUserpic;
 	icon.paint(
 		p,
-		padding.left() + (size - icon.width()) / 2,
+		photoLeft + (size - icon.width()) / 2,
 		top + padding.top() + (size - icon.height()) / 2,
 		w);
+	if (_narrow) {
+		return;
+	}
 	const auto left = st::dialogsNameLeft;
 	const auto right = w - padding.right();
 	p.setFont(st::dialogsNameFont);
@@ -462,6 +490,32 @@ void List::paintArchiveRow(QPainter &p, int top, bool over) {
 		st::dialogsDateFont->elided(summary, std::max(textRight - left, 0)));
 }
 
+void List::paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, bool over) {
+	using namespace Ui::Telezap;
+	const auto w = width();
+	const auto size = st::dialogsPhotoSize;
+	p.fillRect(0, top, w, st::dialogsRowHeight, active ? st::dialogsBgActive : over ? st::dialogsBgOver : st::dialogsBg);
+	const auto left = (w - size) / 2;
+	const auto photoTop = top + st::dialogsPadding.top();
+	const auto title = chat.title.isEmpty() ? FallbackTitle(chat.id) : chat.title;
+	PaintInitialsUserpic(p, left, photoTop, size, chat.id, title);
+	if (chat.unread > 0 || chat.markedUnread) {
+		// tdesktop: the badge on the photo's corner, cut out by a ring.
+		const auto text = (chat.unread > 0) ? QString::number(chat.unread) : QString();
+		const auto font = st::dialogsUnreadFont;
+		const auto h = st::dialogsUnreadHeight;
+		const auto bw = std::max(font->width(text) + 2 * st::dialogsUnreadPadding, h);
+		const auto rect = QRect(std::min(left + size - bw + 4, w - bw - 2), photoTop + size - h + 2, bw, h);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(QPen(active ? st::dialogsBgActive : over ? st::dialogsBgOver : st::dialogsBg, 2.));
+		p.setBrush(chat.muted ? st::dialogsUnreadBgMuted : st::dialogsUnreadBg);
+		p.drawRoundedRect(QRectF(rect).adjusted(-1, -1, 1, 1), h / 2. + 1, h / 2. + 1);
+		p.setFont(font);
+		p.setPen(st::dialogsUnreadFg);
+		p.drawText(rect, Qt::AlignCenter, text);
+	}
+}
+
 void List::paintRow(
 		QPainter &p,
 		const Bridge::Chat &chat,
@@ -469,6 +523,10 @@ void List::paintRow(
 		bool active,
 		bool over) {
 	using namespace Ui::Telezap;
+	if (_narrow) {
+		paintNarrowRow(p, chat, top, active, over);
+		return;
+	}
 	const auto w = width();
 	const auto &padding = st::dialogsPadding;
 	p.fillRect(

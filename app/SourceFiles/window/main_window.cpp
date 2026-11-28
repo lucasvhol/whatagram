@@ -119,6 +119,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		object_ptr<Dialogs::SearchResults>(_searchScroll.data(), core));
 	_results->show(); // ElasticScroll shows only widgets it reparents.
 	_menuButton->setClickedCallback([=] { showMainMenu(); });
+	setupResizeHandle();
 	_archiveButton.create(this);
 	_archiveButton->setToolTip(u"Archived chats"_q);
 	_archiveButton->setClickedCallback([=] { setArchiveMode(true); });
@@ -435,7 +436,59 @@ void MainWindow::setConnectionStatus(const QString &status) {
 	_connection = status;
 	// tdesktop shows the connection state where the search field is.
 	_searchPlaceholder = status.isEmpty() ? u"Search"_q : status;
-	update(0, 0, st::dialogsWidth, st::dialogsHeaderHeight);
+	update(0, 0, dialogsWidth(), st::dialogsHeaderHeight);
+}
+
+int MainWindow::dialogsWidth() const {
+	const auto automatic = std::clamp(width() / 3, st::dialogsMinWidth, st::dialogsWidth);
+	if (_dialogsWidthWanted <= 0) {
+		return automatic;
+	} else if (_dialogsWidthWanted <= st::dialogsNarrowWidth) {
+		return st::dialogsNarrowWidth;
+	}
+	// The chat keeps room for itself.
+	const auto most = std::max(width() - st::dialogsChatMinWidth, st::dialogsMinWidth);
+	return std::clamp(_dialogsWidthWanted, st::dialogsMinWidth, most);
+}
+
+bool MainWindow::narrowDialogs() const {
+	return dialogsWidth() <= st::dialogsNarrowWidth;
+}
+
+void MainWindow::setupResizeHandle() {
+	_dialogsWidthWanted = SavedDialogsWidth();
+	_resizeHandle.create(this);
+	_resizeHandle->setCursor(Qt::SplitHCursor);
+	struct Drag {
+		bool active = false;
+		int from = 0;
+		int width = 0;
+	};
+	const auto drag = std::make_shared<Drag>();
+	_resizeHandle->events() | rpl::on_next([=](not_null<QEvent*> e) {
+		const auto type = e->type();
+		if (type == QEvent::MouseButtonPress) {
+			const auto m = static_cast<QMouseEvent*>(e.get());
+			if (m->button() == Qt::LeftButton) {
+				*drag = { true, int(m->globalPosition().x()), dialogsWidth() };
+			}
+		} else if (type == QEvent::MouseMove && drag->active) {
+			const auto m = static_cast<QMouseEvent*>(e.get());
+			const auto wanted = drag->width + int(m->globalPosition().x()) - drag->from;
+			// Below the narrowest list it snaps to photos only.
+			const auto snap = (st::dialogsMinWidth + st::dialogsNarrowWidth) / 2;
+			_dialogsWidthWanted = (wanted < snap) ? st::dialogsNarrowWidth : std::max(wanted, st::dialogsMinWidth);
+			updateGeometries();
+		} else if (type == QEvent::MouseButtonRelease && drag->active) {
+			drag->active = false;
+			SaveDialogsWidth(_dialogsWidthWanted);
+		} else if (type == QEvent::MouseButtonDblClick) {
+			// Back to the automatic width.
+			_dialogsWidthWanted = 0;
+			SaveDialogsWidth(0);
+			updateGeometries();
+		}
+	}, _resizeHandle->lifetime());
 }
 
 void MainWindow::openChat(const QString &chat) {
@@ -950,8 +1003,7 @@ void MainWindow::debugInfoColumn() {
 }
 
 bool MainWindow::wideForInfo() const {
-	const auto dialogsWidth = std::clamp(width() / 3, st::dialogsMinWidth, st::dialogsWidth);
-	return width() >= dialogsWidth + st::infoColumnMinChat + st::infoColumnWidth;
+	return width() >= dialogsWidth() + st::infoColumnMinChat + st::infoColumnWidth;
 }
 
 void MainWindow::toggleInfoColumn(const QString &chat) {
@@ -1136,7 +1188,8 @@ void MainWindow::updateArchiveButton() {
 	const auto shown = _mainShown
 		&& !_dialogs->archiveMode()
 		&& (ArchiveDisplay() == ArchivePlace::TopButton)
-		&& (summary.count > 0);
+		&& (summary.count > 0)
+		&& !narrowDialogs();
 	_archiveButton->setUnread(summary.unread);
 	if (_archiveButton->isHidden() == shown) {
 		_archiveButton->setVisible(shown);
@@ -1149,11 +1202,10 @@ void MainWindow::updateGeometries() {
 	_back->moveToLeft(0, 0);
 	_back->setVisible(_mainShown && _dialogs->archiveMode());
 	_back->raise();
-	const auto dialogsWidth = std::clamp(
-		width() / 3,
-		st::dialogsMinWidth,
-		st::dialogsWidth);
-	const auto tabs = _mainShown && !_dialogs->archiveMode();
+	const auto dialogsWidth = this->dialogsWidth();
+	const auto narrow = narrowDialogs();
+	_dialogs->setNarrow(narrow);
+	const auto tabs = _mainShown && !_dialogs->archiveMode() && !narrow;
 	_filterTabs->setVisible(tabs);
 	_filterTabs->setGeometry(0, st::dialogsHeaderHeight, dialogsWidth, st::dialogsFiltersHeight);
 	const auto listTop = st::dialogsHeaderHeight + (tabs ? st::dialogsFiltersHeight : 0);
@@ -1165,6 +1217,14 @@ void MainWindow::updateGeometries() {
 	_results->resizeToWidth(dialogsWidth);
 	const auto &padding = st::dialogsPadding;
 	const auto searchLeft = _menuButton->width();
+	if (_resizeHandle) {
+		_resizeHandle->setGeometry(dialogsWidth - 3, 0, 6, height());
+		_resizeHandle->setVisible(_mainShown);
+		_resizeHandle->raise();
+	}
+	if (narrow && _archiveButton) {
+		_archiveButton->hide();
+	}
 	const auto archiveButton = _archiveButton && !_archiveButton->isHidden();
 	const auto searchRight = archiveButton ? _archiveButton->width() : padding.left();
 	_search->resize(dialogsWidth - searchLeft - searchRight, st::dialogsSearchHeight);
@@ -1172,8 +1232,8 @@ void MainWindow::updateGeometries() {
 		_archiveButton->moveToLeft(dialogsWidth - _archiveButton->width(), 0);
 	}
 	_search->moveToLeft(searchLeft, (st::dialogsHeaderHeight - st::dialogsSearchHeight) / 2);
-	_search->setVisible(_mainShown && !_dialogs->archiveMode());
-	_menuButton->moveToLeft(0, 0);
+	_search->setVisible(_mainShown && !_dialogs->archiveMode() && !narrow);
+	_menuButton->moveToLeft(narrow ? (dialogsWidth - _menuButton->width()) / 2 : 0, 0);
 	_menuButton->setVisible(_mainShown && !_dialogs->archiveMode());
 	const auto column = _mainShown && _infoColumnWanted && wideForInfo() && !_history->chat().isEmpty();
 	if (column) {
@@ -1205,7 +1265,7 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	p.fillRect(0, 0, dialogsWidth, st::dialogsHeaderHeight, st::dialogsBg);
 	p.fillRect(0, st::dialogsHeaderHeight - st::lineWidth, dialogsWidth, st::lineWidth, st::shadowFg);
 	// The main list's header is the search field; the archive has a title.
-	if (_dialogs->archiveMode()) {
+	if (_dialogs->archiveMode() && !narrowDialogs()) {
 		p.setFont(st::dialogsHeaderFont);
 		p.setPen(st::windowBoldFg);
 		const auto textLeft = _back->width();

@@ -17,6 +17,8 @@ windowDefaultWidth: 1100px;
 windowDefaultHeight: 720px;
 dialogsWidth: 340px;
 dialogsMinWidth: 260px;
+dialogsNarrowWidth: 72px;
+dialogsChatMinWidth: 380px;
 
 // ---- dialogs list (tdesktop defaultDialogRow)
 

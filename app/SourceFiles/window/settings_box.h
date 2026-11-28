@@ -52,6 +52,9 @@ enum class ArchivePlace {
 [[nodiscard]] ArchivePlace ArchiveDisplay();
 // Telegram's layout: every message on the left (else ours on the right).
 [[nodiscard]] bool MessagesOnLeft();
+// The chat list's width as the user dragged it (0: automatic).
+[[nodiscard]] int SavedDialogsWidth();
+void SaveDialogsWidth(int width);
 void SetArchiveDisplay(ArchivePlace place);
 // Fires when one of the above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();

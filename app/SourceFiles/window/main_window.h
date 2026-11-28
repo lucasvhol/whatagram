@@ -131,6 +131,12 @@ private:
 	const not_null<Bridge::Core*> _core;
 	object_ptr<Intro::Widget> _intro;
 	object_ptr<Dialogs::FilterTabs> _filterTabs;
+	// Dragging the chat list's edge (tdesktop): any width, or photos only.
+	object_ptr<Ui::RpWidget> _resizeHandle = { nullptr };
+	int _dialogsWidthWanted = 0;
+	[[nodiscard]] int dialogsWidth() const;
+	[[nodiscard]] bool narrowDialogs() const;
+	void setupResizeHandle();
 	object_ptr<Ui::ElasticScroll> _dialogsScroll;
 	QPointer<Dialogs::List> _dialogs;
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;
