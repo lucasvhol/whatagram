@@ -188,6 +188,60 @@ void ProfileBox::confirmLogout() {
 	close();
 }
 
+// ---- ShortcutsBox
+
+ShortcutsBox::ShortcutsBox(QWidget *parent)
+: LayerPanel(parent, u"Keyboard Shortcuts"_q)
+, _rows({
+	{ u"Next / previous chat"_q, u"Alt+\u2193 / Alt+\u2191, Ctrl+Tab"_q },
+	{ u"All, Unread, Personal, Groups"_q, u"Ctrl+1 \u2026 Ctrl+4"_q },
+	{ u"Search chats"_q, u"Ctrl+J"_q },
+	{ u"Search in this chat"_q, u"Ctrl+F"_q },
+	{ u"Edit last message"_q, u"\u2191 in an empty field"_q },
+	{ u"Reply to a message"_q, u"Ctrl+\u2191 / Ctrl+\u2193"_q },
+	{ u"New chat / new group"_q, u"Ctrl+N / Ctrl+Shift+N"_q },
+	{ u"Mute or unmute chat"_q, u"Ctrl+Shift+M"_q },
+	{ u"Mark as unread / read"_q, u"Ctrl+Shift+U"_q },
+	{ u"Archive chat"_q, u"Ctrl+E"_q },
+	{ u"My profile / settings"_q, u"Ctrl+P / Ctrl+,"_q },
+	{ u"Cancel, close"_q, u"Esc"_q },
+	{ u"Hide window / quit"_q, u"Ctrl+W / Ctrl+Q"_q },
+	{ u"This list"_q, u"Ctrl+/ or F1"_q },
+})
+, _done(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
+	_done->setClickedCallback([=] { close(); });
+	relayout();
+	show();
+	raise();
+	Ui::Telezap::FadeInLayer(this);
+	setFocus();
+}
+
+int ShortcutsBox::layoutContent(int left, int top, int width) {
+	_listTop = top;
+	auto y = top + int(_rows.size()) * 30 + 16;
+	const auto right = left + width + st::forwardPadding.right();
+	_done->moveToLeft(right - 10 - _done->width(), y);
+	y += _done->height() + 10;
+	return y - top;
+}
+
+void ShortcutsBox::paintContent(QPainter &p, QRect panel) {
+	const auto left = panel.x() + st::forwardPadding.left();
+	const auto right = panel.right() + 1 - st::forwardPadding.right();
+	for (auto i = 0; i != int(_rows.size()); ++i) {
+		const auto top = _listTop + i * 30;
+		const auto baseline = top + (30 - st::normalFont->height) / 2 + st::normalFont->ascent;
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowActiveTextFg);
+		const auto keys = _rows[i].second;
+		p.drawText(right - st::semiboldFont->width(keys), baseline, keys);
+		p.setFont(st::normalFont);
+		p.setPen(st::windowBoldFg);
+		p.drawText(left, baseline, _rows[i].first);
+	}
+}
+
 // ---- PrivacyBox
 
 PrivacyBox::PrivacyBox(QWidget *parent, not_null<Bridge::Core*> core, Fn<void()> showBlocked)

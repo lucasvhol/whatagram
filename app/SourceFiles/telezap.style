@@ -329,6 +329,7 @@ menuIconLeaveAttention: icon {{ "menu/leave", menuIconAttentionColor }};
 menuIconRemoveAttention: icon {{ "menu/remove", menuIconAttentionColor }};
 menuIconAdmin: icon {{ "menu/admin", menuIconFg }};
 menuIconProfile: icon {{ "menu/profile", menuIconFg }};
+menuIconShortcuts: icon {{ "menu/info", menuIconFg }};
 menuIconBlockAttention: icon {{ "menu/block", menuIconAttentionColor }};
 menuIconUnblock: icon {{ "menu/block", menuIconFg }};
 menuIconPhotoSet: icon {{ "menu/photo_set", menuIconFg }};
@@ -607,6 +608,27 @@ settingsRowSkip: 10px;
 settingsSectionHeight: 32px;
 settingsRadioWidth: 100px;
 settingsDownloadWidth: 96px;
+settingsCoverHeight: 104px;
+settingsCoverPhoto: 72px;
+settingsRowHeight: 48px;
+settingsRowTextLeft: 46px;
+settingsRowFont: font(14px);
+settingsBack: IconButton(defaultIconButton) {
+	width: 56px;
+	height: 56px;
+	icon: icon {{ "info/info_back", boxTitleCloseFg }};
+	iconOver: icon {{ "info/info_back", boxTitleCloseFgOver }};
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(8px, 8px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+settingsIconNotifications: icon {{ "settings/notifications", menuIconFg }};
+settingsIconPrivacy: icon {{ "settings/lock", menuIconFg }};
+settingsIconChats: icon {{ "settings/chat", menuIconFg }};
+settingsIconData: icon {{ "settings/download", menuIconFg }};
+settingsIconAppearance: icon {{ "settings/palette", menuIconFg }};
+settingsIconShortcuts: icon {{ "settings/arrows", menuIconFg }};
 dialogsMenu: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 54px;

@@ -27,6 +27,8 @@
 #include "window/group_boxes.h"
 #include "window/blocked_box.h"
 #include "window/account_boxes.h"
+#include "window/sound.h"
+#include <QtGui/QShortcut>
 #include "core/application.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -189,6 +191,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_core->openChatRequests() | rpl::on_next([=](QString chat) {
 		openChat(chat);
 	}, lifetime());
+	setupShortcuts();
 	// chat.whatsapp.com links in messages: offer to join.
 	Core::SetUrlHandler([=](const QString &url) {
 		const auto parsed = QUrl(url);
@@ -303,7 +306,7 @@ void MainWindow::showMain() {
 }
 
 void MainWindow::showSettings() {
-	Ui::CreateChild<SettingsBox>(this, SettingsCallbacks{
+	_debugSettings = Ui::CreateChild<SettingsBox>(this, _core, SettingsCallbacks{
 		.nativeNotifications = [=] { return _nativeNotifications; },
 		.setNativeNotifications = [=](bool native) {
 			_nativeNotifications = native;
@@ -313,6 +316,8 @@ void MainWindow::showSettings() {
 		.hasTray = [=] { return _tray != nullptr; },
 		.showBlocked = [=] { showBlocked(); },
 		.showPrivacy = [=] { showPrivacy(); },
+		.showProfile = [=] { showProfile(); },
+		.showShortcuts = [=] { showShortcuts(); },
 	});
 }
 
@@ -465,6 +470,9 @@ void MainWindow::flushNotifications() {
 				text = u"%1 new messages \u00B7 "_q.arg(counts[chat]) + text;
 			}
 			_notifications->show({ .chat = chat, .title = title, .text = text });
+		}
+		if (NotificationSound()) {
+			PlayNotificationSound();
 		}
 		return;
 	}
@@ -626,6 +634,7 @@ void MainWindow::showMainMenu() {
 		}, box->lifetime());
 	}, &st::menuIconStar);
 	_mainMenu->addAction(u"Settings"_q, [=] { showSettings(); }, &st::menuIconSettings);
+	_mainMenu->addAction(u"Keyboard shortcuts"_q, [=] { showShortcuts(); }, &st::menuIconShortcuts);
 	_mainMenu->addAction(
 		Theme::NightMode() ? u"Day mode"_q : u"Night mode"_q,
 		[=] { Theme::SetNightMode(!Theme::NightMode()); },
@@ -656,6 +665,72 @@ void MainWindow::showNewGroup() {
 				Ui::Toast::Show(this, u"Creating the group\u2026"_q);
 			});
 	}, box->lifetime());
+}
+
+void MainWindow::setupShortcuts() {
+	const auto add = [=](QKeySequence keys, Fn<void()> callback) {
+		const auto shortcut = new QShortcut(keys, this);
+		shortcut->setContext(Qt::WindowShortcut);
+		connect(shortcut, &QShortcut::activated, this, [=] { callback(); });
+	};
+	const auto step = [=](int delta) {
+		const auto next = _dialogs->neighbour(_history->chat(), delta);
+		if (!next.isEmpty()) {
+			openChat(next);
+		}
+	};
+	// tdesktop's chat switching.
+	for (const auto &keys : { u"Alt+Down"_q, u"Ctrl+Tab"_q, u"Ctrl+PgDown"_q }) {
+		add(QKeySequence(keys), [=] { step(1); });
+	}
+	for (const auto &keys : { u"Alt+Up"_q, u"Ctrl+Shift+Tab"_q, u"Ctrl+PgUp"_q }) {
+		add(QKeySequence(keys), [=] { step(-1); });
+	}
+	for (auto i = 0; i != 4; ++i) {
+		add(QKeySequence(u"Ctrl+%1"_q.arg(i + 1)), [=] {
+			_filterTabs->setActive(Dialogs::Filter(i));
+		});
+	}
+	// WhatsApp Desktop's.
+	add(QKeySequence(u"Ctrl+N"_q), [=] { showNewChat(); });
+	add(QKeySequence(u"Ctrl+Shift+N"_q), [=] { showNewGroup(); });
+	add(QKeySequence(u"Ctrl+,"_q), [=] { showSettings(); });
+	add(QKeySequence(u"Ctrl+P"_q), [=] { showProfile(); });
+	add(QKeySequence(u"Ctrl+Shift+U"_q), [=] {
+		if (const auto info = _core->chat(_history->chat())) {
+			_core->markUnread(info->id, !(info->unread > 0 || info->markedUnread));
+		}
+	});
+	add(QKeySequence(u"Ctrl+Shift+M"_q), [=] {
+		if (const auto info = _core->chat(_history->chat())) {
+			_core->setMuted(info->id, info->muted ? 0 : -1);
+		}
+	});
+	add(QKeySequence(u"Ctrl+E"_q), [=] {
+		const auto chat = _history->chat();
+		if (!chat.isEmpty()) {
+			_core->setArchived(chat, !_dialogs->archiveMode());
+		}
+	});
+	add(QKeySequence(u"Ctrl+J"_q), [=] {
+		_search->setFocus();
+		_search->selectAll();
+	});
+	add(QKeySequence(u"Ctrl+Q"_q), [] { QCoreApplication::quit(); });
+	add(QKeySequence(u"Ctrl+W"_q), [=] { hide(); });
+	add(QKeySequence(u"Ctrl+M"_q), [=] { showMinimized(); });
+	add(QKeySequence(u"Ctrl+/"_q), [=] { showShortcuts(); });
+	add(QKeySequence(u"F1"_q), [=] { showShortcuts(); });
+}
+
+void MainWindow::debugSettingsPage(int page) {
+	if (_debugSettings) {
+		_debugSettings->debugPage(page);
+	}
+}
+
+void MainWindow::showShortcuts() {
+	Ui::CreateChild<ShortcutsBox>(this);
 }
 
 void MainWindow::showProfile() {

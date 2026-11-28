@@ -35,6 +35,7 @@ class Widget;
 namespace Window {
 
 class InfoBox;
+class SettingsBox;
 
 class ForwardBox;
 
@@ -51,6 +52,9 @@ public:
 	InfoBox *showInfo(const QString &chat);
 	void showBlocked();
 	void showProfile();
+	void showShortcuts();
+	void debugSettingsPage(int page);
+	void setupShortcuts();
 	void showPrivacy();
 	void debugInfoAction(const QString &name);
 	void showJoinGroup(const QString &link);
@@ -136,6 +140,7 @@ private:
 	QString _connection;
 	bool _mainShown = false;
 	QPointer<InfoBox> _debugInfo;
+	QPointer<SettingsBox> _debugSettings;
 };
 
 } // namespace Window

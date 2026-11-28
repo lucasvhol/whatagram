@@ -8,9 +8,15 @@
 #include "window/background.h"
 #include "window/auto_download.h"
 #include "window/link_preview.h"
+#include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/ui_utility.h"
+#include "ui/qt_object_factory.h"
+#include "ui/effects/ripple_animation.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
+#include "ui/widgets/elastic_scroll.h"
+#include "ui/widgets/popup_menu.h"
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -31,6 +37,24 @@ QSettings Settings() {
 }
 
 constexpr auto kScales = std::array{ 100, 125, 150, 200 };
+constexpr auto kSlideDuration = crl::time(240);
+
+rpl::event_stream<> &Changes() {
+	static auto result = rpl::event_stream<>();
+	return result;
+}
+
+void SetBool(const QString &key, bool value) {
+	auto settings = Settings();
+	settings.setValue(key, value);
+	Changes().fire({});
+}
+
+void RepaintAll() {
+	for (const auto widget : QApplication::allWidgets()) {
+		widget->update();
+	}
+}
 
 } // namespace
 
@@ -42,43 +66,294 @@ int SavedScale() {
 	return Settings().value(u"ui/scale"_q, 0).toInt();
 }
 
-SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
-: RpWidget(parent)
-, _callbacks(std::move(callbacks))
-, _night(this, u"Night mode"_q, Theme::NightMode())
-, _scaleGroup(std::make_shared<Ui::RadiobuttonGroup>(SavedScale() ? SavedScale() : 100))
-, _restart(this, rpl::single(u"Restart now"_q), st::defaultLightButton)
-, _backgroundGroup(std::make_shared<Ui::RadiobuttonGroup>(int(Background::CurrentMode())))
-, _chooseImage(this, rpl::single(u"Choose image…"_q), st::defaultLightButton)
-, _telegramStyle(this, u"Telegram-style popups (off: Windows notifications)"_q, !_callbacks.nativeNotifications())
-, _preview(this, u"Show message text in notifications"_q, NotificationPreview())
-, _linkPreviews(this, u"Make link previews (fetches the page from this computer)"_q, LinkPreviewsEnabled())
-, _blocked(this, rpl::single(u"Privacy and blocked users"_q), st::defaultLightButton)
-, _done(this, rpl::single(u"Done"_q), st::defaultActiveButton) {
-	_scaleAtStart = _scaleGroup->current();
-	for (const auto scale : kScales) {
-		_scales.push_back(object_ptr<Ui::Radiobutton>(
-			this,
-			_scaleGroup,
-			scale,
-			u"%1%"_q.arg(scale)));
+bool SendWithEnter() {
+	return Settings().value(u"chats/send_enter"_q, true).toBool();
+}
+
+bool SendTypingStatus() {
+	return Settings().value(u"chats/send_typing"_q, true).toBool();
+}
+
+bool NotificationSound() {
+	return Settings().value(u"notifications/sound"_q, true).toBool();
+}
+
+rpl::producer<> SettingsChanges() {
+	return Changes().events();
+}
+
+// One settings page: a cover, section headers, icon rows (tdesktop's
+// Settings buttons, with a ripple) and rows of option widgets.
+class SettingsPage final : public Ui::RpWidget {
+public:
+	explicit SettingsPage(QWidget *parent) : RpWidget(parent) {
+		setMouseTracking(true);
 	}
-	const auto repaintAll = [] {
-		for (const auto widget : QApplication::allWidgets()) {
-			widget->update();
+
+	void addCover(Fn<Bridge::Profile()> profile, Fn<void()> click) {
+		_entries.push_back({ .type = Type::Cover, .click = std::move(click) });
+		_profile = std::move(profile);
+	}
+	void addHeader(const QString &text) {
+		_entries.push_back({ .type = Type::Header, .text = text });
+	}
+	void addRow(const style::icon *icon, const QString &text, Fn<QString()> value, Fn<void()> click) {
+		_entries.push_back({
+			.type = Type::Row,
+			.text = text,
+			.icon = icon,
+			.value = std::move(value),
+			.click = std::move(click),
+		});
+	}
+	// Widgets created with this page as their parent, side by side.
+	void addWidgets(std::vector<QWidget*> widgets, int columnWidth = 0, int indent = 0) {
+		auto entry = Entry{ .type = Type::Widgets, .columnWidth = columnWidth, .indent = indent };
+		for (const auto widget : widgets) {
+			entry.widgets.push_back(widget);
+			widget->show();
 		}
-	};
-	const auto modes = std::array{
-		std::pair{ Background::Mode::Gradient, u"Gradient"_q },
-		std::pair{ Background::Mode::Plain, u"Plain"_q },
-		std::pair{ Background::Mode::Image, u"Image"_q },
-	};
-	for (const auto &[mode, label] : modes) {
-		_backgrounds.push_back(object_ptr<Ui::Radiobutton>(this, _backgroundGroup, int(mode), label));
+		_entries.push_back(std::move(entry));
 	}
-	// The file dialog is modal: open it after the click finishes (as
-	// tdesktop defers its dialogs), or the pressed button stays stuck.
+	void addDivider() {
+		_entries.push_back({ .type = Type::Divider });
+	}
+	void addFooter(const QString &text) {
+		_entries.push_back({ .type = Type::Footer, .text = text });
+	}
+	void relayout() {
+		resizeToWidth(width());
+		update();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto &padding = st::settingsPadding;
+		auto y = 0;
+		for (auto &entry : _entries) {
+			entry.top = y;
+			switch (entry.type) {
+			case Type::Cover: entry.height = st::settingsCoverHeight; break;
+			case Type::Header: entry.height = st::settingsSectionHeight + 4; break;
+			case Type::Row: entry.height = st::settingsRowHeight; break;
+			case Type::Divider: entry.height = st::infoDividerHeight + 2 * 6; break;
+			case Type::Footer: entry.height = 44; break;
+			case Type::Widgets: {
+				auto x = padding.left() + entry.indent;
+				auto height = 0;
+				for (const auto &widget : entry.widgets) {
+					if (!widget || widget->isHidden()) {
+						continue;
+					}
+					const auto rp = static_cast<Ui::RpWidget*>(widget.data());
+					if (const auto checkbox = dynamic_cast<Ui::Checkbox*>(widget.data()); checkbox && !entry.columnWidth) {
+						checkbox->resizeToNaturalWidth(newWidth - padding.left() - padding.right());
+					}
+					const auto margins = rp->getMargins();
+					rp->moveToLeft(x, y + 4, newWidth); // margins are its own
+					height = std::max(height, rp->heightNoMargins());
+					x += entry.columnWidth ? entry.columnWidth : (rp->width() - margins.left() - margins.right() + 16);
+				}
+				entry.height = height ? (height + 14) : 0;
+			} break;
+			}
+			y += entry.height;
+		}
+		return y + 6;
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		p.fillRect(e->rect(), st::boxBg);
+		const auto &padding = st::settingsPadding;
+		for (auto i = 0; i != int(_entries.size()); ++i) {
+			const auto &entry = _entries[i];
+			const auto rect = QRect(0, entry.top, width(), entry.height);
+			if (!rect.intersects(e->rect())) {
+				continue;
+			}
+			const auto clickable = (entry.type == Type::Row || entry.type == Type::Cover);
+			if (clickable && i == _over) {
+				p.fillRect(rect, st::windowBgOver);
+			}
+			if (clickable && _ripple && i == _rippleIndex) {
+				_ripple->paint(p, 0, entry.top, width());
+				if (_ripple->empty()) {
+					_ripple.reset();
+				}
+			}
+			switch (entry.type) {
+			case Type::Cover: {
+				const auto profile = _profile ? _profile() : Bridge::Profile();
+				const auto size = st::settingsCoverPhoto;
+				const auto top = entry.top + (entry.height - size) / 2;
+				Ui::Telezap::PaintInitialsUserpic(
+					p,
+					padding.left(),
+					top,
+					size,
+					profile.jid.isEmpty() ? u"me"_q : profile.jid,
+					profile.name);
+				const auto left = padding.left() + size + 18;
+				const auto available = width() - left - padding.right();
+				p.setFont(st::infoNameFont);
+				p.setPen(st::windowBoldFg);
+				const auto name = profile.name.isEmpty() ? u"My profile"_q : profile.name;
+				p.drawText(left, top + size / 2 - 4, st::infoNameFont->elided(name, available));
+				p.setFont(st::normalFont);
+				p.setPen(st::windowSubTextFg);
+				const auto phone = profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(profile.jid);
+				p.drawText(left, top + size / 2 + 4 + st::normalFont->ascent, phone);
+			} break;
+			case Type::Header:
+				p.setFont(st::semiboldFont);
+				p.setPen(st::windowActiveTextFg);
+				p.drawText(
+					padding.left(),
+					entry.top + entry.height - 6 - st::semiboldFont->descent,
+					entry.text);
+				break;
+			case Type::Row: {
+				if (entry.icon) {
+					entry.icon->paint(
+						p,
+						padding.left() - 2,
+						entry.top + (entry.height - entry.icon->height()) / 2,
+						width());
+				}
+				const auto left = padding.left() + st::settingsRowTextLeft;
+				const auto value = entry.value ? entry.value() : QString();
+				const auto valueWidth = st::normalFont->width(value);
+				p.setFont(st::normalFont);
+				p.setPen(st::windowActiveTextFg);
+				const auto baseline = entry.top + (entry.height - st::normalFont->height) / 2 + st::normalFont->ascent;
+				p.drawText(width() - padding.right() - valueWidth, baseline, value);
+				p.setPen(st::windowBoldFg);
+				p.setFont(st::settingsRowFont);
+				p.drawText(
+					left,
+					entry.top + (entry.height - st::settingsRowFont->height) / 2 + st::settingsRowFont->ascent,
+					st::settingsRowFont->elided(entry.text, width() - left - padding.right() - valueWidth - 12));
+			} break;
+			case Type::Divider:
+				p.fillRect(0, entry.top + 6, width(), st::infoDividerHeight, st::boxDividerBg);
+				break;
+			case Type::Footer:
+				p.setFont(st::normalFont);
+				p.setPen(st::windowSubTextFg);
+				p.drawText(rect, Qt::AlignCenter, entry.text);
+				break;
+			case Type::Widgets:
+				break;
+			}
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto over = entryAt(e->pos());
+		if (_over != over) {
+			_over = over;
+			setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+			update();
+		}
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		_over = -1;
+		update();
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		const auto index = entryAt(e->pos());
+		if (index < 0 || e->button() != Qt::LeftButton) {
+			return;
+		}
+		const auto &entry = _entries[index];
+		_rippleIndex = index;
+		_ripple = std::make_unique<Ui::RippleAnimation>(
+			st::defaultRippleAnimation,
+			Ui::RippleAnimation::RectMask(QSize(width(), entry.height)),
+			[=] { update(); });
+		_ripple->add(e->pos() - QPoint(0, entry.top));
+		_pressed = index;
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		if (_ripple) {
+			_ripple->lastStop();
+		}
+		const auto pressed = std::exchange(_pressed, -1);
+		if (pressed >= 0 && pressed == entryAt(e->pos())) {
+			// After the release finishes: the callback may replace us.
+			const auto click = _entries[pressed].click;
+			QTimer::singleShot(0, this, [=] { click(); });
+		}
+	}
+
+private:
+	enum class Type {
+		Cover,
+		Header,
+		Row,
+		Widgets,
+		Divider,
+		Footer,
+	};
+	struct Entry {
+		Type type = Type::Row;
+		QString text;
+		const style::icon *icon = nullptr;
+		Fn<QString()> value;
+		Fn<void()> click;
+		std::vector<QPointer<QWidget>> widgets;
+		int columnWidth = 0;
+		int indent = 0;
+		int top = 0;
+		int height = 0;
+	};
+
+	[[nodiscard]] int entryAt(QPoint point) const {
+		for (auto i = 0; i != int(_entries.size()); ++i) {
+			const auto &entry = _entries[i];
+			if ((entry.type == Type::Row || entry.type == Type::Cover)
+				&& point.y() >= entry.top
+				&& point.y() < entry.top + entry.height) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	std::vector<Entry> _entries;
+	Fn<Bridge::Profile()> _profile;
+	std::unique_ptr<Ui::RippleAnimation> _ripple;
+	int _rippleIndex = -1;
+	int _over = -1;
+	int _pressed = -1;
+};
+
+SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, SettingsCallbacks callbacks)
+: RpWidget(parent)
+, _core(core)
+, _callbacks(std::move(callbacks))
+, _scroll(this)
+, _back(this, st::settingsBack)
+, _close(this, st::infoBoxClose)
+, _scaleGroup(std::make_shared<Ui::RadiobuttonGroup>(SavedScale() ? SavedScale() : 100))
+, _backgroundGroup(std::make_shared<Ui::RadiobuttonGroup>(int(Background::CurrentMode()))) {
+	_scaleAtStart = _scaleGroup->current();
+	_back->setClickedCallback([=] { showPage(Page::Main, false); });
+	_close->setClickedCallback([=] { close(); });
+	_scaleGroup->setChangedCallback([=](int scale) {
+		auto settings = Settings();
+		settings.setValue(u"ui/scale"_q, scale);
+		// lib_ui scales once at start (as tdesktop asks to restart).
+		if (_content) {
+			showPage(_page, true);
+		}
+	});
 	const auto chooseImage = [=] {
+		// The file dialog is modal: open it after the click finishes.
 		QTimer::singleShot(0, this, [=] {
 			const auto path = QFileDialog::getOpenFileName(
 				this,
@@ -86,9 +361,8 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 				QString(),
 				u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
 			if (!path.isEmpty() && Background::SetImage(path)) {
-				repaintAll();
+				RepaintAll();
 			}
-			// Show what is actually in use (unchanged when cancelled).
 			_backgroundGroup->setValue(int(Background::CurrentMode()));
 		});
 	};
@@ -100,176 +374,249 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 			chooseImage();
 		} else {
 			Background::SetMode(mode);
-			repaintAll();
+			RepaintAll();
 		}
 	});
-	_chooseImage->setClickedCallback(chooseImage);
-	using Download = AutoDownload::Type;
-	for (const auto group : { false, true }) {
-		for (const auto &[type, label] : {
-				std::pair{ Download::Photos, u"Photos"_q },
-				std::pair{ Download::Voice, u"Voice"_q },
-				std::pair{ Download::Videos, u"Videos"_q },
-				std::pair{ Download::Files, u"Files"_q } }) {
-			auto box = object_ptr<Ui::Checkbox>(this, label, AutoDownload::Enabled(type, group));
-			box->checkedChanges() | rpl::on_next([=, type = type](bool on) {
-				AutoDownload::SetEnabled(type, group, on);
-			}, lifetime());
-			_downloads.push_back(std::move(box));
+	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
+		_profile = profile;
+		if (_content) {
+			_content->update();
 		}
-	}
-	if (_callbacks.hasTray()) {
-		_autostart.create(this, u"Launch when Windows starts"_q, Tray::AutostartEnabled());
-		_autostart->checkedChanges() | rpl::on_next([](bool on) {
-			Tray::SetAutostart(on);
-		}, lifetime());
-	} else {
-		_telegramStyle->setDisabled(true);
-	}
-	_restart->hide();
-	_night->checkedChanges() | rpl::on_next([=](bool night) {
-		Theme::SetNightMode(night);
-		update();
 	}, lifetime());
-	_scaleGroup->setChangedCallback([=](int scale) {
-		auto settings = Settings();
-		settings.setValue(u"ui/scale"_q, scale);
-		// lib_ui scales once at start (as tdesktop asks to restart).
-		_restart->setVisible(scale != _scaleAtStart);
-	});
-	_restart->setClickedCallback([=] { restart(); });
-	// The restart button appears after a scale change; make room for it.
-	_restart->shownValue() | rpl::skip(1) | rpl::on_next([=](bool) {
-		layout();
-		update();
-	}, lifetime());
-	_telegramStyle->checkedChanges() | rpl::on_next([=](bool telegram) {
-		_callbacks.setNativeNotifications(!telegram);
-	}, lifetime());
-	_linkPreviews->checkedChanges() | rpl::on_next([](bool on) {
-		SetLinkPreviewsEnabled(on);
-	}, lifetime());
-	_preview->checkedChanges() | rpl::on_next([](bool on) {
-		auto settings = Settings();
-		settings.setValue(u"notifications/preview"_q, on);
-	}, lifetime());
-	_done->setClickedCallback([=] { close(); });
-	_blocked->setClickedCallback([=] {
-		if (const auto show = _callbacks.showPrivacy) {
-			close();
-			show();
+	_core->pictureChanged() | rpl::on_next([=] {
+		if (_content) {
+			_content->update();
 		}
-	});
+	}, lifetime());
+	_core->fetchProfile();
 
 	setGeometry(parent->rect());
+	showPage(Page::Main, true);
 	show();
 	raise();
 	Ui::Telezap::FadeInLayer(this);
 	setFocus();
 }
 
+QString SettingsBox::PageTitle(Page page) {
+	switch (page) {
+	case Page::Main: return u"Settings"_q;
+	case Page::Notifications: return u"Notifications and Sounds"_q;
+	case Page::Chats: return u"Chat Settings"_q;
+	case Page::Data: return u"Data and Storage"_q;
+	case Page::Appearance: return u"Appearance"_q;
+	}
+	return QString();
+}
+
+object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
+	auto result = object_ptr<SettingsPage>(_scroll.data());
+	const auto raw = result.data();
+	const auto checkbox = [&](const QString &text, bool checked, Fn<void(bool)> changed) {
+		const auto box = Ui::CreateChild<Ui::Checkbox>(raw, text, checked);
+		box->checkedChanges() | rpl::on_next([=](bool on) { changed(on); }, box->lifetime());
+		raw->addWidgets({ box });
+		return box;
+	};
+	switch (page) {
+	case Page::Main: {
+		raw->addCover([=] { return _profile; }, [=] { closeAnd(_callbacks.showProfile); });
+		raw->addDivider();
+		raw->addRow(&st::settingsIconNotifications, u"Notifications and Sounds"_q, nullptr, [=] {
+			showPage(Page::Notifications, true);
+		});
+		raw->addRow(&st::settingsIconPrivacy, u"Privacy and Security"_q, nullptr, [=] {
+			closeAnd(_callbacks.showPrivacy);
+		});
+		raw->addRow(&st::settingsIconChats, u"Chat Settings"_q, nullptr, [=] {
+			showPage(Page::Chats, true);
+		});
+		raw->addRow(&st::settingsIconData, u"Data and Storage"_q, nullptr, [=] {
+			showPage(Page::Data, true);
+		});
+		raw->addRow(&st::settingsIconAppearance, u"Appearance"_q, [] {
+			return Theme::NightMode() ? u"Night"_q : u"Day"_q;
+		}, [=] {
+			showPage(Page::Appearance, true);
+		});
+		raw->addDivider();
+		raw->addRow(&st::settingsIconShortcuts, u"Keyboard Shortcuts"_q, nullptr, [=] {
+			closeAnd(_callbacks.showShortcuts);
+		});
+		if (_callbacks.hasTray && _callbacks.hasTray()) {
+			raw->addHeader(u"General"_q);
+			checkbox(u"Launch when Windows starts"_q, Tray::AutostartEnabled(), [](bool on) {
+				Tray::SetAutostart(on);
+			});
+		}
+		raw->addFooter(u"Telezap "_q + QCoreApplication::applicationVersion());
+	} break;
+	case Page::Notifications: {
+		raw->addHeader(u"Notifications"_q);
+		const auto popups = checkbox(
+			u"Telegram-style popups (off: Windows notifications)"_q,
+			!_callbacks.nativeNotifications(),
+			[=](bool telegram) { _callbacks.setNativeNotifications(!telegram); });
+		if (!_callbacks.hasTray || !_callbacks.hasTray()) {
+			popups->setDisabled(true);
+		}
+		checkbox(u"Show message text in notifications"_q, NotificationPreview(), [](bool on) {
+			auto settings = Settings();
+			settings.setValue(u"notifications/preview"_q, on);
+		});
+		raw->addHeader(u"Sounds"_q);
+		checkbox(u"Play a sound for new messages"_q, NotificationSound(), [](bool on) {
+			SetBool(u"notifications/sound"_q, on);
+		});
+	} break;
+	case Page::Chats: {
+		raw->addHeader(u"Sending"_q);
+		checkbox(u"Send with Enter (off: Ctrl+Enter; Enter adds a line)"_q, SendWithEnter(), [](bool on) {
+			SetBool(u"chats/send_enter"_q, on);
+		});
+		checkbox(u"Show “typing…” to others while I type"_q, SendTypingStatus(), [](bool on) {
+			SetBool(u"chats/send_typing"_q, on);
+		});
+		raw->addHeader(u"Link previews"_q);
+		checkbox(u"Make link previews (fetches the page from this computer)"_q, LinkPreviewsEnabled(), [](bool on) {
+			SetLinkPreviewsEnabled(on);
+		});
+	} break;
+	case Page::Data: {
+		using Download = AutoDownload::Type;
+		for (const auto group : { false, true }) {
+			raw->addHeader(group ? u"Auto-download in groups"_q : u"Auto-download in private chats"_q);
+			auto boxes = std::vector<QWidget*>();
+			for (const auto &[type, label] : {
+					std::pair{ Download::Photos, u"Photos"_q },
+					std::pair{ Download::Voice, u"Voice"_q },
+					std::pair{ Download::Videos, u"Videos"_q },
+					std::pair{ Download::Files, u"Files"_q } }) {
+				const auto box = Ui::CreateChild<Ui::Checkbox>(raw, label, AutoDownload::Enabled(type, group));
+				box->checkedChanges() | rpl::on_next([=, type = type](bool on) {
+					AutoDownload::SetEnabled(type, group, on);
+				}, box->lifetime());
+				boxes.push_back(box);
+			}
+			raw->addWidgets(boxes, st::settingsDownloadWidth);
+		}
+		raw->addFooter(u"Videos and files download automatically up to 16 MB."_q);
+	} break;
+	case Page::Appearance: {
+		raw->addHeader(u"Theme"_q);
+		checkbox(u"Night mode"_q, Theme::NightMode(), [=](bool night) {
+			Theme::SetNightMode(night);
+			update();
+		});
+		raw->addHeader(u"Chat background"_q);
+		auto radios = std::vector<QWidget*>();
+		for (const auto &[mode, label] : {
+				std::pair{ Background::Mode::Gradient, u"Gradient"_q },
+				std::pair{ Background::Mode::Plain, u"Plain"_q },
+				std::pair{ Background::Mode::Image, u"Image"_q } }) {
+			radios.push_back(Ui::CreateChild<Ui::Radiobutton>(raw, _backgroundGroup, int(mode), label));
+		}
+		raw->addWidgets(radios, st::settingsRadioWidth);
+		const auto choose = Ui::CreateChild<Ui::RoundButton>(raw, rpl::single(u"Choose image…"_q), st::defaultLightButton);
+		choose->setClickedCallback([=] {
+			_backgroundGroup->setValue(int(Background::Mode::Image));
+			QTimer::singleShot(0, this, [=] {
+				const auto path = QFileDialog::getOpenFileName(
+					this,
+					u"Choose a background image"_q,
+					QString(),
+					u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
+				if (!path.isEmpty() && Background::SetImage(path)) {
+					RepaintAll();
+				}
+				_backgroundGroup->setValue(int(Background::CurrentMode()));
+			});
+		});
+		// Light buttons: the text, not the background, lines up.
+		raw->addWidgets({ choose }, 0, -(choose->width() - st::defaultLightButton.style.font->width(u"Choose image…"_q)) / 2);
+		raw->addHeader(u"Interface scale"_q);
+		auto scales = std::vector<QWidget*>();
+		for (const auto scale : kScales) {
+			scales.push_back(Ui::CreateChild<Ui::Radiobutton>(raw, _scaleGroup, scale, u"%1%"_q.arg(scale)));
+		}
+		raw->addWidgets(scales, st::settingsRadioWidth);
+		if (_scaleGroup->current() != _scaleAtStart) {
+			const auto restart = Ui::CreateChild<Ui::RoundButton>(raw, rpl::single(u"Restart now to apply"_q), st::defaultLightButton);
+			restart->setClickedCallback([=] { this->restart(); });
+			raw->addWidgets({ restart }, 0, -(restart->width() - st::defaultLightButton.style.font->width(u"Restart now to apply"_q)) / 2);
+		}
+	} break;
+	}
+	return result;
+}
+
+int SettingsBox::panelHeight() const {
+	const auto content = _content ? _content->height() : 0;
+	return std::min(st::forwardTitleHeight + content + st::forwardRadius, height() - 2 * st::forwardMargin);
+}
+
 QRect SettingsBox::panelRect() const {
 	const auto w = std::min(st::settingsWidth, width() - 2 * st::forwardMargin);
-	const auto h = std::min(_contentHeight, height() - 2 * st::forwardMargin);
+	const auto h = _slide.animating()
+		? int(std::round(_heightFrom + (_heightTo - _heightFrom) * _slide.value(1.)))
+		: panelHeight();
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
 
-void SettingsBox::layout() {
-	// Measure first (top-relative), then place inside the centered panel.
-	const auto &padding = st::settingsPadding;
-	auto y = st::forwardTitleHeight;
-	_sections.clear();
-	const auto rowSkip = st::settingsRowSkip;
-	_sections.push_back({ u"Appearance"_q, y });
-	y += st::settingsSectionHeight;
-	std::vector<std::pair<Ui::RpWidget*, QPoint>> placed;
-	// Light buttons: their text (not their background) lines up with the
-	// section titles.
-	const auto buttonInset = [](not_null<Ui::RoundButton*> button, const QString &text) {
-		return (button->width() - st::defaultLightButton.style.font->width(text)) / 2;
-	};
-	placed.push_back({ _night.data(), { padding.left(), y } });
-	y += _night->heightNoMargins() + rowSkip;
-	_sections.push_back({ u"Interface scale"_q, y });
-	y += st::settingsSectionHeight;
-	auto x = padding.left();
-	for (const auto &radio : _scales) {
-		placed.push_back({ radio.data(), { x, y } });
-		x += st::settingsRadioWidth;
+void SettingsBox::showPage(Page page, bool forward) {
+	const auto panelWidth = std::min(st::settingsWidth, width() - 2 * st::forwardMargin);
+	const auto animate = _content && isVisible();
+	if (animate) {
+		_slideFrom = Ui::GrabWidget(_scroll.data(), QRect(), st::boxBg->c);
+		_heightFrom = panelRect().height();
 	}
-	y += _scales.front()->heightNoMargins() + rowSkip;
-	_sections.push_back({ u"Chat background"_q, y });
-	y += st::settingsSectionHeight;
-	x = padding.left();
-	for (const auto &radio : _backgrounds) {
-		placed.push_back({ radio.data(), { x, y } });
-		x += st::settingsRadioWidth;
+	_page = page;
+	_content = _scroll->setOwnedWidget(buildPage(page));
+	_content->show();
+	_content->resizeToWidth(panelWidth);
+	_scroll->scrollToY(0);
+	layout();
+	if (!animate) {
+		update();
+		return;
 	}
-	y += _backgrounds.front()->heightNoMargins() + rowSkip / 2;
-	// On its own row, aligned with the radio buttons.
-	placed.push_back({ _chooseImage.data(), { padding.left() - buttonInset(_chooseImage.data(), u"Choose image\u2026"_q), y } });
-	y += _chooseImage->height() + rowSkip / 2;
-	if (!_restart->isHidden()) {
-		placed.push_back({ _restart.data(), { padding.left() - buttonInset(_restart.data(), u"Restart now"_q), y } });
-		y += _restart->height() + rowSkip;
-	}
-	// Auto-download: one row of four per scope (videos and files up to 16 MB).
-	for (const auto group : { false, true }) {
-		_sections.push_back({ group ? u"Auto-download in groups"_q : u"Auto-download in private chats"_q, y });
-		y += st::settingsSectionHeight;
-		x = padding.left();
-		for (auto i = 0; i != 4; ++i) {
-			const auto &box = _downloads[(group ? 4 : 0) + i];
-			placed.push_back({ box.data(), { x, y } });
-			x += st::settingsDownloadWidth;
+	_heightTo = panelHeight();
+	_slideTo = Ui::GrabWidget(_scroll.data(), QRect(), st::boxBg->c);
+	_slideForward = forward;
+	_scroll->hide();
+	_back->hide();
+	_slide.stop();
+	_slide.start([=] {
+		layout();
+		update();
+		if (!_slide.animating()) {
+			_slideFrom = _slideTo = QPixmap();
+			_scroll->show();
+			_back->setVisible(_page != Page::Main);
+			layout();
 		}
-		y += _downloads.front()->heightNoMargins() + rowSkip;
-	}
-	_sections.push_back({ u"Notifications"_q, y });
-	y += st::settingsSectionHeight;
-	placed.push_back({ _telegramStyle.data(), { padding.left(), y } });
-	y += _telegramStyle->heightNoMargins() + rowSkip;
-	placed.push_back({ _preview.data(), { padding.left(), y } });
-	y += _preview->heightNoMargins() + rowSkip;
-	_sections.push_back({ u"Privacy"_q, y });
-	y += st::settingsSectionHeight;
-	placed.push_back({ _linkPreviews.data(), { padding.left(), y } });
-	y += _linkPreviews->heightNoMargins() + rowSkip / 2;
-	placed.push_back({ _blocked.data(), { padding.left() - buttonInset(_blocked.data(), u"Privacy and blocked users"_q), y } });
-	y += _blocked->height() + rowSkip / 2;
-	if (_autostart) {
-		_sections.push_back({ u"General"_q, y });
-		y += st::settingsSectionHeight;
-		placed.push_back({ _autostart.data(), { padding.left(), y } });
-		y += _autostart->heightNoMargins() + rowSkip;
-	}
-	y += padding.bottom();
-	placed.push_back({ _done.data(), { 0, y } });
-	y += _done->height() + padding.bottom();
-	_contentHeight = y;
+	}, 0., 1., kSlideDuration, anim::easeOutCirc);
+}
 
+void SettingsBox::debugPage(int page) {
+	showPage(Page(std::clamp(page, 0, 4)), true);
+}
+
+void SettingsBox::layout() {
 	const auto panel = panelRect();
-	for (const auto &[widget, at] : placed) {
-		if (widget == _done.data()) {
-			widget->move(panel.right() + 1 - padding.right() - widget->width(), panel.y() + at.y());
-		} else {
-			// Checkboxes and radios carry outer margins: align their boxes.
-			const auto margins = widget->getMargins();
-			widget->move(panel.x() + at.x() - margins.left(), panel.y() + at.y() - margins.top());
-		}
+	const auto top = panel.y() + st::forwardTitleHeight;
+	_scroll->setGeometry(panel.x(), top, panel.width(), std::max(panel.bottom() + 1 - st::forwardRadius - top, 0));
+	if (_content) {
+		_content->resizeToWidth(panel.width());
 	}
-	for (auto &section : _sections) {
-		section.top += panel.y();
+	_close->moveToLeft(panel.right() + 1 - _close->width(), panel.y());
+	_back->moveToLeft(panel.x(), panel.y() + (st::forwardTitleHeight - _back->height()) / 2);
+	if (!_slide.animating()) {
+		_back->setVisible(_page != Page::Main);
 	}
 }
 
 void SettingsBox::resizeEvent(QResizeEvent *e) {
-	for (const auto &box : { _night.data(), _telegramStyle.data(), _preview.data(), _linkPreviews.data() }) {
-		box->resizeToNaturalWidth(st::settingsWidth - st::settingsPadding.left() - st::settingsPadding.right());
-	}
-	if (_autostart) {
-		_autostart->resizeToNaturalWidth(st::settingsWidth - st::settingsPadding.left() - st::settingsPadding.right());
-	}
 	layout();
 }
 
@@ -283,27 +630,44 @@ void SettingsBox::paintEvent(QPaintEvent *e) {
 		p.setBrush(st::boxBg);
 		p.drawRoundedRect(panel, st::forwardRadius, st::forwardRadius);
 	}
-	const auto &padding = st::settingsPadding;
+	const auto backShown = (_page != Page::Main);
+	const auto titleLeft = panel.x() + (backShown ? _back->width() : st::settingsPadding.left());
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(
-		panel.x() + padding.left(),
+		titleLeft,
 		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		u"Settings"_q);
-	p.setFont(st::semiboldFont);
-	p.setPen(st::windowActiveTextFg);
-	for (const auto &section : _sections) {
-		p.drawText(
-			panel.x() + padding.left(),
-			section.top + (st::settingsSectionHeight - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
-			section.title);
+		PageTitle(_page));
+	if (_slide.animating()) {
+		// tdesktop's section slide: the new page comes in from one side
+		// over the old one, which moves a third and fades.
+		const auto progress = _slide.value(1.);
+		const auto w = panel.width();
+		const auto top = panel.y() + st::forwardTitleHeight;
+		const auto clip = QRect(panel.x(), top, w, panel.bottom() + 1 - st::forwardRadius - top);
+		p.save();
+		p.setClipRect(clip);
+		const auto dir = _slideForward ? 1 : -1;
+		const auto ratio = devicePixelRatioF();
+		p.setOpacity(1. - progress);
+		p.drawPixmap(panel.x() - int(dir * progress * w / 3), top, _slideFrom);
+		p.setOpacity(1.);
+		const auto x = panel.x() + int(dir * (1. - progress) * w);
+		p.fillRect(QRect(x, top, w, int(_slideTo.height() / ratio)), st::boxBg);
+		p.drawPixmap(x, top, _slideTo);
+		p.restore();
+		if (backShown) {
+			// The back arrow fades in with its page.
+			p.setOpacity(progress);
+			const auto &icon = st::settingsBack.icon;
+			icon.paint(
+				p,
+				panel.x() + (_back->width() - icon.width()) / 2,
+				panel.y() + (st::forwardTitleHeight - icon.height()) / 2,
+				width());
+			p.setOpacity(1.);
+		}
 	}
-	p.setFont(st::normalFont);
-	p.setPen(st::windowSubTextFg);
-	p.drawText(
-		panel.x() + padding.left(),
-		panel.bottom() + 1 - padding.bottom() - (_done->height() - st::normalFont->height) / 2 - st::normalFont->descent,
-		u"Telezap "_q + QCoreApplication::applicationVersion());
 }
 
 void SettingsBox::restart() {
@@ -320,12 +684,25 @@ void SettingsBox::mousePressEvent(QMouseEvent *e) {
 
 void SettingsBox::keyPressEvent(QKeyEvent *e) {
 	if (e->key() == Qt::Key_Escape) {
-		close();
+		if (_page != Page::Main) {
+			showPage(Page::Main, false);
+		} else {
+			close();
+		}
+	} else if (e->key() == Qt::Key_Backspace && _page != Page::Main) {
+		showPage(Page::Main, false);
 	}
 }
 
 void SettingsBox::close() {
 	Ui::Telezap::FadeOutLayer(this);
+}
+
+void SettingsBox::closeAnd(Fn<void()> callback) {
+	close();
+	if (callback) {
+		callback();
+	}
 }
 
 } // namespace Window

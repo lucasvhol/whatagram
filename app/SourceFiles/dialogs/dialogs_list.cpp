@@ -41,6 +41,18 @@ void List::refresh() {
 	update();
 }
 
+QString List::neighbour(const QString &id, int delta) const {
+	if (_chats.empty()) {
+		return QString();
+	}
+	const auto i = ranges::find(_chats, id, &Bridge::Chat::id);
+	if (i == _chats.end()) {
+		return _chats.front().id;
+	}
+	const auto index = int(i - _chats.begin()) + delta;
+	return (index >= 0 && index < int(_chats.size())) ? _chats[index].id : QString();
+}
+
 int List::count() const {
 	return int(_chats.size()) + (hasFolderRow() ? 1 : 0);
 }

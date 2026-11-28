@@ -260,6 +260,13 @@ int main(int argc, char *argv[]) {
 		const auto name = args[i + 1];
 		QTimer::singleShot(1700, &window, [&window, name] { window.debugInfoAction(name); });
 	}
+	if (const auto i = args.indexOf(u"--settings-page"_q); i >= 0 && i + 1 < args.size()) {
+		const auto page = args[i + 1].toInt();
+		QTimer::singleShot(1600, &window, [&window, page] { window.debugSettingsPage(page); });
+	}
+	if (args.contains(u"--shortcuts"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.showShortcuts(); });
+	}
 	if (args.contains(u"--profile"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showProfile(); });
 	}

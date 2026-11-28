@@ -62,6 +62,8 @@ PRIVATE
     window/info_box.cpp
     window/group_boxes.cpp
     window/blocked_box.cpp
+    window/sound.cpp
+    window/sound.h
     window/account_boxes.cpp
     window/account_boxes.h
     window/shared_media_box.cpp

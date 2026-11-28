@@ -73,4 +73,18 @@ private:
 	int _over = -1;
 };
 
+// The keyboard shortcuts, as a cheat sheet.
+class ShortcutsBox final : public LayerPanel {
+public:
+	explicit ShortcutsBox(QWidget *parent);
+
+private:
+	int layoutContent(int left, int top, int width) override;
+	void paintContent(QPainter &p, QRect panel) override;
+
+	std::vector<std::pair<QString, QString>> _rows;
+	object_ptr<Ui::RoundButton> _done;
+	int _listTop = 0;
+};
+
 } // namespace Window

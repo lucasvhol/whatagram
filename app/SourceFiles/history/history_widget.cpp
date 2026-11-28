@@ -8,6 +8,7 @@
 #include "media/player_bar.h"
 #include "window/poll_box.h"
 #include "history/chat_search_bar.h"
+#include "window/settings_box.h"
 #include "window/message_info_box.h"
 #include "history/emoji_panel.h"
 #include "history/send_files.h"
@@ -460,7 +461,13 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			cancelReplyOrEdit();
 		}
 	}, lifetime());
-	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
+	const auto applySubmit = [=] {
+		_field->setSubmitSettings(Window::SendWithEnter()
+			? Ui::InputField::SubmitSettings::Enter
+			: Ui::InputField::SubmitSettings::CtrlEnter);
+	};
+	applySubmit();
+	Window::SettingsChanges() | rpl::on_next(applySubmit, lifetime());
 	_field->submits() | rpl::on_next([=] { send(); }, lifetime());
 	_field->changes() | rpl::on_next([=] { composingChanged(); }, lifetime());
 	// Drafts: saved shortly after typing stops, on chat switch and on quit.
@@ -886,6 +893,22 @@ bool Widget::eventFilter(QObject *o, QEvent *e) {
 		TextUtilities::SetClipboardText(_inner->selectedText());
 		return true;
 	}
+	// tdesktop: Up in an empty field edits our last message; Ctrl+Up and
+	// Ctrl+Down pick the message to reply to.
+	if (e->type() == QEvent::KeyPress && o == _field->rawTextEdit() && _mentionList->isHidden()) {
+		const auto key = static_cast<QKeyEvent*>(e);
+		const auto ctrl = (key->modifiers() & Qt::ControlModifier);
+		if (key->key() == Qt::Key_Up && !ctrl && key->modifiers() == Qt::NoModifier
+			&& _field->getLastText().isEmpty() && _replyTo.isEmpty() && _editing.isEmpty()) {
+			if (editLastMessage()) {
+				return true;
+			}
+		} else if ((key->key() == Qt::Key_Up || key->key() == Qt::Key_Down) && ctrl) {
+			if (replyStep(key->key() == Qt::Key_Up)) {
+				return true;
+			}
+		}
+	}
 	// Arrows, Enter and Tab drive the @mention picker while it is open.
 	if (e->type() == QEvent::KeyPress && !_mentionList->isHidden()) {
 		const auto key = static_cast<QKeyEvent*>(e)->key();
@@ -1300,6 +1323,56 @@ void Widget::setBar(bool edit, const QString &id, const QString &title, const QS
 	updateSendButton(); // editing shows the send arrow
 	updateControlsGeometry();
 	update();
+}
+
+bool Widget::editLastMessage() {
+	const auto now = QDateTime::currentSecsSinceEpoch();
+	const auto rows = _core->messagesBefore(_chat, std::nullopt, 40);
+	for (auto i = rows.rbegin(); i != rows.rend(); ++i) {
+		if (i->fromMe
+			&& i->kind == Bridge::Kind::Text
+			&& i->status != Bridge::Status::Pending
+			&& i->status != Bridge::Status::Failed
+			&& now - i->ts < kEditWindow) {
+			startEdit(*i);
+			return true;
+		}
+	}
+	return false;
+}
+
+bool Widget::replyStep(bool older) {
+	const auto rows = _core->messagesBefore(_chat, std::nullopt, 200);
+	auto index = -1;
+	for (auto i = 0; i != int(rows.size()); ++i) {
+		if (rows[i].id == _replyTo) {
+			index = i;
+		}
+	}
+	const auto replyable = [&](const Bridge::Message &m) {
+		return m.kind != Bridge::Kind::Revoked && m.status != Bridge::Status::Pending;
+	};
+	if (older) {
+		for (auto i = (index < 0 ? int(rows.size()) : index) - 1; i >= 0; --i) {
+			if (replyable(rows[i])) {
+				startReply(rows[i]);
+				jumpToMessage(rows[i].id);
+				return true;
+			}
+		}
+		return index >= 0;
+	} else if (index >= 0) {
+		for (auto i = index + 1; i < int(rows.size()); ++i) {
+			if (replyable(rows[i])) {
+				startReply(rows[i]);
+				jumpToMessage(rows[i].id);
+				return true;
+			}
+		}
+		cancelReplyOrEdit();
+		return true;
+	}
+	return false;
 }
 
 void Widget::startReply(const Bridge::Message &message) {
@@ -2253,6 +2326,9 @@ void Widget::composingChanged() {
 		return;
 	}
 	const auto empty = _field->getLastText().trimmed().isEmpty();
+	if (!Window::SendTypingStatus() && !_composing) {
+		return;
+	}
 	if (!empty && !_composing) {
 		_composing = true;
 		_core->setComposing(_chat, true);

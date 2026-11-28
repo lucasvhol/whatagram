@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Settings: a dimmed overlay box (a compact stand-in for tdesktop's
-// settings section) with appearance, notification and startup options.
+// Settings (tdesktop's Settings section as a layer): a main page with our
+// profile on top and one row per section; sections slide in over it.
 #pragma once
 
+#include "bridge/bridge.h"
 #include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
 #include "base/object_ptr.h"
+#include "base/unique_qptr.h"
+
+#include <QtCore/QPointer>
+#include <QtGui/QPixmap>
 
 #include <functional>
 #include <memory>
 #include <vector>
 
 namespace Ui {
-class Checkbox;
-class Radiobutton;
+class ElasticScroll;
+class IconButton;
+class PopupMenu;
 class RadiobuttonGroup;
-class RoundButton;
 } // namespace Ui
 
 namespace Window {
@@ -26,15 +32,27 @@ struct SettingsCallbacks {
 	std::function<bool()> hasTray;
 	std::function<void()> showBlocked;
 	std::function<void()> showPrivacy;
+	std::function<void()> showProfile;
+	std::function<void()> showShortcuts;
 };
 
 // Persisted options read elsewhere.
 [[nodiscard]] bool NotificationPreview();
 [[nodiscard]] int SavedScale(); // percent; 0 = automatic
+[[nodiscard]] bool SendWithEnter(); // off: Ctrl+Enter sends
+[[nodiscard]] bool SendTypingStatus();
+[[nodiscard]] bool NotificationSound();
+// Fires when one of the above changes.
+[[nodiscard]] rpl::producer<> SettingsChanges();
+
+class SettingsPage;
 
 class SettingsBox final : public Ui::RpWidget {
 public:
-	SettingsBox(QWidget *parent, SettingsCallbacks callbacks);
+	SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, SettingsCallbacks callbacks);
+
+	// Screenshots: 0 main, 1 notifications, 2 chats, 3 data, 4 appearance.
+	void debugPage(int page);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -43,34 +61,43 @@ protected:
 	void keyPressEvent(QKeyEvent *e) override;
 
 private:
-	struct Section {
-		QString title;
-		int top = 0;
+	enum class Page {
+		Main,
+		Notifications,
+		Chats,
+		Data,
+		Appearance,
 	};
 	[[nodiscard]] QRect panelRect() const;
+	[[nodiscard]] int panelHeight() const;
+	[[nodiscard]] static QString PageTitle(Page page);
+	void showPage(Page page, bool forward);
+	[[nodiscard]] object_ptr<SettingsPage> buildPage(Page page);
 	void layout();
 	void restart();
 	void close();
+	void closeAnd(Fn<void()> callback);
 
+	const not_null<Bridge::Core*> _core;
 	SettingsCallbacks _callbacks;
-	object_ptr<Ui::Checkbox> _night;
+	Page _page = Page::Main;
+	object_ptr<Ui::ElasticScroll> _scroll;
+	QPointer<SettingsPage> _content;
+	object_ptr<Ui::IconButton> _back;
+	object_ptr<Ui::IconButton> _close;
+	base::unique_qptr<Ui::PopupMenu> _menu;
 	std::shared_ptr<Ui::RadiobuttonGroup> _scaleGroup;
-	std::vector<object_ptr<Ui::Radiobutton>> _scales;
-	object_ptr<Ui::RoundButton> _restart;
 	std::shared_ptr<Ui::RadiobuttonGroup> _backgroundGroup;
-	std::vector<object_ptr<Ui::Radiobutton>> _backgrounds;
-	object_ptr<Ui::RoundButton> _chooseImage;
-	// Auto-download: photos, voice, videos, files; private chats then groups.
-	std::vector<object_ptr<Ui::Checkbox>> _downloads;
-	object_ptr<Ui::Checkbox> _telegramStyle;
-	object_ptr<Ui::Checkbox> _preview;
-	object_ptr<Ui::Checkbox> _linkPreviews;
-	object_ptr<Ui::RoundButton> _blocked;
-	object_ptr<Ui::Checkbox> _autostart = { nullptr };
-	object_ptr<Ui::RoundButton> _done;
-	std::vector<Section> _sections;
-	int _contentHeight = 0;
 	int _scaleAtStart = 0;
+	Bridge::Profile _profile;
+
+	// The slide between pages.
+	Ui::Animations::Simple _slide;
+	QPixmap _slideFrom;
+	QPixmap _slideTo;
+	bool _slideForward = true;
+	int _heightFrom = 0;
+	int _heightTo = 0;
 };
 
 } // namespace Window

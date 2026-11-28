@@ -38,6 +38,9 @@ public:
 	[[nodiscard]] rpl::producer<> archiveChosen() const;
 	[[nodiscard]] rpl::producer<ChatContextRequest> contextRequests() const;
 	[[nodiscard]] int count() const;
+	// The chat `delta` rows from `id` (or the first one), empty if none.
+	[[nodiscard]] QString neighbour(const QString &id, int delta) const;
+
 	// Fills at least the visible area (the scroll shows nothing below).
 	void setMinHeight(int height);
 

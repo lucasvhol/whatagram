@@ -263,6 +263,8 @@ private:
 	void toggleRecordedPreview();
 	void restoreCompose();
 	void updateRestriction();
+	bool editLastMessage();
+	bool replyStep(bool older);
 	void updateRecordControls();
 	// Media clicked before it was downloaded: opened once it arrives.
 	std::set<QString> _openWhenReady;
