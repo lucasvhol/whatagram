@@ -170,6 +170,7 @@ msgInTextPalette: TextPalette(defaultTextPalette) {
 	monoFg: msgInMonoFg;
 }
 msgOutTextPalette: TextPalette(defaultTextPalette) {
+	selectBg: msgOutBgSelected;
 	linkFg: historyLinkOutFg;
 	monoFg: msgOutMonoFg;
 }

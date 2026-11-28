@@ -31,6 +31,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
 #include <QtGui/QClipboard>
+#include "ui/text/text_entity.h"
 #include <QtGui/QDesktopServices>
 #include <QtMultimedia/QAudioOutput>
 #include <QtMultimedia/QMediaPlayer>
@@ -437,7 +438,17 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		return true;
 	});
 	_barCancel->setClickedCallback([=] { cancelReplyOrEdit(); });
-	_field->cancelled() | rpl::on_next([=] { cancelReplyOrEdit(); }, lifetime());
+	_field->cancelled() | rpl::on_next([=] {
+		// Esc: first a text selection, then selected messages, then the
+		// reply or edit being composed.
+		if (_inner->hasTextSelection()) {
+			_inner->clearTextSelection();
+		} else if (!_inner->selected().empty()) {
+			_inner->clearSelection();
+		} else {
+			cancelReplyOrEdit();
+		}
+	}, lifetime());
 	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
 	_field->submits() | rpl::on_next([=] { send(); }, lifetime());
 	_field->changes() | rpl::on_next([=] { composingChanged(); }, lifetime());
@@ -622,6 +633,10 @@ void Widget::debugType(const QString &text) {
 	cursor.movePosition(QTextCursor::End);
 	_field->setTextCursor(cursor);
 	updateMentionList();
+}
+
+void Widget::debugSelectText(const QString &id) {
+	_inner->debugSelectText(id, 0, 14);
 }
 
 void Widget::debugSelectLast(int count) {
@@ -813,6 +828,14 @@ void Widget::chooseMention(int index) {
 }
 
 bool Widget::eventFilter(QObject *o, QEvent *e) {
+	// Ctrl+C copies text selected in a message when the field has none.
+	if (e->type() == QEvent::KeyPress
+		&& static_cast<QKeyEvent*>(e)->matches(QKeySequence::Copy)
+		&& _inner->hasTextSelection()
+		&& !_field->rawTextEdit()->textCursor().hasSelection()) {
+		TextUtilities::SetClipboardText(_inner->selectedText());
+		return true;
+	}
 	// Arrows, Enter and Tab drive the @mention picker while it is open.
 	if (e->type() == QEvent::KeyPress && !_mentionList->isHidden()) {
 		const auto key = static_cast<QKeyEvent*>(e)->key();
@@ -1087,9 +1110,15 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}, &st::menuIconForward);
 	}
 	if (!message.text.isEmpty()) {
-		_menu->addAction(u"Copy Text"_q, [text = message.text] {
-			QGuiApplication::clipboard()->setText(text);
-		}, &st::menuIconCopy);
+		if (_inner->hasTextSelection() && _inner->textSelectionItem() == message.id) {
+			_menu->addAction(u"Copy Selected Text"_q, [selected = _inner->selectedText()] {
+				TextUtilities::SetClipboardText(selected);
+			}, &st::menuIconCopy);
+		} else {
+			_menu->addAction(u"Copy Text"_q, [text = message.text] {
+				QGuiApplication::clipboard()->setText(text);
+			}, &st::menuIconCopy);
+		}
 	}
 	if (message.fromMe
 		&& !revoked

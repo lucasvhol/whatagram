@@ -54,6 +54,16 @@ public:
 	// Multi-select (tdesktop's selection mode): clicks toggle messages.
 	void toggleSelected(const QString &id);
 	void clearSelection();
+	// Text selected inside one message (drag, or double-click a word).
+	[[nodiscard]] bool hasTextSelection() const;
+	[[nodiscard]] TextForMimeData selectedText() const;
+	void clearTextSelection();
+	[[nodiscard]] const QString &textSelectionItem() const { return _textItem; }
+	void debugSelectText(const QString &id, int from, int till) {
+		_textItem = id;
+		_textSelection = TextSelection(uint16(from), uint16(till));
+		update();
+	}
 	[[nodiscard]] const std::set<QString> &selected() const;
 	// The selected messages in chat order.
 	[[nodiscard]] std::vector<Bridge::Message> selectedMessages() const;
@@ -97,6 +107,7 @@ protected:
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
+	void mouseDoubleClickEvent(QMouseEvent *e) override;
 	void contextMenuEvent(QContextMenuEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
@@ -214,6 +225,14 @@ private:
 	mutable std::set<QString> _requested;
 	QString _unreadBarId;
 	std::set<QString> _selected;
+	// The symbol under a point in an item's text (nullopt: not on text).
+	[[nodiscard]] std::optional<uint16> textSymbolAt(int index, QPoint point) const;
+	[[nodiscard]] int indexOfId(const QString &id) const;
+	QString _textItem; // the message whose text is selected
+	TextSelection _textSelection;
+	uint16 _textAnchor = 0;
+	bool _textDragging = false;
+	QPoint _pressPoint;
 	rpl::event_stream<> _selectionChanges;
 	// Running downloads: message id -> fraction 0..1 (0 until known).
 	std::map<QString, double> _progress;

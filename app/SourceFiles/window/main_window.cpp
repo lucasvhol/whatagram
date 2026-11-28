@@ -656,6 +656,10 @@ void MainWindow::debugStarred() {
 	}, box->lifetime());
 }
 
+void MainWindow::debugSelectText(const QString &id) {
+	_history->debugSelectText(id);
+}
+
 void MainWindow::debugSelectLast(int count) {
 	_history->debugSelectLast(count);
 }

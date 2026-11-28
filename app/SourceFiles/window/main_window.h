@@ -50,6 +50,7 @@ public:
 	void debugShowEmojiPanel();
 	void debugShowMessageMenu();
 	void debugSelectLast(int count);
+	void debugSelectText(const QString &id);
 	void debugStarred();
 	void debugPollBox();
 	void debugMessageInfo(const QString &id);

@@ -15,6 +15,7 @@
 #include <QtGui/QtEvents>
 #include <QtCore/QFileInfo>
 #include <QtCore/QTimer>
+#include <QtWidgets/QApplication>
 
 namespace History {
 namespace {
@@ -1035,6 +1036,7 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 			.outerWidth = width(),
 			.availableWidth = item.contentWidth,
 			.palette = out ? &st::msgOutTextPalette : &st::msgInTextPalette,
+			.selection = (item.message.id == _textItem) ? _textSelection : TextSelection(),
 		});
 	}
 	if (!item.webPageRect.isEmpty()) {
@@ -1603,7 +1605,75 @@ Inner::Target Inner::targetAt(QPoint point) const {
 	return result;
 }
 
+bool Inner::hasTextSelection() const {
+	return !_textItem.isEmpty() && !_textSelection.empty();
+}
+
+TextForMimeData Inner::selectedText() const {
+	const auto index = indexOfId(_textItem);
+	return (index >= 0 && !_textSelection.empty())
+		? _items[index].text.toTextForMimeData(_textSelection)
+		: TextForMimeData();
+}
+
+void Inner::clearTextSelection() {
+	if (!_textItem.isEmpty()) {
+		_textItem.clear();
+		_textSelection = TextSelection();
+		update();
+	}
+}
+
+int Inner::indexOfId(const QString &id) const {
+	if (id.isEmpty()) {
+		return -1;
+	}
+	for (auto i = 0; i != int(_items.size()); ++i) {
+		if (_items[i].message.id == id) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+std::optional<uint16> Inner::textSymbolAt(int index, QPoint point) const {
+	if (index < 0 || index >= int(_items.size()) || _items[index].text.isEmpty()) {
+		return std::nullopt;
+	}
+	const auto &item = _items[index];
+	auto request = Ui::Text::StateRequest();
+	request.flags |= Ui::Text::StateRequest::Flag::LookupSymbol;
+	const auto local = point - bubbleRect(item).topLeft() - item.textPosition;
+	// Outside the text vertically: snap to its start or end.
+	if (local.y() < 0) {
+		return uint16(0);
+	} else if (local.y() >= item.textHeight) {
+		return uint16(item.text.length());
+	}
+	const auto state = item.text.getState(local, item.contentWidth, request);
+	return uint16(state.symbol + (state.afterSymbol ? 1 : 0));
+}
+
 void Inner::mouseMoveEvent(QMouseEvent *e) {
+	if ((e->buttons() & Qt::LeftButton) && _pressed && _selected.empty()) {
+		const auto index = _pressed.item;
+		if (!_textDragging
+			&& (e->pos() - _pressPoint).manhattanLength() >= QApplication::startDragDistance()) {
+			if (const auto anchor = textSymbolAt(index, _pressPoint)) {
+				_textDragging = true;
+				_textAnchor = *anchor;
+				_textItem = _items[index].message.id;
+			}
+		}
+		if (_textDragging) {
+			if (const auto symbol = textSymbolAt(index, e->pos())) {
+				_textSelection = TextSelection(std::min(_textAnchor, *symbol), std::max(_textAnchor, *symbol));
+				update();
+			}
+			setCursor(style::cur_text);
+			return;
+		}
+	}
 	const auto target = targetAt(e->pos());
 	setCursor((target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0)
 		? style::cur_pointer
@@ -1613,11 +1683,17 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 void Inner::mousePressEvent(QMouseEvent *e) {
 	if (e->button() == Qt::LeftButton) {
 		_pressed = targetAt(e->pos());
+		_pressPoint = e->pos();
+		_textDragging = false;
+		clearTextSelection();
 	}
 }
 
 void Inner::mouseReleaseEvent(QMouseEvent *e) {
 	const auto pressed = std::exchange(_pressed, Target());
+	if (std::exchange(_textDragging, false)) {
+		return; // a text selection, not a click
+	}
 	auto released = targetAt(e->pos());
 	if (released.seek >= 0. && pressed.seek >= 0.) {
 		released.seek = pressed.seek;
@@ -1651,6 +1727,23 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 	} else if (pressed.media) {
 		_mediaClicks.fire_copy(item.message.id);
 	}
+}
+
+void Inner::mouseDoubleClickEvent(QMouseEvent *e) {
+	// tdesktop: a double-click selects the word under the cursor.
+	const auto target = targetAt(e->pos());
+	if (e->button() != Qt::LeftButton || !target || !_selected.empty() || target.media) {
+		return;
+	}
+	const auto symbol = textSymbolAt(target.item, e->pos());
+	const auto &item = _items[target.item];
+	if (!symbol || *symbol >= item.text.length()) {
+		return;
+	}
+	_textItem = item.message.id;
+	_textSelection = item.text.adjustSelection(TextSelection(*symbol, *symbol + 1), TextSelectType::Words);
+	_pressed = Target();
+	update();
 }
 
 void Inner::contextMenuEvent(QContextMenuEvent *e) {
