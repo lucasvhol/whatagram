@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/shared_media_box.h"
 
+#include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
@@ -69,6 +70,7 @@ SharedMediaBox::SharedMediaBox(
 	relayout();
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	setFocus();
 }
 

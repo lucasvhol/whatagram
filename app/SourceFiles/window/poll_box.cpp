@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/poll_box.h"
 
+#include "ui/fade.h"
 #include "ui/painter.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
@@ -33,6 +34,7 @@ PollBox::PollBox(QWidget *parent)
 	setGeometry(parent->rect());
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	_question->setFocus();
 }
 
@@ -173,8 +175,7 @@ void PollBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void PollBox::close() {
-	hide();
-	deleteLater();
+	Ui::Telezap::FadeOutLayer(this);
 }
 
 } // namespace Window

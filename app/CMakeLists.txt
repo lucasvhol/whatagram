@@ -14,6 +14,8 @@ PRIVATE
     bridge/bridge.cpp
     bridge/bridge.h
     ui/helpers.cpp
+    ui/fade.cpp
+    ui/fade.h
     ui/wa_markup.cpp
     ui/wa_markup.h
     ui/helpers.h

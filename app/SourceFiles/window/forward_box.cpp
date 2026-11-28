@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/forward_box.h"
 
+#include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
@@ -378,6 +379,7 @@ void ForwardBox::init(not_null<Bridge::Core*> core, std::vector<Bridge::Chat> ch
 	setGeometry(parentWidget()->rect());
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	_search->setFocus();
 }
 
@@ -465,9 +467,8 @@ void ForwardBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void ForwardBox::close() {
-	hide();
 	_closed.fire({});
-	deleteLater();
+	Ui::Telezap::FadeOutLayer(this);
 }
 
 } // namespace Window

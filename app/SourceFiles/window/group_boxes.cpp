@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/group_boxes.h"
 
+#include "ui/fade.h"
 #include "window/confirm_box.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
@@ -132,8 +133,7 @@ void LayerPanel::keyPressEvent(QKeyEvent *e) {
 }
 
 void LayerPanel::close() {
-	hide();
-	deleteLater();
+	Ui::Telezap::FadeOutLayer(this);
 }
 
 // ---- InputBox
@@ -157,6 +157,7 @@ InputBox::InputBox(
 	relayout();
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	_field->setFocus();
 	_field->selectAll();
 }
@@ -230,6 +231,7 @@ EditGroupBox::EditGroupBox(
 	relayout();
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	// The description grows with its text (once laid out and shown).
 	_descriptionField->setMinHeight(st::groupDescriptionField.heightMin);
 	_descriptionField->setMaxHeight(st::groupDescriptionField.heightMax);
@@ -347,6 +349,7 @@ InviteLinkBox::InviteLinkBox(
 	relayout();
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	setFocus();
 }
 

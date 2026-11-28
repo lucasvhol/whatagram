@@ -7,6 +7,7 @@
 #include "window/link_preview.h"
 #include "ui/rp_widget.h"
 #include "ui/abstract_button.h"
+#include "ui/effects/animations.h"
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
 
@@ -110,6 +111,16 @@ private:
 	void markReadIfVisible();
 	[[nodiscard]] bool atBottom() const;
 	void scrollToBottom();
+	// tdesktop's animated scroll (jump to a message, to the bottom).
+	void animatedScrollTo(int top);
+	Ui::Animations::Simple _scrollAnimation;
+	int _scrollFrom = 0;
+	int _scrollTo = 0;
+	// The jump-to-bottom button fades in and out.
+	Ui::Animations::Simple _toDownAnimation;
+	bool _toDownShown = false;
+	// tdesktop's typing animation in the top bar.
+	Ui::Animations::Basic _typingAnimation;
 	void updatePresenceText();
 	void repaintTopBar();
 	void setupEmojiPanel();

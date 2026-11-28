@@ -27,7 +27,16 @@ FilterTabs::FilterTabs(QWidget *parent)
 
 void FilterTabs::setActive(Filter filter) {
 	if (_active != filter) {
+		const auto was = _active;
+		_barFrom = 0;
+		for (auto i = 0; i != int(_tabs.size()); ++i) {
+			if (_tabs[i].filter == was) {
+				_barFrom = i;
+			}
+		}
 		_active = filter;
+		_barAnimation.stop();
+		_barAnimation.start([=] { update(); }, 0., 1., 220, anim::easeOutCirc);
 		update();
 		_changes.fire_copy(filter);
 	}
@@ -63,15 +72,22 @@ void FilterTabs::paintEvent(QPaintEvent *e) {
 		p.setPen(active ? st::windowActiveTextFg : st::windowSubTextFg);
 		p.drawText(QRect(tab.left, 0, tab.width, height()), Qt::AlignCenter, tab.text);
 		if (active) {
-			// tdesktop: a rounded bar under the active tab's text.
+			// tdesktop: a rounded bar under the active tab's text,
+			// sliding over from the previous tab.
+			const auto barOf = [&](const Tab &t) {
+				return std::pair<double, double>(
+					t.left + st::dialogsFilterPadding - 2,
+					t.width - 2 * st::dialogsFilterPadding + 4);
+			};
+			const auto progress = _barAnimation.value(1.);
+			const auto [toLeft, toWidth] = barOf(tab);
+			const auto [fromLeft, fromWidth] = barOf(_tabs[std::clamp(_barFrom, 0, int(_tabs.size()) - 1)]);
+			const auto left = fromLeft + (toLeft - fromLeft) * progress;
+			const auto w = fromWidth + (toWidth - fromWidth) * progress;
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::windowActiveTextFg);
-			const auto bar = QRect(
-				tab.left + st::dialogsFilterPadding - 2,
-				height() - st::dialogsFilterBar,
-				tab.width - 2 * st::dialogsFilterPadding + 4,
-				st::dialogsFilterBar * 2);
+			const auto bar = QRectF(left, height() - st::dialogsFilterBar, w, st::dialogsFilterBar * 2);
 			p.drawRoundedRect(bar, st::dialogsFilterBar, st::dialogsFilterBar);
 		}
 	}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/confirm_box.h"
 
+#include "ui/fade.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "styles/style_telezap.h"
@@ -43,6 +44,7 @@ ConfirmBox::ConfirmBox(
 	setGeometry(parent->rect());
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	setFocus();
 }
 
@@ -110,8 +112,7 @@ void ConfirmBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void ConfirmBox::close() {
-	hide();
-	deleteLater();
+	Ui::Telezap::FadeOutLayer(this);
 }
 
 } // namespace Window

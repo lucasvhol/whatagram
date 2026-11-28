@@ -5,6 +5,7 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
 
 namespace Dialogs {
 
@@ -40,6 +41,8 @@ private:
 
 	std::vector<Tab> _tabs;
 	Filter _active = Filter::All;
+	Ui::Animations::Simple _barAnimation;
+	int _barFrom = 0;
 	int _over = -1;
 	rpl::event_stream<Filter> _changes;
 };

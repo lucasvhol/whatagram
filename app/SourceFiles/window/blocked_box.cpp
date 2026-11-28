@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/blocked_box.h"
 
+#include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
@@ -32,6 +33,7 @@ BlockedBox::BlockedBox(QWidget *parent, not_null<Bridge::Core*> core)
 	relayout();
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	setFocus();
 }
 

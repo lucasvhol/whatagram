@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/starred_box.h"
 
+#include "ui/fade.h"
 #include "dialogs/search_results.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
@@ -32,6 +33,7 @@ StarredBox::StarredBox(QWidget *parent, not_null<Bridge::Core*> core)
 	setGeometry(parent->rect());
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	setFocus();
 }
 
@@ -85,8 +87,7 @@ void StarredBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void StarredBox::close() {
-	hide();
-	deleteLater();
+	Ui::Telezap::FadeOutLayer(this);
 }
 
 } // namespace Window

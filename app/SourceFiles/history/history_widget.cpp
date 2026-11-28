@@ -267,9 +267,15 @@ public:
 		setCursor(style::cur_pointer);
 	}
 
+	void setOpacity(double opacity) {
+		_opacity = opacity;
+		update();
+	}
+
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
+		p.setOpacity(_opacity);
 		const auto over = isOver() || isDown();
 		const auto top = st::historyToDownPaddingTop;
 		(over ? st::historyToDownBelowOver : st::historyToDownBelow).paint(p, 0, top, width());
@@ -296,6 +302,7 @@ protected:
 
 private:
 	Fn<int()> _unread;
+	double _opacity = 1.;
 };
 
 Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
@@ -978,8 +985,21 @@ void Widget::updateToDown() {
 	_toDown->moveToRight(
 		st::historyToDownPosition.x(),
 		height() - _composeHeight - _toDown->height() - st::historyToDownPosition.y());
-	_toDown->setVisible(shown);
-	if (shown) {
+	if (_toDownShown != shown) {
+		_toDownShown = shown;
+		const auto button = static_cast<ToDownButton*>(_toDown.data());
+		if (shown) {
+			_toDown->show();
+			_toDown->raise();
+		}
+		_toDownAnimation.start([=] {
+			const auto value = _toDownAnimation.value(_toDownShown ? 1. : 0.);
+			button->setOpacity(value);
+			if (!_toDownAnimation.animating() && !_toDownShown) {
+				_toDown->hide();
+			}
+		}, shown ? 0. : 1., shown ? 1. : 0., 150);
+	} else if (shown) {
 		_toDown->raise();
 		_toDown->update();
 	}
@@ -992,7 +1012,7 @@ void Widget::toDownClicked() {
 		_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, kPage));
 	}
 	_toDownUnread = 0;
-	scrollToBottom();
+	animatedScrollTo(_scroll->scrollTopMax());
 	updateToDown();
 	markReadIfVisible();
 }
@@ -1845,7 +1865,7 @@ void Widget::jumpToMessage(const QString &id) {
 		loadAround(id);
 	}
 	if (const auto top = _inner->bubbleTop(id)) {
-		_scroll->scrollToY(std::max(*top - _scroll->height() / 3, 0));
+		animatedScrollTo(std::max(*top - _scroll->height() / 3, 0));
 		_inner->highlight(id);
 	}
 }
@@ -2053,7 +2073,26 @@ bool Widget::atBottom() const {
 	return _scroll->scrollTop() >= _scroll->scrollTopMax() - 4;
 }
 
+void Widget::animatedScrollTo(int top) {
+	_scrollAnimation.stop();
+	top = std::clamp(top, 0, _scroll->scrollTopMax());
+	auto from = _scroll->scrollTop();
+	// Far away: start a screen short of it (tdesktop does the same).
+	const auto screen = _scroll->height();
+	if (std::abs(top - from) > 2 * screen) {
+		from = (top > from) ? (top - screen) : (top + screen);
+		_scroll->scrollToY(from);
+	}
+	_scrollFrom = from;
+	_scrollTo = top;
+	_scrollAnimation.start([=] {
+		const auto value = _scrollAnimation.value(1.);
+		_scroll->scrollToY(int(std::round(_scrollFrom + (_scrollTo - _scrollFrom) * value)));
+	}, 0., 1., 260, anim::easeOutCubic);
+}
+
 void Widget::scrollToBottom() {
+	_scrollAnimation.stop();
 	_scroll->scrollToY(_scroll->scrollTopMax());
 }
 
@@ -2159,9 +2198,9 @@ void Widget::typing(const Bridge::Typing &update) {
 		if (_group) {
 			const auto name = _core->chatTitle(update.sender);
 			_typingText = (name.isEmpty() ? Ui::Telezap::FallbackTitle(update.sender) : name)
-				+ u" is typing..."_q;
+				+ u" is typing"_q;
 		} else {
-			_typingText = u"typing..."_q;
+			_typingText = u"typing"_q;
 		}
 		_typingExpire.start(kTypingShownFor);
 	} else {
@@ -2381,10 +2420,38 @@ void Widget::paintEvent(QPaintEvent *e) {
 		const auto active = !_typingText.isEmpty() || (_presence && _presence->online);
 		p.setFont(st::historyTopBarStatusFont);
 		p.setPen(active ? st::windowActiveTextFg : st::windowSubTextFg);
-		p.drawText(
-			textLeft,
-			st::historyTopBarHeight - padding.bottom() - st::historyTopBarStatusFont->descent,
-			st::historyTopBarStatusFont->elided(status, textWidth));
+		const auto baseline = st::historyTopBarHeight - padding.bottom() - st::historyTopBarStatusFont->descent;
+		const auto typing = !_typingText.isEmpty();
+		const auto dotsWidth = typing ? 16 : 0;
+		const auto shown = st::historyTopBarStatusFont->elided(status, textWidth - dotsWidth);
+		p.drawText(textLeft, baseline, shown);
+		if (typing) {
+			// tdesktop's typing dots: a wave running through three dots.
+			if (!_typingAnimation.animating()) {
+				_typingAnimation.init([=](crl::time now) {
+					if (_typingText.isEmpty()) {
+						return false;
+					}
+					repaintTopBar();
+					return true;
+				});
+				_typingAnimation.start();
+			}
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			const auto color = st::windowActiveTextFg->c;
+			const auto phase = (crl::now() % 1200) / 1200.;
+			const auto x = textLeft + st::historyTopBarStatusFont->width(shown) + 4;
+			const auto y = baseline - st::historyTopBarStatusFont->ascent / 3.;
+			for (auto i = 0; i != 3; ++i) {
+				const auto t = phase - i * 0.15;
+				const auto wave = std::max(0., std::sin((t - std::floor(t)) * M_PI * 2));
+				auto c = color;
+				c.setAlphaF(0.3 + 0.7 * wave);
+				p.setBrush(c);
+				p.drawEllipse(QPointF(x + i * 5., y - wave * 1.5), 1.6, 1.6);
+			}
+		}
 	}
 	// Compose area.
 	const auto composeTop = height() - _composeHeight;

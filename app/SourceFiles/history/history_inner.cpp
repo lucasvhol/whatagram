@@ -93,11 +93,7 @@ Inner::Inner(QWidget *parent, bool group)
 : RpWidget(parent)
 , _group(group) {
 	setMouseTracking(true);
-	_highlightTimer.setSingleShot(true);
-	connect(&_highlightTimer, &QTimer::timeout, [=] {
-		_highlighted.clear();
-		update();
-	});
+
 }
 
 rpl::producer<ContextRequest> Inner::contextRequests() const {
@@ -462,8 +458,14 @@ std::optional<int> Inner::bubbleTop(const QString &id) const {
 
 void Inner::highlight(const QString &id) {
 	_highlighted = id;
-	_highlightTimer.start(kHighlightDuration);
-	update();
+	// tdesktop: the found message glows, then fades back.
+	_highlightAnimation.stop();
+	_highlightAnimation.start([=] {
+		if (!_highlightAnimation.animating()) {
+			_highlighted.clear();
+		}
+		update();
+	}, 0., 1., kHighlightDuration);
 }
 
 std::optional<Bridge::Anchor> Inner::firstAnchor() const {
@@ -965,16 +967,24 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	const auto tr = (out && item.attachedTop) ? small : large;
 	const auto bl = !out ? (tail ? 0. : small) : large;
 	const auto br = out ? (tail ? 0. : small) : large;
-	const auto highlighted = (item.message.id == _highlighted);
+	const auto highlight = [&] {
+		if (item.message.id != _highlighted) {
+			return 0.;
+		}
+		// Up quickly, hold, then down.
+		const auto t = _highlightAnimation.value(1.);
+		return (t < 0.12) ? (t / 0.12) : (t > 0.55) ? std::max((1. - t) / 0.45, 0.) : 1.;
+	}();
 	const auto bubbleless = item.sticker && item.text.isEmpty() && !item.message.reply;
 	if (!bubbleless) {
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(out ? st::msgOutShadow : st::msgInShadow);
 		p.drawPath(BubblePath(QRectF(rect).translated(0, st::msgShadow), tl, tr, br, bl));
-		p.setBrush(highlighted
-			? (out ? st::msgOutBgSelected : st::msgInBgSelected)
-			: (out ? st::msgOutBg : st::msgInBg));
+		p.setBrush(anim::color(
+			out ? st::msgOutBg : st::msgInBg,
+			out ? st::msgOutBgSelected : st::msgInBgSelected,
+			highlight));
 		p.drawPath(BubblePath(QRectF(rect), tl, tr, br, bl));
 	}
 	if (tail && !bubbleless) {

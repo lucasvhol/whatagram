@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/account_boxes.h"
 
+#include "ui/fade.h"
 #include "window/confirm_box.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -81,6 +82,7 @@ ProfileBox::ProfileBox(QWidget *parent, not_null<Bridge::Core*> core)
 	relayout();
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	_nameField->setFocus();
 }
 
@@ -218,6 +220,7 @@ PrivacyBox::PrivacyBox(QWidget *parent, not_null<Bridge::Core*> core, Fn<void()>
 	relayout();
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	setFocus();
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/settings_box.h"
 
+#include "ui/fade.h"
 #include "core/application.h"
 #include "window/theme.h"
 #include "window/tray.h"
@@ -163,6 +164,7 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 	setGeometry(parent->rect());
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	setFocus();
 }
 
@@ -323,8 +325,7 @@ void SettingsBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void SettingsBox::close() {
-	hide();
-	deleteLater();
+	Ui::Telezap::FadeOutLayer(this);
 }
 
 } // namespace Window

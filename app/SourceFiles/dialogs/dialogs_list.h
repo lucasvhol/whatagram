@@ -9,6 +9,7 @@
 
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
+#include "ui/effects/ripple_animation.h"
 
 #include <QtCore/QTimer>
 
@@ -46,6 +47,7 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
 	void contextMenuEvent(QContextMenuEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
@@ -66,6 +68,9 @@ private:
 	QString _active;
 	int _over = -1;
 	int _minHeight = 0;
+	// tdesktop: a ripple spreads from the click in the pressed row.
+	std::unique_ptr<Ui::RippleAnimation> _ripple;
+	int _rippleRow = -1;
 	rpl::event_stream<QString> _chosen;
 	rpl::event_stream<> _archiveChosen;
 	rpl::event_stream<ChatContextRequest> _contextRequests;

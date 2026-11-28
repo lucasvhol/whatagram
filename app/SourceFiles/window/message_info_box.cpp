@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/message_info_box.h"
 
+#include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
@@ -124,6 +125,7 @@ MessageInfoBox::MessageInfoBox(QWidget *parent, not_null<Bridge::Core*> core, co
 	setGeometry(parent->rect());
 	show();
 	raise();
+	Ui::Telezap::FadeInLayer(this);
 	setFocus();
 }
 
@@ -175,8 +177,7 @@ void MessageInfoBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void MessageInfoBox::close() {
-	hide();
-	deleteLater();
+	Ui::Telezap::FadeOutLayer(this);
 }
 
 } // namespace Window

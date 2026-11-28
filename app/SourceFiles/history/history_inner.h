@@ -9,6 +9,7 @@
 #include "ui/click_handler.h"
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
 #include "ui/text/text.h"
 #include "ui/emoji_config.h"
 
@@ -209,7 +210,7 @@ private:
 	std::vector<Item> _items;
 	Target _pressed;
 	QString _highlighted;
-	QTimer _highlightTimer;
+	Ui::Animations::Simple _highlightAnimation;
 	rpl::event_stream<ContextRequest> _contextRequests;
 	rpl::event_stream<ReactionClick> _reactionClicks;
 	rpl::event_stream<QString> _quoteClicks;

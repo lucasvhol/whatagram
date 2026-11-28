@@ -5,6 +5,7 @@
 #include "ui/wa_markup.h"
 #include "ui/painter.h"
 #include "styles/style_telezap.h"
+#include "styles/style_widgets.h"
 #include "styles/palette.h"
 
 #include <QtGui/QtEvents>
@@ -128,6 +129,17 @@ void List::mousePressEvent(QMouseEvent *e) {
 	if (row < 0) {
 		return;
 	}
+	if (_rippleRow != row) {
+		_ripple.reset();
+	}
+	_rippleRow = row;
+	if (!_ripple) {
+		_ripple = std::make_unique<Ui::RippleAnimation>(
+			st::defaultRippleAnimation,
+			Ui::RippleAnimation::RectMask(QSize(width(), st::dialogsRowHeight)),
+			[=] { update(0, _rippleRow * st::dialogsRowHeight, width(), st::dialogsRowHeight); });
+	}
+	_ripple->add(e->pos() - QPoint(0, row * st::dialogsRowHeight));
 	const auto index = chatIndex(row);
 	if (index < 0) {
 		_archiveChosen.fire({});
@@ -136,6 +148,12 @@ void List::mousePressEvent(QMouseEvent *e) {
 	const auto id = _chats[index].id;
 	setActive(id);
 	_chosen.fire_copy(id);
+}
+
+void List::mouseReleaseEvent(QMouseEvent *e) {
+	if (_ripple) {
+		_ripple->lastStop();
+	}
 }
 
 void List::contextMenuEvent(QContextMenuEvent *e) {
@@ -170,6 +188,15 @@ void List::paintEvent(QPaintEvent *e) {
 			row * st::dialogsRowHeight,
 			_chats[index].id == _active,
 			row == _over);
+	}
+	if (_ripple && _rippleRow >= from && _rippleRow < till) {
+		const auto index = chatIndex(_rippleRow);
+		const auto active = (index >= 0) && (_chats[index].id == _active);
+		const auto color = (active ? st::dialogsRippleBgActive : st::dialogsRippleBg)->c;
+		_ripple->paint(p, 0, _rippleRow * st::dialogsRowHeight, width(), &color);
+		if (_ripple->empty()) {
+			_ripple.reset();
+		}
 	}
 }
 
