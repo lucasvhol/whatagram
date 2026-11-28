@@ -381,7 +381,7 @@ void List::paintArchiveCollapsed(QPainter &p, int top, int height, bool over) {
 	// tdesktop's collapsed archive: one slim line, the icon and the title.
 	const auto w = width();
 	const auto &padding = st::dialogsPadding;
-	p.fillRect(0, top, w, height, st::dialogsBgOver);
+	p.fillRect(0, top, w, height, over ? st::dialogsBgOver : st::dialogsBg);
 	p.save();
 	p.setClipRect(0, top, w, height);
 	// Between the two sizes the full row's content fades out.
@@ -390,7 +390,7 @@ void List::paintArchiveCollapsed(QPainter &p, int top, int height, bool over) {
 		p.setOpacity(full);
 		paintArchiveRow(p, top + (height - st::dialogsRowHeight) / 2, over);
 		p.setOpacity(1. - full);
-		p.fillRect(0, top, w, height, st::dialogsBgOver);
+		p.fillRect(0, top, w, height, over ? st::dialogsBgOver : st::dialogsBg);
 	}
 	const auto center = top + height / 2;
 	const auto &icon = st::dialogsArchiveCollapsedIcon;
