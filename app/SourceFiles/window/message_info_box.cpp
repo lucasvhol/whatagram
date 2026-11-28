@@ -53,6 +53,9 @@ protected:
 	int resizeGetHeight(int newWidth) override {
 		auto h = 0;
 		for (const auto *section : { &_read, &_played, &_delivered }) {
+			if (section == &_played && section->empty()) {
+				continue;
+			}
 			h += st::settingsSectionHeight + std::max(int(section->size()), 1) * st::forwardRowHeight;
 		}
 		return h;
@@ -69,6 +72,9 @@ protected:
 			std::pair{ &_delivered, u"Delivered to"_q },
 		};
 		for (const auto &[rows, title] : sections) {
+			if (rows == &_played && rows->empty()) {
+				continue; // only voice notes are played
+			}
 			p.setFont(st::semiboldFont);
 			p.setPen(st::windowActiveTextFg);
 			p.drawText(padding.left(), y + (st::settingsSectionHeight - st::semiboldFont->height) / 2 + st::semiboldFont->ascent, title);
@@ -76,7 +82,7 @@ protected:
 			if (rows->empty()) {
 				p.setFont(st::normalFont);
 				p.setPen(st::windowSubTextFg);
-				p.drawText(QRect(padding.left(), y, width() - padding.left() - padding.right(), st::forwardRowHeight), Qt::AlignVCenter, u"\\u2014"_q);
+				p.drawText(QRect(padding.left(), y, width() - padding.left() - padding.right(), st::forwardRowHeight), Qt::AlignVCenter, QString(QChar(0x2014)));
 				y += st::forwardRowHeight;
 				continue;
 			}
