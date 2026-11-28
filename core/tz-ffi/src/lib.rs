@@ -228,6 +228,10 @@ mod ffi {
         fn mark_played(self: &Core, chat: &str, id: &str);
         /// Save (empty text and reply: remove) the chat's unsent text.
         fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str);
+        /// Pin a message for `secs` (86400, 604800 or 2592000; 0 unpins).
+        fn pin_message(self: &Core, chat: &str, id: &str, secs: u32);
+        /// The chat's pinned messages, newest pin first.
+        fn pinned_messages(self: &Core, chat: &str) -> Result<Vec<MessageDto>>;
         /// Star or unstar a message (synced to the phone).
         fn star(self: &Core, chat: &str, id: &str, starred: bool);
         /// Starred messages across chats, newest first.
@@ -775,6 +779,28 @@ impl Core {
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         });
+    }
+
+    fn pin_message(&self, chat: &str, id: &str, secs: u32) {
+        self.command(Command::PinMessage { chat: chat.to_owned(), id: id.to_owned(), secs });
+    }
+
+    fn pinned_messages(&self, chat: &str) -> anyhow::Result<Vec<MessageDto>> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+        let ids = self.with_reader(|r| r.pins(chat, now))?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cache = self.media.as_deref();
+        let rows = self.with_reader(|r| r.messages_by_id(chat, &ids))?;
+        // Keep the pins' order (newest first).
+        let mut out: Vec<MessageDto> = Vec::new();
+        for id in &ids {
+            if let Some(row) = rows.iter().find(|m| &m.id == id) {
+                out.push(message_dto(row.clone(), cache));
+            }
+        }
+        Ok(out)
     }
 
     fn star(&self, chat: &str, id: &str, starred: bool) {

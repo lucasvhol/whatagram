@@ -313,6 +313,8 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _selectCancel(this, rpl::single(u"Cancel"_q), st::defaultLightButton)
 , _player(std::make_unique<Media::AudioPlayer>())
 , _playerBar(this, _player.get())
+, _pinnedBar(this)
+, _pinnedClose(_pinnedBar.data(), st::historyPinnedClose)
 , _recordDelete(this, st::historyRecordDelete)
 , _recordStop(object_ptr<PaintedButton>(
 	this,
@@ -457,6 +459,25 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_infoButton->hide();
 	_toDown->hide();
 	_playerBar->hide();
+	_pinnedBar->hide();
+	_pinnedBar->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(_pinnedBar.data());
+		paintPinnedBar(p);
+	}, _pinnedBar->lifetime());
+	_pinnedBar->setCursor(style::cur_pointer);
+	_pinnedBar->events() | rpl::on_next([=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::MouseButtonPress && !_pins.empty()) {
+			// tdesktop: show this pin, then step to the next (older) one.
+			jumpToMessage(_pins[_pinIndex].id);
+			_pinIndex = (_pinIndex + 1) % int(_pins.size());
+			_pinnedBar->update();
+		}
+	}, _pinnedBar->lifetime());
+	_pinnedClose->setClickedCallback([=] {
+		if (!_pins.empty()) {
+			_core->pinMessage(_chat, _pins[_pinIndex].id, 0);
+		}
+	});
 	_core->chatsChanged() | rpl::on_next([=] {
 		if (_chat.isEmpty()) {
 			return;
@@ -638,6 +659,65 @@ void Widget::deleteSelected() {
 
 rpl::producer<std::pair<QString, QString>> Widget::showMessageRequests() const {
 	return _showMessageRequests.events();
+}
+
+int Widget::pinnedBarHeight() const {
+	return _pinnedBar->isHidden() ? 0 : st::historyPinnedHeight;
+}
+
+void Widget::refreshPins() {
+	_pins = _chat.isEmpty() ? std::vector<Bridge::Message>() : _core->pinnedMessages(_chat);
+	_pinIndex = _pins.empty() ? 0 : std::min(_pinIndex, int(_pins.size()) - 1);
+	const auto shown = !_pins.empty();
+	if (_pinnedBar->isHidden() == shown) {
+		_pinnedBar->setVisible(shown);
+		updateControlsGeometry();
+	}
+	_pinnedBar->update();
+}
+
+void Widget::paintPinnedBar(QPainter &p) {
+	const auto r = _pinnedBar->rect();
+	p.fillRect(r, st::windowBg);
+	p.fillRect(QRect(0, r.height() - st::lineWidth, r.width(), st::lineWidth), st::shadowFg);
+	if (_pins.empty()) {
+		return;
+	}
+	const auto &padding = st::historyPinnedPadding;
+	// The accent line, split into one segment per pin (current one solid).
+	const auto count = int(_pins.size());
+	const auto lineTop = padding.top();
+	const auto lineHeight = r.height() - padding.top() - padding.bottom();
+	const auto gap = 2;
+	const auto segment = (lineHeight - (count - 1) * gap) / count;
+	for (auto i = 0; i != count; ++i) {
+		const auto y = lineTop + i * (segment + gap);
+		auto color = st::windowActiveTextFg->c;
+		if (i != _pinIndex) {
+			color.setAlphaF(0.35);
+		}
+		p.fillRect(QRect(padding.left(), y, st::historyPinnedLineWidth, segment), color);
+	}
+	const auto &pin = _pins[_pinIndex];
+	const auto left = padding.left() + st::historyPinnedLineWidth + 10;
+	const auto available = std::max(_pinnedClose->x() - left - 8, 0);
+	const auto title = (count > 1)
+		? u"Pinned message #%1"_q.arg(count - _pinIndex)
+		: u"Pinned message"_q;
+	p.setFont(st::semiboldFont);
+	p.setPen(st::windowActiveTextFg);
+	p.drawText(left, padding.top() + st::semiboldFont->ascent, st::semiboldFont->elided(title, available));
+	const auto label = Bridge::KindLabel(pin.kind);
+	auto text = Ui::Telezap::WhatsAppPlain(pin.text).simplified();
+	if (!label.isEmpty()) {
+		text = text.isEmpty() ? label : (label + u", "_q + text);
+	}
+	p.setFont(st::normalFont);
+	p.setPen(st::windowFg);
+	p.drawText(
+		left,
+		r.height() - padding.bottom() - st::normalFont->descent,
+		st::normalFont->elided(text, available));
 }
 
 int Widget::playerBarHeight() const {
@@ -833,6 +913,28 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}, &st::menuIconEdit);
 	}
 	if (!revoked && !pending) {
+		const auto pinned = ranges::contains(_pins, id, &Bridge::Message::id);
+		if (pinned) {
+			_menu->addAction(u"Unpin"_q, [=] {
+				_core->pinMessage(chat, id, 0);
+			}, &st::menuIconUnpinMessage);
+		} else {
+			_menu->addAction(u"Pin\u2026"_q, [=] {
+				// WhatsApp's durations.
+				crl::on_main(this, [=] {
+					_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+					for (const auto &[secs, text] : {
+							std::pair{ 86400, u"Pin for 24 hours"_q },
+							std::pair{ 7 * 86400, u"Pin for 7 days"_q },
+							std::pair{ 30 * 86400, u"Pin for 30 days"_q } }) {
+						_menu->addAction(text, [=, secs = secs] {
+							_core->pinMessage(chat, id, secs);
+						});
+					}
+					_menu->popup(QCursor::pos());
+				});
+			}, &st::menuIconPinMessage);
+		}
 		const auto starred = message.starred;
 		_menu->addAction(starred ? u"Unstar"_q : u"Star"_q, [=] {
 			_core->star(chat, id, !starred);
@@ -1518,6 +1620,8 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	// stays hidden (the second chat opened showed an empty, black area).
 	_inner->show();
 	setupInner();
+	_pinIndex = 0;
+	refreshPins();
 	updateControlsGeometry();
 	updatePlayback();
 	updateSelectionBar();
@@ -1645,6 +1749,7 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 	if (wasAtBottom) {
 		scrollToBottom();
 	}
+	refreshPins();
 	updateToDown();
 	markReadIfVisible();
 }
@@ -1784,8 +1889,10 @@ void Widget::updateControlsGeometry() {
 
 	_infoButton->moveToRight(st::historyTopBarRight, 0);
 	_playerBar->setGeometry(0, st::historyTopBarHeight, width(), st::playerBarHeight);
+	_pinnedBar->setGeometry(0, st::historyTopBarHeight + playerBarHeight(), width(), st::historyPinnedHeight);
+	_pinnedClose->moveToRight(0, 0);
 	updateToDown();
-	const auto top = st::historyTopBarHeight + playerBarHeight();
+	const auto top = st::historyTopBarHeight + playerBarHeight() + pinnedBarHeight();
 	const auto wasAtBottom = _inner && atBottom();
 	_scroll->setGeometry(0, top, width(), height() - top - _composeHeight);
 	if (_inner) {

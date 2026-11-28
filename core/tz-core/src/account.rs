@@ -126,6 +126,8 @@ pub enum Command {
     SetEphemeral { chat: String, secs: u32 },
     /// Star or unstar a message.
     Star { chat: String, id: String, starred: bool },
+    /// Pin a message for `secs` (24 h, 7 or 30 days; 0 unpins).
+    PinMessage { chat: String, id: String, secs: u32 },
     /// Save (or, when empty, drop) the chat's unsent text.
     SetDraft { chat: String, text: String, reply_to: Option<String> },
     /// Is this phone number on WhatsApp? (NumberChecked follows.)
@@ -600,6 +602,20 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) 
             let sender = sender_jid(sender);
             let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
             actions.delete_message_for_me(&target, true, Some(*ts)).await.map_err(|e| format!("{e:?}"))
+        }
+        Action::PinMessage { secs, sender, from_me, .. } => {
+            let sender = sender_jid(sender);
+            let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
+            let duration = match *secs {
+                0 => None,
+                s if s <= 86_400 => Some(whatsapp_rust::PinDuration::Hours24),
+                s if s <= 604_800 => Some(whatsapp_rust::PinDuration::Days7),
+                _ => Some(whatsapp_rust::PinDuration::Days30),
+            };
+            match duration {
+                Some(d) => client.pin_message(&target, d).await.map(|_| ()).map_err(|e| format!("{e}")),
+                None => client.unpin_message(&target).await.map(|_| ()).map_err(|e| format!("{e}")),
+            }
         }
         Action::Star { starred, sender, from_me } => {
             let sender = sender_jid(sender);
@@ -1373,6 +1389,9 @@ impl Worker {
                         message_count += 1;
                     }
                     Classified::Ephemeral { .. } => {}
+                    Classified::Pin { target_id, pinned, secs } => {
+                        b.set_pin(&r.chat, target_id, *pinned, r.ts, r.ts + *secs)?;
+                    }
                     Classified::React { target_id, emoji, ts_ms } => {
                         b.set_reaction(&r.chat, target_id, &r.sender, emoji, reaction_ts(*ts_ms, r.ts))?;
                     }
@@ -1482,6 +1501,10 @@ impl Worker {
                     Classified::Ephemeral { secs } => {
                         b.set_ephemeral(&chat, secs)?;
                         None
+                    }
+                    Classified::Pin { target_id, pinned, secs } => {
+                        b.set_pin(&chat, &target_id, pinned, ts, ts + secs)?;
+                        Some(target_id)
                     }
                     Classified::Edit { target_id, text } => {
                         b.edit_message(&chat, &target_id, &sender, &text, ts)?.then_some(target_id)
@@ -1754,6 +1777,12 @@ impl Worker {
                 for item in items {
                     self.send_media(item)?;
                 }
+            }
+            Command::PinMessage { chat, id, secs } => {
+                let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
+                let sender = (!info.from_me && chat.ends_with("@g.us")).then(|| info.sender.clone());
+                let was = self.store.pin(&chat, &id)?;
+                self.queue_action(chat, id, Action::PinMessage { secs, sender, from_me: info.from_me, was })?;
             }
             Command::Star { chat, id, starred } => {
                 let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
@@ -2053,6 +2082,16 @@ impl Worker {
     /// The local side of an action: its optimistic change, or (with
     /// `undo`) putting things back after the server refused it.
     fn apply_action(&mut self, chat: &str, target: &str, action: &Action, undo: bool) -> Result<()> {
+        if let Action::PinMessage { secs, was, .. } = action {
+            let (pinned, at, expires) = match (undo, was) {
+                (false, _) => (*secs > 0, now_secs(), now_secs() + i64::from(*secs)),
+                (true, Some((at, expires))) => (true, *at, *expires),
+                (true, None) => (false, 0, 0),
+            };
+            self.store.batch(|b| b.set_pin(chat, target, pinned, at, expires))?;
+            self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: vec![target.to_owned()] });
+            return Ok(());
+        }
         if let Action::Star { starred, .. } = action {
             let value = if undo { !*starred } else { *starred };
             if self.store.batch(|b| b.set_starred(chat, target, value))? {

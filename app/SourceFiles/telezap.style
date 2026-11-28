@@ -68,6 +68,22 @@ historyTopBarInfo: IconButton(defaultIconButton) {
 }
 historyTopBarInfoActive: icon {{ "top_bar_profile", windowActiveTextFg }};
 historyTopBarRight: 8px;
+// tdesktop's pinned message bar under the chat header.
+historyPinnedHeight: 46px;
+historyPinnedPadding: margins(16px, 7px, 8px, 7px);
+historyPinnedLineWidth: 2px;
+historyPinnedClose: IconButton(defaultIconButton) {
+	width: 40px;
+	height: 46px;
+	icon: icon {{ "info/info_close", menuIconFg }};
+	iconOver: icon {{ "info/info_close", menuIconFgOver }};
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(2px, 5px);
+	rippleAreaSize: 36px;
+	ripple: defaultRippleAnimationBgOver;
+}
+menuIconPinMessage: icon {{ "menu/pin", menuIconFg }};
+menuIconUnpinMessage: icon {{ "menu/unpin", menuIconFg }};
 msgMaxWidth: 430px;
 msgMinWidth: 160px;
 msgPadding: margins(11px, 8px, 11px, 8px);

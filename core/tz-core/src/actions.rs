@@ -23,6 +23,8 @@ pub enum Action {
     /// Delete for everyone. Applied locally once the server accepts it,
     /// since it cannot be undone.
     Revoke { author: String, any_author: bool, sender: Option<String>, from_me: bool },
+    /// Pin a message for `secs` (0: unpin); `was` restores on refusal.
+    PinMessage { secs: u32, sender: Option<String>, from_me: bool, was: Option<(i64, i64)> },
     /// Star or unstar a message (synced to our other devices).
     Star { starred: bool, sender: Option<String>, from_me: bool },
     /// We listened to someone's voice note ("played" receipt).
@@ -47,6 +49,7 @@ impl Action {
             Action::DeleteForMe { .. } => "delete the message on your other devices",
             Action::Played { .. } => "mark the voice message as played",
             Action::Star { .. } => "star the message",
+            Action::PinMessage { .. } => "pin the message",
             Action::Pin { .. } => "pin the chat",
             Action::Ephemeral { .. } => "change disappearing messages",
             Action::Mute { .. } => "change notifications",

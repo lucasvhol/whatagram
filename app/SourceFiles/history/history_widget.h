@@ -176,6 +176,14 @@ private:
 	// Voice/audio playback; it outlives switching chats (one per window).
 	std::unique_ptr<Media::AudioPlayer> _player;
 	object_ptr<Media::PlayerBar> _playerBar;
+	// Pinned messages bar (newest pin first; clicking cycles through them).
+	object_ptr<Ui::RpWidget> _pinnedBar;
+	object_ptr<Ui::IconButton> _pinnedClose;
+	std::vector<Bridge::Message> _pins;
+	int _pinIndex = 0;
+	void refreshPins();
+	[[nodiscard]] int pinnedBarHeight() const;
+	void paintPinnedBar(QPainter &p);
 	QString _continueId; // the next unheard note, playing once downloaded
 	void playVoice(const Bridge::Message &message, double startAt = 0.);
 	void playNextAfter(const Media::Track &track);

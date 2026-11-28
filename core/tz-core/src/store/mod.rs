@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -266,6 +266,16 @@ CREATE TABLE IF NOT EXISTS actions (
     payload  TEXT NOT NULL,                   -- actions::Action as JSON
     attempts INTEGER NOT NULL DEFAULT 0,
     created  INTEGER NOT NULL
+);
+
+-- Messages pinned in a chat (v12): WhatsApp keeps up to 3, each for a
+-- while (24 h, 7 or 30 days).
+CREATE TABLE IF NOT EXISTS pins (
+    chat       TEXT NOT NULL,
+    id         TEXT NOT NULL,
+    pinned_at  INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (chat, id)
 );
 
 -- Unsent text per chat (v8), like tdesktop's cloud drafts but local.
@@ -720,6 +730,16 @@ impl Store {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    /// A message's pin: (pinned_at, expires_at), if pinned.
+    pub fn pin(&self, chat: &str, id: &str) -> Result<Option<(i64, i64)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT pinned_at, expires_at FROM pins WHERE chat = ?1 AND id = ?2", params![chat, id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?)
     }
 
     pub fn chat_ephemeral(&self, chat: &str) -> Result<i64> {
@@ -1191,6 +1211,28 @@ impl Batch<'_> {
     /// Moves a message's delivery status forward (never backward). Returns
     /// whether a row changed. A receipt for a message not stored yet (e.g.
     /// one sent from the phone, still in flight to us) waits for it.
+    /// Pins a message until `expires_at` (keeping the newest 3 per chat,
+    /// as WhatsApp) or, with `pinned` false, unpins it.
+    pub fn set_pin(&self, chat: &str, id: &str, pinned: bool, at: i64, expires_at: i64) -> Result<()> {
+        if !pinned {
+            self.tx.prepare_cached("DELETE FROM pins WHERE chat = ?1 AND id = ?2")?.execute(params![chat, id])?;
+            return Ok(());
+        }
+        self.tx
+            .prepare_cached(
+                "INSERT INTO pins (chat, id, pinned_at, expires_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(chat, id) DO UPDATE SET pinned_at = excluded.pinned_at, expires_at = excluded.expires_at",
+            )?
+            .execute(params![chat, id, at, expires_at])?;
+        self.tx
+            .prepare_cached(
+                "DELETE FROM pins WHERE chat = ?1 AND id NOT IN
+                    (SELECT id FROM pins WHERE chat = ?1 ORDER BY pinned_at DESC LIMIT 3)",
+            )?
+            .execute([chat])?;
+        Ok(())
+    }
+
     /// Stars or unstars a message; true if it changed.
     pub fn set_starred(&self, chat: &str, id: &str, starred: bool) -> Result<bool> {
         let n = self
@@ -1698,6 +1740,16 @@ impl Reader {
         Ok(rows)
     }
 
+    /// The chat's pinned messages still in force, newest pin first.
+    pub fn pins(&self, chat: &str, now: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT p.id FROM pins p JOIN messages m ON m.chat = p.chat AND m.id = p.id
+             WHERE p.chat = ?1 AND p.expires_at > ?2 AND m.revoked = 0 ORDER BY p.pinned_at DESC",
+        )?;
+        let rows = stmt.query_map(params![chat, now], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Starred messages across chats, newest first (shaped like search hits).
     pub fn starred_messages(&self, limit: i64) -> Result<Vec<SearchHit>> {
         let mut stmt = self.conn.prepare_cached(
@@ -2201,6 +2253,25 @@ mod tests {
             .unwrap();
         let reader = Reader::open(&path, &key(28)).unwrap();
         assert_eq!(reader.chat_media_ids("c").unwrap(), vec!["early".to_owned(), "late".to_owned()]);
+    }
+
+    #[test]
+    fn pins_keep_three_and_expire() {
+        let (_d, path, mut store) = open_tmp(30);
+        store
+            .batch(|b| {
+                for (n, id) in ["a", "b", "c", "d"].into_iter().enumerate() {
+                    b.upsert_message(&msg("c", id, n as i64, "x"))?;
+                    b.set_pin("c", id, true, 100 + n as i64, 1_000)?;
+                }
+                b.set_pin("c", "c", true, 200, 150)?; // re-pinned, but already over at 160
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(30)).unwrap();
+        assert_eq!(reader.pins("c", 160).unwrap(), vec!["d".to_owned(), "b".to_owned()]);
+        store.batch(|b| b.set_pin("c", "d", false, 0, 0)).unwrap();
+        assert_eq!(reader.pins("c", 160).unwrap(), vec!["b".to_owned()]);
     }
 
     #[test]

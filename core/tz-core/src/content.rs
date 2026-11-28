@@ -30,6 +30,8 @@ pub enum Classified {
     Edit { target_id: String, text: String },
     /// Deletes an earlier message for everyone.
     Revoke { target_id: String },
+    /// A message was pinned (for `secs`) or unpinned in the chat.
+    Pin { target_id: String, pinned: bool, secs: i64 },
     /// The chat's disappearing-messages timer changed (seconds, 0 = off).
     Ephemeral { secs: i64 },
     /// Sets (or, with an empty emoji, removes) the sender's reaction.
@@ -133,6 +135,20 @@ pub fn classify(message: &wa::Message) -> Classified {
                     None => Classified::Ignore,
                 }
             }
+            _ => Classified::Ignore,
+        };
+    }
+    if let Some(pin) = base.pin_in_chat_message.as_option() {
+        use wa::message::pin_in_chat_message::Type;
+        let Some(target_id) = pin.key.as_option().and_then(|k| k.id.clone()) else { return Classified::Ignore };
+        // How long the pin lasts rides along in the message's context.
+        let secs = [message, base]
+            .into_iter()
+            .find_map(|m| m.message_context_info.as_option()?.message_add_on_duration_in_secs)
+            .map_or(7 * 86_400, i64::from);
+        return match pin.r#type {
+            Some(Type::PIN_FOR_ALL) => Classified::Pin { target_id, pinned: true, secs },
+            Some(Type::UNPIN_FOR_ALL) => Classified::Pin { target_id, pinned: false, secs: 0 },
             _ => Classified::Ignore,
         };
     }

@@ -232,6 +232,9 @@ public:
 	[[nodiscard]] rpl::producer<MediaProgress> mediaProgress() const;
 	[[nodiscard]] Draft draft(const QString &chat) const;
 	void star(const QString &chat, const QString &id, bool starred);
+	// Pin for `secs` (24 h, 7 or 30 days); 0 unpins.
+	void pinMessage(const QString &chat, const QString &id, int secs);
+	[[nodiscard]] std::vector<Message> pinnedMessages(const QString &chat) const;
 	[[nodiscard]] std::vector<SearchHit> starredMessages(int limit = 500) const;
 	struct Reactor {
 		QString sender;

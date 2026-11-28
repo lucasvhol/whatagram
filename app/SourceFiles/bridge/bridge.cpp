@@ -555,6 +555,22 @@ std::vector<SearchHit> ConvertHits(const rust::Vec<tz::SearchHitDto> &hits) {
 
 } // namespace
 
+void Core::pinMessage(const QString &chat, const QString &id, int secs) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->pin_message(R(c), R(i), uint32_t(std::max(secs, 0)));
+}
+
+std::vector<Message> Core::pinnedMessages(const QString &chat) const {
+	try {
+		const auto c = chat.toUtf8();
+		return Convert((*_private->core)->pinned_messages(R(c)));
+	} catch (const rust::Error &e) {
+		qWarning() << "pinned_messages:" << e.what();
+		return {};
+	}
+}
+
 void Core::star(const QString &chat, const QString &id, bool starred) {
 	const auto c = chat.toUtf8();
 	const auto i = id.toUtf8();
