@@ -410,14 +410,9 @@ void MainWindow::quit() {
 
 void MainWindow::closeEvent(QCloseEvent *e) {
 	if (_tray && !_quitting) {
+		// Quietly to the tray (no balloon), as tdesktop.
 		hide();
 		e->ignore();
-		if (!_trayHintShown) {
-			_trayHintShown = true;
-			_tray->showHint(
-				u"Telezap is still running"_q,
-				u"New messages will notify you. Quit from the tray icon."_q);
-		}
 		return;
 	}
 	RpWidget::closeEvent(e);
@@ -484,11 +479,7 @@ void MainWindow::flushNotifications() {
 				}
 			}
 			if (!NotificationPreview()) {
-				text = (counts[chat] > 1)
-					? u"%1 new messages"_q.arg(counts[chat])
-					: u"New message"_q;
-			} else if (counts[chat] > 1) {
-				text = u"%1 new messages \u00B7 "_q.arg(counts[chat]) + text;
+				text = u"New message"_q;
 			}
 			_notifications->show({ .chat = chat, .title = title, .text = text });
 		}
@@ -508,12 +499,9 @@ void MainWindow::flushNotifications() {
 	const auto title = (info && !info->title.isEmpty())
 		? info->title
 		: Ui::Telezap::FallbackTitle(last.chat);
+	// The newest message, without counts (as Telegram).
 	auto text = QString();
-	if (chats.size() > 1) {
-		text = u"%1 new messages in %2 chats"_q.arg(pending.size()).arg(chats.size());
-	} else if (pending.size() > 1) {
-		text = u"%1 new messages"_q.arg(pending.size());
-	} else {
+	{
 		const auto rows = _core->messagesById(last.chat, { last.id });
 		if (!rows.empty()) {
 			const auto &m = rows.front();
@@ -532,16 +520,12 @@ void MainWindow::flushNotifications() {
 		}
 	}
 	if (!NotificationPreview()) {
-		text = (pending.size() > 1)
-			? u"%1 new messages"_q.arg(pending.size())
-			: u"New message"_q;
+		text = u"New message"_q;
 	}
 	const auto chat = last.chat;
-	_tray->notify(chats.size() > 1 ? u"Telezap"_q : title, text, [=] {
+	_tray->notify(title, text, [=] {
 		showAndActivate();
-		if (chats.size() == 1) {
-			openChat(chat);
-		}
+		openChat(chat);
 	});
 }
 

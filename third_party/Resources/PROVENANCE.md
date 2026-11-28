@@ -15,3 +15,6 @@ until their redistribution terms are verified.
 `themes/night.tdesktop-theme-colors` is `colors.tdesktop-theme` extracted from Telegram
 Desktop's `Telegram/Resources/night.tdesktop-theme` (a zip) at the same commit, same
 license. The theme's background image is not copied.
+
+`sounds/msg_incoming.mp3` is Telegram Desktop's default new-message sound,
+`Telegram/Resources/sounds/msg_incoming.mp3` at the same commit, same license.

@@ -129,7 +129,6 @@ private:
 	std::unique_ptr<Notifications> _notifications;
 	bool _nativeNotifications = false;
 	bool _quitting = false;
-	bool _trayHintShown = false;
 	// New messages are batched briefly, so a burst is one notification.
 	QTimer _notifyBatch;
 	std::vector<Bridge::Incoming> _pendingNotify;

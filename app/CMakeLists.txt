@@ -128,6 +128,13 @@ qt_add_resources(Telezap "telezap_themes"
     FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
 )
 
+# tdesktop's new-message sound (vendored, see Resources/PROVENANCE.md).
+qt_add_resources(Telezap "telezap_sounds"
+    PREFIX "/sounds"
+    BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds"
+    FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/msg_incoming.mp3"
+)
+
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)
 
 if (WIN32)

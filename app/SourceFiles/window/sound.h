@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The incoming message sound: a short soft two-note chime, synthesized
-// (Telezap ships no recorded sounds).
+// The incoming message sound (Telegram Desktop's default) and the call
+// tones (synthesized).
 #pragma once
 
 namespace Window {
