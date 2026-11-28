@@ -399,6 +399,16 @@ menuIconUnpin: icon {{ "menu/unpin", menuIconFg }};
 menuIconMute: icon {{ "menu/mute", menuIconFg }};
 menuIconUnmute: icon {{ "menu/unmute", menuIconFg }};
 menuIconArchive: icon {{ "menu/archive", menuIconFg }};
+menuIconMuteFor: icon {{ "menu/mute_for", menuIconFg }};
+dialogsArchiveButton: IconButton(defaultIconButton) {
+	width: 44px;
+	height: 54px;
+	icon: icon {{ "menu/archive", menuIconFg }};
+	iconOver: icon {{ "menu/archive", menuIconFgOver }};
+	rippleAreaPosition: point(2px, 7px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
 menuIconCollapse: icon {{ "menu/collapse", menuIconFg }};
 menuIconExpand: icon {{ "menu/expand", menuIconFg }};
 dialogsArchiveCollapsedIcon: icon {{ "menu/archive", dialogsArchiveFg }};

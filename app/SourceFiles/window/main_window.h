@@ -34,6 +34,8 @@ class Widget;
 
 namespace Window {
 
+class ArchiveButton;
+
 class InfoBox;
 class InfoColumn;
 class CallPanel;
@@ -143,6 +145,9 @@ private:
 	object_ptr<History::Widget> _history;
 	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::IconButton> _menuButton;
+	// Archived chats as a button next to search (one of the folder's places).
+	object_ptr<ArchiveButton> _archiveButton = { nullptr };
+	void updateArchiveButton();
 	rpl::variable<QString> _searchPlaceholder;
 	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::ElasticScroll> _searchScroll;

@@ -110,6 +110,7 @@ ArchivePlace ArchiveDisplay() {
 	const auto value = Settings().value(u"dialogs/archive"_q, 0).toInt();
 	return (value == 1) ? ArchivePlace::Collapsed
 		: (value == 2) ? ArchivePlace::MainMenu
+		: (value == 3) ? ArchivePlace::TopButton
 		: ArchivePlace::List;
 }
 
@@ -870,6 +871,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		for (const auto &[place, text] : {
 				std::pair{ ArchivePlace::List, u"Show in the chat list"_q },
 				std::pair{ ArchivePlace::Collapsed, u"Collapsed in the chat list"_q },
+				std::pair{ ArchivePlace::TopButton, u"A button next to search"_q },
 				std::pair{ ArchivePlace::MainMenu, u"Move to the main menu"_q } }) {
 			raw->addRadio(text, [place = place] { return ArchiveDisplay() == place; }, [place = place] {
 				SetArchiveDisplay(place);

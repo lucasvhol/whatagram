@@ -59,6 +59,45 @@ constexpr auto kMaxPinned = 3;
 
 } // namespace
 
+// The archive folder as a small button: its icon, with the unread count.
+class ArchiveButton final : public Ui::IconButton {
+public:
+	explicit ArchiveButton(QWidget *parent)
+	: IconButton(parent, st::dialogsArchiveButton) {
+	}
+
+	void setUnread(int unread) {
+		if (_unread != unread) {
+			_unread = unread;
+			update();
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		IconButton::paintEvent(e);
+		if (_unread <= 0) {
+			return;
+		}
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto text = (_unread > 99) ? u"99+"_q : QString::number(_unread);
+		const auto font = st::dialogsUnreadFont;
+		const auto h = 16;
+		const auto w = std::max(font->width(text) + 8, h);
+		const auto rect = QRect(width() / 2 + 2, height() / 2 - 17, w, h);
+		p.setPen(QPen(st::dialogsBg, 2.));
+		p.setBrush(st::dialogsUnreadBgMuted);
+		p.drawRoundedRect(QRectF(rect).adjusted(-1, -1, 1, 1), h / 2. + 1, h / 2. + 1);
+		p.setPen(st::dialogsUnreadFg);
+		p.setFont(font);
+		p.drawText(rect, Qt::AlignCenter, text);
+	}
+
+private:
+	int _unread = 0;
+};
+
 MainWindow::MainWindow(not_null<Bridge::Core*> core)
 : RpWidget(nullptr)
 , _core(core)
@@ -79,6 +118,11 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		object_ptr<Dialogs::SearchResults>(_searchScroll.data(), core));
 	_results->show(); // ElasticScroll shows only widgets it reparents.
 	_menuButton->setClickedCallback([=] { showMainMenu(); });
+	_archiveButton.create(this);
+	_archiveButton->setToolTip(u"Archived chats"_q);
+	_archiveButton->setClickedCallback([=] { setArchiveMode(true); });
+	_archiveButton->hide();
+	SettingsChanges() | rpl::on_next([=] { updateArchiveButton(); }, lifetime());
 	_menuButton->hide();
 	_searchScroll->hide();
 	_search->hide();
@@ -254,6 +298,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	connect(&_refreshChats, &QTimer::timeout, [=] {
 		_dialogs->refresh();
 		updateUnread();
+		updateArchiveButton();
 		if (!_mainShown && _dialogs->count() > 0) {
 			showMain();
 		}
@@ -343,6 +388,7 @@ void MainWindow::showMain() {
 		_history->show();
 	}
 	_dialogs->refresh();
+	updateArchiveButton();
 	updateGeometries();
 }
 
@@ -562,6 +608,7 @@ void MainWindow::setArchiveMode(bool archive) {
 	_back->setVisible(archive && _mainShown);
 	updateGeometries();
 	update(0, 0, _dialogsScroll->width(), st::dialogsHeaderHeight);
+	updateArchiveButton();
 }
 
 void MainWindow::startCall(const QString &chat, bool video) {
@@ -601,17 +648,19 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			_core->setMuted(id, 0);
 		}, &st::menuIconUnmute);
 	} else {
-		// WhatsApp's choices: 8 hours, 1 week, always.
+		// WhatsApp's choices (8 hours, 1 week, always) in a submenu.
 		const auto now = QDateTime::currentSecsSinceEpoch();
-		_chatMenu->addAction(u"Mute for 8 hours"_q, [=] {
+		auto durations = std::make_unique<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		durations->addAction(u"For 8 hours"_q, [=] {
 			_core->setMuted(id, now + 8 * 3600);
-		}, &st::menuIconMute);
-		_chatMenu->addAction(u"Mute for 1 week"_q, [=] {
+		}, &st::menuIconMuteFor);
+		durations->addAction(u"For 1 week"_q, [=] {
 			_core->setMuted(id, now + 7 * 24 * 3600);
-		}, &st::menuIconMute);
-		_chatMenu->addAction(u"Mute always"_q, [=] {
+		}, &st::menuIconMuteFor);
+		durations->addAction(u"Always"_q, [=] {
 			_core->setMuted(id, -1);
 		}, &st::menuIconMute);
+		_chatMenu->addAction(u"Mute"_q, std::move(durations), &st::menuIconMute);
 	}
 	if (chat.unread > 0 || chat.markedUnread) {
 		const auto onlyMarked = (chat.unread == 0);
@@ -1078,6 +1127,22 @@ void MainWindow::changeEvent(QEvent *e) {
 	RpWidget::changeEvent(e);
 }
 
+void MainWindow::updateArchiveButton() {
+	if (!_archiveButton) {
+		return;
+	}
+	const auto summary = _core->archiveSummary();
+	const auto shown = _mainShown
+		&& !_dialogs->archiveMode()
+		&& (ArchiveDisplay() == ArchivePlace::TopButton)
+		&& (summary.count > 0);
+	_archiveButton->setUnread(summary.unread);
+	if (_archiveButton->isHidden() == shown) {
+		_archiveButton->setVisible(shown);
+		updateGeometries();
+	}
+}
+
 void MainWindow::updateGeometries() {
 	_intro->setGeometry(rect());
 	_back->moveToLeft(0, 0);
@@ -1099,7 +1164,12 @@ void MainWindow::updateGeometries() {
 	_results->resizeToWidth(dialogsWidth);
 	const auto &padding = st::dialogsPadding;
 	const auto searchLeft = _menuButton->width();
-	_search->resize(dialogsWidth - searchLeft - padding.left(), st::dialogsSearchHeight);
+	const auto archiveButton = _archiveButton && !_archiveButton->isHidden();
+	const auto searchRight = archiveButton ? _archiveButton->width() : padding.left();
+	_search->resize(dialogsWidth - searchLeft - searchRight, st::dialogsSearchHeight);
+	if (_archiveButton) {
+		_archiveButton->moveToLeft(dialogsWidth - _archiveButton->width(), 0);
+	}
 	_search->moveToLeft(searchLeft, (st::dialogsHeaderHeight - st::dialogsSearchHeight) / 2);
 	_search->setVisible(_mainShown && !_dialogs->archiveMode());
 	_menuButton->moveToLeft(0, 0);

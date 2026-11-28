@@ -47,6 +47,7 @@ enum class ArchivePlace {
 	List, // a full row on top of the chat list
 	Collapsed, // a slim row on top
 	MainMenu, // only in the main menu
+	TopButton, // a small button next to the search field
 };
 [[nodiscard]] ArchivePlace ArchiveDisplay();
 void SetArchiveDisplay(ArchivePlace place);

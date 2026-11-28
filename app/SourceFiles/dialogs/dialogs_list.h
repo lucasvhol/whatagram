@@ -100,7 +100,7 @@ private:
 	rpl::event_stream<ChatContextRequest> _contextRequests;
 	rpl::event_stream<QPoint> _archiveMenuRequests;
 	bool _archiveCollapsed = false;
-	bool _archiveInMenu = false;
+	bool _archiveInMenu = false; // in the main menu or the top button
 	Ui::Animations::Simple _collapseAnimation;
 };
 

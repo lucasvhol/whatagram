@@ -26,7 +26,8 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 	setMouseTracking(true);
 	const auto place = Window::ArchiveDisplay();
 	_archiveCollapsed = (place == Window::ArchivePlace::Collapsed);
-	_archiveInMenu = (place == Window::ArchivePlace::MainMenu);
+	_archiveInMenu = (place == Window::ArchivePlace::MainMenu)
+		|| (place == Window::ArchivePlace::TopButton);
 	Window::SettingsChanges() | rpl::on_next([=] {
 		archiveDisplayChanged();
 	}, lifetime());
@@ -35,7 +36,8 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 void List::archiveDisplayChanged() {
 	const auto place = Window::ArchiveDisplay();
 	const auto collapsed = (place == Window::ArchivePlace::Collapsed);
-	const auto inMenu = (place == Window::ArchivePlace::MainMenu);
+	const auto inMenu = (place == Window::ArchivePlace::MainMenu)
+		|| (place == Window::ArchivePlace::TopButton);
 	if (collapsed == _archiveCollapsed && inMenu == _archiveInMenu) {
 		return;
 	}
