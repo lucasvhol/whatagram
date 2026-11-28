@@ -195,6 +195,8 @@ mod ffi {
         fn contacts(self: &Core) -> Result<Vec<ContactDto>>;
         /// Send a failed message of ours again.
         fn retry(self: &Core, chat: &str, id: &str);
+        /// Stop downloading a message's media.
+        fn cancel_download(self: &Core, chat: &str, id: &str);
         /// We listened to a voice note (sends the "played" receipt).
         fn mark_played(self: &Core, chat: &str, id: &str);
         /// Save (empty text and reply: remove) the chat's unsent text.
@@ -252,6 +254,7 @@ pub mod kind {
     pub const PICTURE: u32 = 9;
     pub const CHAT_INFO: u32 = 10;
     pub const NUMBER_CHECKED: u32 = 11;
+    pub const MEDIA_PROGRESS: u32 = 12;
     pub const STRESS: u32 = 100;
 }
 
@@ -343,6 +346,13 @@ impl account::EventSink for Shared {
                 ev.chat = chat;
                 ev.text = sender;
                 ev.value = active as i64;
+                ev
+            }
+            A::MediaProgress { chat, id, done, total } => {
+                let mut ev = event(kind::MEDIA_PROGRESS, account);
+                ev.chat = chat;
+                ev.ids = vec![id];
+                ev.payload = format!("{done}/{total}");
                 ev
             }
             A::NumberChecked { query, jid } => {
@@ -659,6 +669,10 @@ impl Core {
         self.with_reader(|r| {
             Ok(r.contacts()?.into_iter().map(|(jid, name)| ContactDto { jid, name }).collect())
         })
+    }
+
+    fn cancel_download(&self, chat: &str, id: &str) {
+        self.command(Command::CancelDownload { chat: chat.to_owned(), id: id.to_owned() });
     }
 
     fn set_recording(&self, chat: &str, recording: bool) {

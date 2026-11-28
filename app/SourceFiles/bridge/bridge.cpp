@@ -21,6 +21,7 @@ constexpr uint32_t kEventIncoming = 8;
 constexpr uint32_t kEventPicture = 9;
 constexpr uint32_t kEventChatInfo = 10;
 constexpr uint32_t kEventNumberChecked = 11;
+constexpr uint32_t kEventMediaProgress = 12;
 
 QString Q(const rust::String &s) {
 	return QString::fromUtf8(s.data(), qsizetype(s.size()));
@@ -159,6 +160,17 @@ void Core::drain() {
 		case kEventTyping:
 			_typing.fire({ Q(e.chat), Q(e.text), e.value != 0 });
 			break;
+		case kEventMediaProgress: {
+			const auto parts = Q(e.payload).split(u'/');
+			if (!e.ids.empty() && parts.size() == 2) {
+				_mediaProgress.fire({
+					.chat = Q(e.chat),
+					.id = Q(e.ids[0]),
+					.done = parts[0].toLongLong(),
+					.total = parts[1].toLongLong(),
+				});
+			}
+		} break;
 		case kEventNumberChecked:
 			_numberChecked.fire({ .query = Q(e.text), .jid = Q(e.chat) });
 			break;
@@ -209,6 +221,16 @@ rpl::producer<Typing> Core::typing() const {
 
 rpl::producer<QString> Core::pictureChanged() const {
 	return _pictureChanged.events();
+}
+
+void Core::cancelDownload(const QString &chat, const QString &id) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->cancel_download(R(c), R(i));
+}
+
+rpl::producer<MediaProgress> Core::mediaProgress() const {
+	return _mediaProgress.events();
 }
 
 void Core::setRecording(const QString &chat, bool recording) {

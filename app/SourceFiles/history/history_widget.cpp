@@ -412,6 +412,14 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_infoButton->hide();
 	_toDown->hide();
 	_playerBar->hide();
+	_core->mediaProgress() | rpl::on_next([=](const Bridge::MediaProgress &progress) {
+		if (_inner && progress.chat == _chat) {
+			_inner->setProgress(progress.id, progress.done, progress.total);
+		}
+		if (progress.done < 0) {
+			_openWhenReady.erase(progress.id);
+		}
+	}, lifetime());
 	_player->updates() | rpl::on_next([=] {
 		const auto shown = _player->track().has_value();
 		if (_playerBar->isHidden() == shown) {
@@ -972,8 +980,15 @@ void Widget::openMedia(const QString &id) {
 		return;
 	}
 	if (!message->media->cached) {
+		if (_inner->downloading(id)) {
+			// tdesktop: clicking the progress ring cancels.
+			_openWhenReady.erase(id);
+			_core->cancelDownload(_chat, id);
+			return;
+		}
 		// Download first; messagesChanged opens it when it is cached.
 		_openWhenReady.insert(id);
+		_inner->setProgress(id, 0, message->media->size);
 		_core->downloadMedia(_chat, id);
 		return;
 	}
@@ -1353,6 +1368,11 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		for (const auto &id : update.ids) {
 			if (!ranges::contains(rows, id, &Bridge::Message::id)) {
 				missing.push_back(id);
+			}
+		}
+		for (const auto &row : rows) {
+			if (row.media && row.media->cached) {
+				_inner->setProgress(row.id, -1, 0);
 			}
 		}
 		_inner->upsert(std::move(rows));

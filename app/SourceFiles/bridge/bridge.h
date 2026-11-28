@@ -161,6 +161,13 @@ struct Typing {
 	bool active = false;
 };
 
+struct MediaProgress {
+	QString chat;
+	QString id;
+	int64_t done = 0; // < 0: ended without the file (cancelled, failed)
+	int64_t total = 0;
+};
+
 struct Contact {
 	QString jid;
 	QString name;
@@ -212,6 +219,8 @@ public:
 	void retry(const QString &chat, const QString &id);
 	void markPlayed(const QString &chat, const QString &id);
 	void setRecording(const QString &chat, bool recording);
+	void cancelDownload(const QString &chat, const QString &id);
+	[[nodiscard]] rpl::producer<MediaProgress> mediaProgress() const;
 	[[nodiscard]] Draft draft(const QString &chat) const;
 	// The chat's photos and videos, oldest first.
 	[[nodiscard]] QStringList chatMediaIds(const QString &chat) const;
@@ -298,6 +307,7 @@ private:
 	rpl::event_stream<QString> _pictureChanged;
 	rpl::event_stream<ChatInfo> _chatInfo;
 	rpl::event_stream<NumberCheck> _numberChecked;
+	rpl::event_stream<MediaProgress> _mediaProgress;
 	rpl::event_stream<int> _syncProgress;
 	rpl::event_stream<QString> _errors;
 };

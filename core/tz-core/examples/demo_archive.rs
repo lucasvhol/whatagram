@@ -288,8 +288,8 @@ fn main() -> anyhow::Result<()> {
             let sticker_raw = sticker.encode_to_vec();
             for (id, sender, from_me, ago, k, text, raw) in [
                 ("GH_PHOTO", grace, false, 4600, kind::IMAGE, Some("Sunset over the harbor"), &photo_raw),
-                ("GH_VIDEO", me, true, 4900, kind::VIDEO, None, &clip_raw),
-                ("GH_DOC", grace, false, 4800, kind::DOCUMENT, Some("COBOL-specification.pdf"), &doc_raw),
+                ("GH_VIDEO", me, true, 4560, kind::VIDEO, None, &clip_raw),
+                ("GH_DOC", grace, false, 4570, kind::DOCUMENT, Some("COBOL-specification.pdf"), &doc_raw),
                 ("GH_VOICE", grace, false, 4700, kind::VOICE, None, &voice_raw),
                 ("GH_STICKER", grace, false, 4650, kind::STICKER, None, &sticker_raw),
             ] {

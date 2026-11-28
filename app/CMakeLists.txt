@@ -49,6 +49,8 @@ PRIVATE
     history/history_widget.h
     intro/intro_widget.cpp
     intro/intro_widget.h
+    window/auto_download.cpp
+    window/auto_download.h
     window/background.cpp
     window/background.h
     window/info_box.cpp

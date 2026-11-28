@@ -5,6 +5,7 @@
 #include "window/theme.h"
 #include "window/tray.h"
 #include "window/background.h"
+#include "window/auto_download.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
@@ -99,6 +100,20 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 		}
 	});
 	_chooseImage->setClickedCallback(chooseImage);
+	using Download = AutoDownload::Type;
+	for (const auto group : { false, true }) {
+		for (const auto &[type, label] : {
+				std::pair{ Download::Photos, u"Photos"_q },
+				std::pair{ Download::Voice, u"Voice"_q },
+				std::pair{ Download::Videos, u"Videos"_q },
+				std::pair{ Download::Files, u"Files"_q } }) {
+			auto box = object_ptr<Ui::Checkbox>(this, label, AutoDownload::Enabled(type, group));
+			box->checkedChanges() | rpl::on_next([=, type = type](bool on) {
+				AutoDownload::SetEnabled(type, group, on);
+			}, lifetime());
+			_downloads.push_back(std::move(box));
+		}
+	}
 	if (_callbacks.hasTray()) {
 		_autostart.create(this, u"Launch when Windows starts"_q, Tray::AutostartEnabled());
 		_autostart->checkedChanges() | rpl::on_next([](bool on) {
@@ -183,6 +198,18 @@ void SettingsBox::layout() {
 	if (!_restart->isHidden()) {
 		placed.push_back({ _restart.data(), { padding.left() - buttonInset(_restart.data(), u"Restart now"_q), y } });
 		y += _restart->height() + rowSkip;
+	}
+	// Auto-download: one row of four per scope (videos and files up to 16 MB).
+	for (const auto group : { false, true }) {
+		_sections.push_back({ group ? u"Auto-download in groups"_q : u"Auto-download in private chats"_q, y });
+		y += st::settingsSectionHeight;
+		x = padding.left();
+		for (auto i = 0; i != 4; ++i) {
+			const auto &box = _downloads[(group ? 4 : 0) + i];
+			placed.push_back({ box.data(), { x, y } });
+			x += st::settingsDownloadWidth;
+		}
+		y += _downloads.front()->heightNoMargins() + rowSkip;
 	}
 	_sections.push_back({ u"Notifications"_q, y });
 	y += st::settingsSectionHeight;

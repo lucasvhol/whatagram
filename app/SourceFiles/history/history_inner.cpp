@@ -4,6 +4,7 @@
 #include "ui/helpers.h"
 #include "window/background.h"
 #include "media/waveform.h"
+#include "window/auto_download.h"
 #include "ui/painter.h"
 #include "styles/style_telezap.h"
 #include "styles/style_basic.h"
@@ -103,6 +104,55 @@ rpl::producer<ContextRequest> Inner::contextRequests() const {
 
 rpl::producer<ReactionClick> Inner::reactionClicks() const {
 	return _reactionClicks.events();
+}
+
+void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
+	if (done < 0) {
+		_progress.erase(id);
+	} else {
+		_progress[id] = (total > 0) ? std::clamp(double(done) / total, 0., 1.) : 0.;
+	}
+	if (const auto top = bubbleTop(id)) {
+		update(0, *top, width(), height() - *top);
+	}
+}
+
+bool Inner::downloading(const QString &id) const {
+	return _progress.contains(id);
+}
+
+void Inner::paintDownloadControl(QPainter &p, QRect circle, const QString &id, bool overMedia) const {
+	auto hq = PainterHighQualityEnabler(p);
+	if (overMedia) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0, 0, 0, 110));
+		p.drawEllipse(circle);
+	}
+	const auto c = QPointF(circle.center()) + QPointF(0.5, 0.5);
+	const auto r = circle.width() / 2.;
+	auto pen = QPen(Qt::white, 2.);
+	pen.setCapStyle(Qt::RoundCap);
+	p.setBrush(Qt::NoBrush);
+	if (const auto i = _progress.find(id); i != _progress.end()) {
+		// Ring (a short arc while the size is unknown) and a cross.
+		const auto ring = QRectF(c.x() - r + 4, c.y() - r + 4, 2 * r - 8, 2 * r - 8);
+		pen.setWidthF(2.5);
+		p.setPen(pen);
+		const auto span = std::max(i->second, 0.05) * 360.;
+		p.drawArc(ring, 90 * 16, -int(span * 16));
+		const auto x = r * 0.28;
+		pen.setWidthF(2.);
+		p.setPen(pen);
+		p.drawLine(c + QPointF(-x, -x), c + QPointF(x, x));
+		p.drawLine(c + QPointF(-x, x), c + QPointF(x, -x));
+	} else {
+		// Arrow down.
+		const auto h = r * 0.42;
+		p.setPen(pen);
+		p.drawLine(c + QPointF(0, -h), c + QPointF(0, h));
+		p.drawLine(c + QPointF(-h * 0.7, h * 0.3), c + QPointF(0, h));
+		p.drawLine(c + QPointF(h * 0.7, h * 0.3), c + QPointF(0, h));
+	}
 }
 
 rpl::producer<std::pair<QString, double>> Inner::seekRequests() const {
@@ -800,7 +850,7 @@ void Inner::requestDownload(const Item &item) const {
 void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble) const {
 	const auto rect = item.mediaRect.translated(bubble.topLeft());
 	const auto &media = *item.message.media;
-	const auto auto_download = (media.kind != Bridge::Kind::Video);
+	const auto auto_download = Window::AutoDownload::Allowed(media.kind, media.size, _group);
 	if (media.cached && item.full.isNull() && !item.fullTried && _mediaLoader) {
 		item.fullTried = true;
 		auto image = QImage();
@@ -852,7 +902,16 @@ void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble) const {
 	if (!item.sticker) {
 		p.restore();
 	}
-	if (media.kind == Bridge::Kind::Video) {
+	if (!media.cached && !item.sticker) {
+		const auto size = st::msgPlaySize;
+		const auto circle = QRect(
+			rect.x() + (rect.width() - size) / 2,
+			rect.y() + (rect.height() - size) / 2,
+			size,
+			size);
+		paintDownloadControl(p, circle, item.message.id, true);
+	}
+	if (media.kind == Bridge::Kind::Video && media.cached) {
 		// Play button, and the duration in the corner.
 		const auto size = st::msgPlaySize;
 		const auto circle = QRect(
@@ -871,12 +930,18 @@ void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble) const {
 			c + QPointF(-r * 0.7, r),
 			c + QPointF(r, 0),
 		}));
-		if (media.duration > 0) {
-			const auto text = FormatDuration(media.duration);
+	}
+	if (media.kind == Bridge::Kind::Video) {
+		if (media.duration > 0 || !media.cached) {
+			// Duration, or the size while it is not downloaded.
+			const auto size = (!media.cached && media.size > 0) ? FormatSize(media.size) : QString();
+			const auto length = (media.duration > 0) ? FormatDuration(media.duration) : QString();
+			const auto text = (size.isEmpty() || length.isEmpty()) ? (size + length) : (size + u" \u00B7 "_q + length);
 			const auto &pad = st::msgDateOverPadding;
 			const auto w = st::msgDateFont->width(text) + pad.left() + pad.right();
 			const auto h = st::msgDateFont->height + pad.top() + pad.bottom();
 			const auto pill = QRect(rect.x() + 6, rect.y() + 6, w, h);
+			p.setPen(Qt::NoPen);
 			p.setBrush(QColor(0, 0, 0, 110));
 			p.drawRoundedRect(pill, h / 2., h / 2.);
 			p.setFont(st::msgDateFont);
@@ -900,7 +965,12 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 		p.drawEllipse(icon);
 		const auto audio = (media.kind == Bridge::Kind::Voice || media.kind == Bridge::Kind::Audio);
 		const auto playing = audio && _playing && (item.message.id == _playingId);
-		if (playing) {
+		if (!media.cached) {
+			if (Window::AutoDownload::Allowed(media.kind, media.size, _group)) {
+				requestDownload(item);
+			}
+			paintDownloadControl(p, icon, item.message.id, false);
+		} else if (playing) {
 			// Pause bars.
 			p.setBrush(Qt::white);
 			const auto c = icon.center();
@@ -971,7 +1041,10 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	if (current && media.duration > 0) {
 		info = FormatDuration(int(_playProgress * media.duration)) + u" / "_q + FormatDuration(media.duration);
 	} else if (!media.cached) {
-		info += (info.isEmpty() ? QString() : u" · "_q) + u"click to download"_q;
+		const auto i = _progress.find(item.message.id);
+		if (i != _progress.end() && media.size > 0) {
+			info = FormatSize(int64_t(i->second * media.size)) + u" / "_q + FormatSize(media.size);
+		}
 	}
 	p.setFont(st::msgFileNameFont);
 	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);

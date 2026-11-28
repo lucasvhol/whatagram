@@ -82,6 +82,9 @@ pub enum Event {
     /// description and members (`(jid, role)`; role 0 member, 1 admin,
     /// 2 owner).
     ChatInfo { chat: String, about: String, members: Vec<(String, i64)> },
+    /// A media download moved on: `done` of `total` bytes. `done < 0`: it
+    /// ended without the file (cancelled or failed).
+    MediaProgress { chat: String, id: String, done: i64, total: i64 },
     /// Answer to CheckNumber: the account's JID, or empty if the number is
     /// not on WhatsApp (or the check failed).
     NumberChecked { query: String, jid: String },
@@ -110,6 +113,8 @@ pub enum Command {
     React { chat: String, id: String, emoji: String },
     /// Send a failed message of ours again.
     Retry { chat: String, id: String },
+    /// Stop downloading a message's media.
+    CancelDownload { chat: String, id: String },
     /// Show "recording audio..." to the chat (or stop showing it).
     SetRecording { chat: String, recording: bool },
     /// We listened to a voice note.
@@ -329,6 +334,8 @@ struct Worker {
     in_flight: HashSet<String>,
     /// Failed send attempts per message id (this run only).
     attempts: HashMap<String, u32>,
+    /// Running media downloads by message id: (cache name, task).
+    download_tasks: HashMap<String, (String, tokio::task::AbortHandle)>,
     /// The queued user action being sent (its sequence number).
     action_in_flight: Option<i64>,
     /// After a failure the queue waits before trying again.
@@ -427,6 +434,71 @@ fn forwarded_copy(info: &store::MessageInfo) -> wa::Message {
         context.remote_jid = None;
     }
     message
+}
+
+/// Collects a download in memory and reports how far it got, at most
+/// every 100 ms (the UI draws tdesktop's progress ring from it).
+struct ProgressWriter {
+    data: std::io::Cursor<Vec<u8>>,
+    tx: mpsc::Sender<Input>,
+    chat: String,
+    id: String,
+    total: i64,
+    last: Instant,
+}
+
+impl ProgressWriter {
+    fn new(tx: mpsc::Sender<Input>, chat: String, id: String, total: i64) -> Self {
+        let capacity = usize::try_from(total).unwrap_or(0).min(64 << 20);
+        Self {
+            data: std::io::Cursor::new(Vec::with_capacity(capacity)),
+            tx,
+            chat,
+            id,
+            total,
+            last: Instant::now(),
+        }
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        self.data.into_inner()
+    }
+}
+
+impl std::io::Write for ProgressWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.data.write(buf)?;
+        if self.last.elapsed() >= Duration::from_millis(100) {
+            self.last = Instant::now();
+            let _ = self.tx.send(Input::Emit(Event::MediaProgress {
+                chat: self.chat.clone(),
+                id: self.id.clone(),
+                done: self.data.get_ref().len() as i64,
+                total: self.total,
+            }));
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl std::io::Seek for ProgressWriter {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.data.seek(pos)
+    }
+}
+
+impl whatsapp_rust::download::DownloadWriter for ProgressWriter {
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        self.data.get_mut().truncate(len as usize);
+        if self.data.position() > len {
+            self.data.set_position(len);
+        }
+        Ok(())
+    }
 }
 
 /// Performs a queued user action on the server.
@@ -573,6 +645,7 @@ impl Worker {
             in_flight: HashSet::new(),
             attempts: HashMap::new(),
             action_in_flight: None,
+            download_tasks: HashMap::new(),
             action_backoff_until: None,
             pending_reads: BTreeSet::new(),
             connected: false,
@@ -665,6 +738,10 @@ impl Worker {
                 }
                 Input::Downloaded { chat, id, name, error } => {
                     self.downloading.remove(&name);
+                    self.download_tasks.remove(&id);
+                    if error.is_some() {
+                        self.emit(Event::MediaProgress { chat: chat.clone(), id: id.clone(), done: -1, total: 0 });
+                    }
                     match error {
                         None => self.emit(Event::MessagesChanged { chat, ids: vec![id] }),
                         Some(e) => {
@@ -1556,6 +1633,13 @@ impl Worker {
                     self.queue_action(chat, id, Action::Played { sender })?;
                 }
             }
+            Command::CancelDownload { chat, id } => {
+                if let Some((name, task)) = self.download_tasks.remove(&id) {
+                    task.abort();
+                    self.downloading.remove(&name);
+                    self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
+                }
+            }
             Command::Retry { chat, id } => {
                 if self.store.batch(|b| b.requeue_failed(&chat, &id))? {
                     self.attempts.remove(&id);
@@ -1681,12 +1765,19 @@ impl Worker {
                 let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
                 let from_me = info.from_me;
                 let (refresh_chat, refresh_id) = (chat.clone(), id.clone());
-                self.runtime.spawn(async move {
+                let total = meta.size as i64;
+                let progress = {
+                    let (tx, chat, id) = (self.tx.clone(), chat.clone(), id.clone());
+                    move || ProgressWriter::new(tx.clone(), chat.clone(), id.clone(), total)
+                };
+                let task_name = name.clone();
+                let task_id = id.clone();
+                let task = self.runtime.spawn(async move {
                     let result = async {
                         let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
                         let first = {
                             let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
-                            client.download(source, limits).await
+                            client.download_to_writer(source, progress(), limits).await.map(ProgressWriter::into_bytes)
                         };
                         let bytes = match first {
                             Ok(bytes) => bytes,
@@ -1719,7 +1810,11 @@ impl Worker {
                                     raw: message.encode_to_vec(),
                                 });
                                 let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
-                                client.download(source, limits).await.map_err(|e| anyhow!("after re-upload: {e:?}"))?
+                                client
+                                    .download_to_writer(source, progress(), limits)
+                                    .await
+                                    .map(ProgressWriter::into_bytes)
+                                    .map_err(|e| anyhow!("after re-upload: {e:?}"))?
                             }
                             Err(e) => return Err(anyhow!("{e:?}")),
                         };
@@ -1728,6 +1823,7 @@ impl Worker {
                     .await;
                     let _ = tx.send(Input::Downloaded { chat, id, name, error: result.err().map(|e| format!("{e:#}")) });
                 });
+                self.download_tasks.insert(task_id, (task_name, task.abort_handle()));
             }
             Command::Forward { chat, id, to } => {
                 let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;

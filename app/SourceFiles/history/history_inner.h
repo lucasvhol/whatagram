@@ -49,6 +49,9 @@ public:
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
 	// The voice/audio message being played and how far (0..1).
 	void setPlayback(const QString &id, double progress, bool playing);
+	// Download progress of a message's media (done < 0: no longer).
+	void setProgress(const QString &id, int64_t done, int64_t total);
+	[[nodiscard]] bool downloading(const QString &id) const;
 	// Click on a voice note's waveform: (message id, fraction 0..1).
 	[[nodiscard]] rpl::producer<std::pair<QString, double>> seekRequests() const;
 
@@ -176,6 +179,11 @@ private:
 	rpl::event_stream<QString> _mediaClicks;
 	mutable rpl::event_stream<QString> _downloadRequests;
 	mutable std::set<QString> _requested;
+	// Running downloads: message id -> fraction 0..1 (0 until known).
+	std::map<QString, double> _progress;
+	// tdesktop's round download control over media: an arrow to start,
+	// a progress ring with a cross to cancel.
+	void paintDownloadControl(QPainter &p, QRect circle, const QString &id, bool overMedia) const;
 	Fn<QByteArray(const QString &id)> _mediaLoader;
 	QString _playingId;
 	double _playProgress = 0.;
