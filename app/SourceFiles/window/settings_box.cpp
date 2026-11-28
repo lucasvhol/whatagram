@@ -25,6 +25,7 @@
 #include <QtCore/QProcess>
 #include <QtCore/QSettings>
 #include <QtCore/QTimer>
+#include <QtGui/QPainterPath>
 #include <QtGui/QtEvents>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
@@ -36,7 +37,7 @@ QSettings Settings() {
 	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
 }
 
-constexpr auto kScales = std::array{ 100, 125, 150, 200 };
+constexpr auto kScales = std::array{ 100, 125, 150, 175, 200 };
 constexpr auto kSlideDuration = crl::time(240);
 
 rpl::event_stream<> &Changes() {
@@ -57,6 +58,29 @@ void RepaintAll() {
 }
 
 } // namespace
+
+void PaintToggle(QPainter &p, QRectF track, double on) {
+	auto hq = PainterHighQualityEnabler(p);
+	auto color = anim::color(st::windowSubTextFg, st::windowActiveTextFg, on);
+	color.setAlphaF(0.45);
+	p.setPen(Qt::NoPen);
+	p.setBrush(color);
+	p.drawRoundedRect(track, track.height() / 2., track.height() / 2.);
+	const auto knob = 20.;
+	const auto x = track.x() - 2 + (track.width() - knob + 4) * on;
+	p.setBrush(anim::color(st::windowBg, st::windowActiveTextFg, on));
+	p.setPen(QPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, on), 1.5));
+	p.drawEllipse(QRectF(x, track.center().y() - knob / 2., knob, knob));
+}
+
+QString PrivacyValueName(const QString &value) {
+	if (value == u"all"_q) return u"Everybody"_q;
+	if (value == u"contacts"_q) return u"My Contacts"_q;
+	if (value == u"contact_blacklist"_q) return u"My Contacts Except\u2026"_q;
+	if (value == u"none"_q) return u"Nobody"_q;
+	if (value == u"match_last_seen"_q) return u"Same as Last Seen"_q;
+	return value;
+}
 
 bool NotificationPreview() {
 	return Settings().value(u"notifications/preview"_q, true).toBool();
@@ -118,6 +142,52 @@ public:
 	void addDivider() {
 		_entries.push_back({ .type = Type::Divider });
 	}
+	// tdesktop's settings rows: the whole row toggles a switch on its right.
+	void addToggle(const style::icon *icon, const QString &text, Fn<bool()> value, Fn<void(bool)> set, bool enabled = true) {
+		auto entry = Entry{
+			.type = Type::Toggle,
+			.text = text,
+			.icon = icon,
+			.checked = std::move(value),
+			.toggled = std::move(set),
+			.enabled = enabled,
+		};
+		entry.animation = std::make_shared<Ui::Animations::Simple>();
+		_entries.push_back(std::move(entry));
+	}
+	// One of several choices: a radio circle on the left.
+	void addRadio(const QString &text, Fn<bool()> checked, Fn<void()> choose) {
+		auto entry = Entry{ .type = Type::Radio, .text = text, .click = std::move(choose), .checked = std::move(checked) };
+		entry.animation = std::make_shared<Ui::Animations::Simple>();
+		_entries.push_back(std::move(entry));
+	}
+	// An action in the accent color ("Choose from file").
+	void addButton(const style::icon *icon, const QString &text, Fn<void()> click) {
+		_entries.push_back({ .type = Type::Button, .text = text, .icon = icon, .click = std::move(click) });
+	}
+	// Gray explanation under a group of rows.
+	void addDescription(const QString &text) {
+		_entries.push_back({ .type = Type::Description, .text = text });
+	}
+	// tdesktop's discrete slider (interface scale).
+	void addSlider(std::vector<int> values, Fn<int()> current, Fn<void(int)> set) {
+		_entries.push_back({
+			.type = Type::Slider,
+			.values = std::move(values),
+			.sliderValue = std::move(current),
+			.sliderSet = std::move(set),
+		});
+	}
+	struct Tile {
+		QString label;
+		Fn<void(QPainter&, QRect)> paint;
+		Fn<bool()> selected;
+		Fn<void()> choose;
+	};
+	// Previews to pick from (chat backgrounds).
+	void addTiles(std::vector<Tile> tiles) {
+		_entries.push_back({ .type = Type::Tiles, .tiles = std::move(tiles) });
+	}
 	void addFooter(const QString &text) {
 		_entries.push_back({ .type = Type::Footer, .text = text });
 	}
@@ -138,6 +208,18 @@ protected:
 			case Type::Row: entry.height = st::settingsRowHeight; break;
 			case Type::Divider: entry.height = st::infoDividerHeight + 2 * 6; break;
 			case Type::Footer: entry.height = 44; break;
+			case Type::Toggle:
+			case Type::Radio:
+			case Type::Button: entry.height = st::settingsRowHeight; break;
+			case Type::Description: {
+				const auto w = newWidth - padding.left() - padding.right();
+				entry.height = QFontMetrics(st::normalFont->f).boundingRect(
+					QRect(0, 0, std::max(w, 1), 10000),
+					Qt::TextWordWrap,
+					entry.text).height() + 8 + 14;
+			} break;
+			case Type::Slider: entry.height = st::settingsSliderHeight; break;
+			case Type::Tiles: entry.height = st::settingsTileSize + 34; break;
 			case Type::Widgets: {
 				auto x = padding.left() + entry.indent;
 				auto height = 0;
@@ -172,7 +254,11 @@ protected:
 			if (!rect.intersects(e->rect())) {
 				continue;
 			}
-			const auto clickable = (entry.type == Type::Row || entry.type == Type::Cover);
+			const auto clickable = (entry.type == Type::Row)
+				|| (entry.type == Type::Cover)
+				|| (entry.type == Type::Radio)
+				|| (entry.type == Type::Button)
+				|| (entry.type == Type::Toggle && entry.enabled);
 			if (clickable && i == _over) {
 				p.fillRect(rect, st::windowBgOver);
 			}
@@ -221,7 +307,7 @@ protected:
 						entry.top + (entry.height - entry.icon->height()) / 2,
 						width());
 				}
-				const auto left = padding.left() + st::settingsRowTextLeft;
+				const auto left = padding.left() + (entry.icon ? st::settingsRowTextLeft : 0);
 				const auto value = entry.value ? entry.value() : QString();
 				const auto valueWidth = st::normalFont->width(value);
 				p.setFont(st::normalFont);
@@ -238,6 +324,64 @@ protected:
 			case Type::Divider:
 				p.fillRect(0, entry.top + 6, width(), st::infoDividerHeight, st::boxDividerBg);
 				break;
+			case Type::Toggle: {
+				const auto on = entry.animation->value(entry.checked() ? 1. : 0.);
+				auto left = padding.left();
+				if (entry.icon) {
+					entry.icon->paint(p, padding.left() - 2, entry.top + (entry.height - entry.icon->height()) / 2, width());
+					left += st::settingsRowTextLeft;
+				}
+				p.setOpacity(entry.enabled ? 1. : 0.5);
+				p.setFont(st::settingsRowFont);
+				p.setPen(st::windowBoldFg);
+				const auto switchLeft = width() - padding.right() - st::settingsToggleWidth;
+				p.drawText(
+					QRect(left, entry.top, switchLeft - 12 - left, entry.height),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					st::settingsRowFont->elided(entry.text, switchLeft - 12 - left));
+				PaintToggle(p, QRectF(switchLeft, entry.top + (entry.height - 14) / 2., st::settingsToggleWidth, 14), on);
+				p.setOpacity(1.);
+			} break;
+			case Type::Radio: {
+				const auto on = entry.animation->value(entry.checked() ? 1. : 0.);
+				auto hq = PainterHighQualityEnabler(p);
+				const auto r = 9.;
+				const auto c = QPointF(padding.left() + r, entry.top + entry.height / 2.);
+				p.setPen(QPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, on), 2.));
+				p.setBrush(Qt::NoBrush);
+				p.drawEllipse(c, r, r);
+				if (on > 0.) {
+					p.setPen(Qt::NoPen);
+					p.setBrush(st::windowActiveTextFg);
+					p.drawEllipse(c, 5. * on, 5. * on);
+				}
+				p.setFont(st::settingsRowFont);
+				p.setPen(st::windowBoldFg);
+				p.drawText(
+					QRect(padding.left() + 2 * int(r) + 16, entry.top, width(), entry.height),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					entry.text);
+			} break;
+			case Type::Button: {
+				auto left = padding.left();
+				if (entry.icon) {
+					entry.icon->paint(p, padding.left() - 2, entry.top + (entry.height - entry.icon->height()) / 2, width());
+					left += st::settingsRowTextLeft;
+				}
+				p.setFont(st::settingsRowFont);
+				p.setPen(st::windowActiveTextFg);
+				p.drawText(QRect(left, entry.top, width(), entry.height), Qt::AlignVCenter | Qt::AlignLeft, entry.text);
+			} break;
+			case Type::Description: {
+				p.setFont(st::normalFont);
+				p.setPen(st::windowSubTextFg);
+				p.drawText(
+					QRect(padding.left(), entry.top + 8, width() - padding.left() - padding.right(), entry.height - 8),
+					Qt::TextWordWrap,
+					entry.text);
+			} break;
+			case Type::Slider: paintSlider(p, entry); break;
+			case Type::Tiles: paintTiles(p, entry); break;
 			case Type::Footer:
 				p.setFont(st::normalFont);
 				p.setPen(st::windowSubTextFg);
@@ -250,6 +394,22 @@ protected:
 	}
 
 	void mouseMoveEvent(QMouseEvent *e) override {
+		if (_sliding >= 0) {
+			slideTo(_sliding, e->pos().x());
+			return;
+		}
+		if (tileAt(e->pos()).first >= 0) {
+			setCursor(style::cur_pointer);
+			if (_over != -1) {
+				_over = -1;
+				update();
+			}
+			return;
+		}
+		if (sliderAt(e->pos()) >= 0) {
+			setCursor(style::cur_pointer);
+			return;
+		}
 		const auto over = entryAt(e->pos());
 		if (_over != over) {
 			_over = over;
@@ -264,8 +424,20 @@ protected:
 	}
 
 	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		if (const auto slider = sliderAt(e->pos()); slider >= 0) {
+			_sliding = slider;
+			slideTo(slider, e->pos().x());
+			return;
+		}
+		if (const auto [entry, tile] = tileAt(e->pos()); entry >= 0) {
+			_pressedTile = { entry, tile };
+			return;
+		}
 		const auto index = entryAt(e->pos());
-		if (index < 0 || e->button() != Qt::LeftButton) {
+		if (index < 0) {
 			return;
 		}
 		const auto &entry = _entries[index];
@@ -279,14 +451,40 @@ protected:
 	}
 
 	void mouseReleaseEvent(QMouseEvent *e) override {
+		if (std::exchange(_sliding, -1) >= 0) {
+			return;
+		}
+		if (const auto pressed = std::exchange(_pressedTile, { -1, -1 }); pressed.first >= 0) {
+			if (tileAt(e->pos()) == pressed) {
+				const auto choose = _entries[pressed.first].tiles[pressed.second].choose;
+				QTimer::singleShot(0, this, [=] { choose(); update(); });
+			}
+			return;
+		}
 		if (_ripple) {
 			_ripple->lastStop();
 		}
 		const auto pressed = std::exchange(_pressed, -1);
 		if (pressed >= 0 && pressed == entryAt(e->pos())) {
+			auto &entry = _entries[pressed];
+			if (entry.type == Type::Toggle) {
+				const auto on = !entry.checked();
+				entry.animation->start([=] { update(); }, on ? 0. : 1., on ? 1. : 0., 150);
+				entry.toggled(on);
+				return;
+			} else if (entry.type == Type::Radio) {
+				for (auto &other : _entries) {
+					if (other.type == Type::Radio && other.checked() && &other != &entry) {
+						other.animation->start([=] { update(); }, 1., 0., 150);
+					}
+				}
+				entry.animation->start([=] { update(); }, 0., 1., 150);
+			}
 			// After the release finishes: the callback may replace us.
-			const auto click = _entries[pressed].click;
-			QTimer::singleShot(0, this, [=] { click(); });
+			const auto click = entry.click;
+			if (click) {
+				QTimer::singleShot(0, this, [=] { click(); update(); });
+			}
 		}
 	}
 
@@ -298,6 +496,12 @@ private:
 		Widgets,
 		Divider,
 		Footer,
+		Toggle,
+		Radio,
+		Button,
+		Description,
+		Slider,
+		Tiles,
 	};
 	struct Entry {
 		Type type = Type::Row;
@@ -310,14 +514,135 @@ private:
 		int indent = 0;
 		int top = 0;
 		int height = 0;
+		Fn<bool()> checked;
+		Fn<void(bool)> toggled;
+		bool enabled = true;
+		std::shared_ptr<Ui::Animations::Simple> animation;
+		std::vector<int> values;
+		Fn<int()> sliderValue;
+		Fn<void(int)> sliderSet;
+		std::vector<Tile> tiles;
 	};
+
+	[[nodiscard]] QRect sliderTrack(const Entry &entry) const {
+		const auto &padding = st::settingsPadding;
+		return QRect(padding.left() + 6, entry.top + st::settingsSliderHeight - 22, width() - padding.left() - padding.right() - 12, 4);
+	}
+	[[nodiscard]] int sliderAt(QPoint point) const {
+		for (auto i = 0; i != int(_entries.size()); ++i) {
+			const auto &entry = _entries[i];
+			if (entry.type == Type::Slider
+				&& sliderTrack(entry).adjusted(-10, -14, 10, 14).contains(point)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+	void slideTo(int index, int x) {
+		const auto &entry = _entries[index];
+		const auto track = sliderTrack(entry);
+		const auto count = int(entry.values.size());
+		if (count < 2) {
+			return;
+		}
+		const auto step = track.width() / double(count - 1);
+		const auto k = std::clamp(int(std::round((x - track.x()) / step)), 0, count - 1);
+		if (entry.sliderValue() != entry.values[k]) {
+			entry.sliderSet(entry.values[k]);
+			update();
+		}
+	}
+	void paintSlider(QPainter &p, const Entry &entry) {
+		const auto track = sliderTrack(entry);
+		const auto count = int(entry.values.size());
+		const auto current = entry.sliderValue();
+		auto index = 0;
+		for (auto k = 0; k != count; ++k) {
+			if (entry.values[k] == current) {
+				index = k;
+			}
+		}
+		const auto step = (count > 1) ? track.width() / double(count - 1) : 0.;
+		const auto x = track.x() + step * index;
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowBgOver);
+		p.drawRoundedRect(track, 2, 2);
+		p.setBrush(st::windowActiveTextFg);
+		p.drawRoundedRect(QRectF(track.x(), track.y(), x - track.x(), track.height()), 2, 2);
+		p.setFont(st::normalFont);
+		for (auto k = 0; k != count; ++k) {
+			const auto cx = track.x() + step * k;
+			p.setPen(Qt::NoPen);
+			p.setBrush(k <= index ? st::windowActiveTextFg : st::windowBgOver);
+			p.drawEllipse(QPointF(cx, track.center().y() + 0.5), 4., 4.);
+			const auto label = u"%1%"_q.arg(entry.values[k]);
+			const auto w = st::normalFont->width(label);
+			p.setPen(k == index ? st::windowActiveTextFg : st::windowSubTextFg);
+			const auto lx = std::clamp(int(cx - w / 2.), 0, width() - w);
+			p.drawText(lx, track.y() - 14, label);
+		}
+		p.setPen(QPen(st::windowActiveTextFg, 2.));
+		p.setBrush(st::windowBg);
+		p.drawEllipse(QPointF(x, track.center().y() + 0.5), 8., 8.);
+	}
+	[[nodiscard]] QRect tileRect(const Entry &entry, int k) const {
+		const auto &padding = st::settingsPadding;
+		const auto count = int(entry.tiles.size());
+		const auto size = st::settingsTileSize;
+		const auto gap = std::max((width() - padding.left() - padding.right() - count * size) / std::max(count - 1, 1), 8);
+		return QRect(padding.left() + k * (size + gap), entry.top + 6, size, size);
+	}
+	[[nodiscard]] std::pair<int, int> tileAt(QPoint point) const {
+		for (auto i = 0; i != int(_entries.size()); ++i) {
+			const auto &entry = _entries[i];
+			if (entry.type != Type::Tiles) {
+				continue;
+			}
+			for (auto k = 0; k != int(entry.tiles.size()); ++k) {
+				if (tileRect(entry, k).contains(point)) {
+					return { i, k };
+				}
+			}
+		}
+		return { -1, -1 };
+	}
+	void paintTiles(QPainter &p, const Entry &entry) {
+		auto hq = PainterHighQualityEnabler(p);
+		for (auto k = 0; k != int(entry.tiles.size()); ++k) {
+			const auto &tile = entry.tiles[k];
+			const auto r = tileRect(entry, k);
+			auto path = QPainterPath();
+			path.addRoundedRect(QRectF(r), 8, 8);
+			p.save();
+			p.setClipPath(path);
+			tile.paint(p, r);
+			p.restore();
+			if (tile.selected()) {
+				// tdesktop marks the chosen background with an accent ring.
+				p.setPen(QPen(st::windowActiveTextFg, 3.));
+				p.setBrush(Qt::NoBrush);
+				p.drawRoundedRect(QRectF(r).adjusted(1.5, 1.5, -1.5, -1.5), 7, 7);
+			} else {
+				p.setPen(QPen(st::shadowFg, 1.));
+				p.setBrush(Qt::NoBrush);
+				p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+			}
+			p.setFont(st::normalFont);
+			p.setPen(tile.selected() ? st::windowActiveTextFg : st::windowSubTextFg);
+			p.drawText(QRect(r.x() - 10, r.bottom() + 6, r.width() + 20, st::normalFont->height), Qt::AlignHCenter, tile.label);
+		}
+	}
 
 	[[nodiscard]] int entryAt(QPoint point) const {
 		for (auto i = 0; i != int(_entries.size()); ++i) {
 			const auto &entry = _entries[i];
-			if ((entry.type == Type::Row || entry.type == Type::Cover)
-				&& point.y() >= entry.top
-				&& point.y() < entry.top + entry.height) {
+			const auto clickable = (entry.type == Type::Row)
+				|| (entry.type == Type::Cover)
+				|| (entry.type == Type::Radio)
+				|| (entry.type == Type::Button)
+				|| (entry.type == Type::Toggle && entry.enabled);
+			if (clickable && point.y() >= entry.top && point.y() < entry.top + entry.height) {
 				return i;
 			}
 		}
@@ -330,6 +655,8 @@ private:
 	int _rippleIndex = -1;
 	int _over = -1;
 	int _pressed = -1;
+	int _sliding = -1;
+	std::pair<int, int> _pressedTile = { -1, -1 };
 };
 
 SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, SettingsCallbacks callbacks)
@@ -342,7 +669,17 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 , _scaleGroup(std::make_shared<Ui::RadiobuttonGroup>(SavedScale() ? SavedScale() : 100))
 , _backgroundGroup(std::make_shared<Ui::RadiobuttonGroup>(int(Background::CurrentMode()))) {
 	_scaleAtStart = _scaleGroup->current();
-	_back->setClickedCallback([=] { showPage(Page::Main, false); });
+	_back->setClickedCallback([=] { showPage(parentPage(), false); });
+	_core->privacy() | rpl::on_next([=](std::map<QString, QString> values) {
+		const auto timer = _privacy[u"timer"_q];
+		_privacy = std::move(values);
+		if (!timer.isEmpty()) {
+			_privacy[u"timer"_q] = timer;
+		}
+		if (_content) {
+			_content->update();
+		}
+	}, lifetime());
 	_close->setClickedCallback([=] { close(); });
 	_scaleGroup->setChangedCallback([=](int scale) {
 		auto settings = Settings();
@@ -405,6 +742,8 @@ QString SettingsBox::PageTitle(Page page) {
 	case Page::Chats: return u"Chat Settings"_q;
 	case Page::Data: return u"Data and Storage"_q;
 	case Page::Appearance: return u"Appearance"_q;
+	case Page::Privacy: return u"Privacy and Security"_q;
+	case Page::PrivacyChoice: return QString();
 	}
 	return QString();
 }
@@ -412,12 +751,6 @@ QString SettingsBox::PageTitle(Page page) {
 object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 	auto result = object_ptr<SettingsPage>(_scroll.data());
 	const auto raw = result.data();
-	const auto checkbox = [&](const QString &text, bool checked, Fn<void(bool)> changed) {
-		const auto box = Ui::CreateChild<Ui::Checkbox>(raw, text, checked);
-		box->checkedChanges() | rpl::on_next([=](bool on) { changed(on); }, box->lifetime());
-		raw->addWidgets({ box });
-		return box;
-	};
 	switch (page) {
 	case Page::Main: {
 		raw->addCover([=] { return _profile; }, [=] { closeAnd(_callbacks.showProfile); });
@@ -426,7 +759,8 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			showPage(Page::Notifications, true);
 		});
 		raw->addRow(&st::settingsIconPrivacy, u"Privacy and Security"_q, nullptr, [=] {
-			closeAnd(_callbacks.showPrivacy);
+			_core->fetchPrivacy();
+			showPage(Page::Privacy, true);
 		});
 		raw->addRow(&st::settingsIconChats, u"Chat Settings"_q, nullptr, [=] {
 			showPage(Page::Chats, true);
@@ -444,106 +778,230 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			closeAnd(_callbacks.showShortcuts);
 		});
 		if (_callbacks.hasTray && _callbacks.hasTray()) {
-			raw->addHeader(u"General"_q);
-			checkbox(u"Launch when Windows starts"_q, Tray::AutostartEnabled(), [](bool on) {
+			raw->addToggle(&st::settingsIconLaunch, u"Launch when Windows starts"_q, [] {
+				return Tray::AutostartEnabled();
+			}, [](bool on) {
 				Tray::SetAutostart(on);
 			});
 		}
 		raw->addFooter(u"Telezap "_q + QCoreApplication::applicationVersion());
 	} break;
 	case Page::Notifications: {
-		raw->addHeader(u"Notifications"_q);
-		const auto popups = checkbox(
-			u"Telegram-style popups (off: Windows notifications)"_q,
-			!_callbacks.nativeNotifications(),
-			[=](bool telegram) { _callbacks.setNativeNotifications(!telegram); });
-		if (!_callbacks.hasTray || !_callbacks.hasTray()) {
-			popups->setDisabled(true);
-		}
-		checkbox(u"Show message text in notifications"_q, NotificationPreview(), [](bool on) {
+		raw->addHeader(u"Notifications for chats"_q);
+		const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();
+		raw->addToggle(nullptr, u"Telezap's own popups"_q, [=] {
+			return !_callbacks.nativeNotifications();
+		}, [=](bool telegram) {
+			_callbacks.setNativeNotifications(!telegram);
+		}, hasTray);
+		raw->addToggle(nullptr, u"Show message preview"_q, [] {
+			return NotificationPreview();
+		}, [](bool on) {
 			auto settings = Settings();
 			settings.setValue(u"notifications/preview"_q, on);
 		});
+		raw->addDescription(u"Popups appear in the corner of the screen, as in Telegram. Off: Windows' own notifications are used."_q);
+		raw->addDivider();
 		raw->addHeader(u"Sounds"_q);
-		checkbox(u"Play a sound for new messages"_q, NotificationSound(), [](bool on) {
+		raw->addToggle(nullptr, u"Play sound for new messages"_q, [] {
+			return NotificationSound();
+		}, [](bool on) {
 			SetBool(u"notifications/sound"_q, on);
 		});
 	} break;
 	case Page::Chats: {
 		raw->addHeader(u"Sending"_q);
-		checkbox(u"Send with Enter (off: Ctrl+Enter; Enter adds a line)"_q, SendWithEnter(), [](bool on) {
-			SetBool(u"chats/send_enter"_q, on);
+		raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
+			SetBool(u"chats/send_enter"_q, true);
 		});
-		checkbox(u"Show “typing…” to others while I type"_q, SendTypingStatus(), [](bool on) {
+		raw->addRadio(u"Send with Ctrl+Enter"_q, [] { return !SendWithEnter(); }, [] {
+			SetBool(u"chats/send_enter"_q, false);
+		});
+		raw->addDivider();
+		raw->addHeader(u"Privacy in chats"_q);
+		raw->addToggle(nullptr, u"Show when I'm typing"_q, [] {
+			return SendTypingStatus();
+		}, [](bool on) {
 			SetBool(u"chats/send_typing"_q, on);
 		});
-		raw->addHeader(u"Link previews"_q);
-		checkbox(u"Make link previews (fetches the page from this computer)"_q, LinkPreviewsEnabled(), [](bool on) {
+		raw->addToggle(nullptr, u"Link previews"_q, [] {
+			return LinkPreviewsEnabled();
+		}, [](bool on) {
 			SetLinkPreviewsEnabled(on);
 		});
+		raw->addDescription(u"Making a link preview fetches the page from this computer, which shows your IP address to that site."_q);
 	} break;
 	case Page::Data: {
 		using Download = AutoDownload::Type;
 		for (const auto group : { false, true }) {
-			raw->addHeader(group ? u"Auto-download in groups"_q : u"Auto-download in private chats"_q);
-			auto boxes = std::vector<QWidget*>();
-			for (const auto &[type, label] : {
-					std::pair{ Download::Photos, u"Photos"_q },
-					std::pair{ Download::Voice, u"Voice"_q },
-					std::pair{ Download::Videos, u"Videos"_q },
-					std::pair{ Download::Files, u"Files"_q } }) {
-				const auto box = Ui::CreateChild<Ui::Checkbox>(raw, label, AutoDownload::Enabled(type, group));
-				box->checkedChanges() | rpl::on_next([=, type = type](bool on) {
-					AutoDownload::SetEnabled(type, group, on);
-				}, box->lifetime());
-				boxes.push_back(box);
+			if (group) {
+				raw->addDivider();
 			}
-			raw->addWidgets(boxes, st::settingsDownloadWidth);
+			raw->addHeader(group ? u"Automatic download in groups"_q : u"Automatic download in private chats"_q);
+			for (const auto &[type, label, icon] : {
+					std::tuple{ Download::Photos, u"Photos"_q, &st::settingsIconPhotos },
+					std::tuple{ Download::Voice, u"Voice messages"_q, &st::settingsIconVoice },
+					std::tuple{ Download::Videos, u"Videos"_q, &st::settingsIconVideos },
+					std::tuple{ Download::Files, u"Files"_q, &st::settingsIconFiles } }) {
+				raw->addToggle(icon, label, [=, type = type] {
+					return AutoDownload::Enabled(type, group);
+				}, [=, type = type](bool on) {
+					AutoDownload::SetEnabled(type, group, on);
+				});
+			}
 		}
-		raw->addFooter(u"Videos and files download automatically up to 16 MB."_q);
+		raw->addDescription(u"Videos and files download automatically up to 16 MB."_q);
+	} break;
+	case Page::Privacy: {
+		// tdesktop's Privacy and Security: each row shows its value and
+		// opens its options.
+		const auto value = [=](const QString &category) {
+			return [=]() -> QString {
+				const auto i = _privacy.find(category);
+				if (category == u"timer"_q) {
+					return (i == _privacy.end()) ? QString() : Ui::Telezap::TtlText(i->second.toInt());
+				} else if (i == _privacy.end()) {
+					return u"\u2026"_q;
+				} else if (category == u"readreceipts"_q) {
+					return (i->second == u"all"_q) ? u"On"_q : u"Off"_q;
+				}
+				return PrivacyValueName(i->second);
+			};
+		};
+		const auto open = [=](const QString &category) {
+			return [=] {
+				_privacyCategory = category;
+				showPage(Page::PrivacyChoice, true);
+			};
+		};
+		raw->addHeader(u"Privacy"_q);
+		for (const auto &[category, title] : {
+				std::pair{ u"last"_q, u"Last Seen"_q },
+				std::pair{ u"online"_q, u"Online"_q },
+				std::pair{ u"profile"_q, u"Profile Photo"_q },
+				std::pair{ u"status"_q, u"About"_q },
+				std::pair{ u"groupadd"_q, u"Groups"_q },
+				std::pair{ u"readreceipts"_q, u"Read Receipts"_q } }) {
+			raw->addRow(nullptr, title, value(category), open(category));
+		}
+		raw->addDivider();
+		raw->addHeader(u"Messages"_q);
+		raw->addRow(nullptr, u"Default Message Timer"_q, value(u"timer"_q), open(u"timer"_q));
+		raw->addDivider();
+		raw->addRow(&st::settingsIconBlocked, u"Blocked Users"_q, [=] {
+			const auto count = _core->blocklist().size();
+			return count ? QString::number(count) : u"None"_q;
+		}, [=] {
+			closeAnd(_callbacks.showBlocked);
+		});
+	} break;
+	case Page::PrivacyChoice: {
+		const auto category = _privacyCategory;
+		const auto current = [=] {
+			const auto i = _privacy.find(category);
+			return (i == _privacy.end()) ? QString() : i->second;
+		};
+		const auto choose = [=](const QString &value) {
+			return [=] {
+				if (category == u"timer"_q) {
+					_core->setDefaultTimer(value.toInt());
+				} else {
+					_core->setPrivacy(category, value);
+				}
+				_privacy[category] = value;
+				QTimer::singleShot(180, this, [=] { showPage(Page::Privacy, false); });
+			};
+		};
+		auto options = std::vector<std::pair<QString, QString>>();
+		auto header = QString();
+		auto about = QString();
+		if (category == u"timer"_q) {
+			header = u"Default message timer"_q;
+			for (const auto secs : { 0, 86400, 7 * 86400, 90 * 86400 }) {
+				options.push_back({ QString::number(secs), Ui::Telezap::TtlText(secs) });
+			}
+			about = u"New chats you start will have disappearing messages on, for this long."_q;
+		} else if (category == u"online"_q) {
+			header = u"Who can see when I'm online"_q;
+			options = { { u"all"_q, u"Everybody"_q }, { u"match_last_seen"_q, u"Same as Last Seen"_q } };
+		} else if (category == u"readreceipts"_q) {
+			header = u"Read receipts"_q;
+			options = { { u"all"_q, u"On"_q }, { u"none"_q, u"Off"_q } };
+			about = u"Off: you won't send or receive read receipts. They are always sent in groups."_q;
+		} else {
+			header = (category == u"last"_q)
+				? u"Who can see my last seen"_q
+				: (category == u"profile"_q)
+				? u"Who can see my profile photo"_q
+				: (category == u"status"_q)
+				? u"Who can see my About"_q
+				: u"Who can add me to groups"_q;
+			options = { { u"all"_q, u"Everybody"_q }, { u"contacts"_q, u"My Contacts"_q } };
+			if (category != u"groupadd"_q) {
+				options.push_back({ u"none"_q, u"Nobody"_q });
+			}
+		}
+		raw->addHeader(header);
+		for (const auto &[value, text] : options) {
+			raw->addRadio(text, [=, value = value] { return current() == value; }, choose(value));
+		}
+		if (!about.isEmpty()) {
+			raw->addDescription(about);
+		}
 	} break;
 	case Page::Appearance: {
-		raw->addHeader(u"Theme"_q);
-		checkbox(u"Night mode"_q, Theme::NightMode(), [=](bool night) {
-			Theme::SetNightMode(night);
-			update();
-		});
-		raw->addHeader(u"Chat background"_q);
-		auto radios = std::vector<QWidget*>();
-		for (const auto &[mode, label] : {
-				std::pair{ Background::Mode::Gradient, u"Gradient"_q },
-				std::pair{ Background::Mode::Plain, u"Plain"_q },
-				std::pair{ Background::Mode::Image, u"Image"_q } }) {
-			radios.push_back(Ui::CreateChild<Ui::Radiobutton>(raw, _backgroundGroup, int(mode), label));
-		}
-		raw->addWidgets(radios, st::settingsRadioWidth);
-		const auto choose = Ui::CreateChild<Ui::RoundButton>(raw, rpl::single(u"Choose image…"_q), st::defaultLightButton);
-		choose->setClickedCallback([=] {
-			_backgroundGroup->setValue(int(Background::Mode::Image));
-			QTimer::singleShot(0, this, [=] {
-				const auto path = QFileDialog::getOpenFileName(
-					this,
-					u"Choose a background image"_q,
-					QString(),
-					u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
-				if (!path.isEmpty() && Background::SetImage(path)) {
-					RepaintAll();
-				}
-				_backgroundGroup->setValue(int(Background::CurrentMode()));
+		raw->addToggle(&st::settingsIconNight, u"Night Mode"_q, [] {
+			return Theme::NightMode();
+		}, [=](bool night) {
+			// After the switch has moved (the palette changes everything).
+			QTimer::singleShot(160, this, [=] {
+				Theme::SetNightMode(night);
+				update();
 			});
 		});
-		// Light buttons: the text, not the background, lines up.
-		raw->addWidgets({ choose }, 0, -(choose->width() - st::defaultLightButton.style.font->width(u"Choose image…"_q)) / 2);
-		raw->addHeader(u"Interface scale"_q);
-		auto scales = std::vector<QWidget*>();
-		for (const auto scale : kScales) {
-			scales.push_back(Ui::CreateChild<Ui::Radiobutton>(raw, _scaleGroup, scale, u"%1%"_q.arg(scale)));
-		}
-		raw->addWidgets(scales, st::settingsRadioWidth);
+		raw->addDivider();
+		raw->addHeader(u"Chat Background"_q);
+		const auto tile = [=](Background::Mode mode, const QString &label) {
+			return SettingsPage::Tile{
+				.label = label,
+				.paint = [=](QPainter &p, QRect r) {
+					Background::PaintPreview(p, r, mode);
+					if (mode == Background::Mode::Image && !Background::HasImage()) {
+						const auto &icon = st::settingsIconPhotos;
+						icon.paint(p, r.x() + (r.width() - icon.width()) / 2, r.y() + (r.height() - icon.height()) / 2, r.right());
+					}
+				},
+				.selected = [=] { return Background::CurrentMode() == mode; },
+				.choose = [=] { _backgroundGroup->setValue(int(mode)); },
+			};
+		};
+		raw->addTiles({
+			tile(Background::Mode::Gradient, u"Gradient"_q),
+			tile(Background::Mode::Plain, u"Plain"_q),
+			tile(Background::Mode::Image, Background::HasImage() ? u"Your image"_q : u"Image"_q),
+		});
+		raw->addButton(&st::settingsIconChooseImage, u"Choose from File"_q, [=] {
+			const auto path = QFileDialog::getOpenFileName(
+				this,
+				u"Choose a background image"_q,
+				QString(),
+				u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
+			if (!path.isEmpty() && Background::SetImage(path)) {
+				RepaintAll();
+			}
+			_backgroundGroup->setValue(int(Background::CurrentMode()));
+		});
+		raw->addDivider();
+		raw->addHeader(u"Interface Scale"_q);
+		raw->addSlider(std::vector<int>(kScales.begin(), kScales.end()), [=] {
+			return _scaleGroup->current();
+		}, [=](int scale) {
+			_scaleGroup->setValue(scale);
+		});
 		if (_scaleGroup->current() != _scaleAtStart) {
-			const auto restart = Ui::CreateChild<Ui::RoundButton>(raw, rpl::single(u"Restart now to apply"_q), st::defaultLightButton);
-			restart->setClickedCallback([=] { this->restart(); });
-			raw->addWidgets({ restart }, 0, -(restart->width() - st::defaultLightButton.style.font->width(u"Restart now to apply"_q)) / 2);
+			raw->addButton(&st::settingsIconRestart, u"Restart Now to Apply"_q, [=] { this->restart(); });
+		} else {
+			raw->addDescription(u"Takes effect after a restart."_q);
 		}
 	} break;
 	}
@@ -598,8 +1056,29 @@ void SettingsBox::showPage(Page page, bool forward) {
 	}, 0., 1., kSlideDuration, anim::easeOutCirc);
 }
 
+SettingsBox::Page SettingsBox::parentPage() const {
+	return (_page == Page::PrivacyChoice) ? Page::Privacy : Page::Main;
+}
+
+QString SettingsBox::pageTitle() const {
+	if (_page != Page::PrivacyChoice) {
+		return PageTitle(_page);
+	}
+	const auto &c = _privacyCategory;
+	return (c == u"last"_q) ? u"Last Seen"_q
+		: (c == u"online"_q) ? u"Online"_q
+		: (c == u"profile"_q) ? u"Profile Photo"_q
+		: (c == u"status"_q) ? u"About"_q
+		: (c == u"groupadd"_q) ? u"Groups"_q
+		: (c == u"readreceipts"_q) ? u"Read Receipts"_q
+		: u"Default Message Timer"_q;
+}
+
 void SettingsBox::debugPage(int page) {
-	showPage(Page(std::clamp(page, 0, 4)), true);
+	if (page == 5) {
+		_core->fetchPrivacy();
+	}
+	showPage(Page(std::clamp(page, 0, 5)), true);
 }
 
 void SettingsBox::layout() {
@@ -637,7 +1116,7 @@ void SettingsBox::paintEvent(QPaintEvent *e) {
 	p.drawText(
 		titleLeft,
 		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		PageTitle(_page));
+		pageTitle());
 	if (_slide.animating()) {
 		// tdesktop's section slide: the new page comes in from one side
 		// over the old one, which moves a third and fades.
@@ -685,12 +1164,12 @@ void SettingsBox::mousePressEvent(QMouseEvent *e) {
 void SettingsBox::keyPressEvent(QKeyEvent *e) {
 	if (e->key() == Qt::Key_Escape) {
 		if (_page != Page::Main) {
-			showPage(Page::Main, false);
+			showPage(parentPage(), false);
 		} else {
 			close();
 		}
 	} else if (e->key() == Qt::Key_Backspace && _page != Page::Main) {
-		showPage(Page::Main, false);
+		showPage(parentPage(), false);
 	}
 }
 

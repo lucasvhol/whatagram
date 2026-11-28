@@ -6,7 +6,9 @@
 #include "styles/style_telezap.h"
 #include "styles/palette.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QSettings>
 #include <QtGui/QImageReader>
 #include <QtGui/QPainter>
@@ -128,6 +130,51 @@ bool SetImage(const QString &path) {
 	}
 	SetMode(Mode::Image);
 	return true;
+}
+
+bool HasImage() {
+	return QFile::exists(ImagePath());
+}
+
+void PaintPreview(QPainter &p, QRect rect, Mode mode) {
+	if (mode == Mode::Plain) {
+		p.fillRect(rect, st::historyBg);
+		return;
+	}
+	if (mode == Mode::Image) {
+		static auto preview = QImage();
+		static auto previewFor = QDateTime();
+		const auto info = QFileInfo(ImagePath());
+		if (!info.exists()) {
+			p.fillRect(rect, st::windowBgOver);
+			return;
+		}
+		if (preview.isNull() || previewFor != info.lastModified()) {
+			auto reader = QImageReader(ImagePath());
+			reader.setAutoTransform(true);
+			preview = reader.read().scaled(rect.size() * 2, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+			previewFor = info.lastModified();
+		}
+		const auto scaled = preview.scaled(rect.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+		p.drawImage(rect, scaled, QRect(
+			(scaled.width() - rect.width()) / 2,
+			(scaled.height() - rect.height()) / 2,
+			rect.width(),
+			rect.height()));
+		return;
+	}
+	const auto night = Theme::NightMode();
+	auto gradient = QLinearGradient(rect.topLeft(), rect.bottomRight());
+	if (night) {
+		gradient.setColorAt(0., QColor(0x0f, 0x1b, 0x27));
+		gradient.setColorAt(0.5, QColor(0x13, 0x23, 0x30));
+		gradient.setColorAt(1., QColor(0x0e, 0x1a, 0x24));
+	} else {
+		gradient.setColorAt(0., QColor(0xd8, 0xe7, 0xd0));
+		gradient.setColorAt(0.5, QColor(0xc4, 0xdc, 0xcf));
+		gradient.setColorAt(1., QColor(0xd2, 0xe1, 0xe8));
+	}
+	p.fillRect(rect, gradient);
 }
 
 void Paint(QPainter &p, QRect viewport, QRect clip) {

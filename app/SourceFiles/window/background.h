@@ -28,4 +28,9 @@ bool SetImage(const QString &path);
 // pass the visible area as `viewport`.
 void Paint(QPainter &p, QRect viewport, QRect clip);
 
+// A small preview of one mode (the settings' background tiles); an
+// image not chosen yet shows as empty.
+void PaintPreview(QPainter &p, QRect rect, Mode mode);
+[[nodiscard]] bool HasImage();
+
 } // namespace Window::Background

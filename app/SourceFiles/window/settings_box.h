@@ -45,6 +45,9 @@ struct SettingsCallbacks {
 // Fires when one of the above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();
 
+// tdesktop's on/off switch, drawn in `track` (`on` 0..1, animated).
+void PaintToggle(QPainter &p, QRectF track, double on);
+
 class SettingsPage;
 
 class SettingsBox final : public Ui::RpWidget {
@@ -67,7 +70,13 @@ private:
 		Chats,
 		Data,
 		Appearance,
+		Privacy,
+		PrivacyChoice, // one setting's options (_privacyCategory)
 	};
+	[[nodiscard]] Page parentPage() const;
+	[[nodiscard]] QString pageTitle() const;
+	QString _privacyCategory;
+	std::map<QString, QString> _privacy;
 	[[nodiscard]] QRect panelRect() const;
 	[[nodiscard]] int panelHeight() const;
 	[[nodiscard]] static QString PageTitle(Page page);

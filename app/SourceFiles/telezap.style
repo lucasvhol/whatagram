@@ -695,6 +695,18 @@ settingsIconChats: icon {{ "settings/chat", menuIconFg }};
 settingsIconData: icon {{ "settings/download", menuIconFg }};
 settingsIconAppearance: icon {{ "settings/palette", menuIconFg }};
 settingsIconShortcuts: icon {{ "settings/arrows", menuIconFg }};
+settingsIconLaunch: icon {{ "settings/settings", menuIconFg }};
+settingsIconBlocked: icon {{ "settings/blocked", menuIconFg }};
+settingsIconNight: icon {{ "settings/night", menuIconFg }};
+settingsIconChooseImage: icon {{ "settings/photo", windowActiveTextFg }};
+settingsIconRestart: icon {{ "settings/reload", windowActiveTextFg }};
+settingsIconPhotos: icon {{ "settings/photo", menuIconFg }};
+settingsIconVoice: icon {{ "menu/read_audio", menuIconFg }};
+settingsIconVideos: icon {{ "settings/video_calls", menuIconFg }};
+settingsIconFiles: icon {{ "menu/file", menuIconFg }};
+settingsToggleWidth: 34px;
+settingsSliderHeight: 64px;
+settingsTileSize: 112px;
 dialogsMenu: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 54px;
