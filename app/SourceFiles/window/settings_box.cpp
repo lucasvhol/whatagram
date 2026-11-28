@@ -6,6 +6,7 @@
 #include "window/tray.h"
 #include "window/background.h"
 #include "window/auto_download.h"
+#include "window/link_preview.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
@@ -50,6 +51,7 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 , _chooseImage(this, rpl::single(u"Choose image…"_q), st::defaultLightButton)
 , _telegramStyle(this, u"Telegram-style popups (off: Windows notifications)"_q, !_callbacks.nativeNotifications())
 , _preview(this, u"Show message text in notifications"_q, NotificationPreview())
+, _linkPreviews(this, u"Make link previews (fetches the page from this computer)"_q, LinkPreviewsEnabled())
 , _done(this, rpl::single(u"Done"_q), st::defaultActiveButton) {
 	_scaleAtStart = _scaleGroup->current();
 	for (const auto scale : kScales) {
@@ -142,6 +144,9 @@ SettingsBox::SettingsBox(QWidget *parent, SettingsCallbacks callbacks)
 	_telegramStyle->checkedChanges() | rpl::on_next([=](bool telegram) {
 		_callbacks.setNativeNotifications(!telegram);
 	}, lifetime());
+	_linkPreviews->checkedChanges() | rpl::on_next([](bool on) {
+		SetLinkPreviewsEnabled(on);
+	}, lifetime());
 	_preview->checkedChanges() | rpl::on_next([](bool on) {
 		auto settings = Settings();
 		settings.setValue(u"notifications/preview"_q, on);
@@ -217,6 +222,10 @@ void SettingsBox::layout() {
 	y += _telegramStyle->heightNoMargins() + rowSkip;
 	placed.push_back({ _preview.data(), { padding.left(), y } });
 	y += _preview->heightNoMargins() + rowSkip;
+	_sections.push_back({ u"Privacy"_q, y });
+	y += st::settingsSectionHeight;
+	placed.push_back({ _linkPreviews.data(), { padding.left(), y } });
+	y += _linkPreviews->heightNoMargins() + rowSkip;
 	if (_autostart) {
 		_sections.push_back({ u"General"_q, y });
 		y += st::settingsSectionHeight;
@@ -244,7 +253,7 @@ void SettingsBox::layout() {
 }
 
 void SettingsBox::resizeEvent(QResizeEvent *e) {
-	for (const auto &box : { _night.data(), _telegramStyle.data(), _preview.data() }) {
+	for (const auto &box : { _night.data(), _telegramStyle.data(), _preview.data(), _linkPreviews.data() }) {
 		box->resizeToNaturalWidth(st::settingsWidth - st::settingsPadding.left() - st::settingsPadding.right());
 	}
 	if (_autostart) {

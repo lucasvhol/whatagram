@@ -77,6 +77,35 @@ pub struct Card {
     pub thumbnail: Vec<u8>,
 }
 
+/// A link preview carried by a text message (WhatsApp sends the page's
+/// title, description and a small image along with the text).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LinkPreview {
+    pub url: String,
+    pub title: String,
+    pub description: String,
+    pub thumbnail: Vec<u8>,
+}
+
+/// The link preview of a stored text message, if it has one.
+pub fn link_preview(raw: &[u8]) -> Option<LinkPreview> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    let message = wa::Message::decode_from_slice(raw).ok()?;
+    let text = message.get_base_message().extended_text_message.as_option()?;
+    let title = text.title.clone().unwrap_or_default();
+    let description = text.description.clone().unwrap_or_default();
+    if title.trim().is_empty() && description.trim().is_empty() {
+        return None;
+    }
+    Some(LinkPreview {
+        url: text.matched_text.clone().unwrap_or_default(),
+        title,
+        description,
+        thumbnail: text.jpeg_thumbnail.clone().unwrap_or_default(),
+    })
+}
+
 /// The card of a stored location / contact message.
 pub fn card(raw: &[u8]) -> Option<Card> {
     use whatsapp_rust::waproto::buffa::Message as _;

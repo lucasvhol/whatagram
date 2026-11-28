@@ -133,6 +133,13 @@ msgMediaMinSize: 100px;
 msgMediaRadius: 8px;
 msgMediaSkip: 6px;
 msgAlbumSkip: 2px;
+// tdesktop's web page preview inside a bubble.
+msgWebPageSkip: 6px;
+msgWebPageBar: 2px;
+msgWebPageLeft: 10px;
+msgWebPageThumb: 56px;
+msgWebPageMinWidth: 240px;
+historyLinkIcon: icon {{ "menu/link", historyReplyIconFg }};
 // Location and contact cards.
 msgCardWidth: 260px;
 msgCardMapHeight: 140px;

@@ -99,6 +99,12 @@ mod ffi {
         /// Photos and videos sent together share this (empty: none).
         album: String,
         starred: bool,
+        /// Text messages (has_preview): the link preview sent along.
+        has_preview: bool,
+        preview_url: String,
+        preview_title: String,
+        preview_description: String,
+        preview_thumbnail: Vec<u8>,
         /// Locations and contacts (has_card): the card's contents.
         has_card: bool,
         card_title: String,
@@ -184,8 +190,20 @@ mod ffi {
         fn messages_by_id(self: &Core, chat: &str, ids: Vec<String>) -> Result<Vec<MessageDto>>;
 
         /// `reply_to`: id of the quoted message, or empty.
-        /// `mentions`: [text as typed, JID, ...] for each @mention.
-        fn send_text(self: &Core, chat: &str, text: &str, reply_to: &str, mentions: Vec<String>);
+        /// `mentions`: [text as typed, JID, ...] for each @mention;
+        /// `preview_url` empty: no link preview.
+        #[allow(clippy::too_many_arguments)]
+        fn send_text(
+            self: &Core,
+            chat: &str,
+            text: &str,
+            reply_to: &str,
+            mentions: Vec<String>,
+            preview_url: &str,
+            preview_title: &str,
+            preview_description: &str,
+            preview_thumbnail: &[u8],
+        );
         /// Our text messages only; WhatsApp allows about 15 minutes.
         fn edit_message(self: &Core, chat: &str, id: &str, text: &str);
         /// Delete for everyone (ours, or as a group admin).
@@ -536,6 +554,11 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         played: m.played,
         album: m.album.clone().unwrap_or_default(),
         starred: m.starred,
+        has_preview: m.preview.is_some(),
+        preview_url: m.preview.as_ref().map(|p| p.url.clone()).unwrap_or_default(),
+        preview_title: m.preview.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
+        preview_description: m.preview.as_ref().map(|p| p.description.clone()).unwrap_or_default(),
+        preview_thumbnail: m.preview.as_ref().map(|p| p.thumbnail.clone()).unwrap_or_default(),
         has_card: m.card.is_some(),
         card_title: m.card.as_ref().map(|c| c.title.clone()).unwrap_or_default(),
         card_subtitle: m.card.as_ref().map(|c| c.subtitle.clone()).unwrap_or_default(),
@@ -979,12 +1002,29 @@ impl Core {
         self.with_reader(|r| Ok(r.messages_by_id(chat, &ids)?.into_iter().map(|m| message_dto(m, self.media.as_deref())).collect()))
     }
 
-    fn send_text(&self, chat: &str, text: &str, reply_to: &str, mentions: Vec<String>) {
+    #[allow(clippy::too_many_arguments)]
+    fn send_text(
+        &self,
+        chat: &str,
+        text: &str,
+        reply_to: &str,
+        mentions: Vec<String>,
+        preview_url: &str,
+        preview_title: &str,
+        preview_description: &str,
+        preview_thumbnail: &[u8],
+    ) {
         self.command(Command::SendText {
             chat: chat.to_owned(),
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
             mentions: mentions.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(),
+            preview: (!preview_url.is_empty()).then(|| tz_core::content::LinkPreview {
+                url: preview_url.to_owned(),
+                title: preview_title.to_owned(),
+                description: preview_description.to_owned(),
+                thumbnail: preview_thumbnail.to_vec(),
+            }),
         });
     }
 

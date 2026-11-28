@@ -52,6 +52,14 @@ enum class Kind : int64_t {
 	ViewOnce = 12,
 };
 
+// The link preview sent along with a text message.
+struct WebPage {
+	QString url;
+	QString title;
+	QString description;
+	QByteArray thumbnail; // JPEG, may be empty
+};
+
 // A location or contact message, drawn as a card.
 struct Card {
 	QString title;
@@ -160,6 +168,7 @@ struct Message {
 	bool played = true; // false: a voice note not listened to yet
 	QString album; // photos and videos sent together share this
 	bool starred = false;
+	std::optional<WebPage> preview;
 	std::optional<Card> card;
 };
 
@@ -291,7 +300,8 @@ public:
 		const QString &chat,
 		const QString &text,
 		const QString &replyTo = QString(),
-		const std::vector<std::pair<QString, QString>> &mentions = {});
+		const std::vector<std::pair<QString, QString>> &mentions = {},
+		const std::optional<WebPage> &preview = std::nullopt);
 	void editMessage(const QString &chat, const QString &id, const QString &text);
 	void revokeMessage(const QString &chat, const QString &id);
 	void deleteForMe(const QString &chat, const QString &id);

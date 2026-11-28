@@ -54,6 +54,8 @@ PRIVATE
     window/background.cpp
     window/background.h
     window/info_box.cpp
+    window/link_preview.cpp
+    window/link_preview.h
     window/info_box.h
     window/notifications.cpp
     window/notifications.h
@@ -78,7 +80,7 @@ target_include_directories(Telezap PRIVATE ${src_loc})
 target_precompile_headers(Telezap PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
 
 # Voice/video playback (FFmpeg backend: Opus voice notes, H.264 video).
-find_package(Qt6 COMPONENTS Multimedia MultimediaWidgets REQUIRED)
+find_package(Qt6 COMPONENTS Multimedia MultimediaWidgets Network REQUIRED)
 # Voice notes are encoded to Opus-in-Ogg ourselves (vcpkg).
 find_package(Opus CONFIG REQUIRED)
 find_package(Ogg CONFIG REQUIRED)
@@ -90,6 +92,7 @@ PRIVATE
     telezap::ffi
     Qt6::Multimedia
     Qt6::MultimediaWidgets
+    Qt6::Network
     Opus::opus
     Ogg::ogg
 )

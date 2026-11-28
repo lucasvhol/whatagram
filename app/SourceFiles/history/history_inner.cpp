@@ -3,6 +3,7 @@
 
 #include "ui/helpers.h"
 #include "window/background.h"
+#include "ui/basic_click_handlers.h"
 #include "media/waveform.h"
 #include "window/auto_download.h"
 #include "ui/painter.h"
@@ -321,6 +322,9 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 			: (label + u", "_q + Ui::Telezap::WhatsAppPlain(quote->text));
 		item.quoteText.replace(u'\n', u' ');
 		item.quoteColor = Ui::Telezap::ColorIndex(quote->sender);
+	}
+	if (const auto &page = message.preview; page && !page->thumbnail.isEmpty()) {
+		item.webPageThumb.loadFromData(page->thumbnail);
 	}
 	if (const auto &card = message.card) {
 		// Drawn as a card, not as a "Location" label and its text.
@@ -670,6 +674,10 @@ void Inner::layoutItem(Item &item, int width) const {
 			item.infoOwnLine = true;
 		}
 	}
+	if (item.message.preview) {
+		// Room for a readable preview.
+		content = std::max(content, std::min(st::msgWebPageMinWidth, maxContent));
+	}
 	item.contentWidth = std::min(std::max(content, 1), maxContent);
 
 	// Reaction pills wrap inside the content width; the time goes on the
@@ -716,6 +724,13 @@ void Inner::layoutItem(Item &item, int width) const {
 		y += mediaSize.height() + (hasText ? st::msgMediaSkip : 0);
 	}
 	y += item.textHeight;
+	item.webPageRect = QRect();
+	if (item.message.preview) {
+		const auto h = webPageHeight(item, item.contentWidth);
+		item.webPageRect = QRect(padding.left(), y + st::msgWebPageSkip, item.contentWidth, h);
+		y += st::msgWebPageSkip + h;
+		item.infoOwnLine = true;
+	}
 	if (hasPills) {
 		for (auto &pill : item.pills) {
 			pill.rect.translate(padding.left(), y);
@@ -1000,6 +1015,9 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 			.availableWidth = item.contentWidth,
 			.palette = out ? &st::msgOutTextPalette : &st::msgInTextPalette,
 		});
+	}
+	if (!item.webPageRect.isEmpty()) {
+		paintWebPage(p, item, rect);
 	}
 	if (!item.pills.empty()) {
 		paintReactions(p, item, rect);
@@ -1341,6 +1359,64 @@ void Inner::paintCard(QPainter &p, const Item &item, QRect bubble) const {
 	}
 }
 
+int Inner::webPageHeight(const Item &item, int width) const {
+	const auto &page = *item.message.preview;
+	const auto textWidth = width - st::msgWebPageLeft - (item.webPageThumb.isNull() ? 0 : (st::msgWebPageThumb + 8));
+	auto h = st::semiboldFont->height; // site
+	if (!page.title.isEmpty()) {
+		h += st::semiboldFont->height;
+	}
+	if (!page.description.isEmpty()) {
+		const auto lines = std::min(
+			3,
+			std::max(1, QFontMetrics(st::normalFont->f).boundingRect(
+				QRect(0, 0, std::max(textWidth, 1), 10000),
+				Qt::TextWordWrap,
+				page.description).height() / std::max(st::normalFont->height, 1)));
+		h += lines * st::normalFont->height;
+	}
+	return std::max(h, item.webPageThumb.isNull() ? 0 : st::msgWebPageThumb);
+}
+
+void Inner::paintWebPage(QPainter &p, const Item &item, QRect bubble) const {
+	const auto rect = item.webPageRect.translated(bubble.topLeft());
+	const auto &page = *item.message.preview;
+	const auto out = item.message.fromMe;
+	const auto accent = out ? st::msgOutReplyBarColor : st::msgInReplyBarColor;
+	p.fillRect(QRect(rect.x(), rect.y(), st::msgWebPageBar, rect.height()), accent);
+	auto right = rect.right() + 1;
+	if (!item.webPageThumb.isNull()) {
+		const auto size = st::msgWebPageThumb;
+		const auto thumb = QRect(right - size, rect.y(), size, size);
+		auto path = QPainterPath();
+		path.addRoundedRect(thumb, 6, 6);
+		p.save();
+		auto hq = PainterHighQualityEnabler(p);
+		p.setClipPath(path);
+		p.drawImage(thumb, item.webPageThumb.scaled(thumb.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+		p.restore();
+		right = thumb.x() - 8;
+	}
+	const auto left = rect.x() + st::msgWebPageLeft;
+	const auto width = std::max(right - left, 1);
+	auto y = rect.y();
+	const auto host = QUrl::fromUserInput(page.url).host();
+	p.setFont(st::semiboldFont);
+	p.setPen(accent);
+	p.drawText(left, y + st::semiboldFont->ascent, st::semiboldFont->elided(host.startsWith(u"www."_q) ? host.mid(4) : host, width));
+	y += st::semiboldFont->height;
+	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
+	if (!page.title.isEmpty()) {
+		p.drawText(left, y + st::semiboldFont->ascent, st::semiboldFont->elided(page.title, width));
+		y += st::semiboldFont->height;
+	}
+	if (!page.description.isEmpty()) {
+		p.setFont(st::normalFont);
+		const auto bottom = rect.bottom() + 1;
+		p.drawText(QRect(left, y, width, std::max(bottom - y, 0)), Qt::TextWordWrap, page.description);
+	}
+}
+
 void Inner::paintInfoOver(QPainter &p, const Item &item, QRect media) const {
 	// tdesktop: the time (and ticks) in a dark pill over a photo's corner.
 	const auto out = item.message.fromMe;
@@ -1426,6 +1502,9 @@ Inner::Target Inner::targetAt(QPoint point) const {
 	if (!item.text.isEmpty()) {
 		const auto state = item.text.getState(local - item.textPosition, item.contentWidth);
 		result.link = state.link;
+	}
+	if (item.webPageRect.contains(local) && item.message.preview) {
+		result.link = std::make_shared<UrlClickHandler>(QUrl::fromUserInput(item.message.preview->url).toString(), false);
 	}
 	return result;
 }

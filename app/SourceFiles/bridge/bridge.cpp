@@ -83,6 +83,16 @@ Message Convert(const tz::MessageDto &m) {
 		.played = m.played,
 		.album = Q(m.album),
 		.starred = m.starred,
+		.preview = !m.has_preview
+			? std::nullopt
+			: std::make_optional(WebPage{
+				.url = Q(m.preview_url),
+				.title = Q(m.preview_title),
+				.description = Q(m.preview_description),
+				.thumbnail = QByteArray(
+					reinterpret_cast<const char*>(m.preview_thumbnail.data()),
+					qsizetype(m.preview_thumbnail.size())),
+			}),
 		.card = !m.has_card
 			? std::nullopt
 			: std::make_optional(Card{
@@ -750,7 +760,8 @@ void Core::sendText(
 		const QString &chat,
 		const QString &text,
 		const QString &replyTo,
-		const std::vector<std::pair<QString, QString>> &mentions) {
+		const std::vector<std::pair<QString, QString>> &mentions,
+		const std::optional<WebPage> &preview) {
 	const auto c = chat.toUtf8();
 	const auto t = text.toUtf8();
 	const auto r = replyTo.toUtf8();
@@ -759,7 +770,19 @@ void Core::sendText(
 		list.push_back(rust::String(typed.toStdString()));
 		list.push_back(rust::String(jid.toStdString()));
 	}
-	(*_private->core)->send_text(R(c), R(t), R(r), std::move(list));
+	const auto pu = preview ? preview->url.toUtf8() : QByteArray();
+	const auto pt = preview ? preview->title.toUtf8() : QByteArray();
+	const auto pd = preview ? preview->description.toUtf8() : QByteArray();
+	const auto thumb = preview ? preview->thumbnail : QByteArray();
+	(*_private->core)->send_text(
+		R(c),
+		R(t),
+		R(r),
+		std::move(list),
+		R(pu),
+		R(pt),
+		R(pd),
+		rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t*>(thumb.constData()), size_t(thumb.size())));
 }
 
 void Core::editMessage(const QString &chat, const QString &id, const QString &text) {

@@ -4,6 +4,7 @@
 #include "bridge/bridge.h"
 #include "history/send_files.h"
 #include "history/voice_recorder.h"
+#include "window/link_preview.h"
 #include "ui/rp_widget.h"
 #include "ui/abstract_button.h"
 #include "base/object_ptr.h"
@@ -32,6 +33,11 @@ class AudioPlayer;
 class PlayerBar;
 struct Track;
 } // namespace Media
+
+namespace Window {
+class LinkPreviewFetcher;
+struct LinkPreviewData;
+} // namespace Window
 
 namespace History {
 
@@ -155,6 +161,16 @@ private:
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known
 	QString _reactTarget; // the emoji panel picks a reaction for this message
+	// Link preview for the message being typed.
+	std::unique_ptr<Window::LinkPreviewFetcher> _previewFetcher;
+	std::optional<Window::LinkPreviewData> _linkPreview;
+	QString _previewUrl; // the link being previewed (or fetched)
+	std::set<QString> _previewDismissed;
+	QTimer _previewTimer;
+	object_ptr<Ui::IconButton> _previewCancel = { nullptr };
+	void checkLinkPreview();
+	[[nodiscard]] int previewBarHeight() const;
+	[[nodiscard]] int replyBarHeight() const;
 	// @mentions: the group's members (from its metadata), the picker, and
 	// what was inserted ("@Name" -> JID) for the message being typed.
 	std::vector<std::pair<QString, QString>> _groupMembers; // jid, name

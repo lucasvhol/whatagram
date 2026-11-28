@@ -463,6 +463,21 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_toDown->hide();
 	_playerBar->hide();
 	_pinnedBar->hide();
+	_previewCancel.create(this, st::historyReplyCancel);
+	_previewCancel->hide();
+	_previewCancel->setClickedCallback([=] {
+		if (!_previewUrl.isEmpty()) {
+			_previewDismissed.insert(_previewUrl);
+		}
+		_linkPreview.reset();
+		_previewCancel->hide();
+		updateControlsGeometry();
+		update();
+	});
+	_previewTimer.setSingleShot(true);
+	_previewTimer.setInterval(700);
+	connect(&_previewTimer, &QTimer::timeout, [=] { checkLinkPreview(); });
+	_field->changes() | rpl::on_next([=] { _previewTimer.start(); }, lifetime());
 	_mentionList->hide();
 	_mentionList->setMouseTracking(true);
 	_mentionList->paintRequest() | rpl::on_next([=] {
@@ -1102,8 +1117,50 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 	_menu->popup(globalPosition);
 }
 
-int Widget::barHeight() const {
+int Widget::replyBarHeight() const {
 	return (_replyTo.isEmpty() && _editing.isEmpty()) ? 0 : st::historyReplyHeight;
+}
+
+int Widget::previewBarHeight() const {
+	return _linkPreview ? st::historyReplyHeight : 0;
+}
+
+int Widget::barHeight() const {
+	return previewBarHeight() + replyBarHeight();
+}
+
+void Widget::checkLinkPreview() {
+	const auto url = (_editing.isEmpty() && Window::LinkPreviewsEnabled())
+		? Window::FirstLink(_field->getLastText())
+		: QString();
+	if (url == _previewUrl) {
+		return;
+	}
+	_previewUrl = url;
+	if (_previewFetcher) {
+		_previewFetcher->cancel();
+	}
+	const auto had = _linkPreview.has_value();
+	_linkPreview.reset();
+	if (!url.isEmpty() && !_previewDismissed.contains(url)) {
+		if (!_previewFetcher) {
+			_previewFetcher = std::make_unique<Window::LinkPreviewFetcher>();
+		}
+		_previewFetcher->fetch(url, crl::guard(this, [=](std::optional<Window::LinkPreviewData> data) {
+			if (_previewUrl != url) {
+				return;
+			}
+			_linkPreview = std::move(data);
+			_previewCancel->setVisible(_linkPreview.has_value());
+			updateControlsGeometry();
+			update();
+		}));
+	}
+	if (had) {
+		_previewCancel->hide();
+		updateControlsGeometry();
+		update();
+	}
 }
 
 void Widget::setBar(bool edit, const QString &id, const QString &title, const QString &text) {
@@ -2018,10 +2075,29 @@ void Widget::send() {
 				mentions.push_back(mention);
 			}
 		}
-		_core->sendText(_chat, text, _replyTo, mentions);
+		auto page = std::optional<Bridge::WebPage>();
+		if (_linkPreview && text.contains(_previewUrl)) {
+			page = Bridge::WebPage{
+				.url = _previewUrl,
+				.title = _linkPreview->title,
+				.description = _linkPreview->description,
+				.thumbnail = _linkPreview->thumbnail,
+			};
+		}
+		_core->sendText(_chat, text, _replyTo, mentions, page);
 	}
 	_field->clear();
 	_mentionsTyped.clear();
+	_previewTimer.stop();
+	_previewUrl.clear();
+	if (_previewFetcher) {
+		_previewFetcher->cancel();
+	}
+	if (_linkPreview) {
+		_linkPreview.reset();
+		_previewCancel->hide();
+		updateControlsGeometry();
+	}
 	cancelReplyOrEdit();
 	_composing = false;
 	_composingTimer.stop();
@@ -2043,7 +2119,10 @@ void Widget::updateControlsGeometry() {
 	_composeHeight = std::max(
 		_field->height() + padding.top() + padding.bottom(),
 		_sendButton->height()) + barHeight();
-	_barCancel->moveToRight(0, height() - _composeHeight);
+	_barCancel->moveToRight(0, height() - _composeHeight + previewBarHeight());
+	if (_previewCancel) {
+		_previewCancel->moveToRight(0, height() - _composeHeight);
+	}
 	_field->moveToLeft(attachWidth, height() - _composeHeight + barHeight() + padding.top());
 	_attachButton->moveToLeft(0, height() - _attachButton->height());
 	_sendButton->moveToRight(0, height() - _sendButton->height());
@@ -2201,24 +2280,42 @@ void Widget::paintEvent(QPaintEvent *e) {
 			Qt::AlignVCenter | Qt::AlignLeft,
 			durationText);
 	}
-	if (const auto bar = barHeight()) {
+	if (_linkPreview) {
+		// The link preview for the message being typed (tdesktop).
+		const auto bar = previewBarHeight();
+		const auto &icon = st::historyLinkIcon;
+		icon.paint(p, (st::historyReplyLeft - icon.width()) / 2, composeTop + (bar - icon.height()) / 2, width());
+		const auto left = st::historyReplyLeft;
+		const auto available = width() - left - _previewCancel->width();
+		p.fillRect(left - st::msgReplyBarWidth * 3, composeTop + 8, st::msgReplyBarWidth, bar - 16, st::msgInReplyBarColor);
+		p.setFont(st::historyReplyNameFont);
+		p.setPen(st::windowActiveTextFg);
+		p.drawText(left, composeTop + 6 + st::historyReplyNameFont->ascent,
+			st::historyReplyNameFont->elided(_linkPreview->title.isEmpty() ? _linkPreview->site : _linkPreview->title, available));
+		p.setFont(st::historyReplyTextFont);
+		p.setPen(st::windowFg);
+		p.drawText(left, composeTop + bar - 6 - st::historyReplyTextFont->descent,
+			st::historyReplyTextFont->elided(_linkPreview->description.isEmpty() ? _linkPreview->site : _linkPreview->description, available));
+	}
+	if (const auto bar = replyBarHeight()) {
+		const auto replyTop = composeTop + previewBarHeight();
 		// tdesktop's reply/edit bar: icon, accent line, title and text.
 		const auto &icon = _editing.isEmpty() ? st::historyReplyIcon : st::historyEditIcon;
 		icon.paint(
 			p,
 			(st::historyReplyLeft - icon.width()) / 2,
-			composeTop + (bar - icon.height()) / 2,
+			replyTop + (bar - icon.height()) / 2,
 			width());
 		const auto left = st::historyReplyLeft;
 		const auto available = width() - left - _barCancel->width();
-		p.fillRect(left - st::msgReplyBarWidth * 3, composeTop + 8, st::msgReplyBarWidth, bar - 16, st::msgInReplyBarColor);
+		p.fillRect(left - st::msgReplyBarWidth * 3, replyTop + 8, st::msgReplyBarWidth, bar - 16, st::msgInReplyBarColor);
 		p.setFont(st::historyReplyNameFont);
 		p.setPen(st::windowActiveTextFg);
-		p.drawText(left, composeTop + 6 + st::historyReplyNameFont->ascent,
+		p.drawText(left, replyTop + 6 + st::historyReplyNameFont->ascent,
 			st::historyReplyNameFont->elided(_barTitle, available));
 		p.setFont(st::historyReplyTextFont);
 		p.setPen(st::windowFg);
-		p.drawText(left, composeTop + bar - 6 - st::historyReplyTextFont->descent,
+		p.drawText(left, replyTop + bar - 6 - st::historyReplyTextFont->descent,
 			st::historyReplyTextFont->elided(_barText, available));
 	}
 }

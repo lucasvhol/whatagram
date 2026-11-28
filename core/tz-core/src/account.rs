@@ -103,7 +103,14 @@ pub enum Event {
 pub enum Command {
     /// `reply_to`: id of a stored message in `chat` to quote.
     /// `mentions`: (text as typed, e.g. "@Ada", and the JID it names).
-    SendText { chat: String, text: String, reply_to: Option<String>, mentions: Vec<(String, String)> },
+    /// `preview`: a link preview made by the UI (sent with the text).
+    SendText {
+        chat: String,
+        text: String,
+        reply_to: Option<String>,
+        mentions: Vec<(String, String)>,
+        preview: Option<content::LinkPreview>,
+    },
     /// Edit one of our text messages (WhatsApp allows about 15 minutes).
     Edit { chat: String, id: String, text: String },
     /// Delete for everyone: our message, or another's as a group admin.
@@ -1588,7 +1595,7 @@ impl Worker {
 
     fn command(&mut self, cmd: Command) -> Result<()> {
         match cmd {
-            Command::SendText { chat, text, reply_to, mentions } => {
+            Command::SendText { chat, text, reply_to, mentions, preview } => {
                 let text = text.trim().to_owned();
                 if text.is_empty() {
                     return Ok(());
@@ -1627,7 +1634,7 @@ impl Worker {
                     Some(target) => self.store.message_info(&chat, target)?.map(|info| (target.clone(), info)),
                     None => None,
                 };
-                let message = if quoted.is_none() && mentioned.is_empty() {
+                let message = if quoted.is_none() && mentioned.is_empty() && preview.is_none() {
                     let mut message = wa::Message::default();
                     message.conversation = Some(wire_text.clone());
                     message
@@ -1640,7 +1647,19 @@ impl Worker {
                         context.quoted_message = quoted_message(info).into();
                     }
                     context.mentioned_jid = mentioned;
-                    wa::Message::text_with_context(wire_text.clone(), context)
+                    let mut message = wa::Message::text_with_context(wire_text.clone(), context);
+                    if let (Some(p), Some(text)) = (&preview, message.extended_text_message.as_option_mut()) {
+                        // The preview rides inline (no upload), as WhatsApp
+                        // does for small images.
+                        text.matched_text = Some(p.url.clone());
+                        text.title = Some(p.title.clone());
+                        text.description = Some(p.description.clone());
+                        if !p.thumbnail.is_empty() {
+                            text.jpeg_thumbnail = Some(p.thumbnail.clone());
+                        }
+                        text.preview_type = Some(wa::message::extended_text_message::PreviewType::NONE);
+                    }
+                    message
                 };
                 use whatsapp_rust::waproto::buffa::Message as _;
                 let raw = message.encode_to_vec();

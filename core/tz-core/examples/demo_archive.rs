@@ -339,6 +339,23 @@ fn main() -> anyhow::Result<()> {
                     raw: Some(&m.encode_to_vec()), ..Default::default()
                 })?;
             }
+            // A text with a link preview (title, description, image).
+            {
+                let alan = people[2].0;
+                let mut text = wa::message::ExtendedTextMessage::default();
+                text.text = Some("The original paper: https://www.example.org/computable-numbers".into());
+                text.matched_text = Some("https://www.example.org/computable-numbers".into());
+                text.title = Some("On Computable Numbers, with an Application to the Entscheidungsproblem".into());
+                text.description = Some("The 1936 paper that introduced the universal machine and the halting problem.".into());
+                text.jpeg_thumbnail = Some(scene(60, 60));
+                let mut m = wa::Message::default();
+                m.extended_text_message = text.into();
+                b.upsert_message(&NewMessage {
+                    chat: alan, id: "AT_LINK", sender: alan, from_me: false, ts: now - 180,
+                    kind: kind::TEXT, text: Some("The original paper: https://www.example.org/computable-numbers"),
+                    status: status::NONE, raw: Some(&m.encode_to_vec()), ..Default::default()
+                })?;
+            }
             // Not listened to yet: shows the unheard dot.
             b.set_played(grace, "GH_VOICE", false)?;
             // An album: three photos sent together (one grid).

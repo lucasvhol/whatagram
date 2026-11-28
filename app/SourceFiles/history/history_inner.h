@@ -125,6 +125,9 @@ private:
 		bool sticker = false;
 		bool file = false;
 		bool card = false; // a location or contact card
+		// A link preview under the text (tdesktop's web page block).
+		QRect webPageRect; // relative to the bubble
+		QImage webPageThumb;
 		QImage thumbnail;
 		QRect mediaRect; // relative to the bubble
 		mutable QPixmap full; // decoded, scaled to mediaRect
@@ -166,6 +169,8 @@ private:
 	void paintVisual(QPainter &p, const Item &item, QRect rect) const;
 	void paintFile(QPainter &p, const Item &item, QRect bubble) const;
 	void paintCard(QPainter &p, const Item &item, QRect bubble) const;
+	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;
+	[[nodiscard]] int webPageHeight(const Item &item, int width) const;
 	void paintInfoOver(QPainter &p, const Item &item, QRect media) const;
 	void requestDownload(const Item &item) const;
 

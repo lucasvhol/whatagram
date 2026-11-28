@@ -62,6 +62,7 @@ private:
 	std::vector<object_ptr<Ui::Checkbox>> _downloads;
 	object_ptr<Ui::Checkbox> _telegramStyle;
 	object_ptr<Ui::Checkbox> _preview;
+	object_ptr<Ui::Checkbox> _linkPreviews;
 	object_ptr<Ui::Checkbox> _autostart = { nullptr };
 	object_ptr<Ui::RoundButton> _done;
 	std::vector<Section> _sections;
