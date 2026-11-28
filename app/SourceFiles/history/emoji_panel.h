@@ -37,6 +37,8 @@ public:
 	[[nodiscard]] rpl::producer<EmojiPtr> chosen() const;
 	[[nodiscard]] rpl::producer<Bridge::Sticker> stickerChosen() const;
 	void setStickerSource(StickerSource source);
+	// The favorites or recents changed (or a file arrived).
+	void refreshStickers();
 	void setStickersMode(bool stickers);
 
 	// Re-reads the recently used list; call before showing.

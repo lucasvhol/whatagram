@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -267,6 +267,20 @@ CREATE TABLE IF NOT EXISTS actions (
     payload  TEXT NOT NULL,                   -- actions::Action as JSON
     attempts INTEGER NOT NULL DEFAULT 0,
     created  INTEGER NOT NULL
+);
+
+-- Favorite stickers (v18), synced from the phone: the sticker as a
+-- message protobuf (to download and send it), keyed by its file hash (hex,
+-- the media cache's name for it).
+CREATE TABLE IF NOT EXISTS favorite_stickers (
+    hash TEXT PRIMARY KEY,
+    raw  BLOB NOT NULL,
+    ts   INTEGER NOT NULL DEFAULT 0
+);
+-- Stickers taken off the recent list on a device (v18): hash -> until.
+CREATE TABLE IF NOT EXISTS removed_recent_stickers (
+    hash TEXT PRIMARY KEY,
+    ts   INTEGER NOT NULL DEFAULT 0
 );
 
 -- Contacts we blocked (v17), as the server last listed them.
@@ -541,6 +555,13 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn favorite_sticker(&self, hash: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row("SELECT raw FROM favorite_stickers WHERE hash = ?1", [hash], |r| r.get(0))
+            .optional()?)
+    }
+
     pub fn open(path: &Path, key: &StoreKey) -> Result<Self> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
@@ -1043,6 +1064,31 @@ impl Batch<'_> {
     }
 
     /// Marks a chat unread (or clears the mark). True if it changed.
+    pub fn set_favorite_sticker(&self, hash: &str, raw: &[u8], ts: i64) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO favorite_stickers (hash, raw, ts) VALUES (?1, ?2, ?3)
+             ON CONFLICT(hash) DO UPDATE SET raw = ?2, ts = ?3",
+            params![hash, raw, ts],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_favorite_sticker(&self, hash: &str) -> Result<()> {
+        self.tx.execute("DELETE FROM favorite_stickers WHERE hash = ?1", [hash])?;
+        Ok(())
+    }
+
+    /// Recent stickers sent up to `until` (unix seconds; 0 = any) leave the
+    /// recent list.
+    pub fn remove_recent_sticker(&self, hash: &str, until: i64) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO removed_recent_stickers (hash, ts) VALUES (?1, ?2)
+             ON CONFLICT(hash) DO UPDATE SET ts = max(ts, ?2)",
+            params![hash, if until > 0 { until } else { i64::MAX }],
+        )?;
+        Ok(())
+    }
+
     /// Replaces the blocklist.
     pub fn set_blocklist(&self, jids: &[String]) -> Result<()> {
         self.tx.execute("DELETE FROM blocked", [])?;
@@ -1732,6 +1778,20 @@ fn shared_filter(category: usize) -> (&'static str, (i64, i64)) {
 }
 
 impl Reader {
+    /// Favorite stickers, newest first: (hash, message protobuf).
+    pub fn favorite_stickers(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut stmt = self.conn.prepare_cached("SELECT hash, raw FROM favorite_stickers ORDER BY ts DESC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn favorite_sticker(&self, hash: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row("SELECT raw FROM favorite_stickers WHERE hash = ?1", [hash], |r| r.get(0))
+            .optional()?)
+    }
+
     /// Shared media counts: [photos and videos, files, links, voice].
     pub fn shared_counts(&self, chat: &str) -> Result<[i64; 4]> {
         let mut out = [0i64; 4];
@@ -1795,20 +1855,29 @@ impl Reader {
     /// Chat list order: pinned first, then most recent; with last-message preview.
     /// Recently seen stickers, newest first, one per distinct file:
     /// (chat, id, cache name). Scans at most `scan` sticker messages.
+    /// WhatsApp's recent stickers: the ones we sent (from any of our
+    /// devices), newest first, one per file, minus those taken off the list.
     pub fn recent_stickers(&self, limit: usize, scan: i64) -> Result<Vec<(String, String, String)>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT chat, id, raw FROM messages
-             WHERE kind = ?1 AND revoked = 0 AND raw IS NOT NULL
+            "SELECT chat, id, raw, ts FROM messages
+             WHERE kind = ?1 AND from_me = 1 AND revoked = 0 AND raw IS NOT NULL
              ORDER BY ts DESC, seq DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![content::kind::STICKER, scan], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, i64>(3)?))
         })?;
+        let removed: std::collections::HashMap<String, i64> = {
+            let mut stmt = self.conn.prepare_cached("SELECT hash, ts FROM removed_recent_stickers")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for row in rows {
-            let (chat, id, raw) = row?;
+            let (chat, id, raw, ts) = row?;
             let Some(meta) = crate::media::meta(&raw, &chat, &id) else { continue };
+            if removed.get(&meta.cache_name).is_some_and(|until| ts <= *until) {
+                continue;
+            }
             if seen.insert(meta.cache_name.clone()) {
                 out.push((chat, id, meta.cache_name));
                 if out.len() >= limit {
@@ -2650,6 +2719,40 @@ mod tests {
         assert_eq!(reader.shared_counts("c").unwrap(), [0, 1, 1, 1]);
         assert_eq!(reader.shared_media("c", 2, 0, 10).unwrap(), vec!["l".to_string()]);
         assert_eq!(reader.common_groups("c").unwrap(), vec!["g@g.us".to_string()]);
+    }
+
+    #[test]
+    fn recent_stickers_are_ours_minus_removed() {
+        let (_dir, path, mut store) = open_tmp(34);
+        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::whatsapp as wa;
+        let sticker = |sha: u8| {
+            let mut m = wa::Message::default();
+            let mut s = wa::message::StickerMessage::default();
+            s.file_sha256 = Some(vec![sha; 32]);
+            m.sticker_message = s.into();
+            m.encode_to_vec()
+        };
+        let (a, b, c) = (sticker(1), sticker(2), sticker(3));
+        store
+            .batch(|bt| {
+                bt.ensure_chat("c", chat_kind::USER)?;
+                for (id, ts, from_me, raw) in [("1", 10, true, &a), ("2", 20, false, &b), ("3", 30, true, &c), ("4", 5, true, &c)] {
+                    bt.upsert_message(&NewMessage {
+                        from_me,
+                        kind: content::kind::STICKER,
+                        raw: Some(raw),
+                        ..msg("c", id, ts, "")
+                    })?;
+                }
+                bt.remove_recent_sticker(&"03".repeat(32), 30)?;
+                bt.set_favorite_sticker("ff", &a, 99)
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(34)).unwrap();
+        let recent: Vec<String> = reader.recent_stickers(10, 100).unwrap().into_iter().map(|(_, id, _)| id).collect();
+        assert_eq!(recent, vec!["1".to_string()]);
+        assert_eq!(reader.favorite_stickers().unwrap().len(), 1);
     }
 
     #[test]

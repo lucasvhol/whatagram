@@ -2104,10 +2104,19 @@ void Widget::setupEmojiPanel() {
 		EmojiPanel::NaturalWidth() + padding.left() + padding.right());
 	_emojiDropdown->hide();
 	_emojiPanel->setStickerSource({
-		.list = [=] { return _core->recentStickers(); },
+		.list = [=] {
+			auto all = _core->favoriteStickers();
+			for (auto &sticker : _core->recentStickers()) {
+				all.push_back(std::move(sticker));
+			}
+			return all;
+		},
 		.bytes = [=](const Bridge::Sticker &s) { return _core->mediaBytes(s.chat, s.id); },
 		.download = [=](const Bridge::Sticker &s) { _core->downloadMedia(s.chat, s.id); },
 	});
+	_core->stickersChanged() | rpl::on_next([=] {
+		_emojiPanel->refreshStickers();
+	}, lifetime());
 	_emojiPanel->stickerChosen() | rpl::on_next([=](Bridge::Sticker sticker) {
 		if (_chat.isEmpty()) {
 			return;
@@ -2163,6 +2172,9 @@ void Widget::showEmojiPanel() {
 	updateEmojiPanelGeometry();
 	_emojiDropdown->raise();
 	_emojiDropdown->showAnimated(Ui::PanelAnimation::Origin::BottomRight);
+	if (QCoreApplication::arguments().contains(u"stickers"_q)) {
+		_emojiPanel->setStickersMode(true); // screenshots
+	}
 }
 
 void Widget::updateEmojiPanelGeometry() {

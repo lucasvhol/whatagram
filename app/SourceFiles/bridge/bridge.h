@@ -159,6 +159,7 @@ struct Sticker {
 	QString chat;
 	QString id;
 	bool cached = false;
+	bool favorite = false; // synced from the phone's favorites
 };
 
 struct Message {
@@ -330,6 +331,9 @@ public:
 	void endCall();
 	void setCallMuted(bool muted);
 	[[nodiscard]] rpl::producer<CallState> calls() const;
+	// Favorite stickers (from the phone), and when they or recents change.
+	[[nodiscard]] std::vector<Sticker> favoriteStickers() const;
+	[[nodiscard]] rpl::producer<> stickersChanged() const;
 	// Blocking (online only).
 	void setBlocked(const QString &jid, bool blocked);
 	[[nodiscard]] QStringList blocklist() const;
@@ -484,6 +488,7 @@ private:
 	rpl::event_stream<> _blockedChanged;
 	rpl::event_stream<Profile> _profile;
 	rpl::event_stream<CallState> _calls;
+	rpl::event_stream<> _stickersChanged;
 	rpl::event_stream<std::map<QString, QString>> _privacy;
 	rpl::event_stream<NumberCheck> _numberChecked;
 	rpl::event_stream<MediaProgress> _mediaProgress;

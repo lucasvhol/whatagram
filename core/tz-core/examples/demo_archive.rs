@@ -296,12 +296,16 @@ print(bernoulli(n))```"),
             let mut sticker = wa::Message::default();
             sticker.sticker_message = st.into();
             let sticker_raw = sticker.encode_to_vec();
+            // ...and a favorite (synced from the phone in real use).
+            b.set_favorite_sticker(&sticker_name, &sticker_raw, now)?;
             for (id, sender, from_me, ago, k, text, raw) in [
                 ("GH_PHOTO", grace, false, 4600, kind::IMAGE, Some("Sunset over the harbor"), &photo_raw),
                 ("GH_VIDEO", me, true, 4560, kind::VIDEO, None, &clip_raw),
                 ("GH_DOC", grace, false, 4570, kind::DOCUMENT, Some("COBOL-specification.pdf"), &doc_raw),
                 ("GH_VOICE", grace, false, 4700, kind::VOICE, None, &voice_raw),
                 ("GH_STICKER", grace, false, 4650, kind::STICKER, None, &sticker_raw),
+                // One we sent back: it shows under Recent.
+                ("GH_STICKER_ME", me, true, 4640, kind::STICKER, None, &sticker_raw),
             ] {
                 b.upsert_message(&NewMessage {
                     chat: grace,

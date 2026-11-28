@@ -30,6 +30,8 @@ serde_json = "1"
 cpal = "0.18"
 ringbuf = "0.6"
 async-channel = "2"
+# Synced sticker hashes are base64.
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }

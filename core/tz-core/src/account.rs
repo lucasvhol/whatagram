@@ -92,6 +92,8 @@ pub enum Event {
     GroupChanged { chat: String },
     /// The blocklist changed (re-read it from the store).
     BlockedChanged,
+    /// Favorite or recent stickers changed (re-read the lists).
+    StickersChanged,
     /// Our profile: push name, About and JID.
     Profile { name: String, about: String, jid: String },
     /// Privacy settings as (category, value) wire names.
@@ -181,6 +183,8 @@ pub enum Command {
     SetDefaultTimer(u32),
     /// Unlink this device; its data is wiped on the next start.
     Logout,
+    /// Fetch a favorite sticker's file into the cache.
+    DownloadFavorite { hash: String },
     /// Calls (one at a time): place, answer, decline, hang up, mute.
     StartCall { peer: String, video: bool },
     AcceptCall,
@@ -307,6 +311,8 @@ enum Input {
     GroupDone { chat: String, outcome: GroupOutcome },
     /// A picture changed: fetch it again.
     PictureStale { jid: String },
+    /// A favorite sticker's download ended (cached or not).
+    FavoriteDownloaded { name: String },
     /// Our call has its handle (placed or answered), or could not start.
     CallStarted(Arc<whatsapp_rust::voip::CallHandle>),
     CallFailed(String),
@@ -334,6 +340,24 @@ enum Input {
     ActionDone { seq: i64, chat: String, target: String, action: Action, error: Option<String> },
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
+}
+
+/// Favorite stickers are addressed as (this, hash) where a message would be
+/// (chat, id): to show, download and send them.
+pub const FAVORITE_STICKERS: &str = "telezap:favorite-stickers";
+
+/// A synced sticker's file hash (base64) as the media cache names it (hex).
+fn sticker_hash_hex(filehash: &str) -> Option<String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(filehash).ok()?;
+    (!bytes.is_empty()).then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect()
 }
 
 /// The call in progress.
@@ -1090,6 +1114,10 @@ impl Worker {
                     self.end_call_state("failed", &reason);
                 }
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
+                Input::FavoriteDownloaded { name } => {
+                    self.downloading.remove(&name);
+                    self.emit(Event::StickersChanged);
+                }
                 Input::PictureStale { jid } => {
                     if self.picture_pending.insert(jid.clone()) {
                         self.picture_queue.push_back(jid);
@@ -1380,6 +1408,64 @@ impl Worker {
         }
         self.me_pn = pn.or(self.me_pn.take());
         self.me_lid = lid.or(self.me_lid.take());
+        Ok(())
+    }
+
+    // ---- stickers
+
+    /// Favorite stickers came in the first sync, before Telezap kept them:
+    /// replay that sync collection once so they arrive again.
+    fn replay_sticker_sync(&mut self) {
+        const KEY: &str = "favorite_stickers_replayed";
+        if self.store.meta(KEY).ok().flatten().is_some() {
+            return;
+        }
+        let Some(client) = self.client.clone() else { return };
+        let _ = self.store.batch(|b| b.set_meta(KEY, "1"));
+        self.runtime.spawn(async move {
+            use whatsapp_rust::features::AppStateResyncMode;
+            match client
+                .resync_app_state([whatsapp_rust::WAPatchName::RegularLow], AppStateResyncMode::Snapshot)
+                .await
+            {
+                Ok(_) => log::info!("sticker sync replayed"),
+                Err(e) => log::warn!("sticker sync replay failed: {e:?}"),
+            }
+        });
+    }
+
+    fn download_favorite(&mut self, hash: String) -> Result<()> {
+        let Some(raw) = self.store.favorite_sticker(&hash)? else { return Ok(()) };
+        let Some(meta) = media::meta(&raw, FAVORITE_STICKERS, &hash) else { return Ok(()) };
+        if self.media.contains(&meta.cache_name) {
+            self.emit(Event::StickersChanged);
+            return Ok(());
+        }
+        if !self.downloading.insert(meta.cache_name.clone()) {
+            return Ok(());
+        }
+        let Some(client) = self.client.clone().filter(|_| self.connected) else {
+            self.downloading.remove(&meta.cache_name);
+            return Ok(());
+        };
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
+        let cache = self.media.clone();
+        let tx = self.tx.clone();
+        let name = meta.cache_name;
+        self.runtime.spawn(async move {
+            let result = async {
+                let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
+                let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
+                let bytes = client.download(source, limits).await.map_err(|e| anyhow!("{e:?}"))?;
+                cache.put(&name, &bytes)
+            }
+            .await;
+            if let Err(e) = &result {
+                log::debug!("favorite sticker download failed: {e:#}");
+            }
+            let _ = tx.send(Input::FavoriteDownloaded { name });
+        });
         Ok(())
     }
 
@@ -1937,6 +2023,7 @@ impl Worker {
                 self.pump_actions();
                 self.pump_pictures();
                 self.sync_groups();
+                self.replay_sticker_sync();
                 // The blocklist has no change events here: read it per connection.
                 if let Some(client) = self.client.clone() {
                     let tx = self.tx.clone();
@@ -2087,6 +2174,39 @@ impl Worker {
                 self.emit(Event::ChatsChanged);
             }
             E::IncomingCall(call) => self.incoming_call(call),
+            E::FavoriteStickerUpdate(u) => {
+                let Some(hash) = sticker_hash_hex(&u.filehash) else { return Ok(()) };
+                let a = &u.action;
+                if a.is_favorite == Some(false) {
+                    self.store.batch(|b| b.remove_favorite_sticker(&hash))?;
+                } else {
+                    use whatsapp_rust::waproto::buffa::Message as _;
+                    let mut sticker = wa::message::StickerMessage::default();
+                    sticker.url = a.url.clone();
+                    sticker.file_sha256 = hex_bytes(&hash);
+                    sticker.file_enc_sha256 = a.file_enc_sha256.clone();
+                    sticker.media_key = a.media_key.clone();
+                    sticker.mimetype = a.mimetype.clone();
+                    sticker.height = a.height;
+                    sticker.width = a.width;
+                    sticker.direct_path = a.direct_path.clone();
+                    sticker.file_length = a.file_length;
+                    sticker.is_lottie = a.is_lottie;
+                    let mut message = wa::Message::default();
+                    message.sticker_message = sticker.into();
+                    let raw = message.encode_to_vec();
+                    let ts = u.timestamp.as_secs();
+                    self.store.batch(|b| b.set_favorite_sticker(&hash, &raw, ts))?;
+                }
+                self.emit(Event::StickersChanged);
+            }
+            E::RemoveRecentStickerUpdate(u) => {
+                let Some(hash) = sticker_hash_hex(&u.filehash) else { return Ok(()) };
+                // last_sticker_sent_ts is in milliseconds.
+                let until = u.action.last_sticker_sent_ts.map_or(0, |ms| ms / 1000);
+                self.store.batch(|b| b.remove_recent_sticker(&hash, until))?;
+                self.emit(Event::StickersChanged);
+            }
             E::MissedCall(missed) => {
                 let peer = self.canonical(&missed.from);
                 log::info!("missed call (delivered while offline)");
@@ -2976,6 +3096,7 @@ impl Worker {
             }
             Command::Group { chat, op } => self.group_command(chat, op)?,
             Command::StartCall { peer, video } => self.start_call(peer, video),
+            Command::DownloadFavorite { hash } => self.download_favorite(hash)?,
             Command::AcceptCall => self.accept_call(),
             Command::RejectCall => self.reject_call(),
             Command::EndCall => self.end_call(),
@@ -3674,8 +3795,12 @@ impl Worker {
     }
 
     fn send_sticker(&mut self, chat: String, from_chat: String, from_id: String, reply_to: Option<String>) -> Result<()> {
-        let info = self.store.message_info(&from_chat, &from_id)?.ok_or_else(|| anyhow!("sticker not found"))?;
-        let raw = info.raw.ok_or_else(|| anyhow!("sticker has no data"))?;
+        let raw = if from_chat == FAVORITE_STICKERS {
+            self.store.favorite_sticker(&from_id)?.ok_or_else(|| anyhow!("sticker not found"))?
+        } else {
+            let info = self.store.message_info(&from_chat, &from_id)?.ok_or_else(|| anyhow!("sticker not found"))?;
+            info.raw.ok_or_else(|| anyhow!("sticker has no data"))?
+        };
         let meta = media::meta(&raw, &from_chat, &from_id).ok_or_else(|| anyhow!("not a sticker"))?;
         if !self.media.contains(&meta.cache_name) {
             return Err(anyhow!("The sticker is still downloading. Try again in a moment."));

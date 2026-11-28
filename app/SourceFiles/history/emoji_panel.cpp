@@ -317,14 +317,56 @@ public:
 		update();
 	}
 
+	// Cached files arrived: look again at the ones not shown yet.
+	void refreshCached() {
+		if (!_source.list) {
+			return;
+		}
+		const auto fresh = _source.list();
+		for (auto i = 0; i != int(_stickers.size()); ++i) {
+			for (const auto &one : fresh) {
+				if (one.chat == _stickers[i].chat && one.id == _stickers[i].id) {
+					_stickers[i].cached = one.cached;
+				}
+			}
+		}
+		update();
+	}
+
 	[[nodiscard]] rpl::producer<Bridge::Sticker> chosen() const {
 		return _chosen.events();
 	}
 
 protected:
 	int resizeGetHeight(int newWidth) override {
-		const auto rows = (int(_stickers.size()) + kColumns - 1) / kColumns;
-		return std::max(rows * cell() + 2 * st::emojiPanSidePadding, 1);
+		// WhatsApp's sections: favorites, then recent.
+		_rects.assign(_stickers.size(), QRect());
+		_headers.clear();
+		const auto size = std::max((newWidth - 2 * st::emojiPanSidePadding) / kColumns, 1);
+		auto y = st::emojiPanSidePadding;
+		auto column = 0;
+		auto section = -1;
+		for (auto i = 0; i != int(_stickers.size()); ++i) {
+			const auto kind = _stickers[i].favorite ? 0 : 1;
+			if (kind != section) {
+				if (column) {
+					y += size;
+					column = 0;
+				}
+				section = kind;
+				_headers.push_back({ y, kind ? u"Recent"_q : u"Favorites"_q });
+				y += st::emojiPanHeaderHeight;
+			}
+			_rects[i] = QRect(st::emojiPanSidePadding + column * size, y, size, size);
+			if (++column == kColumns) {
+				column = 0;
+				y += size;
+			}
+		}
+		if (column) {
+			y += size;
+		}
+		return std::max(y + st::emojiPanSidePadding, 1);
 	}
 
 	void paintEvent(QPaintEvent *e) override {
@@ -336,8 +378,16 @@ protected:
 			p.drawText(
 				rect().marginsRemoved({ 20, 0, 20, 0 }),
 				Qt::AlignCenter | Qt::TextWordWrap,
-				u"Stickers you receive or send appear here."_q);
+				u"Your favorite stickers (star one on your phone) and the ones you send appear here."_q);
 			return;
+		}
+		p.setFont(st::emojiPanHeaderFont);
+		p.setPen(st::emojiPanHeaderFg);
+		for (const auto &[top, title] : _headers) {
+			p.drawText(
+				st::emojiPanSidePadding + 6,
+				top + (st::emojiPanHeaderHeight - st::emojiPanHeaderFont->height) / 2 + st::emojiPanHeaderFont->ascent,
+				title);
 		}
 		const auto size = cell();
 		for (auto i = 0; i != int(_stickers.size()); ++i) {
@@ -407,12 +457,7 @@ private:
 		return (width() - 2 * st::emojiPanSidePadding) / kColumns;
 	}
 	QRect cellRect(int index) const {
-		const auto size = cell();
-		return QRect(
-			st::emojiPanSidePadding + (index % kColumns) * size,
-			st::emojiPanSidePadding + (index / kColumns) * size,
-			size,
-			size);
+		return (index < int(_rects.size())) ? _rects[index] : QRect();
 	}
 	int indexAt(QPoint point) const {
 		for (auto i = 0; i != int(_stickers.size()); ++i) {
@@ -426,6 +471,8 @@ private:
 	StickerSource _source;
 	std::vector<Bridge::Sticker> _stickers;
 	std::vector<QPixmap> _images;
+	std::vector<QRect> _rects;
+	std::vector<std::pair<int, QString>> _headers;
 	std::set<QString> _requested;
 	int _over = -1;
 	rpl::event_stream<Bridge::Sticker> _chosen;
@@ -488,6 +535,12 @@ rpl::producer<Bridge::Sticker> EmojiPanel::stickerChosen() const {
 
 void EmojiPanel::setStickerSource(StickerSource source) {
 	_stickers->setSource(std::move(source));
+}
+
+void EmojiPanel::refreshStickers() {
+	if (_stickersMode) {
+		_stickers->refresh();
+	}
 }
 
 QRect EmojiPanel::modeTabRect(bool stickers) const {

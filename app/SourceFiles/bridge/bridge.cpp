@@ -29,6 +29,7 @@ constexpr uint32_t kEventBlockedChanged = 16;
 constexpr uint32_t kEventProfile = 17;
 constexpr uint32_t kEventPrivacy = 18;
 constexpr uint32_t kEventCall = 19;
+constexpr uint32_t kEventStickersChanged = 20;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -255,6 +256,9 @@ void Core::drain() {
 			break;
 		case kEventBlockedChanged:
 			_blockedChanged.fire({});
+			break;
+		case kEventStickersChanged:
+			_stickersChanged.fire({});
 			break;
 		case kEventCall: {
 			const auto muted = (e.value < 0);
@@ -988,12 +992,28 @@ std::vector<Sticker> Core::recentStickers() const {
 	auto result = std::vector<Sticker>();
 	try {
 		for (const auto &s : (*_private->core)->recent_stickers()) {
-			result.push_back({ Q(s.chat), Q(s.id), s.cached });
+			result.push_back({ Q(s.chat), Q(s.id), s.cached, s.favorite });
 		}
 	} catch (const rust::Error &e) {
 		qWarning() << "recent_stickers:" << e.what();
 	}
 	return result;
+}
+
+std::vector<Sticker> Core::favoriteStickers() const {
+	auto result = std::vector<Sticker>();
+	try {
+		for (const auto &s : (*_private->core)->favorite_stickers()) {
+			result.push_back({ Q(s.chat), Q(s.id), s.cached, true });
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "favorite_stickers:" << e.what();
+	}
+	return result;
+}
+
+rpl::producer<> Core::stickersChanged() const {
+	return _stickersChanged.events();
 }
 
 void Core::sendSticker(const QString &chat, const Sticker &sticker, const QString &replyTo) {

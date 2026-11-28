@@ -166,6 +166,7 @@ mod ffi {
         chat: String,
         id: String,
         cached: bool,
+        favorite: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -305,6 +306,8 @@ mod ffi {
         fn picture_bytes(self: &Core, jid: &str) -> Vec<u8>;
         /// Stickers seen recently, newest first, one per distinct file.
         fn recent_stickers(self: &Core) -> Result<Vec<StickerDto>>;
+        /// Favorite stickers (synced from the phone), newest first.
+        fn favorite_stickers(self: &Core) -> Result<Vec<StickerDto>>;
         /// People to start a new chat with (address book and push names).
         fn contacts(self: &Core) -> Result<Vec<ContactDto>>;
         /// Send a failed message of ours again.
@@ -413,6 +416,7 @@ pub mod kind {
     pub const PROFILE: u32 = 17;
     pub const PRIVACY: u32 = 18;
     pub const CALL: u32 = 19;
+    pub const STICKERS_CHANGED: u32 = 20;
     pub const STRESS: u32 = 100;
 }
 
@@ -562,6 +566,7 @@ impl account::EventSink for Shared {
                 ev.value = if muted { -since - 1 } else { since };
                 ev
             }
+            A::StickersChanged => event(kind::STICKERS_CHANGED, account),
             A::Privacy(settings) => {
                 // ids: "category=value".
                 let mut ev = event(kind::PRIVACY, account);
@@ -1185,6 +1190,22 @@ impl Core {
                     cached: cache.is_some_and(|c| c.contains(&name)),
                     chat,
                     id,
+                    favorite: false,
+                })
+                .collect())
+        })
+    }
+
+    fn favorite_stickers(&self) -> anyhow::Result<Vec<StickerDto>> {
+        let cache = self.media.as_deref();
+        self.with_reader(|r| {
+            Ok(r.favorite_stickers()?
+                .into_iter()
+                .map(|(hash, _)| StickerDto {
+                    cached: cache.is_some_and(|c| c.contains(&hash)),
+                    chat: account::FAVORITE_STICKERS.to_owned(),
+                    id: hash,
+                    favorite: true,
                 })
                 .collect())
         })
@@ -1200,11 +1221,20 @@ impl Core {
     }
 
     fn download_media(&self, chat: &str, id: &str) {
-        self.command(Command::Download { chat: chat.to_owned(), id: id.to_owned() });
+        if chat == account::FAVORITE_STICKERS {
+            self.command(Command::DownloadFavorite { hash: id.to_owned() });
+        } else {
+            self.command(Command::Download { chat: chat.to_owned(), id: id.to_owned() });
+        }
     }
 
     fn cached_media(&self, chat: &str, id: &str) -> anyhow::Result<Option<(tz_core::media::MediaMeta, Vec<u8>)>> {
         let Some(cache) = self.media.as_deref() else { return Ok(None) };
+        if chat == account::FAVORITE_STICKERS {
+            let Some(raw) = self.with_reader(|r| r.favorite_sticker(id))? else { return Ok(None) };
+            let Some(meta) = tz_core::media::meta(&raw, chat, id) else { return Ok(None) };
+            return Ok(cache.get(&meta.cache_name)?.map(|bytes| (meta, bytes)));
+        }
         let rows = self.with_reader(|r| r.messages_by_id(chat, &[id.to_owned()]))?;
         let Some(meta) = rows.into_iter().next().and_then(|m| m.media) else { return Ok(None) };
         Ok(cache.get(&meta.cache_name)?.map(|bytes| (meta, bytes)))
