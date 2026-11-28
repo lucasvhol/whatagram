@@ -124,6 +124,8 @@ pub enum Command {
     MarkPlayed { chat: String, id: String },
     /// Disappearing messages for a chat: seconds (0 = off).
     SetEphemeral { chat: String, secs: u32 },
+    /// Star or unstar a message.
+    Star { chat: String, id: String, starred: bool },
     /// Save (or, when empty, drop) the chat's unsent text.
     SetDraft { chat: String, text: String, reply_to: Option<String> },
     /// Is this phone number on WhatsApp? (NumberChecked follows.)
@@ -598,6 +600,13 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) 
             let sender = sender_jid(sender);
             let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
             actions.delete_message_for_me(&target, true, Some(*ts)).await.map_err(|e| format!("{e:?}"))
+        }
+        Action::Star { starred, sender, from_me } => {
+            let sender = sender_jid(sender);
+            let target = MessageRef::new(&jid, id()?, sender.as_ref(), *from_me).map_err(|e| format!("{e}"))?;
+            let actions = client.chat_actions();
+            if *starred { actions.star_message(&target).await } else { actions.unstar_message(&target).await }
+                .map_err(|e| format!("{e:?}"))
         }
         Action::Played { sender } => {
             let sender = sender_jid(sender);
@@ -1144,6 +1153,14 @@ impl Worker {
                     self.emit(Event::ChatsChanged);
                 }
             }
+            E::StarUpdate(u) => {
+                let chat = self.canonical(&u.chat_jid);
+                let id = u.message_id.clone();
+                let starred = u.action.starred.unwrap_or(false);
+                if self.store.batch(|b| b.set_starred(&chat, &id, starred))? {
+                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                }
+            }
             E::ArchiveUpdate(u) => {
                 let chat = self.canonical(&u.jid);
                 let archived = u.action.archived.unwrap_or(false);
@@ -1222,6 +1239,7 @@ impl Worker {
             /// Disappearing-messages timer stamped on the message (s).
             expiration: i64,
             album: Option<String>,
+            starred: bool,
             status: i64,
             push_name: Option<String>,
             raw: Vec<u8>,
@@ -1286,6 +1304,7 @@ impl Worker {
                     classified: content::classify(message),
                     expiration: content::expiration(message),
                     album: content::album_parent(message),
+                    starred: info.starred.unwrap_or(false),
                     status: if from_me { history_status(info.status) } else { status::NONE },
                     push_name: info.push_name.clone().filter(|n| !n.is_empty() && !from_me),
                     raw: message.encode_to_vec(),
@@ -1347,6 +1366,9 @@ impl Worker {
                         }
                         if let Some(album) = &r.album {
                             b.set_album(&r.chat, &r.id, album)?;
+                        }
+                        if r.starred {
+                            b.set_starred(&r.chat, &r.id, true)?;
                         }
                         message_count += 1;
                     }
@@ -1733,6 +1755,11 @@ impl Worker {
                     self.send_media(item)?;
                 }
             }
+            Command::Star { chat, id, starred } => {
+                let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
+                let sender = (!info.from_me && chat.ends_with("@g.us")).then(|| info.sender.clone());
+                self.queue_action(chat, id, Action::Star { starred, sender, from_me: info.from_me })?;
+            }
             Command::SetEphemeral { chat, secs } => {
                 let was = self.store.chat_ephemeral(&chat)?;
                 if was != i64::from(secs) {
@@ -2026,6 +2053,13 @@ impl Worker {
     /// The local side of an action: its optimistic change, or (with
     /// `undo`) putting things back after the server refused it.
     fn apply_action(&mut self, chat: &str, target: &str, action: &Action, undo: bool) -> Result<()> {
+        if let Action::Star { starred, .. } = action {
+            let value = if undo { !*starred } else { *starred };
+            if self.store.batch(|b| b.set_starred(chat, target, value))? {
+                self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: vec![target.to_owned()] });
+            }
+            return Ok(());
+        }
         if let Action::Ephemeral { secs, was } = action {
             let value = if undo { *was } else { i64::from(*secs) };
             if self.store.batch(|b| b.set_ephemeral(chat, value))? {

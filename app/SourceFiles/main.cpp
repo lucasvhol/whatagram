@@ -248,6 +248,9 @@ int main(int argc, char *argv[]) {
 		const auto count = args[i + 1].toInt();
 		QTimer::singleShot(1000, &window, [&window, count] { window.debugSelectLast(count); });
 	}
+	if (args.contains(u"--starred"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.debugStarred(); });
+	}
 	if (args.contains(u"--message-menu"_q)) {
 		QTimer::singleShot(1200, &window, [&window] { window.debugShowMessageMenu(); });
 	}

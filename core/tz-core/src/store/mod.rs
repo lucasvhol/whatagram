@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -174,6 +174,7 @@ CREATE TABLE IF NOT EXISTS messages (
     expires_at   INTEGER,                     -- disappearing message: deleted after (unix s)
     played       INTEGER NOT NULL DEFAULT 1,  -- 0: a voice note we have not listened to (v9)
     album        TEXT,                        -- the album's parent message id (v10)
+    starred      INTEGER NOT NULL DEFAULT 0,  -- (v11)
     UNIQUE (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_expiry ON messages(expires_at) WHERE expires_at IS NOT NULL;
@@ -360,6 +361,7 @@ pub struct MessageRow {
     pub played: bool,
     /// Photos and videos sent together share their album's id.
     pub album: Option<String>,
+    pub starred: bool,
 }
 
 /// The quoted message shown above a reply: the stored original when we have
@@ -527,6 +529,10 @@ impl Store {
             if (1..=9).contains(&version) {
                 // v10: albums.
                 conn.execute_batch("ALTER TABLE messages ADD COLUMN album TEXT;")?;
+            }
+            if (1..=10).contains(&version) {
+                // v11: starred messages.
+                conn.execute_batch("ALTER TABLE messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;")?;
             }
             conn.execute_batch(SCHEMA)?;
             if (1..=2).contains(&version) {
@@ -1185,6 +1191,15 @@ impl Batch<'_> {
     /// Moves a message's delivery status forward (never backward). Returns
     /// whether a row changed. A receipt for a message not stored yet (e.g.
     /// one sent from the phone, still in flight to us) waits for it.
+    /// Stars or unstars a message; true if it changed.
+    pub fn set_starred(&self, chat: &str, id: &str, starred: bool) -> Result<bool> {
+        let n = self
+            .tx
+            .prepare_cached("UPDATE messages SET starred = ?3 WHERE chat = ?1 AND id = ?2 AND starred != ?3")?
+            .execute(params![chat, id, starred])?;
+        Ok(n > 0)
+    }
+
     /// Records the album a photo or video belongs to.
     pub fn set_album(&self, chat: &str, id: &str, album: &str) -> Result<()> {
         self.tx
@@ -1369,7 +1384,7 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
      coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
-     CASE WHEN m.kind IN (1, 2, 3, 4, 5, 6) THEN m.raw END, m.played, m.album";
+     CASE WHEN m.kind IN (1, 2, 3, 4, 5, 6) THEN m.raw END, m.played, m.album, m.starred";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -1411,6 +1426,7 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         },
         played: r.get(19)?,
         album: r.get(20)?,
+        starred: r.get(21)?,
     })
 }
 
@@ -1666,6 +1682,36 @@ impl Reader {
         )?;
         let rows = stmt
             .query_map(params![fts, limit], |r| {
+                Ok(SearchHit {
+                    chat: r.get(0)?,
+                    chat_title: r.get(1)?,
+                    id: r.get(2)?,
+                    seq: r.get(3)?,
+                    ts: r.get(4)?,
+                    from_me: r.get(5)?,
+                    sender: r.get(6)?,
+                    sender_name: r.get(7)?,
+                    text: r.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Starred messages across chats, newest first (shaped like search hits).
+    pub fn starred_messages(&self, limit: i64) -> Result<Vec<SearchHit>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.chat, coalesce(ch.name, cc.full_name, cc.push_name), m.id, m.seq, m.ts,
+                    m.from_me, m.sender, coalesce(c.full_name, c.push_name), coalesce(m.text, '')
+             FROM messages m
+             LEFT JOIN contacts c ON c.jid = m.sender
+             LEFT JOIN chats ch ON ch.id = m.chat
+             LEFT JOIN contacts cc ON cc.jid = m.chat
+             WHERE m.starred = 1 AND m.revoked = 0
+             ORDER BY m.ts DESC, m.seq DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit], |r| {
                 Ok(SearchHit {
                     chat: r.get(0)?,
                     chat_title: r.get(1)?,
@@ -2158,6 +2204,26 @@ mod tests {
     }
 
     #[test]
+    fn stars_set_and_list_across_chats() {
+        let (_d, path, mut store) = open_tmp(29);
+        store
+            .batch(|b| {
+                b.upsert_message(&msg("a", "1", 10, "first"))?;
+                b.upsert_message(&msg("b", "2", 20, "second"))?;
+                b.upsert_message(&msg("b", "3", 30, "not starred"))?;
+                assert!(b.set_starred("a", "1", true)?);
+                assert!(b.set_starred("b", "2", true)?);
+                assert!(!b.set_starred("b", "2", true)?);
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(29)).unwrap();
+        let ids: Vec<String> = reader.starred_messages(10).unwrap().into_iter().map(|h| h.id).collect();
+        assert_eq!(ids, vec!["2".to_owned(), "1".to_owned()]);
+        assert!(row(&path, 29, "a", "1").starred);
+    }
+
+    #[test]
     fn voice_notes_track_played() {
         let (_d, path, mut store) = open_tmp(27);
         store
@@ -2297,6 +2363,7 @@ mod tests {
                  ALTER TABLE messages DROP COLUMN expires_at;
                  ALTER TABLE messages DROP COLUMN played;
                  ALTER TABLE messages DROP COLUMN album;
+                 ALTER TABLE messages DROP COLUMN starred;
                  ALTER TABLE chats DROP COLUMN ephemeral;
                  PRAGMA user_version = 2;",
             )

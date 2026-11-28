@@ -286,7 +286,8 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		st::msgTextStyle,
 		Ui::Telezap::WhatsAppMarkup(message.text, _mentions),
 		kMarkupTextOptions);
-	item.time = (message.edited ? u"edited "_q : QString())
+	item.time = (message.starred ? u"\u2605 "_q : QString())
+		+ (message.edited ? u"edited "_q : QString())
 		+ Ui::Telezap::MessageTime(message.ts);
 	item.name = message.senderName.isEmpty()
 		? Ui::Telezap::FallbackTitle(message.sender)

@@ -82,6 +82,7 @@ Message Convert(const tz::MessageDto &m) {
 			}),
 		.played = m.played,
 		.album = Q(m.album),
+		.starred = m.starred,
 	};
 }
 
@@ -530,6 +531,43 @@ void Core::sendAlbum(const QString &chat, const std::vector<OutgoingMedia> &item
 	const auto c = chat.toUtf8();
 	const auto r = replyTo.toUtf8();
 	(*_private->core)->send_album(R(c), std::move(list), R(r));
+}
+
+namespace {
+
+std::vector<SearchHit> ConvertHits(const rust::Vec<tz::SearchHitDto> &hits) {
+	auto result = std::vector<SearchHit>();
+	for (const auto &h : hits) {
+		result.push_back({
+			.chat = Q(h.chat),
+			.chatTitle = Q(h.chat_title),
+			.id = Q(h.id),
+			.seq = h.seq,
+			.ts = h.ts,
+			.fromMe = h.from_me,
+			.sender = Q(h.sender),
+			.senderName = Q(h.sender_name),
+			.text = Q(h.text),
+		});
+	}
+	return result;
+}
+
+} // namespace
+
+void Core::star(const QString &chat, const QString &id, bool starred) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->star(R(c), R(i), starred);
+}
+
+std::vector<SearchHit> Core::starredMessages(int limit) const {
+	try {
+		return ConvertHits((*_private->core)->starred_messages(limit));
+	} catch (const rust::Error &e) {
+		qWarning() << "starred_messages:" << e.what();
+		return {};
+	}
 }
 
 std::vector<SearchHit> Core::searchMessages(const QString &query, int limit) const {

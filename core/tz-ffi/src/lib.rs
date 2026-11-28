@@ -98,6 +98,7 @@ mod ffi {
         played: bool,
         /// Photos and videos sent together share this (empty: none).
         album: String,
+        starred: bool,
         /// The file is in the local cache (media_bytes / open_media work).
         media_cached: bool,
     }
@@ -227,6 +228,10 @@ mod ffi {
         fn mark_played(self: &Core, chat: &str, id: &str);
         /// Save (empty text and reply: remove) the chat's unsent text.
         fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str);
+        /// Star or unstar a message (synced to the phone).
+        fn star(self: &Core, chat: &str, id: &str, starred: bool);
+        /// Starred messages across chats, newest first.
+        fn starred_messages(self: &Core, limit: i64) -> Result<Vec<SearchHitDto>>;
         /// Who reacted: [sender, emoji, "1" if us] per reaction, newest first.
         fn reactors(self: &Core, chat: &str, id: &str) -> Result<Vec<String>>;
         /// Ids of the chat's photos and videos, oldest first.
@@ -517,6 +522,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         media_waveform: media.waveform,
         played: m.played,
         album: m.album.clone().unwrap_or_default(),
+        starred: m.starred,
         media_cached: has_media && cache.is_some_and(|c| c.contains(&media.cache_name)),
     }
 }
@@ -769,6 +775,29 @@ impl Core {
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         });
+    }
+
+    fn star(&self, chat: &str, id: &str, starred: bool) {
+        self.command(Command::Star { chat: chat.to_owned(), id: id.to_owned(), starred });
+    }
+
+    fn starred_messages(&self, limit: i64) -> anyhow::Result<Vec<SearchHitDto>> {
+        self.with_reader(|r| {
+            Ok(r.starred_messages(limit)?
+                .into_iter()
+                .map(|h| SearchHitDto {
+                    chat: h.chat,
+                    chat_title: h.chat_title.unwrap_or_default(),
+                    id: h.id,
+                    seq: h.seq,
+                    ts: h.ts,
+                    from_me: h.from_me,
+                    sender: h.sender,
+                    sender_name: h.sender_name.unwrap_or_default(),
+                    text: h.text,
+                })
+                .collect())
+        })
     }
 
     fn reactors(&self, chat: &str, id: &str) -> anyhow::Result<Vec<String>> {

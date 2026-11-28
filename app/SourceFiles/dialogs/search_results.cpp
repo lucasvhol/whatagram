@@ -2,6 +2,7 @@
 #include "dialogs/search_results.h"
 
 #include "ui/helpers.h"
+#include "ui/wa_markup.h"
 #include "ui/painter.h"
 #include "styles/style_telezap.h"
 #include "styles/palette.h"
@@ -29,6 +30,18 @@ SearchResults::SearchResults(QWidget *parent, not_null<Bridge::Core*> core)
 void SearchResults::setQuery(const QString &query) {
 	_query = query.trimmed();
 	rebuild();
+}
+
+void SearchResults::setHits(const QString &header, std::vector<Bridge::SearchHit> hits) {
+	_query.clear();
+	_rows.clear();
+	_over = -1;
+	_rows.push_back({ .header = header });
+	for (auto &hit : hits) {
+		_rows.push_back({ .type = Row::Type::Message, .hit = std::move(hit) });
+	}
+	resizeToWidth(width());
+	update();
 }
 
 rpl::producer<SearchChosen> SearchResults::chosen() const {
@@ -167,7 +180,7 @@ void SearchResults::paintHit(QPainter &p, const Row &row, bool over) const {
 		const auto name = hit.senderName.isEmpty() ? Ui::Telezap::FallbackTitle(hit.sender) : hit.senderName;
 		prefix = name.section(u' ', 0, 0) + u": "_q;
 	}
-	auto text = hit.text;
+	auto text = Ui::Telezap::WhatsAppPlain(hit.text);
 	text.replace(u'\n', u' ');
 	// Start near the first match, so the word is visible in long texts.
 	const auto first = _query.split(u' ', Qt::SkipEmptyParts).value(0);

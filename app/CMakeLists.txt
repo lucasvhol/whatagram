@@ -58,6 +58,8 @@ PRIVATE
     window/notifications.cpp
     window/notifications.h
     window/settings_box.cpp
+    window/starred_box.cpp
+    window/starred_box.h
     window/settings_box.h
     window/theme.cpp
     window/theme.h

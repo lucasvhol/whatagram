@@ -23,6 +23,8 @@ pub enum Action {
     /// Delete for everyone. Applied locally once the server accepts it,
     /// since it cannot be undone.
     Revoke { author: String, any_author: bool, sender: Option<String>, from_me: bool },
+    /// Star or unstar a message (synced to our other devices).
+    Star { starred: bool, sender: Option<String>, from_me: bool },
     /// We listened to someone's voice note ("played" receipt).
     Played { sender: Option<String> },
     /// Tell our other devices about a local delete (already applied).
@@ -44,6 +46,7 @@ impl Action {
             Action::Revoke { .. } => "delete the message",
             Action::DeleteForMe { .. } => "delete the message on your other devices",
             Action::Played { .. } => "mark the voice message as played",
+            Action::Star { .. } => "star the message",
             Action::Pin { .. } => "pin the chat",
             Action::Ephemeral { .. } => "change disappearing messages",
             Action::Mute { .. } => "change notifications",

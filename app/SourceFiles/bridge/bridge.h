@@ -148,6 +148,7 @@ struct Message {
 	std::optional<Media> media;
 	bool played = true; // false: a voice note not listened to yet
 	QString album; // photos and videos sent together share this
+	bool starred = false;
 };
 
 struct Anchor {
@@ -230,6 +231,8 @@ public:
 	void cancelTransfer(const QString &chat, const QString &id);
 	[[nodiscard]] rpl::producer<MediaProgress> mediaProgress() const;
 	[[nodiscard]] Draft draft(const QString &chat) const;
+	void star(const QString &chat, const QString &id, bool starred);
+	[[nodiscard]] std::vector<SearchHit> starredMessages(int limit = 500) const;
 	struct Reactor {
 		QString sender;
 		QString emoji;

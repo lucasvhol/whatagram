@@ -832,6 +832,12 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			startEdit(message);
 		}, &st::menuIconEdit);
 	}
+	if (!revoked && !pending) {
+		const auto starred = message.starred;
+		_menu->addAction(starred ? u"Unstar"_q : u"Star"_q, [=] {
+			_core->star(chat, id, !starred);
+		}, &st::menuIconStar);
+	}
 	_menu->addAction(u"Select"_q, [=] {
 		if (_inner) {
 			_inner->toggleSelected(id);

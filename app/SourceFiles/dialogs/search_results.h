@@ -20,6 +20,8 @@ public:
 	SearchResults(QWidget *parent, not_null<Bridge::Core*> core);
 
 	void setQuery(const QString &query);
+	// A fixed list instead of a search (starred messages).
+	void setHits(const QString &header, std::vector<Bridge::SearchHit> hits);
 	[[nodiscard]] rpl::producer<SearchChosen> chosen() const;
 	void setMinHeight(int height);
 

@@ -20,6 +20,7 @@
 #include "window/info_box.h"
 #include "window/background.h"
 #include "window/theme.h"
+#include "window/starred_box.h"
 #include "core/application.h"
 
 #include <QtCore/QSettings>
@@ -539,6 +540,12 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition) {
 void MainWindow::showMainMenu() {
 	_mainMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	_mainMenu->addAction(u"New chat"_q, [=] { showNewChat(); }, &st::menuIconNewChat);
+	_mainMenu->addAction(u"Starred messages"_q, [=] {
+		const auto box = Ui::CreateChild<StarredBox>(this, _core);
+		box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
+			openChatAt(target.first, target.second);
+		}, box->lifetime());
+	}, &st::menuIconStar);
 	_mainMenu->addAction(u"Settings"_q, [=] { showSettings(); }, &st::menuIconSettings);
 	_mainMenu->addAction(
 		Theme::NightMode() ? u"Day mode"_q : u"Night mode"_q,
@@ -622,6 +629,13 @@ void MainWindow::debugForwardLast() {
 	if (!last.empty()) {
 		forwardMessage(chat, last.front().id);
 	}
+}
+
+void MainWindow::debugStarred() {
+	const auto box = Ui::CreateChild<StarredBox>(this, _core);
+	box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
+		openChatAt(target.first, target.second);
+	}, box->lifetime());
 }
 
 void MainWindow::debugSelectLast(int count) {
