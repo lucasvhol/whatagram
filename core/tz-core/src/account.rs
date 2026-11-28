@@ -391,6 +391,10 @@ struct ActiveCall {
     handle: Option<Arc<whatsapp_rust::voip::CallHandle>>,
     end_reason: Option<String>,
     media: CallVideo,
+    /// Unix seconds when it began ringing (the entry's time in the chat).
+    created: i64,
+    /// We declined it.
+    declined: bool,
     /// The peer's pending request to switch to video.
     video_token: Option<whatsapp_rust::voip::VideoUpgradeToken>,
     /// Our video was on at some point (a re-add then is a resume).
@@ -1626,6 +1630,10 @@ impl Worker {
     fn end_call_state(&mut self, state: &str, reason: &str) {
         self.video.reset();
         if let Some(call) = self.call.take() {
+            let secs = if call.since > 0 { (now_secs() - call.since).max(1) } else { 0 };
+            let id = if call.id.is_empty() { format!("{}", call.created) } else { call.id.clone() };
+            let missed = !call.outgoing && secs == 0;
+            self.record_call(&call.peer, &id, call.outgoing, call.video, call.created, secs, missed && !call.declined, call.declined);
             self.emit(Event::Call {
                 id: call.id,
                 peer: call.peer,
@@ -1665,6 +1673,8 @@ impl Worker {
                     outgoing: false,
                     end_reason: None,
                     media: CallVideo::default(),
+                    created: now_secs(),
+                    declined: false,
                     video_token: None,
                     video_ever: false,
                 });
@@ -1726,6 +1736,8 @@ impl Worker {
             outgoing: true,
             end_reason: None,
             media: CallVideo { camera: video, peer: false, requested: false },
+            created: now_secs(),
+            declined: false,
             video_token: None,
             video_ever: video,
         });
@@ -1801,6 +1813,9 @@ impl Worker {
                 }
             });
         }
+        if let Some(call) = &mut self.call {
+            call.declined = true;
+        }
         self.end_call_state("ended", "declined");
     }
 
@@ -1863,6 +1878,59 @@ impl Worker {
             let _ = tx.send(Input::CallPhase { id, phase: "Ended".into() });
         });
         self.emit_call();
+    }
+
+    /// Keeps a call in its chat, as WhatsApp does.
+    #[allow(clippy::too_many_arguments)]
+    fn record_call(&mut self, peer: &str, call_id: &str, outgoing: bool, video: bool, ts: i64, secs: i64, missed: bool, declined: bool) {
+        if peer.is_empty() || peer.ends_with("@g.us") {
+            return;
+        }
+        let what = if video { "video call" } else { "voice call" };
+        let title = if missed {
+            format!("Missed {what}")
+        } else if declined {
+            format!("Declined {what}")
+        } else if outgoing {
+            format!("Outgoing {what}")
+        } else {
+            format!("Incoming {what}")
+        };
+        let text = format!("{title}	{secs}");
+        let id = format!("CALL-{call_id}");
+        let sender = if outgoing { self.me() } else { peer.to_owned() };
+        let chat = peer.to_owned();
+        let result = self.store.batch(|b| {
+            b.ensure_chat(&chat, 0)?;
+            let (_, inserted) = b.upsert_message(&NewMessage {
+                chat: &chat,
+                id: &id,
+                sender: &sender,
+                from_me: outgoing,
+                ts,
+                kind: crate::content::kind::CALL,
+                text: Some(&text),
+                status: status::READ,
+                raw: None,
+                reply_id: None,
+                reply_sender: None,
+                reply_kind: 0,
+                reply_text: None,
+                forwarded: false,
+            })?;
+            // A missed call counts as unread, as on the phone.
+            if inserted && missed {
+                b.add_unread(&chat, 1)?;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id] });
+                self.emit(Event::ChatsChanged);
+            }
+            Err(e) => log::warn!("recording the call failed: {e:#}"),
+        }
     }
 
     /// Our camera and the peer's: endpoints for one video session.
@@ -2456,6 +2524,8 @@ impl Worker {
             E::MissedCall(missed) => {
                 let peer = self.canonical(&missed.from);
                 log::info!("missed call (delivered while offline)");
+                let ts = missed.timestamp.as_secs() as i64;
+                self.record_call(&peer, &missed.call_id, false, false, ts, 0, true, false);
                 self.emit(Event::Call {
                     id: missed.call_id.clone(),
                     peer,

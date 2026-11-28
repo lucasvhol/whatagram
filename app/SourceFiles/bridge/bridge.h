@@ -51,7 +51,19 @@ enum class Kind : int64_t {
 	Revoked = 10,
 	Unsupported = 11,
 	ViewOnce = 12,
+	Call = 13, // text: title, a tab, the seconds it lasted
 };
+
+// A call kept in a chat: what its text holds.
+struct CallEntry {
+	QString title; // "Missed voice call"...
+	int seconds = 0;
+	bool video = false;
+	bool missed = false; // missed or declined
+};
+[[nodiscard]] CallEntry ParseCallEntry(const QString &text);
+// "2:31", "1:02:05"; empty for 0.
+[[nodiscard]] QString CallDuration(int seconds);
 
 // A poll's options and tally.
 struct Poll {

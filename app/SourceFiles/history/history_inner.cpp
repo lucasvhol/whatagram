@@ -347,6 +347,13 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		item.poll = true;
 		item.label.clear();
 	}
+	if (message.kind == Bridge::Kind::Call) {
+		// tdesktop's call message: title, direction and duration, and a
+		// button to call back.
+		item.call = true;
+		item.label.clear();
+		item.text = Ui::Text::String(st::msgMinWidth);
+	}
 	if (const auto &card = message.card) {
 		// Drawn as a card, not as a "Location" label and its text.
 		item.card = true;
@@ -582,7 +589,7 @@ int Inner::dateHeight() const {
 
 int Inner::infoWidth(const Item &item) const {
 	auto result = st::msgDateSpace + st::msgDateFont->width(item.time);
-	if (item.message.fromMe) {
+	if (item.message.fromMe && !item.call) {
 		result += st::historyReceivedIcon.width() + st::msgDateDelta.x();
 	}
 	return result;
@@ -673,6 +680,8 @@ void Inner::layoutItem(Item &item, int width) const {
 		const auto &poll = *item.message.poll;
 		const auto w = std::min(st::msgPollWidth, maxContent);
 		mediaSize = QSize(w, st::msgFileInfoFont->height + 6 + int(poll.options.size()) * st::msgPollOptionHeight + st::msgFileInfoFont->height + 4);
+	} else if (item.call) {
+		mediaSize = QSize(std::min(st::msgCallWidth, maxContent), st::msgCallHeight);
 	} else if (item.card) {
 		// Location: the map image, then name and address. Contact: photo,
 		// name and number, then a "Message" button.
@@ -1206,6 +1215,9 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	} else if (item.card) {
 		paintCard(p, item, rect);
 		y += item.mediaRect.height();
+	} else if (item.call) {
+		paintCall(p, item, rect);
+		y += item.mediaRect.height();
 	}
 	if (item.poll) {
 		paintPoll(p, item, rect);
@@ -1258,7 +1270,8 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 		const auto iconLeft = right - size;
 		Ui::Telezap::PaintSendFailed(p, iconLeft, infoBaseline - st::msgDateFont->ascent, size);
 		timeRight = iconLeft - st::msgDateDelta.x();
-	} else if (out) {
+	} else if (out && !item.call) {
+		// A call has no delivery to show.
 		const auto status = item.message.status;
 		const style::icon &icon = (status <= Bridge::Status::Pending)
 			? st::historySendingIcon
@@ -1596,6 +1609,41 @@ void Inner::paintPoll(QPainter &p, const Item &item, QRect bubble) const {
 	p.drawText(rect.x(), y + st::msgFileInfoFont->ascent, votes);
 }
 
+void Inner::paintCall(QPainter &p, const Item &item, QRect bubble) const {
+	const auto rect = item.mediaRect.translated(bubble.topLeft());
+	const auto out = item.message.fromMe;
+	const auto entry = Bridge::ParseCallEntry(item.message.text);
+	// The call-back button on the right.
+	const auto &phone = entry.video
+		? (out ? st::msgCallVideoOut : st::msgCallVideoIn)
+		: (out ? st::msgCallPhoneOut : st::msgCallPhoneIn);
+	phone.paint(p, rect.right() + 1 - phone.width(), rect.y() + (rect.height() - phone.height()) / 2, width());
+	const auto available = rect.width() - phone.width() - 8;
+	p.setFont(st::msgFileNameFont);
+	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
+	const auto top = rect.y() + (rect.height() - st::msgFileNameFont->height - st::msgFileInfoFont->height) / 2;
+	p.drawText(rect.x(), top + st::msgFileNameFont->ascent, st::msgFileNameFont->elided(entry.title, available));
+	// An arrow for the direction (red when missed), then the time.
+	const auto &arrow = out
+		? st::msgCallArrowOut
+		: entry.missed
+		? st::msgCallArrowMissed
+		: st::msgCallArrowIn;
+	const auto infoTop = top + st::msgFileNameFont->height;
+	arrow.paint(p, rect.x(), infoTop + (st::msgFileInfoFont->height - arrow.height()) / 2, width());
+	// The time is in the corner already: the duration, or why it had none.
+	auto info = Bridge::CallDuration(entry.seconds);
+	if (info.isEmpty()) {
+		info = out ? u"No answer"_q : entry.missed ? QString() : u"0:00"_q;
+	}
+	p.setFont(st::msgFileInfoFont);
+	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
+	p.drawText(
+		rect.x() + arrow.width() + 4,
+		infoTop + st::msgFileInfoFont->ascent,
+		st::msgFileInfoFont->elided(info, available - arrow.width() - 4));
+}
+
 void Inner::paintCard(QPainter &p, const Item &item, QRect bubble) const {
 	const auto rect = item.mediaRect.translated(bubble.topLeft());
 	const auto &card = *item.message.card;
@@ -1797,7 +1845,7 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		}
 		return result;
 	}
-	if ((item.visual || item.file || item.card) && item.mediaRect.contains(local)) {
+	if ((item.visual || item.file || item.card || item.call) && item.mediaRect.contains(local)) {
 		result.media = true;
 		const auto wave = waveformRect(item);
 		if (item.message.media

@@ -347,6 +347,21 @@ print(bernoulli(n))```"),
                     raw: Some(&m.encode_to_vec()), ..Default::default()
                 })?;
             }
+            // Calls kept in the chat.
+            {
+                let alan = people[2].0;
+                for (id, from_me, ts, text) in [
+                    ("CALL-1", true, now - 180, "Outgoing voice call	151"),
+                    ("CALL-2", false, now - 175, "Missed video call	0"),
+                    ("CALL-3", false, now - 170, "Incoming video call	3725"),
+                ] {
+                    b.upsert_message(&NewMessage {
+                        chat: alan, id, sender: if from_me { me } else { alan }, from_me, ts,
+                        kind: kind::CALL, text: Some(text), status: status::READ,
+                        ..Default::default()
+                    })?;
+                }
+            }
             // A text with a link preview (title, description, image).
             {
                 let alan = people[2].0;

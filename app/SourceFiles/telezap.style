@@ -228,6 +228,15 @@ msgWebPageMinWidth: 240px;
 historyLinkIcon: icon {{ "menu/link", historyReplyIconFg }};
 // Location and contact cards.
 msgCardWidth: 260px;
+msgCallWidth: 230px;
+msgCallHeight: 48px;
+msgCallPhoneIn: icon {{ "calls/call_answer", msgInReplyBarColor }};
+msgCallPhoneOut: icon {{ "calls/call_answer", msgOutReplyBarColor }};
+msgCallVideoIn: icon {{ "calls/call_camera_active", msgInReplyBarColor }};
+msgCallVideoOut: icon {{ "calls/call_camera_active", msgOutReplyBarColor }};
+msgCallArrowIn: icon {{ "calls/call_arrow_in", historyCallArrowInFg }};
+msgCallArrowOut: icon {{ "calls/call_arrow_out", historyCallArrowInFg }};
+msgCallArrowMissed: icon {{ "calls/call_arrow_in", historyCallArrowMissedInFg }};
 msgCardMapHeight: 140px;
 msgCardRowHeight: 56px;
 msgCardPhotoSize: 44px;

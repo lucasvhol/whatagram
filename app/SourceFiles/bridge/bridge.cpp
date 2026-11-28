@@ -1284,8 +1284,28 @@ QString KindLabel(Kind kind) {
 	case Kind::Revoked: return u"This message was deleted"_q;
 	case Kind::Unsupported: return u"Unsupported message"_q;
 	case Kind::ViewOnce: return u"View once media \u00B7 open it on your phone"_q;
+	case Kind::Call: return QString(); // the text says it
 	}
 	return QString();
+}
+
+CallEntry ParseCallEntry(const QString &text) {
+	auto result = CallEntry();
+	const auto tab = text.indexOf(u'\t');
+	result.title = (tab < 0) ? text : text.left(tab);
+	result.seconds = (tab < 0) ? 0 : text.mid(tab + 1).toInt();
+	result.video = result.title.contains(u"video"_q);
+	result.missed = result.title.startsWith(u"Missed"_q) || result.title.startsWith(u"Declined"_q);
+	return result;
+}
+
+QString CallDuration(int seconds) {
+	if (seconds <= 0) {
+		return QString();
+	}
+	return (seconds >= 3600)
+		? u"%1:%2:%3"_q.arg(seconds / 3600).arg((seconds / 60) % 60, 2, 10, QChar('0')).arg(seconds % 60, 2, 10, QChar('0'))
+		: u"%1:%2"_q.arg(seconds / 60).arg(seconds % 60, 2, 10, QChar('0'));
 }
 
 } // namespace Bridge

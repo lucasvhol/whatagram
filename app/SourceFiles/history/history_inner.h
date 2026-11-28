@@ -155,6 +155,7 @@ private:
 		bool file = false;
 		bool card = false; // a location or contact card
 		bool poll = false; // a poll: question, options and tally
+		bool call = false; // a call kept in the chat
 		// A link preview under the text (tdesktop's web page block).
 		QRect webPageRect; // relative to the bubble
 		QImage webPageThumb;
@@ -200,6 +201,7 @@ private:
 	void paintVisual(QPainter &p, const Item &item, QRect rect, const QPainterPath *clip = nullptr) const;
 	void paintFile(QPainter &p, const Item &item, QRect bubble) const;
 	void paintCard(QPainter &p, const Item &item, QRect bubble) const;
+	void paintCall(QPainter &p, const Item &item, QRect bubble) const;
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;
 	[[nodiscard]] int webPageHeight(const Item &item, int width) const;

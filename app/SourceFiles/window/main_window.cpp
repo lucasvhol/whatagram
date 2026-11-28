@@ -245,8 +245,8 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			showNewChat()->setQuery(u"+"_q + digits);
 		}
 	}, lifetime());
-	_history->callRequests() | rpl::on_next([=](QString chat) {
-		startCall(chat, false);
+	_history->callRequests() | rpl::on_next([=](std::pair<QString, bool> request) {
+		startCall(request.first, request.second);
 	}, lifetime());
 	_core->calls() | rpl::on_next([=](Bridge::CallState state) {
 		showCall(state);

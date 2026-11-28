@@ -23,6 +23,9 @@ pub mod kind {
     /// View-once media: its keys go to the phone only, so a linked device
     /// shows a placeholder.
     pub const VIEW_ONCE: i64 = 12;
+    /// A call, recorded here when it ends (WhatsApp keeps calls in the
+    /// chat). Text: its title, a tab, then the seconds it lasted.
+    pub const CALL: i64 = 13;
 }
 
 #[derive(Debug, Clone, PartialEq)]

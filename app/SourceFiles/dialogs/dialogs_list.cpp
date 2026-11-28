@@ -604,7 +604,9 @@ void List::paintRow(
 
 	// Last message preview.
 	const auto label = Bridge::KindLabel(Bridge::Kind(chat.lastKind));
-	auto preview = Ui::Telezap::WhatsAppPlain(chat.lastText);
+	auto preview = (Bridge::Kind(chat.lastKind) == Bridge::Kind::Call)
+		? Bridge::ParseCallEntry(chat.lastText).title
+		: Ui::Telezap::WhatsAppPlain(chat.lastText);
 	if (!label.isEmpty()) {
 		preview = preview.isEmpty() ? label : (label + u", "_q + preview);
 	}

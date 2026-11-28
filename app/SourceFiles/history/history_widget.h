@@ -73,7 +73,8 @@ public:
 	// The header was clicked: show the chat's info.
 	[[nodiscard]] rpl::producer<QString> infoRequests() const;
 	// The call button in the top bar (private chats).
-	[[nodiscard]] rpl::producer<QString> callRequests() const;
+	// (chat, video)
+	[[nodiscard]] rpl::producer<std::pair<QString, bool>> callRequests() const;
 	// The top bar's "more" button (the chat's menu at this point).
 	[[nodiscard]] rpl::producer<QPoint> moreRequests() const;
 	// The info column is open: the profile button shows it (tdesktop).
@@ -239,7 +240,7 @@ private:
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
 	rpl::event_stream<Bridge::Message> _viewRequests;
 	rpl::event_stream<QString> _infoRequests;
-	rpl::event_stream<QString> _callRequests;
+	rpl::event_stream<std::pair<QString, bool>> _callRequests;
 	rpl::event_stream<QString> _phoneRequests;
 	QString _menuLink; // the link right-clicked for the message menu
 	rpl::event_stream<QString> _chatRequests;

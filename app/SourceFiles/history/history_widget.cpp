@@ -625,7 +625,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	});
 	_callButton->setClickedCallback([=] {
 		if (!_chat.isEmpty()) {
-			_callRequests.fire_copy(_chat);
+			_callRequests.fire({ _chat, false });
 		}
 	});
 	_searchBar->queries() | rpl::on_next([=](const QString &query) {
@@ -1162,7 +1162,7 @@ void Widget::setInfoShown(bool shown) {
 	}
 }
 
-rpl::producer<QString> Widget::callRequests() const {
+rpl::producer<std::pair<QString, bool>> Widget::callRequests() const {
 	return _callRequests.events();
 }
 
@@ -1903,6 +1903,11 @@ void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &cap
 }
 
 void Widget::openMedia(const QString &id) {
+	if (const auto message = _inner->find(id); message && message->kind == Bridge::Kind::Call) {
+		// Call back, the same kind of call.
+		_callRequests.fire({ _chat, Bridge::ParseCallEntry(message->text).video });
+		return;
+	}
 	if (const auto message = _inner->find(id); message && message->card) {
 		const auto &card = *message->card;
 		if (message->kind == Bridge::Kind::Location) {
