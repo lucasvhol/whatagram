@@ -53,6 +53,12 @@ pub fn expiration(message: &wa::Message) -> i64 {
         .map_or(0, i64::from)
 }
 
+/// `album_parent` of a stored protobuf.
+pub fn album_parent_raw(raw: &[u8]) -> Option<String> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    album_parent(&wa::Message::decode_from_slice(raw).ok()?)
+}
+
 /// The album (its parent message id) a photo or video belongs to.
 pub fn album_parent(message: &wa::Message) -> Option<String> {
     use wa::message_association::AssociationType;

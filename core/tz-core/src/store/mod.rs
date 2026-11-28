@@ -565,7 +565,44 @@ impl Store {
                 return Err(e.context("migrate archive"));
             }
         }
-        Ok(Self { conn })
+        let mut store = Self { conn };
+        store.backfill_albums()?;
+        Ok(store)
+    }
+
+    /// Once: albums of photos and videos stored before albums were tracked
+    /// (the association is in each message's protobuf).
+    fn backfill_albums(&mut self) -> Result<()> {
+        const KEY: &str = "albums_backfilled";
+        if self.meta(KEY)?.is_some() {
+            return Ok(());
+        }
+        let found: Vec<(String, String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT chat, id, raw FROM messages WHERE kind IN (?1, ?2) AND raw IS NOT NULL AND album IS NULL",
+            )?;
+            let rows = stmt.query_map(params![content::kind::IMAGE, content::kind::VIDEO], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?))
+            })?;
+            let mut found = Vec::new();
+            for row in rows {
+                let (chat, id, raw) = row?;
+                if let Some(album) = content::album_parent_raw(&raw) {
+                    found.push((chat, id, album));
+                }
+            }
+            found
+        };
+        self.batch(|b| {
+            for (chat, id, album) in &found {
+                b.set_album(chat, id, album)?;
+            }
+            b.set_meta(KEY, "1")
+        })?;
+        if !found.is_empty() {
+            log::info!("albums: {} stored photos and videos grouped", found.len());
+        }
+        Ok(())
     }
 
     /// Runs `f` in one transaction: history sync chunks and bursts of live
