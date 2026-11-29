@@ -201,7 +201,20 @@ print(bernoulli(n))```"),
         for i in 0..40i64 {
             let (sender, from_me) = if i % 5 == 4 { (me, true) } else { (people[(i % 4) as usize].0, false) };
             let id = format!("G{i:03}");
-            let text = format!("Group message {} about difference engines and punch cards", i + 1);
+            // One of the unread ones @mentions us (the jump-to-mention button).
+            let mention = i == 38;
+            let text = if mention {
+                "@15550000000 could you check the punch cards before Friday?".to_owned()
+            } else {
+                format!("Group message {} about difference engines and punch cards", i + 1)
+            };
+            let raw = mention.then(|| {
+                use tz_core::whatsapp_rust::waproto::buffa::Message as _;
+                use tz_core::whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
+                let mut context = tz_core::whatsapp_rust::waproto::whatsapp::ContextInfo::default();
+                context.mentioned_jid = vec![me.to_owned()];
+                tz_core::whatsapp_rust::waproto::whatsapp::Message::text_with_context(text.clone(), context).encode_to_vec()
+            });
             b.upsert_message(&NewMessage {
                 chat: group,
                 id: &id,
@@ -211,7 +224,7 @@ print(bernoulli(n))```"),
                 kind: kind::TEXT,
                 text: Some(&text),
                 status: if from_me { status::READ } else { status::NONE },
-                raw: None,
+                raw: raw.as_deref(),
                 ..Default::default()
             })?;
         }

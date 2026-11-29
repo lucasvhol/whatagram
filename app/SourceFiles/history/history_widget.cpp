@@ -8,6 +8,8 @@
 #include "media/audio_player.h"
 #include "media/player_bar.h"
 #include "window/poll_box.h"
+#include "window/forward_box.h"
+#include "window/group_boxes.h"
 #include "history/chat_search_bar.h"
 #include "ui/wa_markup.h"
 #include "ui/basic_click_handlers.h"
@@ -37,6 +39,9 @@
 #include <QtCore/QLocale>
 #include <QtGui/QClipboard>
 #include "ui/text/text_entity.h"
+#include <QtCore/QMimeDatabase>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QFileInfo>
 #include <QtGui/QDesktopServices>
 #include <QtMultimedia/QAudioOutput>
 #include <QtMultimedia/QMediaPlayer>
@@ -310,9 +315,15 @@ private:
 
 class ToDownButton final : public Ui::AbstractButton {
 public:
-	ToDownButton(QWidget *parent, Fn<int()> unread)
+	ToDownButton(
+		QWidget *parent,
+		Fn<int()> unread,
+		const style::icon &above = st::historyToDownAbove,
+		const style::icon &aboveOver = st::historyToDownAboveOver)
 	: AbstractButton(parent)
-	, _unread(std::move(unread)) {
+	, _unread(std::move(unread))
+	, _above(above)
+	, _aboveOver(aboveOver) {
 		resize(st::historyToDownWidth, st::historyToDownHeight);
 		setCursor(style::cur_pointer);
 	}
@@ -329,7 +340,7 @@ protected:
 		const auto over = isOver() || isDown();
 		const auto top = st::historyToDownPaddingTop;
 		(over ? st::historyToDownBelowOver : st::historyToDownBelow).paint(p, 0, top, width());
-		(over ? st::historyToDownAboveOver : st::historyToDownAbove).paint(p, 0, top, width());
+		(over ? _aboveOver : _above).paint(p, 0, top, width());
 		if (const auto count = _unread()) {
 			const auto text = (count > 999) ? u"999+"_q : QString::number(count);
 			const auto &font = st::historyToDownBadgeFont;
@@ -352,6 +363,8 @@ protected:
 
 private:
 	Fn<int()> _unread;
+	const style::icon &_above;
+	const style::icon &_aboveOver;
 	double _opacity = 1.;
 };
 
@@ -374,6 +387,11 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _searchBar(this)
 , _restrictBar(this)
 , _toDown(object_ptr<ToDownButton>(this, [=] { return _toDownUnread; }))
+, _toMention(object_ptr<ToDownButton>(
+	this,
+	[=] { return int(_unreadMentions.size()); },
+	st::historyMentionsAbove,
+	st::historyMentionsAboveOver))
 , _mentionList(this)
 , _attachButton(this, st::historyAttach)
 , _barCancel(this, st::historyReplyCancel)
@@ -451,6 +469,8 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 				_core->createPoll(_chat, poll.question, poll.options, poll.multiple);
 			}, box->lifetime());
 		}, &st::menuIconPoll);
+		_menu->addAction(u"Contact"_q, [=] { chooseContact(); }, &st::menuIconContact);
+		_menu->addAction(u"Location"_q, [=] { chooseLocation(); }, &st::menuIconLocation);
 		_menu->popup(_attachButton->mapToGlobal(QPoint(0, 0)) - QPoint(0, _menu->height()));
 	});
 	_sendButton->events() | rpl::on_next([=](not_null<QEvent*> e) {
@@ -646,10 +666,14 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 	});
 	_searchBar->queries() | rpl::on_next([=](const QString &query) {
+		_searchQuery = query;
 		_searchBar->setResults(query.isEmpty() ? std::vector<QString>() : _core->searchInChat(_chat, query, 500));
 	}, lifetime());
 	_searchBar->jumps() | rpl::on_next([=](const QString &id) {
 		jumpToMessage(id);
+		if (_inner) {
+			_inner->selectMatch(id, _searchQuery);
+		}
 	}, lifetime());
 	_searchBar->closes() | rpl::on_next([=] { hideSearch(); }, lifetime());
 	_toDown->hide();
@@ -767,6 +791,16 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 	}, lifetime());
 	_toDown->setClickedCallback([=] { toDownClicked(); });
+	_toMention->hide();
+	_toMention->setClickedCallback([=] {
+		if (_unreadMentions.empty()) {
+			return;
+		}
+		const auto id = _unreadMentions.front();
+		_unreadMentions.erase(_unreadMentions.begin());
+		jumpToMessage(id);
+		updateToDown();
+	});
 	// Groups show their member count under the name, as in Telegram.
 	_core->chatInfo() | rpl::on_next([=](Bridge::ChatInfo info) {
 		if (info.chat == _chat) {
@@ -1120,6 +1154,7 @@ rpl::producer<QString> Widget::chatRequests() const {
 void Widget::updateToDown() {
 	if (_chat.isEmpty() || !_inner) {
 		_toDown->hide();
+		_toMention->hide();
 		return;
 	}
 	const auto below = _scroll->scrollTopMax() - _scroll->scrollTop();
@@ -1130,6 +1165,24 @@ void Widget::updateToDown() {
 	_toDown->moveToRight(
 		st::historyToDownPosition.x(),
 		height() - _composeHeight - _toDown->height() - st::historyToDownPosition.y());
+	// Mentions seen on screen are read.
+	if (!_unreadMentions.empty()) {
+		const auto top = _scroll->scrollTop();
+		const auto bottom = top + _scroll->height();
+		_unreadMentions.erase(ranges::remove_if(_unreadMentions, [&](const QString &id) {
+			const auto at = _inner->bubbleTop(id);
+			return at && *at >= top && *at < bottom - 20;
+		}), _unreadMentions.end());
+	}
+	const auto downTop = height() - _composeHeight - _toDown->height() - st::historyToDownPosition.y();
+	_toMention->moveToRight(
+		st::historyToDownPosition.x(),
+		shown ? (downTop - _toMention->height() + st::historyToDownPaddingTop - st::historyMentionsSkip) : downTop);
+	_toMention->setVisible(!_unreadMentions.empty());
+	if (!_unreadMentions.empty()) {
+		_toMention->raise();
+		_toMention->update();
+	}
 	if (_toDownShown != shown) {
 		_toDownShown = shown;
 		const auto button = static_cast<ToDownButton*>(_toDown.data());
@@ -1341,6 +1394,19 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}
 		_menu->addSeparator();
 	}
+	if (message.card && !message.card->phone.isEmpty()) {
+		const auto phone = message.card->phone;
+		_menu->addAction(u"Copy Phone Number"_q, [=] {
+			QGuiApplication::clipboard()->setText(u"+"_q + phone);
+			Ui::Toast::Show(window(), u"Phone number copied."_q);
+		}, &st::menuIconCopy);
+	}
+	if (message.media && message.media->cached && !revoked) {
+		const auto media = *message.media;
+		_menu->addAction(u"Save As\u2026"_q, [=] {
+			saveMedia(chat, id, media);
+		}, &st::menuIconDownload);
+	}
 	if (failed) {
 		_menu->addAction(u"Retry"_q, [=] {
 			_core->retry(chat, id);
@@ -1390,6 +1456,12 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		_menu->addAction(u"Reply"_q, [=, message = message] {
 			startReply(message);
 		}, &st::menuIconReply);
+		if (_group && !message.fromMe && message.sender.endsWith(u"@s.whatsapp.net"_q)) {
+			_menu->addAction(u"Reply Privately"_q, [=, message = message] {
+				_privateReply = std::make_pair(chat, message);
+				_chatRequests.fire_copy(message.sender);
+			}, &st::menuIconReply);
+		}
 	}
 	if (!revoked && !pending) {
 		_menu->addAction(u"Forward"_q, [=] {
@@ -1483,6 +1555,67 @@ int Widget::previewBarHeight() const {
 
 int Widget::barHeight() const {
 	return previewBarHeight() + replyBarHeight();
+}
+
+void Widget::saveMedia(const QString &chat, const QString &id, const Bridge::Media &media) {
+	const auto source = _core->openMedia(chat, id);
+	if (source.isEmpty()) {
+		Ui::Toast::Show(window(), u"The file is not downloaded yet."_q);
+		return;
+	}
+	const auto suffix = QMimeDatabase().mimeTypeForName(media.mime).preferredSuffix();
+	const auto name = !media.fileName.isEmpty()
+		? media.fileName
+		: u"whatsapp_"_q
+			+ QDateTime::currentDateTime().toString(u"yyyyMMdd_HHmmss"_q)
+			+ (suffix.isEmpty() ? QString() : (u'.' + suffix));
+	const auto location = (media.kind == Bridge::Kind::Image)
+		? QStandardPaths::PicturesLocation
+		: (media.kind == Bridge::Kind::Video)
+		? QStandardPaths::MoviesLocation
+		: QStandardPaths::DownloadLocation;
+	const auto folder = QStandardPaths::writableLocation(location);
+	const auto path = QFileDialog::getSaveFileName(this, u"Save As"_q, folder + u'/' + name);
+	if (path.isEmpty()) {
+		return;
+	}
+	QFile::remove(path); // the dialog already asked to replace it
+	if (!QFile::copy(source, path)) {
+		Ui::Toast::Show(window(), u"Could not save the file."_q);
+		return;
+	}
+	Ui::Toast::Show(window(), u"Saved to "_q + QFileInfo(path).fileName());
+}
+
+void Widget::chooseContact() {
+	const auto chat = _chat;
+	const auto box = Ui::CreateChild<Window::ForwardBox>(window(), _core, Window::ForwardBox::Mode::NewChat);
+	box->chosen() | rpl::on_next([=](QString jid) {
+		_core->sendContact(chat, jid, _core->chatTitle(jid));
+	}, box->lifetime());
+}
+
+void Widget::chooseLocation() {
+	// WhatsApp's computers can't pick a place on a map: coordinates, or
+	// a map link that has them (Google Maps' "@lat,lng" or "q=lat,lng").
+	const auto chat = _chat;
+	Ui::CreateChild<Window::InputBox>(
+		window(),
+		u"Send Location"_q,
+		u"Coordinates or a Google Maps link"_q,
+		QString(),
+		u"Send"_q,
+		[=](QString text) {
+			static const auto re = QRegularExpression(u"(-?\\d{1,2}(?:\\.\\d+)?)\\s*,\\s*(-?\\d{1,3}(?:\\.\\d+)?)"_q);
+			const auto match = re.match(text);
+			const auto latitude = match.hasMatch() ? match.captured(1).toDouble() : 0.;
+			const auto longitude = match.hasMatch() ? match.captured(2).toDouble() : 0.;
+			if (!match.hasMatch() || std::abs(latitude) > 90. || std::abs(longitude) > 180.) {
+				Ui::Toast::Show(window(), u"No coordinates found. Paste them as \"-23.55, -46.63\" or a map link."_q);
+				return;
+			}
+			_core->sendLocation(chat, latitude, longitude, QString(), QString());
+		});
 }
 
 void Widget::businessButtonClicked(const QString &id, int index) {
@@ -1590,6 +1723,7 @@ void Widget::checkLinkPreview() {
 
 void Widget::setBar(bool edit, const QString &id, const QString &title, const QString &text) {
 	_replyTo = edit ? QString() : id;
+	_replyChat.clear();
 	_editing = edit ? id : QString();
 	if (!id.isEmpty()) {
 		// Closing keeps the old text on the bar while it slides away.
@@ -2175,6 +2309,10 @@ void Widget::hideSearch() {
 	if (!_searchBar->isHidden()) {
 		_searchBar->hide();
 		_searchBar->setResults({});
+		_searchQuery.clear();
+		if (_inner) {
+			_inner->clearTextSelection();
+		}
 		if (!_chat.isEmpty()) {
 			_field->setFocus();
 		}
@@ -2443,8 +2581,32 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 		}
 	}
 	_inner->setUnreadBar(firstUnread);
+	_unreadMentions.clear();
+	if (unread > 0 && group) {
+		// tdesktop's unread mentions: @us or replies to us among the unread.
+		auto left = unread;
+		const auto rows = _core->messagesBefore(chat, std::nullopt, std::max(kPage, unread + 20));
+		for (auto i = rows.rbegin(); i != rows.rend() && left > 0; ++i) {
+			if (!i->fromMe) {
+				--left;
+				if (_core->mentionsMe(chat, i->id)) {
+					_unreadMentions.insert(_unreadMentions.begin(), i->id);
+				}
+			}
+		}
+	}
 	_field->clear();
 	loadDraft();
+	if (const auto reply = std::exchange(_privateReply, std::nullopt)) {
+		if (reply->second.sender == chat) {
+			auto quoted = reply->second;
+			quoted.senderName = quoted.senderName.isEmpty()
+				? _core->chatTitle(quoted.sender)
+				: quoted.senderName;
+			startReply(quoted);
+			_replyChat = reply->first;
+		}
+	}
 	show();
 	if (const auto top = firstUnread.isEmpty() ? std::nullopt : _inner->bubbleTop(firstUnread)) {
 		_scroll->scrollToY(std::max(*top - st::historyUnreadBarHeight - st::historyUnreadBarMargin - 8, 0));
@@ -2569,6 +2731,9 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 			for (const auto &row : rows) {
 				if (!row.fromMe && !_inner->find(row.id)) {
 					++_toDownUnread;
+					if (_group && _core->mentionsMe(_chat, row.id)) {
+						_unreadMentions.push_back(row.id);
+					}
 				}
 			}
 		}
@@ -2790,7 +2955,12 @@ void Widget::send(int64_t scheduleAt) {
 			_core->scheduleMessage(_chat, scheduleAt, text, _replyTo, mentions, {});
 			Ui::Toast::Show(window(), u"Scheduled for "_q + QLocale().toString(QDateTime::fromSecsSinceEpoch(scheduleAt), QLocale::ShortFormat));
 		} else {
-			_core->sendText(_chat, text, _replyTo, mentions, page);
+			_core->sendText(
+				_chat,
+				text,
+				_replyChat.isEmpty() ? _replyTo : (_replyChat + u'|' + _replyTo),
+				mentions,
+				page);
 		}
 	}
 	_field->clear();

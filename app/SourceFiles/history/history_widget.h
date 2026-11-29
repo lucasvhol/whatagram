@@ -220,6 +220,10 @@ private:
 	bool _restrictionClickable = false;
 	object_ptr<Ui::AbstractButton> _toDown;
 	int _toDownUnread = 0; // new incoming messages below the view
+	// Unread messages that @mention us or reply to us, oldest first.
+	object_ptr<Ui::AbstractButton> _toMention;
+	std::vector<QString> _unreadMentions;
+	QString _searchQuery; // the in-chat search's words
 	void updateToDown();
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known
@@ -234,6 +238,10 @@ private:
 	void checkLinkPreview();
 	// A business message's button (open, call, copy, reply, list).
 	void businessButtonClicked(const QString &id, int index);
+	// Attach menu: share a contact, or a place by its coordinates.
+	void chooseContact();
+	void saveMedia(const QString &chat, const QString &id, const Bridge::Media &media);
+	void chooseLocation();
 	[[nodiscard]] int previewBarHeight() const;
 	[[nodiscard]] int replyBarHeight() const;
 	// @mentions: the group's members (from its metadata), the picker, and
@@ -313,6 +321,10 @@ private:
 	// Media clicked before it was downloaded: opened once it arrives.
 	std::set<QString> _openWhenReady;
 	QString _replyTo;
+	// Replying privately: the group the quoted message is in.
+	QString _replyChat;
+	// "Reply Privately" chosen: the sender's chat opens with this quote.
+	std::optional<std::pair<QString, Bridge::Message>> _privateReply;
 	QString _editing;
 	QString _barTitle;
 	QString _barText;

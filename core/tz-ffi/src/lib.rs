@@ -313,6 +313,10 @@ mod ffi {
         fn set_group_setting(self: &Core, chat: &str, setting: i64, on: bool);
         /// InviteLink follows.
         fn group_invite_link(self: &Core, chat: &str, reset: bool);
+        /// The group's pending requests to join (JoinRequests follows).
+        fn join_requests(self: &Core, chat: &str);
+        /// Approve or reject requests to join (JoinRequests follows).
+        fn answer_join_requests(self: &Core, chat: &str, members: Vec<String>, approve: bool);
         fn leave_group(self: &Core, chat: &str);
         fn join_group(self: &Core, link: &str);
         /// A square JPEG; empty removes the photo.
@@ -385,6 +389,10 @@ mod ffi {
         /// A business message's reply button was clicked (row < 0), or
         /// option `row` of its list picked.
         fn button_reply(self: &Core, chat: &str, id: &str, index: u32, row: i32);
+        /// Share a contact as a contact card.
+        fn send_contact(self: &Core, chat: &str, jid: &str, name: &str);
+        /// Share a place.
+        fn send_location(self: &Core, chat: &str, latitude: f64, longitude: f64, name: &str, address: &str);
         /// The options a business list button offers, each
         /// "section\ttitle\tdescription".
         fn list_rows(self: &Core, chat: &str, id: &str, index: u32) -> Vec<String>;
@@ -487,6 +495,7 @@ pub mod kind {
     pub const STICKERS_CHANGED: u32 = 20;
     pub const CALL_VIDEO_FRAME: u32 = 21;
     pub const SCHEDULED_CHANGED: u32 = 22;
+    pub const JOIN_REQUESTS: u32 = 23;
     pub const STRESS: u32 = 100;
 }
 
@@ -608,6 +617,14 @@ impl account::EventSink for Shared {
             A::OpenChat { chat } => {
                 let mut ev = event(kind::OPEN_CHAT, account);
                 ev.chat = chat;
+                ev
+            }
+            A::JoinRequests { chat, requests } => {
+                // ids: the JIDs; payload: when each asked, comma-separated.
+                let mut ev = event(kind::JOIN_REQUESTS, account);
+                ev.chat = chat;
+                ev.payload = requests.iter().map(|(_, at)| at.to_string()).collect::<Vec<_>>().join(",");
+                ev.ids = requests.into_iter().map(|(j, _)| j).collect();
                 ev
             }
             A::InviteLink { chat, link } => {
@@ -997,6 +1014,14 @@ impl Core {
         self.group(chat.to_owned(), account::GroupOp::Setting { setting, on });
     }
 
+    fn join_requests(&self, chat: &str) {
+        self.group(chat.to_owned(), account::GroupOp::Requests);
+    }
+
+    fn answer_join_requests(&self, chat: &str, members: Vec<String>, approve: bool) {
+        self.group(chat.to_owned(), account::GroupOp::AnswerRequests { members, approve });
+    }
+
     fn group_invite_link(&self, chat: &str, reset: bool) {
         self.group(chat.to_owned(), account::GroupOp::Invite { reset });
     }
@@ -1276,6 +1301,20 @@ impl Core {
             chat: chat.to_owned(),
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+        });
+    }
+
+    fn send_contact(&self, chat: &str, jid: &str, name: &str) {
+        self.command(Command::SendContact { chat: chat.to_owned(), jid: jid.to_owned(), name: name.to_owned() });
+    }
+
+    fn send_location(&self, chat: &str, latitude: f64, longitude: f64, name: &str, address: &str) {
+        self.command(Command::SendLocation {
+            chat: chat.to_owned(),
+            latitude,
+            longitude,
+            name: name.to_owned(),
+            address: address.to_owned(),
         });
     }
 

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/info_box.h"
 
+#include "window/join_requests_box.h"
+
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -197,6 +199,7 @@ private:
 		EditGroup,
 		AddMembers,
 		InviteLink,
+		JoinRequests,
 		Leave,
 		Block,
 		SharedMedia,
@@ -356,6 +359,9 @@ private:
 			if (_myRole > 0) {
 				actions.push_back(Action::InviteLink);
 			}
+			if (_myRole > 0 && (_settings & Bridge::GroupSetting::Approval)) {
+				actions.push_back(Action::JoinRequests);
+			}
 			actions.push_back(Action::Leave);
 		}
 		if (!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) {
@@ -437,6 +443,7 @@ private:
 			case Action::EditGroup: return st::menuIconEdit;
 			case Action::AddMembers: return st::menuIconAddMembers;
 			case Action::InviteLink: return st::menuIconLink;
+			case Action::JoinRequests: return st::menuIconInvite;
 			case Action::Leave: return st::menuIconLeaveAttention;
 			case Action::Block: return _blocked ? st::menuIconUnblock : st::menuIconBlockAttention;
 			case Action::SharedMedia: return st::infoIconMediaPhoto;
@@ -457,6 +464,7 @@ private:
 			case Action::EditGroup: return u"Edit group"_q;
 			case Action::AddMembers: return u"Add members"_q;
 			case Action::InviteLink: return u"Invite link"_q;
+			case Action::JoinRequests: return u"Pending requests"_q;
 			case Action::Leave: return u"Exit group"_q;
 			case Action::Block: return _blocked ? u"Unblock user"_q : u"Block user"_q;
 			case Action::SharedMedia: return Plural(_shared[0], u"photo or video"_q, u"photos and videos"_q);
@@ -672,6 +680,9 @@ private:
 		} break;
 		case Action::InviteLink:
 			Ui::CreateChild<InviteLinkBox>(window(), _core, _chat, _myRole > 0);
+			break;
+		case Action::JoinRequests:
+			Ui::CreateChild<JoinRequestsBox>(window(), _core, _chat);
 			break;
 		case Action::Leave:
 			Ui::CreateChild<ConfirmBox>(

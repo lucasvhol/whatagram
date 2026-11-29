@@ -69,6 +69,7 @@ PRIVATE
     window/info_box.cpp
     window/group_boxes.cpp
     window/blocked_box.cpp
+    window/join_requests_box.cpp
     window/sound.cpp
     window/main_menu.cpp
     window/main_menu.h
@@ -80,6 +81,7 @@ PRIVATE
     window/shared_media_box.cpp
     window/shared_media_box.h
     window/blocked_box.h
+    window/join_requests_box.h
     window/group_boxes.h
     window/confirm_box.cpp
     window/confirm_box.h

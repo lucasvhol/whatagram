@@ -302,6 +302,10 @@ historyToDownBelowOver: icon {
 };
 historyToDownAbove: icon {{ "history_down_arrow", historyToDownFg }};
 historyToDownAboveOver: icon {{ "history_down_arrow", historyToDownFgOver }};
+// Jump to the next unread @mention (tdesktop historyUnreadMentions).
+historyMentionsAbove: icon {{ "history_unread_mention", historyToDownFg }};
+historyMentionsAboveOver: icon {{ "history_unread_mention", historyToDownFgOver }};
+historyMentionsSkip: 4px;
 historyToDownBadgeFont: semiboldFont;
 historyToDownBadgeSize: 22px;
 historyToDownShownAfter: 480px;
@@ -477,6 +481,9 @@ menuIconClear: icon {{ "menu/clear", menuIconFg }};
 menuIconDeleteAttention: icon {{ "menu/delete", menuIconAttentionColor }};
 menuIconAttachFile: icon {{ "menu/file", menuIconFg }};
 menuIconPoll: icon {{ "menu/create_poll", menuIconFg }};
+menuIconContact: icon {{ "menu/profile", menuIconFg }};
+menuIconInvite: icon {{ "menu/invite", menuIconFg }};
+menuIconLocation: icon {{ "menu/payment_address", menuIconFg }};
 menuIconRetry: icon {{ "menu/send", menuIconFg }};
 menuIconCopy: icon {{ "menu/copy", menuIconFg }};
 menuIconEdit: icon {{ "menu/edit", menuIconFg }};

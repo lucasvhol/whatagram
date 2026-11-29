@@ -315,6 +315,12 @@ struct InviteLink {
 	QString link;
 };
 
+// A group's pending requests to join.
+struct JoinRequests {
+	QString chat;
+	std::vector<std::pair<QString, int64_t>> requests; // JID, when asked
+};
+
 struct Incoming {
 	QString chat;
 	QString id;
@@ -352,6 +358,9 @@ public:
 	void changeGroupMembers(const QString &chat, const QStringList &members, MemberChange change);
 	void setGroupSetting(const QString &chat, int setting, bool on);
 	void groupInviteLink(const QString &chat, bool reset);
+	void fetchJoinRequests(const QString &chat);
+	void answerJoinRequests(const QString &chat, const QStringList &members, bool approve);
+	[[nodiscard]] rpl::producer<JoinRequests> joinRequests() const;
 	void leaveGroup(const QString &chat);
 	void joinGroup(const QString &link);
 	// A square JPEG; empty removes the photo.
@@ -434,6 +443,8 @@ public:
 	// A business message's reply button (row < 0), or option `row` of
 	// its list button `index`.
 	void buttonReply(const QString &chat, const QString &id, int index, int row = -1);
+	void sendContact(const QString &chat, const QString &jid, const QString &name);
+	void sendLocation(const QString &chat, double latitude, double longitude, const QString &name, const QString &address);
 	[[nodiscard]] std::vector<ListRow> listRows(const QString &chat, const QString &id, int index) const;
 	void createPoll(const QString &chat, const QString &question, const QStringList &options, bool multiple);
 	// Pin for `secs` (24 h, 7 or 30 days); 0 unpins.
@@ -573,6 +584,7 @@ private:
 	rpl::event_stream<ChatInfo> _chatInfo;
 	rpl::event_stream<QString> _openChatRequests;
 	rpl::event_stream<InviteLink> _inviteLinks;
+	rpl::event_stream<JoinRequests> _joinRequests;
 	rpl::event_stream<QString> _groupChanged;
 	rpl::event_stream<> _blockedChanged;
 	rpl::event_stream<Profile> _profile;

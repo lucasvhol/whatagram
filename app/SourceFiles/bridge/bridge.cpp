@@ -33,6 +33,7 @@ constexpr uint32_t kEventCall = 19;
 constexpr uint32_t kEventStickersChanged = 20;
 constexpr uint32_t kEventCallVideoFrame = 21;
 constexpr uint32_t kEventScheduledChanged = 22;
+constexpr uint32_t kEventJoinRequests = 23;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -267,6 +268,14 @@ void Core::drain() {
 		case kEventInviteLink:
 			_inviteLinks.fire({ Q(e.chat), Q(e.text) });
 			break;
+		case kEventJoinRequests: {
+			auto requests = JoinRequests{ .chat = Q(e.chat) };
+			const auto times = Q(e.payload).split(u',');
+			for (auto i = 0; i != int(e.ids.size()); ++i) {
+				requests.requests.emplace_back(Q(e.ids[i]), times.value(i).toLongLong());
+			}
+			_joinRequests.fire(std::move(requests));
+		} break;
 		case kEventGroupChanged:
 			_groupChanged.fire(Q(e.chat));
 			break;
@@ -545,6 +554,20 @@ void Core::setGroupPhoto(const QString &chat, const QByteArray &jpeg) {
 
 rpl::producer<QString> Core::openChatRequests() const {
 	return _openChatRequests.events();
+}
+
+rpl::producer<JoinRequests> Core::joinRequests() const {
+	return _joinRequests.events();
+}
+
+void Core::fetchJoinRequests(const QString &chat) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->join_requests(R(c));
+}
+
+void Core::answerJoinRequests(const QString &chat, const QStringList &members, bool approve) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->answer_join_requests(R(c), StringVec(members), approve);
 }
 
 rpl::producer<InviteLink> Core::inviteLinks() const {
@@ -1099,6 +1122,20 @@ std::vector<Message> Core::pinnedMessages(const QString &chat) const {
 		qWarning() << "pinned_messages:" << e.what();
 		return {};
 	}
+}
+
+void Core::sendContact(const QString &chat, const QString &jid, const QString &name) {
+	const auto c = chat.toUtf8();
+	const auto j = jid.toUtf8();
+	const auto n = name.toUtf8();
+	(*_private->core)->send_contact(R(c), R(j), R(n));
+}
+
+void Core::sendLocation(const QString &chat, double latitude, double longitude, const QString &name, const QString &address) {
+	const auto c = chat.toUtf8();
+	const auto n = name.toUtf8();
+	const auto a = address.toUtf8();
+	(*_private->core)->send_location(R(c), latitude, longitude, R(n), R(a));
 }
 
 void Core::buttonReply(const QString &chat, const QString &id, int index, int row) {

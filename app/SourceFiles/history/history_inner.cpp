@@ -2086,6 +2086,34 @@ TextForMimeData Inner::selectedText() const {
 		: TextForMimeData();
 }
 
+void Inner::selectMatch(const QString &id, const QString &query) {
+	const auto index = indexOfId(id);
+	const auto words = query.trimmed();
+	if (index < 0 || words.isEmpty()) {
+		return;
+	}
+	const auto &item = _items[index];
+	const auto text = item.text.toString();
+	// The whole query, else its first word found.
+	auto from = text.indexOf(words, 0, Qt::CaseInsensitive);
+	auto length = int(words.size());
+	if (from < 0) {
+		for (const auto &word : words.split(u' ', Qt::SkipEmptyParts)) {
+			from = text.indexOf(word, 0, Qt::CaseInsensitive);
+			if (from >= 0) {
+				length = int(word.size());
+				break;
+			}
+		}
+	}
+	if (from < 0) {
+		return;
+	}
+	_textItem = id;
+	_textSelection = TextSelection(uint16(from), uint16(from + length));
+	update();
+}
+
 void Inner::clearTextSelection() {
 	if (!_textItem.isEmpty()) {
 		_textItem.clear();

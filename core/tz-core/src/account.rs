@@ -88,6 +88,8 @@ pub enum Event {
     OpenChat { chat: String },
     /// A group's link to join it.
     InviteLink { chat: String, link: String },
+    /// A group's pending requests to join: (JID, unix seconds asked).
+    JoinRequests { chat: String, requests: Vec<(String, i64)> },
     /// A group's subject, members or settings changed: refetch its details.
     GroupChanged { chat: String },
     /// The blocklist changed (re-read it from the store).
@@ -163,6 +165,10 @@ pub enum Command {
     /// A business message's reply button `index` was clicked (or, for a
     /// list, its option `row` picked): send the reply WhatsApp sends.
     ButtonReply { chat: String, id: String, index: usize, row: Option<usize> },
+    /// Share a contact (`jid`, shown as `name`) as a contact card.
+    SendContact { chat: String, jid: String, name: String },
+    /// Share a place as a location message.
+    SendLocation { chat: String, latitude: f64, longitude: f64, name: String, address: String },
     /// Create a poll; `multiple` lets voters pick several options.
     CreatePoll { chat: String, name: String, options: Vec<String>, multiple: bool },
     /// Pin a message for `secs` (24 h, 7 or 30 days; 0 unpins).
@@ -515,6 +521,10 @@ pub enum GroupOp {
     JoinInvite { group: String, code: String, expiration: i64, admin: String },
     /// A square JPEG; empty removes the photo.
     Photo(Vec<u8>),
+    /// JoinRequests follows with the pending requests.
+    Requests,
+    /// Approve (or reject) requests to join; JoinRequests follows.
+    AnswerRequests { members: Vec<String>, approve: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -525,6 +535,7 @@ pub enum GroupOutcome {
     Joined,
     Picture,
     Invite(String),
+    Requests(Vec<(String, i64)>),
     /// Members the change did not apply to: (JID, server error code).
     Members { change: MemberChange, failed: Vec<(String, String)> },
 }
@@ -2399,6 +2410,10 @@ impl Worker {
                 self.emit(Event::GroupChanged { chat });
             }
             GroupOutcome::Invite(link) => self.emit(Event::InviteLink { chat, link }),
+            GroupOutcome::Requests(requests) => {
+                let requests = requests.into_iter().map(|(jid, at)| (self.canonical_str(&jid), at)).collect();
+                self.emit(Event::JoinRequests { chat, requests });
+            }
             GroupOutcome::Members { change, failed } => {
                 if !failed.is_empty() {
                     let names: Vec<String> = failed
@@ -3184,8 +3199,19 @@ impl Worker {
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 let id = client.generate_message_id().to_string();
                 let me = self.me();
+                // "group|id": a private reply to a group's message.
+                let (reply_chat, reply_to) = match reply_to {
+                    Some(r) if r.contains('|') => {
+                        let (c, id) = r.split_once('|').unwrap_or_default();
+                        (Some(c.to_owned()).filter(|c| *c != chat), Some(id.to_owned()))
+                    }
+                    r => (None, r),
+                };
                 let quoted = match &reply_to {
-                    Some(target) => self.store.message_info(&chat, target)?.map(|info| (target.clone(), info)),
+                    Some(target) => self
+                        .store
+                        .message_info(reply_chat.as_deref().unwrap_or(&chat), target)?
+                        .map(|info| (target.clone(), info)),
                     None => None,
                 };
                 let message = if quoted.is_none() && mentioned.is_empty() && preview.is_none() {
@@ -3199,6 +3225,8 @@ impl Worker {
                         context.stanza_id = Some(target.clone());
                         context.participant = Some(info.sender.clone());
                         context.quoted_message = quoted_message(info).into();
+                        // Quoted from another chat (WhatsApp's "reply privately").
+                        context.remote_jid = reply_chat.clone();
                     }
                     context.mentioned_jid = mentioned;
                     let mut message = wa::Message::text_with_context(wire_text.clone(), context);
@@ -3286,6 +3314,41 @@ impl Worker {
                 self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
                 self.emit(Event::ChatsChanged);
                 self.dispatch(chat, id, message);
+            }
+            Command::SendContact { chat, jid, name } => {
+                let user = jid.split(['@', ':']).next().unwrap_or_default().to_owned();
+                let digits = if jid.ends_with("@lid") {
+                    self.lids.get(&user).cloned().unwrap_or_default()
+                } else {
+                    user
+                };
+                if digits.is_empty() {
+                    return Err(anyhow!("This contact's phone number is not known here."));
+                }
+                let name = if name.trim().is_empty() { format!("+{digits}") } else { name.trim().to_owned() };
+                let mut contact = wa::message::ContactMessage::default();
+                contact.display_name = Some(name.clone());
+                contact.vcard = Some(format!(
+                    "BEGIN:VCARD\nVERSION:3.0\nN:;{name};;;\nFN:{name}\nTEL;type=CELL;type=VOICE;waid={digits}:+{digits}\nEND:VCARD"
+                ));
+                let mut message = wa::Message::default();
+                message.contact_message = contact.into();
+                self.send_built(chat, message, content::kind::CONTACT, Some(name))?;
+            }
+            Command::SendLocation { chat, latitude, longitude, name, address } => {
+                let mut location = wa::message::LocationMessage::default();
+                location.degrees_latitude = Some(latitude);
+                location.degrees_longitude = Some(longitude);
+                if !name.trim().is_empty() {
+                    location.name = Some(name.trim().to_owned());
+                }
+                if !address.trim().is_empty() {
+                    location.address = Some(address.trim().to_owned());
+                }
+                let mut message = wa::Message::default();
+                message.location_message = location.into();
+                let text = Some(name.trim().to_owned()).filter(|n| !n.is_empty());
+                self.send_built(chat, message, content::kind::LOCATION, text)?;
             }
             Command::Edit { chat, id, text } => {
                 let text = text.trim().to_owned();
@@ -4138,6 +4201,40 @@ impl Worker {
 
     /// Sends one outbox message under its stored id, unless offline or
     /// already in flight. Re-sending an id is safe: recipients dedupe by id.
+    /// Stores a message we built (pending), then sends it.
+    fn send_built(&mut self, chat: String, message: wa::Message, kind: i64, text: Option<String>) -> Result<()> {
+        let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
+        let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+        let id = client.generate_message_id().to_string();
+        let me = self.me();
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let raw = message.encode_to_vec();
+        self.store.batch(|b| {
+            b.ensure_chat(&chat, chat_kind_of(&jid))?;
+            b.upsert_message(&NewMessage {
+                chat: &chat,
+                id: &id,
+                sender: &me,
+                from_me: true,
+                ts: now_secs(),
+                kind,
+                text: text.as_deref(),
+                status: status::PENDING,
+                raw: Some(&raw),
+                reply_id: None,
+                reply_sender: None,
+                reply_kind: 0,
+                reply_text: None,
+                forwarded: false,
+            })?;
+            b.set_unread(&chat, 0)
+        })?;
+        self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
+        self.emit(Event::ChatsChanged);
+        self.dispatch(chat, id, message);
+        Ok(())
+    }
+
     fn dispatch(&mut self, chat: String, id: String, mut message: wa::Message) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
         // Disappearing messages: every message carries the chat's timer.
@@ -4677,6 +4774,23 @@ async fn run_group_op(
                         }
                         .map_err(err)?;
                         GroupOutcome::Changed
+                    }
+                    GroupOp::Requests | GroupOp::AnswerRequests { .. } => {
+                        if let GroupOp::AnswerRequests { members, approve } = &op {
+                            let members = parse(members);
+                            if *approve {
+                                groups.approve_membership_requests(jid.clone(), &members).await.map_err(err)?;
+                            } else {
+                                groups.reject_membership_requests(jid.clone(), &members).await.map_err(err)?;
+                            }
+                        }
+                        let requests = groups.get_membership_requests(jid.clone()).await.map_err(err)?;
+                        GroupOutcome::Requests(
+                            requests
+                                .into_iter()
+                                .map(|r| (r.jid.to_non_ad_string(), r.request_time.unwrap_or(0) as i64))
+                                .collect(),
+                        )
                     }
                     GroupOp::Invite { reset } => {
                         let code = groups.get_invite_link(jid.clone(), reset).await.map_err(err)?;

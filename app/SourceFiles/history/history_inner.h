@@ -97,6 +97,8 @@ public:
 	[[nodiscard]] std::optional<int> bubbleTop(const QString &id) const;
 	// Briefly tints a message (after jumping to it).
 	void highlight(const QString &id);
+	// Selects the first match of `query` in a message's text (search).
+	void selectMatch(const QString &id, const QString &query);
 	// The day of the message at this height ("November 26"), for the
 	// floating date while scrolling.
 	[[nodiscard]] QString dayTitleAt(int y) const;
