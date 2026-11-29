@@ -278,6 +278,7 @@ private:
 	rpl::event_stream<std::pair<QString, int>> _buttonClicks;
 	rpl::event_stream<QString> _soundClicks;
 	QString _soundPlaying;
+	bool _stickerSounds = true; // Settings: play stickers' sounds
 	[[nodiscard]] QRect soundBadgeRect(const Item &item) const; // relative to the bubble
 	// The business button under the mouse: (message id, index).
 	std::pair<QString, int> _overButton = { QString(), -1 };

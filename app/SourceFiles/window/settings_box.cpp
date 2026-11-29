@@ -163,6 +163,7 @@ bool CleanOldMedia() { return Flag(u"data/clean_old"_q, false); }
 bool PrivateGroupReads() { return Flag(u"privacy/private_group_reads"_q, false); }
 bool ModernLook() { return Flag(u"appearance/modern"_q, false); }
 bool StatusTabShown() { return Flag(u"dialogs/status_tab"_q, true); }
+bool StickerSounds() { return Flag(u"stickers/sounds"_q, true); }
 bool MainMenuItemShown(const QString &key) { return Flag(u"menu/show_"_q + key, true); }
 bool NotificationsPaused() { return Flag(u"notifications/paused"_q, false); }
 
@@ -1118,6 +1119,9 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		});
 		raw->addToggle(&st::menuIconPalette, u"Modern look"_q, [] { return ModernLook(); }, [](bool on) {
 			SetBool(u"appearance/modern"_q, on);
+		});
+		raw->addToggle(&st::menuIconSoundOn, u"Sticker sounds"_q, [] { return StickerSounds(); }, [](bool on) {
+			SetBool(u"stickers/sounds"_q, on);
 		});
 		raw->addDivider();
 		raw->addHeader(u"Chat list and main menu"_q);

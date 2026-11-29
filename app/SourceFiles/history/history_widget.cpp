@@ -112,6 +112,7 @@ public:
 		Fn<void(QString)> chosen,
 		Fn<void()> more)
 	: ItemBase(menu, menu->st())
+	, _st(menu->st())
 	, _action(Ui::CreateChild<QAction>(menu.get()))
 	, _mine(std::move(mine)) {
 		const auto &padding = st::historyQuickReactionPadding;
@@ -176,7 +177,8 @@ private:
 	}
 	void paint() {
 		auto p = QPainter(this);
-		p.fillRect(rect(), st::menuBg);
+		// The menu's own background: one surface with the items below.
+		p.fillRect(rect(), _st.itemBg);
 		const auto size = Ui::Emoji::GetSizeLarge();
 		const auto shown = size / style::DevicePixelRatio();
 		const auto cell = st::historyQuickReactionSize;
@@ -213,6 +215,7 @@ private:
 		p.drawLine(c + QPointF(0, -r), c + QPointF(0, r));
 	}
 
+	const style::Menu &_st;
 	const not_null<QAction*> _action;
 	const QString _mine;
 	int _over = -1;
@@ -1417,26 +1420,6 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}
 		_menu->addSeparator();
 	}
-	if (message.kind == Bridge::Kind::Sticker && !revoked) {
-		const auto favorite = _core->stickerIsFavorite(chat, id);
-		_menu->addAction(favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q, [=] {
-			_core->setFavoriteSticker(chat, id, !favorite);
-			Ui::Toast::Show(window(), favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
-		}, favorite ? &st::menuIconUnfave : &st::menuIconFave);
-	}
-	if (message.card && !message.card->phone.isEmpty()) {
-		const auto phone = message.card->phone;
-		_menu->addAction(u"Copy Phone Number"_q, [=] {
-			QGuiApplication::clipboard()->setText(u"+"_q + phone);
-			Ui::Toast::Show(window(), u"Phone number copied."_q);
-		}, &st::menuIconCopy);
-	}
-	if (message.media && message.media->cached && !revoked) {
-		const auto media = *message.media;
-		_menu->addAction(u"Save As\u2026"_q, [=] {
-			saveMedia(chat, id, media);
-		}, &st::menuIconDownload);
-	}
 	if (failed) {
 		_menu->addAction(u"Retry"_q, [=] {
 			_core->retry(chat, id);
@@ -1497,6 +1480,27 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		_menu->addAction(u"Forward"_q, [=] {
 			_forwardRequests.fire({ chat, id });
 		}, &st::menuIconForward);
+	}
+	// Below the reactions, with the other message actions.
+	if (message.kind == Bridge::Kind::Sticker && !revoked) {
+		const auto favorite = _core->stickerIsFavorite(chat, id);
+		_menu->addAction(favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q, [=] {
+			_core->setFavoriteSticker(chat, id, !favorite);
+			Ui::Toast::Show(window(), favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
+		}, favorite ? &st::menuIconUnfave : &st::menuIconFave);
+	}
+	if (message.card && !message.card->phone.isEmpty()) {
+		const auto phone = message.card->phone;
+		_menu->addAction(u"Copy Phone Number"_q, [=] {
+			QGuiApplication::clipboard()->setText(u"+"_q + phone);
+			Ui::Toast::Show(window(), u"Phone number copied."_q);
+		}, &st::menuIconCopy);
+	}
+	if (message.media && message.media->cached && !revoked) {
+		const auto media = *message.media;
+		_menu->addAction(u"Save As\u2026"_q, [=] {
+			saveMedia(chat, id, media);
+		}, &st::menuIconDownload);
 	}
 	if (!message.text.isEmpty()) {
 		if (_inner->hasTextSelection() && _inner->textSelectionItem() == message.id) {
@@ -1570,6 +1574,14 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}, &st::menuIconDelete);
 	}
 	_menu->popup(globalPosition);
+	// Tests: a picture of the menu (TELEZAP_MENU_SHOT=file).
+	if (const auto shot = qEnvironmentVariable("TELEZAP_MENU_SHOT"); !shot.isEmpty()) {
+		QTimer::singleShot(600, this, [=] {
+			if (_menu) {
+				_menu->grab().save(shot);
+			}
+		});
+	}
 }
 
 int Widget::replyBarHeight() const {
@@ -1650,7 +1662,7 @@ void Widget::chooseLocation() {
 
 void Widget::playStickerSound(const QString &id) {
 	const auto message = _inner ? _inner->find(id) : nullptr;
-	if (!message || !message->sound) {
+	if (!message || !message->sound || !Window::StickerSounds()) {
 		return;
 	}
 	if (_soundPlayer && _soundPlayer->playbackState() == QMediaPlayer::PlayingState) {

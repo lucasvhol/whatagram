@@ -2,6 +2,7 @@
 #include "window/media_view.h"
 
 #include "ui/helpers.h"
+#include "ui/sticker_player.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/toast/toast.h"
@@ -49,6 +50,7 @@ MediaView::MediaView(
 , _closeButton(this, st::mediaViewClose)
 , _saveButton(this, st::mediaViewSave)
 , _copyButton(this, st::mediaViewCopy)
+, _faveButton(this, st::mediaViewFave)
 , _forwardButton(this, st::mediaViewForward)
 , _rotateButton(this, st::mediaViewRotate)
 , _playButton(this, st::mediaViewPlay)
@@ -58,6 +60,14 @@ MediaView::MediaView(
 	_closeButton->setClickedCallback([=] { close(); });
 	_saveButton->setClickedCallback([=] { save(); });
 	_copyButton->setClickedCallback([=] { copy(); });
+	_faveButton->setClickedCallback([=] { toggleFavorite(); });
+	_stickerTimer.setInterval(16);
+	connect(&_stickerTimer, &QTimer::timeout, [=] {
+		if (_sticker && _sticker->advance(crl::now())) {
+			_image = _sticker->frame();
+			update();
+		}
+	});
 	_forwardButton->setClickedCallback([=] {
 		const auto id = _message.id;
 		close();
@@ -108,6 +118,8 @@ void MediaView::clearMedia() {
 	_bytes.clear();
 	_image = QImage();
 	_thumbnail = QImage();
+	_stickerTimer.stop();
+	_sticker.reset();
 }
 
 void MediaView::showIndex(int index) {
@@ -195,9 +207,46 @@ void MediaView::loadCurrent() {
 	} else {
 		_bytes = _core->mediaBytes(_chat, _message.id);
 		_image.loadFromData(_bytes);
+		if (isSticker()) {
+			// Animated (and Lottie) stickers play, at a large size.
+			const auto side = 512;
+			auto player = std::make_unique<Ui::Telezap::StickerPlayer>(_bytes, QSize(side, side));
+			if (player->animated() || player->lottie()) {
+				_image = player->frame();
+				_image.setDevicePixelRatio(1.);
+				_sticker = std::move(player);
+				if (_sticker->animated()) {
+					_stickerTimer.start();
+				}
+			}
+		}
 	}
 	resizeEvent(nullptr);
 	update();
+}
+
+bool MediaView::isSticker() const {
+	return _message.media && _message.media->kind == Bridge::Kind::Sticker;
+}
+
+void MediaView::updateFaveButton() {
+	const auto favorite = isSticker() && _core->stickerIsFavorite(_chat, _message.id);
+	_faveButton->setIconOverride(
+		favorite ? &st::mediaViewUnfaveIcon : nullptr,
+		favorite ? &st::mediaViewUnfaveIcon : nullptr);
+}
+
+void MediaView::toggleFavorite() {
+	if (!isSticker()) {
+		return;
+	}
+	const auto favorite = _core->stickerIsFavorite(_chat, _message.id);
+	_core->setFavoriteSticker(_chat, _message.id, !favorite);
+	Ui::Toast::Show(parentWidget(), favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
+	// The store answers on the core thread: show the new state now.
+	_faveButton->setIconOverride(
+		favorite ? nullptr : &st::mediaViewUnfaveIcon,
+		favorite ? nullptr : &st::mediaViewUnfaveIcon);
 }
 
 bool MediaView::isVideo() const {
@@ -286,12 +335,17 @@ MediaView::Nav MediaView::navAt(QPoint point) const {
 void MediaView::resizeEvent(QResizeEvent *e) {
 	// Top right, as tdesktop: forward, copy, rotate, save, close.
 	auto right = 0;
-	for (const auto button : { _closeButton.data(), _saveButton.data(), _rotateButton.data(), _copyButton.data(), _forwardButton.data() }) {
+	_faveButton->setVisible(isSticker());
+	for (const auto button : { _closeButton.data(), _saveButton.data(), _faveButton.data(), _rotateButton.data(), _copyButton.data(), _forwardButton.data() }) {
+		if (button->isHidden() && button == _faveButton.data()) {
+			continue;
+		}
 		button->moveToRight(right, 0);
 		right += button->width();
 	}
+	updateFaveButton();
 	const auto photo = !isVideo();
-	_rotateButton->setVisible(photo && !_image.isNull());
+	_rotateButton->setVisible(photo && !isSticker() && !_image.isNull());
 	_copyButton->setVisible(photo && !_image.isNull());
 	const auto video = isVideo() && !_loading;
 	_playButton->setVisible(video);

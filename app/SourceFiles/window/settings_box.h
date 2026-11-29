@@ -94,6 +94,8 @@ enum class ArchivePlace {
 [[nodiscard]] bool ModernLook();
 // The Status tab over the chat list (shown unless turned off).
 [[nodiscard]] bool StatusTabShown();
+// Stickers with sound show their speaker and can play (on by default).
+[[nodiscard]] bool StickerSounds();
 // Whether a main menu entry is shown (each can be turned off).
 [[nodiscard]] bool MainMenuItemShown(const QString &key);
 // The tray's "Disable notifications" (tdesktop's): no popups, no sound.

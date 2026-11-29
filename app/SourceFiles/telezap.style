@@ -490,6 +490,7 @@ menuIconReply: icon {{ "menu/reply", menuIconFg }};
 menuIconSelect: icon {{ "menu/select", menuIconFg }};
 menuIconStar: icon {{ "menu/star", menuIconFg }};
 menuIconFave: icon {{ "menu/favorite", menuIconFg }};
+menuIconSoundOn: icon {{ "menu/sound_enable", menuIconFg }};
 menuIconSync: icon {{ "menu/restore", menuIconFg }};
 menuIconUnfave: icon {{ "menu/unfavorite", menuIconFg }};
 menuIconInfo: icon {{ "menu/info", menuIconFg }};
@@ -629,6 +630,12 @@ mediaViewForward: IconButton(mediaViewClose) {
 	icon: icon {{ "mediaview/viewer_share", mediaViewFg }};
 	iconOver: icon {{ "mediaview/viewer_share", mediaViewFg }};
 }
+// Stickers: add to favorites (a filled star when it is one).
+mediaViewFave: IconButton(mediaViewClose) {
+	icon: icon {{ "menu/favorite", mediaViewFg }};
+	iconOver: icon {{ "menu/favorite", mediaViewFg }};
+}
+mediaViewUnfaveIcon: icon {{ "menu/unfavorite", mediaViewFg }};
 mediaViewCopy: IconButton(mediaViewClose) {
 	icon: icon {{ "menu/copy", mediaViewFg }};
 	iconOver: icon {{ "menu/copy", mediaViewFg }};

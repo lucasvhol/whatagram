@@ -13,6 +13,8 @@
 
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
+
+#include <QtCore/QTimer>
 #include "ui/effects/animations.h"
 #include "base/object_ptr.h"
 
@@ -26,6 +28,10 @@ class QVideoWidget;
 namespace Ui {
 class IconButton;
 } // namespace Ui
+
+namespace Ui::Telezap {
+class StickerPlayer;
+} // namespace Ui::Telezap
 
 namespace Window {
 
@@ -70,6 +76,10 @@ private:
 	[[nodiscard]] QRect navRect(Nav nav) const;
 	[[nodiscard]] Nav navAt(QPoint point) const;
 	[[nodiscard]] bool isVideo() const;
+	[[nodiscard]] bool isSticker() const;
+	// Stickers: add to or remove from favorites (synced to the phone).
+	void toggleFavorite();
+	void updateFaveButton();
 	[[nodiscard]] bool zoomed() const;
 	void setZoom(double zoom, QPointF around);
 	void step(int delta);
@@ -91,6 +101,9 @@ private:
 	QByteArray _bytes;
 	QImage _image;
 	QImage _thumbnail; // shown blurred while the full media downloads
+	// Animated stickers (WebP or Lottie) play here too.
+	std::unique_ptr<Ui::Telezap::StickerPlayer> _sticker;
+	QTimer _stickerTimer;
 	bool _loading = false;
 	int _rotation = 0; // degrees, photos only
 	double _zoom = 0.; // 0: fit to the view
@@ -112,6 +125,7 @@ private:
 	object_ptr<Ui::IconButton> _closeButton;
 	object_ptr<Ui::IconButton> _saveButton;
 	object_ptr<Ui::IconButton> _copyButton;
+	object_ptr<Ui::IconButton> _faveButton;
 	object_ptr<Ui::IconButton> _forwardButton;
 	object_ptr<Ui::IconButton> _rotateButton;
 	object_ptr<Ui::IconButton> _playButton;

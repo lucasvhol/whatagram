@@ -309,6 +309,18 @@ print(bernoulli(n))```"),
             let mut sticker = wa::Message::default();
             sticker.sticker_message = st.into();
             let sticker_raw = sticker.encode_to_vec();
+            // A sticker with sound (WhatsApp's, the sound not downloaded).
+            let sound_sticker_raw = {
+                let mut audio = wa::message::AudioMessage::default();
+                audio.mimetype = Some("audio/ogg; codecs=opus".into());
+                audio.seconds = Some(2);
+                audio.file_sha256 = Some(vec![7; 32]);
+                let mut m = sticker.clone();
+                if let Some(st) = m.sticker_message.as_option_mut() {
+                    st.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(audio)));
+                }
+                m.encode_to_vec()
+            };
             // ...and a favorite (synced from the phone in real use).
             b.set_favorite_sticker(&sticker_name, &sticker_raw, now)?;
             for (id, sender, from_me, ago, k, text, raw) in [
@@ -319,6 +331,7 @@ print(bernoulli(n))```"),
                 ("GH_STICKER", grace, false, 4650, kind::STICKER, None, &sticker_raw),
                 // One we sent back: it shows under Recent.
                 ("GH_STICKER_ME", me, true, 4640, kind::STICKER, None, &sticker_raw),
+                ("GH_STICKER_SOUND", grace, false, 60, kind::STICKER, None, &sound_sticker_raw),
             ] {
                 b.upsert_message(&NewMessage {
                     chat: grace,

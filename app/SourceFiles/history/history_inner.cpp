@@ -105,9 +105,14 @@ Inner::Inner(QWidget *parent, bool group)
 	_stickerTimer.setInterval(16);
 	connect(&_stickerTimer, &QTimer::timeout, [=] { stickerTick(); });
 	_allLeft = Window::MessagesOnLeft();
+	_stickerSounds = Window::StickerSounds();
 	_screenPrivacy = Window::ScreenPrivacy();
 	_modern = Window::ModernLook();
 	Window::SettingsChanges() | rpl::on_next([=] {
+		if (const auto on = Window::StickerSounds(); on != _stickerSounds) {
+			_stickerSounds = on;
+			update();
+		}
 		if (const auto modern = Window::ModernLook(); modern != _modern) {
 			_modern = modern;
 			update();
@@ -297,13 +302,10 @@ void Inner::setSoundPlaying(const QString &id) {
 }
 
 QRect Inner::soundBadgeRect(const Item &item) const {
-	// WhatsApp's: a round speaker in the sticker's corner.
+	// A round speaker in the sticker's top left corner, clear of the time
+	// (bottom right).
 	const auto size = st::msgStickerSoundSize;
-	return QRect(
-		item.mediaRect.right() + 1 - size - 4,
-		item.mediaRect.bottom() + 1 - size - 4,
-		size,
-		size);
+	return QRect(item.mediaRect.x() + 4, item.mediaRect.y() + 4, size, size);
 }
 
 rpl::producer<std::pair<QString, int>> Inner::buttonClicks() const {
@@ -1349,14 +1351,20 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 				item.mediaAtBottom ? bl : 0.);
 		}
 		paintMedia(p, item, rect, clip);
-		if (item.sticker && item.message.sound) {
+		if (item.sticker && item.message.sound && _stickerSounds) {
 			const auto badge = soundBadgeRect(item).translated(rect.topLeft());
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(0, 0, 0, 130));
+			p.setBrush(QColor(0, 0, 0, 140));
 			p.drawEllipse(badge);
+			// White on the dark circle in every theme.
 			const auto &icon = (_soundPlaying == item.message.id) ? st::msgStickerSoundOn : st::msgStickerSoundOff;
-			icon.paint(p, badge.x() + (badge.width() - icon.width()) / 2, badge.y() + (badge.height() - icon.height()) / 2, width());
+			icon.paint(
+				p,
+				badge.x() + (badge.width() - icon.width()) / 2,
+				badge.y() + (badge.height() - icon.height()) / 2,
+				width(),
+				QColor(255, 255, 255));
 		}
 		y = item.bleed
 			? (top + item.mediaRect.y() + item.mediaRect.height() + (item.mediaAtBottom ? 0 : padding.top()))
@@ -2138,7 +2146,7 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		}
 		return result;
 	}
-	if (item.sticker && item.message.sound && soundBadgeRect(item).marginsAdded({ 6, 6, 6, 6 }).contains(local)) {
+	if (item.sticker && item.message.sound && _stickerSounds && soundBadgeRect(item).marginsAdded({ 6, 6, 6, 6 }).contains(local)) {
 		result.sound = true;
 		return result;
 	}
