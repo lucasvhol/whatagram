@@ -79,6 +79,8 @@ enum class ArchivePlace {
 [[nodiscard]] bool AnimationsEnabled();
 // Double-click on a message: 0 nothing, 1 reply, 2 react with a heart.
 [[nodiscard]] int DoubleClickAction();
+// zapfastX's ghost mode: never tell WhatsApp we are online.
+[[nodiscard]] bool GhostMode();
 // The chat list's width as the user dragged it (0: automatic).
 [[nodiscard]] int SavedDialogsWidth();
 void SaveDialogsWidth(int width);

@@ -1247,7 +1247,8 @@ void MainWindow::changeEvent(QEvent *e) {
 	if (e->type() == QEvent::ActivationChange) {
 		// Available only while focused, so the phone still notifies the
 		// user when this window is in the background.
-		_core->setActive(isActiveWindow());
+		// Ghost mode never reports this window as looked at (zapfastX).
+		_core->setActive(isActiveWindow() && !GhostMode());
 		if (isActiveWindow()) {
 			if (const auto chat = _history->chat(); !chat.isEmpty()) {
 				_core->markRead(chat);

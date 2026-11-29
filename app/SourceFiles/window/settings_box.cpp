@@ -156,6 +156,8 @@ bool CloseToTray() { return Flag(u"advanced/close_to_tray"_q, true); }
 bool AnimationsEnabled() { return Flag(u"advanced/animations"_q, true); }
 int DoubleClickAction() { return std::clamp(Settings().value(u"chats/double_click"_q, 1).toInt(), 0, 2); }
 
+bool GhostMode() { return Flag(u"privacy/ghost"_q, false); }
+
 bool MessagesOnLeft() {
 	return Settings().value(u"chats/all_left"_q, false).toBool();
 }
@@ -1227,6 +1229,13 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		}, [=] {
 			closeAnd(_callbacks.showBlocked);
 		});
+		raw->addToggle(&st::menuIconGhost, u"Ghost mode"_q, [] { return GhostMode(); }, [=](bool on) {
+			SetBool(u"privacy/ghost"_q, on);
+			if (on) {
+				_core->setActive(false);
+			}
+		});
+		raw->addDescription(u"Never appear online, even while Telezap is open (from zapfastX). Your typing and read receipts follow their own settings."_q);
 		raw->addDivider();
 		raw->addHeader(u"Privacy"_q);
 		for (const auto &[category, title] : {
