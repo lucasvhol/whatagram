@@ -1236,6 +1236,20 @@ void Widget::setupInner() {
 	}, _inner->lifetime());
 	// "@digits" in WhatsApp text: a phone number or a LID; show the name we
 	// know for it (otherwise leave it as typed).
+	// Our own name for our photo (Telegram's layout shows it).
+	const auto me = std::make_shared<Bridge::Profile>();
+	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
+		*me = profile;
+		_inner->update();
+	}, _inner->lifetime());
+	_core->fetchProfile();
+	_inner->setNameResolver([=](const QString &jid) {
+		const auto user = [](const QString &j) { return j.section(u'@', 0, 0).section(u':', 0, 0); };
+		if (!me->jid.isEmpty() && user(jid) == user(me->jid) && !me->name.isEmpty()) {
+			return me->name;
+		}
+		return _core->chatTitle(jid);
+	});
 	_inner->setMentionResolver([=](const QString &digits) {
 		for (const auto &server : { u"@s.whatsapp.net"_q, u"@lid"_q }) {
 			const auto jid = digits + server;

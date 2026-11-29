@@ -49,6 +49,8 @@ public:
 	[[nodiscard]] rpl::producer<int> autoScrollRequests() const;
 	// Resolves "@digits" in message text to a name and chat.
 	void setMentionResolver(Ui::Telezap::MentionResolver resolver);
+	// A sender's name for their photo (Telegram's layout shows ours too).
+	void setNameResolver(Fn<QString(const QString &jid)> resolver);
 	// Click on a photo, video or file: the message id.
 	[[nodiscard]] rpl::producer<QString> mediaClicks() const;
 	// A photo or sticker came into view and is not cached yet.
@@ -204,6 +206,10 @@ private:
 	void paintCall(QPainter &p, const Item &item, QRect bubble) const;
 	// The bubble sits on the right (ours, in WhatsApp's layout).
 	[[nodiscard]] bool onRight(const Item &item) const;
+	// The sender's photo beside the run's last bubble: others' in groups,
+	// everyone's in Telegram's layout.
+	[[nodiscard]] bool hasPhoto(const Item &item) const;
+	Fn<QString(const QString &jid)> _nameResolver;
 	bool _allLeft = false;
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;

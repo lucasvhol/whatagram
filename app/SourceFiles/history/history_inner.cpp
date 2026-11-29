@@ -104,6 +104,7 @@ Inner::Inner(QWidget *parent, bool group)
 	Window::SettingsChanges() | rpl::on_next([=] {
 		if (const auto left = Window::MessagesOnLeft(); left != _allLeft) {
 			_allLeft = left;
+			resizeToWidth(width());
 			update();
 		}
 	}, lifetime());
@@ -276,6 +277,15 @@ rpl::producer<std::pair<QString, int>> Inner::pollClicks() const {
 
 rpl::producer<QString> Inner::chatClicks() const {
 	return _chatClicks.events();
+}
+
+void Inner::setNameResolver(Fn<QString(const QString &jid)> resolver) {
+	_nameResolver = std::move(resolver);
+	update();
+}
+
+bool Inner::hasPhoto(const Item &item) const {
+	return _allLeft || (_group && !item.message.fromMe);
 }
 
 void Inner::setMentionResolver(Ui::Telezap::MentionResolver resolver) {
@@ -609,7 +619,7 @@ void Inner::layoutItem(Item &item, int width) const {
 		return;
 	}
 	const auto &padding = st::msgPadding;
-	const auto photoSkip = (_group && !item.message.fromMe) ? st::msgPhotoSkip : 0;
+	const auto photoSkip = hasPhoto(item) ? st::msgPhotoSkip : 0;
 	const auto maxBubble = std::min(
 		st::msgMaxWidth,
 		width - st::msgMargin.left() - st::msgMargin.right() - photoSkip);
@@ -864,7 +874,7 @@ bool Inner::onRight(const Item &item) const {
 
 QRect Inner::bubbleRect(const Item &item) const {
 	// In groups, incoming bubbles leave room for the sender's photo.
-	const auto photoSkip = (_group && !item.message.fromMe) ? st::msgPhotoSkip : 0;
+	const auto photoSkip = hasPhoto(item) ? st::msgPhotoSkip : 0;
 	const auto left = onRight(item)
 		? (width() - st::msgMargin.left() - item.bubbleWidth)
 		: (st::msgMargin.left() + photoSkip);
@@ -926,16 +936,20 @@ void Inner::paintEvent(QPaintEvent *e) {
 		}
 		paintItem(p, *i);
 		// tdesktop: the sender's photo next to the last bubble of a run.
-		if (_group && !i->message.fromMe && !i->attachedBottom) {
+		if (hasPhoto(*i) && !i->attachedBottom) {
 			const auto bubble = bubbleRect(*i);
 			const auto size = st::msgPhotoSize;
+			auto name = _nameResolver ? _nameResolver(i->message.sender) : QString();
+			if (name.isEmpty()) {
+				name = i->message.fromMe ? u"You"_q : i->name;
+			}
 			Ui::Telezap::PaintInitialsUserpic(
 				p,
 				st::msgMargin.left(),
 				bubble.bottom() + 1 - size,
 				size,
 				i->message.sender,
-				i->name);
+				name);
 		}
 		if (appear < 1.) {
 			p.restore();
