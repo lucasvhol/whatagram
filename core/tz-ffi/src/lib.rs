@@ -113,6 +113,11 @@ mod ffi {
         poll_mine: Vec<bool>,
         poll_voters: i64,
         poll_multiple: bool,
+        /// Business messages: their buttons (label, what it does, and its
+        /// address, number or code), drawn under the text.
+        button_labels: Vec<String>,
+        button_kinds: Vec<i32>,
+        button_targets: Vec<String>,
         /// Text messages (has_preview): the link preview sent along.
         has_preview: bool,
         preview_url: String,
@@ -377,6 +382,12 @@ mod ffi {
         fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str);
         /// Vote in a poll (empty: retract our vote).
         fn poll_vote(self: &Core, chat: &str, id: &str, options: Vec<String>);
+        /// A business message's reply button was clicked (row < 0), or
+        /// option `row` of its list picked.
+        fn button_reply(self: &Core, chat: &str, id: &str, index: u32, row: i32);
+        /// The options a business list button offers, each
+        /// "section\ttitle\tdescription".
+        fn list_rows(self: &Core, chat: &str, id: &str, index: u32) -> Vec<String>;
         /// Create a poll (online only).
         fn create_poll(self: &Core, chat: &str, name: &str, options: Vec<String>, multiple: bool);
         /// Pin a message for `secs` (86400, 604800 or 2592000; 0 unpins).
@@ -750,6 +761,9 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         album: m.album.clone().unwrap_or_default(),
         starred: m.starred,
         deleted: m.deleted,
+        button_labels: m.buttons.iter().map(|b| b.label.clone()).collect(),
+        button_kinds: m.buttons.iter().map(|b| b.kind).collect(),
+        button_targets: m.buttons.iter().map(|b| b.target.clone()).collect(),
         has_poll: m.poll.is_some(),
         poll_options: m.poll.as_ref().map(|p| p.options.clone()).unwrap_or_default(),
         poll_counts: m.poll.as_ref().map(|p| p.counts.clone()).unwrap_or_default(),
@@ -1263,6 +1277,26 @@ impl Core {
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         });
+    }
+
+    fn button_reply(&self, chat: &str, id: &str, index: u32, row: i32) {
+        self.command(Command::ButtonReply {
+            chat: chat.to_owned(),
+            id: id.to_owned(),
+            index: index as usize,
+            row: usize::try_from(row).ok(),
+        });
+    }
+
+    fn list_rows(&self, chat: &str, id: &str, index: u32) -> Vec<String> {
+        self.with_reader(|r| r.message_raw(chat, id))
+            .ok()
+            .flatten()
+            .map(|raw| tz_core::content::list_rows(&raw, index as usize))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| format!("{}\t{}\t{}", r.section.replace('\t', " "), r.title.replace('\t', " "), r.description.replace('\t', " ")))
+            .collect()
     }
 
     fn poll_vote(&self, chat: &str, id: &str, options: Vec<String>) {

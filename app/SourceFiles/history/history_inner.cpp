@@ -282,6 +282,10 @@ void Inner::paintWaveform(QPainter &p, const Item &item, QRect rect) const {
 	}
 }
 
+rpl::producer<std::pair<QString, int>> Inner::buttonClicks() const {
+	return _buttonClicks.events();
+}
+
 rpl::producer<std::pair<QString, int>> Inner::pollClicks() const {
 	return _pollClicks.events();
 }
@@ -309,7 +313,7 @@ QRect Inner::infoRect(const Item &item) const {
 	const auto h = st::msgDateFont->height + 4;
 	return QRect(
 		rect.right() + 1 - st::msgPadding.right() - w,
-		rect.bottom() + 1 - st::msgPadding.bottom() - h + 2,
+		rect.bottom() + 1 - item.buttonsHeight - st::msgPadding.bottom() - h + 2,
 		w,
 		h);
 }
@@ -746,8 +750,21 @@ void Inner::layoutItem(Item &item, int width) const {
 		const auto button = (!location && !card.phone.isEmpty()) ? st::msgCardButtonHeight : 0;
 		mediaSize = QSize(w, map + st::msgCardRowHeight + button);
 	}
+	// Business buttons: wide enough for their labels (and WhatsApp's
+	// minimum), the bubble's whole width.
+	auto buttonsWidth = 0;
+	if (!item.message.buttons.empty()) {
+		buttonsWidth = st::msgBotButtonMinWidth - padding.left() - padding.right();
+		for (const auto &button : item.message.buttons) {
+			const auto w = st::msgBotButtonIconSkip * 2 + st::msgBotButtonIconSize
+				+ st::semiboldFont->width(button.label) - padding.left() - padding.right();
+			buttonsWidth = std::max(buttonsWidth, w);
+		}
+		buttonsWidth = std::min(buttonsWidth, maxContent);
+	}
 	// Header parts (name, forwarded, quote, label) only widen the bubble.
 	const auto headerWidth = std::max({
+		buttonsWidth,
 		mediaSize.width(),
 		nameWidth,
 		forwardedWidth,
@@ -878,6 +895,8 @@ void Inner::layoutItem(Item &item, int width) const {
 		y += st::msgDateFont->height;
 	}
 	item.bubbleHeight = y + ((item.bleed && item.mediaAtBottom) ? 0 : padding.bottom());
+	item.buttonsHeight = int(item.message.buttons.size()) * st::msgBotButtonHeight;
+	item.bubbleHeight += item.buttonsHeight;
 	const auto topMargin = (item.attachedTop && !item.unreadBar) ? st::msgMarginTopAttached : st::msgMargin.top();
 	const auto bar = item.unreadBar ? (st::historyUnreadBarHeight + st::historyUnreadBarMargin) : 0;
 	item.bubbleTop = (item.showDate ? dateHeight() : 0) + bar + topMargin;
@@ -1355,6 +1374,9 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	if (!item.pills.empty()) {
 		paintReactions(p, item, rect);
 	}
+	if (item.buttonsHeight > 0) {
+		paintButtons(p, item, rect);
+	}
 
 	if (item.visual && item.text.isEmpty() && item.pills.empty()) {
 		paintInfoOver(p, item, item.mediaRect.translated(rect.topLeft()));
@@ -1365,7 +1387,7 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	// tdesktop's Message::drawInfo: the info sits past the padding by
 	// msgDateDelta, in the bubble's bottom right corner.
 	const auto right = rect.right() + 1 - padding.right() + st::msgDateDelta.x();
-	const auto infoBaseline = rect.bottom() + 1 - padding.bottom() + st::msgDateDelta.y()
+	const auto infoBaseline = rect.bottom() + 1 - item.buttonsHeight - padding.bottom() + st::msgDateDelta.y()
 		- st::msgDateFont->height + st::msgDateFont->ascent;
 	auto timeRight = right;
 	if (out && item.message.status == Bridge::Status::Failed) {
@@ -1674,6 +1696,56 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	}
 }
 
+void Inner::paintButtons(QPainter &p, const Item &item, QRect bubble) const {
+	// WhatsApp's: each button a row across the bubble under a hairline,
+	// its icon and label centered in the accent color.
+	const auto out = item.message.fromMe;
+	const auto &line = out ? st::msgOutBgSelected : st::msgInBgSelected;
+	const auto accent = out ? st::msgOutReplyBarColor : st::msgInReplyBarColor;
+	auto top = bubble.y() + item.bubbleHeight - item.buttonsHeight;
+	for (auto i = 0; i != int(item.message.buttons.size()); ++i) {
+		const auto &button = item.message.buttons[i];
+		const auto row = QRect(bubble.x(), top, bubble.width(), st::msgBotButtonHeight);
+		if (_overButton.first == item.message.id && _overButton.second == i) {
+			auto hq = PainterHighQualityEnabler(p);
+			auto clip = QPainterPath();
+			clip.addRoundedRect(QRectF(bubble), st::msgRadius, st::msgRadius);
+			p.save();
+			p.setClipPath(clip);
+			p.fillRect(row, line);
+			p.restore();
+		}
+		p.fillRect(QRect(row.x(), row.y(), row.width(), st::lineWidth), line);
+		const auto icon = [&]() -> const style::icon* {
+			using Kind = Bridge::BusinessButton::Kind;
+			switch (button.kind) {
+			case Kind::Url: return out ? &st::msgBotButtonUrlOut : &st::msgBotButtonUrlIn;
+			case Kind::Call: return out ? &st::msgBotButtonCallOut : &st::msgBotButtonCallIn;
+			case Kind::Copy: return out ? &st::msgBotButtonCopyOut : &st::msgBotButtonCopyIn;
+			case Kind::Reply: return out ? &st::msgBotButtonReplyOut : &st::msgBotButtonReplyIn;
+			case Kind::List: return out ? &st::msgBotButtonListOut : &st::msgBotButtonListIn;
+			case Kind::Phone: return nullptr;
+			}
+			return nullptr;
+		}();
+		const auto iconWidth = icon ? (icon->width() + st::msgBotButtonIconSkip) : 0;
+		const auto available = row.width() - 2 * st::msgBotButtonIconSkip - iconWidth;
+		const auto label = st::semiboldFont->elided(button.label, std::max(available, 0));
+		const auto labelWidth = st::semiboldFont->width(label);
+		const auto left = row.x() + (row.width() - iconWidth - labelWidth) / 2;
+		if (icon) {
+			icon->paint(p, left, row.y() + (row.height() - icon->height()) / 2, width());
+		}
+		p.setFont(st::semiboldFont);
+		p.setPen(accent);
+		p.drawText(
+			left + iconWidth,
+			row.y() + (row.height() - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
+			label);
+		top += st::msgBotButtonHeight;
+	}
+}
+
 void Inner::paintPoll(QPainter &p, const Item &item, QRect bubble) const {
 	const auto rect = item.mediaRect.translated(bubble.topLeft());
 	const auto &poll = *item.message.poll;
@@ -1967,6 +2039,13 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		}
 		return result;
 	}
+	if (item.buttonsHeight > 0 && local.y() >= item.bubbleHeight - item.buttonsHeight) {
+		const auto index = (local.y() - (item.bubbleHeight - item.buttonsHeight)) / st::msgBotButtonHeight;
+		if (index >= 0 && index < int(item.message.buttons.size())) {
+			result.button = index;
+		}
+		return result;
+	}
 	if (item.poll && item.mediaRect.contains(local)) {
 		const auto top = item.mediaRect.y() + st::msgFileInfoFont->height + 6;
 		const auto index = (local.y() - top) / st::msgPollOptionHeight;
@@ -2056,9 +2135,16 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 		}
 	}
 	const auto target = targetAt(e->pos());
-	setCursor((target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0)
+	setCursor((target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0)
 		? style::cur_pointer
 		: style::cur_default);
+	const auto overButton = (target.button >= 0)
+		? std::make_pair(_items[target.item].message.id, target.button)
+		: std::make_pair(QString(), -1);
+	if (overButton != _overButton) {
+		_overButton = overButton;
+		update();
+	}
 	// A kept deleted message shows while pointed at.
 	const auto pointed = (target.item >= 0
 		&& (_items[target.item].message.deleted || _screenPrivacy))
@@ -2142,7 +2228,9 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto &item = _items[pressed.item];
-	if (pressed.pollOption >= 0) {
+	if (pressed.button >= 0) {
+		_buttonClicks.fire({ item.message.id, pressed.button });
+	} else if (pressed.pollOption >= 0) {
 		_pollClicks.fire({ item.message.id, pressed.pollOption });
 	} else if (pressed.seek >= 0.) {
 		// Use where the button was released (a drag along the waveform).
@@ -2199,6 +2287,10 @@ void Inner::contextMenuEvent(QContextMenuEvent *e) {
 }
 
 void Inner::leaveEventHook(QEvent *e) {
+	if (_overButton.second >= 0) {
+		_overButton = { QString(), -1 };
+		update();
+	}
 	if (!_uncovered.isEmpty()) {
 		_uncovered = QString();
 		update();

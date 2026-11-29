@@ -74,6 +74,28 @@ struct Poll {
 	bool multiple = false;
 };
 
+// A business message's button, drawn under its text (WhatsApp's).
+struct BusinessButton {
+	enum class Kind {
+		Url = 0, // opens `target`
+		Call = 1, // calls `target`, a phone number
+		Copy = 2, // copies `target`, a code
+		Reply = 3, // sends a reply naming the button
+		List = 4, // opens the list of options
+		Phone = 5, // only the phone can do it
+	};
+	QString label;
+	Kind kind = Kind::Url;
+	QString target;
+};
+
+// One option a business list button offers.
+struct ListRow {
+	QString section;
+	QString title;
+	QString description;
+};
+
 // The link preview sent along with a text message.
 struct WebPage {
 	QString url;
@@ -195,6 +217,7 @@ struct Message {
 	bool starred = false;
 	bool deleted = false; // deleted for everyone by its sender, kept here
 	std::optional<WebPage> preview;
+	std::vector<BusinessButton> buttons; // business messages
 	std::optional<Poll> poll;
 	std::optional<Card> card;
 };
@@ -407,6 +430,10 @@ public:
 	void star(const QString &chat, const QString &id, bool starred);
 	// Vote (no options: retract), or create a poll (online only).
 	void pollVote(const QString &chat, const QString &id, const QStringList &options);
+	// A business message's reply button (row < 0), or option `row` of
+	// its list button `index`.
+	void buttonReply(const QString &chat, const QString &id, int index, int row = -1);
+	[[nodiscard]] std::vector<ListRow> listRows(const QString &chat, const QString &id, int index) const;
 	void createPoll(const QString &chat, const QString &question, const QStringList &options, bool multiple);
 	// Pin for `secs` (24 h, 7 or 30 days); 0 unpins.
 	void pinMessage(const QString &chat, const QString &id, int secs);

@@ -114,6 +114,18 @@ Message Convert(const tz::MessageDto &m) {
 					reinterpret_cast<const char*>(m.preview_thumbnail.data()),
 					qsizetype(m.preview_thumbnail.size())),
 			}),
+		.buttons = [&] {
+			auto result = std::vector<BusinessButton>();
+			const auto count = std::min({ m.button_labels.size(), m.button_kinds.size(), m.button_targets.size() });
+			for (auto i = std::size_t(0); i != count; ++i) {
+				result.push_back({
+					.label = Q(m.button_labels[i]),
+					.kind = BusinessButton::Kind(std::clamp(m.button_kinds[i], 0, 5)),
+					.target = Q(m.button_targets[i]),
+				});
+			}
+			return result;
+		}(),
 		.poll = !m.has_poll
 			? std::nullopt
 			: std::make_optional([&] {
@@ -1087,6 +1099,25 @@ std::vector<Message> Core::pinnedMessages(const QString &chat) const {
 		qWarning() << "pinned_messages:" << e.what();
 		return {};
 	}
+}
+
+void Core::buttonReply(const QString &chat, const QString &id, int index, int row) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->button_reply(R(c), R(i), uint32_t(std::max(index, 0)), row);
+}
+
+std::vector<ListRow> Core::listRows(const QString &chat, const QString &id, int index) const {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	auto result = std::vector<ListRow>();
+	for (const auto &line : (*_private->core)->list_rows(R(c), R(i), uint32_t(std::max(index, 0)))) {
+		const auto parts = Q(line).split(u'\t');
+		if (parts.size() >= 3) {
+			result.push_back({ .section = parts[0], .title = parts[1], .description = parts[2] });
+		}
+	}
+	return result;
 }
 
 void Core::pollVote(const QString &chat, const QString &id, const QStringList &options) {

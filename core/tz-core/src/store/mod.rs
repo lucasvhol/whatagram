@@ -486,6 +486,8 @@ pub struct MessageRow {
     pub card: Option<content::Card>,
     /// Text messages: the link preview sent along.
     pub preview: Option<content::LinkPreview>,
+    /// Business messages: their buttons, drawn under the text.
+    pub buttons: Vec<content::Button>,
     /// Polls: options and tally.
     pub poll: Option<content::Poll>,
 }
@@ -1200,6 +1202,34 @@ impl Batch<'_> {
                     self.tx
                         .prepare_cached("UPDATE messages SET kind = ?2, text = ?3 WHERE seq = ?1")?
                         .execute(params![seq, kind, text])?;
+                    changed += 1;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Business messages stored by builds that wrote their buttons into the
+    /// text: classified again, so the text keeps only what is not a button.
+    pub fn reclassify_business(&self) -> Result<usize> {
+        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+        let rows: Vec<(i64, Option<String>, Vec<u8>)> = {
+            let mut stmt = self
+                .tx
+                .prepare_cached("SELECT seq, text, raw FROM messages WHERE kind = ?1 AND raw IS NOT NULL AND revoked = 0 AND edited = 0")?;
+            let rows = stmt.query_map([content::kind::TEXT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut changed = 0;
+        for (seq, text, raw) in rows {
+            let Ok(message) = whatsapp_rust::waproto::whatsapp::Message::decode_from_slice(&raw) else { continue };
+            if !content::is_business(message.get_base_message()) {
+                continue;
+            }
+            if let content::Classified::Show { kind, text: new } = content::classify(&message) {
+                if kind == content::kind::TEXT && new != text {
+                    self.tx.prepare_cached("UPDATE messages SET text = ?2 WHERE seq = ?1")?.execute(params![seq, new])?;
                     changed += 1;
                 }
             }
@@ -2041,6 +2071,14 @@ const MESSAGE_FROM: &str = "FROM messages m LEFT JOIN contacts c ON c.jid = m.se
 
 fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
     let reply_id: Option<String> = r.get(12)?;
+    let (preview, buttons) = {
+        let kind: i64 = r.get(7)?;
+        let raw: Option<Vec<u8>> = r.get(18)?;
+        match raw.filter(|_| kind == content::kind::TEXT) {
+            Some(raw) => content::text_extras(&raw),
+            None => (None, Vec::new()),
+        }
+    };
     Ok(MessageRow {
         seq: r.get(0)?,
         chat: r.get(1)?,
@@ -2077,11 +2115,8 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             raw.filter(|_| kind == content::kind::LOCATION || kind == content::kind::CONTACT)
                 .and_then(|raw| content::card(&raw))
         },
-        preview: {
-            let kind: i64 = r.get(7)?;
-            let raw: Option<Vec<u8>> = r.get(18)?;
-            raw.filter(|_| kind == content::kind::TEXT).and_then(|raw| content::link_preview(&raw))
-        },
+        preview,
+        buttons,
         poll: {
             let kind: i64 = r.get(7)?;
             let raw: Option<Vec<u8>> = r.get(18)?;
@@ -2147,6 +2182,15 @@ impl Reader {
     }
 
     /// A message's earlier texts, oldest first: (when replaced, text).
+    /// A stored message's protobuf.
+    pub fn message_raw(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row("SELECT raw FROM messages WHERE chat = ?1 AND id = ?2", params![chat, id], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
     pub fn edit_history(&self, chat: &str, id: &str) -> Result<Vec<(i64, String)>> {
         let mut stmt = self
             .conn

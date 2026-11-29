@@ -150,8 +150,10 @@ pub struct LinkPreview {
 /// The link preview of a stored text message, if it has one.
 pub fn link_preview(raw: &[u8]) -> Option<LinkPreview> {
     use whatsapp_rust::waproto::buffa::Message as _;
-    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
-    let message = wa::Message::decode_from_slice(raw).ok()?;
+    link_preview_of(&wa::Message::decode_from_slice(raw).ok()?)
+}
+
+fn link_preview_of(message: &wa::Message) -> Option<LinkPreview> {
     let text = message.get_base_message().extended_text_message.as_option()?;
     let title = text.title.clone().unwrap_or_default();
     let description = text.description.clone().unwrap_or_default();
@@ -400,50 +402,293 @@ pub fn classify(message: &wa::Message) -> Classified {
     Classified::Show { kind: kind::UNSUPPORTED, text: None }
 }
 
+/// What a business button does when clicked (`Button::kind`).
+pub mod button_kind {
+    /// Opens `target` (a web address).
+    pub const URL: i32 = 0;
+    /// Calls `target` (a phone number).
+    pub const CALL: i32 = 1;
+    /// Copies `target` (a code) to the clipboard.
+    pub const COPY: i32 = 2;
+    /// Sends a reply naming the button.
+    pub const REPLY: i32 = 3;
+    /// Opens the message's list of options to pick one.
+    pub const LIST: i32 = 4;
+    /// Something only the phone does (a catalog, a payment, a form).
+    pub const PHONE: i32 = 5;
+}
+
+/// A business message's button, drawn under its text.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Button {
+    pub label: String,
+    pub kind: i32,
+    /// The address, number or code (URL, CALL, COPY), else empty.
+    pub target: String,
+    /// The id the business gave the button (sent back by a REPLY).
+    pub id: String,
+}
+
+/// One option of a list message (or of a native-flow single select).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListRow {
+    pub section: String,
+    pub title: String,
+    pub description: String,
+    pub id: String,
+}
+
+fn trimmed(text: Option<&String>) -> Option<String> {
+    text.map(|t| t.trim()).filter(|t| !t.is_empty()).map(str::to_owned)
+}
+
+/// A native-flow button's parameters (`{"display_text": "Access", "url": ...}`).
+fn flow_params(b: &wa::message::interactive_message::native_flow_message::NativeFlowButton) -> serde_json::Value {
+    b.button_params_json.as_deref().and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
+}
+
+fn json_str(v: &serde_json::Value, key: &str) -> String {
+    v.get(key).and_then(|v| v.as_str()).map(|s| s.trim().to_owned()).unwrap_or_default()
+}
+
+fn native_flow(base: &wa::Message) -> Option<&wa::message::interactive_message::NativeFlowMessage> {
+    use wa::message::interactive_message::InteractiveMessage as Kind;
+    match &base.interactive_message.as_option()?.interactive_message {
+        Some(Kind::NativeFlowMessage(flow)) => Some(&**flow),
+        _ => None,
+    }
+}
+
+fn hydrated_template(base: &wa::Message) -> Option<&wa::message::template_message::HydratedFourRowTemplate> {
+    use wa::message::template_message::Format;
+    let t = base.template_message.as_option()?;
+    t.hydrated_template.as_option().or(match &t.format {
+        Some(Format::HydratedFourRowTemplate(h)) => Some(&**h),
+        _ => None,
+    })
+}
+
+/// The buttons of a business message, in order (empty for other kinds).
+fn buttons_of(base: &wa::Message) -> Vec<Button> {
+    let mut out = Vec::new();
+    let mut push = |label: Option<&String>, kind: i32, target: Option<&String>, id: Option<&String>| {
+        let target = trimmed(target).unwrap_or_default();
+        let Some(label) = trimmed(label).or_else(|| (!target.is_empty()).then(|| target.clone())) else { return };
+        out.push(Button { label, kind, target, id: trimmed(id).unwrap_or_default() });
+    };
+    if let Some(h) = hydrated_template(base) {
+        use wa::hydrated_template_button::HydratedButton;
+        for b in &h.hydrated_buttons {
+            match &b.hydrated_button {
+                Some(HydratedButton::UrlButton(u)) => push(u.display_text.as_ref(), button_kind::URL, u.url.as_ref(), None),
+                Some(HydratedButton::CallButton(c)) => {
+                    push(c.display_text.as_ref(), button_kind::CALL, c.phone_number.as_ref(), None)
+                }
+                Some(HydratedButton::QuickReplyButton(q)) => {
+                    push(q.display_text.as_ref(), button_kind::REPLY, None, q.id.as_ref())
+                }
+                _ => {}
+            }
+        }
+    } else if let Some(flow) = native_flow(base) {
+        for b in &flow.buttons {
+            let params = flow_params(b);
+            // A single select names its button "title".
+            let label = [json_str(&params, "display_text"), json_str(&params, "title")]
+                .into_iter()
+                .find(|l| !l.is_empty());
+            let id = Some(json_str(&params, "id"));
+            let (kind, target) = match b.name.as_deref().unwrap_or_default() {
+                "cta_url" => (button_kind::URL, json_str(&params, "url")),
+                "cta_call" => (button_kind::CALL, json_str(&params, "phone_number")),
+                "cta_copy" => (button_kind::COPY, json_str(&params, "copy_code")),
+                "quick_reply" => (button_kind::REPLY, String::new()),
+                "single_select" => (button_kind::LIST, String::new()),
+                _ if !json_str(&params, "url").is_empty() => (button_kind::URL, json_str(&params, "url")),
+                _ => (button_kind::PHONE, String::new()),
+            };
+            if kind == button_kind::URL && target.is_empty() {
+                continue;
+            }
+            push(label.as_ref(), kind, Some(&target), id.as_ref());
+        }
+    } else if let Some(m) = base.buttons_message.as_option() {
+        for b in &m.buttons {
+            push(
+                b.button_text.as_option().and_then(|t| t.display_text.as_ref()),
+                button_kind::REPLY,
+                None,
+                b.button_id.as_ref(),
+            );
+        }
+    } else if let Some(m) = base.list_message.as_option() {
+        let fallback = "Options".to_owned();
+        push(m.button_text.as_ref().filter(|t| !t.trim().is_empty()).or(Some(&fallback)), button_kind::LIST, None, None);
+    }
+    out
+}
+
+/// The buttons of a stored business message.
+pub fn buttons(raw: &[u8]) -> Vec<Button> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    match wa::Message::decode_from_slice(raw) {
+        Ok(message) => buttons_of(message.get_base_message()),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// A stored text message's link preview and business buttons, decoded once.
+pub fn text_extras(raw: &[u8]) -> (Option<LinkPreview>, Vec<Button>) {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    let Ok(message) = wa::Message::decode_from_slice(raw) else { return (None, Vec::new()) };
+    (link_preview_of(&message), buttons_of(message.get_base_message()))
+}
+
+/// The options of a list message, or of its button `index` when that is a
+/// native-flow single select.
+pub fn list_rows(raw: &[u8], index: usize) -> Vec<ListRow> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    let Ok(message) = wa::Message::decode_from_slice(raw) else { return Vec::new() };
+    let base = message.get_base_message();
+    let mut rows = Vec::new();
+    if let Some(m) = base.list_message.as_option() {
+        for section in &m.sections {
+            let title = section.title.clone().unwrap_or_default();
+            for row in &section.rows {
+                rows.push(ListRow {
+                    section: title.clone(),
+                    title: row.title.clone().unwrap_or_default(),
+                    description: row.description.clone().unwrap_or_default(),
+                    id: row.row_id.clone().unwrap_or_default(),
+                });
+            }
+        }
+    } else if let Some(b) = native_flow(base).and_then(|f| f.buttons.get(index)) {
+        let params = flow_params(b);
+        for section in params.get("sections").and_then(|s| s.as_array()).into_iter().flatten() {
+            let title = json_str(section, "title");
+            for row in section.get("rows").and_then(|r| r.as_array()).into_iter().flatten() {
+                rows.push(ListRow {
+                    section: title.clone(),
+                    title: json_str(row, "title"),
+                    description: json_str(row, "description"),
+                    id: json_str(row, "id"),
+                });
+            }
+        }
+    }
+    rows.retain(|r| !r.title.is_empty());
+    rows
+}
+
+/// The reply WhatsApp sends when button `index` of a stored business
+/// message is clicked (or, for a list, its option `row` is picked), quoting
+/// it with `context`. Also returns the text the reply shows.
+pub fn button_reply(raw: &[u8], index: usize, row: Option<usize>, context: wa::ContextInfo) -> Option<(wa::Message, String)> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    let message = wa::Message::decode_from_slice(raw).ok()?;
+    let base = message.get_base_message();
+    let mut out = wa::Message::default();
+    if let Some(row) = row {
+        let picked = list_rows(raw, index).into_iter().nth(row)?;
+        if base.list_message.as_option().is_some() {
+            use wa::message::list_response_message::{ListType, SingleSelectReply};
+            let mut reply = wa::message::ListResponseMessage::default();
+            reply.title = Some(picked.title.clone());
+            if !picked.description.is_empty() {
+                reply.description = Some(picked.description.clone());
+            }
+            reply.list_type = Some(ListType::SINGLE_SELECT);
+            let mut select = SingleSelectReply::default();
+            select.selected_row_id = Some(picked.id.clone());
+            reply.single_select_reply = select.into();
+            reply.context_info = context.into();
+            out.list_response_message = reply.into();
+        } else {
+            out.interactive_response_message =
+                interactive_response(&picked.title, "single_select", &picked.id, context).into();
+        }
+        return Some((out, picked.title));
+    }
+    let button = buttons_of(base).into_iter().nth(index).filter(|b| b.kind == button_kind::REPLY)?;
+    if let Some(h) = hydrated_template(base) {
+        // The quick reply's own index among the template's buttons.
+        use wa::hydrated_template_button::HydratedButton;
+        let template_index = h
+            .hydrated_buttons
+            .iter()
+            .find(|b| match &b.hydrated_button {
+                Some(HydratedButton::QuickReplyButton(q)) => {
+                    q.display_text.as_deref().map(str::trim) == Some(button.label.as_str())
+                }
+                _ => false,
+            })
+            .and_then(|b| b.index)
+            .unwrap_or(index as u32);
+        let mut reply = wa::message::TemplateButtonReplyMessage::default();
+        reply.selected_id = Some(button.id.clone());
+        reply.selected_display_text = Some(button.label.clone());
+        reply.selected_index = Some(template_index);
+        reply.context_info = context.into();
+        out.template_button_reply_message = reply.into();
+    } else if base.buttons_message.as_option().is_some() {
+        use wa::message::buttons_response_message::{Response, Type};
+        let mut reply = wa::message::ButtonsResponseMessage::default();
+        reply.selected_button_id = Some(button.id.clone());
+        reply.response = Some(Response::SelectedDisplayText(button.label.clone()));
+        reply.r#type = Some(Type::DISPLAY_TEXT);
+        reply.context_info = context.into();
+        out.buttons_response_message = reply.into();
+    } else if native_flow(base).is_some() {
+        out.interactive_response_message = interactive_response(&button.label, "quick_reply", &button.id, context).into();
+    } else {
+        return None;
+    }
+    Some((out, button.label))
+}
+
+fn interactive_response(text: &str, name: &str, id: &str, context: wa::ContextInfo) -> wa::message::InteractiveResponseMessage {
+    use wa::message::interactive_response_message::{Body, InteractiveResponseMessage as Kind, NativeFlowResponseMessage};
+    let mut body = Body::default();
+    body.text = Some(text.to_owned());
+    let mut flow = NativeFlowResponseMessage::default();
+    flow.name = Some(name.to_owned());
+    flow.params_json = Some(serde_json::json!({ "id": id }).to_string());
+    flow.version = Some(3);
+    let mut reply = wa::message::InteractiveResponseMessage::default();
+    reply.body = body.into();
+    reply.interactive_response_message = Some(Kind::NativeFlowResponseMessage(Box::new(flow)));
+    reply.context_info = context.into();
+    reply
+}
+
+/// Whether a message is a business message with buttons.
+pub fn is_business(base: &wa::Message) -> bool {
+    base.template_message.as_option().is_some()
+        || base.interactive_message.as_option().is_some()
+        || base.buttons_message.as_option().is_some()
+        || base.list_message.as_option().is_some()
+}
+
 /// Businesses' messages with buttons (an order's tracking with "Access",
-/// a booking with "Call", a menu): their title, text and footer, then each
-/// button on a line of its own, a link one as "Label: https://...", so it
-/// can be clicked. Also the replies to such buttons. None for other kinds.
+/// a booking with "Call", a menu): their title, text and footer; the
+/// buttons are drawn under it (`buttons`). Also the replies to such
+/// buttons. None for other kinds.
 fn business_text(base: &wa::Message) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut add = |text: Option<&String>| {
-        if let Some(t) = text.map(|t| t.trim()).filter(|t| !t.is_empty()) {
-            lines.push(t.to_owned());
+        if let Some(t) = trimmed(text) {
+            lines.push(t);
         }
     };
-    let mut buttons: Vec<String> = Vec::new();
-    let mut button = |label: Option<&String>, target: Option<&String>| {
-        let label = label.map(|l| l.trim()).filter(|l| !l.is_empty());
-        let target = target.map(|t| t.trim()).filter(|t| !t.is_empty());
-        match (label, target) {
-            (Some(l), Some(t)) => buttons.push(format!("{l}: {t}")),
-            (Some(l), None) => buttons.push(format!("\u{25B8} {l}")),
-            (None, Some(t)) => buttons.push(t.to_owned()),
-            (None, None) => {}
-        }
-    };
-    if let Some(t) = base.template_message.as_option() {
-        use wa::message::template_message::Format;
-        let hydrated = t.hydrated_template.as_option().or(match &t.format {
-            Some(Format::HydratedFourRowTemplate(h)) => Some(&**h),
-            _ => None,
-        });
-        if let Some(h) = hydrated {
+    if base.template_message.as_option().is_some() {
+        if let Some(h) = hydrated_template(base) {
             use wa::message::template_message::hydrated_four_row_template::Title;
             if let Some(Title::HydratedTitleText(title)) = &h.title {
                 add(Some(title));
             }
             add(h.hydrated_content_text.as_ref());
             add(h.hydrated_footer_text.as_ref());
-            for b in &h.hydrated_buttons {
-                use wa::hydrated_template_button::HydratedButton;
-                match &b.hydrated_button {
-                    Some(HydratedButton::UrlButton(u)) => button(u.display_text.as_ref(), u.url.as_ref()),
-                    Some(HydratedButton::CallButton(c)) => button(c.display_text.as_ref(), c.phone_number.as_ref()),
-                    Some(HydratedButton::QuickReplyButton(q)) => button(q.display_text.as_ref(), None),
-                    _ => {}
-                }
-            }
         }
     } else if let Some(m) = base.interactive_message.as_option() {
         if let Some(header) = m.header.as_option() {
@@ -452,22 +697,6 @@ fn business_text(base: &wa::Message) -> Option<String> {
         }
         add(m.body.as_option().and_then(|b| b.text.as_ref()));
         add(m.footer.as_option().and_then(|f| f.text.as_ref()));
-        use wa::message::interactive_message::InteractiveMessage as Kind;
-        if let Some(Kind::NativeFlowMessage(flow)) = &m.interactive_message {
-            for b in &flow.buttons {
-                // {"display_text": "Access", "url": "https://..."}, or a
-                // phone number, or a code to copy.
-                let params: serde_json::Value = b
-                    .button_params_json
-                    .as_deref()
-                    .and_then(|j| serde_json::from_str(j).ok())
-                    .unwrap_or_default();
-                let field = |key: &str| params.get(key).and_then(|v| v.as_str()).map(str::to_owned);
-                let label = field("display_text");
-                let target = field("url").or_else(|| field("phone_number")).or_else(|| field("copy_code"));
-                button(label.as_ref(), target.as_ref());
-            }
-        }
     } else if let Some(m) = base.buttons_message.as_option() {
         use wa::message::buttons_message::Header;
         if let Some(Header::Text(text)) = &m.header {
@@ -475,14 +704,10 @@ fn business_text(base: &wa::Message) -> Option<String> {
         }
         add(m.content_text.as_ref());
         add(m.footer_text.as_ref());
-        for b in &m.buttons {
-            button(b.button_text.as_option().and_then(|t| t.display_text.as_ref()), None);
-        }
     } else if let Some(m) = base.list_message.as_option() {
         add(m.title.as_ref());
         add(m.description.as_ref());
         add(m.footer_text.as_ref());
-        button(m.button_text.as_ref(), None);
     } else if let Some(m) = base.template_button_reply_message.as_option() {
         add(m.selected_display_text.as_ref());
     } else if let Some(m) = base.buttons_response_message.as_option() {
@@ -497,7 +722,10 @@ fn business_text(base: &wa::Message) -> Option<String> {
     } else {
         return None;
     }
-    lines.extend(buttons);
+    if lines.is_empty() {
+        // Only buttons: their labels stand for the text (the chat list).
+        lines = buttons_of(base).into_iter().map(|b| b.label).collect();
+    }
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -573,8 +801,7 @@ mod tests {
             Classified::Show {
                 kind: kind::TEXT,
                 text: Some("Your order
-It is on its way.
-Access: https://example.com/track/1".into())
+It is on its way.".into())
             }
         );
 
@@ -593,9 +820,61 @@ Access: https://example.com/track/1".into())
         m.interactive_message = interactive.into();
         assert_eq!(
             classify(&m),
-            Classified::Show { kind: kind::TEXT, text: Some("Shipped
-Track: https://example.com/t".into()) }
+            Classified::Show { kind: kind::TEXT, text: Some("Shipped".into()) }
         );
+        assert_eq!(
+            buttons_of(&m),
+            vec![Button { label: "Track".into(), kind: button_kind::URL, target: "https://example.com/t".into(), id: String::new() }]
+        );
+    }
+
+    #[test]
+    fn quick_replies_answer_with_their_id() {
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let mut quick = wa::hydrated_template_button::HydratedQuickReplyButton::default();
+        quick.display_text = Some("Yes".into());
+        quick.id = Some("confirm-1".into());
+        let mut button = wa::HydratedTemplateButton::default();
+        button.index = Some(2);
+        button.hydrated_button = Some(wa::hydrated_template_button::HydratedButton::QuickReplyButton(Box::new(quick)));
+        let mut hydrated = wa::message::template_message::HydratedFourRowTemplate::default();
+        hydrated.hydrated_content_text = Some("Confirm?".into());
+        hydrated.hydrated_buttons.push(button);
+        let mut template = wa::message::TemplateMessage::default();
+        template.hydrated_template = hydrated.into();
+        let mut m = wa::Message::default();
+        m.template_message = template.into();
+        let raw = m.encode_to_vec();
+        assert_eq!(buttons(&raw)[0].kind, button_kind::REPLY);
+        let (reply, text) = button_reply(&raw, 0, None, wa::ContextInfo::default()).unwrap();
+        assert_eq!(text, "Yes");
+        let r = reply.template_button_reply_message.as_option().unwrap();
+        assert_eq!(r.selected_id.as_deref(), Some("confirm-1"));
+        assert_eq!(r.selected_index, Some(2));
+        assert_eq!(classify(&reply), Classified::Show { kind: kind::TEXT, text: Some("Yes".into()) });
+    }
+
+    #[test]
+    fn lists_offer_their_rows() {
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let mut row = wa::message::list_message::Row::default();
+        row.title = Some("Pizza".into());
+        row.row_id = Some("p1".into());
+        let mut section = wa::message::list_message::Section::default();
+        section.title = Some("Food".into());
+        section.rows.push(row);
+        let mut list = wa::message::ListMessage::default();
+        list.description = Some("Pick one".into());
+        list.button_text = Some("Menu".into());
+        list.sections.push(section);
+        let mut m = wa::Message::default();
+        m.list_message = list.into();
+        let raw = m.encode_to_vec();
+        assert_eq!(buttons(&raw)[0].kind, button_kind::LIST);
+        assert_eq!(list_rows(&raw, 0)[0].id, "p1");
+        let (reply, text) = button_reply(&raw, 0, Some(0), wa::ContextInfo::default()).unwrap();
+        assert_eq!(text, "Pizza");
+        assert!(reply.list_response_message.as_option().is_some());
     }
 
     fn associated(kind: wa::message_association::AssociationType, parent: &str) -> wa::MessageContextInfo {

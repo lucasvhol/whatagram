@@ -160,6 +160,9 @@ pub enum Command {
     Star { chat: String, id: String, starred: bool },
     /// Vote in a poll (no options: retract).
     PollVote { chat: String, id: String, options: Vec<String> },
+    /// A business message's reply button `index` was clicked (or, for a
+    /// list, its option `row` picked): send the reply WhatsApp sends.
+    ButtonReply { chat: String, id: String, index: usize, row: Option<usize> },
     /// Create a poll; `multiple` lets voters pick several options.
     CreatePoll { chat: String, name: String, options: Vec<String>, multiple: bool },
     /// Pin a message for `secs` (24 h, 7 or 30 days; 0 unpins).
@@ -1103,6 +1106,21 @@ impl Worker {
                 self.emit(Event::ChatsChanged);
             }
             Err(e) => log::warn!("reclassifying messages failed: {e:#}"),
+        }
+        // Business buttons used to be written into the text (once).
+        if self.store.meta("business_buttons").ok().flatten().is_none() {
+            match self.store.batch(|b| {
+                let n = b.reclassify_business()?;
+                b.set_meta("business_buttons", "1")?;
+                Ok(n)
+            }) {
+                Ok(0) => {}
+                Ok(n) => {
+                    log::info!("{n} business messages now show their buttons");
+                    self.emit(Event::ChatsChanged);
+                }
+                Err(e) => log::warn!("reclassifying business messages failed: {e:#}"),
+            }
         }
         if !self.config.offline {
             self.start_bot();
@@ -3221,6 +3239,46 @@ impl Worker {
                 self.emit(Event::ChatsChanged);
                 // Stored as pending first: if we are offline, or the app
                 // quits before the ack, the outbox sends it later.
+                self.dispatch(chat, id, message);
+            }
+            Command::ButtonReply { chat, id: target, index, row } => {
+                let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
+                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+                let info = self.store.message_info(&chat, &target)?.ok_or_else(|| anyhow!("message not found"))?;
+                let raw = info.raw.clone().ok_or_else(|| anyhow!("message has no content"))?;
+                let mut context = wa::ContextInfo::default();
+                context.stanza_id = Some(target.clone());
+                context.participant = Some(info.sender.clone());
+                context.quoted_message = quoted_message(&info).into();
+                let Some((message, text)) = content::button_reply(&raw, index, row, context) else {
+                    return Err(anyhow!("this button can't be answered here"));
+                };
+                let id = client.generate_message_id().to_string();
+                let me = self.me();
+                use whatsapp_rust::waproto::buffa::Message as _;
+                let raw = message.encode_to_vec();
+                self.store.batch(|b| {
+                    b.ensure_chat(&chat, chat_kind_of(&jid))?;
+                    b.upsert_message(&NewMessage {
+                        chat: &chat,
+                        id: &id,
+                        sender: &me,
+                        from_me: true,
+                        ts: now_secs(),
+                        kind: content::kind::TEXT,
+                        text: Some(&text),
+                        status: status::PENDING,
+                        raw: Some(&raw),
+                        reply_id: Some(target.as_str()),
+                        reply_sender: Some(info.sender.as_str()),
+                        reply_kind: info.kind,
+                        reply_text: info.text.as_deref(),
+                        forwarded: false,
+                    })?;
+                    b.set_unread(&chat, 0)
+                })?;
+                self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
+                self.emit(Event::ChatsChanged);
                 self.dispatch(chat, id, message);
             }
             Command::Edit { chat, id, text } => {

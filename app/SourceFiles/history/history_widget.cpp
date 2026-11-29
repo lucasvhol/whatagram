@@ -1256,6 +1256,9 @@ void Widget::setupInner() {
 		}
 		_core->pollVote(_chat, click.first, chosen);
 	}, _inner->lifetime());
+	_inner->buttonClicks() | rpl::on_next([=](std::pair<QString, int> click) {
+		businessButtonClicked(click.first, click.second);
+	}, _inner->lifetime());
 	_inner->selectionChanges() | rpl::on_next([=] {
 		updateSelectionBar();
 	}, _inner->lifetime());
@@ -1480,6 +1483,74 @@ int Widget::previewBarHeight() const {
 
 int Widget::barHeight() const {
 	return previewBarHeight() + replyBarHeight();
+}
+
+void Widget::businessButtonClicked(const QString &id, int index) {
+	const auto message = _inner->find(id);
+	if (!message || index < 0 || index >= int(message->buttons.size())) {
+		return;
+	}
+	const auto button = message->buttons[index];
+	using Kind = Bridge::BusinessButton::Kind;
+	switch (button.kind) {
+	case Kind::Url:
+		UrlClickHandler::Open(QUrl::fromUserInput(button.target).toString());
+		break;
+	case Kind::Copy:
+		QGuiApplication::clipboard()->setText(button.target);
+		Ui::Toast::Show(window(), u"Code copied."_q);
+		break;
+	case Kind::Call: {
+		// A computer can't place a phone call itself: WhatsApp's choices.
+		auto digits = button.target;
+		digits.remove(QRegularExpression(u"[^0-9]"_q));
+		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		_menu->addAction(u"Call "_q + button.target, [=] {
+			QDesktopServices::openUrl(QUrl(u"tel:+"_q + digits));
+		}, &st::menuIconPhone);
+		if (!digits.isEmpty()) {
+			_menu->addAction(u"Message "_q + button.target, [=] {
+				_phoneRequests.fire_copy(digits);
+			}, &st::menuIconChats);
+		}
+		_menu->addAction(u"Copy Phone Number"_q, [=] {
+			QGuiApplication::clipboard()->setText(button.target);
+		}, &st::menuIconCopy);
+		_menu->popup(QCursor::pos());
+	} break;
+	case Kind::Reply:
+		_core->buttonReply(_chat, id, index);
+		break;
+	case Kind::List: {
+		const auto rows = _core->listRows(_chat, id, index);
+		if (rows.empty()) {
+			Ui::Toast::Show(window(), u"Open this list on your phone."_q);
+			break;
+		}
+		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		auto section = QString();
+		for (auto i = 0; i != int(rows.size()); ++i) {
+			const auto &row = rows[i];
+			if (row.section != section && !row.section.isEmpty()) {
+				if (i > 0) {
+					_menu->addSeparator();
+				}
+				_menu->addAction(row.section, [] {})->setEnabled(false);
+			}
+			section = row.section;
+			const auto text = row.description.isEmpty()
+				? row.title
+				: (row.title + u" \u2014 "_q + row.description);
+			_menu->addAction(text, [=] {
+				_core->buttonReply(_chat, id, index, i);
+			});
+		}
+		_menu->popup(QCursor::pos());
+	} break;
+	case Kind::Phone:
+		Ui::Toast::Show(window(), u"Open this on your phone to continue."_q);
+		break;
+	}
 }
 
 void Widget::checkLinkPreview() {

@@ -232,6 +232,8 @@ private:
 	QTimer _previewTimer;
 	object_ptr<Ui::IconButton> _previewCancel = { nullptr };
 	void checkLinkPreview();
+	// A business message's button (open, call, copy, reply, list).
+	void businessButtonClicked(const QString &id, int index);
 	[[nodiscard]] int previewBarHeight() const;
 	[[nodiscard]] int replyBarHeight() const;
 	// @mentions: the group's members (from its metadata), the picker, and

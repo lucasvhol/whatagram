@@ -404,6 +404,70 @@ print(bernoulli(n))```"),
                     kind: kind::TEXT, text: Some("The original paper: https://www.example.org/computable-numbers"),
                     status: status::NONE, raw: Some(&m.encode_to_vec()), ..Default::default()
                 })?;
+                // Business messages with buttons (WhatsApp's, under the text).
+                let shown = |m: &wa::Message| match tz_core::content::classify(m) {
+                    tz_core::content::Classified::Show { text, .. } => text,
+                    _ => None,
+                };
+                {
+                    use wa::hydrated_template_button::{HydratedButton, HydratedCallButton, HydratedQuickReplyButton, HydratedURLButton};
+                    use wa::message::template_message::hydrated_four_row_template::Title;
+                    let mut url = HydratedURLButton::default();
+                    url.display_text = Some("Access".into());
+                    url.url = Some("https://www.example.org/track/42".into());
+                    let mut call = HydratedCallButton::default();
+                    call.display_text = Some("Call us".into());
+                    call.phone_number = Some("+15550000042".into());
+                    let mut quick = HydratedQuickReplyButton::default();
+                    quick.display_text = Some("Stop updates".into());
+                    quick.id = Some("stop".into());
+                    let mut hydrated = wa::message::template_message::HydratedFourRowTemplate::default();
+                    hydrated.title = Some(Title::HydratedTitleText("Your order has shipped".into()));
+                    hydrated.hydrated_content_text = Some("Order #42 is on its way and should arrive on Friday. Follow it with the link below.".into());
+                    hydrated.hydrated_footer_text = Some("Bletchley Supplies".into());
+                    for (i, button) in [
+                        HydratedButton::UrlButton(Box::new(url)),
+                        HydratedButton::CallButton(Box::new(call)),
+                        HydratedButton::QuickReplyButton(Box::new(quick)),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let mut b = wa::HydratedTemplateButton::default();
+                        b.index = Some(i as u32);
+                        b.hydrated_button = Some(button);
+                        hydrated.hydrated_buttons.push(b);
+                    }
+                    let mut template = wa::message::TemplateMessage::default();
+                    template.hydrated_template = hydrated.into();
+                    let mut m = wa::Message::default();
+                    m.template_message = template.into();
+                    b.upsert_message(&NewMessage {
+                        chat: alan, id: "AT_ORDER", sender: alan, from_me: false, ts: now - 175,
+                        kind: kind::TEXT, text: shown(&m).as_deref(), status: status::NONE,
+                        raw: Some(&m.encode_to_vec()), ..Default::default()
+                    })?;
+                }
+                {
+                    use wa::message::interactive_message::{Body, InteractiveMessage as Kind, NativeFlowMessage};
+                    let mut flow = NativeFlowMessage::default();
+                    let mut copy = wa::message::interactive_message::native_flow_message::NativeFlowButton::default();
+                    copy.name = Some("cta_copy".into());
+                    copy.button_params_json = Some(r#"{"display_text":"Copy code","copy_code":"ENIGMA10"}"#.into());
+                    flow.buttons.push(copy);
+                    let mut body = Body::default();
+                    body.text = Some("Thanks for your order! Here is 10% off the next one.".into());
+                    let mut interactive = wa::message::InteractiveMessage::default();
+                    interactive.body = body.into();
+                    interactive.interactive_message = Some(Kind::NativeFlowMessage(Box::new(flow)));
+                    let mut m = wa::Message::default();
+                    m.interactive_message = interactive.into();
+                    b.upsert_message(&NewMessage {
+                        chat: alan, id: "AT_COUPON", sender: alan, from_me: false, ts: now - 174,
+                        kind: kind::TEXT, text: shown(&m).as_deref(), status: status::NONE,
+                        raw: Some(&m.encode_to_vec()), ..Default::default()
+                    })?;
+                }
             }
             // A poll in the group, with votes (ours on "Tuesday").
             {

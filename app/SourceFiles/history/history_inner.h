@@ -41,6 +41,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> quoteClicks() const;
 	// Click on a poll option: (message id, option index).
 	[[nodiscard]] rpl::producer<std::pair<QString, int>> pollClicks() const;
+	// Click on a business message's button: (message id, button index).
+	[[nodiscard]] rpl::producer<std::pair<QString, int>> buttonClicks() const;
 	// Click on an @mention: the mentioned JID.
 	[[nodiscard]] rpl::producer<QString> chatClicks() const;
 	// Click on a phone number in a message: its digits.
@@ -162,6 +164,8 @@ private:
 		bool card = false; // a location or contact card
 		bool poll = false; // a poll: question, options and tally
 		bool call = false; // a call kept in the chat
+		// Business buttons, at the bubble's bottom (WhatsApp's).
+		int buttonsHeight = 0;
 		// A link preview under the text (tdesktop's web page block).
 		QRect webPageRect; // relative to the bubble
 		QImage webPageThumb;
@@ -224,6 +228,7 @@ private:
 	[[nodiscard]] QRect infoRect(const Item &item) const;
 	bool _allLeft = false;
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;
+	void paintButtons(QPainter &p, const Item &item, QRect bubble) const;
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;
 	[[nodiscard]] int webPageHeight(const Item &item, int width) const;
 	void paintInfoOver(QPainter &p, const Item &item, QRect media) const;
@@ -238,6 +243,7 @@ private:
 		ClickHandlerPtr link; // a link or mention in the text
 		double seek = -1.; // >= 0: a click on a voice note's waveform
 		int pollOption = -1; // a click on a poll's option
+		int button = -1; // a business message's button
 		explicit operator bool() const { return item >= 0; }
 		friend bool operator==(const Target &, const Target &) = default;
 	};
@@ -255,6 +261,9 @@ private:
 	rpl::event_stream<QString> _quoteClicks;
 	rpl::event_stream<QString> _chatClicks;
 	rpl::event_stream<std::pair<QString, int>> _pollClicks;
+	rpl::event_stream<std::pair<QString, int>> _buttonClicks;
+	// The business button under the mouse: (message id, index).
+	std::pair<QString, int> _overButton = { QString(), -1 };
 	rpl::event_stream<std::pair<QString, double>> _seekRequests;
 	// Where a voice note's waveform is drawn, relative to the bubble.
 	[[nodiscard]] QRect waveformRect(const Item &item) const;
