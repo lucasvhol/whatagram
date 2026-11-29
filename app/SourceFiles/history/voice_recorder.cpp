@@ -118,7 +118,7 @@ struct VoiceRecorder::Encoder {
 		for (const auto c : std::string_view("OpusTags")) {
 			tags.push_back(c);
 		}
-		const auto vendor = std::string_view("Telezap");
+		const auto vendor = std::string_view("Whatagram");
 		PutLe32(tags, uint32_t(vendor.size()));
 		for (const auto c : vendor) {
 			tags.push_back(c);

@@ -157,7 +157,7 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	p.drawText(
 		left + padding.left(),
 		height() - padding.bottom() - st::normalFont->height + st::normalFont->ascent - st::normalFont->height - 2,
-		u"Telezap Desktop"_q);
+		u"Whatagram Desktop"_q);
 	p.drawText(
 		left + padding.left(),
 		height() - padding.bottom() - st::normalFont->height + st::normalFont->ascent,

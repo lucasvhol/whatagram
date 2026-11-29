@@ -35,6 +35,10 @@ public:
 
 	[[nodiscard]] static bool AutostartEnabled();
 	static void SetAutostart(bool enabled);
+	// At start: the entry points at this exe, under the current name.
+	static void RefreshAutostart();
+	// Screenshots and the build: the icon as PNGs (16 to 256 px).
+	static void WriteIconPngs(const QString &folder);
 
 private:
 	std::unique_ptr<QSystemTrayIcon> _icon;

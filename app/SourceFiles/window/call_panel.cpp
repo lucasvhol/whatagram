@@ -113,7 +113,7 @@ CallPanel::CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge:
 	setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
 	setAttribute(Qt::WA_TranslucentBackground);
 	setAttribute(Qt::WA_DeleteOnClose);
-	setWindowTitle(u"Telezap call"_q);
+	setWindowTitle(u"Whatagram call"_q);
 	setMouseTracking(true);
 	resize(kWidth, kHeight);
 	if (const auto screen = QGuiApplication::primaryScreen()) {

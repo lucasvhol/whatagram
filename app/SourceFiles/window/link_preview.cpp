@@ -167,7 +167,7 @@ void LinkPreviewFetcher::fetch(
 	auto request = QNetworkRequest(url);
 	request.setMaximumRedirectsAllowed(5);
 	request.setTransferTimeout(kTimeoutMs);
-	request.setHeader(QNetworkRequest::UserAgentHeader, u"Mozilla/5.0 (compatible; Telezap link preview)"_q);
+	request.setHeader(QNetworkRequest::UserAgentHeader, u"Mozilla/5.0 (compatible; Whatagram link preview)"_q);
 	request.setRawHeader("Accept", "text/html");
 	_reply = _network->get(request);
 	const auto generation = _generation;

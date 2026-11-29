@@ -18,9 +18,13 @@ QPixmap Paint(int size, int unread) {
 	auto p = QPainter(&pixmap);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setPen(Qt::NoPen);
-	p.setBrush(QColor(0x40, 0xa7, 0xe3)); // windowBgActive
+	// Whatagram: WhatsApp's green, a white bubble, and Telegram's paper
+	// plane in it.
+	auto gradient = QLinearGradient(0, 0, size, size);
+	gradient.setColorAt(0., QColor(0x3d, 0xd9, 0x8c));
+	gradient.setColorAt(1., QColor(0x0f, 0x9d, 0x80));
+	p.setBrush(gradient);
 	p.drawEllipse(QRectF(0, 0, size, size));
-	// A white speech bubble.
 	const auto s = size / 64.;
 	auto bubble = QPainterPath();
 	bubble.addRoundedRect(QRectF(15 * s, 17 * s, 34 * s, 24 * s), 8 * s, 8 * s);
@@ -31,6 +35,18 @@ QPixmap Paint(int size, int unread) {
 	tail.closeSubpath();
 	p.setBrush(Qt::white);
 	p.drawPath(bubble.united(tail));
+	if (size >= 20) {
+		auto plane = QPainterPath();
+		plane.moveTo(22 * s, 29.5 * s);
+		plane.lineTo(42 * s, 22 * s);
+		plane.lineTo(37 * s, 37 * s);
+		plane.lineTo(31.5 * s, 32.5 * s);
+		plane.lineTo(29 * s, 36 * s);
+		plane.lineTo(28.5 * s, 31.5 * s);
+		plane.closeSubpath();
+		p.setBrush(QColor(0x12, 0xa5, 0x84));
+		p.drawPath(plane);
+	}
 	if (unread > 0) {
 		// Badge, bottom right (tdesktop: red, or gray when all muted).
 		const auto text = (unread > 99) ? u"99+"_q : QString::number(unread);
@@ -122,21 +138,37 @@ QString AutostartCommand() {
 } // namespace
 
 bool Tray::AutostartEnabled() {
-	return RunKey().value(u"Telezap"_q).toString() == AutostartCommand();
+	return RunKey().contains(u"Whatagram"_q);
 }
 
 void Tray::SetAutostart(bool enabled) {
 	auto key = RunKey();
 	if (enabled) {
-		key.setValue(u"Telezap"_q, AutostartCommand());
+		key.setValue(u"Whatagram"_q, AutostartCommand());
 	} else {
-		key.remove(u"Telezap"_q);
+		key.remove(u"Whatagram"_q);
 	}
 }
 
 void Tray::showHint(const QString &title, const QString &text) {
 	_clicked = nullptr;
 	_icon->showMessage(title, text, AppIcon(), 4000);
+}
+
+void Tray::WriteIconPngs(const QString &folder) {
+	QDir().mkpath(folder);
+	for (const auto size : { 16, 24, 32, 48, 64, 128, 256 }) {
+		Paint(size, 0).save(folder + u"/icon_%1.png"_q.arg(size));
+	}
+}
+
+void Tray::RefreshAutostart() {
+	auto key = RunKey();
+	if (key.contains(u"Telezap"_q) || key.contains(u"Whatagram"_q)) {
+		// The former name's entry moves; either points at this exe.
+		key.remove(u"Telezap"_q);
+		key.setValue(u"Whatagram"_q, AutostartCommand());
+	}
 }
 
 } // namespace Window

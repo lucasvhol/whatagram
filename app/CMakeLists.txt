@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 add_executable(Telezap WIN32)
 init_target(Telezap)
+# The product is Whatagram (the target keeps its old name in the build).
+set_target_properties(Telezap PROPERTIES OUTPUT_NAME Whatagram)
+if (WIN32)
+    target_sources(Telezap PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/whatagram.rc")
+endif()
 
 get_filename_component(src_loc SourceFiles REALPATH)
 

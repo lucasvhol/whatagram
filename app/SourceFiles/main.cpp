@@ -12,6 +12,7 @@
 #include "ui/emoji_config.h"
 #include "ui/system_emoji.h"
 #include "window/settings_box.h"
+#include "window/tray.h"
 #include "ui/effects/animation_value.h"
 #include "window/theme.h"
 #include "ui/effects/animations.h"
@@ -39,8 +40,8 @@ int main(int argc, char *argv[]) {
 	Core::BaseIntegration baseIntegration(argc, argv);
 	base::Integration::Set(&baseIntegration);
 
-	QCoreApplication::setApplicationName(u"Telezap"_q);
-	QCoreApplication::setApplicationVersion(u"0.0.1"_q);
+	QCoreApplication::setApplicationName(u"Whatagram"_q);
+	QCoreApplication::setApplicationVersion(u"1.0.0"_q);
 	Core::Application app(argc, argv);
 
 	// Diagnostics: can this build record voice notes (Opus in Ogg)?
@@ -155,10 +156,17 @@ int main(int argc, char *argv[]) {
 
 	// One running instance per data folder: two clients with the same device
 	// keys disconnect each other (this includes tz-cli).
+	if (const auto i = app.arguments().indexOf(u"--write-icon"_q); i >= 0 && i + 1 < app.arguments().size()) {
+		Window::Tray::WriteIconPngs(app.arguments()[i + 1]);
+		return 0;
+	}
+	if (Window::Tray::Available()) {
+		Window::Tray::RefreshAutostart();
+	}
 	QLockFile lock(Core::DataDir() + u"/instance.lock"_q);
 	// After "Restart now" the previous process may still be exiting.
 	if (!lock.tryLock(app.arguments().contains(u"--restarted"_q) ? 5000 : 100)) {
-		QMessageBox::warning(nullptr, u"Telezap"_q, u"Telezap is already running."_q);
+		QMessageBox::warning(nullptr, u"Whatagram"_q, u"Whatagram is already running."_q);
 		return 1;
 	}
 
@@ -175,9 +183,9 @@ int main(int argc, char *argv[]) {
 	Ui::Animations::Manager animations;
 
 	Bridge::Core core;
-	const auto device = u"Telezap (%1)"_q.arg(QSysInfo::machineHostName());
+	const auto device = u"Whatagram (%1)"_q.arg(QSysInfo::machineHostName());
 	if (const auto error = core.open(Core::DataDir(), device, qEnvironmentVariableIsSet("TELEZAP_OFFLINE")); !error.isEmpty()) {
-		QMessageBox::critical(nullptr, u"Telezap"_q, u"Could not open your data:\n"_q + error);
+		QMessageBox::critical(nullptr, u"Whatagram"_q, u"Could not open your data:\n"_q + error);
 		return 1;
 	}
 

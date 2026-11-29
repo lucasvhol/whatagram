@@ -984,7 +984,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addRow(&st::menuIconShortcut, u"Keyboard Shortcuts"_q, nullptr, [=] {
 			closeAnd(_callbacks.showShortcuts);
 		});
-		raw->addFooter(u"Telezap "_q + QCoreApplication::applicationVersion());
+		raw->addFooter(u"Whatagram "_q + QCoreApplication::applicationVersion());
 	} break;
 	case Page::Notifications: {
 		raw->addHeader(u"Notifications for chats"_q);
@@ -1296,7 +1296,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				_core->setActive(false);
 			}
 		});
-		raw->addDescription(u"Never appear online, even while Telezap is open (from zapfastX). Your typing and read receipts follow their own settings."_q);
+		raw->addDescription(u"Never appear online, even while Whatagram is open (from zapfastX). Your typing and read receipts follow their own settings."_q);
 		raw->addToggle(&st::menuIconScreenPrivacy, u"Screen privacy"_q, [] { return ScreenPrivacy(); }, [](bool on) {
 			SetScreenPrivacy(on);
 		});
@@ -1416,7 +1416,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			}
 			about = (current() == u"contact_blacklist"_q)
 				? u"The people left out are chosen on your phone: Settings → Privacy."_q
-				: u"To leave out particular people, choose “My contacts except…” on your phone; Telezap shows and keeps it."_q;
+				: u"To leave out particular people, choose “My contacts except…” on your phone; Whatagram shows and keeps it."_q;
 		}
 		raw->addHeader(header);
 		for (const auto &[value, text] : options) {
@@ -1435,7 +1435,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();
 		raw->addHeader(u"System integration"_q);
 		if (hasTray) {
-			raw->addToggle(nullptr, u"Launch Telezap when the system starts"_q, [] {
+			raw->addToggle(nullptr, u"Launch Whatagram when the system starts"_q, [] {
 				return Tray::AutostartEnabled();
 			}, [](bool on) {
 				Tray::SetAutostart(on);
@@ -1446,7 +1446,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			raw->addToggle(nullptr, u"Close to the system tray"_q, [] { return CloseToTray(); }, [](bool on) {
 				SetBool(u"advanced/close_to_tray"_q, on);
 			});
-			raw->addDescription(u"Off: closing the window quits Telezap."_q);
+			raw->addDescription(u"Off: closing the window quits Whatagram."_q);
 		}
 		raw->addDivider();
 		raw->addHeader(u"Performance"_q);
@@ -1454,7 +1454,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			SetBool(u"advanced/animations"_q, on);
 			anim::SetDisabled(!on);
 		});
-		raw->addFooter(u"Telezap "_q + QCoreApplication::applicationVersion());
+		raw->addFooter(u"Whatagram "_q + QCoreApplication::applicationVersion());
 	} break;
 	}
 	return result;

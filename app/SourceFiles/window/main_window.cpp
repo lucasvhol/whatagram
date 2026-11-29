@@ -211,7 +211,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			_notifyBatch.start(200);
 		}
 	}, lifetime());
-	setWindowTitle(u"Telezap"_q);
+	setWindowTitle(u"Whatagram"_q);
 	setMinimumSize(st::windowMinWidth, st::windowMinHeight);
 	resize(st::windowDefaultWidth, st::windowDefaultHeight);
 
@@ -436,7 +436,7 @@ void MainWindow::showSettings() {
 			Ui::CreateChild<ConfirmBox>(
 				this,
 				u"Log out"_q,
-				u"Log out of WhatsApp on this computer? Your chats stay on your phone; everything Telezap stored here is deleted and you will need to link it again."_q,
+				u"Log out of WhatsApp on this computer? Your chats stay on your phone; everything Whatagram stored here is deleted and you will need to link it again."_q,
 				u"Log out"_q,
 				[=] {
 					_core->logout();
@@ -599,7 +599,7 @@ void MainWindow::updateUnread() {
 			}
 		}
 	}
-	setWindowTitle((count > 0 && TitleCounter()) ? u"Telezap (%1)"_q.arg(count) : u"Telezap"_q);
+	setWindowTitle((count > 0 && TitleCounter()) ? u"Whatagram (%1)"_q.arg(count) : u"Whatagram"_q);
 	if (_tray) {
 		_tray->setUnread(count);
 	}
@@ -686,7 +686,7 @@ void MainWindow::flushNotifications() {
 			}
 			_notifications->show({
 				.chat = chat,
-				.title = NotifyShowName() ? title : u"Telezap"_q,
+				.title = NotifyShowName() ? title : u"Whatagram"_q,
 				.text = text,
 			});
 		}
@@ -745,7 +745,7 @@ void MainWindow::flushNotifications() {
 		text = u"New message"_q;
 	}
 	const auto chat = last.chat;
-	_tray->notify(NotifyShowName() ? title : u"Telezap"_q, text, [=] {
+	_tray->notify(NotifyShowName() ? title : u"Whatagram"_q, text, [=] {
 		showAndActivate();
 		openChat(chat);
 	});

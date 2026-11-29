@@ -73,7 +73,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 
 	p.setFont(st::introTitleFont);
 	p.setPen(st::windowBoldFg);
-	p.drawText(QRect(left, top, columnWidth, st::introTitleFont->height), Qt::AlignHCenter, u"Link Telezap to WhatsApp"_q);
+	p.drawText(QRect(left, top, columnWidth, st::introTitleFont->height), Qt::AlignHCenter, u"Link Whatagram to WhatsApp"_q);
 	top += st::introTitleFont->height + st::introStepSkip * 2;
 
 	const QString steps[] = {
