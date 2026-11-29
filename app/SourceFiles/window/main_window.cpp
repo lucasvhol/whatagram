@@ -122,6 +122,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_menuButton->setClickedCallback([=] { showMainMenu(); });
 	setupResizeHandle();
 	_core->setKeepDeleted(KeepDeleted());
+	if (CleanOldMedia()) {
+		// Off the startup path.
+		QTimer::singleShot(30000, this, [=] { _core->cleanMedia(90); });
+	}
 	_archiveButton.create(this);
 	_archiveButton->setToolTip(u"Archived chats"_q);
 	_archiveButton->setClickedCallback([=] { setArchiveMode(true); });

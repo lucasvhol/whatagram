@@ -501,6 +501,10 @@ public:
 		const std::vector<OutgoingMedia> &files);
 	[[nodiscard]] std::vector<ScheduledEntry> scheduled(const QString &chat) const;
 	void cancelScheduled(int64_t sid);
+	// The media cache: (files, bytes); a cleanup of what is older than
+	// `days` (0: everything but kept deletions and favorite stickers).
+	[[nodiscard]] std::pair<int64_t, int64_t> mediaUsage() const;
+	std::pair<int64_t, int64_t> cleanMedia(int days);
 	void sendScheduledNow(int64_t sid);
 	// A chat whose scheduled messages changed.
 	[[nodiscard]] rpl::producer<QString> scheduledChanges() const;

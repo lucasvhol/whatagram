@@ -2017,6 +2017,24 @@ fn shared_filter(category: usize) -> (&'static str, (i64, i64)) {
 }
 
 impl Reader {
+    /// Media a cleanup must keep: of messages kept after their deletion
+    /// (zapfastX keeps them always), and favorite stickers.
+    pub fn media_to_keep(&self) -> Result<std::collections::HashSet<String>> {
+        let mut keep = std::collections::HashSet::new();
+        let mut stmt = self.conn.prepare_cached("SELECT chat, id, raw FROM messages WHERE revoked = 2 AND raw IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))?;
+        for row in rows {
+            let (chat, id, raw) = row?;
+            if let Some(meta) = crate::media::meta(&raw, &chat, &id) {
+                keep.insert(meta.cache_name);
+            }
+        }
+        for (hash, _, _) in self.favorite_stickers()? {
+            keep.insert(hash);
+        }
+        Ok(keep)
+    }
+
     /// A chat's queued messages, soonest first.
     pub fn scheduled(&self, chat: &str) -> Result<Vec<ScheduledRow>> {
         let mut stmt = self

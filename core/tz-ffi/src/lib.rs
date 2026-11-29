@@ -279,6 +279,11 @@ mod ffi {
         );
         fn scheduled(self: &Core, chat: &str) -> Result<Vec<ScheduledDto>>;
         fn cancel_scheduled(self: &Core, sid: i64);
+        /// [files, bytes] in the media cache.
+        fn media_usage(self: &Core) -> Vec<i64>;
+        /// Removes cached media downloaded more than `days` ago (0: all),
+        /// keeping kept deletions and favorite stickers; [files, bytes].
+        fn clean_media(self: &Core, days: u32) -> Vec<i64>;
         fn send_scheduled_now(self: &Core, sid: i64);
         /// Disappearing messages for a chat: seconds (0 = off).
         fn set_ephemeral(self: &Core, chat: &str, secs: u32);
@@ -1178,6 +1183,22 @@ impl Core {
                 .map(|(sid, at, text, kind, files)| ffi::ScheduledDto { sid, at, text, kind, files })
                 .collect())
         })
+    }
+
+    fn media_usage(&self) -> Vec<i64> {
+        let (files, bytes) = self.account.as_ref().map_or((0, 0), |a| a.media().usage());
+        vec![files as i64, bytes as i64]
+    }
+
+    fn clean_media(&self, days: u32) -> Vec<i64> {
+        let Some(account) = &self.account else { return vec![0, 0] };
+        let Ok(keep) = self.with_reader(|r| r.media_to_keep()) else { return vec![0, 0] };
+        let before = (days > 0).then(|| {
+            std::time::SystemTime::now() - std::time::Duration::from_secs(u64::from(days) * 86_400)
+        });
+        let (files, bytes) = account.media().sweep(before, &keep);
+        log::info!("media cleanup: {files} files");
+        vec![files as i64, bytes as i64]
     }
 
     fn cancel_scheduled(&self, sid: i64) {

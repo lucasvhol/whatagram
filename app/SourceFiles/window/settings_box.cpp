@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/settings_box.h"
 #include "window/sound.h"
+#include "ui/toast/toast.h"
 
 #include "ui/fade.h"
 #include "core/application.h"
@@ -158,6 +159,7 @@ int DoubleClickAction() { return std::clamp(Settings().value(u"chats/double_clic
 
 bool GhostMode() { return Flag(u"privacy/ghost"_q, false); }
 bool ScreenPrivacy() { return Flag(u"privacy/screen"_q, false); }
+bool CleanOldMedia() { return Flag(u"data/clean_old"_q, false); }
 
 void SetScreenPrivacy(bool on) {
 	SetBool(u"privacy/screen"_q, on);
@@ -231,8 +233,10 @@ public:
 		_entries.push_back(std::move(entry));
 	}
 	// An action in the accent color ("Choose from file").
-	void addButton(const style::icon *icon, const QString &text, Fn<void()> click) {
-		_entries.push_back({ .type = Type::Button, .text = text, .icon = icon, .click = std::move(click) });
+	void addButton(const style::icon *icon, const QString &text, Fn<void()> click, bool attention = false) {
+		auto entry = Entry{ .type = Type::Button, .text = text, .icon = icon, .click = std::move(click) };
+		entry.attention = attention;
+		_entries.push_back(std::move(entry));
 	}
 	// Gray explanation under a group of rows.
 	void addDescription(const QString &text) {
@@ -457,7 +461,7 @@ protected:
 					left += st::settingsRowTextLeft;
 				}
 				p.setFont(st::settingsRowFont);
-				p.setPen(st::windowActiveTextFg);
+				p.setPen(entry.attention ? st::attentionButtonFg : st::windowActiveTextFg);
 				p.drawText(QRect(left, entry.top, width(), entry.height), Qt::AlignVCenter | Qt::AlignLeft, entry.text);
 			} break;
 			case Type::Description: {
@@ -633,6 +637,7 @@ private:
 		Fn<bool()> checked;
 		Fn<void(bool)> toggled;
 		bool enabled = true;
+		bool attention = false; // a destructive action, in red
 		std::shared_ptr<Ui::Animations::Simple> animation;
 		std::vector<int> values;
 		Fn<int()> sliderValue;
@@ -1217,6 +1222,30 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			}
 		}
 		raw->addDescription(u"Videos and files download automatically up to 16 MB."_q);
+		raw->addDivider();
+		raw->addHeader(u"Storage"_q);
+		const auto size = [](int64_t bytes) {
+			return (bytes >= (int64_t(1) << 30))
+				? u"%1 GB"_q.arg(bytes / double(int64_t(1) << 30), 0, 'f', 1)
+				: u"%1 MB"_q.arg(bytes / double(1 << 20), 0, 'f', 1);
+		};
+		raw->addRow(&st::menuIconDownload, u"Media on this computer"_q, [=] {
+			return size(_core->mediaUsage().second);
+		}, [] {});
+		raw->addToggle(nullptr, u"Remove media older than 3 months"_q, [] { return CleanOldMedia(); }, [=](bool on) {
+			SetBool(u"data/clean_old"_q, on);
+			if (on) {
+				const auto [files, bytes] = _core->cleanMedia(90);
+				Ui::Toast::Show(this, u"Removed %1 files (%2)."_q.arg(files).arg(size(bytes)));
+				rebuild();
+			}
+		});
+		raw->addButton(&st::menuIconDeleteAttention, u"Clear media cache"_q, [=] {
+			const auto [files, bytes] = _core->cleanMedia(0);
+			Ui::Toast::Show(this, u"Removed %1 files (%2). They download again when opened."_q.arg(files).arg(size(bytes)));
+			rebuild();
+		}, true);
+		raw->addDescription(u"Media of messages kept after their deletion, and favorite stickers, always stay (from zapfastX)."_q);
 	} break;
 	case Page::Privacy: {
 		// tdesktop's Privacy and Security: each row shows its value and

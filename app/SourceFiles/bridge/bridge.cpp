@@ -996,6 +996,16 @@ std::vector<ScheduledEntry> Core::scheduled(const QString &chat) const {
 	return result;
 }
 
+std::pair<int64_t, int64_t> Core::mediaUsage() const {
+	const auto v = (*_private->core)->media_usage();
+	return (v.size() == 2) ? std::make_pair(v[0], v[1]) : std::make_pair(int64_t(0), int64_t(0));
+}
+
+std::pair<int64_t, int64_t> Core::cleanMedia(int days) {
+	const auto v = (*_private->core)->clean_media(uint32_t(std::max(days, 0)));
+	return (v.size() == 2) ? std::make_pair(v[0], v[1]) : std::make_pair(int64_t(0), int64_t(0));
+}
+
 void Core::cancelScheduled(int64_t sid) {
 	(*_private->core)->cancel_scheduled(sid);
 }

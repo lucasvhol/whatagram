@@ -257,6 +257,38 @@ impl MediaCache {
         Ok(self.dir.join(name))
     }
 
+    /// Files and bytes in the cache.
+    pub fn usage(&self) -> (u64, u64) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return (0, 0) };
+        entries
+            .flatten()
+            .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()))
+            .fold((0, 0), |(files, bytes), m| (files + 1, bytes + m.len()))
+    }
+
+    /// Removes files last written before `before` (all with `None`),
+    /// except the names in `keep`. Returns (files, bytes) removed.
+    pub fn sweep(&self, before: Option<std::time::SystemTime>, keep: &std::collections::HashSet<String>) -> (u64, u64) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return (0, 0) };
+        let mut removed = (0, 0);
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if keep.contains(&name) || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let old = match before {
+                None => true,
+                Some(before) => meta.modified().is_ok_and(|m| m < before),
+            };
+            if meta.is_file() && old && std::fs::remove_file(entry.path()).is_ok() {
+                removed.0 += 1;
+                removed.1 += meta.len();
+            }
+        }
+        removed
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.path(name).is_ok_and(|p| p.exists())
     }
