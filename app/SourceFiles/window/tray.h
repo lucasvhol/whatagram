@@ -22,7 +22,9 @@ namespace Window {
 
 class Tray final : public QObject {
 public:
-	Tray(std::function<void()> open, std::function<void()> quit, std::function<void()> settings);
+	// `menu`: a right click, at this global position (tdesktop draws its
+	// own menu there).
+	Tray(std::function<void()> open, std::function<void(QPoint)> menu);
 	~Tray();
 
 	[[nodiscard]] static bool Available();
@@ -30,17 +32,12 @@ public:
 	// `clicked` runs when the notification is clicked.
 	void notify(const QString &title, const QString &text, std::function<void()> clicked);
 	void showHint(const QString &title, const QString &text);
-	// A checkable "Use Windows notifications" menu item.
-	void setNativeToggle(bool checked, std::function<void(bool)> changed);
-	// "Launch when Windows starts" (per-user Run key).
-	void addAutostartToggle();
 
 	[[nodiscard]] static bool AutostartEnabled();
 	static void SetAutostart(bool enabled);
 
 private:
 	std::unique_ptr<QSystemTrayIcon> _icon;
-	std::unique_ptr<QMenu> _menu;
 	std::function<void()> _open;
 	std::function<void()> _clicked;
 	int _unread = -1;

@@ -292,6 +292,9 @@ int main(int argc, char *argv[]) {
 		const auto y = args[i + 1].toInt();
 		QTimer::singleShot(2300, &window, [&window, y] { window.debugSettingsClick(y); });
 	}
+	if (args.contains(u"--tray-menu"_q)) {
+		QTimer::singleShot(1500, &window, [&window] { window.debugTrayMenu(); });
+	}
 	if (const auto i = args.indexOf(u"--online"_q); i >= 0 && i + 1 < args.size()) {
 		const auto chat = args[i + 1];
 		QTimer::singleShot(1200, &window, [&window, chat] { window.debugOnline(chat); });

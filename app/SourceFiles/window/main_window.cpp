@@ -189,14 +189,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	if (Tray::Available()) {
 		_tray = std::make_unique<Tray>(
 			[=] { showAndActivate(); },
-			[=] { quit(); },
-			[=] { showAndActivate(); showSettings(); });
-		_tray->addAutostartToggle();
-		_tray->setNativeToggle(_nativeNotifications, [=](bool native) {
-			_nativeNotifications = native;
-			auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
-			settings.setValue(u"notifications/native"_q, native);
-		});
+			[=](QPoint position) { showTrayMenu(position); });
 		// Closing the window keeps Telezap in the tray (tdesktop's default).
 		qApp->setQuitOnLastWindowClosed(false);
 	}
@@ -619,6 +612,10 @@ void MainWindow::flushNotifications() {
 	std::erase_if(pending, [&](const Bridge::Incoming &one) {
 		return reading && one.chat == _history->chat();
 	});
+	if (NotificationsPaused()) {
+		// The tray's "Disable notifications": no popups and no sound.
+		return;
+	}
 	// Chats of a kind turned off in Settings stay quiet.
 	std::erase_if(pending, [&](const Bridge::Incoming &one) {
 		const auto group = one.chat.endsWith(u"@g.us"_q);
@@ -764,6 +761,27 @@ void MainWindow::setArchiveMode(bool archive) {
 	updateGeometries();
 	update(0, 0, _dialogsScroll->width(), st::dialogsHeaderHeight);
 	updateArchiveButton();
+}
+
+void MainWindow::showTrayMenu(QPoint position) {
+	// tdesktop's tray menu: show or hide the window, pause notifications,
+	// quit.
+	_trayMenu = base::make_unique_q<Ui::PopupMenu>(nullptr, st::popupMenuWithIcons);
+	const auto shown = isVisible() && !isMinimized();
+	_trayMenu->addAction(shown ? u"Minimize to tray"_q : u"Open Whatagram"_q, [=] {
+		if (shown) {
+			hide();
+		} else {
+			showAndActivate();
+		}
+	}, shown ? &st::menuIconMinimize : &st::menuIconShowWindow);
+	const auto paused = NotificationsPaused();
+	_trayMenu->addAction(paused ? u"Enable notifications"_q : u"Disable notifications"_q, [=] {
+		SetNotificationsPaused(!paused);
+	}, paused ? &st::menuIconUnmute : &st::menuIconMute);
+	_trayMenu->addSeparator();
+	_trayMenu->addAction(u"Quit Whatagram"_q, [=] { quit(); }, &st::menuIconQuit);
+	_trayMenu->popup(position);
 }
 
 void MainWindow::startCall(const QString &chat, bool video) {

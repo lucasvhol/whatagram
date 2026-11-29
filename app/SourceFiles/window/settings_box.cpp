@@ -162,6 +162,11 @@ bool ScreenPrivacy() { return Flag(u"privacy/screen"_q, false); }
 bool CleanOldMedia() { return Flag(u"data/clean_old"_q, false); }
 bool PrivateGroupReads() { return Flag(u"privacy/private_group_reads"_q, false); }
 bool ModernLook() { return Flag(u"appearance/modern"_q, false); }
+bool NotificationsPaused() { return Flag(u"notifications/paused"_q, false); }
+
+void SetNotificationsPaused(bool paused) {
+	SetBool(u"notifications/paused"_q, paused);
+}
 
 void SetScreenPrivacy(bool on) {
 	SetBool(u"privacy/screen"_q, on);

@@ -92,6 +92,9 @@ enum class ArchivePlace {
 [[nodiscard]] bool PrivateGroupReads();
 // zapfastX's Modern look: flat rounder bubbles, the chat in a card.
 [[nodiscard]] bool ModernLook();
+// The tray's "Disable notifications" (tdesktop's): no popups, no sound.
+[[nodiscard]] bool NotificationsPaused();
+void SetNotificationsPaused(bool paused);
 void SetScreenPrivacy(bool on);
 // The chat list's width as the user dragged it (0: automatic).
 [[nodiscard]] int SavedDialogsWidth();

@@ -389,12 +389,116 @@ pub fn classify(message: &wa::Message) -> Classified {
     {
         return Classified::Show { kind: kind::POLL, text: non_empty(&m.name) };
     }
+    if let Some(text) = business_text(base) {
+        return Classified::Show { kind: kind::TEXT, text: Some(text) };
+    }
     if base.sender_key_distribution_message.as_option().is_some()
         || base.message_context_info.as_option().is_some() && is_effectively_empty(base)
     {
         return Classified::Ignore;
     }
     Classified::Show { kind: kind::UNSUPPORTED, text: None }
+}
+
+/// Businesses' messages with buttons (an order's tracking with "Access",
+/// a booking with "Call", a menu): their title, text and footer, then each
+/// button on a line of its own, a link one as "Label: https://...", so it
+/// can be clicked. Also the replies to such buttons. None for other kinds.
+fn business_text(base: &wa::Message) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut add = |text: Option<&String>| {
+        if let Some(t) = text.map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            lines.push(t.to_owned());
+        }
+    };
+    let mut buttons: Vec<String> = Vec::new();
+    let mut button = |label: Option<&String>, target: Option<&String>| {
+        let label = label.map(|l| l.trim()).filter(|l| !l.is_empty());
+        let target = target.map(|t| t.trim()).filter(|t| !t.is_empty());
+        match (label, target) {
+            (Some(l), Some(t)) => buttons.push(format!("{l}: {t}")),
+            (Some(l), None) => buttons.push(format!("\u{25B8} {l}")),
+            (None, Some(t)) => buttons.push(t.to_owned()),
+            (None, None) => {}
+        }
+    };
+    if let Some(t) = base.template_message.as_option() {
+        use wa::message::template_message::Format;
+        let hydrated = t.hydrated_template.as_option().or(match &t.format {
+            Some(Format::HydratedFourRowTemplate(h)) => Some(&**h),
+            _ => None,
+        });
+        if let Some(h) = hydrated {
+            use wa::message::template_message::hydrated_four_row_template::Title;
+            if let Some(Title::HydratedTitleText(title)) = &h.title {
+                add(Some(title));
+            }
+            add(h.hydrated_content_text.as_ref());
+            add(h.hydrated_footer_text.as_ref());
+            for b in &h.hydrated_buttons {
+                use wa::hydrated_template_button::HydratedButton;
+                match &b.hydrated_button {
+                    Some(HydratedButton::UrlButton(u)) => button(u.display_text.as_ref(), u.url.as_ref()),
+                    Some(HydratedButton::CallButton(c)) => button(c.display_text.as_ref(), c.phone_number.as_ref()),
+                    Some(HydratedButton::QuickReplyButton(q)) => button(q.display_text.as_ref(), None),
+                    _ => {}
+                }
+            }
+        }
+    } else if let Some(m) = base.interactive_message.as_option() {
+        if let Some(header) = m.header.as_option() {
+            add(header.title.as_ref());
+            add(header.subtitle.as_ref());
+        }
+        add(m.body.as_option().and_then(|b| b.text.as_ref()));
+        add(m.footer.as_option().and_then(|f| f.text.as_ref()));
+        use wa::message::interactive_message::InteractiveMessage as Kind;
+        if let Some(Kind::NativeFlowMessage(flow)) = &m.interactive_message {
+            for b in &flow.buttons {
+                // {"display_text": "Access", "url": "https://..."}, or a
+                // phone number, or a code to copy.
+                let params: serde_json::Value = b
+                    .button_params_json
+                    .as_deref()
+                    .and_then(|j| serde_json::from_str(j).ok())
+                    .unwrap_or_default();
+                let field = |key: &str| params.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+                let label = field("display_text");
+                let target = field("url").or_else(|| field("phone_number")).or_else(|| field("copy_code"));
+                button(label.as_ref(), target.as_ref());
+            }
+        }
+    } else if let Some(m) = base.buttons_message.as_option() {
+        use wa::message::buttons_message::Header;
+        if let Some(Header::Text(text)) = &m.header {
+            add(Some(text));
+        }
+        add(m.content_text.as_ref());
+        add(m.footer_text.as_ref());
+        for b in &m.buttons {
+            button(b.button_text.as_option().and_then(|t| t.display_text.as_ref()), None);
+        }
+    } else if let Some(m) = base.list_message.as_option() {
+        add(m.title.as_ref());
+        add(m.description.as_ref());
+        add(m.footer_text.as_ref());
+        button(m.button_text.as_ref(), None);
+    } else if let Some(m) = base.template_button_reply_message.as_option() {
+        add(m.selected_display_text.as_ref());
+    } else if let Some(m) = base.buttons_response_message.as_option() {
+        use wa::message::buttons_response_message::Response;
+        if let Some(Response::SelectedDisplayText(text)) = &m.response {
+            add(Some(text));
+        }
+    } else if let Some(m) = base.interactive_response_message.as_option() {
+        add(m.body.as_option().and_then(|b| b.text.as_ref()));
+    } else if let Some(m) = base.list_response_message.as_option() {
+        add(m.title.as_ref());
+    } else {
+        return None;
+    }
+    lines.extend(buttons);
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// What a message quotes (`ContextInfo` of a reply).
@@ -447,6 +551,52 @@ fn is_effectively_empty(m: &wa::Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn business_messages_show_their_text_and_buttons() {
+        use wa::message::template_message::hydrated_four_row_template::Title;
+        let mut url = wa::hydrated_template_button::HydratedURLButton::default();
+        url.display_text = Some("Access".into());
+        url.url = Some("https://example.com/track/1".into());
+        let mut button = wa::HydratedTemplateButton::default();
+        button.hydrated_button = Some(wa::hydrated_template_button::HydratedButton::UrlButton(Box::new(url)));
+        let mut hydrated = wa::message::template_message::HydratedFourRowTemplate::default();
+        hydrated.title = Some(Title::HydratedTitleText("Your order".into()));
+        hydrated.hydrated_content_text = Some("It is on its way.".into());
+        hydrated.hydrated_buttons.push(button);
+        let mut template = wa::message::TemplateMessage::default();
+        template.hydrated_template = hydrated.into();
+        let mut m = wa::Message::default();
+        m.template_message = template.into();
+        assert_eq!(
+            classify(&m),
+            Classified::Show {
+                kind: kind::TEXT,
+                text: Some("Your order
+It is on its way.
+Access: https://example.com/track/1".into())
+            }
+        );
+
+        use wa::message::interactive_message::{Body, InteractiveMessage as Kind, NativeFlowMessage};
+        let mut flow = NativeFlowMessage::default();
+        let mut b = wa::message::interactive_message::native_flow_message::NativeFlowButton::default();
+        b.name = Some("cta_url".into());
+        b.button_params_json = Some(r#"{"display_text":"Track","url":"https://example.com/t"}"#.into());
+        flow.buttons.push(b);
+        let mut body = Body::default();
+        body.text = Some("Shipped".into());
+        let mut interactive = wa::message::InteractiveMessage::default();
+        interactive.body = body.into();
+        interactive.interactive_message = Some(Kind::NativeFlowMessage(Box::new(flow)));
+        let mut m = wa::Message::default();
+        m.interactive_message = interactive.into();
+        assert_eq!(
+            classify(&m),
+            Classified::Show { kind: kind::TEXT, text: Some("Shipped
+Track: https://example.com/t".into()) }
+        );
+    }
 
     fn associated(kind: wa::message_association::AssociationType, parent: &str) -> wa::MessageContextInfo {
         let mut key = wa::MessageKey::default();

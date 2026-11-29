@@ -1095,6 +1095,15 @@ impl Worker {
 
     fn run(&mut self, rx: mpsc::Receiver<Input>) {
         self.emit(Event::Link(LinkState::Starting));
+        // What earlier builds could not show and this one can.
+        match self.store.batch(|b| b.reclassify_unsupported()) {
+            Ok(0) => {}
+            Ok(n) => {
+                log::info!("{n} unsupported messages can now be shown");
+                self.emit(Event::ChatsChanged);
+            }
+            Err(e) => log::warn!("reclassifying messages failed: {e:#}"),
+        }
         if !self.config.offline {
             self.start_bot();
             self.start_watchdog();

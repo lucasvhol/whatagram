@@ -6,7 +6,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QSettings>
-#include <QtWidgets/QMenu>
+#include <QtGui/QCursor>
 #include <QtWidgets/QSystemTrayIcon>
 
 namespace Window {
@@ -59,19 +59,15 @@ QIcon AppIcon(int unread, bool muted) {
 	return icon;
 }
 
-Tray::Tray(std::function<void()> open, std::function<void()> quit, std::function<void()> settings)
+Tray::Tray(std::function<void()> open, std::function<void(QPoint)> menu)
 : _icon(std::make_unique<QSystemTrayIcon>())
-, _menu(std::make_unique<QMenu>())
 , _open(std::move(open)) {
-	_menu->addAction(u"Open Telezap"_q, [=] { _open(); });
-	_menu->addAction(u"Settings..."_q, std::move(settings));
-	_menu->addSeparator();
-	_menu->addAction(u"Quit Telezap"_q, std::move(quit));
-	_icon->setContextMenu(_menu.get());
-	_icon->setToolTip(u"Telezap"_q);
+	_icon->setToolTip(u"Whatagram"_q);
 	connect(_icon.get(), &QSystemTrayIcon::activated, this, [=](QSystemTrayIcon::ActivationReason reason) {
 		if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
 			_open();
+		} else if (reason == QSystemTrayIcon::Context && menu) {
+			menu(QCursor::pos());
 		}
 	});
 	connect(_icon.get(), &QSystemTrayIcon::messageClicked, this, [=] {
@@ -98,22 +94,13 @@ void Tray::setUnread(int count) {
 	_unread = count;
 	_icon->setIcon(AppIcon(count));
 	_icon->setToolTip(count > 0
-		? u"Telezap — %1 unread"_q.arg(count)
-		: u"Telezap"_q);
+		? u"Whatagram \u2014 %1 unread"_q.arg(count)
+		: u"Whatagram"_q);
 }
 
 void Tray::notify(const QString &title, const QString &text, std::function<void()> clicked) {
 	_clicked = std::move(clicked);
 	_icon->showMessage(title, text, AppIcon(), 6000);
-}
-
-void Tray::setNativeToggle(bool checked, std::function<void(bool)> changed) {
-	const auto separator = _menu->actions().value(1);
-	auto action = new QAction(u"Use Windows notifications"_q, _menu.get());
-	action->setCheckable(true);
-	action->setChecked(checked);
-	connect(action, &QAction::toggled, this, [=](bool on) { changed(on); });
-	_menu->insertAction(separator, action);
 }
 
 namespace {
@@ -145,15 +132,6 @@ void Tray::SetAutostart(bool enabled) {
 	} else {
 		key.remove(u"Telezap"_q);
 	}
-}
-
-void Tray::addAutostartToggle() {
-	const auto separator = _menu->actions().value(_menu->actions().size() - 2);
-	auto action = new QAction(u"Launch when Windows starts"_q, _menu.get());
-	action->setCheckable(true);
-	action->setChecked(AutostartEnabled());
-	connect(action, &QAction::toggled, this, [](bool on) { SetAutostart(on); });
-	_menu->insertAction(separator, action);
 }
 
 void Tray::showHint(const QString &title, const QString &text) {

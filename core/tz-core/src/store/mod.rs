@@ -1181,6 +1181,32 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// Messages stored as unsupported that this build can show: classified
+    /// again from their protobuf. Returns how many changed.
+    pub fn reclassify_unsupported(&self) -> Result<usize> {
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let rows: Vec<(i64, Vec<u8>)> = {
+            let mut stmt = self
+                .tx
+                .prepare_cached("SELECT seq, raw FROM messages WHERE kind = ?1 AND raw IS NOT NULL AND revoked = 0")?;
+            let rows = stmt.query_map([content::kind::UNSUPPORTED], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut changed = 0;
+        for (seq, raw) in rows {
+            let Ok(message) = whatsapp_rust::waproto::whatsapp::Message::decode_from_slice(&raw) else { continue };
+            if let content::Classified::Show { kind, text } = content::classify(&message) {
+                if kind != content::kind::UNSUPPORTED {
+                    self.tx
+                        .prepare_cached("UPDATE messages SET kind = ?2, text = ?3 WHERE seq = ?1")?
+                        .execute(params![seq, kind, text])?;
+                    changed += 1;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
     /// Queues a message to send at `at` (unix seconds); returns its id.
     pub fn add_scheduled(&self, entry: &Scheduled) -> Result<i64> {
         let files: Vec<&ScheduledFile> = entry.files.iter().map(|(meta, _, _)| meta).collect();

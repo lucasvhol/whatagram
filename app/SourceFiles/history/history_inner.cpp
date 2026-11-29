@@ -1362,8 +1362,11 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 	}
 
 	// Time and delivery ticks, bottom right.
-	const auto right = rect.right() + 1 - padding.right();
-	const auto infoBaseline = rect.bottom() + 1 - padding.bottom() - st::msgDateFont->descent;
+	// tdesktop's Message::drawInfo: the info sits past the padding by
+	// msgDateDelta, in the bubble's bottom right corner.
+	const auto right = rect.right() + 1 - padding.right() + st::msgDateDelta.x();
+	const auto infoBaseline = rect.bottom() + 1 - padding.bottom() + st::msgDateDelta.y()
+		- st::msgDateFont->height + st::msgDateFont->ascent;
 	auto timeRight = right;
 	if (out && item.message.status == Bridge::Status::Failed) {
 		const auto size = st::msgDateFont->height;

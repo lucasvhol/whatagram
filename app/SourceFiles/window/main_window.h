@@ -71,6 +71,7 @@ public:
 	void debugSettingsClick(int y);
 	void debugSchedule(int which);
 	void debugOnline(const QString &chat);
+	void debugTrayMenu() { showTrayMenu(mapToGlobal(QPoint(200, 200))); }
 	void setupShortcuts();
 	void showPrivacy();
 	void debugInfoAction(const QString &name);
@@ -119,6 +120,8 @@ private:
 	void setArchiveMode(bool archive);
 	// `inChat`: from the open chat's top bar (adds its calls).
 	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat = false);
+	void showTrayMenu(QPoint position);
+	base::unique_qptr<Ui::PopupMenu> _trayMenu;
 	void startCall(const QString &chat, bool video);
 	void forwardMessage(const QString &chat, const QString &id);
 	void showAndActivate();
