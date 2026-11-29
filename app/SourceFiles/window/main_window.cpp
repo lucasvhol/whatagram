@@ -380,6 +380,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_core->presence() | rpl::on_next([=](Bridge::Presence update) {
 		_history->presence(update);
+		_dialogs->setOnline(update.chat, update.online);
 	}, lifetime());
 	_core->syncProgress() | rpl::on_next([=](int progress) {
 		setConnectionStatus((progress < 100)
@@ -978,6 +979,10 @@ void MainWindow::setupShortcuts() {
 	add(QKeySequence(u"Ctrl+M"_q), [=] { showMinimized(); });
 	add(QKeySequence(u"Ctrl+/"_q), [=] { showShortcuts(); });
 	add(QKeySequence(u"F1"_q), [=] { showShortcuts(); });
+}
+
+void MainWindow::debugOnline(const QString &chat) {
+	_dialogs->setOnline(chat, true);
 }
 
 void MainWindow::debugSchedule(int which) {

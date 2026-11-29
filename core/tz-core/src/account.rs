@@ -2467,11 +2467,17 @@ impl Worker {
                 self.awaiting_ack.clear();
                 // Nobody is known to be online while we cannot see it.
                 let now = now_secs();
-                for (online, seen) in self.presence.values_mut() {
+                let mut gone = Vec::new();
+                for (chat, (online, seen)) in self.presence.iter_mut() {
                     if *online {
                         *online = false;
                         *seen = now;
+                        gone.push(chat.clone());
                     }
+                }
+                // The chat list's online dots go too.
+                for chat in gone {
+                    self.emit(Event::Presence { chat, online: false, last_seen: now });
                 }
                 self.emit(Event::Link(LinkState::Disconnected));
             }

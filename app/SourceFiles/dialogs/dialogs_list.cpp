@@ -133,6 +133,39 @@ void List::refresh() {
 	update();
 }
 
+void List::setOnline(const QString &chat, bool online) {
+	auto &entry = _online[chat];
+	if (!entry.first) {
+		entry.first = std::make_shared<Ui::Animations::Simple>();
+	} else if (entry.second == online) {
+		return;
+	}
+	entry.second = online;
+	// tdesktop: the dot grows in and shrinks out.
+	entry.first->start([=] { update(); }, online ? 0. : 1., online ? 1. : 0., 200, anim::easeOutCirc);
+}
+
+void List::paintOnline(QPainter &p, const QString &chat, int photoLeft, int photoTop, bool active, bool over) {
+	const auto i = _online.find(chat);
+	if (i == _online.end() || !i->second.first) {
+		return;
+	}
+	const auto shown = i->second.first->value(i->second.second ? 1. : 0.);
+	if (shown <= 0.) {
+		return;
+	}
+	const auto size = st::dialogsOnlineBadgeSize * shown;
+	const auto stroke = st::dialogsOnlineBadgeStroke;
+	const auto photo = st::dialogsPhotoSize;
+	const auto center = QPointF(
+		photoLeft + photo - st::dialogsOnlineBadgeSize / 2. + 1,
+		photoTop + photo - st::dialogsOnlineBadgeSize / 2. + 1);
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(QPen(active ? st::dialogsBgActive : over ? st::dialogsBgOver : st::dialogsBg, stroke));
+	p.setBrush(active ? st::dialogsOnlineBadgeFgActive : st::dialogsOnlineBadgeFg);
+	p.drawEllipse(center, size / 2., size / 2.);
+}
+
 void List::typing(const Bridge::Typing &data) {
 	if (data.active) {
 		auto who = QString();
@@ -533,6 +566,7 @@ void List::paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool a
 	const auto photoTop = top + st::dialogsPadding.top();
 	const auto title = chat.title.isEmpty() ? FallbackTitle(chat.id) : chat.title;
 	PaintInitialsUserpic(p, left, photoTop, size, chat.id, title);
+	paintOnline(p, chat.id, left, photoTop, active, over);
 	if (chat.unread > 0 || chat.markedUnread) {
 		// tdesktop: the badge on the photo's corner, cut out by a ring.
 		const auto text = (chat.unread > 0) ? QString::number(chat.unread) : QString();
@@ -579,6 +613,9 @@ void List::paintRow(
 		p,
 		QRect(padding.left(), top + padding.top(), st::dialogsPhotoSize, st::dialogsPhotoSize),
 		chat.ephemeral);
+	if (!chat.ephemeral) {
+		paintOnline(p, chat.id, padding.left(), top + padding.top(), active, over);
+	}
 
 	const auto left = st::dialogsNameLeft;
 	const auto right = w - padding.right();

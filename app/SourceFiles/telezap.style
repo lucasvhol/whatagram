@@ -18,6 +18,8 @@ windowDefaultHeight: 720px;
 dialogsWidth: 340px;
 dialogsMinWidth: 260px;
 dialogsNarrowWidth: 72px;
+dialogsOnlineBadgeSize: 14px;
+dialogsOnlineBadgeStroke: 2px;
 dialogsChatMinWidth: 380px;
 
 // ---- dialogs list (tdesktop defaultDialogRow)

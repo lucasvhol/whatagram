@@ -70,6 +70,7 @@ public:
 	void debugSettingsPage(int page);
 	void debugSettingsClick(int y);
 	void debugSchedule(int which);
+	void debugOnline(const QString &chat);
 	void setupShortcuts();
 	void showPrivacy();
 	void debugInfoAction(const QString &name);

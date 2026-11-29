@@ -43,6 +43,9 @@ public:
 	[[nodiscard]] int count() const;
 	// Someone typing in a chat: shown instead of its last message.
 	void typing(const Bridge::Typing &update);
+	// tdesktop's online dot on a contact's photo (for contacts whose
+	// presence WhatsApp tells us: the chats followed this session).
+	void setOnline(const QString &chat, bool online);
 
 	// The chat `delta` rows from `id` (or the first one), empty if none.
 	[[nodiscard]] QString neighbour(const QString &id, int delta) const;
@@ -109,6 +112,9 @@ private:
 	// Screen privacy: a row's photo, name and text as gray shapes.
 	void paintCover(QPainter &p, int top, bool active, bool over);
 	bool _screenPrivacy = false;
+	// Chat -> its dot's animation (0 hidden .. 1 shown) and whether online.
+	std::map<QString, std::pair<std::shared_ptr<Ui::Animations::Simple>, bool>> _online;
+	void paintOnline(QPainter &p, const QString &chat, int photoLeft, int photoTop, bool active, bool over);
 	Ui::Animations::Simple _collapseAnimation;
 };
 
