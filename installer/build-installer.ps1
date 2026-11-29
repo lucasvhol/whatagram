@@ -43,7 +43,8 @@ Compress-Archive -Path $dist -DestinationPath $zip -CompressionLevel Optimal
 # The license page wants RTF: the GPL's text, as plain paragraphs.
 $work = Join-Path $root "out\installer"
 New-Item -ItemType Directory -Force $work | Out-Null
-$text = (Get-Content LICENSE -Raw) -replace '\\', '\\\\' -replace '\{', '\{' -replace '\}', '\}'
+# (.NET replacement text is literal but for '$': '\\' doubles each backslash.)
+$text = (Get-Content LICENSE -Raw) -replace '\\', '\\' -replace '\{', '\{' -replace '\}', '\}'
 $rtf = "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\fs18 " + ($text -replace "`r?`n", "\par ") + "}"
 Set-Content (Join-Path $work "license.rtf") $rtf -Encoding ascii
 
