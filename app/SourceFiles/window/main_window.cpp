@@ -823,17 +823,30 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 	const auto id = chat.id;
 	const auto archived = _dialogs->archiveMode();
 	if (!archived) {
-		_chatMenu->addAction(chat.pinned ? u"Unpin"_q : u"Pin"_q, [=, pinned = chat.pinned] {
-			if (!pinned) {
-				const auto chats = _core->chats(false, 0, 100000);
-				const auto count = ranges::count_if(chats, &Bridge::Chat::pinned);
-				if (count >= kMaxPinned) {
-					Ui::Toast::Show(this, u"You can pin up to 3 chats."_q);
-					return;
+		if (chat.localPinned) {
+			_chatMenu->addAction(u"Unpin"_q, [=] {
+				_core->setLocalPinned(id, false);
+			}, &st::menuIconUnpin);
+		} else {
+			_chatMenu->addAction(chat.pinned ? u"Unpin"_q : u"Pin"_q, [=, pinned = chat.pinned] {
+				if (!pinned) {
+					const auto chats = _core->chats(false, 0, 100000);
+					const auto count = ranges::count_if(chats, &Bridge::Chat::pinned);
+					if (count >= kMaxPinned) {
+						// WhatsApp's limit: pin it here instead.
+						_core->setLocalPinned(id, true);
+						Ui::Toast::Show(this, u"WhatsApp allows 3 pinned chats, so this one is pinned on this computer only."_q);
+						return;
+					}
 				}
+				_core->setPinned(id, !pinned);
+			}, chat.pinned ? &st::menuIconUnpin : &st::menuIconPin);
+			if (!chat.pinned) {
+				_chatMenu->addAction(u"Pin on this computer only"_q, [=] {
+					_core->setLocalPinned(id, true);
+				}, &st::menuIconPin);
 			}
-			_core->setPinned(id, !pinned);
-		}, chat.pinned ? &st::menuIconUnpin : &st::menuIconPin);
+		}
 	}
 	if (chat.muted) {
 		_chatMenu->addAction(u"Unmute"_q, [=] {

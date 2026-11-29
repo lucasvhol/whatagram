@@ -143,6 +143,7 @@ struct Chat {
 	QString draft; // unsent text typed in this chat
 	int64_t ephemeral = 0; // disappearing messages, seconds (0 = off)
 	bool markedUnread = false; // marked unread by the user
+	bool localPinned = false; // pinned on this computer only
 };
 
 struct Draft {
@@ -370,6 +371,8 @@ public:
 	void groupInviteLink(const QString &chat, bool reset);
 	void fetchJoinRequests(const QString &chat);
 	void fetchFullPicture(const QString &jid);
+	void syncWithPhone();
+	void setLocalPinned(const QString &chat, bool pinned);
 	[[nodiscard]] rpl::producer<FullPicture> fullPictures() const;
 	void answerJoinRequests(const QString &chat, const QStringList &members, bool approve);
 	[[nodiscard]] rpl::producer<JoinRequests> joinRequests() const;

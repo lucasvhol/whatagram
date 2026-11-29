@@ -690,7 +690,7 @@ void List::paintRow(
 		p.setPen(active ? st::dialogsUnreadFgActive : st::dialogsUnreadFg);
 		p.drawText(rect, Qt::AlignCenter, text);
 		textRight = rect.left() - st::dialogsUnreadPadding;
-	} else if (chat.pinned) {
+	} else if (chat.pinned || chat.localPinned) {
 		const auto &icon = active ? st::dialogsPinnedIconActive : st::dialogsPinnedIcon;
 		icon.paint(p, right - icon.width(), top + st::dialogsTextTop, w);
 		textRight = right - icon.width() - st::dialogsUnreadPadding;

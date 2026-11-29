@@ -1435,6 +1435,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addRow(&st::menuIconDownload, u"Automatic media download"_q, nullptr, [=] {
 			showPage(Page::Data, true);
 		});
+		raw->addRow(&st::menuIconSync, u"Sync with phone"_q, nullptr, [=] {
+			// Pinned, muted and archived chats, stars, names, stickers.
+			_core->syncWithPhone();
+			Ui::Toast::Show(window(), u"Syncing with your phone\u2026 Keep WhatsApp open on it."_q);
+		});
 		raw->addDivider();
 		const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();
 		raw->addHeader(u"System integration"_q);

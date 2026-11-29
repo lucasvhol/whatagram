@@ -272,6 +272,12 @@ CREATE TABLE IF NOT EXISTS actions (
 -- Favorite stickers (v18), synced from the phone: the sticker as a
 -- message protobuf (to download and send it), keyed by its file hash (hex,
 -- the media cache's name for it).
+-- Chats pinned on this computer only (past WhatsApp's 3 pins, not synced):
+-- shown after the phone's pins, newest pin first.
+CREATE TABLE IF NOT EXISTS local_pins (
+    chat TEXT PRIMARY KEY,
+    ts   INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS favorite_stickers (
     hash TEXT PRIMARY KEY,
     raw  BLOB NOT NULL,
@@ -459,6 +465,8 @@ pub struct ChatListRow {
     pub draft: Option<String>,
     /// Disappearing-messages timer (seconds, 0 = off).
     pub ephemeral: i64,
+    /// Pinned on this computer only.
+    pub local_pinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1137,6 +1145,19 @@ impl Batch<'_> {
     }
 
     /// `pinned_at`: unix seconds of the pin (newer pins sort first), 0 = unpinned.
+    /// Pin (or unpin) a chat on this computer only.
+    pub fn set_local_pin(&self, chat: &str, pinned: bool) -> Result<()> {
+        if pinned {
+            self.tx.execute(
+                "INSERT INTO local_pins (chat, ts) VALUES (?1, ?2) ON CONFLICT(chat) DO UPDATE SET ts = ?2",
+                params![chat, now_secs()],
+            )?;
+        } else {
+            self.tx.execute("DELETE FROM local_pins WHERE chat = ?1", [chat])?;
+        }
+        Ok(())
+    }
+
     pub fn set_pinned(&self, id: &str, pinned_at: i64) -> Result<bool> {
         let n = self
             .tx
@@ -2401,8 +2422,9 @@ impl Reader {
                          THEN 10 ELSE m.kind END,
                     m.from_me, m.status,
                     coalesce(mc.full_name, mc.push_name),
-                    d.text, ch.ephemeral, ch.marked_unread
+                    d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL
              FROM chats ch
+             LEFT JOIN local_pins lp ON lp.chat = ch.id
              LEFT JOIN contacts ct ON ct.jid = ch.id
              LEFT JOIN drafts d ON d.chat = ch.id
              LEFT JOIN messages m ON m.seq = (
@@ -2410,7 +2432,7 @@ impl Reader {
              LEFT JOIN contacts mc ON mc.jid = m.sender
              WHERE ch.archived = ?1 AND ch.kind != 4 AND ch.id != 'status@broadcast'
              -- A fresh draft lifts its chat, as in Telegram.
-             ORDER BY ch.pinned DESC, max(ch.last_ts, coalesce(d.updated, 0)) DESC LIMIT ?3 OFFSET ?2",
+             ORDER BY ch.pinned DESC, coalesce(lp.ts, 0) DESC, max(ch.last_ts, coalesce(d.updated, 0)) DESC LIMIT ?3 OFFSET ?2",
         )?;
         let rows = stmt
             .query_map(params![archived, offset, limit], |r| {
@@ -2434,6 +2456,7 @@ impl Reader {
                     draft: r.get(14)?,
                     ephemeral: r.get(15)?,
                     marked_unread: r.get(16)?,
+                    local_pinned: r.get(17)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

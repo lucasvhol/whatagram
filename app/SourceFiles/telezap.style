@@ -484,6 +484,7 @@ menuIconReply: icon {{ "menu/reply", menuIconFg }};
 menuIconSelect: icon {{ "menu/select", menuIconFg }};
 menuIconStar: icon {{ "menu/star", menuIconFg }};
 menuIconFave: icon {{ "menu/favorite", menuIconFg }};
+menuIconSync: icon {{ "menu/restore", menuIconFg }};
 menuIconUnfave: icon {{ "menu/unfavorite", menuIconFg }};
 menuIconInfo: icon {{ "menu/info", menuIconFg }};
 menuIconMarkUnread: icon {{ "menu/unread", menuIconFg }};

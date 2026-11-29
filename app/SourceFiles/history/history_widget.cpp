@@ -799,6 +799,18 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	}, lifetime());
 	_toDown->setClickedCallback([=] { toDownClicked(); });
 	_toMention->hide();
+	_phoneHistoryTimer.setSingleShot(true);
+	_phoneHistoryTimer.setInterval(8000);
+	connect(&_phoneHistoryTimer, &QTimer::timeout, [=] {
+		if (_chat.isEmpty() || !_askedPhone) {
+			return;
+		}
+		// WhatsApp keeps older messages on the phone: it must be online.
+		Ui::Toast::Show(
+			window(),
+			u"Older messages are on your phone. Open WhatsApp on it, keep it connected, then scroll up again."_q);
+		_askedPhone = false; // scrolling up asks again
+	});
 	_toMention->setClickedCallback([=] {
 		if (_unreadMentions.empty()) {
 			return;
@@ -2759,6 +2771,7 @@ void Widget::checkLoadOlder() {
 		if (!_askedPhone && !_inner->empty()) {
 			_askedPhone = true;
 			_core->loadOlder(_chat);
+			_phoneHistoryTimer.start();
 		}
 		return;
 	}
@@ -2787,6 +2800,7 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		const auto count = std::max(_inner->itemCount(), kPage);
 		_storeExhausted = false;
 		_askedPhone = false;
+		_phoneHistoryTimer.stop(); // the phone answered
 		const auto bottomOffset = _scroll->scrollTopMax() - _scroll->scrollTop();
 		_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, count + kPage));
 		_scroll->scrollToY(_scroll->scrollTopMax() - bottomOffset);

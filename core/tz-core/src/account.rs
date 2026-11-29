@@ -176,6 +176,11 @@ pub enum Command {
     /// Add a sticker (a message's, or a favorite's: FAVORITE_STICKERS and
     /// its hash) to our favorites, or remove it; synced to the phone.
     FavoriteSticker { chat: String, id: String, favorite: bool },
+    /// Read again everything the phone keeps in sync (pinned, muted and
+    /// archived chats, stars, contacts' names, favorite stickers…).
+    SyncWithPhone,
+    /// Pin a chat on this computer only (beyond WhatsApp's 3 pins).
+    LocalPin { chat: String, pinned: bool },
     /// The full-size profile photo of a person or group (FullPicture follows).
     FetchFullPicture { jid: String },
     /// Share a contact (`jid`, shown as `name`) as a contact card.
@@ -3414,6 +3419,34 @@ impl Worker {
                     {
                         log::warn!("favorite sticker sync failed: {e}");
                     }
+                });
+            }
+            Command::LocalPin { chat, pinned } => {
+                self.store.batch(|b| b.set_local_pin(&chat, pinned))?;
+                self.emit(Event::ChatsChanged);
+            }
+            Command::SyncWithPhone => {
+                let Some(client) = self.client.clone().filter(|_| self.connected) else {
+                    self.emit(Event::Error("You are offline. Try again when connected.".into()));
+                    return Ok(());
+                };
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    use whatsapp_rust::WAPatchName as P;
+                    let mut failed = 0;
+                    for name in [P::RegularHigh, P::Regular, P::RegularLow, P::CriticalBlock, P::CriticalUnblockLow] {
+                        if let Err(e) = client.resync_app_state_collection(name).await {
+                            log::warn!("resync failed: {e}");
+                            failed += 1;
+                        }
+                    }
+                    let text = if failed == 0 {
+                        "Synced with your phone.".to_owned()
+                    } else {
+                        "Some settings could not be synced. Keep WhatsApp open on your phone and try again.".to_owned()
+                    };
+                    let _ = tx.send(Input::Emit(Event::Error(text)));
+                    let _ = tx.send(Input::Emit(Event::ChatsChanged));
                 });
             }
             Command::FetchFullPicture { jid: jid_text } => {

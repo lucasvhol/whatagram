@@ -230,6 +230,8 @@ private:
 	std::unique_ptr<QMediaPlayer> _soundPlayer;
 	std::unique_ptr<QAudioOutput> _soundOutput;
 	QString _soundPending; // downloading, to play when it arrives
+	// Asked the phone for older messages: no answer by then, a hint.
+	QTimer _phoneHistoryTimer;
 	void updateToDown();
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known

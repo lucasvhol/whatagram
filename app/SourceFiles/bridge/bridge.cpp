@@ -569,6 +569,15 @@ rpl::producer<QString> Core::openChatRequests() const {
 	return _openChatRequests.events();
 }
 
+void Core::setLocalPinned(const QString &chat, bool pinned) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_local_pin(R(c), pinned);
+}
+
+void Core::syncWithPhone() {
+	(*_private->core)->sync_with_phone();
+}
+
 void Core::fetchFullPicture(const QString &jid) {
 	const auto j = jid.toUtf8();
 	(*_private->core)->fetch_full_picture(R(j));
@@ -878,6 +887,7 @@ std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 				.draft = Q(c.draft),
 				.ephemeral = c.ephemeral,
 				.markedUnread = c.marked_unread,
+				.localPinned = c.local_pinned,
 			});
 		}
 	} catch (const rust::Error &e) {

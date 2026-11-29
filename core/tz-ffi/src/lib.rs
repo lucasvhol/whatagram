@@ -64,6 +64,8 @@ mod ffi {
         ephemeral: i64,
         /// The user marked it unread (a badge without a number).
         marked_unread: bool,
+        /// Pinned on this computer only (not synced).
+        local_pinned: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -386,6 +388,10 @@ mod ffi {
         fn sticker_is_favorite(self: &Core, chat: &str, id: &str) -> bool;
         /// A full-size profile photo (FullPicture follows with its name).
         fn fetch_full_picture(self: &Core, jid: &str);
+        /// Read again what the phone keeps in sync (pins, mutes, archive…).
+        fn sync_with_phone(self: &Core);
+        /// Pin a chat on this computer only.
+        fn set_local_pin(self: &Core, chat: &str, pinned: bool);
         /// A file of the media cache by its name (a full profile photo).
         fn cached_file(self: &Core, name: &str) -> Vec<u8>;
         /// A downloaded sticker sound as a file to play (empty: not there).
@@ -1516,6 +1522,14 @@ impl Core {
         result.unwrap_or_default()
     }
 
+    fn set_local_pin(&self, chat: &str, pinned: bool) {
+        self.command(Command::LocalPin { chat: chat.to_owned(), pinned });
+    }
+
+    fn sync_with_phone(&self) {
+        self.command(Command::SyncWithPhone);
+    }
+
     fn fetch_full_picture(&self, jid: &str) {
         self.command(Command::FetchFullPicture { jid: jid.to_owned() });
     }
@@ -1646,6 +1660,7 @@ impl Core {
                     draft: c.draft.unwrap_or_default(),
                     ephemeral: c.ephemeral,
                     marked_unread: c.marked_unread,
+                    local_pinned: c.local_pinned,
                     id: c.chat.id,
                 })
                 .collect())
