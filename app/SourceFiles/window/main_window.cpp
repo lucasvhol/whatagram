@@ -47,6 +47,10 @@
 #include "ui/qt_object_factory.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QFile>
+#include <QtCore/QStandardPaths>
+#include <QtWidgets/QFileDialog>
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -874,6 +878,7 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 		_core->setArchived(id, !archived);
 	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
 	const auto title = chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(id) : chat.title;
+	_chatMenu->addAction(u"Export chat"_q, [=] { exportChat(id, title); }, &st::menuIconExport);
 	_chatMenu->addAction(u"Clear history"_q, [=] { confirmClearChat(id, title); }, &st::menuIconClear);
 	Ui::Menu::CreateAddActionCallback(_chatMenu)({
 		.text = u"Delete chat"_q,
@@ -906,6 +911,46 @@ void MainWindow::confirmDeleteChat(const QString &chat, const QString &title) {
 				_dialogs->setActive(QString());
 			}
 		});
+}
+
+void MainWindow::exportChat(const QString &chat, const QString &title) {
+	// WhatsApp's "Export chat" text: "dd/MM/yyyy, HH:mm - Name: text",
+	// media as "<Media omitted>", oldest first.
+	const auto folder = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+	auto name = u"WhatsApp Chat with "_q + title;
+	name.replace(QRegularExpression(u"[\\\\/:*?\"<>|]"_q), u"_"_q);
+	const auto path = QFileDialog::getSaveFileName(this, u"Export chat"_q, folder + u'/' + name + u".txt"_q, u"Text (*.txt)"_q);
+	if (path.isEmpty()) {
+		return;
+	}
+	const auto rows = _core->messagesBefore(chat, std::nullopt, 1000000);
+	auto out = QString();
+	for (const auto &m : rows) {
+		if (m.kind == Bridge::Kind::Revoked) {
+			continue;
+		}
+		const auto who = m.fromMe
+			? (_core->chatTitle(m.sender).isEmpty() ? u"You"_q : _core->chatTitle(m.sender))
+			: !m.senderName.isEmpty()
+			? m.senderName
+			: !_core->chatTitle(m.sender).isEmpty()
+			? _core->chatTitle(m.sender)
+			: Ui::Telezap::FallbackTitle(m.sender);
+		auto text = m.text;
+		if (m.media) {
+			text = text.isEmpty() ? u"<Media omitted>"_q : (u"<Media omitted> "_q + text);
+		} else if (m.kind != Bridge::Kind::Text && text.isEmpty()) {
+			text = Bridge::KindLabel(m.kind);
+		}
+		out += QDateTime::fromSecsSinceEpoch(m.ts).toString(u"dd/MM/yyyy, HH:mm"_q)
+			+ u" - "_q + who + u": "_q + text + u'\n';
+	}
+	auto file = QFile(path);
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(out.toUtf8()) < 0) {
+		Ui::Toast::Show(this, u"Could not save the file."_q);
+		return;
+	}
+	Ui::Toast::Show(this, u"Exported %1 messages."_q.arg(rows.size()));
 }
 
 void MainWindow::showMainMenu() {

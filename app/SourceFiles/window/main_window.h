@@ -54,6 +54,8 @@ public:
 	void openChat(const QString &chat);
 	void showNewGroup();
 	void showMainMenu();
+	// WhatsApp's Export chat (as text).
+	void exportChat(const QString &chat, const QString &title);
 	void debugInfoColumn();
 	// Quits for real (closing only hides to the tray).
 	void quit();

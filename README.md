@@ -44,7 +44,10 @@ the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc
 - Message info with per-person delivery and read times.
 - **Scheduled messages:** right-click Send to send later.
 - Disappearing messages, view-once placeholders, business messages with
-  their buttons.
+  their buttons (open link, call, copy code, quick replies, lists).
+- Group invitations, events, shared contacts and locations, products,
+  orders and payments shown in the chat; send contacts and locations.
+- **Status:** see your contacts' statuses (no view receipt is sent).
 
 **Calls**
 - Voice and video calls, one to one, with call history in the chat.
@@ -54,7 +57,10 @@ the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc
   archive, mark as read/unread, in-chat search and global search.
 - Resizable chat list, down to a photos-only column.
 - Online dots, typing indicators, last seen.
-- Groups: create, edit, invite links, members, admins, settings.
+- Jump to unread @mentions; reply privately in groups; export a chat as text.
+- Groups: create, edit, invite links, members, admins, settings, pending
+  join requests.
+- Link with the QR code or with your phone number.
 
 **Privacy**
 - Your WhatsApp privacy settings (last seen, online, photo, about, groups,
