@@ -41,7 +41,7 @@ int main(int argc, char *argv[]) {
 	base::Integration::Set(&baseIntegration);
 
 	QCoreApplication::setApplicationName(u"Whatagram"_q);
-	QCoreApplication::setApplicationVersion(u"1.0.0"_q);
+	QCoreApplication::setApplicationVersion(u"1.1.0"_q);
 	Core::Application app(argc, argv);
 
 	// Diagnostics: can this build record voice notes (Opus in Ogg)?
