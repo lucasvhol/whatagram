@@ -34,6 +34,7 @@ constexpr uint32_t kEventStickersChanged = 20;
 constexpr uint32_t kEventCallVideoFrame = 21;
 constexpr uint32_t kEventScheduledChanged = 22;
 constexpr uint32_t kEventJoinRequests = 23;
+constexpr uint32_t kEventFullPicture = 24;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -271,6 +272,15 @@ void Core::drain() {
 		case kEventInviteLink:
 			_inviteLinks.fire({ Q(e.chat), Q(e.text) });
 			break;
+		case kEventFullPicture: {
+			auto bytes = QByteArray();
+			if (!e.text.empty()) {
+				const auto name = Q(e.text).toUtf8();
+				const auto file = (*_private->core)->cached_file(R(name));
+				bytes = QByteArray(reinterpret_cast<const char*>(file.data()), qsizetype(file.size()));
+			}
+			_fullPictures.fire({ Q(e.chat), bytes });
+		} break;
 		case kEventJoinRequests: {
 			auto requests = JoinRequests{ .chat = Q(e.chat) };
 			const auto times = Q(e.payload).split(u',');
@@ -557,6 +567,15 @@ void Core::setGroupPhoto(const QString &chat, const QByteArray &jpeg) {
 
 rpl::producer<QString> Core::openChatRequests() const {
 	return _openChatRequests.events();
+}
+
+void Core::fetchFullPicture(const QString &jid) {
+	const auto j = jid.toUtf8();
+	(*_private->core)->fetch_full_picture(R(j));
+}
+
+rpl::producer<FullPicture> Core::fullPictures() const {
+	return _fullPictures.events();
 }
 
 rpl::producer<JoinRequests> Core::joinRequests() const {

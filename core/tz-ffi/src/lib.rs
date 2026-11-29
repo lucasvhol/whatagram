@@ -384,6 +384,10 @@ mod ffi {
         fn set_favorite_sticker(self: &Core, chat: &str, id: &str, favorite: bool);
         /// Whether a sticker message's file is one of our favorites.
         fn sticker_is_favorite(self: &Core, chat: &str, id: &str) -> bool;
+        /// A full-size profile photo (FullPicture follows with its name).
+        fn fetch_full_picture(self: &Core, jid: &str);
+        /// A file of the media cache by its name (a full profile photo).
+        fn cached_file(self: &Core, name: &str) -> Vec<u8>;
         /// A downloaded sticker sound as a file to play (empty: not there).
         fn sticker_sound_path(self: &Core, chat: &str, id: &str) -> String;
         /// People to start a new chat with (address book and push names).
@@ -510,6 +514,7 @@ pub mod kind {
     pub const CALL_VIDEO_FRAME: u32 = 21;
     pub const SCHEDULED_CHANGED: u32 = 22;
     pub const JOIN_REQUESTS: u32 = 23;
+    pub const FULL_PICTURE: u32 = 24;
     pub const STRESS: u32 = 100;
 }
 
@@ -632,6 +637,12 @@ impl account::EventSink for Shared {
             A::OpenChat { chat } => {
                 let mut ev = event(kind::OPEN_CHAT, account);
                 ev.chat = chat;
+                ev
+            }
+            A::FullPicture { jid, name } => {
+                let mut ev = event(kind::FULL_PICTURE, account);
+                ev.chat = jid;
+                ev.text = name;
                 ev
             }
             A::JoinRequests { chat, requests } => {
@@ -1503,6 +1514,17 @@ impl Core {
             Ok(path.to_string_lossy().into_owned())
         })();
         result.unwrap_or_default()
+    }
+
+    fn fetch_full_picture(&self, jid: &str) {
+        self.command(Command::FetchFullPicture { jid: jid.to_owned() });
+    }
+
+    fn cached_file(&self, name: &str) -> Vec<u8> {
+        self.media
+            .as_deref()
+            .and_then(|c| c.get(name).ok().flatten())
+            .unwrap_or_default()
     }
 
     fn sticker_is_favorite(&self, chat: &str, id: &str) -> bool {

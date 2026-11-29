@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/account_boxes.h"
+#include "window/photo_view.h"
 
 #include "ui/fade.h"
 #include "window/confirm_box.h"
@@ -133,6 +134,11 @@ void ProfileBox::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	if (!_jid.isEmpty() && !_core->pictureBytes(_jid).isEmpty()) {
+		_menu->addAction(u"View photo"_q, [=] {
+			Ui::CreateChild<PhotoView>(window(), _core, _jid, u"My photo"_q);
+		}, &st::menuIconPhoto);
+	}
 	_menu->addAction(u"Set new photo"_q, [=] {
 		const auto jpeg = ChooseSquarePhoto(window());
 		if (!jpeg.isEmpty()) {

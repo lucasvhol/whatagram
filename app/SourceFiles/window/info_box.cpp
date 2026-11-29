@@ -2,6 +2,7 @@
 #include "window/info_box.h"
 
 #include "window/join_requests_box.h"
+#include "window/photo_view.h"
 
 #include "ui/fade.h"
 #include "ui/helpers.h"
@@ -562,7 +563,17 @@ private:
 
 	// tdesktop: the group photo opens a menu for those who may edit it.
 	void showPhotoMenu() {
+		const auto view = [=] {
+			Ui::CreateChild<PhotoView>(window(), _core, _chat, title());
+		};
+		if (!canEditInfo()) {
+			view(); // WhatsApp: a click shows the photo
+			return;
+		}
 		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		if (!_core->pictureBytes(_chat).isEmpty()) {
+			_menu->addAction(u"View photo"_q, view, &st::menuIconPhoto);
+		}
 		_menu->addAction(u"Set new photo"_q, [=] { choosePhoto(); }, &st::menuIconPhotoSet);
 		if (!_core->pictureBytes(_chat).isEmpty()) {
 			Ui::Menu::CreateAddActionCallback(_menu)({
@@ -622,7 +633,7 @@ private:
 	}
 
 	[[nodiscard]] int itemAt(QPoint point) const {
-		if (canEditInfo() && coverPhotoRect().contains(point)) {
+		if (coverPhotoRect().contains(point)) {
 			return kCoverPhoto;
 		}
 		for (auto i = 0; i != int(_actions.size()); ++i) {

@@ -9,7 +9,8 @@
 namespace Media {
 namespace {
 
-constexpr auto kSpeeds = std::array{ 1., 1.5, 2. };
+// Telegram's speed menu.
+constexpr auto kSpeeds = std::array{ 0.5, 1., 1.25, 1.5, 1.75, 2. };
 
 QSettings Settings() {
 	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
@@ -111,6 +112,20 @@ void AudioPlayer::seek(double fraction) {
 	if (_player.playbackState() != QMediaPlayer::PlayingState) {
 		_player.play();
 	}
+}
+
+void AudioPlayer::setSpeed(double speed) {
+	if (!ranges::contains(kSpeeds, speed) || speed == _speed) {
+		return;
+	}
+	_speed = speed;
+	Settings().setValue(u"media/speed"_q, _speed);
+	applySpeed();
+	_updates.fire({});
+}
+
+std::vector<double> AudioPlayer::Speeds() {
+	return { kSpeeds.begin(), kSpeeds.end() };
 }
 
 void AudioPlayer::cycleSpeed() {

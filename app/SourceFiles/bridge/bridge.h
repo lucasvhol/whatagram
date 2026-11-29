@@ -319,6 +319,12 @@ struct InviteLink {
 	QString link;
 };
 
+// A full-size profile photo (empty bytes: none or hidden).
+struct FullPicture {
+	QString jid;
+	QByteArray bytes;
+};
+
 // A group's pending requests to join.
 struct JoinRequests {
 	QString chat;
@@ -363,6 +369,8 @@ public:
 	void setGroupSetting(const QString &chat, int setting, bool on);
 	void groupInviteLink(const QString &chat, bool reset);
 	void fetchJoinRequests(const QString &chat);
+	void fetchFullPicture(const QString &jid);
+	[[nodiscard]] rpl::producer<FullPicture> fullPictures() const;
 	void answerJoinRequests(const QString &chat, const QStringList &members, bool approve);
 	[[nodiscard]] rpl::producer<JoinRequests> joinRequests() const;
 	void leaveGroup(const QString &chat);
@@ -596,6 +604,7 @@ private:
 	rpl::event_stream<QString> _openChatRequests;
 	rpl::event_stream<InviteLink> _inviteLinks;
 	rpl::event_stream<JoinRequests> _joinRequests;
+	rpl::event_stream<FullPicture> _fullPictures;
 	rpl::event_stream<QString> _groupChanged;
 	rpl::event_stream<> _blockedChanged;
 	rpl::event_stream<Profile> _profile;

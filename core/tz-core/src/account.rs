@@ -90,6 +90,9 @@ pub enum Event {
     OpenChat { chat: String },
     /// A group's link to join it.
     InviteLink { chat: String, link: String },
+    /// A full-size profile photo arrived (its media cache name; empty:
+    /// none, or hidden by the person's privacy).
+    FullPicture { jid: String, name: String },
     /// A group's pending requests to join: (JID, unix seconds asked).
     JoinRequests { chat: String, requests: Vec<(String, i64)> },
     /// A group's subject, members or settings changed: refetch its details.
@@ -173,6 +176,8 @@ pub enum Command {
     /// Add a sticker (a message's, or a favorite's: FAVORITE_STICKERS and
     /// its hash) to our favorites, or remove it; synced to the phone.
     FavoriteSticker { chat: String, id: String, favorite: bool },
+    /// The full-size profile photo of a person or group (FullPicture follows).
+    FetchFullPicture { jid: String },
     /// Share a contact (`jid`, shown as `name`) as a contact card.
     SendContact { chat: String, jid: String, name: String },
     /// Share a place as a location message.
@@ -3409,6 +3414,41 @@ impl Worker {
                     {
                         log::warn!("favorite sticker sync failed: {e}");
                     }
+                });
+            }
+            Command::FetchFullPicture { jid: jid_text } => {
+                let Some(client) = self.client.clone().filter(|_| self.connected) else {
+                    self.emit(Event::FullPicture { jid: jid_text, name: String::new() });
+                    return Ok(());
+                };
+                let jid: Jid = jid_text.parse().map_err(|e| anyhow!("bad id {jid_text}: {e:?}"))?;
+                let cache = self.media.clone();
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    use whatsapp_rust::{ProfilePictureLookup as L, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
+                    let target = if jid.server == Server::Group {
+                        ProfilePictureTarget::Group(&jid)
+                    } else {
+                        ProfilePictureTarget::Contact(&jid)
+                    };
+                    let request = ProfilePictureRequest::new(target, ProfilePictureType::Full);
+                    let mut name = String::new();
+                    if let Ok(L::Found(picture)) = client.pictures().lookup(request).await {
+                        let bytes = client
+                            .http_client()
+                            .execute(whatsapp_rust::wacore::net::HttpRequest::get(picture.url.clone()))
+                            .await
+                            .ok()
+                            .filter(|r| r.status_code == 200 && !r.body.is_empty())
+                            .map(|r| r.body);
+                        if let Some(bytes) = bytes {
+                            let (_, content) = media::content_name(&bytes);
+                            if cache.put(&content, &bytes).is_ok() {
+                                name = content;
+                            }
+                        }
+                    }
+                    let _ = tx.send(Input::Emit(Event::FullPicture { jid: jid_text, name }));
                 });
             }
             Command::SendContact { chat, jid, name } => {

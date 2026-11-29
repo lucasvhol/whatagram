@@ -4,6 +4,8 @@
 #include "media/audio_player.h"
 #include "ui/helpers.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/popup_menu.h"
+#include "styles/style_widgets.h"
 #include "styles/style_telezap.h"
 #include "styles/palette.h"
 
@@ -28,6 +30,9 @@ PlayerBar::PlayerBar(QWidget *parent, not_null<AudioPlayer*> player)
 , _close(this, st::playerBarClose) {
 	setMouseTracking(true);
 	resize(width(), st::playerBarHeight);
+	_speedMenuTimer.setSingleShot(true);
+	_speedMenuTimer.setInterval(250);
+	connect(&_speedMenuTimer, &QTimer::timeout, [=] { showSpeedMenu(); });
 	_play->setClickedCallback([=] { _player->toggle(); });
 	_close->setClickedCallback([=] { _player->stop(); });
 	_player->updates() | rpl::on_next([=] {
@@ -43,12 +48,25 @@ rpl::producer<std::pair<QString, QString>> PlayerBar::showRequests() const {
 }
 
 QString PlayerBar::speedText() const {
-	const auto speed = _player->speed();
-	return (speed == 1.5) ? u"1.5X"_q : (speed == 2.) ? u"2X"_q : u"1X"_q;
+	return QString::number(_player->speed()) + u"X"_q;
+}
+
+void PlayerBar::showSpeedMenu() {
+	if ((_speedMenu && _speedMenu->isVisible()) || !_player->track()) {
+		return;
+	}
+	_speedMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	for (const auto speed : AudioPlayer::Speeds()) {
+		const auto label = QString::number(speed) + u"x"_q
+			+ ((speed == _player->speed()) ? u"  ✓"_q : QString());
+		_speedMenu->addAction(label, [=] { _player->setSpeed(speed); });
+	}
+	const auto r = speedRect();
+	_speedMenu->popup(mapToGlobal(QPoint(r.x(), r.bottom() + 1)));
 }
 
 QRect PlayerBar::speedRect() const {
-	const auto w = st::semiboldFont->width(u"1.5X"_q) + 12;
+	const auto w = st::semiboldFont->width(u"1.75X"_q) + 12;
 	return QRect(_close->x() - w, 0, w, height() - st::playerBarProgress);
 }
 
@@ -103,6 +121,11 @@ void PlayerBar::mouseMoveEvent(QMouseEvent *e) {
 	const auto overSpeed = speedRect().contains(e->pos());
 	const auto overTitle = titleRect().contains(e->pos());
 	const auto overProgress = e->pos().y() >= height() - st::playerBarSeekArea;
+	if (overSpeed && !_overSpeed) {
+		_speedMenuTimer.start(); // hover a moment: the menu opens
+	} else if (!overSpeed) {
+		_speedMenuTimer.stop();
+	}
 	if (_overSpeed != overSpeed || _overTitle != overTitle) {
 		_overSpeed = overSpeed;
 		_overTitle = overTitle;
@@ -112,6 +135,7 @@ void PlayerBar::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void PlayerBar::leaveEventHook(QEvent *e) {
+	_speedMenuTimer.stop();
 	_overSpeed = _overTitle = false;
 	update();
 }
@@ -123,7 +147,8 @@ void PlayerBar::mousePressEvent(QMouseEvent *e) {
 	if (e->pos().y() >= height() - st::playerBarSeekArea) {
 		_player->seek(double(e->pos().x()) / std::max(width(), 1));
 	} else if (speedRect().contains(e->pos())) {
-		_player->cycleSpeed();
+		_speedMenuTimer.stop();
+		showSpeedMenu();
 	} else if (titleRect().contains(e->pos())) {
 		const auto &track = *_player->track();
 		_showRequests.fire({ track.chat, track.id });

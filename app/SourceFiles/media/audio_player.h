@@ -41,6 +41,8 @@ public:
 	void seek(double fraction);
 	// 1x -> 1.5x -> 2x -> 1x (remembered between runs).
 	void cycleSpeed();
+	void setSpeed(double speed);
+	[[nodiscard]] static std::vector<double> Speeds();
 
 	[[nodiscard]] const std::optional<Track> &track() const;
 	[[nodiscard]] bool playing() const;

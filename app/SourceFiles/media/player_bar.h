@@ -9,8 +9,13 @@
 #include "ui/rp_widget.h"
 #include "base/object_ptr.h"
 
+#include "base/unique_qptr.h"
+
+#include <QtCore/QTimer>
+
 namespace Ui {
 class IconButton;
+class PopupMenu;
 } // namespace Ui
 
 namespace Media {
@@ -35,11 +40,15 @@ private:
 	[[nodiscard]] QRect speedRect() const;
 	[[nodiscard]] QRect titleRect() const;
 	[[nodiscard]] QString speedText() const;
+	// Telegram's: pointing at the speed opens the list of speeds.
+	void showSpeedMenu();
 
 	const not_null<AudioPlayer*> _player;
 	object_ptr<Ui::IconButton> _play;
 	object_ptr<Ui::IconButton> _close;
 	bool _overSpeed = false;
+	base::unique_qptr<Ui::PopupMenu> _speedMenu;
+	QTimer _speedMenuTimer;
 	bool _overTitle = false;
 	rpl::event_stream<std::pair<QString, QString>> _showRequests;
 };
