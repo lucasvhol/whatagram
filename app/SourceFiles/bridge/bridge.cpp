@@ -32,6 +32,7 @@ constexpr uint32_t kEventPrivacy = 18;
 constexpr uint32_t kEventCall = 19;
 constexpr uint32_t kEventStickersChanged = 20;
 constexpr uint32_t kEventCallVideoFrame = 21;
+constexpr uint32_t kEventScheduledChanged = 22;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -265,6 +266,9 @@ void Core::drain() {
 			break;
 		case kEventCallVideoFrame:
 			_callVideoFrames.fire({});
+			break;
+		case kEventScheduledChanged:
+			_scheduledChanges.fire(Q(e.chat));
 			break;
 		case kEventCall: {
 			const auto muted = (e.value < 0);
@@ -932,6 +936,76 @@ std::unique_ptr<QIODevice> Core::openMediaStream(const QString &chat, const QStr
 		qWarning() << "open_media_stream:" << e.what();
 		return nullptr;
 	}
+}
+
+void Core::scheduleMessage(
+		const QString &chat,
+		int64_t at,
+		const QString &text,
+		const QString &replyTo,
+		const std::vector<std::pair<QString, QString>> &mentions,
+		const std::vector<OutgoingMedia> &files) {
+	const auto bytes = [](const QByteArray &data) {
+		auto result = rust::Vec<uint8_t>();
+		result.reserve(size_t(data.size()));
+		for (const auto byte : data) {
+			result.push_back(uint8_t(byte));
+		}
+		return result;
+	};
+	auto list = rust::Vec<tz::OutgoingMediaDto>();
+	for (const auto &media : files) {
+		list.push_back(tz::OutgoingMediaDto{
+			.kind = int64_t(media.kind),
+			.bytes = bytes(media.bytes),
+			.file_name = rust::String(media.fileName.toStdString()),
+			.mime = rust::String(media.mime.toStdString()),
+			.width = uint32_t(media.width),
+			.height = uint32_t(media.height),
+			.thumbnail = bytes(media.thumbnail),
+			.duration_secs = uint32_t(media.duration),
+			.caption = rust::String(media.caption.toStdString()),
+		});
+	}
+	auto flat = QStringList();
+	for (const auto &[typed, jid] : mentions) {
+		flat << typed << jid;
+	}
+	const auto c = chat.toUtf8();
+	const auto t = text.toUtf8();
+	const auto r = replyTo.toUtf8();
+	(*_private->core)->schedule_message(R(c), at, R(t), R(r), StringVec(flat), std::move(list));
+}
+
+std::vector<ScheduledEntry> Core::scheduled(const QString &chat) const {
+	auto result = std::vector<ScheduledEntry>();
+	const auto c = chat.toUtf8();
+	try {
+		for (const auto &entry : (*_private->core)->scheduled(R(c))) {
+			result.push_back({
+				.sid = entry.sid,
+				.at = entry.at,
+				.text = Q(entry.text),
+				.kind = entry.kind,
+				.files = entry.files,
+			});
+		}
+	} catch (const std::exception &e) {
+		qWarning("scheduled: %s", e.what());
+	}
+	return result;
+}
+
+void Core::cancelScheduled(int64_t sid) {
+	(*_private->core)->cancel_scheduled(sid);
+}
+
+void Core::sendScheduledNow(int64_t sid) {
+	(*_private->core)->send_scheduled_now(sid);
+}
+
+rpl::producer<QString> Core::scheduledChanges() const {
+	return _scheduledChanges.events();
 }
 
 void Core::sendAlbum(const QString &chat, const std::vector<OutgoingMedia> &items, const QString &replyTo) {

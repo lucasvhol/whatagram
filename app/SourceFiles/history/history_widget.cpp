@@ -2,6 +2,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtWidgets/QTextEdit>
 #include "history/history_widget.h"
+#include "history/schedule_box.h"
 
 #include "history/history_inner.h"
 #include "media/audio_player.h"
@@ -365,6 +366,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	rpl::single(u"Write a message..."_q))
 , _sendButton(object_ptr<SendIconButton>(this, st::historySend))
 , _emojiButton(object_ptr<EmojiToggle>(this, st::historyEmoji))
+, _scheduledButton(this, st::historyScheduled)
 , _infoButton(this, st::historyTopBarInfo)
 , _searchButton(this, st::historyTopBarSearch)
 , _callButton(this, st::historyTopBarCall)
@@ -544,6 +546,21 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	connect(qApp, &QCoreApplication::aboutToQuit, this, [=] { saveDraft(); });
 	_field->heightChanges() | rpl::on_next([=] { updateControlsGeometry(); }, lifetime());
 	_sendButton->setClickedCallback([=] { send(); });
+	// tdesktop: right-click Send to schedule the message.
+	_sendButton->events() | rpl::filter([](not_null<QEvent*> e) {
+		return e->type() == QEvent::ContextMenu;
+	}) | rpl::on_next([=] { showSendMenu(); }, _sendButton->lifetime());
+	_scheduledButton->hide();
+	_scheduledButton->setClickedCallback([=] {
+		if (!_chat.isEmpty()) {
+			Ui::CreateChild<ScheduledListBox>(window(), _core, _chat);
+		}
+	});
+	_core->scheduledChanges() | rpl::on_next([=](QString chat) {
+		if (chat == _chat) {
+			refreshScheduled();
+		}
+	}, lifetime());
 
 	_composingTimer.setSingleShot(true);
 	connect(&_composingTimer, &QTimer::timeout, [=] {
@@ -1874,7 +1891,11 @@ void Widget::showSendFiles(std::vector<PendingFile> files) {
 		if (_chat != chat) {
 			return; // the chat changed under the box
 		}
-		sendFiles(box->files(), result.caption, result.compress);
+		if (result.scheduleAt > 0) {
+			scheduleFiles(box->files(), result.caption, result.compress, result.scheduleAt);
+		} else {
+			sendFiles(box->files(), result.caption, result.compress);
+		}
 		if (_editing.isEmpty()) {
 			_field->clear();
 		}
@@ -2281,6 +2302,8 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 		_composing = false;
 	}
 	_chat = chat;
+	_hasScheduled = false;
+	QTimer::singleShot(0, this, [=] { refreshScheduled(); });
 	_title = title;
 	_group = group;
 	_chatShownAt = crl::now();
@@ -2599,7 +2622,65 @@ void Widget::composingChanged() {
 	}
 }
 
-void Widget::send() {
+void Widget::debugSchedule(int which) {
+	if (which == 0) {
+		Ui::CreateChild<ScheduleBox>(window(), [](int64_t) {});
+	} else {
+		Ui::CreateChild<ScheduledListBox>(window(), _core, _chat);
+	}
+}
+
+void Widget::refreshScheduled() {
+	const auto has = !_chat.isEmpty() && !_core->scheduled(_chat).empty();
+	if (_hasScheduled != has) {
+		_hasScheduled = has;
+		updateControlsGeometry();
+	}
+}
+
+void Widget::showSendMenu() {
+	if (_chat.isEmpty() || _recording || _recorded || !_editing.isEmpty()) {
+		return;
+	}
+	const auto text = Ui::Telezap::WhatsAppFromTags(_field->getTextWithTags()).trimmed();
+	_sendMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	if (!text.isEmpty()) {
+		_sendMenu->addAction(u"Schedule message"_q, [=] {
+			Ui::CreateChild<ScheduleBox>(window(), [=](int64_t at) { send(at); });
+		}, &st::menuIconSchedule);
+	}
+	if (_hasScheduled) {
+		_sendMenu->addAction(u"Scheduled messages"_q, [=] {
+			Ui::CreateChild<ScheduledListBox>(window(), _core, _chat);
+		}, &st::menuIconTimer);
+	}
+	if (_sendMenu->empty()) {
+		_sendMenu = nullptr;
+		return;
+	}
+	_sendMenu->popup(QCursor::pos());
+}
+
+void Widget::scheduleFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress, int64_t at) {
+	auto items = std::vector<Bridge::Core::OutgoingMedia>();
+	for (const auto &file : files) {
+		auto error = QString();
+		auto media = Prepare(file, compress, &error);
+		if (!error.isEmpty() || media.bytes.isEmpty()) {
+			Ui::Toast::Show(window(), error.isEmpty() ? u"Could not read the file."_q : error);
+			continue;
+		}
+		items.push_back(std::move(media));
+	}
+	if (items.empty()) {
+		return;
+	}
+	items.front().caption = caption;
+	_core->scheduleMessage(_chat, at, QString(), _replyTo, {}, items);
+	Ui::Toast::Show(window(), u"Scheduled for "_q + QLocale().toString(QDateTime::fromSecsSinceEpoch(at), QLocale::ShortFormat));
+}
+
+void Widget::send(int64_t scheduleAt) {
 	if (_recorded) {
 		const auto recorded = *_recorded;
 		discardRecording();
@@ -2633,7 +2714,12 @@ void Widget::send() {
 				.thumbnail = _linkPreview->thumbnail,
 			};
 		}
-		_core->sendText(_chat, text, _replyTo, mentions, page);
+		if (scheduleAt > 0) {
+			_core->scheduleMessage(_chat, scheduleAt, text, _replyTo, mentions, {});
+			Ui::Toast::Show(window(), u"Scheduled for "_q + QLocale().toString(QDateTime::fromSecsSinceEpoch(scheduleAt), QLocale::ShortFormat));
+		} else {
+			_core->sendText(_chat, text, _replyTo, mentions, page);
+		}
 	}
 	_field->clear();
 	_mentionsTyped.clear();
@@ -2663,8 +2749,12 @@ void Widget::updateControlsGeometry() {
 	const auto sendWidth = _sendButton->width();
 	const auto emojiWidth = _emojiButton->width();
 	const auto attachWidth = _attachButton->width();
+	const auto scheduled = _hasScheduled && !_emojiButton->isHidden();
+	_scheduledButton->setVisible(scheduled);
+	const auto scheduledWidth = scheduled ? _scheduledButton->width() : 0;
+	_scheduledButton->moveToRight(sendWidth + emojiWidth, height() - _scheduledButton->height());
 	_field->resizeToWidth(
-		width() - attachWidth - padding.right() - sendWidth - emojiWidth);
+		width() - attachWidth - padding.right() - sendWidth - emojiWidth - scheduledWidth);
 	_composeHeight = std::max(
 		_field->height() + padding.top() + padding.bottom(),
 		_sendButton->height()) + barHeight();

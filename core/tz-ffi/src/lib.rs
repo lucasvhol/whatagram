@@ -150,6 +150,17 @@ mod ffi {
         name: String,
     }
 
+    /// A queued message (scheduled).
+    struct ScheduledDto {
+        sid: i64,
+        /// Unix seconds.
+        at: i64,
+        text: String,
+        /// The first file's kind, or -1 for a text.
+        kind: i64,
+        files: i64,
+    }
+
     /// A photo / video / file to send (send_album).
     struct OutgoingMediaDto {
         kind: i64,
@@ -255,6 +266,20 @@ mod ffi {
         );
         /// Several photos / videos as one album; `reply_to` goes on the first.
         fn send_album(self: &Core, chat: &str, items: Vec<OutgoingMediaDto>, reply_to: &str);
+        /// Scheduled messages (zapfastX): sent at `at` (unix seconds) while
+        /// connected, or once connected again. `files` empty: the text alone.
+        fn schedule_message(
+            self: &Core,
+            chat: &str,
+            at: i64,
+            text: &str,
+            reply_to: &str,
+            mentions: Vec<String>,
+            files: Vec<OutgoingMediaDto>,
+        );
+        fn scheduled(self: &Core, chat: &str) -> Result<Vec<ScheduledDto>>;
+        fn cancel_scheduled(self: &Core, sid: i64);
+        fn send_scheduled_now(self: &Core, sid: i64);
         /// Disappearing messages for a chat: seconds (0 = off).
         fn set_ephemeral(self: &Core, chat: &str, secs: u32);
         /// Show "recording audio..." in a chat (false: stop).
@@ -443,6 +468,7 @@ pub mod kind {
     pub const CALL: u32 = 19;
     pub const STICKERS_CHANGED: u32 = 20;
     pub const CALL_VIDEO_FRAME: u32 = 21;
+    pub const SCHEDULED_CHANGED: u32 = 22;
     pub const STRESS: u32 = 100;
 }
 
@@ -596,6 +622,11 @@ impl account::EventSink for Shared {
             }
             A::StickersChanged => event(kind::STICKERS_CHANGED, account),
             A::CallVideoFrame => event(kind::CALL_VIDEO_FRAME, account),
+            A::ScheduledChanged { chat } => {
+                let mut ev = event(kind::SCHEDULED_CHANGED, account);
+                ev.chat = chat;
+                ev
+            }
             A::Privacy(settings) => {
                 // ids: "category=value".
                 let mut ev = event(kind::PRIVACY, account);
@@ -1101,6 +1132,60 @@ impl Core {
 
     fn cancel_transfer(&self, chat: &str, id: &str) {
         self.command(Command::CancelTransfer { chat: chat.to_owned(), id: id.to_owned() });
+    }
+
+    fn schedule_message(
+        &self,
+        chat: &str,
+        at: i64,
+        text: &str,
+        reply_to: &str,
+        mentions: Vec<String>,
+        files: Vec<OutgoingMediaDto>,
+    ) {
+        let files = files
+            .into_iter()
+            .map(|m| account::OutgoingMedia {
+                chat: chat.to_owned(),
+                kind: m.kind,
+                bytes: m.bytes,
+                file_name: m.file_name,
+                mime: m.mime,
+                width: m.width,
+                height: m.height,
+                thumbnail: m.thumbnail,
+                duration_secs: m.duration_secs,
+                waveform: Vec::new(),
+                album: None,
+                caption: m.caption,
+                reply_to: None,
+            })
+            .collect();
+        self.command(Command::Schedule {
+            chat: chat.to_owned(),
+            at,
+            text: text.to_owned(),
+            reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+            mentions: mentions.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(),
+            files,
+        });
+    }
+
+    fn scheduled(&self, chat: &str) -> anyhow::Result<Vec<ffi::ScheduledDto>> {
+        self.with_reader(|r| {
+            Ok(r.scheduled(chat)?
+                .into_iter()
+                .map(|(sid, at, text, kind, files)| ffi::ScheduledDto { sid, at, text, kind, files })
+                .collect())
+        })
+    }
+
+    fn cancel_scheduled(&self, sid: i64) {
+        self.command(Command::CancelScheduled(sid));
+    }
+
+    fn send_scheduled_now(&self, sid: i64) {
+        self.command(Command::SendScheduledNow(sid));
     }
 
     fn send_album(&self, chat: &str, items: Vec<OutgoingMediaDto>, reply_to: &str) {

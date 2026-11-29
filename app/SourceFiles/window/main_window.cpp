@@ -954,6 +954,10 @@ void MainWindow::setupShortcuts() {
 	add(QKeySequence(u"F1"_q), [=] { showShortcuts(); });
 }
 
+void MainWindow::debugSchedule(int which) {
+	_history->debugSchedule(which);
+}
+
 void MainWindow::debugSettingsClick(int y) {
 	if (_debugSettings) {
 		_debugSettings->debugClick(y);

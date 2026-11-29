@@ -483,6 +483,13 @@ historyAttach: IconButton(historySend) {
 }
 historyEmojiCircle: 20px;
 historyEmojiCircleLine: 1.5;
+historyScheduled: IconButton(historySend) {
+	width: 40px;
+	icon: icon {{ "chat/input_scheduled", historyComposeIconFg }};
+	iconOver: icon {{ "chat/input_scheduled", historyComposeIconFgOver }};
+	rippleAreaPosition: point(0px, 3px);
+}
+menuIconSchedule: icon {{ "chat/input_schedule", menuIconFg }};
 historyEmoji: IconButton(historySend) {
 	width: 40px;
 	icon: icon {{ "chat/input_smile_face", historyComposeIconFg }};

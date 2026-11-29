@@ -20,6 +20,7 @@ namespace History {
 struct SendFilesResult {
 	QString caption;
 	bool compress = true;
+	int64_t scheduleAt = 0; // unix seconds; 0: now
 };
 
 class SendFilesBox final : public Ui::RpWidget {
@@ -48,6 +49,8 @@ private:
 	object_ptr<Ui::InputField> _caption;
 	object_ptr<Ui::RoundButton> _send;
 	object_ptr<Ui::RoundButton> _cancel;
+	object_ptr<Ui::RoundButton> _schedule;
+	void confirmAt(int64_t at);
 	rpl::event_stream<SendFilesResult> _confirmed;
 };
 

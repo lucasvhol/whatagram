@@ -43,6 +43,8 @@ PRIVATE
     history/voice_recorder.h
     history/send_files_box.cpp
     history/send_files_box.h
+    history/schedule_box.cpp
+    history/schedule_box.h
     history/send_files.cpp
     history/send_files.h
     history/emoji_panel.cpp

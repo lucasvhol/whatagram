@@ -104,6 +104,8 @@ pub enum Event {
     Call { id: String, peer: String, state: String, video: bool, muted: bool, since: i64, reason: String, media: CallVideo },
     /// A picture of the peer's video waits (`Account::video().take_remote()`).
     CallVideoFrame,
+    /// A chat's scheduled messages changed.
+    ScheduledChanged { chat: String },
     /// A media download moved on: `done` of `total` bytes. `done < 0`: it
     /// ended without the file (cancelled or failed).
     MediaProgress { chat: String, id: String, done: i64, total: i64 },
@@ -225,6 +227,18 @@ pub enum Command {
     /// `unavailable`, so the phone keeps notifying the user (the server
     /// treats an available device as the one being read).
     SetActive(bool),
+    /// Queue a message to send at `at` (zapfastX's scheduled messages):
+    /// the text alone, or files with it as the first one's caption.
+    Schedule {
+        chat: String,
+        at: i64,
+        text: String,
+        reply_to: Option<String>,
+        mentions: Vec<(String, String)>,
+        files: Vec<OutgoingMedia>,
+    },
+    CancelScheduled(i64),
+    SendScheduledNow(i64),
     /// Messages others delete for everyone (zapfastX): 0 removed, 1 kept
     /// and marked deleted, 2 kept but covered (the chat list hides them).
     SetKeepDeleted(u8),
@@ -327,6 +341,8 @@ enum Input {
     CallFailed(String),
     /// The call's phase moved on (Debug name of the engine's phase).
     CallPhase { id: String, phase: String },
+    /// Time to send scheduled messages that came due.
+    ScheduledTick,
     /// The peer's video changed (`token`: they ask us to switch to video).
     PeerVideo { id: String, on: bool, token: Option<whatsapp_rust::voip::VideoUpgradeToken>, ended: bool },
     /// Turning our camera on or off failed.
@@ -1167,6 +1183,7 @@ impl Worker {
                     self.end_call_state("failed", &reason);
                 }
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
+                Input::ScheduledTick => self.send_due_scheduled(),
                 Input::PeerVideo { id, on, token, ended } => {
                     if let Some(call) = self.call.as_mut().filter(|c| c.id == id) {
                         if token.is_some() {
@@ -1396,6 +1413,9 @@ impl Worker {
                 if gap > SUSPEND_GAP && tx.send(Input::Resumed).is_err() {
                     break;
                 }
+                if tx.send(Input::ScheduledTick).is_err() {
+                    break;
+                }
                 since_purge += gap;
                 if since_purge >= PURGE_EVERY {
                     since_purge = Duration::ZERO;
@@ -1405,6 +1425,77 @@ impl Worker {
                 }
             }
         });
+    }
+
+    /// Sends the scheduled messages that came due (while connected; one
+    /// that came due while Telezap was closed goes once it is back).
+    fn send_due_scheduled(&mut self) {
+        if !self.connected {
+            return;
+        }
+        let due = match self.store.batch(|b| b.due_scheduled(now_secs())) {
+            Ok(due) => due,
+            Err(e) => {
+                log::warn!("reading scheduled messages failed: {e:#}");
+                return;
+            }
+        };
+        for sid in due {
+            match self.store.batch(|b| b.take_scheduled(sid)) {
+                Ok(Some(entry)) => {
+                    let chat = entry.chat.clone();
+                    self.send_scheduled(entry);
+                    self.emit(Event::ScheduledChanged { chat });
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("taking a scheduled message failed: {e:#}"),
+            }
+        }
+    }
+
+    /// Sends a scheduled message as the composer would have.
+    fn send_scheduled(&mut self, entry: crate::store::Scheduled) {
+        let chat = entry.chat.clone();
+        let command = if entry.files.is_empty() {
+            Command::SendText {
+                chat: chat.clone(),
+                text: entry.text,
+                reply_to: entry.reply_to,
+                mentions: entry.mentions,
+                preview: None,
+            }
+        } else {
+            let mut items: Vec<OutgoingMedia> = entry
+                .files
+                .into_iter()
+                .map(|(meta, bytes, thumbnail)| OutgoingMedia {
+                    chat: chat.clone(),
+                    kind: meta.kind,
+                    bytes,
+                    file_name: meta.file_name,
+                    mime: meta.mime,
+                    width: meta.width,
+                    height: meta.height,
+                    thumbnail,
+                    duration_secs: meta.duration_secs,
+                    waveform: Vec::new(),
+                    album: None,
+                    caption: meta.caption,
+                    reply_to: None,
+                })
+                .collect();
+            if items.len() == 1 {
+                let mut one = items.remove(0);
+                one.reply_to = entry.reply_to;
+                Command::SendMedia(Box::new(one))
+            } else {
+                Command::SendAlbum { chat: chat.clone(), items, reply_to: entry.reply_to }
+            }
+        };
+        if let Err(e) = self.command(command) {
+            log::warn!("sending a scheduled message failed: {e:#}");
+            self.emit(Event::Error("A scheduled message could not be sent.".into()));
+        }
     }
 
     /// Deletes disappearing messages whose time is up and tells the UI.
@@ -3604,6 +3695,50 @@ impl Worker {
             Command::SetKeepDeleted(mode) => {
                 self.store.batch(|b| b.set_meta("keep_revoked", &mode.min(2).to_string()))?;
                 self.emit(Event::ChatsChanged);
+            }
+            Command::Schedule { chat, at, text, reply_to, mentions, files } => {
+                let entry = crate::store::Scheduled {
+                    sid: 0,
+                    chat: chat.clone(),
+                    at,
+                    text,
+                    reply_to,
+                    mentions,
+                    files: files
+                        .into_iter()
+                        .map(|m| {
+                            (
+                                crate::store::ScheduledFile {
+                                    kind: m.kind,
+                                    file_name: m.file_name,
+                                    mime: m.mime,
+                                    width: m.width,
+                                    height: m.height,
+                                    duration_secs: m.duration_secs,
+                                    caption: m.caption,
+                                },
+                                m.bytes,
+                                m.thumbnail,
+                            )
+                        })
+                        .collect(),
+                };
+                self.store.batch(|b| b.add_scheduled(&entry))?;
+                self.emit(Event::ScheduledChanged { chat });
+                // Already due (a time in the past): at once.
+                self.send_due_scheduled();
+            }
+            Command::CancelScheduled(sid) => {
+                if let Some(entry) = self.store.batch(|b| b.take_scheduled(sid))? {
+                    self.emit(Event::ScheduledChanged { chat: entry.chat });
+                }
+            }
+            Command::SendScheduledNow(sid) => {
+                if let Some(entry) = self.store.batch(|b| b.take_scheduled(sid))? {
+                    let chat = entry.chat.clone();
+                    self.send_scheduled(entry);
+                    self.emit(Event::ScheduledChanged { chat });
+                }
             }
             Command::SetActive(active) => {
                 if self.active != active {

@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -279,6 +279,25 @@ CREATE TABLE IF NOT EXISTS favorite_stickers (
 );
 -- Favorite stickers whose file is gone from the server (v19): hidden and
 -- not fetched again until a chat brings the same file.
+-- Messages to send later (v21, zapfastX's scheduled messages): the text,
+-- and the files' details as JSON with their bytes in scheduled_files.
+CREATE TABLE IF NOT EXISTS scheduled (
+    sid      INTEGER PRIMARY KEY,
+    chat     TEXT NOT NULL,
+    at       INTEGER NOT NULL,
+    text     TEXT NOT NULL,
+    reply_to TEXT,
+    mentions TEXT NOT NULL DEFAULT '[]',
+    files    TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS scheduled_at ON scheduled(at);
+CREATE TABLE IF NOT EXISTS scheduled_files (
+    sid       INTEGER NOT NULL,
+    idx       INTEGER NOT NULL,
+    bytes     BLOB NOT NULL,
+    thumbnail BLOB,
+    PRIMARY KEY (sid, idx)
+);
 -- Earlier texts of edited messages (v20), as zapfastX keeps them.
 CREATE TABLE IF NOT EXISTS edit_history (
     chat TEXT NOT NULL,
@@ -1154,6 +1173,80 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// Queues a message to send at `at` (unix seconds); returns its id.
+    pub fn add_scheduled(&self, entry: &Scheduled) -> Result<i64> {
+        let files: Vec<&ScheduledFile> = entry.files.iter().map(|(meta, _, _)| meta).collect();
+        self.tx
+            .prepare_cached(
+                "INSERT INTO scheduled (chat, at, text, reply_to, mentions, files)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(params![
+                entry.chat,
+                entry.at,
+                entry.text,
+                entry.reply_to,
+                serde_json::to_string(&entry.mentions)?,
+                serde_json::to_string(&files)?,
+            ])?;
+        let sid = self.tx.last_insert_rowid();
+        for (idx, (_, bytes, thumbnail)) in entry.files.iter().enumerate() {
+            self.tx
+                .prepare_cached("INSERT INTO scheduled_files (sid, idx, bytes, thumbnail) VALUES (?1, ?2, ?3, ?4)")?
+                .execute(params![sid, idx as i64, bytes, thumbnail])?;
+        }
+        Ok(sid)
+    }
+
+    /// Takes a queued message out (to send it, or cancelled).
+    pub fn take_scheduled(&self, sid: i64) -> Result<Option<Scheduled>> {
+        let row = self
+            .tx
+            .prepare_cached("SELECT chat, at, text, reply_to, mentions, files FROM scheduled WHERE sid = ?1")?
+            .query_row([sid], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .optional()?;
+        let Some((chat, at, text, reply_to, mentions, files)) = row else { return Ok(None) };
+        let metas: Vec<ScheduledFile> = serde_json::from_str(&files).unwrap_or_default();
+        let mut entry = Scheduled {
+            sid,
+            chat,
+            at,
+            text,
+            reply_to,
+            mentions: serde_json::from_str(&mentions).unwrap_or_default(),
+            files: Vec::new(),
+        };
+        for (idx, meta) in metas.into_iter().enumerate() {
+            let data: Option<(Vec<u8>, Option<Vec<u8>>)> = self
+                .tx
+                .prepare_cached("SELECT bytes, thumbnail FROM scheduled_files WHERE sid = ?1 AND idx = ?2")?
+                .query_row(params![sid, idx as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            if let Some((bytes, thumbnail)) = data {
+                entry.files.push((meta, bytes, thumbnail.unwrap_or_default()));
+            }
+        }
+        self.tx.execute("DELETE FROM scheduled WHERE sid = ?1", [sid])?;
+        self.tx.execute("DELETE FROM scheduled_files WHERE sid = ?1", [sid])?;
+        Ok(Some(entry))
+    }
+
+    /// Queued messages whose time has come.
+    pub fn due_scheduled(&self, now: i64) -> Result<Vec<i64>> {
+        let mut stmt = self.tx.prepare_cached("SELECT sid FROM scheduled WHERE at <= ?1 ORDER BY at, sid")?;
+        let rows = stmt.query_map([now], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn set_sticker_unavailable(&self, hash: &str) -> Result<()> {
         self.tx.execute("INSERT OR IGNORE INTO unavailable_stickers (hash) VALUES (?1)", [hash])?;
         Ok(())
@@ -1806,6 +1899,36 @@ impl Batch<'_> {
     }
 }
 
+/// A file of a scheduled message (its bytes are stored apart).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ScheduledFile {
+    pub kind: i64,
+    pub file_name: String,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub duration_secs: u32,
+    pub caption: String,
+}
+
+/// A message to send later.
+#[derive(Debug, Clone, Default)]
+pub struct Scheduled {
+    pub sid: i64,
+    pub chat: String,
+    pub at: i64,
+    pub text: String,
+    pub reply_to: Option<String>,
+    /// (text as typed, JID)
+    pub mentions: Vec<(String, String)>,
+    /// (details, bytes, thumbnail)
+    pub files: Vec<(ScheduledFile, Vec<u8>, Vec<u8>)>,
+}
+
+/// A queued message as listed: (id, when, text, first file's kind or -1,
+/// number of files).
+pub type ScheduledRow = (i64, i64, String, i64, i64);
+
 /// Read-only view for the UI. Cheap to open; open several.
 pub struct Reader {
     conn: Connection,
@@ -1894,6 +2017,25 @@ fn shared_filter(category: usize) -> (&'static str, (i64, i64)) {
 }
 
 impl Reader {
+    /// A chat's queued messages, soonest first.
+    pub fn scheduled(&self, chat: &str) -> Result<Vec<ScheduledRow>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT sid, at, text, files FROM scheduled WHERE chat = ?1 ORDER BY at, sid")?;
+        let rows = stmt.query_map([chat], |r| {
+            let files: String = r.get(3)?;
+            let metas: Vec<ScheduledFile> = serde_json::from_str(&files).unwrap_or_default();
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                metas.first().map_or(-1, |m| m.kind),
+                metas.len() as i64,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// A message's earlier texts, oldest first: (when replaced, text).
     pub fn edit_history(&self, chat: &str, id: &str) -> Result<Vec<(i64, String)>> {
         let mut stmt = self
@@ -3508,6 +3650,32 @@ mod tests {
         let kept = rows.iter().find(|m| m.id == "3").unwrap();
         assert_eq!(kept.text.as_deref(), Some("kept"));
         assert!(kept.deleted);
+    }
+
+
+    #[test]
+    fn scheduled_messages_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        let mut store = Store::open(&path, &key(6)).unwrap();
+        let entry = Scheduled {
+            chat: "c".into(),
+            at: 100,
+            text: "later".into(),
+            mentions: vec![("@A".into(), "a@s.whatsapp.net".into())],
+            files: vec![(ScheduledFile { kind: 1, caption: "pic".into(), ..Default::default() }, vec![1, 2, 3], vec![9])],
+            ..Default::default()
+        };
+        let sid = store.batch(|b| b.add_scheduled(&entry)).unwrap();
+        let reader = Reader::open(&path, &key(6)).unwrap();
+        assert_eq!(reader.scheduled("c").unwrap(), vec![(sid, 100, "later".to_owned(), 1, 1)]);
+        assert!(store.batch(|b| b.due_scheduled(99)).unwrap().is_empty());
+        assert_eq!(store.batch(|b| b.due_scheduled(100)).unwrap(), vec![sid]);
+        let taken = store.batch(|b| b.take_scheduled(sid)).unwrap().unwrap();
+        assert_eq!(taken.mentions, entry.mentions);
+        assert_eq!(taken.files[0].1, vec![1, 2, 3]);
+        assert_eq!(taken.files[0].0.caption, "pic");
+        assert!(reader.scheduled("c").unwrap().is_empty());
     }
 
 }

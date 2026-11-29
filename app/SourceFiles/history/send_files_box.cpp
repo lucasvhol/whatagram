@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/send_files_box.h"
 
+#include "history/schedule_box.h"
+#include "ui/qt_object_factory.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
@@ -32,7 +34,8 @@ SendFilesBox::SendFilesBox(
 	Ui::InputField::Mode::MultiLine,
 	rpl::single(u"Add a caption..."_q))
 , _send(this, rpl::single(u"Send"_q), st::defaultActiveButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultLightButton) {
+, _cancel(this, rpl::single(u"Cancel"_q), st::defaultLightButton)
+, _schedule(this, rpl::single(u"Schedule"_q), st::defaultLightButton) {
 	const auto images = ranges::count_if(_files, [](const PendingFile &f) {
 		return f.isImage() || f.isVideo();
 	});
@@ -67,6 +70,9 @@ SendFilesBox::SendFilesBox(
 	}, lifetime());
 	_send->setClickedCallback([=] { confirm(); });
 	_cancel->setClickedCallback([=] { close(); });
+	_schedule->setClickedCallback([=] {
+		Ui::CreateChild<ScheduleBox>(parentWidget(), [=](int64_t at) { confirmAt(at); });
+	});
 
 	setGeometry(parent->rect());
 	show();
@@ -136,6 +142,7 @@ void SendFilesBox::resizeEvent(QResizeEvent *e) {
 	y += _caption->height() + padding.bottom();
 	_send->moveToLeft(panel.right() + 1 - padding.right() - _send->width(), y);
 	_cancel->moveToLeft(_send->x() - st::sendFilesButtonSkip - _cancel->width(), y);
+	_schedule->moveToLeft(panel.x() + padding.left(), y);
 }
 
 void SendFilesBox::paintEvent(QPaintEvent *e) {
@@ -224,9 +231,14 @@ void SendFilesBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void SendFilesBox::confirm() {
+	confirmAt(0);
+}
+
+void SendFilesBox::confirmAt(int64_t at) {
 	_confirmed.fire({
 		.caption = _caption->getLastText().trimmed(),
 		.compress = !_compress || _compress->checked(),
+		.scheduleAt = at,
 	});
 	close();
 }

@@ -292,6 +292,10 @@ int main(int argc, char *argv[]) {
 		const auto y = args[i + 1].toInt();
 		QTimer::singleShot(2300, &window, [&window, y] { window.debugSettingsClick(y); });
 	}
+	if (const auto i = args.indexOf(u"--schedule"_q); i >= 0 && i + 1 < args.size()) {
+		const auto which = args[i + 1].toInt();
+		QTimer::singleShot(1700, &window, [&window, which] { window.debugSchedule(which); });
+	}
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showMainMenu(); });
 	}

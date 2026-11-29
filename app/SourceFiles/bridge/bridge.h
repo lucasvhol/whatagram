@@ -256,6 +256,15 @@ enum class MemberChange {
 	Demote,
 };
 
+// A message waiting to be sent later.
+struct ScheduledEntry {
+	int64_t sid = 0;
+	int64_t at = 0; // unix seconds
+	QString text;
+	int64_t kind = -1; // the first file's kind, -1 for a text
+	int64_t files = 0;
+};
+
 struct Profile {
 	QString jid;
 	QString name;
@@ -481,6 +490,20 @@ public:
 	void sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo = QString());
 	// Photos / videos sent together as one album.
 	void sendAlbum(const QString &chat, const std::vector<OutgoingMedia> &items, const QString &replyTo = QString());
+	// Scheduled messages (zapfastX): the text alone, or files with their
+	// captions; sent at `at` while connected, or once connected again.
+	void scheduleMessage(
+		const QString &chat,
+		int64_t at,
+		const QString &text,
+		const QString &replyTo,
+		const std::vector<std::pair<QString, QString>> &mentions,
+		const std::vector<OutgoingMedia> &files);
+	[[nodiscard]] std::vector<ScheduledEntry> scheduled(const QString &chat) const;
+	void cancelScheduled(int64_t sid);
+	void sendScheduledNow(int64_t sid);
+	// A chat whose scheduled messages changed.
+	[[nodiscard]] rpl::producer<QString> scheduledChanges() const;
 	[[nodiscard]] QByteArray mediaBytes(const QString &chat, const QString &id) const;
 	// A seekable device over the cached media, decrypted as it is read (for
 	// playing large videos without loading them); null if not cached.
@@ -522,6 +545,7 @@ private:
 	rpl::event_stream<CallState> _calls;
 	rpl::event_stream<> _stickersChanged;
 	rpl::event_stream<> _callVideoFrames;
+	rpl::event_stream<QString> _scheduledChanges;
 	rpl::event_stream<std::map<QString, QString>> _privacy;
 	rpl::event_stream<NumberCheck> _numberChecked;
 	rpl::event_stream<MediaProgress> _mediaProgress;

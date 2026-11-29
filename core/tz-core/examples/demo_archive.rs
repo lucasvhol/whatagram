@@ -366,6 +366,13 @@ print(bernoulli(n))```"),
                 b.revoke_message(alan, "AT_DELETED", alan, false)?;
                 b.set_meta("keep_revoked", "0")?;
             }
+            // A message waiting to go tomorrow (scheduled).
+            b.add_scheduled(&tz_core::store::Scheduled {
+                chat: people[0].0.into(),
+                at: now + 86_400,
+                text: "Happy birthday, Ada!".into(),
+                ..Default::default()
+            })?;
             // Calls kept in the chat.
             {
                 let alan = people[2].0;

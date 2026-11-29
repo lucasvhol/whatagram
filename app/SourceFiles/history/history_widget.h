@@ -115,7 +115,12 @@ private:
 	void checkLoadOlder();
 	void checkLoadNewer();
 	void loadAround(const QString &id);
-	void send();
+	// `scheduleAt`: unix seconds to send it then (0: now).
+	void send(int64_t scheduleAt = 0);
+public:
+	// Screenshots: the schedule box (0) or the scheduled list (1).
+	void debugSchedule(int which);
+private:
 	void composingChanged();
 	void markReadIfVisible();
 	[[nodiscard]] bool atBottom() const;
@@ -194,6 +199,14 @@ private:
 	object_ptr<Ui::InputField> _field;
 	object_ptr<Ui::IconButton> _sendButton;
 	object_ptr<Ui::IconButton> _emojiButton;
+	// tdesktop's clock beside the emoji button: this chat's scheduled
+	// messages (zapfastX).
+	object_ptr<Ui::IconButton> _scheduledButton;
+	bool _hasScheduled = false;
+	void refreshScheduled();
+	void showSendMenu();
+	void scheduleFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress, int64_t at);
+	base::unique_qptr<Ui::PopupMenu> _sendMenu;
 	object_ptr<Ui::IconButton> _infoButton;
 	object_ptr<Ui::IconButton> _searchButton;
 	object_ptr<Ui::IconButton> _callButton;
