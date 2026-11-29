@@ -84,6 +84,8 @@ public:
 	void debugSelectLast(int count);
 	void debugSelectText(const QString &id);
 	void debugStarred();
+	// "-": the Status list; a JID: that contact's statuses.
+	void debugStatus(const QString &sender);
 	void debugPollBox();
 	void debugChatSearch(const QString &query);
 	void debugFilter(int filter);

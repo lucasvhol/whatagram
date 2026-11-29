@@ -3000,15 +3000,15 @@ impl Worker {
             if let Some(alt) = &src.recipient_alt {
                 self.learn_pair(&src.chat, alt)?;
             }
-            if m.info.is_status_stanza || src.chat.server == Server::Broadcast && src.chat.user == "status" {
-                continue; // Status updates are not chats.
-            }
-            let chat = self.canonical(&src.chat);
+            // Statuses (stories): kept a day in a chat of their own, which
+            // the chat list leaves out; no unread count, no notification.
+            let is_status = m.info.is_status_stanza || src.chat.server == Server::Broadcast && src.chat.user == "status";
+            let chat = if is_status { store::STATUS_CHAT.to_owned() } else { self.canonical(&src.chat) };
             let from_me = src.is_from_me;
             let sender = if from_me { self.me() } else { self.canonical(&src.sender) };
             let id = m.info.id.to_string();
             let ts = m.info.timestamp.as_secs();
-            let kind = chat_kind_of(&src.chat);
+            let kind = if is_status { chat_kind::STATUS } else { chat_kind_of(&src.chat) };
             let push_name = (!from_me && !m.info.push_name.is_empty()).then(|| m.info.push_name.to_string());
             let classified = content::classify(&m.message);
             let expiration = content::expiration(&m.message);
@@ -3036,7 +3036,9 @@ impl Worker {
                             raw: Some(&raw),
                             ..Default::default()
                         }))?;
-                        if inserted && !from_me {
+                        if is_status {
+                            b.set_expiry(&chat, &id, ts + 86_400)?;
+                        } else if inserted && !from_me {
                             b.add_unread(&chat, 1)?;
                             notify = true;
                             if kind == content::kind::VOICE {
@@ -3046,7 +3048,7 @@ impl Worker {
                         if let Some(album) = &album {
                             b.set_album(&chat, &id, album)?;
                         }
-                        if expiration > 0 {
+                        if expiration > 0 && !is_status {
                             // The chat has disappearing messages on (WhatsApp
                             // Web infers the setting the same way).
                             b.set_expiry(&chat, &id, ts + expiration)?;

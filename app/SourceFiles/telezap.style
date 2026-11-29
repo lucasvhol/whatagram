@@ -483,6 +483,7 @@ menuIconAttachFile: icon {{ "menu/file", menuIconFg }};
 menuIconPoll: icon {{ "menu/create_poll", menuIconFg }};
 menuIconContact: icon {{ "menu/profile", menuIconFg }};
 menuIconInvite: icon {{ "menu/invite", menuIconFg }};
+menuIconStatus: icon {{ "menu/stories_posted", menuIconFg }};
 menuIconLocation: icon {{ "menu/payment_address", menuIconFg }};
 menuIconRetry: icon {{ "menu/send", menuIconFg }};
 menuIconCopy: icon {{ "menu/copy", menuIconFg }};

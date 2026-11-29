@@ -393,7 +393,12 @@ pub mod chat_kind {
     pub const GROUP: i64 = 1;
     pub const BROADCAST: i64 = 2;
     pub const NEWSLETTER: i64 = 3;
+    /// Contacts' statuses (stories), kept 24 hours; not in the chat list.
+    pub const STATUS: i64 = 4;
 }
+
+/// The chat statuses are stored in.
+pub const STATUS_CHAT: &str = "status@broadcast";
 
 /// Delivery state of a message we sent. Only ever moves forward.
 pub mod status {
@@ -2384,7 +2389,7 @@ impl Reader {
              LEFT JOIN messages m ON m.seq = (
                 SELECT seq FROM messages WHERE chat = ch.id ORDER BY ts DESC, seq DESC LIMIT 1)
              LEFT JOIN contacts mc ON mc.jid = m.sender
-             WHERE ch.archived = ?1
+             WHERE ch.archived = ?1 AND ch.kind != 4 AND ch.id != 'status@broadcast'
              -- A fresh draft lifts its chat, as in Telegram.
              ORDER BY ch.pinned DESC, max(ch.last_ts, coalesce(d.updated, 0)) DESC LIMIT ?3 OFFSET ?2",
         )?;
@@ -2634,6 +2639,7 @@ impl Reader {
              LEFT JOIN chats ch ON ch.id = m.chat
              LEFT JOIN contacts cc ON cc.jid = m.chat
              WHERE messages_fts MATCH ?1 AND m.revoked = 0 AND (?3 = '' OR m.chat = ?3)
+               AND m.chat != 'status@broadcast'
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?2",
         )?;
         let rows = stmt

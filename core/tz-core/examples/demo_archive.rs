@@ -563,6 +563,26 @@ print(bernoulli(n))```"),
                 b.set_album(grace, &id, "GH_ALBUM")?;
             }
         }
+        // Statuses (stories) from the last day.
+        {
+            use tz_core::store::chat_kind;
+            let status_chat = tz_core::store::STATUS_CHAT;
+            b.ensure_chat(status_chat, chat_kind::STATUS)?;
+            for (i, (sender, text)) in [
+                (people[0].0, "Finished the notes on the Analytical Engine"),
+                (people[0].0, "The engine might act upon other things besides number."),
+                (people[2].0, "Can machines think?"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = format!("ST{i}");
+                b.upsert_message(&NewMessage {
+                    chat: status_chat, id: &id, sender, from_me: false, ts: now - 3600 * (3 - i as i64),
+                    kind: kind::TEXT, text: Some(text), status: status::NONE, raw: None, ..Default::default()
+                })?;
+            }
+        }
         // An archived chat with unread messages, and a muted one.
         b.set_archived(people[6].0, true)?;
         b.add_unread(people[6].0, 1)?;

@@ -22,6 +22,7 @@
 #include "window/background.h"
 #include "window/theme.h"
 #include "window/starred_box.h"
+#include "window/status_box.h"
 #include "window/poll_box.h"
 #include "window/confirm_box.h"
 #include "window/group_boxes.h"
@@ -913,6 +914,7 @@ void MainWindow::showMainMenu() {
 		{ u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } },
 		{ u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } },
 		{ u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } },
+		{ u"Status"_q, &st::menuIconStatus, [=] { Ui::CreateChild<StatusBox>(this, _core); } },
 		{ u"Join Group by Link"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } },
 		{ u"Starred Messages"_q, &st::menuIconStar, [=] {
 			const auto box = Ui::CreateChild<StarredBox>(this, _core);
@@ -1293,6 +1295,14 @@ void MainWindow::debugChatSearch(const QString &query) {
 
 void MainWindow::debugPollBox() {
 	Ui::CreateChild<PollBox>(this);
+}
+
+void MainWindow::debugStatus(const QString &sender) {
+	if (sender == u"-"_q) {
+		Ui::CreateChild<StatusBox>(this, _core);
+	} else {
+		Ui::CreateChild<StatusViewer>(this, _core, sender);
+	}
 }
 
 void MainWindow::debugStarred() {
