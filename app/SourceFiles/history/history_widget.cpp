@@ -1519,6 +1519,7 @@ void Widget::businessButtonClicked(const QString &id, int index) {
 		_menu->popup(QCursor::pos());
 	} break;
 	case Kind::Reply:
+	case Kind::Join:
 		_core->buttonReply(_chat, id, index);
 		break;
 	case Kind::List: {

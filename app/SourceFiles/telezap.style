@@ -260,6 +260,8 @@ msgBotButtonReplyIn: icon {{ "menu/reply", msgInReplyBarColor }};
 msgBotButtonReplyOut: icon {{ "menu/reply", msgOutReplyBarColor }};
 msgBotButtonListIn: icon {{ "menu/bot_commands", msgInReplyBarColor }};
 msgBotButtonListOut: icon {{ "menu/bot_commands", msgOutReplyBarColor }};
+msgBotButtonJoinIn: icon {{ "menu/invite", msgInReplyBarColor }};
+msgBotButtonJoinOut: icon {{ "menu/invite", msgOutReplyBarColor }};
 // tdesktop historyUnreadBar.
 historyUnreadBarHeight: 32px;
 historyUnreadBarMargin: 8px;

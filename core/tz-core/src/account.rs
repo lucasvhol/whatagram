@@ -511,6 +511,8 @@ pub enum GroupOp {
     Leave,
     /// A chat.whatsapp.com link or its code; `chat` is ignored.
     Join(String),
+    /// A group invite message's invitation (from `admin`); `chat` is ignored.
+    JoinInvite { group: String, code: String, expiration: i64, admin: String },
     /// A square JPEG; empty removes the photo.
     Photo(Vec<u8>),
 }
@@ -3246,6 +3248,10 @@ impl Worker {
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 let info = self.store.message_info(&chat, &target)?.ok_or_else(|| anyhow!("message not found"))?;
                 let raw = info.raw.clone().ok_or_else(|| anyhow!("message has no content"))?;
+                if let Some((group, code, expiration)) = content::group_invite(&raw) {
+                    let admin = info.sender.clone();
+                    return self.group_command(chat, GroupOp::JoinInvite { group, code, expiration, admin });
+                }
                 let mut context = wa::ContextInfo::default();
                 context.stanza_id = Some(target.clone());
                 context.participant = Some(info.sender.clone());
@@ -4607,6 +4613,23 @@ async fn run_group_op(
                 Err(e) => fail(chat, "create the group", e.to_string()),
             }
         }
+        GroupOp::JoinInvite { group, code, expiration, admin } => {
+            let (Ok(group_jid), Ok(admin_jid)) = (group.parse::<Jid>(), admin.parse::<Jid>()) else {
+                return fail(chat, "join the group", "bad invitation".into());
+            };
+            match groups.join_with_invite_v4(group_jid, &code, expiration, admin_jid).await {
+                Ok(joined) => {
+                    let outcome = match &joined {
+                        whatsapp_rust::features::JoinGroupResult::Joined(_) => GroupOutcome::Joined,
+                        whatsapp_rust::features::JoinGroupResult::PendingApproval(_) => {
+                            GroupOutcome::Failed("Request sent. An admin must approve it.".into())
+                        }
+                    };
+                    (joined.group_jid().to_non_ad_string(), outcome)
+                }
+                Err(e) => fail(chat, "join the group", e.to_string()),
+            }
+        }
         GroupOp::Join(link) => match groups.join_with_invite_code(&link).await {
             Ok(joined) => {
                 let outcome = match &joined {
@@ -4715,7 +4738,7 @@ async fn run_group_op(
                             .collect();
                         GroupOutcome::Members { change, failed }
                     }
-                    GroupOp::Create { .. } | GroupOp::Join(_) => unreachable!(),
+                    GroupOp::Create { .. } | GroupOp::Join(_) | GroupOp::JoinInvite { .. } => unreachable!(),
                 })
             }
             .await;

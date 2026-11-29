@@ -204,6 +204,26 @@ pub fn card(raw: &[u8]) -> Option<Card> {
             ..Default::default()
         });
     }
+    if let Some(m) = base.contacts_array_message.as_option() {
+        // Several contacts: the first one's card, "and N others".
+        let first = m.contacts.first();
+        let name = first
+            .and_then(|c| non_empty(&c.display_name))
+            .or_else(|| non_empty(&m.display_name))
+            .unwrap_or_else(|| "Contacts".into());
+        let others = m.contacts.len().saturating_sub(1);
+        let phone = first.map(|c| vcard_phone(c.vcard.as_deref().unwrap_or_default())).unwrap_or_default();
+        return Some(Card {
+            title: match others {
+                0 => name,
+                1 => format!("{name} and 1 other contact"),
+                n => format!("{name} and {n} other contacts"),
+            },
+            subtitle: if phone.is_empty() { String::new() } else { format!("+{phone}") },
+            phone,
+            ..Default::default()
+        });
+    }
     None
 }
 
@@ -383,6 +403,12 @@ pub fn classify(message: &wa::Message) -> Classified {
     if let Some(m) = base.contact_message.as_option() {
         return Classified::Show { kind: kind::CONTACT, text: non_empty(&m.display_name) };
     }
+    if let Some(m) = base.contacts_array_message.as_option() {
+        let text = non_empty(&m.display_name)
+            .or_else(|| m.contacts.first().and_then(|c| non_empty(&c.display_name)))
+            .map(|name| if m.contacts.len() > 1 { format!("{name} +{}", m.contacts.len() - 1) } else { name });
+        return Classified::Show { kind: kind::CONTACT, text };
+    }
     if let Some(m) = base
         .poll_creation_message
         .as_option()
@@ -393,6 +419,12 @@ pub fn classify(message: &wa::Message) -> Classified {
     }
     if let Some(text) = business_text(base) {
         return Classified::Show { kind: kind::TEXT, text: Some(text) };
+    }
+    if let Some(text) = other_text(base) {
+        return Classified::Show { kind: kind::TEXT, text: Some(text) };
+    }
+    if is_hidden(base) {
+        return Classified::Ignore;
     }
     if base.sender_key_distribution_message.as_option().is_some()
         || base.message_context_info.as_option().is_some() && is_effectively_empty(base)
@@ -416,6 +448,8 @@ pub mod button_kind {
     pub const LIST: i32 = 4;
     /// Something only the phone does (a catalog, a payment, a form).
     pub const PHONE: i32 = 5;
+    /// Joins the group a group invite message invites to.
+    pub const JOIN: i32 = 6;
 }
 
 /// A business message's button, drawn under its text.
@@ -521,6 +555,12 @@ fn buttons_of(base: &wa::Message) -> Vec<Button> {
                 b.button_id.as_ref(),
             );
         }
+    } else if base.group_invite_message.as_option().is_some() {
+        push(Some(&"Join group".to_owned()), button_kind::JOIN, None, None);
+    } else if let Some(m) = base.event_message.as_option().filter(|m| m.is_canceled != Some(true) && m.join_link.as_deref().is_some_and(|l| !l.trim().is_empty())) {
+        push(Some(&"Join call".to_owned()), button_kind::URL, m.join_link.as_ref(), None);
+    } else if let Some(m) = base.event_invite_message.as_option().filter(|m| m.is_canceled != Some(true) && m.call_link.as_deref().is_some_and(|l| !l.trim().is_empty())) {
+        push(Some(&"Join call".to_owned()), button_kind::URL, m.call_link.as_ref(), None);
     } else if let Some(m) = base.list_message.as_option() {
         let fallback = "Options".to_owned();
         push(m.button_text.as_ref().filter(|t| !t.trim().is_empty()).or(Some(&fallback)), button_kind::LIST, None, None);
@@ -662,6 +702,14 @@ fn interactive_response(text: &str, name: &str, id: &str, context: wa::ContextIn
     reply
 }
 
+/// A stored group invite message's group, code and expiry (unix seconds).
+pub fn group_invite(raw: &[u8]) -> Option<(String, String, i64)> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    let message = wa::Message::decode_from_slice(raw).ok()?;
+    let m = message.get_base_message().group_invite_message.as_option()?;
+    Some((m.group_jid.clone()?, m.invite_code.clone()?, m.invite_expiration.unwrap_or(0)))
+}
+
 /// Whether a message is a business message with buttons.
 pub fn is_business(base: &wa::Message) -> bool {
     base.template_message.as_option().is_some()
@@ -708,6 +756,10 @@ fn business_text(base: &wa::Message) -> Option<String> {
         add(m.title.as_ref());
         add(m.description.as_ref());
         add(m.footer_text.as_ref());
+    } else if let Some(m) = base.group_invite_message.as_option() {
+        let name = trimmed(m.group_name.as_ref()).unwrap_or_else(|| "a group".into());
+        add(Some(&format!("Invitation to join *{name}*")));
+        add(m.caption.as_ref());
     } else if let Some(m) = base.template_button_reply_message.as_option() {
         add(m.selected_display_text.as_ref());
     } else if let Some(m) = base.buttons_response_message.as_option() {
@@ -727,6 +779,121 @@ fn business_text(base: &wa::Message) -> Option<String> {
         lines = buttons_of(base).into_iter().map(|b| b.label).collect();
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// A moment as WhatsApp shows it in a message, in local time
+/// ("Sat, Nov 29 at 14:00").
+fn when(secs: i64) -> Option<String> {
+    let at = time::OffsetDateTime::from_unix_timestamp(secs).ok()?;
+    let at = match time::UtcOffset::current_local_offset() {
+        Ok(offset) => at.to_offset(offset),
+        Err(_) => at,
+    };
+    let format = time::macros::format_description!("[weekday repr:short], [month repr:short] [day padding:none] at [hour]:[minute]");
+    at.format(&format).ok()
+}
+
+/// An amount in thousandths (WhatsApp's `amount1000`) with its currency.
+fn money(amount1000: i64, currency: Option<&String>) -> String {
+    let currency = currency.map(String::as_str).unwrap_or_default();
+    format!("{currency} {:.2}", amount1000 as f64 / 1000.).trim().to_owned()
+}
+
+/// Messages shown as text with what WhatsApp shows of them (events,
+/// products, orders, payments, scheduled calls, sticker packs, poll
+/// results, channel admin invitations). None for other kinds.
+fn other_text(base: &wa::Message) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut add = |text: Option<String>| {
+        if let Some(t) = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) {
+            lines.push(t);
+        }
+    };
+    if let Some(m) = base.event_message.as_option() {
+        let name = trimmed(m.name.as_ref()).unwrap_or_else(|| "Event".into());
+        add(Some(if m.is_canceled == Some(true) { format!("\u{1F4C5} ~{name}~ (canceled)") } else { format!("\u{1F4C5} *{name}*") }));
+        add(m.start_time.and_then(when));
+        add(m.location.as_option().and_then(|l| trimmed(l.name.as_ref()).or_else(|| trimmed(l.address.as_ref()))).map(|l| format!("\u{1F4CD} {l}")));
+        add(m.description.clone());
+    } else if let Some(m) = base.event_invite_message.as_option() {
+        let name = trimmed(m.event_title.as_ref()).unwrap_or_else(|| "Event".into());
+        add(Some(format!("\u{1F4C5} *{name}*")));
+        add(m.start_time.and_then(when));
+        add(m.location_name.clone().map(|l| format!("\u{1F4CD} {l}")));
+        add(m.caption.clone());
+    } else if let Some(m) = base.scheduled_call_creation_message.as_option() {
+        let title = trimmed(m.title.as_ref()).unwrap_or_else(|| "Call".into());
+        add(Some(format!("\u{1F4DE} Scheduled call: *{title}*")));
+        add(m.scheduled_timestamp_ms.and_then(|ms| when(ms / 1000)));
+    } else if let Some(m) = base.product_message.as_option() {
+        if let Some(p) = m.product.as_option() {
+            add(p.title.clone().map(|t| format!("\u{1F6CD} *{t}*")));
+            add(p.price_amount1000.map(|a| money(a, p.currency_code.as_ref())));
+            add(p.description.clone());
+            add(p.url.clone());
+        }
+        add(m.body.clone());
+    } else if let Some(m) = base.order_message.as_option() {
+        let items = m.item_count.unwrap_or(0);
+        add(Some(format!(
+            "\u{1F6D2} *{}* ({items} item{})",
+            trimmed(m.order_title.as_ref()).unwrap_or_else(|| "Order".into()),
+            if items == 1 { "" } else { "s" }
+        )));
+        add(m.total_amount1000.map(|a| money(a, m.total_currency_code.as_ref())));
+        add(m.message.clone());
+    } else if let Some(m) = base.request_payment_message.as_option() {
+        add(Some(format!("\u{1F4B8} Payment request: {}", money(m.amount1000.unwrap_or(0) as i64, m.currency_code_iso4217.as_ref()))));
+        add(m.note_message.as_option().and_then(|n| n.text_content().map(str::to_owned)));
+        add(Some("Open it on your phone to pay.".into()));
+    } else if let Some(m) = base.send_payment_message.as_option() {
+        add(Some("\u{1F4B8} Payment".into()));
+        add(m.note_message.as_option().and_then(|n| n.text_content().map(str::to_owned)));
+    } else if base.decline_payment_request_message.as_option().is_some() {
+        add(Some("\u{1F4B8} Payment request declined".into()));
+    } else if base.cancel_payment_request_message.as_option().is_some() {
+        add(Some("\u{1F4B8} Payment request canceled".into()));
+    } else if base.payment_invite_message.as_option().is_some() {
+        add(Some("\u{1F4B8} Invitation to set up payments (open it on your phone)".into()));
+    } else if let Some(m) = base.invoice_message.as_option() {
+        add(Some("\u{1F9FE} Invoice".into()));
+        add(m.note.clone());
+    } else if base.request_phone_number_message.as_option().is_some() {
+        add(Some("Asked for your phone number (share it from your phone)".into()));
+    } else if let Some(m) = base.sticker_pack_message.as_option() {
+        let name = trimmed(m.name.as_ref()).unwrap_or_else(|| "Sticker pack".into());
+        add(Some(format!("Sticker pack: *{name}* ({} stickers)", m.stickers.len())));
+        add(m.publisher.clone());
+        add(m.caption.clone());
+    } else if let Some(m) = base.poll_result_snapshot_message.as_option().or(base.poll_result_snapshot_message_v3.as_option()) {
+        add(Some(format!("\u{1F4CA} Poll results: *{}*", m.name.clone().unwrap_or_default())));
+        for vote in &m.poll_votes {
+            let count = vote.option_vote_count.unwrap_or(0);
+            add(Some(format!("{}: {count} vote{}", vote.option_name.clone().unwrap_or_default(), if count == 1 { "" } else { "s" })));
+        }
+    } else if let Some(m) = base.newsletter_admin_invite_message.as_option() {
+        let name = trimmed(m.newsletter_name.as_ref()).unwrap_or_else(|| "a channel".into());
+        add(Some(format!("Invitation to be an admin of *{name}* (accept it on your phone)")));
+        add(m.caption.clone());
+    } else {
+        return None;
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Not messages to show: event answers, comments, history bundles, key
+/// and secret distribution, placeholders for messages still on the way.
+fn is_hidden(base: &wa::Message) -> bool {
+    base.enc_event_response_message.as_option().is_some()
+        || base.enc_comment_message.as_option().is_some()
+        || base.comment_message.as_option().is_some()
+        || base.message_history_bundle.as_option().is_some()
+        || base.message_history_notice.as_option().is_some()
+        || base.root_secret_distribute_message.as_option().is_some()
+        || base.secret_encrypted_message.as_option().is_some()
+        || base.keep_in_chat_message.as_option().is_some()
+        || base.call_log_messsage.as_option().is_some()
+        || base.split_payment_update_message.as_option().is_some()
 }
 
 /// What a message quotes (`ContextInfo` of a reply).
@@ -875,6 +1042,42 @@ It is on its way.".into())
         let (reply, text) = button_reply(&raw, 0, Some(0), wa::ContextInfo::default()).unwrap();
         assert_eq!(text, "Pizza");
         assert!(reply.list_response_message.as_option().is_some());
+    }
+
+    #[test]
+    fn invitations_events_and_contact_lists_show() {
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let mut invite = wa::message::GroupInviteMessage::default();
+        invite.group_jid = Some("123@g.us".into());
+        invite.invite_code = Some("abc".into());
+        invite.group_name = Some("Chess club".into());
+        let mut m = wa::Message::default();
+        m.group_invite_message = invite.into();
+        assert_eq!(classify(&m), Classified::Show { kind: kind::TEXT, text: Some("Invitation to join *Chess club*".into()) });
+        let raw = m.encode_to_vec();
+        assert_eq!(buttons(&raw)[0].kind, button_kind::JOIN);
+        assert_eq!(group_invite(&raw), Some(("123@g.us".into(), "abc".into(), 0)));
+
+        let mut event = wa::message::EventMessage::default();
+        event.name = Some("Launch".into());
+        event.join_link = Some("https://call.whatsapp.com/video/x".into());
+        let mut m = wa::Message::default();
+        m.event_message = event.into();
+        assert_eq!(classify(&m), Classified::Show { kind: kind::TEXT, text: Some("\u{1F4C5} *Launch*".into()) });
+        assert_eq!(buttons_of(&m)[0].target, "https://call.whatsapp.com/video/x");
+
+        let mut list = wa::message::ContactsArrayMessage::default();
+        for name in ["Ada", "Alan"] {
+            let mut c = wa::message::ContactMessage::default();
+            c.display_name = Some(name.into());
+            c.vcard = Some("BEGIN:VCARD\nTEL;waid=15550000001:+1\nEND:VCARD".into());
+            list.contacts.push(c);
+        }
+        let mut m = wa::Message::default();
+        m.contacts_array_message = list.into();
+        assert_eq!(classify(&m), Classified::Show { kind: kind::CONTACT, text: Some("Ada +1".into()) });
+        let card = card(&m.encode_to_vec()).unwrap();
+        assert_eq!((card.title.as_str(), card.phone.as_str()), ("Ada and 1 other contact", "15550000001"));
     }
 
     fn associated(kind: wa::message_association::AssociationType, parent: &str) -> wa::MessageContextInfo {

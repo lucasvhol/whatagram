@@ -467,6 +467,29 @@ print(bernoulli(n))```"),
                         kind: kind::TEXT, text: shown(&m).as_deref(), status: status::NONE,
                         raw: Some(&m.encode_to_vec()), ..Default::default()
                     })?;
+                    let mut invite = wa::message::GroupInviteMessage::default();
+                    invite.group_jid = Some("120363000000000009@g.us".into());
+                    invite.invite_code = Some("demo".into());
+                    invite.group_name = Some("Codebreakers".into());
+                    let mut m = wa::Message::default();
+                    m.group_invite_message = invite.into();
+                    b.upsert_message(&NewMessage {
+                        chat: alan, id: "AT_INVITE", sender: alan, from_me: false, ts: now - 173,
+                        kind: kind::TEXT, text: shown(&m).as_deref(), status: status::NONE,
+                        raw: Some(&m.encode_to_vec()), ..Default::default()
+                    })?;
+                    let mut event = wa::message::EventMessage::default();
+                    event.name = Some("Hut 8 reunion".into());
+                    event.description = Some("Bring your notes.".into());
+                    event.start_time = Some(now + 3 * 86_400);
+                    event.join_link = Some("https://call.whatsapp.com/video/demo".into());
+                    let mut m = wa::Message::default();
+                    m.event_message = event.into();
+                    b.upsert_message(&NewMessage {
+                        chat: alan, id: "AT_EVENT", sender: alan, from_me: false, ts: now - 172,
+                        kind: kind::TEXT, text: shown(&m).as_deref(), status: status::NONE,
+                        raw: Some(&m.encode_to_vec()), ..Default::default()
+                    })?;
                 }
             }
             // A poll in the group, with votes (ours on "Tuesday").
