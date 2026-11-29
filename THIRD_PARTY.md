@@ -1,6 +1,6 @@
 # Third-party components
 
-Telezap is GPL-3.0-or-later (see `LICENSE`). Components it includes or links:
+Whatagram (formerly Telezap) is GPL-3.0-or-later (see `LICENSE`). Components it includes or links:
 
 | Component | Where | License | How used |
 |---|---|---|---|
@@ -19,7 +19,18 @@ Telezap is GPL-3.0-or-later (see `LICENSE`). Components it includes or links:
 | SQLCipher (via rusqlite/libsqlite3-sys) | Cargo | BSD-3-Clause | Statically linked |
 | cxx | Cargo | MIT OR Apache-2.0 | Statically linked |
 | Corrosion | CMake FetchContent | MIT | Build tool |
+| OpenH264 (via the openh264 crate, built from source) | Cargo | BSD-2-Clause | Statically linked (video calls) |
+| cpal, ringbuf | Cargo | Apache-2.0 / MIT | Statically linked (call audio) |
+| Opus, Ogg | vcpkg | BSD-3-Clause | Statically linked (voice messages) |
+| Telegram Desktop's new-message sound and night theme colors | `third_party/Resources` | GPL-3.0-or-later | Bundled (see `PROVENANCE.md`) |
+| Pidgin's message and alert sounds | `third_party/Resources/sounds` | GPL (as Pidgin distributes them) | Bundled data files (see `PROVENANCE.md`) |
 
-ZapFast (https://github.com/crmne/zapfast, MIT) is used as a design reference. No
-ZapFast code has been copied yet. When it is, the file will carry ZapFast's MIT
-notice and an origin comment.
+ZapFast (https://github.com/crmne/zapfast, MIT) and zapfastX
+(https://github.com/Goodly58/zapfastX, MIT) are design references: Whatagram
+re-implements several of their features (scheduled messages, ghost mode,
+screen privacy, kept deletions, edit history, media cleanup, and others) in
+its own code. No ZapFast code is copied; were any to be, the file would carry
+ZapFast's MIT notice and an origin comment.
+
+The call audio capture and playback (`core/tz-core/src/calls.rs`) is adapted
+from whatsapp-rust's MIT-licensed `voip-cli` example.

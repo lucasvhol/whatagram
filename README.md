@@ -1,38 +1,131 @@
-# Telezap
+<p align="center">
+  <img src="app/Resources/whatagram.png" width="96" alt="Whatagram">
+</p>
 
-A native WhatsApp desktop client with Telegram Desktop's interface and feel.
-It has no Electron and no embedded browser.
+<h1 align="center">Whatagram</h1>
 
-- **UI:** C++20 with Qt 6 and Telegram Desktop's `lib_ui` toolkit (GPLv3).
-- **Core:** Rust, built on [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust).
-  It handles the protocol, an SQLCipher-encrypted local archive, and sync.
-- **Bridge:** `cxx` connects the two halves. Coarse commands go down, events come up, and a coalesced wake callback signals the UI.
+<p align="center">
+  WhatsApp on the desktop, with Telegram Desktop's look and feel.<br>
+  Native C++ and Rust: no Electron, no embedded browser.
+</p>
 
-Status: **M1 feasibility.** See [docs/feasibility-m1.md](docs/feasibility-m1.md).
+<p align="center">
+  <img src="docs/screenshots/chat.png" width="760" alt="A chat in Whatagram">
+</p>
 
-> Unofficial client, not affiliated with WhatsApp or Meta. Using an unofficial
-> client may violate WhatsApp's Terms of Service and can get an account
-> restricted. Test with a secondary number.
+> **Unofficial client.** Whatagram is not affiliated with, endorsed by or
+> connected to WhatsApp, Meta or Telegram. Using an unofficial client may
+> break WhatsApp's Terms of Service and can get an account restricted. Use it
+> at your own risk, ideally with a secondary number first.
 
-## Layout
+## Install
 
-```
-core/            Rust workspace
-  tz-core/       store (SQLCipher), later: account runtime, sync, outbox, media
-  tz-ffi/        cxx bridge (static lib, imported by CMake via Corrosion)
-  tz-cli/        headless pair/sync/send harness (E2)
-experiments/     e1_lib_ui (UI toolkit spike), e3_bridge (bridge spike)
-third_party/     desktop-app libs + header deps (submodules), Resources/icons
-cmake/           desktop-app cmake_helpers (submodule)
-tools/           bootstrap-win.ps1, qtfetch.py
-```
+Download **`Whatagram-1.0.0-x64.msi`** from the
+[latest release](https://github.com/lucasvhol/whatagram/releases/latest) and
+run it. It installs for the current user (no administrator rights needed),
+with Start menu and desktop shortcuts. A portable `.zip` is there too.
 
-## Build (Windows)
+Then open Whatagram, and on your phone go to **WhatsApp → Settings → Linked
+devices → Link a device** and scan the QR code. Whatagram links as a
+companion device, like WhatsApp Web: your phone keeps working as usual.
+
+Requirements: Windows 10 or 11, 64-bit. If Whatagram does not start, install
+the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+## Features
+
+**Messaging**
+- Text with WhatsApp formatting (bold, italic, strikethrough, monospace,
+  quotes) shown as you type; links, phone numbers and @mentions.
+- Replies, forwarding, editing, deleting, reactions, starred and pinned
+  messages, polls, locations and contact cards, link previews.
+- Photos, videos, albums, files, voice messages with waveform and speed,
+  stickers (your favorites and recents, synced from the phone).
+- Message info with per-person delivery and read times.
+- **Scheduled messages:** right-click Send to send later.
+- Disappearing messages, view-once placeholders, business messages with
+  their buttons.
+
+**Calls**
+- Voice and video calls, one to one, with call history in the chat.
+
+**Chats**
+- Chat list with folders (All, Unread, Personal, Groups), pinning, muting,
+  archive, mark as read/unread, in-chat search and global search.
+- Resizable chat list, down to a photos-only column.
+- Online dots, typing indicators, last seen.
+- Groups: create, edit, invite links, members, admins, settings.
+
+**Privacy**
+- Your WhatsApp privacy settings (last seen, online, photo, about, groups,
+  calls, read receipts), blocked contacts, default disappearing timer.
+- **Ghost mode:** never appear online.
+- **Screen privacy:** chats and messages covered until you point at them
+  (Ctrl+Shift+H).
+- **Read groups privately:** no read receipts sent to groups.
+- **Keep deleted messages** (optional): what others delete for everyone
+  stays, marked deleted. **Edit history:** point at "edited" to see earlier
+  versions.
+- Everything stored on your computer is encrypted (SQLCipher archive,
+  encrypted media cache), with the key kept in Windows' credential store.
+
+**Interface**
+- Telegram Desktop's interface, animations and settings, built with its own
+  UI toolkit.
+- Themes: **Night Green** (default), Night and Day; chat backgrounds;
+  interface scale; an optional Modern look.
+- WhatsApp's layout (yours on the right) or Telegram's (all on the left,
+  with photos).
+- Telegram-style notification popups or Windows notifications, custom
+  message and mention sounds, tray icon with an unread badge.
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" width="370" alt="Settings">
+  <img src="docs/screenshots/chat-settings.png" width="370" alt="Chat Settings">
+</p>
+<p align="center">
+  <img src="docs/screenshots/schedule.png" width="370" alt="Scheduling a message">
+  <img src="docs/screenshots/video-call.png" width="200" alt="A video call">
+</p>
+
+## Where your data lives
+
+Whatagram keeps its data in `%LOCALAPPDATA%\Telezap` (the project's former
+name). Uninstalling Whatagram leaves it there; delete that folder to remove
+your messages and keys from the computer. Log out from **Settings → ⋮ → Log
+Out**, or remove the device from your phone's **Linked devices**.
+
+## Build from source (Windows)
+
+- **UI:** C++20, Qt 6 and Telegram Desktop's `lib_ui`.
+- **Core:** Rust, on [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust):
+  the protocol, an SQLCipher-encrypted archive, sync and calls.
+- **Bridge:** [cxx](https://cxx.rs) between the two.
 
 ```powershell
-pwsh tools/bootstrap-win.ps1          # Qt 6.12.1 + vcpkg deps into D:\tools / D:\Qt, configure
+git clone --recursive https://github.com/lucasvhol/whatagram
+cd whatagram
+pwsh tools/bootstrap-win.ps1                 # Qt 6.12 and vcpkg dependencies, configure
 cmake --build out\build --config RelWithDebInfo
-cd core; cargo test                   # Rust tests
+cd core; cargo test                          # Rust tests
 ```
 
-License: GPL-3.0-or-later. See [THIRD_PARTY.md](THIRD_PARTY.md).
+The app is `out\build\app\RelWithDebInfo\Whatagram.exe`. To make the
+installer, install the [WiX Toolset v3](https://wixtoolset.org) and run
+`pwsh installer/build-installer.ps1`.
+
+## Credits
+
+- [Telegram Desktop](https://github.com/telegramdesktop/tdesktop): `lib_ui`,
+  icons, the night theme and the notification sound (GPL-3.0).
+- [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) (MIT).
+- [ZapFast](https://github.com/crmne/zapfast) and
+  [zapfastX](https://github.com/Goodly58/zapfastX) (MIT): several features
+  follow their designs.
+- Pidgin's message sounds (GPL).
+
+See [THIRD_PARTY.md](THIRD_PARTY.md) for every component and its license.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
