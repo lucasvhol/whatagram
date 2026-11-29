@@ -2103,9 +2103,10 @@ void Inner::paintInfoOver(QPainter &p, const Item &item, QRect media) const {
 			: (status == Bridge::Status::Sent)
 			? st::historySentIcon
 			: st::historyReceivedIcon;
+		// WhatsApp's: white, and its blue once read, in every theme.
 		const auto color = (status == Bridge::Status::Read)
-			? QColor(0x9c, 0xd8, 0xff)
-			: st::windowFgActive->c;
+			? QColor(0x53, 0xbd, 0xeb)
+			: QColor(0xff, 0xff, 0xff);
 		icon.paint(p, pill.right() + 1 - pad.right() - st::historyReceivedIcon.width(), pill.y() + pad.top(), width(), color);
 	}
 }
