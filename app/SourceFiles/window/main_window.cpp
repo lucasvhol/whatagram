@@ -122,6 +122,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_menuButton->setClickedCallback([=] { showMainMenu(); });
 	setupResizeHandle();
 	_core->setKeepDeleted(KeepDeleted());
+	_core->setPrivateGroupReads(PrivateGroupReads());
 	if (CleanOldMedia()) {
 		// Off the startup path.
 		QTimer::singleShot(30000, this, [=] { _core->cleanMedia(90); });

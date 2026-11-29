@@ -88,6 +88,8 @@ enum class ArchivePlace {
 [[nodiscard]] bool ScreenPrivacy();
 // zapfastX: remove media downloaded more than three months ago.
 [[nodiscard]] bool CleanOldMedia();
+// zapfastX: reading a group sends it no read receipts.
+[[nodiscard]] bool PrivateGroupReads();
 void SetScreenPrivacy(bool on);
 // The chat list's width as the user dragged it (0: automatic).
 [[nodiscard]] int SavedDialogsWidth();

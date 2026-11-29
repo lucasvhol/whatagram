@@ -336,6 +336,14 @@ CREATE TABLE IF NOT EXISTS group_members (
 );
 
 -- Receipts per recipient for our messages (v14): message info.
+-- Our edits' own message ids -> the message they edit (zapfastX): people
+-- reading after an edit send their receipt for the edit's id.
+CREATE TABLE IF NOT EXISTS edit_ids (
+    chat    TEXT NOT NULL,
+    edit_id TEXT NOT NULL,
+    target  TEXT NOT NULL,
+    PRIMARY KEY (chat, edit_id)
+);
 CREATE TABLE IF NOT EXISTS receipts (
     chat        TEXT NOT NULL,
     id          TEXT NOT NULL,
@@ -1287,6 +1295,17 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// We are out of a group (removed, or left): it takes no messages from
+    /// us until a refresh says otherwise.
+    pub fn set_group_left(&self, jid: &str) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO group_info (jid, description, settings, my_role, fetched) VALUES (?1, '', 0, -1, ?2)
+             ON CONFLICT(jid) DO UPDATE SET my_role = -1",
+            params![jid, now_secs()],
+        )?;
+        Ok(())
+    }
+
     /// Replaces a group's cached details and members.
     pub fn set_group_info(&self, jid: &str, info: &GroupInfo) -> Result<()> {
         self.tx.execute(
@@ -1632,6 +1651,53 @@ impl Batch<'_> {
     /// one sent from the phone, still in flight to us) waits for it.
     /// A recipient's receipt for one of our messages (the first time of
     /// each kind is kept; a read implies delivered).
+    /// The message an edit of ours edits, when `id` is that edit's id.
+    pub fn edit_target(&self, chat: &str, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .prepare_cached("SELECT target FROM edit_ids WHERE chat = ?1 AND edit_id = ?2")?
+            .query_row(params![chat, id], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Remembers that `edit_id` edits `target`, and counts receipts that
+    /// came for the edit before this was known toward the message. Returns
+    /// whether the message's status moved.
+    pub fn map_edit(&self, chat: &str, edit_id: &str, target: &str) -> Result<bool> {
+        if edit_id == target {
+            return Ok(false);
+        }
+        self.tx
+            .prepare_cached("INSERT OR IGNORE INTO edit_ids (chat, edit_id, target) VALUES (?1, ?2, ?3)")?
+            .execute(params![chat, edit_id, target])?;
+        let early: Vec<(String, i64, i64, i64)> = {
+            let mut stmt = self
+                .tx
+                .prepare_cached("SELECT participant, delivered, read, played FROM receipts WHERE chat = ?1 AND id = ?2")?;
+            let rows = stmt.query_map(params![chat, edit_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut best = 0;
+        for (participant, delivered, read, played) in early {
+            let (kind, ts) = if played > 0 {
+                (status::READ + 1, played)
+            } else if read > 0 {
+                (status::READ, read)
+            } else {
+                (status::DELIVERED, delivered)
+            };
+            self.set_receipt(chat, target, &participant, kind, ts)?;
+            best = best.max(kind.min(status::READ));
+        }
+        self.tx
+            .prepare_cached("DELETE FROM receipts WHERE chat = ?1 AND id = ?2")?
+            .execute(params![chat, edit_id])?;
+        if best > 0 {
+            return self.advance_status(chat, target, best);
+        }
+        Ok(false)
+    }
+
     pub fn set_receipt(&self, chat: &str, id: &str, participant: &str, kind: i64, ts: i64) -> Result<()> {
         let (delivered, read, played) = match kind {
             status::DELIVERED => (ts, 0, 0),
@@ -3694,6 +3760,30 @@ mod tests {
         assert_eq!(taken.files[0].1, vec![1, 2, 3]);
         assert_eq!(taken.files[0].0.caption, "pic");
         assert!(reader.scheduled("c").unwrap().is_empty());
+    }
+
+
+    #[test]
+    fn receipts_for_an_edit_count_for_its_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        let mut store = Store::open(&path, &key(7)).unwrap();
+        store
+            .batch(|b| {
+                let mut m = msg("c", "orig", 10, "hi");
+                m.from_me = true;
+                m.status = status::SENT;
+                b.upsert_message(&m)?;
+                // A read receipt for the edit, before the edit is known.
+                b.set_receipt("c", "edit", "p@s.whatsapp.net", status::READ, 20)?;
+                assert!(b.map_edit("c", "edit", "orig")?);
+                assert_eq!(b.edit_target("c", "edit")?.as_deref(), Some("orig"));
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(7)).unwrap();
+        let rows = reader.messages_by_id("c", &["orig".to_owned()]).unwrap();
+        assert_eq!(rows[0].status, status::READ);
     }
 
 }

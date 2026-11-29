@@ -160,6 +160,7 @@ int DoubleClickAction() { return std::clamp(Settings().value(u"chats/double_clic
 bool GhostMode() { return Flag(u"privacy/ghost"_q, false); }
 bool ScreenPrivacy() { return Flag(u"privacy/screen"_q, false); }
 bool CleanOldMedia() { return Flag(u"data/clean_old"_q, false); }
+bool PrivateGroupReads() { return Flag(u"privacy/private_group_reads"_q, false); }
 
 void SetScreenPrivacy(bool on) {
 	SetBool(u"privacy/screen"_q, on);
@@ -1290,6 +1291,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			SetScreenPrivacy(on);
 		});
 		raw->addDescription(u"Chats, names, photos and messages stay covered until you point at them, for people looking over your shoulder. Ctrl+Shift+H turns it on and off."_q);
+		raw->addToggle(&st::menuIconMarkRead, u"Read groups privately"_q, [] { return PrivateGroupReads(); }, [=](bool on) {
+			SetBool(u"privacy/private_group_reads"_q, on);
+			_core->setPrivateGroupReads(on);
+		});
+		raw->addDescription(u"WhatsApp always sends read receipts in groups, even with yours off. With this on, reading a group here tells nobody; your phone keeps it unread (from zapfastX)."_q);
 		raw->addDivider();
 		raw->addHeader(u"Privacy"_q);
 		for (const auto &[category, title] : {

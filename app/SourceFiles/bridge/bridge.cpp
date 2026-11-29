@@ -671,6 +671,10 @@ std::vector<std::pair<int64_t, QString>> Core::editHistory(const QString &chat, 
 	return result;
 }
 
+void Core::setPrivateGroupReads(bool on) {
+	(*_private->core)->set_private_group_reads(on);
+}
+
 void Core::setKeepDeleted(int mode) {
 	(*_private->core)->set_keep_deleted(uint8_t(std::clamp(mode, 0, 2)));
 }

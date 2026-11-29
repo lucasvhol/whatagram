@@ -345,6 +345,8 @@ mod ffi {
         /// Messages others delete for everyone: 0 removed, 1 kept, 2 kept
         /// but covered.
         fn set_keep_deleted(self: &Core, mode: u8);
+        /// Read groups here without sending them read receipts (zapfastX).
+        fn set_private_group_reads(self: &Core, on: bool);
         /// Block or unblock (online only); BlockedChanged follows.
         fn set_blocked(self: &Core, jid: &str, blocked: bool);
         /// Contacts we blocked.
@@ -1070,6 +1072,10 @@ impl Core {
             .into_iter()
             .map(|(ts, text)| format!("{ts}\t{text}"))
             .collect()
+    }
+
+    fn set_private_group_reads(&self, on: bool) {
+        self.command(Command::SetPrivateGroupReads(on));
     }
 
     fn set_keep_deleted(&self, mode: u8) {

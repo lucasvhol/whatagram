@@ -369,6 +369,8 @@ public:
 	// Messages others delete for everyone (zapfastX): 0 removed, 1 kept,
 	// 2 kept but covered.
 	void setKeepDeleted(int mode);
+	// Read groups here without sending them read receipts (zapfastX).
+	void setPrivateGroupReads(bool on);
 	// A picture of the peer's video waits.
 	[[nodiscard]] rpl::producer<> callVideoFrames() const;
 	[[nodiscard]] rpl::producer<CallState> calls() const;

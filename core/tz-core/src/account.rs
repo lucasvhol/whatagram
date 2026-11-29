@@ -239,6 +239,9 @@ pub enum Command {
     },
     CancelScheduled(i64),
     SendScheduledNow(i64),
+    /// zapfastX: reading a group here sends it no read receipts (WhatsApp's
+    /// apps always send them in groups); the phone keeps it unread.
+    SetPrivateGroupReads(bool),
     /// Messages others delete for everyone (zapfastX): 0 removed, 1 kept
     /// and marked deleted, 2 kept but covered (the chat list hides them).
     SetKeepDeleted(u8),
@@ -367,6 +370,8 @@ enum Input {
     PollCreated { chat: String, id: String, raw: Vec<u8>, name: String },
     /// The server answered a queued user action.
     ActionDone { seq: i64, chat: String, target: String, action: Action, error: Option<String> },
+    /// An edit of ours went out under its own message id.
+    EditSent { chat: String, edit_id: String, target: String },
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
 }
@@ -856,7 +861,7 @@ impl std::io::Read for CountingReader {
 }
 
 /// Performs a queued user action on the server.
-async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) -> Result<(), String> {
+async fn run_action(client: &Client, chat: &str, target: &str, action: &Action, edit_id: &std::sync::Mutex<Option<String>>) -> Result<(), String> {
     let jid: Jid = chat.parse().map_err(|e| format!("bad chat id: {e:?}"))?;
     let id = || target.parse::<MessageId>().map_err(|e| format!("bad message id: {e:?}"));
     // MessageRef borrows the sender, so each message action parses it here.
@@ -867,7 +872,10 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) 
             let mut content = wa::Message::default();
             content.conversation = Some(text.clone());
             let target = MessageRef::new(&jid, id()?, None, true).map_err(|e| format!("{e}"))?;
-            client.edit_message(EditRequest::new(target, content)).await.map(|_| ()).map_err(|e| format!("{e}"))
+            let sent = client.edit_message(EditRequest::new(target, content)).await.map_err(|e| format!("{e}"))?;
+            // Receipts for the edit's own id count for the message.
+            *edit_id.lock().unwrap() = Some(sent.message_id.to_string());
+            Ok(())
         }
         Action::React { emoji, sender, from_me, .. } => {
             let sender = sender_jid(sender);
@@ -1336,6 +1344,13 @@ impl Worker {
                 }
                 Input::ActionDone { seq, chat, target, action, error } => {
                     self.action_done(seq, chat, target, action, error);
+                }
+                Input::EditSent { chat, edit_id, target } => {
+                    match self.store.batch(|b| b.map_edit(&chat, &edit_id, &target)) {
+                        Ok(true) => self.emit(Event::MessagesChanged { chat, ids: vec![target] }),
+                        Ok(false) => {}
+                        Err(e) => log::warn!("remembering an edit failed: {e:#}"),
+                    }
                 }
                 Input::PurgeExpired => {
                     if let Err(e) = self.purge_expired() {
@@ -2641,6 +2656,24 @@ impl Worker {
                     })?;
                     self.emit(Event::ChatsChanged);
                 }
+                // zapfastX: an admin removing us is a leave, as our own is;
+                // the notice names us and nothing else marks the group left.
+                if let G::Remove { participants, .. } = u.action.as_ref() {
+                    let user = |jid: &str| jid.split(['@', ':']).next().unwrap_or_default().to_owned();
+                    let mine: Vec<String> = [self.me_pn.as_deref(), self.me_lid.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .map(user)
+                        .collect();
+                    let removed_me = participants.iter().any(|p| {
+                        mine.contains(&p.jid.user_base().to_owned())
+                            || p.phone_number.as_ref().is_some_and(|n| mine.contains(&n.user_base().to_owned()))
+                    });
+                    if removed_me {
+                        log::info!("removed from a group");
+                        self.store.batch(|b| b.set_group_left(&chat))?;
+                    }
+                }
                 self.emit(Event::GroupChanged { chat });
             }
             E::ClearChatUpdate(u) => {
@@ -2979,6 +3012,9 @@ impl Worker {
                         None
                     }
                     Classified::Edit { target_id, text } => {
+                        if from_me {
+                            b.map_edit(&chat, &id, &target_id)?;
+                        }
                         b.edit_message(&chat, &target_id, &sender, &text, ts)?.then_some(target_id)
                     }
                     Classified::Revoke { target_id } => {
@@ -3046,6 +3082,12 @@ impl Worker {
         let participant = self.canonical(&r.source.sender);
         let kind = if matches!(r.r#type, ReceiptType::Played) { status::READ + 1 } else { st };
         let at = r.timestamp.as_secs();
+        // zapfastX: a receipt for one of our edits counts for the message.
+        let ids: Vec<String> = self.store.batch(|b| {
+            ids.iter()
+                .map(|id| Ok(b.edit_target(&chat, id)?.unwrap_or_else(|| id.clone())))
+                .collect::<Result<Vec<_>>>()
+        })?;
         self.store.batch(|b| {
             for id in &ids {
                 b.set_receipt(&chat, id, &participant, kind, at)?;
@@ -3231,7 +3273,9 @@ impl Worker {
                 if pending.is_empty() {
                     return Ok(());
                 }
-                let Some(client) = self.client.clone().filter(|_| self.connected) else {
+                let private_read = chat.ends_with("@g.us")
+                    && self.store.meta("private_group_reads")?.is_some_and(|v| v == "1");
+                let Some(client) = self.client.clone().filter(|_| self.connected || private_read) else {
                     // Keep the unread count until the receipts can actually go out.
                     self.pending_reads.insert(chat);
                     return Ok(());
@@ -3240,6 +3284,10 @@ impl Worker {
                 self.emit(Event::ChatsChanged);
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 let is_group = jid.server == Server::Group;
+                if is_group && self.store.meta("private_group_reads")?.is_some_and(|v| v == "1") {
+                    // Read here only: no receipts to the group.
+                    return Ok(());
+                }
                 // Group read receipts name the sender of each message.
                 let mut by_sender: HashMap<Option<String>, Vec<String>> = HashMap::new();
                 for (id, sender) in pending {
@@ -3692,6 +3740,9 @@ impl Worker {
                 let (_, _, was) = self.store.chat_state(&chat)?.unwrap_or_default();
                 self.queue_action(chat, String::new(), Action::Archive { archived, was })?;
             }
+            Command::SetPrivateGroupReads(on) => {
+                self.store.batch(|b| b.set_meta("private_group_reads", if on { "1" } else { "0" }))?;
+            }
             Command::SetKeepDeleted(mode) => {
                 self.store.batch(|b| b.set_meta("keep_revoked", &mode.min(2).to_string()))?;
                 self.emit(Event::ChatsChanged);
@@ -3885,7 +3936,11 @@ impl Worker {
         self.action_in_flight = Some(row.seq);
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
-            let error = run_action(&client, &row.chat, &row.target, &action).await.err();
+            let edit_id = std::sync::Mutex::new(None);
+            let error = run_action(&client, &row.chat, &row.target, &action, &edit_id).await.err();
+            if let Some(edit_id) = edit_id.into_inner().unwrap() {
+                let _ = tx.send(Input::EditSent { chat: row.chat.clone(), edit_id, target: row.target.clone() });
+            }
             let _ = tx.send(Input::ActionDone { seq: row.seq, chat: row.chat, target: row.target, action, error });
         });
     }
