@@ -391,6 +391,8 @@ mod ffi {
         fn button_reply(self: &Core, chat: &str, id: &str, index: u32, row: i32);
         /// Share a contact as a contact card.
         fn send_contact(self: &Core, chat: &str, jid: &str, name: &str);
+        /// Link with a phone number: the code comes as Link "pair_code".
+        fn pair_with_code(self: &Core, phone: &str);
         /// Share a place.
         fn send_location(self: &Core, chat: &str, latitude: f64, longitude: f64, name: &str, address: &str);
         /// The options a business list button offers, each
@@ -565,6 +567,7 @@ impl account::EventSink for Shared {
                 let (name, payload) = match state {
                     LinkState::Starting => ("starting", String::new()),
                     LinkState::Qr(code) => ("qr", code),
+                    LinkState::PairCode(code) => ("pair_code", code),
                     LinkState::Connecting => ("connecting", String::new()),
                     LinkState::Connected => ("connected", String::new()),
                     LinkState::Disconnected => ("disconnected", String::new()),
@@ -1302,6 +1305,10 @@ impl Core {
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         });
+    }
+
+    fn pair_with_code(&self, phone: &str) {
+        self.command(Command::PairWithCode { phone: phone.to_owned() });
     }
 
     fn send_contact(&self, chat: &str, jid: &str, name: &str) {

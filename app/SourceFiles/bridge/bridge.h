@@ -24,6 +24,7 @@ namespace Bridge {
 enum class Link {
 	Starting,
 	Qr,
+	PairCode, // payload: the code to type on the phone
 	Connecting,
 	Connected,
 	Disconnected,
@@ -444,6 +445,7 @@ public:
 	// its list button `index`.
 	void buttonReply(const QString &chat, const QString &id, int index, int row = -1);
 	void sendContact(const QString &chat, const QString &jid, const QString &name);
+	void pairWithCode(const QString &phone);
 	void sendLocation(const QString &chat, double latitude, double longitude, const QString &name, const QString &address);
 	[[nodiscard]] std::vector<ListRow> listRows(const QString &chat, const QString &id, int index) const;
 	void createPoll(const QString &chat, const QString &question, const QStringList &options, bool multiple);

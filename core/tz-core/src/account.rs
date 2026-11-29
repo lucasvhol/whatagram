@@ -59,6 +59,8 @@ pub enum LinkState {
     Starting,
     /// Not linked: show this QR payload.
     Qr(String),
+    /// Not linked: the code to type on the phone ("Link with phone number").
+    PairCode(String),
     Connecting,
     Connected,
     Disconnected,
@@ -165,6 +167,9 @@ pub enum Command {
     /// A business message's reply button `index` was clicked (or, for a
     /// list, its option `row` picked): send the reply WhatsApp sends.
     ButtonReply { chat: String, id: String, index: usize, row: Option<usize> },
+    /// Link with a phone number instead of the QR code (digits with the
+    /// country code); Link(PairCode) follows, or an Error.
+    PairWithCode { phone: String },
     /// Share a contact (`jid`, shown as `name`) as a contact card.
     SendContact { chat: String, jid: String, name: String },
     /// Share a place as a location message.
@@ -3314,6 +3319,30 @@ impl Worker {
                 self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
                 self.emit(Event::ChatsChanged);
                 self.dispatch(chat, id, message);
+            }
+            Command::PairWithCode { phone } => {
+                let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+                if digits.len() < 8 {
+                    return Err(anyhow!("Enter your number with its country code."));
+                }
+                let client = self.client.clone().ok_or_else(|| anyhow!("Still connecting, try again in a moment."))?;
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    // A new code replaces one asked for earlier.
+                    let _ = client.cancel_pair_code().await;
+                    let options = whatsapp_rust::pair_code::PairCodeOptions {
+                        phone_number: digits,
+                        ..Default::default()
+                    };
+                    let event = match client.pair_with_code(options).await {
+                        Ok(code) => Event::Link(LinkState::PairCode(code)),
+                        Err(e) => {
+                            log::warn!("pair code failed: {e}");
+                            Event::Error(format!("Could not get a code: {e}"))
+                        }
+                    };
+                    let _ = tx.send(Input::Emit(event));
+                });
             }
             Command::SendContact { chat, jid, name } => {
                 let user = jid.split(['@', ':']).next().unwrap_or_default().to_owned();

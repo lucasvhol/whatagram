@@ -164,6 +164,7 @@ std::vector<Message> Convert(const rust::Vec<tz::MessageDto> &list) {
 
 Link ParseLink(const QString &name) {
 	if (name == u"qr"_q) return Link::Qr;
+	if (name == u"pair_code"_q) return Link::PairCode;
 	if (name == u"connecting"_q) return Link::Connecting;
 	if (name == u"connected"_q) return Link::Connected;
 	if (name == u"disconnected"_q) return Link::Disconnected;
@@ -1122,6 +1123,11 @@ std::vector<Message> Core::pinnedMessages(const QString &chat) const {
 		qWarning() << "pinned_messages:" << e.what();
 		return {};
 	}
+}
+
+void Core::pairWithCode(const QString &phone) {
+	const auto p = phone.toUtf8();
+	(*_private->core)->pair_with_code(R(p));
 }
 
 void Core::sendContact(const QString &chat, const QString &jid, const QString &name) {

@@ -330,6 +330,22 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		}
 	});
 
+	_intro->phoneLinkClicks() | rpl::on_next([=] {
+		if (_intro->pairCodeShown()) {
+			_intro->showQrMode();
+			return;
+		}
+		Ui::CreateChild<InputBox>(
+			this,
+			u"Link with phone number"_q,
+			u"Your number with country code, e.g. +55 11 91234 5678"_q,
+			u"+"_q,
+			u"Next"_q,
+			[=](QString phone) {
+				_intro->setStatus(u"Getting a code…"_q);
+				_core->pairWithCode(phone);
+			});
+	}, lifetime());
 	_core->linkUpdates() | rpl::on_next([=](Bridge::LinkUpdate update) {
 		using Bridge::Link;
 		switch (update.state) {
@@ -337,6 +353,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		case Link::Qr:
 			showIntro();
 			_intro->setQr(update.payload);
+			break;
+		case Link::PairCode:
+			showIntro();
+			_intro->setPairCode(update.payload);
 			break;
 		case Link::Connecting:
 			_intro->setStatus(u"Linked. Loading your chats..."_q);
