@@ -126,6 +126,7 @@ find_package(Qt6 COMPONENTS Multimedia MultimediaWidgets Network REQUIRED)
 find_package(Opus CONFIG REQUIRED)
 find_package(Ogg CONFIG REQUIRED)
 # WhatsApp's Lottie stickers (tdesktop's renderer).
+find_package(RapidJSON CONFIG REQUIRED) # rlottie links it
 find_package(rlottie CONFIG REQUIRED)
 
 target_link_libraries(Telezap

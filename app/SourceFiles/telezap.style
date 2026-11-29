@@ -108,8 +108,8 @@ historyTopBarCall: IconButton(historyTopBarInfo) {
 	iconOver: icon {{ "top_bar_call", menuIconFgOver }};
 }
 historyTopBarVideoCall: IconButton(historyTopBarInfo) {
-	icon: icon {{ "menu/video_chat", menuIconFg }};
-	iconOver: icon {{ "menu/video_chat", menuIconFgOver }};
+	icon: icon {{ "info/info_media_video", menuIconFg }};
+	iconOver: icon {{ "info/info_media_video", menuIconFgOver }};
 }
 // ---- call window (tdesktop's Calls::Panel)
 callNameFont: font(22px semibold);

@@ -918,7 +918,7 @@ void Widget::updateSelectionBar() {
 	_infoButton->setVisible(!shown && !_chat.isEmpty());
 	_searchButton->setVisible(!shown && !_chat.isEmpty());
 	_callButton->setVisible(!shown && !_chat.isEmpty() && !_group);
-	_videoCallButton->setVisible(_callButton->isVisible() && _chat.endsWith(u"@s.whatsapp.net"_q));
+	_videoCallButton->setVisible(!_callButton->isHidden() && _chat.endsWith(u"@s.whatsapp.net"_q));
 	_moreButton->setVisible(!shown && !_chat.isEmpty());
 	repaintTopBar();
 }
@@ -2617,7 +2617,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_infoButton->show();
 	_searchButton->show();
 	_callButton->setVisible(!group && chat.endsWith(u"@s.whatsapp.net"_q));
-	_videoCallButton->setVisible(_callButton->isVisible());
+	_videoCallButton->setVisible(!_callButton->isHidden());
 	_moreButton->show();
 	hideSearch();
 	_loadingOlder = _storeExhausted = _askedPhone = _hasNewer = false;
@@ -3105,7 +3105,7 @@ void Widget::updateControlsGeometry() {
 	_videoCallButton->moveToRight(st::historyTopBarRight + _moreButton->width() + _infoButton->width() + _searchButton->width(), 0);
 	_callButton->moveToRight(
 		st::historyTopBarRight + _moreButton->width() + _infoButton->width() + _searchButton->width()
-			+ (_videoCallButton->isHidden() ? 0 : _videoCallButton->width()),
+			+ ((!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) ? _videoCallButton->width() : 0),
 		0);
 	_searchBar->setGeometry(0, 0, width(), st::historyTopBarHeight);
 	_playerBar->setGeometry(0, st::historyTopBarHeight, width(), st::playerBarHeight);
