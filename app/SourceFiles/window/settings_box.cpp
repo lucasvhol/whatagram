@@ -162,6 +162,8 @@ bool ScreenPrivacy() { return Flag(u"privacy/screen"_q, false); }
 bool CleanOldMedia() { return Flag(u"data/clean_old"_q, false); }
 bool PrivateGroupReads() { return Flag(u"privacy/private_group_reads"_q, false); }
 bool ModernLook() { return Flag(u"appearance/modern"_q, false); }
+bool StatusTabShown() { return Flag(u"dialogs/status_tab"_q, true); }
+bool MainMenuItemShown(const QString &key) { return Flag(u"menu/show_"_q + key, true); }
 bool NotificationsPaused() { return Flag(u"notifications/paused"_q, false); }
 
 void SetNotificationsPaused(bool paused) {
@@ -1117,6 +1119,23 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addToggle(&st::menuIconPalette, u"Modern look"_q, [] { return ModernLook(); }, [](bool on) {
 			SetBool(u"appearance/modern"_q, on);
 		});
+		raw->addDivider();
+		raw->addHeader(u"Chat list and main menu"_q);
+		raw->addToggle(&st::menuIconStatus, u"Status tab"_q, [] { return StatusTabShown(); }, [](bool on) {
+			SetBool(u"dialogs/status_tab"_q, on);
+		});
+		for (const auto &[key, label, icon] : {
+			std::tuple{ u"new_group"_q, u"New Group in the menu"_q, &st::menuIconGroups },
+			std::tuple{ u"new_chat"_q, u"New Chat in the menu"_q, &st::menuIconNewChat },
+			std::tuple{ u"status"_q, u"Status in the menu"_q, &st::menuIconStatus },
+			std::tuple{ u"join"_q, u"Join Group by Link in the menu"_q, &st::menuIconLink },
+			std::tuple{ u"starred"_q, u"Starred Messages in the menu"_q, &st::menuIconStar },
+			std::tuple{ u"shortcuts"_q, u"Keyboard Shortcuts in the menu"_q, &st::menuIconShortcuts },
+		}) {
+			raw->addToggle(icon, label, [key] { return MainMenuItemShown(key); }, [key](bool on) {
+				SetBool(u"menu/show_"_q + key, on);
+			});
+		}
 		raw->addDescription(u"Flat, rounder bubbles with a fine edge, and the chat floating in a rounded card (from zapfastX)."_q);
 		raw->addDivider();
 		raw->addHeader(u"Chat background"_q);

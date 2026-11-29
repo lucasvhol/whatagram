@@ -222,9 +222,22 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 
 	_dialogs = _dialogsScroll->setOwnedWidget(
 		object_ptr<Dialogs::List>(_dialogsScroll.data(), core));
+	_filterTabs->setStatusTab(StatusTabShown());
+	_statusList = Ui::CreateChild<StatusList>(this, core);
+	_statusList->hide();
+	Window::SettingsChanges() | rpl::on_next([=] {
+		_filterTabs->setStatusTab(StatusTabShown());
+		updateGeometries();
+	}, lifetime());
 	_filterTabs->changes() | rpl::on_next([=](Dialogs::Filter filter) {
-		_dialogs->setFilter(filter);
-		_dialogsScroll->scrollToY(0);
+		const auto status = (filter == Dialogs::Filter::Status);
+		if (status) {
+			_statusList->refresh();
+		} else {
+			_dialogs->setFilter(filter);
+			_dialogsScroll->scrollToY(0);
+		}
+		updateGeometries();
 	}, lifetime());
 	_dialogs->chosen() | rpl::on_next([=](QString chat) {
 		openChat(chat);
@@ -962,21 +975,27 @@ void MainWindow::exportChat(const QString &chat, const QString &title) {
 
 void MainWindow::showMainMenu() {
 	// tdesktop's side panel (not a dropdown).
-	auto actions = std::vector<MainMenu::Action>{
-		{ u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } },
-		{ u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } },
-		{ u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } },
-		{ u"Status"_q, &st::menuIconStatus, [=] { Ui::CreateChild<StatusBox>(this, _core); } },
-		{ u"Join Group by Link"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } },
-		{ u"Starred Messages"_q, &st::menuIconStar, [=] {
-			const auto box = Ui::CreateChild<StarredBox>(this, _core);
-			box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
-				openChatAt(target.first, target.second);
-			}, box->lifetime());
-		} },
-		{ u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } },
-		{ u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } },
+	// Each entry but My Profile and Settings can be turned off
+	// (Settings > Chat Settings > Chat list and main menu).
+	auto actions = std::vector<MainMenu::Action>();
+	const auto add = [&](const QString &key, MainMenu::Action action) {
+		if (key.isEmpty() || MainMenuItemShown(key)) {
+			actions.push_back(std::move(action));
+		}
 	};
+	add(QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
+	add(u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
+	add(u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
+	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { Ui::CreateChild<StatusBox>(this, _core); } });
+	add(u"join"_q, { u"Join Group by Link"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
+	add(u"starred"_q, { u"Starred Messages"_q, &st::menuIconStar, [=] {
+		const auto box = Ui::CreateChild<StarredBox>(this, _core);
+		box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
+			openChatAt(target.first, target.second);
+		}, box->lifetime());
+	} });
+	add(QString(), { u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } });
+	add(u"shortcuts"_q, { u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } });
 	if (ArchiveDisplay() == ArchivePlace::MainMenu && _core->archiveSummary().count > 0) {
 		actions.insert(actions.begin() + 1, MainMenu::Action{
 			u"Archived Chats"_q,
@@ -1429,6 +1448,12 @@ void MainWindow::updateGeometries() {
 	_filterTabs->setGeometry(0, st::dialogsHeaderHeight, dialogsWidth, st::dialogsFiltersHeight);
 	const auto listTop = st::dialogsHeaderHeight + (tabs ? st::dialogsFiltersHeight : 0);
 	_dialogsScroll->setGeometry(0, listTop, dialogsWidth, height() - listTop);
+	const auto statusShown = tabs && (_filterTabs->active() == Dialogs::Filter::Status);
+	_statusList->setGeometry(_dialogsScroll->geometry());
+	_statusList->setVisible(statusShown);
+	if (statusShown) {
+		_statusList->raise();
+	}
 	_dialogs->setMinHeight(_dialogsScroll->height());
 	_dialogs->resizeToWidth(dialogsWidth);
 	_searchScroll->setGeometry(_dialogsScroll->geometry());

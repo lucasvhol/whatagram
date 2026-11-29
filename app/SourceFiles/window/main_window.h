@@ -37,6 +37,7 @@ namespace Window {
 class ArchiveButton;
 
 class InfoBox;
+class StatusList;
 class InfoColumn;
 class CallPanel;
 class SettingsBox;
@@ -150,6 +151,7 @@ private:
 	void setupResizeHandle();
 	object_ptr<Ui::ElasticScroll> _dialogsScroll;
 	QPointer<Dialogs::List> _dialogs;
+	QPointer<StatusList> _statusList;
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;
 	base::unique_qptr<Ui::PopupMenu> _mainMenu;
 	std::unique_ptr<Tray> _tray;

@@ -14,6 +14,7 @@ enum class Filter {
 	Unread,
 	Personal,
 	Groups,
+	Status, // contacts' statuses instead of chats (can be hidden)
 };
 
 class FilterTabs final : public Ui::RpWidget {
@@ -21,6 +22,8 @@ public:
 	explicit FilterTabs(QWidget *parent);
 
 	void setActive(Filter filter);
+	// The Status tab is optional (Settings > Chat Settings).
+	void setStatusTab(bool shown);
 	[[nodiscard]] Filter active() const;
 	[[nodiscard]] rpl::producer<Filter> changes() const;
 

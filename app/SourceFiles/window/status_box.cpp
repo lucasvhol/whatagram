@@ -221,6 +221,125 @@ void StatusBox::wheelEvent(QWheelEvent *e) {
 	}
 }
 
+StatusList::StatusList(QWidget *parent, not_null<Bridge::Core*> core)
+: RpWidget(parent)
+, _core(core) {
+	setMouseTracking(true);
+	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &changed) {
+		if (changed.chat == QString::fromLatin1(kStatusChat)) {
+			refresh();
+		}
+	}, lifetime());
+	refresh();
+}
+
+void StatusList::refresh() {
+	_rows.clear();
+	for (const auto &status : Statuses(_core)) {
+		const auto sender = status.fromMe ? QString() : status.sender;
+		auto i = ranges::find(_rows, sender, &Row::sender);
+		if (i == _rows.end()) {
+			auto name = status.fromMe ? u"My status"_q : _core->chatTitle(sender);
+			if (name.isEmpty()) {
+				name = status.senderName.isEmpty() ? Ui::Telezap::FallbackTitle(sender) : status.senderName;
+			}
+			_rows.push_back({ .sender = sender, .name = name, .mine = status.fromMe });
+			i = _rows.end() - 1;
+		}
+		++i->count;
+		i->newest = std::max(i->newest, status.ts);
+		i->unseen = i->unseen || (!status.fromMe && !StatusViewer::Seen(status.id));
+	}
+	std::sort(_rows.begin(), _rows.end(), [](const Row &a, const Row &b) {
+		if (a.mine != b.mine) {
+			return a.mine;
+		} else if (a.unseen != b.unseen) {
+			return a.unseen;
+		}
+		return a.newest > b.newest;
+	});
+	_over = -1;
+	update();
+}
+
+int StatusList::rowAt(QPoint point) const {
+	const auto index = (point.y() + _scroll) / st::dialogsRowHeight;
+	return (point.y() >= 0 && index < int(_rows.size())) ? index : -1;
+}
+
+void StatusList::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	p.fillRect(rect(), st::dialogsBg);
+	const auto h = st::dialogsRowHeight;
+	if (_rows.empty()) {
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(rect().marginsRemoved({ 20, 0, 20, 0 }), Qt::AlignCenter | Qt::TextWordWrap, u"No status updates in the last 24 hours."_q);
+		return;
+	}
+	const auto left = st::dialogsPadding.left();
+	for (auto i = 0; i != int(_rows.size()); ++i) {
+		const auto top = i * h - _scroll;
+		if (top + h <= 0 || top >= height()) {
+			continue;
+		}
+		const auto &row = _rows[i];
+		if (i == _over) {
+			p.fillRect(0, top, width(), h, st::dialogsBgOver);
+		}
+		const auto size = st::dialogsPhotoSize;
+		const auto photoTop = top + (h - size) / 2;
+		Ui::Telezap::PaintInitialsUserpic(p, left, photoTop, size, row.sender, row.name);
+		{
+			auto hq = PainterHighQualityEnabler(p);
+			p.setBrush(Qt::NoBrush);
+			p.setPen(QPen(row.unseen ? st::windowActiveTextFg->c : st::windowSubTextFg->c, 2.));
+			p.drawEllipse(QRectF(left - 2.5, photoTop - 2.5, size + 5., size + 5.));
+		}
+		const auto textLeft = left + size + st::dialogsPadding.left();
+		const auto available = width() - textLeft - st::dialogsPadding.left();
+		p.setFont(st::semiboldFont);
+		p.setPen(st::dialogsNameFg);
+		p.drawText(textLeft, top + h / 2 - st::semiboldFont->height + st::semiboldFont->ascent,
+			st::semiboldFont->elided(row.name, available));
+		p.setFont(st::normalFont);
+		p.setPen(st::dialogsTextFg);
+		const auto info = (row.count == 1 ? u"1 update"_q : u"%1 updates"_q.arg(row.count))
+			+ u" \u00B7 "_q + Ago(row.newest);
+		p.drawText(textLeft, top + h / 2 + st::normalFont->ascent, st::normalFont->elided(info, available));
+	}
+}
+
+void StatusList::mouseMoveEvent(QMouseEvent *e) {
+	const auto over = rowAt(e->pos());
+	if (_over != over) {
+		_over = over;
+		update();
+	}
+	setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+}
+
+void StatusList::leaveEventHook(QEvent *e) {
+	_over = -1;
+	update();
+}
+
+void StatusList::mousePressEvent(QMouseEvent *e) {
+	if (e->button() != Qt::LeftButton) {
+		return;
+	}
+	if (const auto index = rowAt(e->pos()); index >= 0) {
+		const auto viewer = Ui::CreateChild<StatusViewer>(window(), _core, _rows[index].sender);
+		QObject::connect(viewer, &QObject::destroyed, this, [=] { refresh(); });
+	}
+}
+
+void StatusList::wheelEvent(QWheelEvent *e) {
+	const auto max = std::max(int(_rows.size()) * st::dialogsRowHeight - height(), 0);
+	_scroll = std::clamp(_scroll - e->angleDelta().y() / 2, 0, max);
+	update();
+}
+
 StatusViewer::StatusViewer(QWidget *parent, not_null<Bridge::Core*> core, const QString &sender)
 : RpWidget(parent)
 , _core(core)

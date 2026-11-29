@@ -46,6 +46,37 @@ private:
 	int _over = -1;
 };
 
+// The Status tab: who posted statuses, in place of the chat list.
+class StatusList final : public Ui::RpWidget {
+public:
+	StatusList(QWidget *parent, not_null<Bridge::Core*> core);
+
+	void refresh();
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
+
+private:
+	struct Row {
+		QString sender;
+		QString name;
+		int count = 0;
+		int64_t newest = 0;
+		bool unseen = false;
+		bool mine = false;
+	};
+	[[nodiscard]] int rowAt(QPoint point) const;
+
+	const not_null<Bridge::Core*> _core;
+	std::vector<Row> _rows;
+	int _scroll = 0;
+	int _over = -1;
+};
+
 class StatusViewer final : public Ui::RpWidget {
 public:
 	StatusViewer(QWidget *parent, not_null<Bridge::Core*> core, const QString &sender);

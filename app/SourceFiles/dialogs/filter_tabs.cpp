@@ -12,17 +12,31 @@ namespace Dialogs {
 FilterTabs::FilterTabs(QWidget *parent)
 : RpWidget(parent) {
 	setMouseTracking(true);
+	setStatusTab(false);
+}
+
+void FilterTabs::setStatusTab(bool shown) {
+	_tabs.clear();
 	auto left = st::dialogsFilterSkip;
-	for (const auto &[filter, text] : {
-		std::pair{ Filter::All, u"All chats"_q },
-		std::pair{ Filter::Unread, u"Unread"_q },
-		std::pair{ Filter::Personal, u"Personal"_q },
-		std::pair{ Filter::Groups, u"Groups"_q },
-	}) {
+	auto list = std::vector<std::pair<Filter, QString>>{
+		{ Filter::All, u"All chats"_q },
+		{ Filter::Unread, u"Unread"_q },
+		{ Filter::Personal, u"Personal"_q },
+		{ Filter::Groups, u"Groups"_q },
+	};
+	if (shown) {
+		list.push_back({ Filter::Status, u"Status"_q });
+	}
+	for (const auto &[filter, text] : list) {
 		const auto w = st::dialogsFilterFont->width(text) + 2 * st::dialogsFilterPadding;
 		_tabs.push_back({ filter, text, left, w });
 		left += w;
 	}
+	if (!shown && _active == Filter::Status) {
+		setActive(Filter::All);
+	}
+	_over = -1;
+	update();
 }
 
 void FilterTabs::setActive(Filter filter) {

@@ -92,6 +92,10 @@ enum class ArchivePlace {
 [[nodiscard]] bool PrivateGroupReads();
 // zapfastX's Modern look: flat rounder bubbles, the chat in a card.
 [[nodiscard]] bool ModernLook();
+// The Status tab over the chat list (shown unless turned off).
+[[nodiscard]] bool StatusTabShown();
+// Whether a main menu entry is shown (each can be turned off).
+[[nodiscard]] bool MainMenuItemShown(const QString &key);
 // The tray's "Disable notifications" (tdesktop's): no popups, no sound.
 [[nodiscard]] bool NotificationsPaused();
 void SetNotificationsPaused(bool paused);

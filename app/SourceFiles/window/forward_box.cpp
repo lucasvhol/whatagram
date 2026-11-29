@@ -256,21 +256,12 @@ private:
 
 namespace {
 
-// New chat: address-book contacts, plus people we already talk to.
+// New chat: our saved contacts (WhatsApp's list); other numbers can be
+// typed. People seen only in groups are not listed.
 std::vector<Bridge::Chat> NewChatEntries(not_null<Bridge::Core*> core) {
 	auto result = std::vector<Bridge::Chat>();
-	auto seen = QSet<QString>();
 	for (const auto &contact : core->contacts()) {
-		seen.insert(contact.jid);
 		result.push_back({ .id = contact.jid, .title = contact.name });
-	}
-	for (const auto archived : { false, true }) {
-		for (const auto &chat : core->chats(archived, 0, 100000)) {
-			if (chat.kind == 0 && !seen.contains(chat.id)) {
-				seen.insert(chat.id);
-				result.push_back({ .id = chat.id, .title = chat.title });
-			}
-		}
 	}
 	const auto title = [](const Bridge::Chat &chat) {
 		return chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(chat.id) : chat.title;

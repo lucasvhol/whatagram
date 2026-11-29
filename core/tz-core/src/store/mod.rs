@@ -2529,11 +2529,24 @@ impl Reader {
 
     /// People to start a chat with: address-book names first, then names
     /// they chose; phone-number accounts only. Sorted by name.
+    /// People to start a chat with: our saved contacts (the phone's
+    /// address book), by name. Only before the phone synced them: everyone
+    /// we know a name for.
     pub fn contacts(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT jid, full_name FROM contacts
+             WHERE jid LIKE '%@s.whatsapp.net' AND full_name IS NOT NULL AND full_name != ''
+             ORDER BY full_name COLLATE NOCASE",
+        )?;
+        let saved: Vec<(String, String)> =
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        if !saved.is_empty() {
+            return Ok(saved);
+        }
         let mut stmt = self.conn.prepare_cached(
             "SELECT jid, coalesce(nullif(full_name, ''), push_name) AS name FROM contacts
              WHERE jid LIKE '%@s.whatsapp.net' AND name IS NOT NULL AND name != ''
-             ORDER BY full_name IS NULL OR full_name = '', name COLLATE NOCASE",
+             ORDER BY name COLLATE NOCASE",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
