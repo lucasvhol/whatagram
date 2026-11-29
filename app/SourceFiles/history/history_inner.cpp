@@ -102,7 +102,12 @@ Inner::Inner(QWidget *parent, bool group)
 , _group(group) {
 	setMouseTracking(true);
 	_allLeft = Window::MessagesOnLeft();
+	_screenPrivacy = Window::ScreenPrivacy();
 	Window::SettingsChanges() | rpl::on_next([=] {
+		if (const auto on = Window::ScreenPrivacy(); on != _screenPrivacy) {
+			_screenPrivacy = on;
+			update();
+		}
 		if (const auto left = Window::MessagesOnLeft(); left != _allLeft) {
 			_allLeft = left;
 			resizeToWidth(width());
@@ -285,9 +290,11 @@ void Inner::setEditHistory(Fn<std::vector<std::pair<int64_t, QString>>(const QSt
 }
 
 bool Inner::covered(const Item &item) const {
-	return item.message.deleted
-		&& Window::KeepDeleted() == 2
-		&& item.message.id != _uncovered;
+	if (item.message.id == _uncovered) {
+		return false;
+	}
+	return _screenPrivacy
+		|| (item.message.deleted && Window::KeepDeleted() == 2);
 }
 
 QRect Inner::infoRect(const Item &item) const {
@@ -967,13 +974,22 @@ void Inner::paintEvent(QPaintEvent *e) {
 			if (name.isEmpty()) {
 				name = i->message.fromMe ? u"You"_q : i->name;
 			}
-			Ui::Telezap::PaintInitialsUserpic(
-				p,
-				st::msgMargin.left(),
-				bubble.bottom() + 1 - size,
-				size,
-				i->message.sender,
-				name);
+			if (_screenPrivacy && i->message.id != _uncovered) {
+				auto hq = PainterHighQualityEnabler(p);
+				auto shape = st::msgInDateFg->c;
+				shape.setAlphaF(0.35);
+				p.setPen(Qt::NoPen);
+				p.setBrush(shape);
+				p.drawEllipse(st::msgMargin.left(), bubble.bottom() + 1 - size, size, size);
+			} else {
+				Ui::Telezap::PaintInitialsUserpic(
+					p,
+					st::msgMargin.left(),
+					bubble.bottom() + 1 - size,
+					size,
+					i->message.sender,
+					name);
+			}
 		}
 		if (appear < 1.) {
 			p.restore();
@@ -1358,9 +1374,22 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 		p.setPen(Qt::NoPen);
 		p.setBrush(out ? st::msgOutBg : st::msgInBg);
 		p.drawPath(path);
-		p.setFont(st::msgDateFont);
-		p.setPen(st::attentionButtonFg);
-		p.drawText(rect, Qt::AlignCenter, u"Deleted message \u00B7 point to show"_q);
+		if (item.message.deleted && Window::KeepDeleted() == 2) {
+			p.setFont(st::msgDateFont);
+			p.setPen(st::attentionButtonFg);
+			p.drawText(rect, Qt::AlignCenter, u"Deleted message \u00B7 point to show"_q);
+		} else {
+			// Screen privacy: the bubble's shape, its lines as gray bars.
+			auto shape = (out ? st::msgOutDateFg : st::msgInDateFg)->c;
+			shape.setAlphaF(0.35);
+			p.setBrush(shape);
+			const auto inner = rect.marginsRemoved(st::msgPadding);
+			const auto lines = std::clamp(inner.height() / 18, 1, 6);
+			for (auto i = 0; i != lines; ++i) {
+				const auto w = (i + 1 == lines) ? inner.width() * 0.55 : inner.width() * 0.9;
+				p.drawRoundedRect(QRectF(inner.x(), inner.y() + i * 18 + 4, std::max(w, 20.), 8), 4, 4);
+			}
+		}
 	}
 }
 
@@ -2005,7 +2034,8 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 		? style::cur_pointer
 		: style::cur_default);
 	// A kept deleted message shows while pointed at.
-	const auto pointed = (target.item >= 0 && _items[target.item].message.deleted)
+	const auto pointed = (target.item >= 0
+		&& (_items[target.item].message.deleted || _screenPrivacy))
 		? _items[target.item].message.id
 		: QString();
 	if (pointed != _uncovered) {
@@ -2143,6 +2173,10 @@ void Inner::contextMenuEvent(QContextMenuEvent *e) {
 }
 
 void Inner::leaveEventHook(QEvent *e) {
+	if (!_uncovered.isEmpty()) {
+		_uncovered = QString();
+		update();
+	}
 	setCursor(style::cur_default);
 }
 

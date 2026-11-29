@@ -84,6 +84,9 @@ enum class ArchivePlace {
 // zapfastX: messages others delete for everyone. 0 gone (WhatsApp's way),
 // 1 kept and marked deleted, 2 kept but covered until pointed at.
 [[nodiscard]] int KeepDeleted();
+// zapfastX's screen privacy: chats and messages covered until pointed at.
+[[nodiscard]] bool ScreenPrivacy();
+void SetScreenPrivacy(bool on);
 // The chat list's width as the user dragged it (0: automatic).
 [[nodiscard]] int SavedDialogsWidth();
 void SaveDialogsWidth(int width);

@@ -219,6 +219,7 @@ private:
 	QString _uncovered;
 	QString _historyShownFor;
 	[[nodiscard]] bool covered(const Item &item) const;
+	bool _screenPrivacy = false;
 	[[nodiscard]] QRect infoRect(const Item &item) const;
 	bool _allLeft = false;
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;

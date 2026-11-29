@@ -943,6 +943,11 @@ void MainWindow::setupShortcuts() {
 		_search->selectAll();
 	});
 	add(QKeySequence(u"Ctrl+Q"_q), [=] { quit(); });
+	add(QKeySequence(u"Ctrl+Shift+H"_q), [=] {
+		const auto on = !ScreenPrivacy();
+		SetScreenPrivacy(on);
+		Ui::Toast::Show(this, on ? u"Screen privacy on"_q : u"Screen privacy off"_q);
+	});
 	add(QKeySequence(u"Ctrl+W"_q), [=] { hide(); });
 	add(QKeySequence(u"Ctrl+M"_q), [=] { showMinimized(); });
 	add(QKeySequence(u"Ctrl+/"_q), [=] { showShortcuts(); });

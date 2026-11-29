@@ -106,6 +106,9 @@ private:
 	bool _narrow = false;
 	bool _archiveTop = false; // the button next to search (none when narrow)
 	void paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, bool over);
+	// Screen privacy: a row's photo, name and text as gray shapes.
+	void paintCover(QPainter &p, int top, bool active, bool over);
+	bool _screenPrivacy = false;
 	Ui::Animations::Simple _collapseAnimation;
 };
 

@@ -762,6 +762,7 @@ menuIconDownload: icon {{ "menu/download", menuIconFg }};
 menuIconPowerUsage: icon {{ "menu/power_usage", menuIconFg }};
 menuIconPhoto: icon {{ "menu/image", menuIconFg }};
 menuIconGhost: icon {{ "menu/stealth", menuIconFg }};
+menuIconScreenPrivacy: icon {{ "menu/spoiler_on", menuIconFg }};
 menuIconTimer: icon {{ "menu/timer", menuIconFg }};
 menuIconBlock: icon {{ "menu/block", menuIconFg }};
 settingsSliderHeight: 64px;

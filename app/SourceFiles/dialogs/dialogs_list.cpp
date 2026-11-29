@@ -29,8 +29,13 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 	_archiveInMenu = (place == Window::ArchivePlace::MainMenu)
 		|| (place == Window::ArchivePlace::TopButton);
 	_archiveTop = (place == Window::ArchivePlace::TopButton);
+	_screenPrivacy = Window::ScreenPrivacy();
 	Window::SettingsChanges() | rpl::on_next([=] {
 		archiveDisplayChanged();
+		if (const auto on = Window::ScreenPrivacy(); on != _screenPrivacy) {
+			_screenPrivacy = on;
+			update();
+		}
 	}, lifetime());
 }
 
@@ -365,7 +370,11 @@ void List::paintEvent(QPaintEvent *e) {
 		if (top > clip.bottom() || top + st::dialogsRowHeight < clip.top()) {
 			continue;
 		}
-		paintRow(p, _chats[index], top, _chats[index].id == _active, row == _over);
+		if (_screenPrivacy && row != _over) {
+			paintCover(p, top, _chats[index].id == _active, false);
+		} else {
+			paintRow(p, _chats[index], top, _chats[index].id == _active, row == _over);
+		}
 	}
 	for (const auto row : movers) {
 		const auto index = chatIndex(row);
@@ -373,7 +382,11 @@ void List::paintEvent(QPaintEvent *e) {
 		if (top > clip.bottom() || top + st::dialogsRowHeight < clip.top()) {
 			continue;
 		}
-		paintRow(p, _chats[index], top, _chats[index].id == _active, row == _over);
+		if (_screenPrivacy && row != _over) {
+			paintCover(p, top, _chats[index].id == _active, false);
+		} else {
+			paintRow(p, _chats[index], top, _chats[index].id == _active, row == _over);
+		}
 	}
 	if (_ripple && _rippleRow >= from && _rippleRow < till) {
 		const auto index = chatIndex(_rippleRow);
@@ -488,6 +501,27 @@ void List::paintArchiveRow(QPainter &p, int top, bool over) {
 		left,
 		top + st::dialogsTextTop + st::dialogsDateFont->ascent,
 		st::dialogsDateFont->elided(summary, std::max(textRight - left, 0)));
+}
+
+void List::paintCover(QPainter &p, int top, bool active, bool over) {
+	const auto w = width();
+	const auto &padding = st::dialogsPadding;
+	p.fillRect(0, top, w, st::dialogsRowHeight, active ? st::dialogsBgActive : over ? st::dialogsBgOver : st::dialogsBg);
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	auto shape = (active ? st::dialogsTextFgActive : st::dialogsTextFg)->c;
+	shape.setAlphaF(0.25);
+	p.setBrush(shape);
+	const auto size = st::dialogsPhotoSize;
+	const auto photoLeft = _narrow ? (w - size) / 2 : padding.left();
+	p.drawEllipse(photoLeft, top + padding.top(), size, size);
+	if (_narrow) {
+		return;
+	}
+	const auto left = st::dialogsNameLeft;
+	const auto available = w - left - padding.right();
+	p.drawRoundedRect(QRectF(left, top + st::dialogsNameTop + 3, available * 0.45, 10), 5, 5);
+	p.drawRoundedRect(QRectF(left, top + st::dialogsTextTop + 3, available * 0.8, 9), 4.5, 4.5);
 }
 
 void List::paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, bool over) {

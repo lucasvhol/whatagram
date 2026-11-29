@@ -157,6 +157,12 @@ bool AnimationsEnabled() { return Flag(u"advanced/animations"_q, true); }
 int DoubleClickAction() { return std::clamp(Settings().value(u"chats/double_click"_q, 1).toInt(), 0, 2); }
 
 bool GhostMode() { return Flag(u"privacy/ghost"_q, false); }
+bool ScreenPrivacy() { return Flag(u"privacy/screen"_q, false); }
+
+void SetScreenPrivacy(bool on) {
+	SetBool(u"privacy/screen"_q, on);
+}
+
 int KeepDeleted() { return std::clamp(Settings().value(u"chats/keep_deleted"_q, 0).toInt(), 0, 2); }
 
 bool MessagesOnLeft() {
@@ -1251,6 +1257,10 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			}
 		});
 		raw->addDescription(u"Never appear online, even while Telezap is open (from zapfastX). Your typing and read receipts follow their own settings."_q);
+		raw->addToggle(&st::menuIconScreenPrivacy, u"Screen privacy"_q, [] { return ScreenPrivacy(); }, [](bool on) {
+			SetScreenPrivacy(on);
+		});
+		raw->addDescription(u"Chats, names, photos and messages stay covered until you point at them, for people looking over your shoulder. Ctrl+Shift+H turns it on and off."_q);
 		raw->addDivider();
 		raw->addHeader(u"Privacy"_q);
 		for (const auto &[category, title] : {
