@@ -15,6 +15,13 @@
 
 #include <QtCore/QTimer>
 
+#include <map>
+#include <memory>
+
+namespace Ui::Telezap {
+class StickerPlayer;
+} // namespace Ui::Telezap
+
 namespace History {
 
 struct ContextRequest {
@@ -41,6 +48,10 @@ public:
 	[[nodiscard]] rpl::producer<QString> quoteClicks() const;
 	// Click on a poll option: (message id, option index).
 	[[nodiscard]] rpl::producer<std::pair<QString, int>> pollClicks() const;
+	// Click on a sticker's sound badge: the message id.
+	[[nodiscard]] rpl::producer<QString> soundClicks() const;
+	// The sticker whose sound plays (its badge shows it), or empty.
+	void setSoundPlaying(const QString &id);
 	// Click on a business message's button: (message id, button index).
 	[[nodiscard]] rpl::producer<std::pair<QString, int>> buttonClicks() const;
 	// Click on an @mention: the mentioned JID.
@@ -246,6 +257,7 @@ private:
 		double seek = -1.; // >= 0: a click on a voice note's waveform
 		int pollOption = -1; // a click on a poll's option
 		int button = -1; // a business message's button
+		bool sound = false; // a sticker's sound badge
 		explicit operator bool() const { return item >= 0; }
 		friend bool operator==(const Target &, const Target &) = default;
 	};
@@ -264,6 +276,9 @@ private:
 	rpl::event_stream<QString> _chatClicks;
 	rpl::event_stream<std::pair<QString, int>> _pollClicks;
 	rpl::event_stream<std::pair<QString, int>> _buttonClicks;
+	rpl::event_stream<QString> _soundClicks;
+	QString _soundPlaying;
+	[[nodiscard]] QRect soundBadgeRect(const Item &item) const; // relative to the bubble
 	// The business button under the mouse: (message id, index).
 	std::pair<QString, int> _overButton = { QString(), -1 };
 	rpl::event_stream<std::pair<QString, double>> _seekRequests;
@@ -291,6 +306,19 @@ private:
 	void autoScrollTick();
 	bool _dragMessages = false;
 	QTimer _autoScrollTimer;
+	// Animated stickers on screen (WebP and Lottie), by message id; ones
+	// not painted for a while stop and are dropped.
+	struct StickerSlot {
+		std::unique_ptr<Ui::Telezap::StickerPlayer> player;
+		int64_t painted = 0;
+		QRect rect;
+	};
+	mutable std::map<QString, StickerSlot> _stickerPlayers;
+	mutable std::set<QString> _staticStickers; // tried: one frame only
+	QTimer _stickerTimer;
+	void stickerTick();
+	// Paints a sticker's animation frame into `rect`; false if it has none.
+	bool paintStickerFrame(QPainter &p, const Item &item, QRect rect) const;
 	rpl::event_stream<int> _autoScrollRequests;
 	// A third click after a double click selects the paragraph.
 	crl::time _doubleClickAt = 0;

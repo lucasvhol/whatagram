@@ -170,6 +170,9 @@ pub enum Command {
     /// Link with a phone number instead of the QR code (digits with the
     /// country code); Link(PairCode) follows, or an Error.
     PairWithCode { phone: String },
+    /// Add a sticker (a message's, or a favorite's: FAVORITE_STICKERS and
+    /// its hash) to our favorites, or remove it; synced to the phone.
+    FavoriteSticker { chat: String, id: String, favorite: bool },
     /// Share a contact (`jid`, shown as `name`) as a contact card.
     SendContact { chat: String, jid: String, name: String },
     /// Share a place as a location message.
@@ -1325,6 +1328,8 @@ impl Worker {
                 Input::Downloaded { chat, id, name, error } => {
                     self.downloading.remove(&name);
                     self.download_tasks.remove(&id);
+                    // A sticker's sound changes its sticker message.
+                    let id = id.strip_suffix("#audio").map(str::to_owned).unwrap_or(id);
                     if self.quiet_downloads.remove(&id) {
                         // A sticker fetched ahead of time.
                         match error {
@@ -3346,6 +3351,66 @@ impl Worker {
                     let _ = tx.send(Input::Emit(event));
                 });
             }
+            Command::FavoriteSticker { chat, id, favorite } => {
+                use whatsapp_rust::waproto::buffa::Message as _;
+                let raw = if chat == FAVORITE_STICKERS {
+                    self.store.favorite_sticker(&id)?
+                } else {
+                    self.store.message_info(&chat, &id)?.and_then(|i| i.raw)
+                }
+                .ok_or_else(|| anyhow!("sticker not found"))?;
+                let message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("bad sticker: {e:?}"))?;
+                let sticker = message
+                    .get_base_message()
+                    .sticker_message
+                    .as_option()
+                    .cloned()
+                    .ok_or_else(|| anyhow!("not a sticker"))?;
+                let sha = sticker.file_sha256.clone().filter(|h| !h.is_empty()).ok_or_else(|| anyhow!("sticker without hash"))?;
+                let hash: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+                let filehash = {
+                    use base64::Engine as _;
+                    base64::engine::general_purpose::STANDARD.encode(&sha)
+                };
+                // Kept as favorites are: the sticker alone, no context.
+                let mut kept = sticker.clone();
+                kept.context_info = Default::default();
+                let mut favorite_raw = wa::Message::default();
+                favorite_raw.sticker_message = kept.into();
+                let favorite_raw = favorite_raw.encode_to_vec();
+                self.store.batch(|b| {
+                    if favorite {
+                        b.set_favorite_sticker(&hash, &favorite_raw, now_secs())
+                    } else {
+                        b.remove_favorite_sticker(&hash)
+                    }
+                })?;
+                self.emit(Event::StickersChanged);
+                // To the phone (and our other devices), as WhatsApp Web does.
+                let Some(client) = self.client.clone().filter(|_| self.connected) else { return Ok(()) };
+                let mut action = wa::sync_action_value::StickerAction::default();
+                action.url = sticker.url.clone();
+                action.file_enc_sha256 = sticker.file_enc_sha256.clone();
+                action.media_key = sticker.media_key.clone();
+                action.mimetype = sticker.mimetype.clone();
+                action.height = sticker.height;
+                action.width = sticker.width;
+                action.direct_path = sticker.direct_path.clone();
+                action.file_length = sticker.file_length;
+                action.is_favorite = Some(favorite);
+                action.is_lottie = sticker.is_lottie;
+                let mut value = wa::SyncActionValue::default();
+                value.sticker_action = action.into();
+                value.timestamp = Some(now_secs() * 1000);
+                self.runtime.spawn(async move {
+                    if let Err(e) = client
+                        .send_app_state_action(&whatsapp_rust::schemas::FAVORITE_STICKER, &[filehash.as_str()], &value)
+                        .await
+                    {
+                        log::warn!("favorite sticker sync failed: {e}");
+                    }
+                });
+            }
             Command::SendContact { chat, jid, name } => {
                 let user = jid.split(['@', ':']).next().unwrap_or_default().to_owned();
                 let digits = if jid.ends_with("@lid") {
@@ -3782,11 +3847,22 @@ impl Worker {
                 self.send_sticker(chat, from_chat, from_id, reply_to)?
             }
             Command::Download { chat, id } => {
-                let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
+                // "id#audio": the sound of a sticker with sound.
+                let (base_id, audio) = match id.strip_suffix("#audio") {
+                    Some(base) => (base.to_owned(), true),
+                    None => (id.clone(), false),
+                };
+                let Some(info) = self.store.message_info(&chat, &base_id)? else { return Ok(()) };
                 let Some(raw) = info.raw else { return Ok(()) };
+                let raw = if audio {
+                    let Some(audio_raw) = content::sticker_audio_raw(&raw) else { return Ok(()) };
+                    audio_raw
+                } else {
+                    raw
+                };
                 let Some(meta) = media::meta(&raw, &chat, &id) else { return Ok(()) };
                 if self.media.contains(&meta.cache_name) {
-                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                    self.emit(Event::MessagesChanged { chat, ids: vec![base_id] });
                     return Ok(());
                 }
                 if !self.downloading.insert(meta.cache_name.clone()) {
@@ -3802,7 +3878,7 @@ impl Worker {
                 let tx = self.tx.clone();
                 let name = meta.cache_name;
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-                let message_id = id.parse::<MessageId>().map_err(|e| anyhow!("bad message id: {e:?}"))?;
+                let message_id = base_id.parse::<MessageId>().map_err(|e| anyhow!("bad message id: {e:?}"))?;
                 let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
                 let from_me = info.from_me;
                 let (refresh_chat, refresh_id) = (chat.clone(), id.clone());
@@ -3845,11 +3921,14 @@ impl Worker {
                                     bail!("the phone no longer has this file ({retry:?})");
                                 };
                                 media::set_direct_path(&mut message, direct_path)?;
-                                let _ = tx.send(Input::MediaRefreshed {
-                                    chat: refresh_chat,
-                                    id: refresh_id,
-                                    raw: message.encode_to_vec(),
-                                });
+                                // (A sticker's sound is not the stored message.)
+                                if !audio {
+                                    let _ = tx.send(Input::MediaRefreshed {
+                                        chat: refresh_chat,
+                                        id: refresh_id,
+                                        raw: message.encode_to_vec(),
+                                    });
+                                }
                                 let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
                                 client
                                     .download_to_writer(source, progress(), limits)

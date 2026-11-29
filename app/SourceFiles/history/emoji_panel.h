@@ -36,6 +36,8 @@ public:
 	[[nodiscard]] static int NaturalWidth();
 	[[nodiscard]] rpl::producer<EmojiPtr> chosen() const;
 	[[nodiscard]] rpl::producer<Bridge::Sticker> stickerChosen() const;
+	// Right-click > Add to / Remove from Favorites.
+	[[nodiscard]] rpl::producer<Bridge::Sticker> favoriteToggles() const;
 	void setStickerSource(StickerSource source);
 	// The favorites or recents changed (or a file arrived).
 	void refreshStickers();

@@ -23,6 +23,8 @@ PRIVATE
     ui/fade.h
     ui/wa_markup.cpp
     ui/wa_markup.h
+    ui/sticker_player.cpp
+    ui/sticker_player.h
     ui/helpers.h
     ui/system_emoji.cpp
     ui/system_emoji.h
@@ -121,6 +123,8 @@ find_package(Qt6 COMPONENTS Multimedia MultimediaWidgets Network REQUIRED)
 # Voice notes are encoded to Opus-in-Ogg ourselves (vcpkg).
 find_package(Opus CONFIG REQUIRED)
 find_package(Ogg CONFIG REQUIRED)
+# WhatsApp's Lottie stickers (tdesktop's renderer).
+find_package(rlottie CONFIG REQUIRED)
 
 target_link_libraries(Telezap
 PRIVATE
@@ -132,6 +136,8 @@ PRIVATE
     Qt6::Network
     Opus::opus
     Ogg::ogg
+    rlottie::rlottie
+    Qt6::CorePrivate
 )
 
 # tdesktop's night theme colors (vendored, see Resources/PROVENANCE.md).

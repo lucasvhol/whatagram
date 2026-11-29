@@ -9,6 +9,7 @@
     "libjpeg-turbo",
     "lz4",
     "opus",
-    "libogg"
+    "libogg",
+    "rlottie"
   ]
 }

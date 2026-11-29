@@ -168,6 +168,18 @@ fn link_preview_of(message: &wa::Message) -> Option<LinkPreview> {
     })
 }
 
+/// A sticker's sound (WhatsApp's stickers with audio), as a message of its
+/// own (an AudioMessage), to download and play like a voice note.
+pub fn sticker_audio_raw(raw: &[u8]) -> Option<Vec<u8>> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    let message = wa::Message::decode_from_slice(raw).ok()?;
+    let sticker = message.get_base_message().sticker_message.as_option()?;
+    let wa::message::sticker_message::Audio::AudioMessage(audio) = sticker.audio.as_ref()? else { return None };
+    let mut out = wa::Message::default();
+    out.audio_message = (**audio).clone().into();
+    Some(out.encode_to_vec())
+}
+
 /// The card of a stored location / contact message.
 pub fn card(raw: &[u8]) -> Option<Card> {
     use whatsapp_rust::waproto::buffa::Message as _;

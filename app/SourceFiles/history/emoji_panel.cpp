@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/emoji_panel.h"
+#include "ui/sticker_player.h"
+#include "base/unique_qptr.h"
+#include "ui/widgets/popup_menu.h"
 
 #include "core/application.h"
 #include "ui/painter.h"
@@ -347,14 +350,14 @@ protected:
 		auto column = 0;
 		auto section = -1;
 		for (auto i = 0; i != int(_stickers.size()); ++i) {
-			const auto kind = _stickers[i].favorite ? 0 : 1;
+			const auto kind = _stickers[i].favorite ? 0 : _stickers[i].received ? 2 : 1;
 			if (kind != section) {
 				if (column) {
 					y += size;
 					column = 0;
 				}
 				section = kind;
-				_headers.push_back({ y, kind ? u"Recent"_q : u"Favorites"_q });
+				_headers.push_back({ y, (kind == 0) ? u"Favorites"_q : (kind == 1) ? u"Recent"_q : u"Received"_q });
 				y += st::emojiPanHeaderHeight;
 			}
 			_rects[i] = QRect(st::emojiPanSidePadding + column * size, y, size, size);
@@ -404,8 +407,14 @@ protected:
 			auto &image = _images[i];
 			auto &sticker = _stickers[i];
 			if (image.isNull() && sticker.cached && _source.bytes) {
+				const auto bytes = _source.bytes(sticker);
 				auto decoded = QImage();
-				decoded.loadFromData(_source.bytes(sticker));
+				decoded.loadFromData(bytes);
+				if (decoded.isNull()) {
+					// A Lottie sticker: its first frame.
+					const auto side = int(size * devicePixelRatioF());
+					decoded = Ui::Telezap::StickerPlayer(bytes, QSize(side, side)).frame();
+				}
 				if (!decoded.isNull()) {
 					const auto ratio = devicePixelRatioF();
 					const auto inner = (size - 8) * ratio;
@@ -445,6 +454,27 @@ protected:
 		}
 	}
 
+	void contextMenuEvent(QContextMenuEvent *e) override {
+		const auto index = indexAt(e->pos());
+		if (index < 0) {
+			return;
+		}
+		const auto sticker = _stickers[index];
+		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		_menu->addAction(
+			sticker.favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q,
+			[=] { _favoriteToggles.fire_copy(sticker); },
+			sticker.favorite ? &st::menuIconUnfave : &st::menuIconFave);
+		_menu->popup(e->globalPos());
+	}
+
+public:
+	[[nodiscard]] rpl::producer<Bridge::Sticker> favoriteToggles() const {
+		return _favoriteToggles.events();
+	}
+
+protected:
+
 	void leaveEventHook(QEvent *e) override {
 		_over = -1;
 		update();
@@ -476,6 +506,8 @@ private:
 	std::set<QString> _requested;
 	int _over = -1;
 	rpl::event_stream<Bridge::Sticker> _chosen;
+	rpl::event_stream<Bridge::Sticker> _favoriteToggles;
+	base::unique_qptr<Ui::PopupMenu> _menu;
 };
 
 EmojiPanel::EmojiPanel(QWidget *parent)
@@ -531,6 +563,10 @@ rpl::producer<EmojiPtr> EmojiPanel::chosen() const {
 
 rpl::producer<Bridge::Sticker> EmojiPanel::stickerChosen() const {
 	return _stickers->chosen();
+}
+
+rpl::producer<Bridge::Sticker> EmojiPanel::favoriteToggles() const {
+	return _stickers->favoriteToggles();
 }
 
 void EmojiPanel::setStickerSource(StickerSource source) {

@@ -12,6 +12,7 @@
 #include "media/waveform.h"
 #include "window/auto_download.h"
 #include "ui/painter.h"
+#include "ui/sticker_player.h"
 #include "styles/style_telezap.h"
 #include "styles/style_basic.h"
 #include "styles/palette.h"
@@ -101,6 +102,8 @@ Inner::Inner(QWidget *parent, bool group)
 : RpWidget(parent)
 , _group(group) {
 	setMouseTracking(true);
+	_stickerTimer.setInterval(16);
+	connect(&_stickerTimer, &QTimer::timeout, [=] { stickerTick(); });
 	_allLeft = Window::MessagesOnLeft();
 	_screenPrivacy = Window::ScreenPrivacy();
 	_modern = Window::ModernLook();
@@ -280,6 +283,27 @@ void Inner::paintWaveform(QPainter &p, const Item &item, QRect rect) const {
 		const auto bar = QRect(rect.x() + i * step, rect.bottom() + 1 - h, st::msgWaveformBar, h);
 		p.fillRect(bar, (double(i) + 0.5) / count <= played ? active : inactive);
 	}
+}
+
+rpl::producer<QString> Inner::soundClicks() const {
+	return _soundClicks.events();
+}
+
+void Inner::setSoundPlaying(const QString &id) {
+	if (_soundPlaying != id) {
+		_soundPlaying = id;
+		update();
+	}
+}
+
+QRect Inner::soundBadgeRect(const Item &item) const {
+	// WhatsApp's: a round speaker in the sticker's corner.
+	const auto size = st::msgStickerSoundSize;
+	return QRect(
+		item.mediaRect.right() + 1 - size - 4,
+		item.mediaRect.bottom() + 1 - size - 4,
+		size,
+		size);
 }
 
 rpl::producer<std::pair<QString, int>> Inner::buttonClicks() const {
@@ -1325,6 +1349,15 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 				item.mediaAtBottom ? bl : 0.);
 		}
 		paintMedia(p, item, rect, clip);
+		if (item.sticker && item.message.sound) {
+			const auto badge = soundBadgeRect(item).translated(rect.topLeft());
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0, 0, 0, 130));
+			p.drawEllipse(badge);
+			const auto &icon = (_soundPlaying == item.message.id) ? st::msgStickerSoundOn : st::msgStickerSoundOff;
+			icon.paint(p, badge.x() + (badge.width() - icon.width()) / 2, badge.y() + (badge.height() - icon.height()) / 2, width());
+		}
 		y = item.bleed
 			? (top + item.mediaRect.y() + item.mediaRect.height() + (item.mediaAtBottom ? 0 : padding.top()))
 			: (y + item.mediaRect.height() + (item.text.isEmpty() ? 0 : st::msgMediaSkip));
@@ -1476,8 +1509,73 @@ void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble, const QPaint
 		clip.isEmpty() ? nullptr : &clip);
 }
 
+bool Inner::paintStickerFrame(QPainter &p, const Item &item, QRect rect) const {
+	const auto &id = item.message.id;
+	if (!item.sticker || !item.message.media || !item.message.media->cached || !_mediaLoader) {
+		return false;
+	} else if (_staticStickers.contains(id)) {
+		return false;
+	}
+	const auto ratio = devicePixelRatioF();
+	const auto size = QSize(int(rect.width() * ratio), int(rect.height() * ratio));
+	auto i = _stickerPlayers.find(id);
+	if (i != _stickerPlayers.end() && i->second.rect.size() != rect.size()) {
+		_stickerPlayers.erase(i); // resized: render again at the new size
+		i = _stickerPlayers.end();
+	}
+	if (i == _stickerPlayers.end()) {
+		auto player = std::make_unique<Ui::Telezap::StickerPlayer>(_mediaLoader(id), size);
+		if (!player->animated() && !player->lottie()) {
+			_staticStickers.insert(id); // a still WebP: item.full shows it
+			return false;
+		}
+		i = _stickerPlayers.emplace(id, StickerSlot{ std::move(player) }).first;
+	}
+	auto &slot = i->second;
+	slot.painted = crl::now();
+	slot.rect = rect;
+	const auto &frame = slot.player->frame();
+	if (frame.isNull()) {
+		return false;
+	}
+	const auto shown = QSizeF(frame.size()) / ratio;
+	p.drawImage(
+		QRectF(
+			rect.x() + (rect.width() - shown.width()) / 2.,
+			rect.y() + (rect.height() - shown.height()) / 2.,
+			shown.width(),
+			shown.height()),
+		frame);
+	if (slot.player->animated() && !_stickerTimer.isActive()) {
+		const_cast<QTimer&>(_stickerTimer).start();
+	}
+	return true;
+}
+
+void Inner::stickerTick() {
+	const auto now = crl::now();
+	for (auto i = _stickerPlayers.begin(); i != _stickerPlayers.end();) {
+		auto &slot = i->second;
+		if (now - slot.painted > 3000) {
+			i = _stickerPlayers.erase(i); // long off screen
+			continue;
+		}
+		// Only what was painted lately plays (tdesktop pauses the rest).
+		if (now - slot.painted < 250 && slot.player->advance(now)) {
+			update(slot.rect);
+		}
+		++i;
+	}
+	if (_stickerPlayers.empty()) {
+		_stickerTimer.stop();
+	}
+}
+
 void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainterPath *clip) const {
 	const auto &media = *item.message.media;
+	if (item.sticker && paintStickerFrame(p, item, rect)) {
+		return;
+	}
 	const auto auto_download = Window::AutoDownload::Allowed(media.kind, media.size, _group);
 	if (media.cached && item.full.isNull() && !item.fullTried && _mediaLoader) {
 		item.fullTried = true;
@@ -2040,6 +2138,10 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		}
 		return result;
 	}
+	if (item.sticker && item.message.sound && soundBadgeRect(item).marginsAdded({ 6, 6, 6, 6 }).contains(local)) {
+		result.sound = true;
+		return result;
+	}
 	if (item.buttonsHeight > 0 && local.y() >= item.bubbleHeight - item.buttonsHeight) {
 		const auto index = (local.y() - (item.bubbleHeight - item.buttonsHeight)) / st::msgBotButtonHeight;
 		if (index >= 0 && index < int(item.message.buttons.size())) {
@@ -2164,7 +2266,7 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 		}
 	}
 	const auto target = targetAt(e->pos());
-	setCursor((target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0)
+	setCursor((target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0 || target.sound)
 		? style::cur_pointer
 		: style::cur_default);
 	const auto overButton = (target.button >= 0)
@@ -2257,7 +2359,9 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto &item = _items[pressed.item];
-	if (pressed.button >= 0) {
+	if (pressed.sound) {
+		_soundClicks.fire_copy(item.message.id);
+	} else if (pressed.button >= 0) {
 		_buttonClicks.fire({ item.message.id, pressed.button });
 	} else if (pressed.pollOption >= 0) {
 		_pollClicks.fire({ item.message.id, pressed.pollOption });

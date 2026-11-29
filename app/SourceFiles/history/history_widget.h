@@ -224,6 +224,11 @@ private:
 	object_ptr<Ui::AbstractButton> _toMention;
 	std::vector<QString> _unreadMentions;
 	QString _searchQuery; // the in-chat search's words
+	// Stickers with sound: plays three times, as WhatsApp does.
+	void playStickerSound(const QString &id);
+	std::unique_ptr<QMediaPlayer> _soundPlayer;
+	std::unique_ptr<QAudioOutput> _soundOutput;
+	QString _soundPending; // downloading, to play when it arrives
 	void updateToDown();
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known

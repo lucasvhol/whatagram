@@ -197,6 +197,7 @@ struct Sticker {
 	QString id;
 	bool cached = false;
 	bool favorite = false; // synced from the phone's favorites
+	bool received = false; // sent to us by someone (to save)
 };
 
 struct Message {
@@ -222,6 +223,8 @@ struct Message {
 	std::vector<BusinessButton> buttons; // business messages
 	std::optional<Poll> poll;
 	std::optional<Card> card;
+	bool sound = false; // a sticker with sound (download it as "id#audio")
+	bool soundCached = false;
 };
 
 struct Anchor {
@@ -410,6 +413,12 @@ public:
 	[[nodiscard]] rpl::producer<CallState> calls() const;
 	// Favorite stickers (from the phone), and when they or recents change.
 	[[nodiscard]] std::vector<Sticker> favoriteStickers() const;
+	[[nodiscard]] std::vector<Sticker> receivedStickers() const;
+	// Add to or remove from favorites (synced to the phone).
+	void setFavoriteSticker(const QString &chat, const QString &id, bool favorite);
+	[[nodiscard]] bool stickerIsFavorite(const QString &chat, const QString &id) const;
+	// A downloaded sticker sound as a file to play (empty: not downloaded).
+	[[nodiscard]] QString stickerSoundPath(const QString &chat, const QString &id) const;
 	[[nodiscard]] rpl::producer<> stickersChanged() const;
 	// Blocking (online only).
 	void setBlocked(const QString &jid, bool blocked);

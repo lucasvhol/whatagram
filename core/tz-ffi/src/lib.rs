@@ -113,6 +113,10 @@ mod ffi {
         poll_mine: Vec<bool>,
         poll_voters: i64,
         poll_multiple: bool,
+        /// Stickers with sound: has one, and it is downloaded (play it with
+        /// sticker_sound_path; download it as "id#audio").
+        sound: bool,
+        sound_cached: bool,
         /// Business messages: their buttons (label, what it does, and its
         /// address, number or code), drawn under the text.
         button_labels: Vec<String>,
@@ -374,6 +378,14 @@ mod ffi {
         fn recent_stickers(self: &Core) -> Result<Vec<StickerDto>>;
         /// Favorite stickers (synced from the phone), newest first.
         fn favorite_stickers(self: &Core) -> Result<Vec<StickerDto>>;
+        /// Stickers others sent us, newest first (one per file).
+        fn received_stickers(self: &Core) -> Result<Vec<StickerDto>>;
+        /// Add a sticker to our favorites or remove it (synced to the phone).
+        fn set_favorite_sticker(self: &Core, chat: &str, id: &str, favorite: bool);
+        /// Whether a sticker message's file is one of our favorites.
+        fn sticker_is_favorite(self: &Core, chat: &str, id: &str) -> bool;
+        /// A downloaded sticker sound as a file to play (empty: not there).
+        fn sticker_sound_path(self: &Core, chat: &str, id: &str) -> String;
         /// People to start a new chat with (address book and push names).
         fn contacts(self: &Core) -> Result<Vec<ContactDto>>;
         /// Send a failed message of ours again.
@@ -803,6 +815,8 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         card_phone: m.card.as_ref().map(|c| c.phone.clone()).unwrap_or_default(),
         card_thumbnail: m.card.as_ref().map(|c| c.thumbnail.clone()).unwrap_or_default(),
         media_cached: has_media && cache.is_some_and(|c| c.contains(&media.cache_name)),
+        sound: m.sound.is_some(),
+        sound_cached: m.sound.as_ref().is_some_and(|sound| cache.is_some_and(|c| c.contains(&sound.cache_name))),
     }
 }
 
@@ -1455,6 +1469,52 @@ impl Core {
                 })
                 .collect())
         })
+    }
+
+    fn received_stickers(&self) -> anyhow::Result<Vec<StickerDto>> {
+        let cache = self.media.as_deref();
+        self.with_reader(|r| {
+            Ok(r.received_stickers(120, 4000)?
+                .into_iter()
+                .map(|(chat, id, name)| StickerDto {
+                    cached: cache.is_some_and(|c| c.contains(&name)),
+                    chat,
+                    id,
+                    favorite: false,
+                })
+                .collect())
+        })
+    }
+
+    fn set_favorite_sticker(&self, chat: &str, id: &str, favorite: bool) {
+        self.command(Command::FavoriteSticker { chat: chat.to_owned(), id: id.to_owned(), favorite });
+    }
+
+    fn sticker_sound_path(&self, chat: &str, id: &str) -> String {
+        let Some(cache) = self.media.as_deref() else { return String::new() };
+        let result: anyhow::Result<String> = (|| {
+            let Some(raw) = self.with_reader(|r| r.message_raw(chat, id))? else { return Ok(String::new()) };
+            let Some(audio) = tz_core::content::sticker_audio_raw(&raw) else { return Ok(String::new()) };
+            let Some(meta) = tz_core::media::meta(&audio, chat, &format!("{id}#audio")) else { return Ok(String::new()) };
+            let Some(bytes) = cache.get(&meta.cache_name)? else { return Ok(String::new()) };
+            std::fs::create_dir_all(&self.open_dir)?;
+            let path = self.open_dir.join(open_file_name(&meta));
+            std::fs::write(&path, bytes)?;
+            Ok(path.to_string_lossy().into_owned())
+        })();
+        result.unwrap_or_default()
+    }
+
+    fn sticker_is_favorite(&self, chat: &str, id: &str) -> bool {
+        if chat == account::FAVORITE_STICKERS {
+            return true;
+        }
+        self.with_reader(|r| {
+            let Some(raw) = r.message_raw(chat, id)? else { return Ok(false) };
+            let Some(meta) = tz_core::media::meta(&raw, chat, id) else { return Ok(false) };
+            Ok(r.favorite_sticker(&meta.cache_name)?.is_some())
+        })
+        .unwrap_or(false)
     }
 
     fn favorite_stickers(&self) -> anyhow::Result<Vec<StickerDto>> {

@@ -150,6 +150,8 @@ Message Convert(const tz::MessageDto &m) {
 					reinterpret_cast<const char*>(m.card_thumbnail.data()),
 					qsizetype(m.card_thumbnail.size())),
 			}),
+		.sound = m.sound,
+		.soundCached = m.sound_cached,
 	};
 }
 
@@ -1246,6 +1248,36 @@ std::vector<Sticker> Core::recentStickers() const {
 		qWarning() << "recent_stickers:" << e.what();
 	}
 	return result;
+}
+
+std::vector<Sticker> Core::receivedStickers() const {
+	auto result = std::vector<Sticker>();
+	try {
+		for (const auto &s : (*_private->core)->received_stickers()) {
+			result.push_back({ Q(s.chat), Q(s.id), s.cached, false, true });
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "received_stickers:" << e.what();
+	}
+	return result;
+}
+
+void Core::setFavoriteSticker(const QString &chat, const QString &id, bool favorite) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->set_favorite_sticker(R(c), R(i), favorite);
+}
+
+QString Core::stickerSoundPath(const QString &chat, const QString &id) const {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	return Q((*_private->core)->sticker_sound_path(R(c), R(i)));
+}
+
+bool Core::stickerIsFavorite(const QString &chat, const QString &id) const {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	return (*_private->core)->sticker_is_favorite(R(c), R(i));
 }
 
 std::vector<Sticker> Core::favoriteStickers() const {

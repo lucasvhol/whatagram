@@ -267,6 +267,10 @@ historyUnreadBarHeight: 32px;
 historyUnreadBarMargin: 8px;
 historyUnreadBarFont: semiboldFont;
 msgStickerSize: 180px;
+// Stickers with sound: the speaker badge in the corner.
+msgStickerSoundSize: 30px;
+msgStickerSoundOff: icon {{ "menu/sound_disable", windowFgActive }};
+msgStickerSoundOn: icon {{ "menu/sound_enable", windowFgActive }};
 msgPlaySize: 48px;
 msgFileHeight: 52px;
 msgFileIconSize: 44px;
@@ -475,6 +479,8 @@ dialogsBack: IconButton(defaultIconButton) {
 menuIconReply: icon {{ "menu/reply", menuIconFg }};
 menuIconSelect: icon {{ "menu/select", menuIconFg }};
 menuIconStar: icon {{ "menu/star", menuIconFg }};
+menuIconFave: icon {{ "menu/favorite", menuIconFg }};
+menuIconUnfave: icon {{ "menu/unfavorite", menuIconFg }};
 menuIconInfo: icon {{ "menu/info", menuIconFg }};
 menuIconMarkUnread: icon {{ "menu/unread", menuIconFg }};
 menuIconClear: icon {{ "menu/clear", menuIconFg }};

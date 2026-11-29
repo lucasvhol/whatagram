@@ -1309,6 +1309,9 @@ void Widget::setupInner() {
 		}
 		_core->pollVote(_chat, click.first, chosen);
 	}, _inner->lifetime());
+	_inner->soundClicks() | rpl::on_next([=](QString id) {
+		playStickerSound(id);
+	}, _inner->lifetime());
 	_inner->buttonClicks() | rpl::on_next([=](std::pair<QString, int> click) {
 		businessButtonClicked(click.first, click.second);
 	}, _inner->lifetime());
@@ -1393,6 +1396,13 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			}, &st::menuIconCopy);
 		}
 		_menu->addSeparator();
+	}
+	if (message.kind == Bridge::Kind::Sticker && !revoked) {
+		const auto favorite = _core->stickerIsFavorite(chat, id);
+		_menu->addAction(favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q, [=] {
+			_core->setFavoriteSticker(chat, id, !favorite);
+			Ui::Toast::Show(window(), favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
+		}, favorite ? &st::menuIconUnfave : &st::menuIconFave);
 	}
 	if (message.card && !message.card->phone.isEmpty()) {
 		const auto phone = message.card->phone;
@@ -1616,6 +1626,45 @@ void Widget::chooseLocation() {
 			}
 			_core->sendLocation(chat, latitude, longitude, QString(), QString());
 		});
+}
+
+void Widget::playStickerSound(const QString &id) {
+	const auto message = _inner ? _inner->find(id) : nullptr;
+	if (!message || !message->sound) {
+		return;
+	}
+	if (_soundPlayer && _soundPlayer->playbackState() == QMediaPlayer::PlayingState) {
+		const auto same = (_soundPlayer->property("sticker").toString() == id);
+		_soundPlayer->stop();
+		_inner->setSoundPlaying(QString());
+		if (same) {
+			return; // a second click silences it
+		}
+	}
+	if (!message->soundCached) {
+		_soundPending = id;
+		_core->downloadMedia(_chat, id + u"#audio"_q);
+		return;
+	}
+	const auto path = _core->stickerSoundPath(_chat, id);
+	if (path.isEmpty()) {
+		return;
+	}
+	if (!_soundPlayer) {
+		_soundPlayer = std::make_unique<QMediaPlayer>();
+		_soundOutput = std::make_unique<QAudioOutput>();
+		_soundPlayer->setAudioOutput(_soundOutput.get());
+		connect(_soundPlayer.get(), &QMediaPlayer::playbackStateChanged, this, [=](QMediaPlayer::PlaybackState state) {
+			if (state == QMediaPlayer::StoppedState && _inner) {
+				_inner->setSoundPlaying(QString());
+			}
+		});
+	}
+	_soundPlayer->setProperty("sticker", id);
+	_soundPlayer->setSource(QUrl::fromLocalFile(path));
+	_soundPlayer->setLoops(3);
+	_soundPlayer->play();
+	_inner->setSoundPlaying(id);
 }
 
 void Widget::businessButtonClicked(const QString &id, int index) {
@@ -2394,6 +2443,9 @@ void Widget::setupEmojiPanel() {
 			for (auto &sticker : _core->recentStickers()) {
 				all.push_back(std::move(sticker));
 			}
+			for (auto &sticker : _core->receivedStickers()) {
+				all.push_back(std::move(sticker));
+			}
 			return all;
 		},
 		.bytes = [=](const Bridge::Sticker &s) { return _core->mediaBytes(s.chat, s.id); },
@@ -2401,6 +2453,10 @@ void Widget::setupEmojiPanel() {
 	});
 	_core->stickersChanged() | rpl::on_next([=] {
 		_emojiPanel->refreshStickers();
+	}, lifetime());
+	_emojiPanel->favoriteToggles() | rpl::on_next([=](Bridge::Sticker sticker) {
+		_core->setFavoriteSticker(sticker.chat, sticker.id, !sticker.favorite);
+		Ui::Toast::Show(window(), sticker.favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
 	}, lifetime());
 	_emojiPanel->stickerChosen() | rpl::on_next([=](Bridge::Sticker sticker) {
 		if (_chat.isEmpty()) {
@@ -2751,6 +2807,12 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		}
 		_inner->upsert(std::move(rows));
 		_inner->remove(missing);
+		if (!_soundPending.isEmpty() && update.ids.contains(_soundPending)) {
+			const auto message = _inner->find(_soundPending);
+			if (message && message->soundCached) {
+				playStickerSound(base::take(_soundPending));
+			}
+		}
 		if (!_continueId.isEmpty() && update.ids.contains(_continueId)) {
 			const auto next = _inner->find(_continueId);
 			if (next && next->media && next->media->cached && !_player->track()) {
