@@ -888,6 +888,7 @@ std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 				.ephemeral = c.ephemeral,
 				.markedUnread = c.marked_unread,
 				.localPinned = c.local_pinned,
+				.verified = c.verified,
 			});
 		}
 	} catch (const rust::Error &e) {

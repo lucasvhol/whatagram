@@ -658,13 +658,21 @@ void List::paintRow(
 		icon.paint(p, nameLeft, top + st::dialogsNameTop + st::dialogsChatIconTop, w);
 		nameLeft += icon.width() + st::dialogsChatIconSkip;
 	}
-	const auto shownName = st::dialogsNameFont->elided(title, std::max(nameRight - nameLeft, 0));
+	// WhatsApp's verified badge after an official business's name.
+	const auto badge = chat.verified ? (st::dialogsVerifiedBadge.width() + st::dialogsVerifiedSkip) : 0;
+	const auto shownName = st::dialogsNameFont->elided(title, std::max(nameRight - nameLeft - badge, 0));
 	p.setFont(st::dialogsNameFont);
 	p.setPen(active ? st::dialogsNameFgActive : over ? st::dialogsNameFgOver : st::dialogsNameFg);
 	p.drawText(
 		nameLeft,
 		top + st::dialogsNameTop + st::dialogsNameFont->ascent,
 		shownName);
+	if (chat.verified) {
+		const auto x = nameLeft + st::dialogsNameFont->width(shownName) + st::dialogsVerifiedSkip;
+		const auto y = top + st::dialogsNameTop + (st::dialogsNameFont->height - st::dialogsVerifiedBadge.height()) / 2;
+		(active ? st::dialogsVerifiedBadgeBgActive : st::dialogsVerifiedBadgeBg).paint(p, x, y, w);
+		(active ? st::dialogsVerifiedBadgeActive : st::dialogsVerifiedBadge).paint(p, x, y, w);
+	}
 
 
 	// Unread badge (bottom right).

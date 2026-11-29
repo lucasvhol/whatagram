@@ -144,6 +144,7 @@ struct Chat {
 	int64_t ephemeral = 0; // disappearing messages, seconds (0 = off)
 	bool markedUnread = false; // marked unread by the user
 	bool localPinned = false; // pinned on this computer only
+	bool verified = false; // an official business account
 };
 
 struct Draft {

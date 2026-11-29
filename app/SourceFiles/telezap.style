@@ -25,6 +25,12 @@ dialogsChatMinWidth: 380px;
 // ---- dialogs list (tdesktop defaultDialogRow)
 
 dialogsRowHeight: 62px;
+// WhatsApp's verified badge (tdesktop's star with a check).
+dialogsVerifiedSkip: 4px;
+dialogsVerifiedBadgeBg: icon {{ "dialogs/dialogs_verified_star", dialogsVerifiedIconBg }};
+dialogsVerifiedBadge: icon {{ "dialogs/dialogs_verified_check", dialogsVerifiedIconFg }};
+dialogsVerifiedBadgeBgActive: icon {{ "dialogs/dialogs_verified_star", dialogsVerifiedIconBgActive }};
+dialogsVerifiedBadgeActive: icon {{ "dialogs/dialogs_verified_check", dialogsVerifiedIconFgActive }};
 dialogsPadding: margins(10px, 8px, 10px, 8px);
 dialogsPhotoSize: 46px;
 dialogsNameLeft: 68px;

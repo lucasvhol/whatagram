@@ -272,6 +272,15 @@ CREATE TABLE IF NOT EXISTS actions (
 -- Favorite stickers (v18), synced from the phone: the sticker as a
 -- message protobuf (to download and send it), keyed by its file hash (hex,
 -- the media cache's name for it).
+-- Businesses' verified names (sent with their messages, or asked for):
+-- shown when the contact is not saved; `verified` for an official account.
+-- An empty name: asked, not a business (not asked again for a week).
+CREATE TABLE IF NOT EXISTS business_names (
+    jid      TEXT PRIMARY KEY,
+    name     TEXT NOT NULL,
+    verified INTEGER NOT NULL DEFAULT 0,
+    ts       INTEGER NOT NULL DEFAULT 0
+);
 -- Chats pinned on this computer only (past WhatsApp's 3 pins, not synced):
 -- shown after the phone's pins, newest pin first.
 CREATE TABLE IF NOT EXISTS local_pins (
@@ -467,6 +476,8 @@ pub struct ChatListRow {
     pub ephemeral: i64,
     /// Pinned on this computer only.
     pub local_pinned: bool,
+    /// An official business account (WhatsApp's verified badge).
+    pub verified: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -685,6 +696,21 @@ impl Store {
             .conn
             .query_row("SELECT raw FROM favorite_stickers WHERE hash = ?1", [hash], |r| r.get(0))
             .optional()?)
+    }
+
+    /// One-to-one chats whose person is not a saved contact and whose
+    /// business name was not asked for in the last week.
+    pub fn unnamed_chats(&self, limit: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT ch.id FROM chats ch
+             LEFT JOIN contacts ct ON ct.jid = ch.id
+             LEFT JOIN business_names bn ON bn.jid = ch.id
+             WHERE ch.id LIKE '%@s.whatsapp.net' AND (ct.full_name IS NULL OR ct.full_name = '')
+               AND (bn.ts IS NULL OR bn.ts < ?2)
+             ORDER BY ch.last_ts DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit, now_secs() - 7 * 86400], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn open(path: &Path, key: &StoreKey) -> Result<Self> {
@@ -1145,6 +1171,17 @@ impl Batch<'_> {
     }
 
     /// `pinned_at`: unix seconds of the pin (newer pins sort first), 0 = unpinned.
+    /// A business's verified name (empty: not a business); true if changed.
+    pub fn set_business_name(&self, jid: &str, name: &str, verified: bool) -> Result<bool> {
+        let n = self.tx.execute(
+            "INSERT INTO business_names (jid, name, verified, ts) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(jid) DO UPDATE SET name = ?2, verified = ?3, ts = ?4
+             WHERE business_names.name != ?2 OR business_names.verified != ?3 OR business_names.ts < ?4 - 86400",
+            params![jid, name, verified, now_secs()],
+        )?;
+        Ok(n > 0)
+    }
+
     /// Pin (or unpin) a chat on this computer only.
     pub fn set_local_pin(&self, chat: &str, pinned: bool) -> Result<()> {
         if pinned {
@@ -2414,7 +2451,7 @@ impl Reader {
     pub fn chat_list(&self, archived: bool, offset: i64, limit: i64) -> Result<Vec<ChatListRow>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
-                    coalesce(ch.name, ct.full_name, ct.push_name),
+                    coalesce(ch.name, ct.full_name, nullif(bn.name, ''), ct.push_name),
                     -- A kept deletion shown covered stays covered here too.
                     CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
                          THEN NULL ELSE m.text END,
@@ -2422,9 +2459,10 @@ impl Reader {
                          THEN 10 ELSE m.kind END,
                     m.from_me, m.status,
                     coalesce(mc.full_name, mc.push_name),
-                    d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL
+                    d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL, coalesce(bn.verified, 0)
              FROM chats ch
              LEFT JOIN local_pins lp ON lp.chat = ch.id
+             LEFT JOIN business_names bn ON bn.jid = ch.id
              LEFT JOIN contacts ct ON ct.jid = ch.id
              LEFT JOIN drafts d ON d.chat = ch.id
              LEFT JOIN messages m ON m.seq = (
@@ -2457,6 +2495,7 @@ impl Reader {
                     ephemeral: r.get(15)?,
                     marked_unread: r.get(16)?,
                     local_pinned: r.get(17)?,
+                    verified: r.get(18)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -2519,7 +2558,9 @@ impl Reader {
                 // A contact without a chat (yet) still has a name.
                 "SELECT coalesce(
                      (SELECT name FROM chats WHERE id = ?1),
-                     (SELECT coalesce(full_name, push_name) FROM contacts WHERE jid = ?1))",
+                     (SELECT full_name FROM contacts WHERE jid = ?1 AND full_name != ''),
+                     (SELECT name FROM business_names WHERE jid = ?1 AND name != ''),
+                     (SELECT push_name FROM contacts WHERE jid = ?1))",
                 [chat],
                 |r| r.get(0),
             )

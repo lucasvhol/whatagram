@@ -341,6 +341,8 @@ pub struct AccountConfig {
 }
 
 enum Input {
+    /// Businesses' verified names: (JID, name or empty, official).
+    BusinessNames(Vec<(String, String, bool)>),
     Cmd(Command),
     Wa(Arc<whatsapp_rust::types::events::Event>),
     SendDone { chat: String, id: String, error: Option<String> },
@@ -1194,6 +1196,20 @@ impl Worker {
                         self.emit(Event::ChatsChanged);
                     }
                     self.emit(Event::Error("Could not send the file.".into()));
+                }
+                Input::BusinessNames(names) => {
+                    let changed = self.store.batch(|b| {
+                        let mut changed = false;
+                        for (jid, name, verified) in &names {
+                            changed |= b.set_business_name(jid, name, *verified)?;
+                        }
+                        Ok(changed)
+                    });
+                    match changed {
+                        Ok(true) => self.emit(Event::ChatsChanged),
+                        Ok(false) => {}
+                        Err(e) => log::warn!("saving business names failed: {e:#}"),
+                    }
                 }
                 Input::GroupsSynced(groups) => {
                     let me = self.me();
@@ -2360,6 +2376,41 @@ impl Worker {
         Ok(())
     }
 
+    /// Asks WhatsApp who of the people we chat with (not saved contacts) are
+    /// businesses, for their verified names in place of the number.
+    fn fetch_business_names(&mut self) {
+        let Some(client) = self.client.clone() else { return };
+        let Ok(chats) = self.store.unnamed_chats(300) else { return };
+        if chats.is_empty() {
+            return;
+        }
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let jids: Vec<Jid> = chats.iter().filter_map(|c| c.parse().ok()).collect();
+            let mut out = Vec::new();
+            for chunk in jids.chunks(50) {
+                match client.contacts().get_user_info(chunk).await {
+                    Ok(info) => {
+                        for jid in chunk {
+                            let found = info.get(jid);
+                            let name = found
+                                .and_then(|i| i.verified_name.as_ref())
+                                .and_then(|v| v.name.clone())
+                                .unwrap_or_default();
+                            let official = found
+                                .and_then(|i| i.verified_name.as_ref())
+                                .and_then(|v| v.issuer.clone())
+                                .is_some_and(|issuer| issuer == "ent");
+                            out.push((jid.to_non_ad_string(), name, official));
+                        }
+                    }
+                    Err(e) => log::debug!("business names lookup failed: {e:?}"),
+                }
+            }
+            let _ = tx.send(Input::BusinessNames(out));
+        });
+    }
+
     /// Fetches every group's details in one batch (members for "groups in
     /// common", roles and settings for the composer), at most every 6 hours.
     fn sync_groups(&mut self) {
@@ -2509,6 +2560,7 @@ impl Worker {
                 self.pump_actions();
                 self.pump_pictures();
                 self.sync_groups();
+                self.fetch_business_names();
                 self.replay_sticker_sync();
                 self.prefetch_stickers();
                 // The blocklist has no change events here: read it per connection.
@@ -3025,6 +3077,13 @@ impl Worker {
             let ts = m.info.timestamp.as_secs();
             let kind = if is_status { chat_kind::STATUS } else { chat_kind_of(&src.chat) };
             let push_name = (!from_me && !m.info.push_name.is_empty()).then(|| m.info.push_name.to_string());
+            // A business's verified name rides along with its messages.
+            let business = m
+                .info
+                .verified_name
+                .as_ref()
+                .filter(|_| !from_me && !is_status)
+                .and_then(|v| Some((v.name.clone().filter(|n| !n.trim().is_empty())?, v.issuer.as_deref() == Some("ent"))));
             let classified = content::classify(&m.message);
             let expiration = content::expiration(&m.message);
             let album = content::album_parent(&m.message);
@@ -3036,6 +3095,9 @@ impl Worker {
                 b.ensure_chat(&chat, kind)?;
                 if let Some(name) = &push_name {
                     b.set_push_name(&sender, name)?;
+                }
+                if let Some((name, official)) = &business {
+                    b.set_business_name(&sender, name, *official)?;
                 }
                 Ok(match classified {
                     Classified::Show { kind, text } => {

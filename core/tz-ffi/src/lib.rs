@@ -66,6 +66,8 @@ mod ffi {
         marked_unread: bool,
         /// Pinned on this computer only (not synced).
         local_pinned: bool,
+        /// An official business account (verified badge).
+        verified: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -1661,6 +1663,7 @@ impl Core {
                     ephemeral: c.ephemeral,
                     marked_unread: c.marked_unread,
                     local_pinned: c.local_pinned,
+                    verified: c.verified,
                     id: c.chat.id,
                 })
                 .collect())
