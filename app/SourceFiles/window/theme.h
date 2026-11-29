@@ -6,13 +6,18 @@
 #pragma once
 
 #include <QtCore/QString>
+#include <QtGui/QColor>
+
+#include <optional>
 
 namespace Window::Theme {
 
 enum class Kind {
 	Day,
 	Night, // tdesktop's night theme
-	Green, // tdesktop's night theme in WhatsApp's green (the default)
+	Green, // tdesktop's night theme in WhatsApp's green
+	WhatsAppDark, // WhatsApp's own dark colors (the default)
+	WhatsAppLight, // WhatsApp's own light colors
 };
 
 [[nodiscard]] Kind Current();
@@ -25,5 +30,9 @@ void SetCurrent(Kind kind);
 void SetNightMode(bool night);
 // At startup, before the first window shows.
 void ApplySaved();
+
+// The chat area's plain color for WhatsApp's themes (none for the others,
+// which draw their own gradient).
+[[nodiscard]] std::optional<QColor> ChatBackground();
 
 } // namespace Window::Theme

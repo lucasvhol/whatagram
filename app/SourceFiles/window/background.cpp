@@ -68,7 +68,10 @@ QPixmap Render(QSize size, qreal ratio) {
 		// Telezap's gradient: a gentle diagonal, darker for night mode.
 		const auto night = Theme::NightMode();
 		auto gradient = QLinearGradient(rect.topLeft(), rect.bottomRight());
-		if (night && Theme::Current() == Theme::Kind::Green) {
+		if (const auto plain = Theme::ChatBackground()) {
+			gradient.setColorAt(0., *plain);
+			gradient.setColorAt(1., *plain);
+		} else if (night && Theme::Current() == Theme::Kind::Green) {
 			gradient.setColorAt(0., QColor(0x0c, 0x1a, 0x18));
 			gradient.setColorAt(0.5, QColor(0x10, 0x22, 0x1f));
 			gradient.setColorAt(1., QColor(0x0b, 0x17, 0x16));
@@ -169,7 +172,10 @@ void PaintPreview(QPainter &p, QRect rect, Mode mode) {
 	}
 	const auto night = Theme::NightMode();
 	auto gradient = QLinearGradient(rect.topLeft(), rect.bottomRight());
-	if (night && Theme::Current() == Theme::Kind::Green) {
+	if (const auto plain = Theme::ChatBackground()) {
+		gradient.setColorAt(0., *plain);
+		gradient.setColorAt(1., *plain);
+	} else if (night && Theme::Current() == Theme::Kind::Green) {
 		gradient.setColorAt(0., QColor(0x0c, 0x1a, 0x18));
 		gradient.setColorAt(0.5, QColor(0x10, 0x22, 0x1f));
 		gradient.setColorAt(1., QColor(0x0b, 0x17, 0x16));

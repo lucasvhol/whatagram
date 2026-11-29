@@ -821,12 +821,6 @@ void MainWindow::startCall(const QString &chat, bool video) {
 void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat) {
 	_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto id = chat.id;
-	if (inChat && !id.endsWith(u"@g.us"_q) && !id.endsWith(u"@newsletter"_q)) {
-		_chatMenu->addAction(u"Video Call"_q, [=] {
-			startCall(id, true);
-		}, &st::menuIconVideoCall);
-		_chatMenu->addSeparator();
-	}
 	const auto archived = _dialogs->archiveMode();
 	if (!archived) {
 		_chatMenu->addAction(chat.pinned ? u"Unpin"_q : u"Pin"_q, [=, pinned = chat.pinned] {

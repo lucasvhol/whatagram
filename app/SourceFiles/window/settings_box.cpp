@@ -1078,6 +1078,8 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				switch (kind) {
 				case Theme::Kind::Day: return Colors{ QColor(0xd2, 0xe3, 0xc8), QColor(0xff, 0xff, 0xff), QColor(0xef, 0xfd, 0xde), QColor(0x5a, 0x9b, 0xd5) };
 				case Theme::Kind::Night: return Colors{ QColor(0x0e, 0x16, 0x21), QColor(0x18, 0x25, 0x33), QColor(0x2b, 0x52, 0x78), QColor(0x6a, 0xb3, 0xf3) };
+				case Theme::Kind::WhatsAppDark: return Colors{ QColor(0x0b, 0x14, 0x1a), QColor(0x20, 0x2c, 0x33), QColor(0x00, 0x5c, 0x4b), QColor(0x06, 0xcf, 0x9c) };
+				case Theme::Kind::WhatsAppLight: return Colors{ QColor(0xef, 0xea, 0xe2), QColor(0xff, 0xff, 0xff), QColor(0xd9, 0xfd, 0xd3), QColor(0x06, 0xcf, 0x9c) };
 				case Theme::Kind::Green: break;
 				}
 				return Colors{ QColor(0x0c, 0x1a, 0x18), QColor(0x18, 0x25, 0x33), QColor(0x2b, 0x78, 0x65), QColor(0x5f, 0xe3, 0xc0) };
@@ -1103,6 +1105,8 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			};
 		};
 		raw->addTiles({
+			themeTile(Theme::Kind::WhatsAppDark, u"WhatsApp Dark"_q),
+			themeTile(Theme::Kind::WhatsAppLight, u"WhatsApp Light"_q),
 			themeTile(Theme::Kind::Green, u"Night Green"_q),
 			themeTile(Theme::Kind::Night, u"Night"_q),
 			themeTile(Theme::Kind::Day, u"Day"_q),

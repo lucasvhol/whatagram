@@ -210,6 +210,7 @@ private:
 	object_ptr<Ui::IconButton> _infoButton;
 	object_ptr<Ui::IconButton> _searchButton;
 	object_ptr<Ui::IconButton> _callButton;
+	object_ptr<Ui::IconButton> _videoCallButton;
 	object_ptr<Ui::IconButton> _moreButton;
 	rpl::event_stream<QPoint> _moreRequests;
 	bool _infoShown = false;
