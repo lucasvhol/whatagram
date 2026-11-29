@@ -193,6 +193,7 @@ struct Message {
 	bool played = true; // false: a voice note not listened to yet
 	QString album; // photos and videos sent together share this
 	bool starred = false;
+	bool deleted = false; // deleted for everyone by its sender, kept here
 	std::optional<WebPage> preview;
 	std::optional<Poll> poll;
 	std::optional<Card> card;
@@ -354,6 +355,11 @@ public:
 	[[nodiscard]] QImage takeCallVideoFrame();
 	// The message @mentions us or replies to one of ours.
 	[[nodiscard]] bool mentionsMe(const QString &chat, const QString &id) const;
+	// A message's earlier texts, oldest first: (when replaced, text).
+	[[nodiscard]] std::vector<std::pair<int64_t, QString>> editHistory(const QString &chat, const QString &id) const;
+	// Messages others delete for everyone (zapfastX): 0 removed, 1 kept,
+	// 2 kept but covered.
+	void setKeepDeleted(int mode);
 	// A picture of the peer's video waits.
 	[[nodiscard]] rpl::producer<> callVideoFrames() const;
 	[[nodiscard]] rpl::producer<CallState> calls() const;

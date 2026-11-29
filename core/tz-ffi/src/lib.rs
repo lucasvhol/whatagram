@@ -104,6 +104,8 @@ mod ffi {
         /// Photos and videos sent together share this (empty: none).
         album: String,
         starred: bool,
+        /// Deleted for everyone by its sender; kept here (zapfastX).
+        deleted: bool,
         /// Polls (has_poll): options, votes per option, ours, voters.
         has_poll: bool,
         poll_options: Vec<String>,
@@ -308,6 +310,11 @@ mod ffi {
         fn take_call_video_frame(self: &Core) -> VideoFrameDto;
         /// The message @mentions us or replies to one of ours.
         fn mentions_me(self: &Core, chat: &str, id: &str) -> bool;
+        /// A message's earlier texts, oldest first ("unix-seconds\ttext").
+        fn edit_history(self: &Core, chat: &str, id: &str) -> Vec<String>;
+        /// Messages others delete for everyone: 0 removed, 1 kept, 2 kept
+        /// but covered.
+        fn set_keep_deleted(self: &Core, mode: u8);
         /// Block or unblock (online only); BlockedChanged follows.
         fn set_blocked(self: &Core, jid: &str, blocked: bool);
         /// Contacts we blocked.
@@ -704,6 +711,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         played: m.played,
         album: m.album.clone().unwrap_or_default(),
         starred: m.starred,
+        deleted: m.deleted,
         has_poll: m.poll.is_some(),
         poll_options: m.poll.as_ref().map(|p| p.options.clone()).unwrap_or_default(),
         poll_counts: m.poll.as_ref().map(|p| p.counts.clone()).unwrap_or_default(),
@@ -1018,6 +1026,18 @@ impl Core {
                 rgba: rgba.to_vec(),
             });
         }
+    }
+
+    fn edit_history(&self, chat: &str, id: &str) -> Vec<String> {
+        self.with_reader(|r| r.edit_history(chat, id))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(ts, text)| format!("{ts}\t{text}"))
+            .collect()
+    }
+
+    fn set_keep_deleted(&self, mode: u8) {
+        self.command(Command::SetKeepDeleted(mode));
     }
 
     fn mentions_me(&self, chat: &str, id: &str) -> bool {

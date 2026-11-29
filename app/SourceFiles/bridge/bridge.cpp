@@ -102,6 +102,7 @@ Message Convert(const tz::MessageDto &m) {
 		.played = m.played,
 		.album = Q(m.album),
 		.starred = m.starred,
+		.deleted = m.deleted,
 		.preview = !m.has_preview
 			? std::nullopt
 			: std::make_optional(WebPage{
@@ -650,6 +651,24 @@ QImage Core::takeCallVideoFrame() {
 		image = image.transformed(QTransform().rotate(90. * (frame.orientation & 3)));
 	}
 	return image;
+}
+
+std::vector<std::pair<int64_t, QString>> Core::editHistory(const QString &chat, const QString &id) const {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	auto result = std::vector<std::pair<int64_t, QString>>();
+	for (const auto &line : (*_private->core)->edit_history(R(c), R(i))) {
+		const auto text = Q(line);
+		const auto tab = text.indexOf(u'\t');
+		if (tab > 0) {
+			result.emplace_back(text.left(tab).toLongLong(), text.mid(tab + 1));
+		}
+	}
+	return result;
+}
+
+void Core::setKeepDeleted(int mode) {
+	(*_private->core)->set_keep_deleted(uint8_t(std::clamp(mode, 0, 2)));
 }
 
 bool Core::mentionsMe(const QString &chat, const QString &id) const {

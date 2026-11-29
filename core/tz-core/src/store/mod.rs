@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -279,6 +279,14 @@ CREATE TABLE IF NOT EXISTS favorite_stickers (
 );
 -- Favorite stickers whose file is gone from the server (v19): hidden and
 -- not fetched again until a chat brings the same file.
+-- Earlier texts of edited messages (v20), as zapfastX keeps them.
+CREATE TABLE IF NOT EXISTS edit_history (
+    chat TEXT NOT NULL,
+    id   TEXT NOT NULL,
+    ts   INTEGER NOT NULL, -- when that text was replaced
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS edit_history_message ON edit_history(chat, id);
 CREATE TABLE IF NOT EXISTS unavailable_stickers (
     hash TEXT PRIMARY KEY
 );
@@ -445,6 +453,8 @@ pub struct MessageRow {
     /// Photos and videos sent together share their album's id.
     pub album: Option<String>,
     pub starred: bool,
+    /// Deleted for everyone by its sender, kept here (zapfastX).
+    pub deleted: bool,
     /// Locations and contacts: what the card shows.
     pub card: Option<content::Card>,
     /// Text messages: the link preview sent along.
@@ -1663,6 +1673,15 @@ impl Batch<'_> {
     /// newer one; a revoked message stays revoked. Returns whether the stored
     /// message changed.
     pub fn edit_message(&self, chat: &str, id: &str, author: &str, text: &str, edit_ts: i64) -> Result<bool> {
+        // The text being replaced, for the edit history.
+        self.tx
+            .prepare_cached(
+                "INSERT INTO edit_history (chat, id, ts, text)
+                 SELECT chat, id, ?5, text FROM messages
+                 WHERE chat = ?1 AND id = ?2 AND sender = ?3 AND revoked = 0 AND edit_ts <= ?5
+                   AND text IS NOT NULL AND text <> ?4",
+            )?
+            .execute(params![chat, id, author, text, edit_ts])?;
         let n = self
             .tx
             .prepare_cached(
@@ -1681,6 +1700,26 @@ impl Batch<'_> {
     /// delete others' messages; the server enforces who is an admin).
     /// Returns whether the stored message changed.
     pub fn revoke_message(&self, chat: &str, id: &str, author: &str, any_author: bool) -> Result<bool> {
+        // zapfastX: what others delete for everyone may stay, marked deleted
+        // (revoked = 2) with its content; ours always goes.
+        let keep: bool = self
+            .tx
+            .prepare_cached("SELECT value IN ('1', '2') FROM meta WHERE key = 'keep_revoked'")?
+            .query_row([], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false);
+        if keep {
+            let kept = self
+                .tx
+                .prepare_cached(
+                    "UPDATE messages SET revoked = 2
+                     WHERE chat = ?1 AND id = ?2 AND (?4 OR sender = ?3) AND revoked = 0 AND from_me = 0",
+                )?
+                .execute(params![chat, id, author, any_author])?;
+            if kept > 0 {
+                return Ok(true);
+            }
+        }
         let n = self
             .tx
             .prepare_cached(
@@ -1777,7 +1816,7 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
      coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
-     CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred";
+     CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -1836,6 +1875,7 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         played: r.get(19)?,
         album: r.get(20)?,
         starred: r.get(21)?,
+        deleted: r.get(22)?,
     })
 }
 
@@ -1854,6 +1894,15 @@ fn shared_filter(category: usize) -> (&'static str, (i64, i64)) {
 }
 
 impl Reader {
+    /// A message's earlier texts, oldest first: (when replaced, text).
+    pub fn edit_history(&self, chat: &str, id: &str) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT ts, text FROM edit_history WHERE chat = ?1 AND id = ?2 ORDER BY ts, rowid")?;
+        let rows = stmt.query_map(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The message @mentions us or replies to one of ours (a mention
     /// sound plays for it).
     pub fn mentions_me(&self, chat: &str, id: &str) -> Result<bool> {
@@ -2025,7 +2074,12 @@ impl Reader {
         let mut stmt = self.conn.prepare_cached(
             "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
                     coalesce(ch.name, ct.full_name, ct.push_name),
-                    m.text, m.kind, m.from_me, m.status,
+                    -- A kept deletion shown covered stays covered here too.
+                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
+                         THEN NULL ELSE m.text END,
+                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
+                         THEN 10 ELSE m.kind END,
+                    m.from_me, m.status,
                     coalesce(mc.full_name, mc.push_name),
                     d.text, ch.ephemeral, ch.marked_unread
              FROM chats ch
@@ -3423,4 +3477,37 @@ mod tests {
         let unread = store.unread_incoming("a@s.whatsapp.net", 50).unwrap();
         assert_eq!(unread.len(), 2);
     }
+
+    #[test]
+    fn kept_deletions_and_edit_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        let mut store = Store::open(&path, &key(5)).unwrap();
+        let sender = "s@s.whatsapp.net";
+        store
+            .batch(|b| {
+                b.upsert_message(&msg("c", "1", 10, "first"))?;
+                b.upsert_message(&msg("c", "2", 11, "gone"))?;
+                b.edit_message("c", "1", sender, "second", 20)?;
+                b.edit_message("c", "1", sender, "third", 30)?;
+                // Off: a deletion wipes the message.
+                b.revoke_message("c", "2", sender, false)?;
+                b.upsert_message(&msg("c", "3", 12, "kept"))?;
+                b.set_meta("keep_revoked", "1")?;
+                b.revoke_message("c", "3", sender, false)?;
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(5)).unwrap();
+        let history = reader.edit_history("c", "1").unwrap();
+        assert_eq!(history, vec![(20, "first".to_owned()), (30, "second".to_owned())]);
+        let rows = reader.messages_by_id("c", &["2".to_owned(), "3".to_owned()]).unwrap();
+        let wiped = rows.iter().find(|m| m.id == "2").unwrap();
+        assert_eq!(wiped.kind, content::kind::REVOKED);
+        assert!(wiped.text.is_none() && !wiped.deleted);
+        let kept = rows.iter().find(|m| m.id == "3").unwrap();
+        assert_eq!(kept.text.as_deref(), Some("kept"));
+        assert!(kept.deleted);
+    }
+
 }

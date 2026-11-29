@@ -1254,6 +1254,9 @@ void Widget::setupInner() {
 		_inner->update();
 	}, _inner->lifetime());
 	_core->fetchProfile();
+	_inner->setEditHistory([=](const QString &id) {
+		return _core->editHistory(_chat, id);
+	});
 	_inner->setNameResolver([=](const QString &jid) {
 		const auto user = [](const QString &j) { return j.section(u'@', 0, 0).section(u':', 0, 0); };
 		if (!me->jid.isEmpty() && user(jid) == user(me->jid) && !me->name.isEmpty()) {

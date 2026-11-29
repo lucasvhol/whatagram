@@ -53,6 +53,8 @@ public:
 	void setMentionResolver(Ui::Telezap::MentionResolver resolver);
 	// A sender's name for their photo (Telegram's layout shows ours too).
 	void setNameResolver(Fn<QString(const QString &jid)> resolver);
+	// A message's earlier texts (shown when pointing at "edited").
+	void setEditHistory(Fn<std::vector<std::pair<int64_t, QString>>(const QString &id)> loader);
 	// Click on a photo, video or file: the message id.
 	[[nodiscard]] rpl::producer<QString> mediaClicks() const;
 	// A photo or sticker came into view and is not cached yet.
@@ -212,6 +214,12 @@ private:
 	// everyone's in Telegram's layout.
 	[[nodiscard]] bool hasPhoto(const Item &item) const;
 	Fn<QString(const QString &jid)> _nameResolver;
+	Fn<std::vector<std::pair<int64_t, QString>>(const QString &id)> _editHistory;
+	// The kept deleted message being pointed at (uncovered).
+	QString _uncovered;
+	QString _historyShownFor;
+	[[nodiscard]] bool covered(const Item &item) const;
+	[[nodiscard]] QRect infoRect(const Item &item) const;
 	bool _allLeft = false;
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;

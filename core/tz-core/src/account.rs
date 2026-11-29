@@ -225,6 +225,9 @@ pub enum Command {
     /// `unavailable`, so the phone keeps notifying the user (the server
     /// treats an available device as the one being read).
     SetActive(bool),
+    /// Messages others delete for everyone (zapfastX): 0 removed, 1 kept
+    /// and marked deleted, 2 kept but covered (the chat list hides them).
+    SetKeepDeleted(u8),
     /// Follow this chat's online/last-seen state (the open chat).
     WatchPresence { chat: String },
     Shutdown,
@@ -3597,6 +3600,10 @@ impl Worker {
             Command::Archive { chat, archived } => {
                 let (_, _, was) = self.store.chat_state(&chat)?.unwrap_or_default();
                 self.queue_action(chat, String::new(), Action::Archive { archived, was })?;
+            }
+            Command::SetKeepDeleted(mode) => {
+                self.store.batch(|b| b.set_meta("keep_revoked", &mode.min(2).to_string()))?;
+                self.emit(Event::ChatsChanged);
             }
             Command::SetActive(active) => {
                 if self.active != active {

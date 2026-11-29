@@ -157,6 +157,7 @@ bool AnimationsEnabled() { return Flag(u"advanced/animations"_q, true); }
 int DoubleClickAction() { return std::clamp(Settings().value(u"chats/double_click"_q, 1).toInt(), 0, 2); }
 
 bool GhostMode() { return Flag(u"privacy/ghost"_q, false); }
+int KeepDeleted() { return std::clamp(Settings().value(u"chats/keep_deleted"_q, 0).toInt(), 0, 2); }
 
 bool MessagesOnLeft() {
 	return Settings().value(u"chats/all_left"_q, false).toBool();
@@ -1151,6 +1152,20 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				Changes().fire({});
 			});
 		}
+		raw->addDivider();
+		raw->addHeader(u"Messages deleted for everyone"_q);
+		for (const auto &[value, text] : {
+				std::pair{ 0, u"Remove them, as WhatsApp does"_q },
+				std::pair{ 1, u"Keep them, marked deleted"_q },
+				std::pair{ 2, u"Keep them, covered until pointed at"_q } }) {
+			raw->addRadio(text, [value = value] { return KeepDeleted() == value; }, [=, value = value] {
+				auto settings = Settings();
+				settings.setValue(u"chats/keep_deleted"_q, value);
+				_core->setKeepDeleted(value);
+				Changes().fire({});
+			});
+		}
+		raw->addDescription(u"Only what others delete from now on can be kept; what you delete is always removed (from zapfastX). Photos and voice messages are kept when they downloaded before the deletion."_q);
 		raw->addDivider();
 		raw->addHeader(u"Privacy in chats"_q);
 		raw->addToggle(nullptr, u"Show when I'm typing"_q, [] { return SendTypingStatus(); }, [](bool on) {

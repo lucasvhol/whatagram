@@ -121,6 +121,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_results->show(); // ElasticScroll shows only widgets it reparents.
 	_menuButton->setClickedCallback([=] { showMainMenu(); });
 	setupResizeHandle();
+	_core->setKeepDeleted(KeepDeleted());
 	_archiveButton.create(this);
 	_archiveButton->setToolTip(u"Archived chats"_q);
 	_archiveButton->setClickedCallback([=] { setArchiveMode(true); });

@@ -347,6 +347,25 @@ print(bernoulli(n))```"),
                     raw: Some(&m.encode_to_vec()), ..Default::default()
                 })?;
             }
+            // zapfastX: an edit with its history, and a message its sender
+            // deleted for everyone, kept here.
+            {
+                let alan = people[2].0;
+                b.upsert_message(&NewMessage {
+                    chat: alan, id: "AT_EDITED", sender: alan, from_me: false, ts: now - 165,
+                    kind: kind::TEXT, text: Some("Meet at the lab at 4"), status: status::NONE,
+                    ..Default::default()
+                })?;
+                b.edit_message(alan, "AT_EDITED", alan, "Meet at the lab at 5", now - 160)?;
+                b.upsert_message(&NewMessage {
+                    chat: alan, id: "AT_DELETED", sender: alan, from_me: false, ts: now - 150,
+                    kind: kind::TEXT, text: Some("Forget what I said about the Enigma rotor settings"), status: status::NONE,
+                    ..Default::default()
+                })?;
+                b.set_meta("keep_revoked", "1")?;
+                b.revoke_message(alan, "AT_DELETED", alan, false)?;
+                b.set_meta("keep_revoked", "0")?;
+            }
             // Calls kept in the chat.
             {
                 let alan = people[2].0;

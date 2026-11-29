@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/history_inner.h"
 #include "window/settings_box.h"
+#include <QtWidgets/QToolTip>
 
 #include <QtGui/QCursor>
 #include <QtGui/QGuiApplication>
@@ -279,6 +280,28 @@ rpl::producer<QString> Inner::chatClicks() const {
 	return _chatClicks.events();
 }
 
+void Inner::setEditHistory(Fn<std::vector<std::pair<int64_t, QString>>(const QString &id)> loader) {
+	_editHistory = std::move(loader);
+}
+
+bool Inner::covered(const Item &item) const {
+	return item.message.deleted
+		&& Window::KeepDeleted() == 2
+		&& item.message.id != _uncovered;
+}
+
+QRect Inner::infoRect(const Item &item) const {
+	// Where the time (and "edited") sits: the bubble's bottom right.
+	const auto rect = bubbleRect(item);
+	const auto w = infoWidth(item);
+	const auto h = st::msgDateFont->height + 4;
+	return QRect(
+		rect.right() + 1 - st::msgPadding.right() - w,
+		rect.bottom() + 1 - st::msgPadding.bottom() - h + 2,
+		w,
+		h);
+}
+
 void Inner::setNameResolver(Fn<QString(const QString &jid)> resolver) {
 	_nameResolver = std::move(resolver);
 	update();
@@ -334,6 +357,7 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		Ui::Telezap::WhatsAppMarkup(message.text, _mentions),
 		kMarkupTextOptions);
 	item.time = (message.starred ? u"\u2605 "_q : QString())
+		+ (message.deleted ? u"deleted "_q : QString())
 		+ (message.edited ? u"edited "_q : QString())
 		+ Ui::Telezap::MessageTime(message.ts);
 	item.name = message.senderName.isEmpty()
@@ -1322,8 +1346,22 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 		timeRight = iconLeft - st::msgDateDelta.x();
 	}
 	p.setFont(st::msgDateFont);
-	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
+	p.setPen(item.message.deleted
+		? st::attentionButtonFg
+		: out ? st::msgOutDateFg : st::msgInDateFg);
 	p.drawText(timeRight - st::msgDateFont->width(item.time), infoBaseline, item.time);
+	if (covered(item)) {
+		// zapfastX: covered until pointed at.
+		auto hq = PainterHighQualityEnabler(p);
+		auto path = QPainterPath();
+		path.addRoundedRect(QRectF(rect), st::msgRadius, st::msgRadius);
+		p.setPen(Qt::NoPen);
+		p.setBrush(out ? st::msgOutBg : st::msgInBg);
+		p.drawPath(path);
+		p.setFont(st::msgDateFont);
+		p.setPen(st::attentionButtonFg);
+		p.drawText(rect, Qt::AlignCenter, u"Deleted message \u00B7 point to show"_q);
+	}
 }
 
 void Inner::requestDownload(const Item &item) const {
@@ -1966,6 +2004,38 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 	setCursor((target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0)
 		? style::cur_pointer
 		: style::cur_default);
+	// A kept deleted message shows while pointed at.
+	const auto pointed = (target.item >= 0 && _items[target.item].message.deleted)
+		? _items[target.item].message.id
+		: QString();
+	if (pointed != _uncovered) {
+		_uncovered = pointed;
+		update();
+	}
+	// Pointing at "edited" shows the earlier texts (zapfastX).
+	auto historyFor = QString();
+	if (target.item >= 0 && _editHistory) {
+		const auto &item = _items[target.item];
+		if (item.message.edited && infoRect(item).contains(e->pos())) {
+			historyFor = item.message.id;
+			if (historyFor != _historyShownFor) {
+				auto lines = QStringList();
+				for (const auto &[ts, text] : _editHistory(item.message.id)) {
+					lines.push_back(u"%1 \u2014 %2"_q.arg(Ui::Telezap::MessageTime(ts), Ui::Telezap::WhatsAppPlain(text)));
+				}
+				if (!lines.isEmpty()) {
+					QToolTip::showText(
+						e->globalPosition().toPoint(),
+						u"Before the edit:\n"_q + lines.join(u'\n'),
+						this);
+				}
+			}
+		}
+	}
+	if (historyFor.isEmpty() && !_historyShownFor.isEmpty()) {
+		QToolTip::hideText();
+	}
+	_historyShownFor = historyFor;
 }
 
 void Inner::mousePressEvent(QMouseEvent *e) {
