@@ -34,6 +34,7 @@ struct SettingsCallbacks {
 	std::function<void()> showPrivacy;
 	std::function<void()> showProfile;
 	std::function<void()> showShortcuts;
+	std::function<void()> showLogout;
 };
 
 // Persisted options read elsewhere.
@@ -57,6 +58,27 @@ enum class ArchivePlace {
 [[nodiscard]] ArchivePlace ArchiveDisplay();
 // Telegram's layout: every message on the left (else ours on the right).
 [[nodiscard]] bool MessagesOnLeft();
+
+// tdesktop's notification options.
+[[nodiscard]] bool DesktopNotifications();
+[[nodiscard]] bool NotifyPrivateChats();
+[[nodiscard]] bool NotifyGroups();
+[[nodiscard]] bool NotifyShowName();
+[[nodiscard]] bool FlashTaskbar();
+[[nodiscard]] bool AcceptCallsHere();
+// Popups: 0 bottom right, 1 bottom left, 2 top right, 3 top left.
+[[nodiscard]] int NotifyCorner();
+[[nodiscard]] int NotifyMaxShown(); // 1..5
+// The unread counter (tray and title).
+[[nodiscard]] bool BadgeIncludesMuted();
+[[nodiscard]] bool BadgeCountsMessages(); // else chats
+[[nodiscard]] bool TitleCounter();
+// Advanced.
+[[nodiscard]] bool StartMinimized();
+[[nodiscard]] bool CloseToTray();
+[[nodiscard]] bool AnimationsEnabled();
+// Double-click on a message: 0 nothing, 1 reply, 2 react with a heart.
+[[nodiscard]] int DoubleClickAction();
 // The chat list's width as the user dragged it (0: automatic).
 [[nodiscard]] int SavedDialogsWidth();
 void SaveDialogsWidth(int width);
@@ -90,12 +112,15 @@ private:
 		Notifications,
 		Chats,
 		Data,
-		Appearance,
+		Advanced,
 		Privacy,
 		PrivacyChoice, // one setting's options (_privacyCategory)
 		SoundChoice, // _soundMention: the mention sound, else the message one
 	};
 	bool _soundMention = false;
+	// Rebuilds the page in place (a choice changed what it shows).
+	void rebuild();
+	void showMoreMenu();
 	[[nodiscard]] Page parentPage() const;
 	[[nodiscard]] QString pageTitle() const;
 	QString _privacyCategory;
@@ -117,6 +142,7 @@ private:
 	QPointer<SettingsPage> _content;
 	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::IconButton> _close;
+	object_ptr<Ui::IconButton> _more;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	std::shared_ptr<Ui::RadiobuttonGroup> _scaleGroup;
 	std::shared_ptr<Ui::RadiobuttonGroup> _backgroundGroup;
@@ -127,6 +153,8 @@ private:
 	Ui::Animations::Simple _slide;
 	QPixmap _slideFrom;
 	QPixmap _slideTo;
+	QString _titleFrom;
+	bool _backFrom = false;
 	bool _slideForward = true;
 	int _heightFrom = 0;
 	int _heightTo = 0;

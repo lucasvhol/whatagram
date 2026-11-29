@@ -136,6 +136,26 @@ void SaveDialogsWidth(int width) {
 	settings.setValue(u"ui/dialogs_width"_q, width);
 }
 
+bool Flag(const QString &key, bool fallback) {
+	return Settings().value(key, fallback).toBool();
+}
+
+bool DesktopNotifications() { return Flag(u"notifications/desktop"_q, true); }
+bool NotifyPrivateChats() { return Flag(u"notifications/private"_q, true); }
+bool NotifyGroups() { return Flag(u"notifications/groups"_q, true); }
+bool NotifyShowName() { return Flag(u"notifications/show_name"_q, true); }
+bool FlashTaskbar() { return Flag(u"notifications/flash"_q, true); }
+bool AcceptCallsHere() { return Flag(u"calls/accept"_q, true); }
+int NotifyCorner() { return std::clamp(Settings().value(u"notifications/corner"_q, 0).toInt(), 0, 3); }
+int NotifyMaxShown() { return std::clamp(Settings().value(u"notifications/count"_q, 3).toInt(), 1, 5); }
+bool BadgeIncludesMuted() { return Flag(u"badge/muted"_q, false); }
+bool BadgeCountsMessages() { return Flag(u"badge/messages"_q, true); }
+bool TitleCounter() { return Flag(u"badge/title"_q, true); }
+bool StartMinimized() { return Flag(u"advanced/start_minimized"_q, false); }
+bool CloseToTray() { return Flag(u"advanced/close_to_tray"_q, true); }
+bool AnimationsEnabled() { return Flag(u"advanced/animations"_q, true); }
+int DoubleClickAction() { return std::clamp(Settings().value(u"chats/double_click"_q, 1).toInt(), 0, 2); }
+
 bool MessagesOnLeft() {
 	return Settings().value(u"chats/all_left"_q, false).toBool();
 }
@@ -210,10 +230,19 @@ public:
 		_entries.push_back({ .type = Type::Description, .text = text });
 	}
 	// tdesktop's discrete slider (interface scale).
-	void addSlider(std::vector<int> values, Fn<int()> current, Fn<void(int)> set) {
+	void addSlider(std::vector<int> values, Fn<int()> current, Fn<void(int)> set, bool percent = true) {
 		_entries.push_back({
 			.type = Type::Slider,
+			.enabled = percent, // labels in percent
 			.values = std::move(values),
+			.sliderValue = std::move(current),
+			.sliderSet = std::move(set),
+		});
+	}
+	// tdesktop's notification position: a screen with its four corners.
+	void addCorners(Fn<int()> current, Fn<void(int)> set) {
+		_entries.push_back({
+			.type = Type::Corners,
 			.sliderValue = std::move(current),
 			.sliderSet = std::move(set),
 		});
@@ -244,6 +273,7 @@ protected:
 			entry.top = y;
 			switch (entry.type) {
 			case Type::Cover: entry.height = st::settingsCoverHeight; break;
+			case Type::Corners: entry.height = st::settingsCornersHeight; break;
 			case Type::Header: entry.height = st::settingsSectionHeight + 4; break;
 			case Type::Row: entry.height = st::settingsRowHeight; break;
 			case Type::Divider: entry.height = st::infoDividerHeight + 2 * 6; break;
@@ -310,27 +340,36 @@ protected:
 			}
 			switch (entry.type) {
 			case Type::Cover: {
+				// tdesktop's settings cover: the photo centered, the name
+				// and the number under it.
 				const auto profile = _profile ? _profile() : Bridge::Profile();
 				const auto size = st::settingsCoverPhoto;
-				const auto top = entry.top + (entry.height - size) / 2;
+				const auto top = entry.top + st::settingsCoverPhotoTop;
 				Ui::Telezap::PaintInitialsUserpic(
 					p,
-					padding.left(),
+					(width() - size) / 2,
 					top,
 					size,
 					profile.jid.isEmpty() ? u"me"_q : profile.jid,
 					profile.name);
-				const auto left = padding.left() + size + 18;
-				const auto available = width() - left - padding.right();
-				p.setFont(st::infoNameFont);
+				const auto available = width() - padding.left() - padding.right();
+				const auto nameTop = top + size + st::settingsCoverNameSkip;
+				p.setFont(st::settingsCoverNameFont);
 				p.setPen(st::windowBoldFg);
 				const auto name = profile.name.isEmpty() ? u"My profile"_q : profile.name;
-				p.drawText(left, top + size / 2 - 4, st::infoNameFont->elided(name, available));
+				p.drawText(
+					QRect(padding.left(), nameTop, available, st::settingsCoverNameFont->height),
+					Qt::AlignHCenter | Qt::AlignTop,
+					st::settingsCoverNameFont->elided(name, available));
 				p.setFont(st::normalFont);
 				p.setPen(st::windowSubTextFg);
 				const auto phone = profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(profile.jid);
-				p.drawText(left, top + size / 2 + 4 + st::normalFont->ascent, phone);
+				p.drawText(
+					QRect(padding.left(), nameTop + st::settingsCoverNameFont->height + 2, available, st::normalFont->height),
+					Qt::AlignHCenter | Qt::AlignTop,
+					phone);
 			} break;
+			case Type::Corners: paintCorners(p, entry); break;
 			case Type::Header:
 				p.setFont(st::semiboldFont);
 				p.setPen(st::windowActiveTextFg);
@@ -446,7 +485,7 @@ protected:
 			}
 			return;
 		}
-		if (sliderAt(e->pos()) >= 0) {
+		if (sliderAt(e->pos()) >= 0 || cornerAt(e->pos()).first >= 0) {
 			setCursor(style::cur_pointer);
 			return;
 		}
@@ -470,6 +509,11 @@ protected:
 		if (const auto slider = sliderAt(e->pos()); slider >= 0) {
 			_sliding = slider;
 			slideTo(slider, e->pos().x());
+			return;
+		}
+		if (const auto [entry, corner] = cornerAt(e->pos()); entry >= 0) {
+			_entries[entry].sliderSet(corner);
+			update();
 			return;
 		}
 		if (const auto [entry, tile] = tileAt(e->pos()); entry >= 0) {
@@ -564,6 +608,7 @@ private:
 		Description,
 		Slider,
 		Tiles,
+		Corners,
 	};
 	struct Entry {
 		Type type = Type::Row;
@@ -638,7 +683,9 @@ private:
 			p.setPen(Qt::NoPen);
 			p.setBrush(k <= index ? st::windowActiveTextFg : st::windowBgOver);
 			p.drawEllipse(QPointF(cx, track.center().y() + 0.5), 4., 4.);
-			const auto label = u"%1%"_q.arg(entry.values[k]);
+			const auto label = entry.enabled
+				? u"%1%"_q.arg(entry.values[k])
+				: QString::number(entry.values[k]);
 			const auto w = st::normalFont->width(label);
 			p.setPen(k == index ? st::windowActiveTextFg : st::windowSubTextFg);
 			const auto lx = std::clamp(int(cx - w / 2.), 0, width() - w);
@@ -647,6 +694,61 @@ private:
 		p.setPen(QPen(st::windowActiveTextFg, 2.));
 		p.setBrush(st::windowBg);
 		p.drawEllipse(QPointF(x, track.center().y() + 0.5), 8., 8.);
+	}
+	[[nodiscard]] QRect screenRect(const Entry &entry) const {
+		const auto w = st::settingsCornersScreen.width();
+		const auto h = st::settingsCornersScreen.height();
+		return QRect((width() - w) / 2, entry.top + (entry.height - h) / 2 - 6, w, h);
+	}
+	[[nodiscard]] QRect cornerRect(const Entry &entry, int corner) const {
+		const auto screen = screenRect(entry).marginsRemoved(QMargins(8, 8, 8, 8));
+		const auto size = QSize(screen.width() * 2 / 5, screen.height() / 4);
+		const auto left = (corner == 1 || corner == 3);
+		const auto top = (corner >= 2);
+		return QRect(
+			left ? screen.x() : screen.right() + 1 - size.width(),
+			top ? screen.y() : screen.bottom() + 1 - size.height(),
+			size.width(),
+			size.height());
+	}
+	[[nodiscard]] std::pair<int, int> cornerAt(QPoint point) const {
+		for (auto i = 0; i != int(_entries.size()); ++i) {
+			if (_entries[i].type != Type::Corners) {
+				continue;
+			}
+			for (auto corner = 0; corner != 4; ++corner) {
+				if (cornerRect(_entries[i], corner).adjusted(-6, -6, 6, 6).contains(point)) {
+					return { i, corner };
+				}
+			}
+		}
+		return { -1, -1 };
+	}
+	void paintCorners(QPainter &p, const Entry &entry) {
+		auto hq = PainterHighQualityEnabler(p);
+		const auto screen = screenRect(entry);
+		// The monitor: a frame and a stand.
+		p.setPen(QPen(st::windowSubTextFg, 2.));
+		p.setBrush(st::windowBgOver);
+		p.drawRoundedRect(QRectF(screen).adjusted(1, 1, -1, -1), 8, 8);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowSubTextFg);
+		p.drawRoundedRect(QRectF(screen.center().x() - 24, screen.bottom() + 4, 48, 5), 2, 2);
+		const auto current = entry.sliderValue();
+		for (auto corner = 0; corner != 4; ++corner) {
+			const auto r = cornerRect(entry, corner);
+			const auto chosen = (corner == current);
+			p.setBrush(chosen ? st::windowActiveTextFg : st::boxBg);
+			p.setPen(chosen ? Qt::NoPen : QPen(st::windowSubTextFg, 1.));
+			p.drawRoundedRect(QRectF(r), 4, 4);
+			if (chosen) {
+				// Two lines of a notification.
+				p.setBrush(st::boxBg);
+				p.setPen(Qt::NoPen);
+				p.drawRoundedRect(QRectF(r.x() + 6, r.y() + r.height() / 3. - 1.5, r.width() * 0.6, 3), 1.5, 1.5);
+				p.drawRoundedRect(QRectF(r.x() + 6, r.y() + r.height() * 2 / 3. - 1.5, r.width() * 0.4, 3), 1.5, 1.5);
+			}
+		}
 	}
 	[[nodiscard]] QRect tileRect(const Entry &entry, int k) const {
 		const auto &padding = st::settingsPadding;
@@ -728,6 +830,7 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 , _scroll(this)
 , _back(this, st::settingsBack)
 , _close(this, st::infoBoxClose)
+, _more(this, st::settingsMore)
 , _scaleGroup(std::make_shared<Ui::RadiobuttonGroup>(SavedScale() ? SavedScale() : 100))
 , _backgroundGroup(std::make_shared<Ui::RadiobuttonGroup>(int(Background::CurrentMode()))) {
 	_scaleAtStart = _scaleGroup->current();
@@ -743,12 +846,13 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 		}
 	}, lifetime());
 	_close->setClickedCallback([=] { close(); });
+	_more->setClickedCallback([=] { showMoreMenu(); });
 	_scaleGroup->setChangedCallback([=](int scale) {
 		auto settings = Settings();
 		settings.setValue(u"ui/scale"_q, scale);
 		// lib_ui scales once at start (as tdesktop asks to restart).
 		if (_content) {
-			showPage(_page, true);
+			rebuild();
 		}
 	});
 	const auto chooseImage = [=] {
@@ -802,8 +906,8 @@ QString SettingsBox::PageTitle(Page page) {
 	case Page::Main: return u"Settings"_q;
 	case Page::Notifications: return u"Notifications and Sounds"_q;
 	case Page::Chats: return u"Chat Settings"_q;
-	case Page::Data: return u"Data and Storage"_q;
-	case Page::Appearance: return u"Appearance"_q;
+	case Page::Data: return u"Automatic Media Download"_q;
+	case Page::Advanced: return u"Advanced"_q;
 	case Page::Privacy: return u"Privacy and Security"_q;
 	case Page::PrivacyChoice: return QString();
 	case Page::SoundChoice: return QString();
@@ -816,89 +920,217 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 	const auto raw = result.data();
 	switch (page) {
 	case Page::Main: {
+		// tdesktop's Settings: our photo, name and number, then a row per
+		// section with its icon.
 		raw->addCover([=] { return _profile; }, [=] { closeAnd(_callbacks.showProfile); });
-		raw->addDivider();
-		raw->addRow(&st::settingsIconNotifications, u"Notifications and Sounds"_q, nullptr, [=] {
+		raw->addRow(&st::menuIconProfile, u"My Account"_q, nullptr, [=] {
+			closeAnd(_callbacks.showProfile);
+		});
+		raw->addRow(&st::menuIconNotifications, u"Notifications and Sounds"_q, nullptr, [=] {
 			showPage(Page::Notifications, true);
 		});
-		raw->addRow(&st::settingsIconPrivacy, u"Privacy and Security"_q, nullptr, [=] {
+		raw->addRow(&st::menuIconLock, u"Privacy and Security"_q, nullptr, [=] {
 			_core->fetchPrivacy();
 			showPage(Page::Privacy, true);
 		});
-		raw->addRow(&st::settingsIconChats, u"Chat Settings"_q, nullptr, [=] {
+		raw->addRow(&st::menuIconChatBubble, u"Chat Settings"_q, nullptr, [=] {
 			showPage(Page::Chats, true);
 		});
-		raw->addRow(&st::settingsIconData, u"Data and Storage"_q, nullptr, [=] {
-			showPage(Page::Data, true);
-		});
-		raw->addRow(&st::settingsIconAppearance, u"Appearance"_q, [] {
-			const auto kind = Theme::Current();
-			return (kind == Theme::Kind::Day) ? u"Day"_q
-				: (kind == Theme::Kind::Night) ? u"Night"_q
-				: u"Night Green"_q;
-		}, [=] {
-			showPage(Page::Appearance, true);
+		raw->addRow(&st::menuIconManage, u"Advanced"_q, nullptr, [=] {
+			showPage(Page::Advanced, true);
 		});
 		raw->addDivider();
-		raw->addRow(&st::settingsIconShortcuts, u"Keyboard Shortcuts"_q, nullptr, [=] {
-			closeAnd(_callbacks.showShortcuts);
+		// tdesktop: the interface scale right on the main page.
+		raw->addToggle(&st::menuIconShowInChat, u"Default interface scale"_q, [] {
+			return SavedScale() == 0;
+		}, [=](bool automatic) {
+			// Off: the slider shows, at the scale it last had.
+			auto settings = Settings();
+			settings.setValue(u"ui/scale"_q, automatic ? 0 : std::max(_scaleGroup->current(), 100));
+			rebuild();
 		});
-		if (_callbacks.hasTray && _callbacks.hasTray()) {
-			raw->addToggle(&st::settingsIconLaunch, u"Launch when Windows starts"_q, [] {
-				return Tray::AutostartEnabled();
-			}, [](bool on) {
-				Tray::SetAutostart(on);
+		if (SavedScale() != 0) {
+			raw->addSlider(std::vector<int>(kScales.begin(), kScales.end()), [=] {
+				return _scaleGroup->current();
+			}, [=](int scale) {
+				_scaleGroup->setValue(scale);
 			});
 		}
+		if (_scaleGroup->current() != _scaleAtStart) {
+			raw->addButton(&st::settingsIconRestart, u"Restart Now to Apply"_q, [=] { this->restart(); });
+		}
+		raw->addDivider();
+		raw->addRow(&st::menuIconShortcut, u"Keyboard Shortcuts"_q, nullptr, [=] {
+			closeAnd(_callbacks.showShortcuts);
+		});
 		raw->addFooter(u"Telezap "_q + QCoreApplication::applicationVersion());
 	} break;
 	case Page::Notifications: {
 		raw->addHeader(u"Notifications for chats"_q);
-		const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();
-		raw->addToggle(nullptr, u"Telezap's own popups"_q, [=] {
-			return !_callbacks.nativeNotifications();
-		}, [=](bool telegram) {
-			_callbacks.setNativeNotifications(!telegram);
-		}, hasTray);
-		raw->addToggle(nullptr, u"Show message preview"_q, [] {
-			return NotificationPreview();
-		}, [](bool on) {
-			auto settings = Settings();
-			settings.setValue(u"notifications/preview"_q, on);
+		raw->addToggle(&st::menuIconProfile, u"Private chats"_q, [] { return NotifyPrivateChats(); }, [](bool on) {
+			SetBool(u"notifications/private"_q, on);
 		});
-		raw->addDescription(u"Popups appear in the corner of the screen, as in Telegram. Off: Windows' own notifications are used."_q);
+		raw->addToggle(&st::menuIconGroups, u"Groups"_q, [] { return NotifyGroups(); }, [](bool on) {
+			SetBool(u"notifications/groups"_q, on);
+		});
+		raw->addDescription(u"Muted chats stay quiet either way; mute or unmute one from its menu."_q);
 		raw->addDivider();
-		raw->addHeader(u"Sounds"_q);
-		raw->addToggle(nullptr, u"Play sounds"_q, [] {
-			return NotificationSound();
-		}, [](bool on) {
+		raw->addHeader(u"Notifications"_q);
+		raw->addToggle(&st::menuIconNotifications, u"Desktop notifications"_q, [] { return DesktopNotifications(); }, [](bool on) {
+			SetBool(u"notifications/desktop"_q, on);
+		});
+		raw->addToggle(&st::menuIconDockBounce, u"Flash the taskbar icon"_q, [] { return FlashTaskbar(); }, [](bool on) {
+			SetBool(u"notifications/flash"_q, on);
+		});
+		raw->addToggle(&st::menuIconUnmute, u"Allow sound"_q, [] { return NotificationSound(); }, [=](bool on) {
 			SetBool(u"notifications/sound"_q, on);
+			rebuild();
 		});
-		raw->addRow(nullptr, u"Message sound"_q, [] { return SoundName(MessageSound()); }, [=] {
-			_soundMention = false;
-			showPage(Page::SoundChoice, true);
+		if (NotificationSound()) {
+			raw->addRow(nullptr, u"Message sound"_q, [] { return SoundName(MessageSound()); }, [=] {
+				_soundMention = false;
+				showPage(Page::SoundChoice, true);
+			});
+			raw->addRow(nullptr, u"Mention sound"_q, [] { return SoundName(MentionSound()); }, [=] {
+				_soundMention = true;
+				showPage(Page::SoundChoice, true);
+			});
+			raw->addToggle(nullptr, u"Sounds for group messages"_q, [] { return GroupSounds(); }, [](bool on) {
+				SetBool(u"notifications/group_sounds"_q, on);
+			});
+		}
+		raw->addDivider();
+		raw->addHeader(u"Notification preview"_q);
+		raw->addToggle(nullptr, u"Show sender name"_q, [] { return NotifyShowName(); }, [](bool on) {
+			SetBool(u"notifications/show_name"_q, on);
 		});
-		raw->addRow(nullptr, u"Mention sound"_q, [] { return SoundName(MentionSound()); }, [=] {
-			_soundMention = true;
-			showPage(Page::SoundChoice, true);
+		raw->addToggle(nullptr, u"Show message text"_q, [] { return NotificationPreview(); }, [](bool on) {
+			SetBool(u"notifications/preview"_q, on);
 		});
-		raw->addToggle(nullptr, u"Sounds for group messages"_q, [] {
-			return GroupSounds();
-		}, [](bool on) {
-			SetBool(u"notifications/group_sounds"_q, on);
+		raw->addDivider();
+		raw->addHeader(u"Calls"_q);
+		raw->addToggle(&st::menuIconCallsReceive, u"Accept calls on this device"_q, [] { return AcceptCallsHere(); }, [](bool on) {
+			SetBool(u"calls/accept"_q, on);
 		});
-		raw->addDescription(u"The mention sound plays for messages that mention you or reply to you. With group sounds off, only those make a sound in groups."_q);
+		raw->addDescription(u"Off: calls don't ring here; answer them on your phone."_q);
+		raw->addDivider();
+		raw->addHeader(u"Badge counter"_q);
+		raw->addToggle(nullptr, u"Include muted chats"_q, [] { return BadgeIncludesMuted(); }, [](bool on) {
+			SetBool(u"badge/muted"_q, on);
+		});
+		raw->addToggle(nullptr, u"Count unread messages"_q, [] { return BadgeCountsMessages(); }, [](bool on) {
+			SetBool(u"badge/messages"_q, on);
+		});
+		raw->addToggle(nullptr, u"Show the count in the window title"_q, [] { return TitleCounter(); }, [](bool on) {
+			SetBool(u"badge/title"_q, on);
+		});
+		raw->addDivider();
+		const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();
+		raw->addHeader(u"Display"_q);
+		raw->addToggle(nullptr, u"Use Windows notifications"_q, [=] {
+			return _callbacks.nativeNotifications();
+		}, [=](bool native) {
+			_callbacks.setNativeNotifications(native);
+			rebuild();
+		}, hasTray);
+		if (!hasTray || !_callbacks.nativeNotifications()) {
+			raw->addHeader(u"Location on the screen"_q);
+			raw->addCorners([] { return NotifyCorner(); }, [](int corner) {
+				auto settings = Settings();
+				settings.setValue(u"notifications/corner"_q, corner);
+				Changes().fire({});
+			});
+			raw->addHeader(u"Notifications count"_q);
+			raw->addSlider({ 1, 2, 3, 4, 5 }, [] { return NotifyMaxShown(); }, [](int count) {
+				auto settings = Settings();
+				settings.setValue(u"notifications/count"_q, count);
+				Changes().fire({});
+			}, false);
+		}
 	} break;
 	case Page::Chats: {
+		raw->addHeader(u"Themes"_q);
+		const auto themeTile = [=](Theme::Kind kind, const QString &label) {
+			// A small chat in the theme's colors.
+			const auto colors = [kind] {
+				struct Colors { QColor bg, in, out, line; };
+				switch (kind) {
+				case Theme::Kind::Day: return Colors{ QColor(0xd2, 0xe3, 0xc8), QColor(0xff, 0xff, 0xff), QColor(0xef, 0xfd, 0xde), QColor(0x5a, 0x9b, 0xd5) };
+				case Theme::Kind::Night: return Colors{ QColor(0x0e, 0x16, 0x21), QColor(0x18, 0x25, 0x33), QColor(0x2b, 0x52, 0x78), QColor(0x6a, 0xb3, 0xf3) };
+				case Theme::Kind::Green: break;
+				}
+				return Colors{ QColor(0x0c, 0x1a, 0x18), QColor(0x18, 0x25, 0x33), QColor(0x2b, 0x78, 0x65), QColor(0x5f, 0xe3, 0xc0) };
+			}();
+			return SettingsPage::Tile{
+				.label = label,
+				.paint = [=](QPainter &p, QRect r) {
+					p.fillRect(r, colors.bg);
+					auto hq = PainterHighQualityEnabler(p);
+					p.setPen(Qt::NoPen);
+					const auto w = r.width(), h = r.height();
+					p.setBrush(colors.in);
+					p.drawRoundedRect(QRectF(r.x() + w * 0.08, r.y() + h * 0.18, w * 0.6, h * 0.2), 6, 6);
+					p.setBrush(colors.out);
+					p.drawRoundedRect(QRectF(r.x() + w * 0.32, r.y() + h * 0.5, w * 0.6, h * 0.2), 6, 6);
+					p.setBrush(colors.line);
+					p.drawRoundedRect(QRectF(r.x() + w * 0.14, r.y() + h * 0.25, w * 0.3, h * 0.05), 2, 2);
+				},
+				.selected = [kind] { return Theme::Current() == kind; },
+				.choose = [=] {
+					QTimer::singleShot(160, this, [=] { Theme::SetCurrent(kind); update(); });
+				},
+			};
+		};
+		raw->addTiles({
+			themeTile(Theme::Kind::Green, u"Night Green"_q),
+			themeTile(Theme::Kind::Night, u"Night"_q),
+			themeTile(Theme::Kind::Day, u"Day"_q),
+		});
+		raw->addToggle(&st::menuIconNightMode, u"Night mode"_q, [] { return Theme::NightMode(); }, [=](bool night) {
+			QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
+		});
+		raw->addDivider();
+		raw->addHeader(u"Chat background"_q);
+		const auto tile = [=](Background::Mode mode, const QString &label) {
+			return SettingsPage::Tile{
+				.label = label,
+				.paint = [=](QPainter &p, QRect r) {
+					Background::PaintPreview(p, r, mode);
+					if (mode == Background::Mode::Image && !Background::HasImage()) {
+						const auto &icon = st::settingsIconPhotos;
+						icon.paint(p, r.x() + (r.width() - icon.width()) / 2, r.y() + (r.height() - icon.height()) / 2, r.right());
+					}
+				},
+				.selected = [=] { return Background::CurrentMode() == mode; },
+				.choose = [=] { _backgroundGroup->setValue(int(mode)); },
+			};
+		};
+		raw->addTiles({
+			tile(Background::Mode::Gradient, u"Gradient"_q),
+			tile(Background::Mode::Plain, u"Plain"_q),
+			tile(Background::Mode::Image, Background::HasImage() ? u"Your image"_q : u"Image"_q),
+		});
+		raw->addButton(&st::menuIconPhotoAccent, u"Choose from File"_q, [=] {
+			const auto path = QFileDialog::getOpenFileName(
+				this,
+				u"Choose a background image"_q,
+				QString(),
+				u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
+			if (!path.isEmpty() && Background::SetImage(path)) {
+				RepaintAll();
+			}
+			_backgroundGroup->setValue(int(Background::CurrentMode()));
+		});
+		raw->addDivider();
 		raw->addHeader(u"Message layout"_q);
 		raw->addRadio(u"WhatsApp: yours on the right"_q, [] { return !MessagesOnLeft(); }, [] {
 			SetBool(u"chats/all_left"_q, false);
 		});
-		raw->addRadio(u"Telegram: all on the left"_q, [] { return MessagesOnLeft(); }, [] {
+		raw->addRadio(u"Telegram: all on the left, with photos"_q, [] { return MessagesOnLeft(); }, [] {
 			SetBool(u"chats/all_left"_q, true);
 		});
 		raw->addDivider();
-		raw->addHeader(u"Sending"_q);
+		raw->addHeader(u"Messages"_q);
 		raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
 			SetBool(u"chats/send_enter"_q, true);
 		});
@@ -906,15 +1138,23 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			SetBool(u"chats/send_enter"_q, false);
 		});
 		raw->addDivider();
+		raw->addHeader(u"Double-click a message to"_q);
+		for (const auto &[value, text] : {
+				std::pair{ 1, u"Reply"_q },
+				std::pair{ 2, u"React with ❤️"_q },
+				std::pair{ 0, u"Nothing"_q } }) {
+			raw->addRadio(text, [value = value] { return DoubleClickAction() == value; }, [value = value] {
+				auto settings = Settings();
+				settings.setValue(u"chats/double_click"_q, value);
+				Changes().fire({});
+			});
+		}
+		raw->addDivider();
 		raw->addHeader(u"Privacy in chats"_q);
-		raw->addToggle(nullptr, u"Show when I'm typing"_q, [] {
-			return SendTypingStatus();
-		}, [](bool on) {
+		raw->addToggle(nullptr, u"Show when I'm typing"_q, [] { return SendTypingStatus(); }, [](bool on) {
 			SetBool(u"chats/send_typing"_q, on);
 		});
-		raw->addToggle(nullptr, u"Link previews"_q, [] {
-			return LinkPreviewsEnabled();
-		}, [](bool on) {
+		raw->addToggle(nullptr, u"Link previews"_q, [] { return LinkPreviewsEnabled(); }, [](bool on) {
 			SetLinkPreviewsEnabled(on);
 		});
 		raw->addDescription(u"Making a link preview fetches the page from this computer, which shows your IP address to that site."_q);
@@ -929,6 +1169,10 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				SetArchiveDisplay(place);
 			});
 		}
+		raw->addDivider();
+		raw->addRow(&st::menuIconShortcut, u"Keyboard Shortcuts"_q, nullptr, [=] {
+			closeAnd(_callbacks.showShortcuts);
+		});
 	} break;
 	case Page::Data: {
 		using Download = AutoDownload::Type;
@@ -936,9 +1180,9 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			if (group) {
 				raw->addDivider();
 			}
-			raw->addHeader(group ? u"Automatic download in groups"_q : u"Automatic download in private chats"_q);
+			raw->addHeader(group ? u"In groups"_q : u"In private chats"_q);
 			for (const auto &[type, label, icon] : {
-					std::tuple{ Download::Photos, u"Photos"_q, &st::settingsIconPhotos },
+					std::tuple{ Download::Photos, u"Photos"_q, &st::menuIconPhoto },
 					std::tuple{ Download::Voice, u"Voice messages"_q, &st::settingsIconVoice },
 					std::tuple{ Download::Videos, u"Videos"_q, &st::settingsIconVideos },
 					std::tuple{ Download::Files, u"Files"_q, &st::settingsIconFiles } }) {
@@ -975,6 +1219,15 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				showPage(Page::PrivacyChoice, true);
 			};
 		};
+		raw->addHeader(u"Security"_q);
+		raw->addRow(&st::menuIconTimer, u"Auto-Delete Messages"_q, value(u"timer"_q), open(u"timer"_q));
+		raw->addRow(&st::menuIconBlock, u"Blocked Users"_q, [=] {
+			const auto count = _core->blocklist().size();
+			return count ? QString::number(count) : u"None"_q;
+		}, [=] {
+			closeAnd(_callbacks.showBlocked);
+		});
+		raw->addDivider();
 		raw->addHeader(u"Privacy"_q);
 		for (const auto &[category, title] : {
 				std::pair{ u"last"_q, u"Last Seen"_q },
@@ -986,16 +1239,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				std::pair{ u"readreceipts"_q, u"Read Receipts"_q } }) {
 			raw->addRow(nullptr, title, value(category), open(category));
 		}
-		raw->addDivider();
-		raw->addHeader(u"Messages"_q);
-		raw->addRow(nullptr, u"Default Message Timer"_q, value(u"timer"_q), open(u"timer"_q));
-		raw->addDivider();
-		raw->addRow(&st::settingsIconBlocked, u"Blocked Users"_q, [=] {
-			const auto count = _core->blocklist().size();
-			return count ? QString::number(count) : u"None"_q;
-		}, [=] {
-			closeAnd(_callbacks.showBlocked);
-		});
+
 	} break;
 	case Page::SoundChoice: {
 		const auto key = _soundMention ? u"notifications/mention_sound"_q : u"notifications/message_sound"_q;
@@ -1103,64 +1347,35 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			raw->addDescription(about);
 		}
 	} break;
-	case Page::Appearance: {
-		raw->addHeader(u"Theme"_q);
-		for (const auto &[kind, text] : {
-				std::pair{ Theme::Kind::Green, u"Night Green (WhatsApp)"_q },
-				std::pair{ Theme::Kind::Night, u"Night (Telegram)"_q },
-				std::pair{ Theme::Kind::Day, u"Day"_q } }) {
-			raw->addRadio(text, [kind = kind] { return Theme::Current() == kind; }, [=, kind = kind] {
-				// After the choice has moved (the palette changes everything).
-				QTimer::singleShot(160, this, [=] {
-					Theme::SetCurrent(kind);
-					update();
-				});
+	case Page::Advanced: {
+		raw->addHeader(u"Data and storage"_q);
+		raw->addRow(&st::menuIconDownload, u"Automatic media download"_q, nullptr, [=] {
+			showPage(Page::Data, true);
+		});
+		raw->addDivider();
+		const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();
+		raw->addHeader(u"System integration"_q);
+		if (hasTray) {
+			raw->addToggle(nullptr, u"Launch Telezap when the system starts"_q, [] {
+				return Tray::AutostartEnabled();
+			}, [](bool on) {
+				Tray::SetAutostart(on);
 			});
+			raw->addToggle(nullptr, u"Launch minimized"_q, [] { return StartMinimized(); }, [](bool on) {
+				SetBool(u"advanced/start_minimized"_q, on);
+			});
+			raw->addToggle(nullptr, u"Close to the system tray"_q, [] { return CloseToTray(); }, [](bool on) {
+				SetBool(u"advanced/close_to_tray"_q, on);
+			});
+			raw->addDescription(u"Off: closing the window quits Telezap."_q);
 		}
 		raw->addDivider();
-		raw->addHeader(u"Chat Background"_q);
-		const auto tile = [=](Background::Mode mode, const QString &label) {
-			return SettingsPage::Tile{
-				.label = label,
-				.paint = [=](QPainter &p, QRect r) {
-					Background::PaintPreview(p, r, mode);
-					if (mode == Background::Mode::Image && !Background::HasImage()) {
-						const auto &icon = st::settingsIconPhotos;
-						icon.paint(p, r.x() + (r.width() - icon.width()) / 2, r.y() + (r.height() - icon.height()) / 2, r.right());
-					}
-				},
-				.selected = [=] { return Background::CurrentMode() == mode; },
-				.choose = [=] { _backgroundGroup->setValue(int(mode)); },
-			};
-		};
-		raw->addTiles({
-			tile(Background::Mode::Gradient, u"Gradient"_q),
-			tile(Background::Mode::Plain, u"Plain"_q),
-			tile(Background::Mode::Image, Background::HasImage() ? u"Your image"_q : u"Image"_q),
+		raw->addHeader(u"Performance"_q);
+		raw->addToggle(&st::menuIconPowerUsage, u"Interface animations"_q, [] { return AnimationsEnabled(); }, [](bool on) {
+			SetBool(u"advanced/animations"_q, on);
+			anim::SetDisabled(!on);
 		});
-		raw->addButton(&st::settingsIconChooseImage, u"Choose from File"_q, [=] {
-			const auto path = QFileDialog::getOpenFileName(
-				this,
-				u"Choose a background image"_q,
-				QString(),
-				u"Images (*.jpg *.jpeg *.png *.webp *.bmp)"_q);
-			if (!path.isEmpty() && Background::SetImage(path)) {
-				RepaintAll();
-			}
-			_backgroundGroup->setValue(int(Background::CurrentMode()));
-		});
-		raw->addDivider();
-		raw->addHeader(u"Interface Scale"_q);
-		raw->addSlider(std::vector<int>(kScales.begin(), kScales.end()), [=] {
-			return _scaleGroup->current();
-		}, [=](int scale) {
-			_scaleGroup->setValue(scale);
-		});
-		if (_scaleGroup->current() != _scaleAtStart) {
-			raw->addButton(&st::settingsIconRestart, u"Restart Now to Apply"_q, [=] { this->restart(); });
-		} else {
-			raw->addDescription(u"Takes effect after a restart."_q);
-		}
+		raw->addFooter(u"Telezap "_q + QCoreApplication::applicationVersion());
 	} break;
 	}
 	return result;
@@ -1185,6 +1400,8 @@ void SettingsBox::showPage(Page page, bool forward) {
 	if (animate) {
 		_slideFrom = Ui::GrabWidget(_scroll.data(), QRect(), st::boxBg->c);
 		_heightFrom = panelRect().height();
+		_titleFrom = pageTitle();
+		_backFrom = (_page != Page::Main);
 	}
 	_page = page;
 	_content = _scroll->setOwnedWidget(buildPage(page));
@@ -1214,11 +1431,42 @@ void SettingsBox::showPage(Page page, bool forward) {
 	}, 0., 1., kSlideDuration, anim::easeOutCirc);
 }
 
+void SettingsBox::rebuild() {
+	if (!_content) {
+		return;
+	}
+	// After the click that asked for it has finished.
+	QTimer::singleShot(0, this, [=] {
+		const auto top = _scroll->scrollTop();
+		const auto panelWidth = std::min(st::settingsWidth, width() - 2 * st::forwardMargin);
+		_content = _scroll->setOwnedWidget(buildPage(_page));
+		_content->show();
+		_content->resizeToWidth(panelWidth);
+		layout();
+		_scroll->scrollToY(top);
+		update();
+	});
+}
+
+void SettingsBox::showMoreMenu() {
+	// tdesktop's settings menu: edit the profile, or log out.
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	_menu->addAction(u"Edit Profile"_q, [=] {
+		closeAnd(_callbacks.showProfile);
+	}, &st::menuIconEdit);
+	_menu->addAction(u"Log Out"_q, [=] {
+		closeAnd(_callbacks.showLogout);
+	}, &st::menuIconLeaveAttention);
+	_menu->popup(_more->mapToGlobal(QPoint(_more->width(), _more->height())));
+}
+
 SettingsBox::Page SettingsBox::parentPage() const {
 	return (_page == Page::PrivacyChoice)
 		? Page::Privacy
 		: (_page == Page::SoundChoice)
 		? Page::Notifications
+		: (_page == Page::Data)
+		? Page::Advanced
 		: Page::Main;
 }
 
@@ -1236,7 +1484,7 @@ QString SettingsBox::pageTitle() const {
 		: (c == u"groupadd"_q) ? u"Groups"_q
 		: (c == u"readreceipts"_q) ? u"Read Receipts"_q
 		: (c == u"calladd"_q) ? u"Calls"_q
-		: u"Default Message Timer"_q;
+		: u"Auto-Delete Messages"_q;
 }
 
 void SettingsBox::debugClick(int y) {
@@ -1266,6 +1514,8 @@ void SettingsBox::layout() {
 		_content->resizeToWidth(panel.width());
 	}
 	_close->moveToLeft(panel.right() + 1 - _close->width(), panel.y());
+	_more->moveToLeft(panel.right() + 1 - _close->width() - _more->width() + 6, panel.y() + (st::forwardTitleHeight - _more->height()) / 2);
+	_more->setVisible(_page == Page::Main && !_slide.animating());
 	_back->moveToLeft(panel.x(), panel.y() + (st::forwardTitleHeight - _back->height()) / 2);
 	if (!_slide.animating()) {
 		_back->setVisible(_page != Page::Main);
@@ -1287,16 +1537,28 @@ void SettingsBox::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(panel, st::forwardRadius, st::forwardRadius);
 	}
 	const auto backShown = (_page != Page::Main);
-	const auto titleLeft = panel.x() + (backShown ? _back->width() : st::settingsPadding.left());
+	const auto titleBaseline = panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent;
+	const auto titleLeftFor = [&](bool back) {
+		return panel.x() + (back ? _back->width() : st::settingsPadding.left());
+	};
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
-	p.drawText(
-		titleLeft,
-		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		pageTitle());
+	if (_slide.animating()) {
+		// The titles cross-fade, shifting a little the way the pages go.
+		const auto progress = _slide.value(1.);
+		const auto dir = _slideForward ? 1 : -1;
+		p.setOpacity(1. - progress);
+		p.drawText(titleLeftFor(_backFrom) - int(dir * progress * 24), titleBaseline, _titleFrom);
+		p.setOpacity(progress);
+		p.drawText(titleLeftFor(backShown) + int(dir * (1. - progress) * 24), titleBaseline, pageTitle());
+		p.setOpacity(1.);
+	} else {
+		p.drawText(titleLeftFor(backShown), titleBaseline, pageTitle());
+	}
 	if (_slide.animating()) {
 		// tdesktop's section slide: the new page comes in from one side
-		// over the old one, which moves a third and fades.
+		// over the old one, which moves a third and darkens; the new one
+		// casts a shadow on it.
 		const auto progress = _slide.value(1.);
 		const auto w = panel.width();
 		const auto top = panel.y() + st::forwardTitleHeight;
@@ -1305,11 +1567,20 @@ void SettingsBox::paintEvent(QPaintEvent *e) {
 		p.setClipRect(clip);
 		const auto dir = _slideForward ? 1 : -1;
 		const auto ratio = devicePixelRatioF();
-		p.setOpacity(1. - progress);
-		p.drawPixmap(panel.x() - int(dir * progress * w / 3), top, _slideFrom);
-		p.setOpacity(1.);
+		const auto oldX = panel.x() - int(dir * progress * w / 3);
+		p.drawPixmap(oldX, top, _slideFrom);
+		auto dim = QColor(0, 0, 0);
+		dim.setAlphaF(0.3 * progress);
+		p.fillRect(QRect(oldX, top, w, int(_slideFrom.height() / ratio)), dim);
 		const auto x = panel.x() + int(dir * (1. - progress) * w);
-		p.fillRect(QRect(x, top, w, int(_slideTo.height() / ratio)), st::boxBg);
+		const auto h = int(_slideTo.height() / ratio);
+		// The shadow on the edge that leads.
+		const auto edge = (dir > 0) ? x : (x + w);
+		auto shadow = QLinearGradient(edge, 0, edge - dir * 10, 0);
+		shadow.setColorAt(0., QColor(0, 0, 0, int(70 * (1. - progress * 0.5))));
+		shadow.setColorAt(1., QColor(0, 0, 0, 0));
+		p.fillRect(QRect(std::min(edge, edge - dir * 10), top, 10, h), shadow);
+		p.fillRect(QRect(x, top, w, h), st::boxBg);
 		p.drawPixmap(x, top, _slideTo);
 		p.restore();
 		if (backShown) {

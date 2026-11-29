@@ -12,6 +12,7 @@
 #include "ui/emoji_config.h"
 #include "ui/system_emoji.h"
 #include "window/settings_box.h"
+#include "ui/effects/animation_value.h"
 #include "window/theme.h"
 #include "ui/effects/animations.h"
 #include "ui/style/style_core.h"
@@ -183,7 +184,10 @@ int main(int argc, char *argv[]) {
 	Window::MainWindow window(&core);
 	const auto args0 = app.arguments();
 	// Launched at Windows startup: stay in the tray until opened.
-	if (!(args0.contains(u"--autostart"_q) && window.hasTray())) {
+	anim::SetDisabled(!Window::AnimationsEnabled());
+	const auto minimized = (args0.contains(u"--autostart"_q) || Window::StartMinimized())
+		&& !args0.contains(u"--screenshot"_q);
+	if (!(minimized && window.hasTray())) {
 		window.show();
 	}
 	std::fprintf(stderr, "[startup] window shown after %.1f ms\n", clock.nsecsElapsed() / 1e6);
@@ -286,7 +290,7 @@ int main(int argc, char *argv[]) {
 	}
 	if (const auto i = args.indexOf(u"--settings-click"_q); i >= 0 && i + 1 < args.size()) {
 		const auto y = args[i + 1].toInt();
-		QTimer::singleShot(1700, &window, [&window, y] { window.debugSettingsClick(y); });
+		QTimer::singleShot(2300, &window, [&window, y] { window.debugSettingsClick(y); });
 	}
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showMainMenu(); });

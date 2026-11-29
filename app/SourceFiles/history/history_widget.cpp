@@ -1198,6 +1198,17 @@ void Widget::setupInner() {
 		_menuLink = request.link;
 		showMessageMenu(request.message, request.globalPosition);
 	}, _inner->lifetime());
+	_inner->quickActions() | rpl::on_next([=](QString id) {
+		const auto action = Window::DoubleClickAction();
+		const auto message = _inner->find(id);
+		if (!message || message->kind == Bridge::Kind::Revoked) {
+			return;
+		} else if (action == 1) {
+			startReply(*message);
+		} else if (action == 2) {
+			_core->react(_chat, id, u"\u2764\uFE0F"_q);
+		}
+	}, _inner->lifetime());
 	_inner->phoneClicks() | rpl::on_next([=](QString digits) {
 		_phoneRequests.fire_copy(digits);
 	}, _inner->lifetime());

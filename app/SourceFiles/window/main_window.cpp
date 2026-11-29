@@ -38,6 +38,7 @@
 #include "core/application.h"
 
 #include <QtCore/QSettings>
+#include <QtCore/QProcess>
 
 #include <QtGui/QCloseEvent>
 #include <QtWidgets/QApplication>
@@ -124,7 +125,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_archiveButton->setToolTip(u"Archived chats"_q);
 	_archiveButton->setClickedCallback([=] { setArchiveMode(true); });
 	_archiveButton->hide();
-	SettingsChanges() | rpl::on_next([=] { updateArchiveButton(); }, lifetime());
+	SettingsChanges() | rpl::on_next([=] {
+		updateArchiveButton();
+		updateUnread();
+	}, lifetime());
 	_menuButton->hide();
 	_searchScroll->hide();
 	_search->hide();
@@ -407,6 +411,21 @@ void MainWindow::showSettings() {
 		.showPrivacy = [=] { showPrivacy(); },
 		.showProfile = [=] { showProfile(); },
 		.showShortcuts = [=] { showShortcuts(); },
+		.showLogout = [=] {
+			Ui::CreateChild<ConfirmBox>(
+				this,
+				u"Log out"_q,
+				u"Log out of WhatsApp on this computer? Your chats stay on your phone; everything Telezap stored here is deleted and you will need to link it again."_q,
+				u"Log out"_q,
+				[=] {
+					_core->logout();
+					Ui::Toast::Show(this, u"Logging out\u2026"_q);
+					QTimer::singleShot(2500, qApp, [] {
+						QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q });
+						QCoreApplication::quit();
+					});
+				});
+		},
 	});
 }
 
@@ -534,8 +553,12 @@ void MainWindow::quit() {
 
 void MainWindow::closeEvent(QCloseEvent *e) {
 	if (_tray && !_quitting) {
-		// Quietly to the tray (no balloon), as tdesktop.
-		hide();
+		if (CloseToTray()) {
+			// Quietly to the tray (no balloon), as tdesktop.
+			hide();
+		} else {
+			QTimer::singleShot(0, this, [=] { quit(); });
+		}
 		e->ignore();
 		return;
 	}
@@ -544,15 +567,18 @@ void MainWindow::closeEvent(QCloseEvent *e) {
 
 void MainWindow::updateUnread() {
 	// Unread messages in chats that are not muted (tdesktop's counter).
+	// tdesktop's badge options: muted chats or not, messages or chats.
 	auto count = 0;
+	const auto muted = BadgeIncludesMuted();
+	const auto messages = BadgeCountsMessages();
 	for (const auto archived : { false, true }) {
 		for (const auto &chat : _core->chats(archived, 0, 100000)) {
-			if (!chat.muted) {
-				count += int(chat.unread);
+			if (muted || !chat.muted) {
+				count += messages ? int(chat.unread) : (chat.unread > 0 ? 1 : 0);
 			}
 		}
 	}
-	setWindowTitle(count > 0 ? u"Telezap (%1)"_q.arg(count) : u"Telezap"_q);
+	setWindowTitle((count > 0 && TitleCounter()) ? u"Telezap (%1)"_q.arg(count) : u"Telezap"_q);
 	if (_tray) {
 		_tray->setUnread(count);
 	}
@@ -565,7 +591,35 @@ void MainWindow::flushNotifications() {
 	std::erase_if(pending, [&](const Bridge::Incoming &one) {
 		return reading && one.chat == _history->chat();
 	});
+	// Chats of a kind turned off in Settings stay quiet.
+	std::erase_if(pending, [&](const Bridge::Incoming &one) {
+		const auto group = one.chat.endsWith(u"@g.us"_q);
+		return group ? !NotifyGroups() : !NotifyPrivateChats();
+	});
 	if (pending.empty()) {
+		return;
+	}
+	if (FlashTaskbar() && !isActiveWindow()) {
+		QApplication::alert(this);
+	}
+	if (!DesktopNotifications()) {
+		// No popups: the sound alone, when allowed.
+		if (NotificationSound()) {
+			auto mention = false;
+			auto plain = false;
+			for (const auto &one : pending) {
+				if (_core->mentionsMe(one.chat, one.id)) {
+					mention = true;
+				} else if (!one.chat.endsWith(u"@g.us"_q) || GroupSounds()) {
+					plain = true;
+				}
+			}
+			if (mention) {
+				PlaySound(MentionSound());
+			} else if (plain) {
+				PlaySound(MessageSound());
+			}
+		}
 		return;
 	}
 	if (!_nativeNotifications || !_tray) {
@@ -595,7 +649,7 @@ void MainWindow::flushNotifications() {
 					: label.isEmpty()
 					? m.text
 					: (label + u", "_q + m.text);
-				if (info && info->kind == 1) {
+				if (info && info->kind == 1 && NotifyShowName()) {
 					const auto name = m.senderName.isEmpty()
 						? Ui::Telezap::FallbackTitle(m.sender)
 						: m.senderName;
@@ -605,7 +659,11 @@ void MainWindow::flushNotifications() {
 			if (!NotificationPreview()) {
 				text = u"New message"_q;
 			}
-			_notifications->show({ .chat = chat, .title = title, .text = text });
+			_notifications->show({
+				.chat = chat,
+				.title = NotifyShowName() ? title : u"Telezap"_q,
+				.text = text,
+			});
 		}
 		if (NotificationSound()) {
 			// A mention or a reply to us has its own sound; groups may be
@@ -650,7 +708,7 @@ void MainWindow::flushNotifications() {
 				: label.isEmpty()
 				? m.text
 				: (label + u", "_q + m.text);
-			if (info && info->kind == 1) {
+			if (info && info->kind == 1 && NotifyShowName()) {
 				const auto name = m.senderName.isEmpty()
 					? Ui::Telezap::FallbackTitle(m.sender)
 					: m.senderName;
@@ -662,7 +720,7 @@ void MainWindow::flushNotifications() {
 		text = u"New message"_q;
 	}
 	const auto chat = last.chat;
-	_tray->notify(title, text, [=] {
+	_tray->notify(NotifyShowName() ? title : u"Telezap"_q, text, [=] {
 		showAndActivate();
 		openChat(chat);
 	});
@@ -920,6 +978,10 @@ void MainWindow::showCall(const Bridge::CallState &state) {
 		if (_callPanel && _callPanel->state().id == state.id) {
 			_callPanel->update(state);
 		}
+		return;
+	}
+	if (state.state == u"incoming"_q && !AcceptCallsHere() && !_callPanel) {
+		// Settings: calls ring on the phone only.
 		return;
 	}
 	if (_callPanel) {

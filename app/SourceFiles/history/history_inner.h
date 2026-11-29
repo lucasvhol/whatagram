@@ -45,6 +45,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> chatClicks() const;
 	// Click on a phone number in a message: its digits.
 	[[nodiscard]] rpl::producer<QString> phoneClicks() const;
+	// A message double-clicked outside its text (Settings' quick action).
+	[[nodiscard]] rpl::producer<QString> quickActions() const;
 	// While a selection is dragged near an edge: scroll by this much.
 	[[nodiscard]] rpl::producer<int> autoScrollRequests() const;
 	// Resolves "@digits" in message text to a name and chat.
@@ -273,6 +275,7 @@ private:
 	crl::time _doubleClickAt = 0;
 	QPoint _doubleClickPoint;
 	rpl::event_stream<QString> _phoneClicks;
+	rpl::event_stream<QString> _quickActions;
 	// Quotes and code blocks in text, tinted for in / out bubbles.
 	mutable Ui::Text::QuotePaintCache _quoteIn;
 	mutable Ui::Text::QuotePaintCache _quoteOut;

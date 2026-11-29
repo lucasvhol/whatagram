@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/notifications.h"
+#include "window/settings_box.h"
 
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -16,7 +17,6 @@
 namespace Window {
 namespace {
 
-constexpr auto kMaxShown = 3;
 constexpr auto kShowFor = 5000; // ms
 constexpr auto kFadeStep = 16; // ms
 constexpr auto kFadeDelta = 0.12;
@@ -39,7 +39,7 @@ void Notifications::show(const NotificationData &data) {
 			return;
 		}
 	}
-	while (std::count_if(_popups.begin(), _popups.end(), [](const auto &p) { return p; }) >= kMaxShown) {
+	while (std::count_if(_popups.begin(), _popups.end(), [](const auto &p) { return p; }) >= NotifyMaxShown()) {
 		for (const auto &popup : _popups) {
 			if (popup) {
 				// The oldest makes room.
@@ -80,15 +80,21 @@ void Notifications::relayout() {
 		return;
 	}
 	const auto area = screen->availableGeometry();
-	auto bottom = area.bottom() + 1 - st::notifyMargin;
-	// Newest at the bottom, older ones above (tdesktop stacks this way).
+	// tdesktop: the corner chosen in Settings; the newest nearest to it.
+	const auto corner = NotifyCorner();
+	const auto left = (corner == 1 || corner == 3);
+	const auto top = (corner >= 2);
+	auto y = top ? (area.y() + st::notifyMargin) : (area.bottom() + 1 - st::notifyMargin);
 	for (auto i = int(_popups.size()); i != 0;) {
 		const auto &popup = _popups[--i];
 		if (!popup) {
 			continue;
 		}
-		popup->moveToSlot(QPoint(area.right() + 1 - st::notifyMargin, bottom));
-		bottom -= popup->height() + st::notifySkip;
+		const auto x = left
+			? (area.x() + st::notifyMargin + popup->width())
+			: (area.right() + 1 - st::notifyMargin);
+		popup->moveToSlot(QPoint(x, top ? (y + popup->height()) : y));
+		y += (top ? 1 : -1) * (popup->height() + st::notifySkip);
 	}
 }
 

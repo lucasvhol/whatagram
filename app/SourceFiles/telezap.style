@@ -704,10 +704,13 @@ settingsRowSkip: 10px;
 settingsSectionHeight: 32px;
 settingsRadioWidth: 100px;
 settingsDownloadWidth: 96px;
-settingsCoverHeight: 104px;
-settingsCoverPhoto: 72px;
-settingsRowHeight: 48px;
-settingsRowTextLeft: 46px;
+settingsCoverHeight: 190px;
+settingsCoverPhotoTop: 14px;
+settingsCoverNameSkip: 12px;
+settingsCoverNameFont: font(17px semibold);
+settingsCoverPhoto: 100px;
+settingsRowHeight: 46px;
+settingsRowTextLeft: 38px;
 settingsRowFont: font(14px);
 settingsBack: IconButton(defaultIconButton) {
 	width: 56px;
@@ -736,6 +739,30 @@ settingsIconVoice: icon {{ "menu/read_audio", menuIconFg }};
 settingsIconVideos: icon {{ "settings/video_calls", menuIconFg }};
 settingsIconFiles: icon {{ "menu/file", menuIconFg }};
 settingsToggleWidth: 34px;
+settingsCornersHeight: 150px;
+settingsCornersScreen: size(200px, 124px);
+settingsMore: IconButton(historyTopBarMore) {
+	width: 40px;
+	height: 40px;
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(2px, 2px);
+	rippleAreaSize: 36px;
+}
+menuIconNotifications: icon {{ "menu/info_notifications", menuIconFg }};
+menuIconLock: icon {{ "menu/lock", menuIconFg }};
+menuIconChatBubble: icon {{ "menu/chat_bubble", menuIconFg }};
+menuIconManage: icon {{ "menu/manage", menuIconFg }};
+menuIconShowInChat: icon {{ "menu/show_in_chat", menuIconFg }};
+menuIconShortcut: icon {{ "menu/shortcut", menuIconFg }};
+menuIconDockBounce: icon {{ "menu/dock_bounce", menuIconFg }};
+menuIconCallsReceive: icon {{ "menu/calls_receive", menuIconFg }};
+menuIconNightMode: icon {{ "menu/night_mode", menuIconFg }};
+menuIconPhotoAccent: icon {{ "menu/image", windowActiveTextFg }};
+menuIconDownload: icon {{ "menu/download", menuIconFg }};
+menuIconPowerUsage: icon {{ "menu/power_usage", menuIconFg }};
+menuIconPhoto: icon {{ "menu/image", menuIconFg }};
+menuIconTimer: icon {{ "menu/timer", menuIconFg }};
+menuIconBlock: icon {{ "menu/block", menuIconFg }};
 settingsSliderHeight: 64px;
 settingsTileSize: 112px;
 dialogsMenu: IconButton(defaultIconButton) {

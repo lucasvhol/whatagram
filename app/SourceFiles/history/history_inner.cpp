@@ -966,6 +966,10 @@ double Inner::appearProgress(const QString &id) const {
 	return 1. - (1. - t) * (1. - t) * (1. - t); // ease out
 }
 
+rpl::producer<QString> Inner::quickActions() const {
+	return _quickActions.events();
+}
+
 rpl::producer<QString> Inner::phoneClicks() const {
 	return _phoneClicks.events();
 }
@@ -2046,6 +2050,8 @@ void Inner::mouseDoubleClickEvent(QMouseEvent *e) {
 	const auto symbol = textSymbolAt(target.item, e->pos());
 	const auto &item = _items[target.item];
 	if (!symbol || *symbol >= item.text.length()) {
+		// Not on the text: tdesktop's quick action (reply or react).
+		_quickActions.fire_copy(item.message.id);
 		return;
 	}
 	_textItem = item.message.id;
