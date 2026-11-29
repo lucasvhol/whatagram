@@ -747,6 +747,9 @@ settingsIconVideos: icon {{ "settings/video_calls", menuIconFg }};
 settingsIconFiles: icon {{ "menu/file", menuIconFg }};
 settingsToggleWidth: 34px;
 settingsCornersHeight: 150px;
+modernCardMargin: 8px;
+modernCardRadius: 14px;
+modernBubbleRadius: 18px;
 settingsCornersScreen: size(200px, 124px);
 settingsMore: IconButton(historyTopBarMore) {
 	width: 40px;
@@ -770,6 +773,7 @@ menuIconPowerUsage: icon {{ "menu/power_usage", menuIconFg }};
 menuIconPhoto: icon {{ "menu/image", menuIconFg }};
 menuIconGhost: icon {{ "menu/stealth", menuIconFg }};
 menuIconScreenPrivacy: icon {{ "menu/spoiler_on", menuIconFg }};
+menuIconPalette: icon {{ "menu/palette", menuIconFg }};
 menuIconTimer: icon {{ "menu/timer", menuIconFg }};
 menuIconBlock: icon {{ "menu/block", menuIconFg }};
 settingsSliderHeight: 64px;

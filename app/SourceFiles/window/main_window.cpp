@@ -38,6 +38,7 @@
 #include "core/application.h"
 
 #include <QtCore/QSettings>
+#include <QtGui/QPainterPath>
 #include <QtCore/QProcess>
 
 #include <QtGui/QCloseEvent>
@@ -121,6 +122,26 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_results->show(); // ElasticScroll shows only widgets it reparents.
 	_menuButton->setClickedCallback([=] { showMainMenu(); });
 	setupResizeHandle();
+	_cardCorners.create(this);
+	_cardCorners->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_cardCorners->paintRequest() | rpl::on_next([=] {
+		// The window's color outside the rounded card, and a hairline on it.
+		auto p = QPainter(_cardCorners.data());
+		auto hq = PainterHighQualityEnabler(p);
+		const auto r = QRectF(_cardCorners->rect());
+		const auto radius = qreal(st::modernCardRadius);
+		auto outside = QPainterPath();
+		outside.addRect(r);
+		auto card = QPainterPath();
+		card.addRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+		p.fillPath(outside.subtracted(card), st::dialogsBg);
+		auto edge = st::shadowFg->c;
+		p.setPen(QPen(edge, 1.));
+		p.setBrush(Qt::NoBrush);
+		p.drawPath(card);
+	}, _cardCorners->lifetime());
+	_cardCorners->hide();
+	SettingsChanges() | rpl::on_next([=] { updateGeometries(); }, lifetime());
 	_core->setKeepDeleted(KeepDeleted());
 	_core->setPrivateGroupReads(PrivateGroupReads());
 	if (CleanOldMedia()) {
@@ -1336,11 +1357,26 @@ void MainWindow::updateGeometries() {
 	}
 	const auto columnWidth = _infoColumn ? (st::infoColumnWidth + st::lineWidth) : 0;
 	_history->setInfoShown(_infoColumn != nullptr);
-	_history->setGeometry(
+	auto chatRect = QRect(
 		dialogsWidth + st::lineWidth,
 		0,
 		width() - dialogsWidth - st::lineWidth - columnWidth,
 		height());
+	const auto modern = ModernLook() && _mainShown;
+	if (modern) {
+		// zapfastX's Modern look: the chat floats in a rounded card.
+		const auto m = st::modernCardMargin;
+		chatRect = chatRect.marginsRemoved(QMargins(m, m, m, m));
+	}
+	_history->setGeometry(chatRect);
+	if (_cardCorners) {
+		_cardCorners->setGeometry(chatRect);
+		_cardCorners->setVisible(modern);
+		_cardCorners->raise();
+		if (_resizeHandle) {
+			_resizeHandle->raise();
+		}
+	}
 	if (_infoColumn) {
 		_infoColumn->setGeometry(width() - st::infoColumnWidth, 0, st::infoColumnWidth, height());
 	}
@@ -1369,6 +1405,10 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	}
 	// Separator and empty history placeholder.
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);
+	if (ModernLook() && !_history->isHidden()) {
+		// Around the chat's card.
+		p.fillRect(QRect(dialogsWidth + st::lineWidth, 0, width() - dialogsWidth - st::lineWidth, height()), st::dialogsBg);
+	}
 	if (_history->isHidden()) {
 		const auto r = QRect(dialogsWidth + st::lineWidth, 0, width() - dialogsWidth - st::lineWidth, height());
 		Background::Paint(p, r, r);

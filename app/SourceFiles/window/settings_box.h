@@ -90,6 +90,8 @@ enum class ArchivePlace {
 [[nodiscard]] bool CleanOldMedia();
 // zapfastX: reading a group sends it no read receipts.
 [[nodiscard]] bool PrivateGroupReads();
+// zapfastX's Modern look: flat rounder bubbles, the chat in a card.
+[[nodiscard]] bool ModernLook();
 void SetScreenPrivacy(bool on);
 // The chat list's width as the user dragged it (0: automatic).
 [[nodiscard]] int SavedDialogsWidth();

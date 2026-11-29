@@ -161,6 +161,7 @@ bool GhostMode() { return Flag(u"privacy/ghost"_q, false); }
 bool ScreenPrivacy() { return Flag(u"privacy/screen"_q, false); }
 bool CleanOldMedia() { return Flag(u"data/clean_old"_q, false); }
 bool PrivateGroupReads() { return Flag(u"privacy/private_group_reads"_q, false); }
+bool ModernLook() { return Flag(u"appearance/modern"_q, false); }
 
 void SetScreenPrivacy(bool on) {
 	SetBool(u"privacy/screen"_q, on);
@@ -1104,6 +1105,10 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addToggle(&st::menuIconNightMode, u"Night mode"_q, [] { return Theme::NightMode(); }, [=](bool night) {
 			QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
 		});
+		raw->addToggle(&st::menuIconPalette, u"Modern look"_q, [] { return ModernLook(); }, [](bool on) {
+			SetBool(u"appearance/modern"_q, on);
+		});
+		raw->addDescription(u"Flat, rounder bubbles with a fine edge, and the chat floating in a rounded card (from zapfastX)."_q);
 		raw->addDivider();
 		raw->addHeader(u"Chat background"_q);
 		const auto tile = [=](Background::Mode mode, const QString &label) {

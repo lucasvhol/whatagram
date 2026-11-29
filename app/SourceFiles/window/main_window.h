@@ -134,6 +134,8 @@ private:
 	object_ptr<Dialogs::FilterTabs> _filterTabs;
 	// Dragging the chat list's edge (tdesktop): any width, or photos only.
 	object_ptr<Ui::RpWidget> _resizeHandle = { nullptr };
+	// Modern look: rounds the chat's card (paints the corners outside it).
+	object_ptr<Ui::RpWidget> _cardCorners = { nullptr };
 	int _dialogsWidthWanted = 0;
 	[[nodiscard]] int dialogsWidth() const;
 	[[nodiscard]] bool narrowDialogs() const;

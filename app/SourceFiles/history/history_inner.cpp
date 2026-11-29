@@ -103,7 +103,12 @@ Inner::Inner(QWidget *parent, bool group)
 	setMouseTracking(true);
 	_allLeft = Window::MessagesOnLeft();
 	_screenPrivacy = Window::ScreenPrivacy();
+	_modern = Window::ModernLook();
 	Window::SettingsChanges() | rpl::on_next([=] {
+		if (const auto modern = Window::ModernLook(); modern != _modern) {
+			_modern = modern;
+			update();
+		}
 		if (const auto on = Window::ScreenPrivacy(); on != _screenPrivacy) {
 			_screenPrivacy = on;
 			update();
@@ -1217,7 +1222,25 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 		return (t < 0.12) ? (t / 0.12) : (t > 0.55) ? std::max((1. - t) / 0.45, 0.) : 1.;
 	}();
 	const auto bubbleless = item.sticker && item.text.isEmpty() && !item.message.reply;
-	if (!bubbleless) {
+	if (!bubbleless && _modern) {
+		// zapfastX's Modern look: flat and rounder, a hairline edge, no
+		// tail; a run's last bubble a little squarer toward its sender.
+		const auto r = qreal(st::modernBubbleRadius);
+		const auto near = item.attachedBottom ? r * 0.45 : r * 0.3;
+		const auto ml = rightSide ? r : (item.attachedTop ? r * 0.45 : r);
+		const auto mr = rightSide ? (item.attachedTop ? r * 0.45 : r) : r;
+		const auto mbl = rightSide ? r : near;
+		const auto mbr = rightSide ? near : r;
+		auto hq = PainterHighQualityEnabler(p);
+		auto edge = st::shadowFg->c;
+		edge.setAlphaF(std::min(edge.alphaF() * 1.6, 1.));
+		p.setPen(QPen(edge, 1.));
+		p.setBrush(anim::color(
+			out ? st::msgOutBg : st::msgInBg,
+			out ? st::msgOutBgSelected : st::msgInBgSelected,
+			highlight));
+		p.drawPath(BubblePath(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), ml, mr, mbr, mbl));
+	} else if (!bubbleless) {
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(out ? st::msgOutShadow : st::msgInShadow);
@@ -1228,7 +1251,7 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 			highlight));
 		p.drawPath(BubblePath(QRectF(rect), tl, tr, br, bl));
 	}
-	if (tail && !bubbleless) {
+	if (tail && !bubbleless && !_modern) {
 		if (out && !rightSide) {
 			const auto &shadow = st::historyBubbleTailOutLeftShadow;
 			const auto &icon = st::historyBubbleTailOutLeft;
