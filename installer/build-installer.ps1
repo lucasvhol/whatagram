@@ -4,10 +4,10 @@
 # it needs), a portable zip, and the MSI installer (WiX Toolset v3: candle,
 # light and heat on the PATH, or in $env:WIX\bin).
 #
-#   pwsh installer/build-installer.ps1 [-Version 1.1.0]
+#   pwsh installer/build-installer.ps1 [-Version 1.2.0]
 
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.2.0",
     [string]$Build = "out\build\app\RelWithDebInfo"
 )
 $ErrorActionPreference = "Stop"

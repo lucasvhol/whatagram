@@ -80,7 +80,12 @@ MediaView::MediaView(
 
 	// A downloading item appears once it is in the cache.
 	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &update) {
-		if (update.chat == _chat && _loading && update.ids.contains(_message.id)) {
+		if (update.chat != _chat || !_loading || (!update.ids.isEmpty() && !update.ids.contains(_message.id))) {
+			return;
+		}
+		const auto rows = _core->messagesById(_chat, { _message.id });
+		if (!rows.empty() && rows.front().media && rows.front().media->cached) {
+			_message = rows.front();
 			loadCurrent();
 		}
 	}, lifetime());
@@ -160,14 +165,6 @@ void MediaView::loadCurrent() {
 		resizeEvent(nullptr);
 		update();
 		return;
-	}
-	// Called again by messagesChanged: refresh the cached flag first.
-	if (_loading) {
-		const auto rows = _core->messagesById(_chat, { _message.id });
-		if (rows.empty() || !rows.front().media || !rows.front().media->cached) {
-			return;
-		}
-		_message = rows.front();
 	}
 	_loading = false;
 	if (isVideo()) {

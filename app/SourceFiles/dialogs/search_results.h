@@ -19,7 +19,10 @@ class SearchResults final : public Ui::RpWidget {
 public:
 	SearchResults(QWidget *parent, not_null<Bridge::Core*> core);
 
-	void setQuery(const QString &query);
+	bool setQuery(const QString &query);
+	[[nodiscard]] bool hasQuery() const { return !_query.isEmpty(); }
+	[[nodiscard]] std::optional<QRect> moveSelection(int delta);
+	void chooseSelection();
 	// A fixed list instead of a search (starred messages).
 	void setHits(const QString &header, std::vector<Bridge::SearchHit> hits);
 	[[nodiscard]] rpl::producer<SearchChosen> chosen() const;
@@ -44,6 +47,7 @@ private:
 		int height = 0;
 	};
 	void rebuild();
+	void chooseRow(int index);
 	[[nodiscard]] int rowAt(int y) const;
 	void paintChat(QPainter &p, const Row &row, bool over) const;
 	void paintHit(QPainter &p, const Row &row, bool over) const;
@@ -52,6 +56,7 @@ private:
 	QString _query;
 	std::vector<Row> _rows;
 	int _over = -1;
+	int _selected = -1;
 	int _minHeight = 0;
 	rpl::event_stream<SearchChosen> _chosen;
 };

@@ -54,6 +54,8 @@ mod ffi {
         muted: bool,
         /// Unix seconds; -1 always, 0 not muted.
         muted_until: i64,
+        synced_muted_until: i64,
+        local_muted_until: i64,
         last_text: String,
         last_kind: i64,
         last_from_me: bool,
@@ -229,6 +231,8 @@ mod ffi {
 
         /// The main list, or the archive folder's.
         fn chat_list(self: &Core, archived: bool, offset: i64, limit: i64) -> Result<Vec<ChatDto>>;
+        fn chat_muted(self: &Core, chat: &str) -> Result<bool>;
+        fn next_mute_expiry(self: &Core) -> Result<i64>;
         /// Archived chats: [count, how many have unread messages].
         fn archive_summary(self: &Core) -> Result<Vec<i64>>;
         fn chat_title(self: &Core, chat: &str) -> Result<String>;
@@ -465,6 +469,7 @@ mod ffi {
         fn set_pinned(self: &Core, chat: &str, pinned: bool);
         /// `until`: unix seconds, -1 = always, 0 = unmute.
         fn set_muted(self: &Core, chat: &str, until: i64);
+        fn set_local_muted(self: &Core, chat: &str, until: i64);
         fn set_archived(self: &Core, chat: &str, archived: bool);
         /// Window focus: announce available only while focused.
         fn set_active(self: &Core, active: bool);
@@ -1637,6 +1642,10 @@ impl Core {
         self.command(Command::Mute { chat: chat.to_owned(), until });
     }
 
+    fn set_local_muted(&self, chat: &str, until: i64) {
+        self.command(Command::MuteLocally { chat: chat.to_owned(), until });
+    }
+
     fn set_archived(&self, chat: &str, archived: bool) {
         self.command(Command::Archive { chat: chat.to_owned(), archived });
     }
@@ -1646,28 +1655,44 @@ impl Core {
         self.with_reader(|r| {
             Ok(r.chat_list(archived, offset, limit)?
                 .into_iter()
-                .map(|c| ChatDto {
-                    title: c.title.unwrap_or_default(),
-                    kind: c.chat.kind,
-                    last_ts: c.chat.last_ts,
-                    unread: c.chat.unread,
-                    pinned: c.chat.pinned != 0,
-                    muted: c.chat.muted_until > now || c.chat.muted_until < 0,
-                    muted_until: c.chat.muted_until,
-                    last_text: c.last_text.unwrap_or_default(),
-                    last_kind: c.last_kind,
-                    last_from_me: c.last_from_me,
-                    last_status: c.last_status,
-                    last_sender: c.last_sender_name.unwrap_or_default(),
-                    draft: c.draft.unwrap_or_default(),
-                    ephemeral: c.ephemeral,
-                    marked_unread: c.marked_unread,
-                    local_pinned: c.local_pinned,
-                    verified: c.verified,
-                    id: c.chat.id,
+                .map(|c| {
+                    let mutes = tz_core::store::ChatMutes {
+                        synced_until: c.chat.muted_until,
+                        local_until: c.local_muted_until,
+                    };
+                    ChatDto {
+                        title: c.title.unwrap_or_default(),
+                        kind: c.chat.kind,
+                        last_ts: c.chat.last_ts,
+                        unread: c.chat.unread,
+                        pinned: c.chat.pinned != 0,
+                        muted: mutes.is_muted(now),
+                        muted_until: mutes.effective_until(),
+                        synced_muted_until: mutes.synced_until,
+                        local_muted_until: mutes.local_until,
+                        last_text: c.last_text.unwrap_or_default(),
+                        last_kind: c.last_kind,
+                        last_from_me: c.last_from_me,
+                        last_status: c.last_status,
+                        last_sender: c.last_sender_name.unwrap_or_default(),
+                        draft: c.draft.unwrap_or_default(),
+                        ephemeral: c.ephemeral,
+                        marked_unread: c.marked_unread,
+                        local_pinned: c.local_pinned,
+                        verified: c.verified,
+                        id: c.chat.id,
+                    }
                 })
                 .collect())
         })
+    }
+
+    fn chat_muted(&self, chat: &str) -> anyhow::Result<bool> {
+        self.with_reader(|r| Ok(r.chat_mutes(chat)?.is_muted(now_secs())))
+    }
+
+    fn next_mute_expiry(&self) -> anyhow::Result<i64> {
+        self.with_reader(|r| Ok(r.next_mute_expiry(now_secs())?.unwrap_or_default()))
     }
 
     fn chat_title(&self, chat: &str) -> anyhow::Result<String> {

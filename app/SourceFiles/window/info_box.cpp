@@ -15,6 +15,7 @@
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "window/chat_notifications_box.h"
 #include "window/confirm_box.h"
 #include "window/forward_box.h"
 #include "window/group_boxes.h"
@@ -241,6 +242,7 @@ private:
 				if (chat.id == _chat) {
 					_info = chat;
 					_archived = archived;
+					return;
 				}
 			}
 		}
@@ -404,7 +406,15 @@ private:
 			: st::infoCoverNameTop;
 		p.setFont(st::infoNameFont);
 		p.setPen(st::windowBoldFg);
-		p.drawText(left, nameTop + st::infoNameFont->ascent, st::infoNameFont->elided(title(), available));
+		const auto badgeWidth = _info.verified ? st::dialogsVerifiedBadge.width() + st::dialogsVerifiedSkip : 0;
+		const auto shown = st::infoNameFont->elided(title(), std::max(0, available - badgeWidth));
+		p.drawText(left, nameTop + st::infoNameFont->ascent, shown);
+		if (_info.verified) {
+			const auto x = left + st::infoNameFont->width(shown) + st::dialogsVerifiedSkip;
+			const auto y = nameTop + (st::infoNameFont->height - st::dialogsVerifiedBadge.height()) / 2;
+			st::dialogsVerifiedBadgeBg.paint(p, x, y, width());
+			st::dialogsVerifiedBadge.paint(p, x, y, width());
+		}
 		if (!status.isEmpty()) {
 			p.setFont(st::normalFont);
 			p.setPen(st::windowSubTextFg);
@@ -656,18 +666,9 @@ private:
 
 	void activate(Action action) {
 		switch (action) {
-		case Action::Mute: {
-			// WhatsApp's durations: 8 hours, 1 week, always.
-			_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-			const auto now = QDateTime::currentSecsSinceEpoch();
-			if (_info.muted) {
-				_menu->addAction(u"Unmute"_q, [=] { _core->setMuted(_chat, 0); }, &st::menuIconUnmute);
-			}
-			_menu->addAction(u"Mute for 8 hours"_q, [=] { _core->setMuted(_chat, now + 8 * 3600); }, &st::menuIconMute);
-			_menu->addAction(u"Mute for 1 week"_q, [=] { _core->setMuted(_chat, now + 7 * 24 * 3600); }, &st::menuIconMute);
-			_menu->addAction(u"Mute always"_q, [=] { _core->setMuted(_chat, -1); }, &st::menuIconMute);
-			_menu->popup(QCursor::pos());
-		} break;
+		case Action::Mute:
+			ShowChatNotifications(window(), _core, _chat);
+			break;
 		case Action::EditGroup: {
 			const auto box = Ui::CreateChild<EditGroupBox>(
 				window(),
@@ -809,6 +810,12 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 	show();
 	raise();
 	Ui::Telezap::FadeInLayer(this);
+	if (!anim::Disabled()) {
+		_slide.start([=] {
+			positionPanel();
+		}, 0., 1., 180, anim::easeOutCubic);
+		positionPanel();
+	}
 	setFocus();
 }
 
@@ -850,6 +857,32 @@ rpl::producer<std::pair<QString, QString>> InfoColumn::showMessageRequests() con
 
 rpl::producer<> InfoColumn::closeRequests() const {
 	return _closeRequests.events();
+}
+
+void InfoColumn::setDockGeometry(QRect rect) {
+	_dockGeometry = rect;
+	const auto progress = _slide.value(_closing ? 0. : 1.);
+	setGeometry(rect.translated(qRound(rect.width() * (1. - progress)), 0));
+}
+
+void InfoColumn::animateSlide(bool closing) {
+	const auto from = _slide.value(closing ? 1. : 0.);
+	_closing = closing;
+	setAttribute(Qt::WA_TransparentForMouseEvents, closing);
+	const auto updatePosition = [=] {
+		setDockGeometry(_dockGeometry);
+		if (_closing && !_slide.animating()) {
+			hide();
+			deleteLater();
+		}
+	};
+	if (anim::Disabled()) {
+		_slide.stop();
+	} else {
+		_slide.start(updatePosition, from, closing ? 0. : 1., closing ? 180 : 220,
+			closing ? anim::easeInCubic : anim::easeOutCubic);
+	}
+	updatePosition();
 }
 
 void InfoColumn::resizeEvent(QResizeEvent *e) {
@@ -901,17 +934,23 @@ QRect InfoBox::panelRect() const {
 	const auto h = std::min(
 		st::forwardTitleHeight + content + st::forwardRadius,
 		height() - 2 * st::forwardMargin);
-	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
+	const auto progress = _slide.value(_closing ? 0. : 1.);
+	return QRect((width() - w) / 2, (height() - h) / 2 + qRound(16 * (1. - progress)), w, h);
 }
 
 void InfoBox::resizeEvent(QResizeEvent *e) {
 	if (_content) {
 		_content->resizeToWidth(std::min(st::infoWidth, width() - 2 * st::forwardMargin));
 	}
+	positionPanel();
+}
+
+void InfoBox::positionPanel() {
 	const auto panel = panelRect();
 	const auto top = panel.y() + st::forwardTitleHeight;
 	_scroll->setGeometry(panel.x(), top, panel.width(), panel.bottom() + 1 - st::forwardRadius - top);
 	_close->moveToLeft(panel.right() + 1 - _close->width(), panel.y());
+	update();
 }
 
 void InfoBox::paintEvent(QPaintEvent *e) {
@@ -946,6 +985,12 @@ void InfoBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void InfoBox::close() {
+	if (std::exchange(_closing, true)) {
+		return;
+	}
+	if (!anim::Disabled()) {
+		_slide.start([=] { positionPanel(); }, _slide.value(1.), 0., 140, anim::easeInCubic);
+	}
 	Ui::Telezap::FadeOutLayer(this);
 }
 

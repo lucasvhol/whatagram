@@ -4,7 +4,9 @@
 #include "rust/cxx.h"
 #include "tz-ffi/src/lib.rs.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QDebug>
+#include <QtCore/QTimer>
 #include <QtGui/QTransform>
 
 namespace Bridge {
@@ -180,12 +182,19 @@ Link ParseLink(const QString &name) {
 
 struct Core::Private {
 	std::optional<rust::Box<tz::Core>> core;
+	QTimer muteExpiry;
 };
 
 Core::Core() : _private(std::make_unique<Private>()) {
 	_private->core.emplace(tz::core_start(
 		reinterpret_cast<size_t>(&Core::Wake),
 		reinterpret_cast<size_t>(this)));
+	_private->muteExpiry.setSingleShot(true);
+	_private->muteExpiry.setTimerType(Qt::PreciseTimer);
+	connect(&_private->muteExpiry, &QTimer::timeout, this, [=] {
+		scheduleMuteExpiry();
+		_chatsChanged.fire({});
+	});
 }
 
 Core::~Core() {
@@ -206,9 +215,25 @@ QString Core::open(const QString &dataDir, const QString &deviceName, bool offli
 		const auto dir = dataDir.toUtf8();
 		const auto name = deviceName.toUtf8();
 		(*_private->core)->open_account(R(dir), R(name), offline);
+		scheduleMuteExpiry();
 		return QString();
 	} catch (const rust::Error &e) {
 		return QString::fromUtf8(e.what());
+	}
+}
+
+void Core::scheduleMuteExpiry() {
+	try {
+		const auto expiry = (*_private->core)->next_mute_expiry();
+		if (!expiry) {
+			_private->muteExpiry.stop();
+			return;
+		}
+		const auto now = QDateTime::currentMSecsSinceEpoch();
+		const auto seconds = std::clamp<int64_t>(expiry - now / 1000, 0, 86400);
+		_private->muteExpiry.start(std::max(0, int(seconds * 1000 - now % 1000)));
+	} catch (const rust::Error &e) {
+		qWarning() << "next_mute_expiry:" << e.what();
 	}
 }
 
@@ -220,6 +245,7 @@ void Core::drain() {
 			_link.fire({ ParseLink(Q(e.text)), Q(e.payload) });
 			break;
 		case kEventChatsChanged:
+			scheduleMuteExpiry();
 			_chatsChanged.fire({});
 			break;
 		case kEventMessagesChanged: {
@@ -879,6 +905,8 @@ std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 				.pinned = c.pinned,
 				.muted = c.muted,
 				.mutedUntil = c.muted_until,
+				.syncedMutedUntil = c.synced_muted_until,
+				.localMutedUntil = c.local_muted_until,
 				.lastText = Q(c.last_text),
 				.lastKind = c.last_kind,
 				.lastFromMe = c.last_from_me,
@@ -916,6 +944,16 @@ std::optional<Chat> Core::chat(const QString &id) const {
 		}
 	}
 	return std::nullopt;
+}
+
+bool Core::chatMuted(const QString &id) const {
+	try {
+		const auto chat = id.toUtf8();
+		return (*_private->core)->chat_muted(R(chat));
+	} catch (const rust::Error &e) {
+		qWarning() << "chat_muted:" << e.what();
+		return false;
+	}
 }
 
 void Core::forward(const QString &chat, const QString &id, const QStringList &to) {
@@ -1371,6 +1409,11 @@ void Core::setPinned(const QString &chat, bool pinned) {
 void Core::setMuted(const QString &chat, int64_t until) {
 	const auto c = chat.toUtf8();
 	(*_private->core)->set_muted(R(c), until);
+}
+
+void Core::setLocalMuted(const QString &chat, int64_t until) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_local_muted(R(c), until);
 }
 
 void Core::setArchived(const QString &chat, bool archived) {

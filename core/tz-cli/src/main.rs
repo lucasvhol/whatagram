@@ -428,6 +428,7 @@ fn main() -> Result<()> {
             Event::Link(state) => println!("{} link: {state:?}", t(at)),
             Event::ChatsChanged => chats_changed += 1,
             Event::OpenChat { .. } | Event::InviteLink { .. } | Event::GroupChanged { .. } | Event::BlockedChanged | Event::Profile { .. } | Event::Privacy(_) | Event::Call { .. } | Event::StickersChanged | Event::CallVideoFrame | Event::ScheduledChanged { .. } => {}
+            Event::FullPicture { .. } | Event::JoinRequests { .. } => {}
             Event::SyncProgress(p) => {
                 last_activity = at;
                 println!("{} history sync {p}%", t(at));
@@ -545,6 +546,15 @@ mod tests {
             reply: None,
             reactions: Vec::new(),
             media: None,
+            played: false,
+            album: None,
+            starred: false,
+            deleted: false,
+            card: None,
+            preview: None,
+            buttons: Vec::new(),
+            sound: None,
+            poll: None,
         }
     }
 

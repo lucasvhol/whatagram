@@ -21,7 +21,7 @@ class Core;
 namespace Dialogs {
 
 struct ChatContextRequest {
-	Bridge::Chat chat;
+	QString chatId;
 	QPoint globalPosition;
 };
 
@@ -74,8 +74,12 @@ private:
 	[[nodiscard]] int folderHeight() const;
 	[[nodiscard]] int rowTop(int row) const;
 	[[nodiscard]] int rowHeight(int row) const;
+	[[nodiscard]] int rowOffset(int row) const;
 	void archiveDisplayChanged();
+	[[nodiscard]] int layoutRowAt(int y) const;
 	[[nodiscard]] int rowAt(QPoint point) const;
+	[[nodiscard]] QString rowId(int row) const;
+	void updateHover();
 	[[nodiscard]] bool hasFolderRow() const;
 	// Index into _chats for a row, or -1 for the folder row.
 	[[nodiscard]] int chatIndex(int row) const;
@@ -87,13 +91,14 @@ private:
 	bool _archiveMode = false;
 	Filter _filter = Filter::All;
 	QString _active;
-	int _over = -1;
+	std::optional<QPoint> _pointer;
+	std::optional<QString> _over;
 	int _minHeight = 0;
 	// tdesktop: a ripple spreads from the click in the pressed row.
 	std::unique_ptr<Ui::RippleAnimation> _ripple;
-	int _rippleRow = -1;
+	QString _rippleId;
 	// tdesktop: rows slide to their new places when the order changes.
-	std::map<QString, int> _shifts; // chat -> starting offset (px)
+	std::map<int, int> _shifts; // chat index -> starting offset (px)
 	Ui::Animations::Simple _moveAnimation;
 	std::pair<bool, Filter> _shownMode = { false, Filter::All };
 	// Chat -> (who is typing, when it expires).

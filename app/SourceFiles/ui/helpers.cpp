@@ -10,9 +10,65 @@
 
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
+#include <QtCore/QIODevice>
+#include <QtCore/QPointer>
+#include <QtGui/QImageReader>
 #include <QtGui/QPainter>
+#include <crl/crl_async.h>
+#include <crl/crl_on_main.h>
 
 namespace Ui::Telezap {
+
+QRectF CoverSourceRect(QSize source, QSize target) {
+	const auto scale = std::max(target.width() / double(source.width()), target.height() / double(source.height()));
+	const auto crop = QSizeF(target) / scale;
+	return QRectF(QPointF((source.width() - crop.width()) / 2, (source.height() - crop.height()) / 2), crop);
+}
+
+void ReadMediaPreview(
+		QObject *context,
+		std::unique_ptr<QIODevice> stream,
+		QSize target,
+		bool contain,
+		std::function<void(QImage)> done) {
+	if (!stream || target.isEmpty()) {
+		done({});
+		return;
+	}
+	auto guard = QPointer<QObject>(context);
+	stream->moveToThread(nullptr);
+	crl::async([guard, stream = std::move(stream), target, contain, done = std::move(done)] {
+		auto reader = QImageReader(stream.get());
+		reader.setAutoTransform(true);
+		const auto size = reader.size();
+		if (size.isValid()) {
+			const auto side = std::max(target.width(), target.height());
+			if (size.width() > side || size.height() > side) {
+				reader.setScaledSize(size.scaled(QSize(side, side), Qt::KeepAspectRatio).expandedTo(QSize(1, 1)));
+			}
+		}
+		auto image = reader.read();
+		if (!image.isNull()) {
+			if (contain) {
+				image = image.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+			} else {
+				auto cropped = QImage(target, QImage::Format_ARGB32_Premultiplied);
+				cropped.fill(Qt::transparent);
+				{
+					auto painter = QPainter(&cropped);
+					painter.setRenderHint(QPainter::SmoothPixmapTransform);
+					painter.drawImage(cropped.rect(), image, CoverSourceRect(image.size(), target));
+				}
+				image = std::move(cropped);
+			}
+		}
+		crl::on_main([guard, done, image = std::move(image)]() mutable {
+			if (guard) {
+				done(std::move(image));
+			}
+		});
+	});
+}
 
 int ColorIndex(const QString &id) {
 	auto h = uint32_t(2166136261u);

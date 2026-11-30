@@ -100,6 +100,8 @@ PRIVATE
     window/info_box.h
     window/notifications.cpp
     window/notifications.h
+    window/chat_notifications_box.cpp
+    window/chat_notifications_box.h
     window/settings_box.cpp
     window/starred_box.cpp
     window/starred_box.h

@@ -497,9 +497,19 @@ fn json_str(v: &serde_json::Value, key: &str) -> String {
     v.get(key).and_then(|v| v.as_str()).map(|s| s.trim().to_owned()).unwrap_or_default()
 }
 
+fn interactive_message(base: &wa::Message) -> Option<&wa::message::InteractiveMessage> {
+    use wa::message::template_message::Format;
+    base.interactive_message.as_option().or_else(|| {
+        match &base.template_message.as_option()?.format {
+            Some(Format::InteractiveMessageTemplate(message)) => Some(&**message),
+            _ => None,
+        }
+    })
+}
+
 fn native_flow(base: &wa::Message) -> Option<&wa::message::interactive_message::NativeFlowMessage> {
     use wa::message::interactive_message::InteractiveMessage as Kind;
-    match &base.interactive_message.as_option()?.interactive_message {
+    match &interactive_message(base)?.interactive_message {
         Some(Kind::NativeFlowMessage(flow)) => Some(&**flow),
         _ => None,
     }
@@ -508,10 +518,11 @@ fn native_flow(base: &wa::Message) -> Option<&wa::message::interactive_message::
 fn hydrated_template(base: &wa::Message) -> Option<&wa::message::template_message::HydratedFourRowTemplate> {
     use wa::message::template_message::Format;
     let t = base.template_message.as_option()?;
-    t.hydrated_template.as_option().or(match &t.format {
+    match &t.format {
         Some(Format::HydratedFourRowTemplate(h)) => Some(&**h),
-        _ => None,
-    })
+        Some(Format::InteractiveMessageTemplate(_)) => None,
+        _ => t.hydrated_template.as_option(),
+    }
 }
 
 /// The buttons of a business message, in order (empty for other kinds).
@@ -741,16 +752,14 @@ fn business_text(base: &wa::Message) -> Option<String> {
             lines.push(t);
         }
     };
-    if base.template_message.as_option().is_some() {
-        if let Some(h) = hydrated_template(base) {
-            use wa::message::template_message::hydrated_four_row_template::Title;
-            if let Some(Title::HydratedTitleText(title)) = &h.title {
-                add(Some(title));
-            }
-            add(h.hydrated_content_text.as_ref());
-            add(h.hydrated_footer_text.as_ref());
+    if let Some(h) = hydrated_template(base) {
+        use wa::message::template_message::hydrated_four_row_template::Title;
+        if let Some(Title::HydratedTitleText(title)) = &h.title {
+            add(Some(title));
         }
-    } else if let Some(m) = base.interactive_message.as_option() {
+        add(h.hydrated_content_text.as_ref());
+        add(h.hydrated_footer_text.as_ref());
+    } else if let Some(m) = interactive_message(base) {
         if let Some(header) = m.header.as_option() {
             add(header.title.as_ref());
             add(header.subtitle.as_ref());
@@ -958,6 +967,54 @@ fn is_effectively_empty(m: &wa::Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_business_template_recovers_archived_content() {
+        use wa::message::interactive_message::{Body, InteractiveMessage as Kind, NativeFlowMessage};
+        use wa::message::template_message::Format;
+        use whatsapp_rust::waproto::buffa::Message as _;
+
+        let mut body = Body::default();
+        body.text = Some("A synthetic account notice.".into());
+        let mut button = wa::message::interactive_message::native_flow_message::NativeFlowButton::default();
+        button.name = Some("cta_copy".into());
+        button.button_params_json = Some(r#"{"display_text":"Copy reference","copy_code":"DEMO-01"}"#.into());
+        let mut flow = NativeFlowMessage::default();
+        flow.buttons.push(button);
+        let mut interactive = wa::message::InteractiveMessage::default();
+        interactive.body = body.into();
+        interactive.interactive_message = Some(Kind::NativeFlowMessage(Box::new(flow)));
+        let mut template = wa::message::TemplateMessage::default();
+        template.format = Some(Format::InteractiveMessageTemplate(Box::new(interactive)));
+        let mut message = wa::Message::default();
+        message.template_message = template.into();
+        let raw = message.encode_to_vec();
+        assert_eq!(buttons(&raw)[0].kind, button_kind::COPY);
+        assert_eq!(buttons(&raw)[0].target, "DEMO-01");
+
+        use crate::store::{NewMessage, Reader, Store, StoreKey};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        let key = StoreKey::from_bytes([7; 32]);
+        let mut store = Store::open(&path, &key).unwrap();
+        store.batch(|b| {
+            b.upsert_message(&NewMessage {
+                chat: "demo",
+                id: "notice",
+                sender: "demo",
+                ts: 1,
+                kind: kind::UNSUPPORTED,
+                raw: Some(&raw),
+                ..Default::default()
+            })?;
+            assert_eq!(b.reclassify_unsupported()?, 1);
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key).unwrap();
+        let rows = reader.messages_before("demo", None, 1).unwrap();
+        assert_eq!(rows[0].kind, kind::TEXT);
+        assert_eq!(rows[0].text.as_deref(), Some("A synthetic account notice."));
+    }
 
     #[test]
     fn business_messages_show_their_text_and_buttons() {

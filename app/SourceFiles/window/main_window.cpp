@@ -4,8 +4,11 @@
 #include "dialogs/dialogs_list.h"
 #include "history/history_widget.h"
 #include "intro/intro_widget.h"
+#include "window/chat_notifications_box.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/effects/slide_animation.h"
+#include "ui/ui_utility.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
@@ -33,6 +36,8 @@
 #include "window/call_panel.h"
 #include <QtGui/QShortcut>
 #include "core/application.h"
+#include "ui/widgets/menu/menu.h"
+#include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "window/message_info_box.h"
@@ -44,6 +49,7 @@
 
 #include <QtGui/QCloseEvent>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QTextEdit>
 #include "ui/qt_object_factory.h"
 
 #include <QtCore/QDateTime>
@@ -63,6 +69,51 @@ namespace {
 constexpr auto kChatsRefreshDelay = 80;
 // WhatsApp allows three pinned chats.
 constexpr auto kMaxPinned = 3;
+
+class ChatNotificationsAction final : public Ui::Menu::Action {
+public:
+	ChatNotificationsAction(
+		not_null<Ui::PopupMenu*> popup,
+		const QString &text,
+		Fn<void()> callback,
+		const style::icon *icon)
+	: Action(
+		popup->menu(),
+		popup->st().menu,
+		Ui::Menu::CreateAction(popup->menu().get(), text, std::move(callback)),
+		icon,
+		icon)
+	, _menu(popup->menu()) {
+	}
+
+protected:
+	void mousePressEvent(QMouseEvent *e) override {
+		// A new left click can select an item without moving the minimum
+		// distance used to ignore release of the button that opened the menu.
+		_pressedAtOpeningPoint = (e->button() == Qt::LeftButton)
+			&& !_menu->hasMouseMoved(e->globalPosition().toPoint());
+		if (_pressedAtOpeningPoint) {
+			e->accept();
+			return;
+		}
+		Action::mousePressEvent(e);
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton && std::exchange(_pressedAtOpeningPoint, false)) {
+			e->accept();
+			if (rect().contains(e->position().toPoint())) {
+				setClicked();
+			}
+			return;
+		}
+		Action::mouseReleaseEvent(e);
+	}
+
+private:
+	const not_null<Ui::Menu::Menu*> _menu;
+	bool _pressedAtOpeningPoint = false;
+};
 
 } // namespace
 
@@ -104,6 +155,35 @@ protected:
 
 private:
 	int _unread = 0;
+};
+
+class ArchiveSlide final : public Ui::RpWidget {
+public:
+	ArchiveSlide(QWidget *parent, QRect rect, QPixmap from, QPixmap to, bool opening)
+	: RpWidget(parent) {
+		setGeometry(rect);
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+		_slide.setSnapshots(std::move(from), std::move(to));
+		_slide.start(!opening, [=] {
+			if (_slide.animating()) {
+				update();
+			} else {
+				hide();
+				deleteLater();
+			}
+		}, 220);
+		show();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		p.fillRect(e->rect(), st::dialogsBg);
+		_slide.paintFrame(p, 0, 0, width());
+	}
+
+private:
+	Ui::SlideAnimation _slide;
 };
 
 MainWindow::MainWindow(not_null<Bridge::Core*> core)
@@ -166,9 +246,26 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_search->hide();
 	_searchTimer.setSingleShot(true);
 	connect(&_searchTimer, &QTimer::timeout, [=] { applySearch(); });
+	_search->rawTextEdit()->installEventFilter(this);
+	connect(qApp, &QApplication::focusChanged, this, [=](QWidget *previous, QWidget *current) {
+		if (current && _search->isAncestorOf(current)
+			&& previous && isAncestorOf(previous) && !_search->isAncestorOf(previous)) {
+			_searchReturnFocus = previous;
+		}
+	});
 	_search->changes() | rpl::on_next([=] { _searchTimer.start(250); }, lifetime());
-	_search->cancelled() | rpl::on_next([=] { clearSearch(); }, lifetime());
-	_search->submits() | rpl::on_next([=] { applySearch(); }, lifetime());
+	_search->cancelled() | rpl::on_next([=] {
+		clearSearch();
+		if (_searchReturnFocus && _searchReturnFocus->isVisible()) {
+			_searchReturnFocus->setFocus();
+		}
+	}, lifetime());
+	_search->submits() | rpl::on_next([=] {
+		applySearch();
+		if (_searchScroll->isVisible()) {
+			_results->chooseSelection();
+		}
+	}, lifetime());
 	_results->chosen() | rpl::on_next([=](Dialogs::SearchChosen chosen) {
 		if (chosen.messageId.isEmpty()) {
 			openChat(chosen.chat);
@@ -259,7 +356,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_chatMenu->popup(position);
 	}, lifetime());
 	_dialogs->contextRequests() | rpl::on_next([=](Dialogs::ChatContextRequest request) {
-		showChatMenu(request.chat, request.globalPosition);
+		if (const auto chat = _core->chat(request.chatId)) {
+			showChatMenu(*chat, request.globalPosition);
+		}
 	}, lifetime());
 	_history->showMessageRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
 		openChatAt(target.first, target.second);
@@ -489,14 +588,36 @@ void MainWindow::showSettings() {
 }
 
 void MainWindow::applySearch() {
-	const auto query = _search->getLastText().trimmed();
-	const auto searching = !query.isEmpty() && _mainShown;
-	if (searching) {
-		_results->setQuery(query);
+	_searchTimer.stop();
+	if (_results->setQuery(_search->getLastText().trimmed())) {
 		_searchScroll->scrollToY(0);
 	}
+	updateSearchVisibility();
+}
+
+void MainWindow::updateSearchVisibility() {
+	const auto searching = _search->isVisibleTo(this) && _results->hasQuery();
+	const auto status = _filterTabs->isVisibleTo(this)
+		&& _filterTabs->active() == Dialogs::Filter::Status;
 	_searchScroll->setVisible(searching);
-	_dialogsScroll->setVisible(!searching && _mainShown);
+	_dialogsScroll->setVisible(!searching && !status && _mainShown);
+	_statusList->setVisible(!searching && status);
+}
+
+bool MainWindow::eventFilter(QObject *object, QEvent *event) {
+	if (_search && object == _search->rawTextEdit() && event->type() == QEvent::KeyPress) {
+		const auto key = static_cast<QKeyEvent*>(event);
+		if (key->modifiers() == Qt::NoModifier
+			&& (key->key() == Qt::Key_Up || key->key() == Qt::Key_Down)
+			&& !_search->getLastText().trimmed().isEmpty()) {
+			applySearch();
+			if (const auto row = _results->moveSelection(key->key() == Qt::Key_Down ? 1 : -1)) {
+				_searchScroll->scrollToY(row->top(), row->bottom() + 1);
+			}
+			return true;
+		}
+	}
+	return RpWidget::eventFilter(object, event);
 }
 
 void MainWindow::clearSearch() {
@@ -506,8 +627,7 @@ void MainWindow::clearSearch() {
 }
 
 void MainWindow::openChatAt(const QString &chat, const QString &messageId) {
-	openChat(chat);
-	_history->showMessage(messageId);
+	openConversation(chat, messageId);
 }
 
 void MainWindow::setConnectionStatus(const QString &status) {
@@ -570,18 +690,18 @@ void MainWindow::setupResizeHandle() {
 }
 
 void MainWindow::openChat(const QString &chat) {
+	openConversation(chat, QString());
+}
+
+void MainWindow::openConversation(const QString &chat, const QString &messageId) {
 	const auto info = _core->chat(chat);
 	const auto title = (info && !info->title.isEmpty())
 		? info->title
 		: Ui::Telezap::FallbackTitle(chat);
 	const auto group = info && (info->kind == 1);
 	_dialogs->setActive(chat);
-	_history->showChat(chat, title, group);
+	_history->showChat(chat, title, group, messageId);
 	updateGeometries();
-	if (_infoColumn) {
-		showInfoColumn(chat);
-		updateGeometries();
-	}
 }
 
 void MainWindow::debugReplyToLast() {
@@ -657,7 +777,7 @@ void MainWindow::flushNotifications() {
 	// Chats of a kind turned off in Settings stay quiet.
 	std::erase_if(pending, [&](const Bridge::Incoming &one) {
 		const auto group = one.chat.endsWith(u"@g.us"_q);
-		return group ? !NotifyGroups() : !NotifyPrivateChats();
+		return (group ? !NotifyGroups() : !NotifyPrivateChats()) || _core->chatMuted(one.chat);
 	});
 	if (pending.empty()) {
 		return;
@@ -790,6 +910,13 @@ void MainWindow::flushNotifications() {
 }
 
 void MainWindow::setArchiveMode(bool archive) {
+	if (_dialogs->archiveMode() == archive) {
+		return;
+	}
+	const auto sidebar = QRect(0, 0, dialogsWidth(), height());
+	const auto animate = _mainShown && isVisible() && !anim::Disabled();
+	auto from = animate ? Ui::GrabWidget(this, sidebar, st::dialogsBg->c) : QPixmap();
+	delete _archiveSlide.data();
 	clearSearch();
 	_search->setVisible(!archive && _mainShown);
 	_menuButton->setVisible(!archive && _mainShown);
@@ -799,6 +926,10 @@ void MainWindow::setArchiveMode(bool archive) {
 	updateGeometries();
 	update(0, 0, _dialogsScroll->width(), st::dialogsHeaderHeight);
 	updateArchiveButton();
+	if (!from.isNull() && sidebar.size() == QSize(dialogsWidth(), height())) {
+		auto to = Ui::GrabWidget(this, sidebar, st::dialogsBg->c);
+		_archiveSlide = Ui::CreateChild<ArchiveSlide>(this, sidebar, std::move(from), std::move(to), archive);
+	}
 }
 
 void MainWindow::showTrayMenu(QPoint position) {
@@ -861,25 +992,11 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			}
 		}
 	}
-	if (chat.muted) {
-		_chatMenu->addAction(u"Unmute"_q, [=] {
-			_core->setMuted(id, 0);
-		}, &st::menuIconUnmute);
-	} else {
-		// WhatsApp's choices (8 hours, 1 week, always) in a submenu.
-		const auto now = QDateTime::currentSecsSinceEpoch();
-		auto durations = std::make_unique<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-		durations->addAction(u"For 8 hours"_q, [=] {
-			_core->setMuted(id, now + 8 * 3600);
-		}, &st::menuIconMuteFor);
-		durations->addAction(u"For 1 week"_q, [=] {
-			_core->setMuted(id, now + 7 * 24 * 3600);
-		}, &st::menuIconMuteFor);
-		durations->addAction(u"Always"_q, [=] {
-			_core->setMuted(id, -1);
-		}, &st::menuIconMute);
-		_chatMenu->addAction(u"Mute"_q, std::move(durations), &st::menuIconMute);
-	}
+	_chatMenu->addAction(base::make_unique_q<ChatNotificationsAction>(
+		_chatMenu,
+		u"Notifications…"_q,
+		[=] { ShowChatNotifications(this, _core, id); },
+		chat.muted ? &st::menuIconUnmute : &st::menuIconMute));
 	if (chat.unread > 0 || chat.markedUnread) {
 		const auto onlyMarked = (chat.unread == 0);
 		_chatMenu->addAction(u"Mark as read"_q, [=] {
@@ -898,6 +1015,13 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 		_core->setArchived(id, !archived);
 	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
 	const auto title = chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(id) : chat.title;
+	if (inChat && (chat.kind == 0 || chat.kind == 1)) {
+		_chatMenu->addAction(u"Load older messages from phone"_q, [=] {
+			if (_history->chat() == id) {
+				_history->requestOlderFromPhone();
+			}
+		}, &st::menuIconSync);
+	}
 	_chatMenu->addAction(u"Export chat"_q, [=] { exportChat(id, title); }, &st::menuIconExport);
 	_chatMenu->addAction(u"Clear history"_q, [=] { confirmClearChat(id, title); }, &st::menuIconClear);
 	Ui::Menu::CreateAddActionCallback(_chatMenu)({
@@ -1065,9 +1189,10 @@ void MainWindow::setupShortcuts() {
 			_core->markUnread(info->id, !(info->unread > 0 || info->markedUnread));
 		}
 	});
-	add(QKeySequence(u"Ctrl+Shift+M"_q), [=] {
-		if (const auto info = _core->chat(_history->chat())) {
-			_core->setMuted(info->id, info->muted ? 0 : -1);
+	// Ctrl+Shift+M is the composer's monospace shortcut.
+	add(QKeySequence(u"Ctrl+Alt+M"_q), [=] {
+		if (!_history->chat().isEmpty()) {
+			ShowChatNotifications(this, _core, _history->chat());
 		}
 	});
 	add(QKeySequence(u"Ctrl+E"_q), [=] {
@@ -1236,19 +1361,25 @@ bool MainWindow::wideForInfo() const {
 }
 
 void MainWindow::toggleInfoColumn(const QString &chat) {
-	if (_infoColumn && _infoColumn->chat() == chat) {
-		_infoColumnWanted = false;
-		delete _infoColumn.data();
-	} else {
-		_infoColumnWanted = true;
-		showInfoColumn(chat);
+	if (chat.isEmpty()) {
+		return;
 	}
-	_history->setInfoShown(_infoColumn != nullptr);
+	const auto closing = _infoColumnWanted && _infoColumn && _infoColumn->chat() == chat;
+	_infoColumnWanted = !closing;
+	if (closing) {
+		_infoColumn->animateSlide(true);
+	}
 	updateGeometries();
+	if (_infoColumn) {
+		_infoColumn->raise();
+		if (!closing) {
+			_infoColumn->animateSlide(false);
+		}
+	}
 }
 
 void MainWindow::showInfoColumn(const QString &chat) {
-	if (_infoColumn && _infoColumn->chat() == chat) {
+	if (_infoColumn && _infoColumn->chat() == chat && !_infoColumn->isHidden()) {
 		return;
 	}
 	delete _infoColumn.data();
@@ -1270,7 +1401,11 @@ void MainWindow::showInfoColumn(const QString &chat) {
 		}, view->lifetime());
 	}, column->lifetime());
 	column->closeRequests() | rpl::on_next([=] {
-		crl::on_main(this, [=] { toggleInfoColumn(chat); });
+		crl::on_main(this, [=, column = QPointer(column)] {
+			if (column && column == _infoColumn && _infoColumnWanted) {
+				toggleInfoColumn(chat);
+			}
+		});
 	}, column->lifetime());
 }
 
@@ -1437,10 +1572,15 @@ void MainWindow::updateArchiveButton() {
 
 void MainWindow::updateGeometries() {
 	_intro->setGeometry(rect());
+	const auto dialogsWidth = this->dialogsWidth();
+	if (_archiveSlide && (!_mainShown || _archiveSlide->size() != QSize(dialogsWidth, height()))) {
+		delete _archiveSlide.data();
+	}
 	_back->moveToLeft(0, 0);
 	_back->setVisible(_mainShown && _dialogs->archiveMode());
-	_back->raise();
-	const auto dialogsWidth = this->dialogsWidth();
+	if (!_archiveSlide) {
+		_back->raise();
+	}
 	const auto narrow = narrowDialogs();
 	_dialogs->setNarrow(narrow);
 	const auto tabs = _mainShown && !_dialogs->archiveMode() && !narrow;
@@ -1448,12 +1588,7 @@ void MainWindow::updateGeometries() {
 	_filterTabs->setGeometry(0, st::dialogsHeaderHeight, dialogsWidth, st::dialogsFiltersHeight);
 	const auto listTop = st::dialogsHeaderHeight + (tabs ? st::dialogsFiltersHeight : 0);
 	_dialogsScroll->setGeometry(0, listTop, dialogsWidth, height() - listTop);
-	const auto statusShown = tabs && (_filterTabs->active() == Dialogs::Filter::Status);
 	_statusList->setGeometry(_dialogsScroll->geometry());
-	_statusList->setVisible(statusShown);
-	if (statusShown) {
-		_statusList->raise();
-	}
 	_dialogs->setMinHeight(_dialogsScroll->height());
 	_dialogs->resizeToWidth(dialogsWidth);
 	_searchScroll->setGeometry(_dialogsScroll->geometry());
@@ -1477,16 +1612,20 @@ void MainWindow::updateGeometries() {
 	}
 	_search->moveToLeft(searchLeft, (st::dialogsHeaderHeight - st::dialogsSearchHeight) / 2);
 	_search->setVisible(_mainShown && !_dialogs->archiveMode() && !narrow);
+	updateSearchVisibility();
 	_menuButton->moveToLeft(narrow ? (dialogsWidth - _menuButton->width()) / 2 : 0, 0);
 	_menuButton->setVisible(_mainShown && !_dialogs->archiveMode());
-	const auto column = _mainShown && _infoColumnWanted && wideForInfo() && !_history->chat().isEmpty();
-	if (column) {
-		showInfoColumn(_history->chat());
-	} else if (_infoColumn) {
+	const auto chat = _history->chat();
+	const auto columnAvailable = _mainShown && wideForInfo() && !chat.isEmpty();
+	const auto columnShown = columnAvailable && _infoColumnWanted;
+	if (columnShown) {
+		showInfoColumn(chat);
+	} else if (_infoColumn && (!columnAvailable || !_infoColumn->isClosing()
+			|| _infoColumn->isHidden() || _infoColumn->chat() != chat)) {
 		delete _infoColumn.data();
 	}
-	const auto columnWidth = _infoColumn ? (st::infoColumnWidth + st::lineWidth) : 0;
-	_history->setInfoShown(_infoColumn != nullptr);
+	const auto columnWidth = columnShown ? (st::infoColumnWidth + st::lineWidth) : 0;
+	_history->setInfoShown(columnShown);
 	auto chatRect = QRect(
 		dialogsWidth + st::lineWidth,
 		0,
@@ -1508,7 +1647,7 @@ void MainWindow::updateGeometries() {
 		}
 	}
 	if (_infoColumn) {
-		_infoColumn->setGeometry(width() - st::infoColumnWidth, 0, st::infoColumnWidth, height());
+		_infoColumn->setDockGeometry(QRect(width() - st::infoColumnWidth, 0, st::infoColumnWidth, height()));
 	}
 	update();
 }

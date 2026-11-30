@@ -27,7 +27,9 @@
 #include <QtCore/QProcess>
 #include <QtCore/QSettings>
 #include <QtCore/QTimer>
+#include <QtGui/QAccessibilityHints>
 #include <QtGui/QPainterPath>
+#include <QtGui/QStyleHints>
 #include <QtGui/QtEvents>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
@@ -154,7 +156,15 @@ bool BadgeCountsMessages() { return Flag(u"badge/messages"_q, true); }
 bool TitleCounter() { return Flag(u"badge/title"_q, true); }
 bool StartMinimized() { return Flag(u"advanced/start_minimized"_q, false); }
 bool CloseToTray() { return Flag(u"advanced/close_to_tray"_q, true); }
-bool AnimationsEnabled() { return Flag(u"advanced/animations"_q, true); }
+bool AnimationsEnabled() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+	const auto systemEnabled = QGuiApplication::styleHints()->accessibility()->motionPreference()
+		!= Qt::MotionPreference::ReducedMotion;
+#else
+	const auto systemEnabled = true;
+#endif
+	return Flag(u"advanced/animations"_q, systemEnabled);
+}
 int DoubleClickAction() { return std::clamp(Settings().value(u"chats/double_click"_q, 1).toInt(), 0, 2); }
 
 bool GhostMode() { return Flag(u"privacy/ghost"_q, false); }

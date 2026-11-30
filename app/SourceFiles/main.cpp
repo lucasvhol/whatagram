@@ -29,6 +29,8 @@
 #include <QtCore/QLockFile>
 #include <QtCore/QSysInfo>
 #include <QtCore/QTimer>
+#include <QtGui/QAccessibilityHints>
+#include <QtGui/QStyleHints>
 #include <QtWidgets/QMessageBox>
 
 #include <cstdio>
@@ -41,7 +43,7 @@ int main(int argc, char *argv[]) {
 	base::Integration::Set(&baseIntegration);
 
 	QCoreApplication::setApplicationName(u"Whatagram"_q);
-	QCoreApplication::setApplicationVersion(u"1.1.0"_q);
+	QCoreApplication::setApplicationVersion(u"1.2.0"_q);
 	Core::Application app(argc, argv);
 
 	// Diagnostics: can this build record voice notes (Opus in Ogg)?
@@ -181,6 +183,15 @@ int main(int argc, char *argv[]) {
 	Window::Theme::ApplySaved();
 	Ui::Telezap::InitEmoji(uiIntegration.emojiCacheFolder());
 	Ui::Animations::Manager animations;
+	const auto updateMotionPreference = [] { anim::SetDisabled(!Window::AnimationsEnabled()); };
+	updateMotionPreference();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+	QObject::connect(
+		QGuiApplication::styleHints()->accessibility(),
+		&QAccessibilityHints::motionPreferenceChanged,
+		&app,
+		updateMotionPreference);
+#endif
 
 	Bridge::Core core;
 	const auto device = u"Whatagram (%1)"_q.arg(QSysInfo::machineHostName());
@@ -192,7 +203,6 @@ int main(int argc, char *argv[]) {
 	Window::MainWindow window(&core);
 	const auto args0 = app.arguments();
 	// Launched at Windows startup: stay in the tray until opened.
-	anim::SetDisabled(!Window::AnimationsEnabled());
 	const auto minimized = (args0.contains(u"--autostart"_q) || Window::StartMinimized())
 		&& !args0.contains(u"--screenshot"_q);
 	if (!(minimized && window.hasTray())) {

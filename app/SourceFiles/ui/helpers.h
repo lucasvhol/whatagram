@@ -3,10 +3,15 @@
 
 #include <QtCore/QString>
 #include <QtCore/QByteArray>
+#include <QtCore/QRect>
 #include <QtGui/QColor>
 
 #include <functional>
+#include <memory>
 
+class QImage;
+class QIODevice;
+class QObject;
 class QPainter;
 
 namespace Ui::Telezap {
@@ -36,6 +41,14 @@ void PaintTtlBadge(QPainter &p, QRect photo, int64_t secs);
 
 // A red circle with '!' for a message that could not be sent.
 void PaintSendFailed(QPainter &p, int x, int y, int size);
+
+[[nodiscard]] QRectF CoverSourceRect(QSize source, QSize target);
+void ReadMediaPreview(
+	QObject *context,
+	std::unique_ptr<QIODevice> stream,
+	QSize target,
+	bool contain,
+	std::function<void(QImage)> done);
 
 void PaintInitialsUserpic(
 	QPainter &p,

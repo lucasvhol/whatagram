@@ -19,10 +19,13 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, anyhow, bail};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::history_sync::HistorySyncStream;
+use whatsapp_rust::wacore::iq::{spec::IqSpec, usync::UserInfoSpec};
+use whatsapp_rust::wacore::request::InfoQuery;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 use whatsapp_rust::{EditRequest, MessageId, MessageRef, PresencePolicy, SendOptions, Server};
+use whatsapp_rust::wacore_binary::{JidExt, NodeRef};
 
 use crate::actions::{self, Action};
 use crate::content::{self, Classified};
@@ -52,6 +55,108 @@ const MAX_SEND_ATTEMPTS: u32 = 3;
 const WATCHDOG_TICK: Duration = Duration::from_secs(5);
 const SUSPEND_GAP: Duration = Duration::from_secs(30);
 const PURGE_EVERY: Duration = Duration::from_secs(30);
+
+fn business_identity(
+    certificate: Option<&whatsapp_rust::wacore::stanza::business::VerifiedName>,
+    level: Option<&str>,
+) -> (Option<String>, Option<bool>) {
+    let name = certificate.and_then(|cert| cert.name.clone().filter(|name| !name.trim().is_empty()));
+    let verified = match level {
+        Some("high") => Some(true),
+        Some("low") => Some(false),
+        _ if certificate.and_then(|cert| cert.issuer.as_deref()) == Some("ent") => Some(true),
+        _ => None,
+    };
+    (name, verified)
+}
+
+// UserInfo preserves the verified name certificate but drops the verification
+// level on its enclosing server node. Keep that field for badge decisions.
+struct BusinessVerificationSpec(UserInfoSpec);
+
+impl IqSpec for BusinessVerificationSpec {
+    type Response = HashMap<Jid, bool>;
+    type Error = std::convert::Infallible;
+
+    fn build_iq(&self) -> InfoQuery<'static> {
+        self.0.build_iq().with_timeout(Duration::from_secs(10))
+    }
+
+    fn parse_response(&self, response: &NodeRef<'_>) -> Result<Self::Response, Self::Error> {
+        let mut levels = HashMap::new();
+        if let Some(list) = response.get_optional_child_by_tag(&["usync", "list"]) {
+            for user in list.get_children_by_tag("user") {
+                let Some(verified_name) = user.get_optional_child_by_tag(&["business", "verified_name"]) else {
+                    continue;
+                };
+                if verified_name.get_optional_child("error").is_some() {
+                    continue;
+                }
+                let level = verified_name.attrs().optional_string("verified_level");
+                let Some(verified) = business_identity(None, level.as_deref()).1 else {
+                    continue;
+                };
+                let mut attrs = user.attrs();
+                let lid = user.get_optional_child("lid").and_then(|node| node.attrs().optional_jid("val"));
+                for id in [attrs.optional_jid("jid"), attrs.optional_jid("pn_jid"), lid].into_iter().flatten() {
+                    levels.insert(id.to_non_ad(), verified);
+                }
+            }
+        }
+        Ok(levels)
+    }
+}
+
+async fn lookup_business_levels(client: &Client, jids: Vec<Jid>) -> HashMap<Jid, bool> {
+    let jids: Vec<_> = jids.into_iter().filter(|jid| !jid.is_psa()).collect();
+    if jids.is_empty() {
+        return HashMap::new();
+    }
+    let sid = client.generate_message_id().into_string();
+    client.execute(BusinessVerificationSpec(UserInfoSpec::new(jids, sid)))
+        .await
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod business_verification_tests {
+    use super::*;
+    use whatsapp_rust::NodeBuilder;
+
+    #[test]
+    fn lookup_keeps_explicit_verification_and_maps_the_alternate_address() {
+        let verified = Jid::pn("12025550101");
+        let low = Jid::pn("12025550102");
+        let missing = Jid::pn("12025550103");
+        let lid: Jid = "100000001@lid".parse().unwrap();
+        let user = |jid: &Jid, level: &str| {
+            NodeBuilder::new("user").attr("jid", jid).children([
+                NodeBuilder::new("business").children([
+                    NodeBuilder::new("verified_name").attr("verified_level", level).build(),
+                ]).build(),
+            ]).build()
+        };
+        let response = NodeBuilder::new("iq").children([
+            NodeBuilder::new("usync").children([
+                NodeBuilder::new("list").children([
+                    NodeBuilder::new("user").attr("jid", &lid).attr("pn_jid", &verified).children([
+                        NodeBuilder::new("business").children([
+                            NodeBuilder::new("verified_name").attr("verified_level", "high").build(),
+                        ]).build(),
+                    ]).build(),
+                    user(&low, "low"),
+                    user(&missing, "unknown"),
+                ]).build(),
+            ]).build(),
+        ]).build();
+        let spec = BusinessVerificationSpec(UserInfoSpec::new(vec![verified.clone(), low.clone(), missing.clone()], "test"));
+        let levels = spec.parse_response(&response.as_node_ref()).unwrap();
+        assert_eq!(levels.get(&verified), Some(&true));
+        assert_eq!(levels.get(&lid), Some(&true));
+        assert_eq!(levels.get(&low), Some(&false));
+        assert!(!levels.contains_key(&missing));
+    }
+}
 
 /// Connection / linking state shown by the UI.
 #[derive(Debug, Clone, PartialEq)]
@@ -240,6 +345,8 @@ pub enum Command {
     Pin { chat: String, pinned: bool },
     /// `until`: unix seconds, -1 = always, 0 = unmute.
     Mute { chat: String, until: i64 },
+    /// Uses the same expiry convention but only changes this archive.
+    MuteLocally { chat: String, until: i64 },
     Archive { chat: String, archived: bool },
     MarkRead { chat: String },
     /// Mark a chat unread (or read), synced to our other devices.
@@ -341,8 +448,8 @@ pub struct AccountConfig {
 }
 
 enum Input {
-    /// Businesses' verified names: (JID, name or empty, official).
-    BusinessNames(Vec<(String, String, bool)>),
+    /// Business identities returned by a contact lookup.
+    BusinessNames(Vec<(String, Option<String>, Option<bool>)>),
     Cmd(Command),
     Wa(Arc<whatsapp_rust::types::events::Event>),
     SendDone { chat: String, id: String, error: Option<String> },
@@ -1076,6 +1183,90 @@ fn history_status(s: Option<wa::web_message_info::Status>) -> i64 {
     }
 }
 
+#[cfg(test)]
+mod mute_tests {
+    use super::*;
+    use whatsapp_rust::types::events::{BatchOrigin, Event as ProtocolEvent, InboundMessage, MessageBatch, MuteUpdate};
+    use whatsapp_rust::types::message::{MessageInfo, MessageSource};
+    use whatsapp_rust::wacore::time::now_utc;
+
+    #[derive(Default)]
+    struct IncomingLog(Mutex<Vec<String>>);
+
+    impl EventSink for IncomingLog {
+        fn emit(&self, _: u32, event: Event) {
+            if let Event::Incoming { id, .. } = event {
+                self.0.lock().unwrap().push(id);
+            }
+        }
+    }
+
+    #[test]
+    fn local_and_phone_mutes_independently_suppress_incoming_notifications() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let dir = tempfile::tempdir()?;
+        let dirs = AccountDirs { root: dir.path().into() };
+        let key = StoreKey::from_bytes([42; 32]);
+        let store = Store::open(&dirs.archive_db(), &key)?;
+        let media = Arc::new(MediaCache::new(dirs.media_dir(), &key));
+        let config = AccountConfig { id: 1, dirs, device_name: "test".into(), offline: true };
+        let sink = Arc::new(IncomingLog::default());
+        let mut worker = Worker::new(config, store, runtime.handle().clone(), sink.clone(), mpsc::channel().0, media);
+        let chat = "120363000000000001@g.us";
+        let jid = chat.parse::<Jid>()?;
+        let from_phone = |muted, until| {
+            let mut action = wa::sync_action_value::MuteAction::default();
+            action.muted = Some(muted);
+            action.mute_end_timestamp = Some(until);
+            ProtocolEvent::MuteUpdate(MuteUpdate::builder()
+                .jid(jid.clone())
+                .timestamp(now_utc())
+                .action(Box::new(action))
+                .from_full_sync(false)
+                .build())
+        };
+        let message = |id: &str| {
+            let info = MessageInfo {
+                id: id.into(),
+                timestamp: now_utc(),
+                source: MessageSource {
+                    chat: jid.clone(),
+                    sender: "15550000002@s.whatsapp.net".parse().unwrap(),
+                    is_group: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut payload = wa::Message::default();
+            payload.conversation = Some("Test message".into());
+            MessageBatch::builder()
+                .messages(Arc::from([InboundMessage::builder().info(Arc::new(info)).message(Arc::new(payload)).build()]))
+                .origin(BatchOrigin::Live)
+                .build()
+        };
+
+        // App state can arrive before the group appears in history.
+        worker.protocol_event(&from_phone(true, -1))?;
+        worker.store.batch(|b| b.set_archived(chat, true))?;
+        worker.messages(&message("phone-muted"))?;
+        worker.command(Command::MuteLocally { chat: chat.into(), until: -1 })?;
+        worker.protocol_event(&from_phone(false, 0))?;
+        worker.messages(&message("desktop-muted"))?;
+        assert_eq!(worker.store.chat_mutes(chat)?, store::ChatMutes { local_until: -1, synced_until: 0 });
+        assert!(worker.store.next_action()?.is_none());
+
+        worker.command(Command::Mute { chat: chat.into(), until: -1 })?;
+        assert!(worker.store.next_action()?.is_some());
+        worker.command(Command::MuteLocally { chat: chat.into(), until: 0 })?;
+        worker.messages(&message("still-phone-muted"))?;
+        worker.protocol_event(&from_phone(false, 0))?;
+        worker.messages(&message("both-unmuted"))?;
+        assert_eq!(*sink.0.lock().unwrap(), ["both-unmuted"]);
+        assert_eq!(worker.store.chat_state(chat)?, Some((0, 0, true)));
+        Ok(())
+    }
+}
+
 impl Worker {
     fn new(
         config: AccountConfig,
@@ -1198,10 +1389,13 @@ impl Worker {
                     self.emit(Event::Error("Could not send the file.".into()));
                 }
                 Input::BusinessNames(names) => {
+                    let names: Vec<_> = names.into_iter()
+                        .map(|(jid, name, verified)| (self.canonical_str(&jid), name, verified))
+                        .collect();
                     let changed = self.store.batch(|b| {
                         let mut changed = false;
                         for (jid, name, verified) in &names {
-                            changed |= b.set_business_name(jid, name, *verified)?;
+                            changed |= b.set_business_name(jid, name.as_deref(), *verified)?;
                         }
                         Ok(changed)
                     });
@@ -2376,11 +2570,10 @@ impl Worker {
         Ok(())
     }
 
-    /// Asks WhatsApp who of the people we chat with (not saved contacts) are
-    /// businesses, for their verified names in place of the number.
+    /// Looks up business identities for recent one-to-one chats.
     fn fetch_business_names(&mut self) {
         let Some(client) = self.client.clone() else { return };
-        let Ok(chats) = self.store.unnamed_chats(300) else { return };
+        let Ok(chats) = self.store.business_lookup_chats(300) else { return };
         if chats.is_empty() {
             return;
         }
@@ -2391,17 +2584,20 @@ impl Worker {
             for chunk in jids.chunks(50) {
                 match client.contacts().get_user_info(chunk).await {
                     Ok(info) => {
+                        let candidates = info.values()
+                            .filter(|i| i.is_business && business_identity(i.verified_name.as_ref(), None).1.is_none())
+                            .map(|i| i.jid.clone())
+                            .collect();
+                        let levels = lookup_business_levels(&client, candidates).await;
                         for jid in chunk {
-                            let found = info.get(jid);
-                            let name = found
-                                .and_then(|i| i.verified_name.as_ref())
-                                .and_then(|v| v.name.clone())
-                                .unwrap_or_default();
-                            let official = found
-                                .and_then(|i| i.verified_name.as_ref())
-                                .and_then(|v| v.issuer.clone())
-                                .is_some_and(|issuer| issuer == "ent");
-                            out.push((jid.to_non_ad_string(), name, official));
+                            let found = info.get(jid).or_else(|| info.values().find(|i| {
+                                i.pn_jid.as_ref() == Some(jid) || i.lid.as_ref() == Some(jid)
+                            }));
+                            if let Some(found) = found.filter(|i| i.business_error.is_none()) {
+                                let (name, verified) = business_identity(found.verified_name.as_ref(), None);
+                                let verified = levels.get(&found.jid.to_non_ad()).copied().or(verified);
+                                out.push((jid.to_non_ad_string(), name, verified));
+                            }
                         }
                     }
                     Err(e) => log::debug!("business names lookup failed: {e:?}"),
@@ -2672,7 +2868,12 @@ impl Worker {
                 } else {
                     0
                 };
-                if self.store.batch(|b| b.set_muted(&chat, until))? {
+                if self.store.batch(|b| {
+                    if until < 0 || until > now_secs() {
+                        b.ensure_chat(&chat, chat_kind_of(&u.jid))?;
+                    }
+                    b.set_muted(&chat, until)
+                })? {
                     self.emit(Event::ChatsChanged);
                 }
             }
@@ -2874,16 +3075,17 @@ impl Worker {
             if let Some(secs) = c.ephemeral_expiration {
                 timers.push((chat.clone(), i64::from(secs)));
             }
-            chats.push(store::ChatRow {
+            let synced_until = c.mute_end_time.map(|until| mute_until_secs(until as i64));
+            chats.push((store::ChatRow {
                 id: chat.clone(),
                 name: c.name.clone().filter(|n| !n.is_empty()),
                 kind: chat_kind_of(&jid),
                 last_ts: c.conversation_timestamp.or(c.last_msg_timestamp).unwrap_or(0) as i64,
                 unread: c.unread_count.unwrap_or(0) as i64,
                 pinned: c.pinned.unwrap_or(0) as i64,
-                muted_until: mute_until_secs(c.mute_end_time.unwrap_or(0) as i64),
+                muted_until: synced_until.unwrap_or_default(),
                 archived: c.archived.unwrap_or(false),
-            });
+            }, synced_until));
             for hm in &c.messages {
                 let Some(info) = hm.message.as_option() else { continue };
                 let Some(key) = info.key.as_option() else { continue };
@@ -2956,12 +3158,12 @@ impl Worker {
                 b.set_lid(l, p)?;
                 merged |= b.merge_lid(l, p)?;
             }
-            for chat in &chats {
+            for (chat, synced_until) in &chats {
                 if on_demand {
                     // Only older messages are new here; the chat's state is not.
                     b.ensure_chat(&chat.id, chat.kind)?;
                 } else {
-                    b.upsert_chat(chat)?;
+                    b.upsert_chat_with_mute(chat, *synced_until)?;
                 }
             }
             for (jid, name) in &push_names {
@@ -3077,13 +3279,11 @@ impl Worker {
             let ts = m.info.timestamp.as_secs();
             let kind = if is_status { chat_kind::STATUS } else { chat_kind_of(&src.chat) };
             let push_name = (!from_me && !m.info.push_name.is_empty()).then(|| m.info.push_name.to_string());
-            // A business's verified name rides along with its messages.
-            let business = m
-                .info
-                .verified_name
-                .as_ref()
-                .filter(|_| !from_me && !is_status)
-                .and_then(|v| Some((v.name.clone().filter(|n| !n.trim().is_empty())?, v.issuer.as_deref() == Some("ent"))));
+            let (business_name, business_verified) = if !from_me && !is_status {
+                business_identity(m.info.verified_name.as_deref(), m.info.verified_level.as_deref())
+            } else {
+                (None, None)
+            };
             let classified = content::classify(&m.message);
             let expiration = content::expiration(&m.message);
             let album = content::album_parent(&m.message);
@@ -3096,8 +3296,8 @@ impl Worker {
                 if let Some(name) = &push_name {
                     b.set_push_name(&sender, name)?;
                 }
-                if let Some((name, official)) = &business {
-                    b.set_business_name(&sender, name, *official)?;
+                if business_name.is_some() || business_verified.is_some() {
+                    b.set_business_name(&sender, business_name.as_deref(), business_verified)?;
                 }
                 Ok(match classified {
                     Classified::Show { kind, text } => {
@@ -3915,7 +4115,50 @@ impl Worker {
                         }
                     } else {
                         let about = match client.contacts().get_user_info(std::slice::from_ref(&jid)).await {
-                            Ok(map) => map.values().next().and_then(|i| i.status.clone()).unwrap_or_default(),
+                            Ok(map) => {
+                                if let Some(info) = map.get(&jid).or_else(|| map.values().next()) {
+                                    let (mut name, mut verified) = business_identity(info.verified_name.as_ref(), None);
+                                    let mut has_certificate = info.verified_name.is_some();
+                                    let mut is_business = info.is_business;
+                                    // The contact's alternate address may expose business
+                                    // identity data missing from the primary lookup.
+                                    let alternate = info.lid.as_ref().filter(|alt| *alt != &jid)
+                                        .or_else(|| info.pn_jid.as_ref().filter(|alt| *alt != &jid));
+                                    if verified != Some(true)
+                                        && let Some(alternate) = alternate
+                                        && let Ok(other) = client.contacts().get_user_info(std::slice::from_ref(alternate)).await
+                                        && let Some(peer) = other.get(alternate).or_else(|| other.values().next())
+                                        && peer.business_error.is_none()
+                                    {
+                                        let (alt_name, alt_verified) = business_identity(peer.verified_name.as_ref(), None);
+                                        name = name.or(alt_name);
+                                        verified = verified.or(alt_verified);
+                                        has_certificate |= peer.verified_name.is_some();
+                                        is_business |= peer.is_business;
+                                    }
+                                    let mut level_found = false;
+                                    if verified != Some(true) {
+                                        let addresses = std::iter::once(jid.clone()).chain(alternate.cloned()).collect();
+                                        let levels = lookup_business_levels(&client, addresses).await;
+                                        let level = levels.get(&jid.to_non_ad()).or_else(|| {
+                                            alternate.and_then(|alt| levels.get(&alt.to_non_ad()))
+                                        });
+                                        level_found = level.is_some();
+                                        verified = level.copied().or(verified);
+                                    }
+                                    log::info!(
+                                        "profile verification lookup: business={is_business}, certificate={has_certificate}, verification_level={level_found}, positive_badge={}, lookup_error={}",
+                                        verified == Some(true), info.business_error.is_some()
+                                    );
+                                    if info.business_error.is_none() || name.is_some() || verified.is_some() {
+                                        let _ = tx.send(Input::BusinessNames(vec![(chat.clone(), name, verified)]));
+                                    }
+                                    info.status.clone().unwrap_or_default()
+                                } else {
+                                    log::info!("profile verification lookup: no matching contact returned");
+                                    String::new()
+                                }
+                            }
                             Err(e) => {
                                 log::debug!("user info failed: {e:?}");
                                 String::new()
@@ -4122,6 +4365,12 @@ impl Worker {
             Command::Mute { chat, until } => {
                 let (_, was, _) = self.store.chat_state(&chat)?.unwrap_or_default();
                 self.queue_action(chat, String::new(), Action::Mute { until, was })?;
+            }
+            Command::MuteLocally { chat, until } => {
+                let chat = self.canonical_str(&chat);
+                if self.store.batch(|b| b.set_local_muted(&chat, until))? {
+                    self.emit(Event::ChatsChanged);
+                }
             }
             Command::Archive { chat, archived } => {
                 let (_, _, was) = self.store.chat_state(&chat)?.unwrap_or_default();
@@ -4364,10 +4613,7 @@ impl Worker {
     }
 
     fn chat_muted(&self, chat: &str) -> bool {
-        match self.store.chat_state(chat) {
-            Ok(Some((_, until, _))) => until < 0 || until > now_secs(),
-            _ => false,
-        }
+        self.store.chat_mutes(chat).is_ok_and(|mutes| mutes.is_muted(now_secs()))
     }
 
     /// A connected client and the typed address of a message to act on.

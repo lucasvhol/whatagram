@@ -20,7 +20,7 @@
 
 ## Install
 
-Download **`Whatagram-1.0.0-x64.msi`** from the
+Download **`Whatagram-1.2.0-x64.msi`** from the
 [latest release](https://github.com/lucasvhol/whatagram/releases/latest) and
 run it. It installs for the current user (no administrator rights needed),
 with Start menu and desktop shortcuts. A portable `.zip` is there too.
@@ -78,7 +78,8 @@ the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc
 **Interface**
 - Telegram Desktop's interface, animations and settings, built with its own
   UI toolkit.
-- Themes: **Night Green** (default), Night and Day; chat backgrounds;
+- Themes: **WhatsApp Dark** (default), WhatsApp Light, Night Green, Night
+  and Day; chat backgrounds;
   interface scale; an optional Modern look.
 - WhatsApp's layout (yours on the right) or Telegram's (all on the left,
   with photos).

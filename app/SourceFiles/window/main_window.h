@@ -35,6 +35,7 @@ class Widget;
 namespace Window {
 
 class ArchiveButton;
+class ArchiveSlide;
 
 class InfoBox;
 class StatusList;
@@ -117,6 +118,7 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void changeEvent(QEvent *e) override;
 	void closeEvent(QCloseEvent *e) override;
+	bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
 	void showIntro();
@@ -131,6 +133,8 @@ private:
 	void forwardMessage(const QString &chat, const QString &id);
 	void showAndActivate();
 	void applySearch();
+	void updateSearchVisibility();
+	void openConversation(const QString &chat, const QString &messageId);
 	void showSettings();
 	ForwardBox *showNewChat();
 	void clearSearch();
@@ -166,11 +170,13 @@ private:
 	object_ptr<Ui::IconButton> _menuButton;
 	// Archived chats as a button next to search (one of the folder's places).
 	object_ptr<ArchiveButton> _archiveButton = { nullptr };
+	QPointer<ArchiveSlide> _archiveSlide;
 	void updateArchiveButton();
 	rpl::variable<QString> _searchPlaceholder;
 	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::ElasticScroll> _searchScroll;
 	QPointer<Dialogs::SearchResults> _results;
+	QPointer<QWidget> _searchReturnFocus;
 	QTimer _searchTimer;
 	QTimer _refreshChats;
 	QString _connection;

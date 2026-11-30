@@ -14,6 +14,7 @@
 #include "ui/emoji_config.h"
 
 #include <QtCore/QTimer>
+#include <QtCore/QIODevice>
 
 #include <map>
 #include <memory>
@@ -74,6 +75,7 @@ public:
 	[[nodiscard]] rpl::producer<QString> downloadRequests() const;
 	// Reads a message's cached media (decrypted bytes).
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
+	void setPhotoStreamLoader(Fn<std::unique_ptr<QIODevice>(const QString &id)> loader);
 	// The voice/audio message being played and how far (0..1).
 	void setPlayback(const QString &id, double progress, bool playing);
 	// Multi-select (tdesktop's selection mode): clicks toggle messages.
@@ -106,6 +108,8 @@ public:
 	[[nodiscard]] const Bridge::Message *find(const QString &id) const;
 	// Top of the message's bubble, if it is loaded.
 	[[nodiscard]] std::optional<int> bubbleTop(const QString &id) const;
+	[[nodiscard]] const Bridge::Message *messageAtViewportTop(int y) const;
+	[[nodiscard]] std::optional<int> nearestBubbleTop(Bridge::Anchor anchor) const;
 	// Briefly tints a message (after jumping to it).
 	void highlight(const QString &id);
 	// Selects the first match of `query` in a message's text (search).
@@ -121,7 +125,7 @@ public:
 	// Adds older items above the current ones.
 	void prepend(std::vector<Bridge::Message> messages);
 	// Updates items with known ids and inserts new ones in order.
-	void upsert(std::vector<Bridge::Message> messages);
+	void upsert(std::vector<Bridge::Message> messages, bool animate = true);
 	// Drops items (deleted for me).
 	void remove(const QStringList &ids);
 
@@ -184,8 +188,9 @@ private:
 		QImage webPageThumb;
 		QImage thumbnail;
 		QRect mediaRect; // relative to the bubble
-		mutable QPixmap full; // decoded, scaled to mediaRect
-		mutable bool fullTried = false;
+		mutable QPixmap full;
+		mutable QSize previewSize;
+		mutable qreal previewDpr = 0.;
 		bool showDate = false;
 		bool showName = false;
 		bool attachedTop = false;
@@ -211,17 +216,18 @@ private:
 	[[nodiscard]] Item makeItem(Bridge::Message &&message) const;
 	void refreshNeighbours();
 	void layoutItem(Item &item, int width) const;
-	void paintItem(QPainter &p, const Item &item) const;
+	void paintItem(QPainter &p, const Item &item);
 	void paintDate(QPainter &p, const Item &item) const;
 	[[nodiscard]] int infoWidth(const Item &item) const;
 	[[nodiscard]] int dateHeight() const;
 	[[nodiscard]] QRect bubbleRect(const Item &item) const;
 	void paintQuote(QPainter &p, const Item &item, QRect bubble) const;
 	void paintReactions(QPainter &p, const Item &item, QRect bubble) const;
-	void paintMedia(QPainter &p, const Item &item, QRect bubble, const QPainterPath &clip) const;
+	void paintMedia(QPainter &p, const Item &item, QRect bubble, const QPainterPath &clip);
 	// One photo / video / sticker into `rect` (absolute).
 	// `clip`: the media's outline (null: rounded by msgMediaRadius).
-	void paintVisual(QPainter &p, const Item &item, QRect rect, const QPainterPath *clip = nullptr) const;
+	void paintVisual(QPainter &p, const Item &item, QRect rect, const QPainterPath *clip = nullptr);
+	void requestPhotoPreview(const Item &item, QSize target, qreal dpr);
 	void paintFile(QPainter &p, const Item &item, QRect bubble) const;
 	void paintCard(QPainter &p, const Item &item, QRect bubble) const;
 	void paintCall(QPainter &p, const Item &item, QRect bubble) const;
@@ -253,6 +259,7 @@ private:
 		int pill = -1; // reaction pill index
 		bool quote = false;
 		bool media = false;
+		bool text = false;
 		ClickHandlerPtr link; // a link or mention in the text
 		double seek = -1.; // >= 0: a click on a voice note's waveform
 		int pollOption = -1; // a click on a poll's option
@@ -270,6 +277,7 @@ private:
 	Target _pressed;
 	QString _highlighted;
 	Ui::Animations::Simple _highlightAnimation;
+	QTimer _highlightTimer;
 	rpl::event_stream<ContextRequest> _contextRequests;
 	rpl::event_stream<ReactionClick> _reactionClicks;
 	rpl::event_stream<QString> _quoteClicks;
@@ -341,6 +349,8 @@ private:
 	// a progress ring with a cross to cancel.
 	void paintDownloadControl(QPainter &p, QRect circle, const QString &id, bool overMedia) const;
 	Fn<QByteArray(const QString &id)> _mediaLoader;
+	Fn<std::unique_ptr<QIODevice>(const QString &id)> _photoStreamLoader;
+	bool _photoPreviewPending = false;
 	QString _playingId;
 	double _playProgress = 0.;
 	bool _playing = false;

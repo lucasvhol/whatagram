@@ -51,16 +51,16 @@ void List::archiveDisplayChanged() {
 	_archiveCollapsed = collapsed;
 	_archiveInMenu = inMenu;
 	_archiveTop = (place == Window::ArchivePlace::TopButton);
-	_over = -1;
-	_ripple.reset();
 	if (animate) {
-		const auto from = collapsed ? 0. : 1.;
+		const auto from = _collapseAnimation.value(collapsed ? 0. : 1.);
 		_collapseAnimation.start([=] {
 			resizeToWidth(width());
+			updateHover();
 			update();
-		}, from, 1. - from, 200, anim::easeOutCirc);
+		}, from, collapsed ? 1. : 0., 200, anim::easeOutCirc);
 	}
 	resizeToWidth(width());
+	updateHover();
 	update();
 }
 
@@ -86,23 +86,30 @@ int List::rowHeight(int row) const {
 	return (hasFolderRow() && !row) ? folderHeight() : st::dialogsRowHeight;
 }
 
+int List::rowOffset(int row) const {
+	if (anim::Disabled()) {
+		return 0;
+	}
+	const auto shift = _shifts.find(chatIndex(row));
+	return shift == _shifts.end()
+		? 0
+		: int(std::round(shift->second * (1. - _moveAnimation.value(1.))));
+}
+
 rpl::producer<QPoint> List::archiveMenuRequests() const {
 	return _archiveMenuRequests.events();
 }
 
 void List::refresh() {
-	// Where each chat was, to slide the ones that moved.
-	auto was = std::map<QString, int>();
 	const auto sameView = (_shownMode == std::make_pair(_archiveMode, _filter)) && !_chats.empty();
-	if (sameView) {
-		for (auto i = 0; i != int(_chats.size()); ++i) {
-			was.emplace(_chats[i].id, i);
-		}
+	if (!sameView) {
+		_ripple.reset();
 	}
 	_shownMode = { _archiveMode, _filter };
-	_chats = _core->chats(_archiveMode, 0, kMaxChats);
+	const auto oldFolderHeight = folderHeight();
+	auto next = _core->chats(_archiveMode, 0, kMaxChats);
 	if (!_archiveMode && _filter != Filter::All) {
-		std::erase_if(_chats, [&](const Bridge::Chat &chat) {
+		std::erase_if(next, [&](const Bridge::Chat &chat) {
 			switch (_filter) {
 			case Filter::Unread: return !(chat.unread > 0 || chat.markedUnread || chat.id == _active);
 			case Filter::Personal: return chat.kind != 0;
@@ -113,23 +120,51 @@ void List::refresh() {
 		});
 	}
 	_archive = _core->archiveSummary();
+	const auto newFolderHeight = folderHeight();
+	const auto id = &Bridge::Chat::id;
+	if (sameView && oldFolderHeight == newFolderHeight && ranges::equal(_chats, next, std::equal_to<>(), id, id)) {
+		_chats = std::move(next);
+		updateHover();
+		update();
+		return;
+	}
+	// Capture the displayed positions so a refresh can interrupt a reorder.
+	auto was = std::map<QString, int>();
+	const auto firstChat = hasFolderRow() ? 1 : 0;
+	if (sameView && !anim::Disabled()) {
+		for (auto i = 0; i != int(_chats.size()); ++i) {
+			const auto top = oldFolderHeight + i * st::dialogsRowHeight;
+			was.emplace(_chats[i].id, top + rowOffset(i + firstChat));
+		}
+	}
+	_chats = std::move(next);
+	_moveAnimation.stop();
 	_shifts.clear();
-	for (auto i = 0; i != int(_chats.size()); ++i) {
-		const auto j = was.find(_chats[i].id);
-		if (j != was.end() && j->second != i && std::abs(j->second - i) < 40) {
-			_shifts.emplace(_chats[i].id, (j->second - i) * st::dialogsRowHeight);
+	if (!was.empty()) {
+		for (auto i = 0; i != int(_chats.size()); ++i) {
+			const auto top = rowTop(i + firstChat);
+			const auto j = was.find(_chats[i].id);
+			if (j != was.end() && j->second != top) {
+				_shifts.emplace(i, j->second - top);
+			}
 		}
 	}
 	if (!_shifts.empty()) {
-		_moveAnimation.stop();
 		_moveAnimation.start([=] {
-			update();
 			if (!_moveAnimation.animating()) {
 				_shifts.clear();
 			}
+			updateHover();
+			update();
 		}, 0., 1., 220, anim::easeOutCirc);
 	}
+	if (_ripple && (_rippleId.isEmpty()
+		? !hasFolderRow()
+		: !ranges::contains(_chats, _rippleId, &Bridge::Chat::id))) {
+		_ripple.reset();
+	}
 	resizeToWidth(width());
+	updateHover();
 	update();
 }
 
@@ -215,7 +250,6 @@ int List::count() const {
 void List::setArchiveMode(bool archive) {
 	if (_archiveMode != archive) {
 		_archiveMode = archive;
-		_over = -1;
 		refresh();
 	}
 }
@@ -223,7 +257,6 @@ void List::setArchiveMode(bool archive) {
 void List::setFilter(Filter filter) {
 	if (_filter != filter) {
 		_filter = filter;
-		_over = -1;
 		refresh();
 	}
 }
@@ -266,6 +299,8 @@ void List::setNarrow(bool narrow) {
 	if (_narrow != narrow) {
 		_narrow = narrow;
 		setToolTip(QString());
+		_over.reset();
+		updateHover();
 		update();
 	}
 }
@@ -278,36 +313,70 @@ int List::resizeGetHeight(int newWidth) {
 	return std::max(rowCount() ? rowTop(rowCount() - 1) + rowHeight(rowCount() - 1) : 0, _minHeight);
 }
 
-int List::rowAt(QPoint point) const {
-	if (point.y() < 0) {
+int List::layoutRowAt(int y) const {
+	if (y < 0) {
 		return -1;
 	}
 	const auto folder = folderHeight();
 	const auto index = hasFolderRow()
-		? ((point.y() < folder) ? 0 : 1 + (point.y() - folder) / st::dialogsRowHeight)
-		: point.y() / st::dialogsRowHeight;
+		? ((y < folder) ? 0 : 1 + (y - folder) / st::dialogsRowHeight)
+		: y / st::dialogsRowHeight;
 	return (index < rowCount()) ? index : -1;
 }
 
-void List::mouseMoveEvent(QMouseEvent *e) {
-	const auto over = rowAt(e->pos());
-	if (_over != over) {
-		_over = over;
-		if (_narrow) {
-			// Only photos: the name when pointed at.
-			const auto index = (over >= 0) ? chatIndex(over) : -2;
-			setToolTip((index >= 0)
-				? (_chats[index].title.isEmpty() ? Ui::Telezap::FallbackTitle(_chats[index].id) : _chats[index].title)
-				: (index == -1) ? u"Archived chats"_q : QString());
-		}
-		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
-		update();
+int List::rowAt(QPoint point) const {
+	if (!rect().contains(point)) {
+		return -1;
 	}
+	const auto y = point.y();
+	if (y < folderHeight()) {
+		return 0;
+	}
+	const auto firstChat = hasFolderRow() ? 1 : 0;
+	// Moved rows are drawn above stationary rows, in ascending list order.
+	for (auto i = _shifts.rbegin(); i != _shifts.rend(); ++i) {
+		const auto row = i->first + firstChat;
+		const auto offset = rowOffset(row);
+		const auto top = rowTop(row) + offset;
+		if (offset && y >= top && y < top + rowHeight(row)) {
+			return row;
+		}
+	}
+	const auto row = layoutRowAt(y);
+	return (row >= 0 && !rowOffset(row)) ? row : -1;
+}
+
+QString List::rowId(int row) const {
+	const auto index = chatIndex(row);
+	return (index < 0) ? QString() : _chats[index].id;
+}
+
+void List::updateHover() {
+	const auto position = _pointer ? mapFromGlobal(*_pointer) : QPoint(-1, -1);
+	const auto row = visibleRegion().contains(position) ? rowAt(position) : -1;
+	const auto over = (row >= 0) ? std::optional{ rowId(row) } : std::nullopt;
+	if (_over == over) {
+		return;
+	}
+	_over = over;
+	if (_narrow) {
+		const auto index = (row >= 0) ? chatIndex(row) : -2;
+		setToolTip((index >= 0)
+			? (_chats[index].title.isEmpty() ? Ui::Telezap::FallbackTitle(_chats[index].id) : _chats[index].title)
+			: (index == -1) ? u"Archived chats"_q : QString());
+	}
+	setCursor(over ? style::cur_pointer : style::cur_default);
+	update();
+}
+
+void List::mouseMoveEvent(QMouseEvent *e) {
+	_pointer = e->globalPosition().toPoint();
+	updateHover();
 }
 
 void List::leaveEventHook(QEvent *e) {
-	_over = -1;
-	update();
+	_pointer.reset();
+	updateHover();
 }
 
 void List::mousePressEvent(QMouseEvent *e) {
@@ -318,23 +387,22 @@ void List::mousePressEvent(QMouseEvent *e) {
 	if (row < 0) {
 		return;
 	}
-	if (_rippleRow != row) {
+	const auto id = rowId(row);
+	if (_rippleId != id) {
 		_ripple.reset();
 	}
-	_rippleRow = row;
+	_rippleId = id;
 	if (!_ripple) {
 		_ripple = std::make_unique<Ui::RippleAnimation>(
 			st::defaultRippleAnimation,
 			Ui::RippleAnimation::RectMask(QSize(width(), rowHeight(row))),
-			[=] { update(0, rowTop(_rippleRow), width(), rowHeight(_rippleRow)); });
+			[=] { update(); });
 	}
-	_ripple->add(e->pos() - QPoint(0, rowTop(row)));
-	const auto index = chatIndex(row);
-	if (index < 0) {
+	_ripple->add(e->pos() - QPoint(0, rowTop(row) + rowOffset(row)));
+	if (id.isEmpty()) {
 		_archiveChosen.fire({});
 		return;
 	}
-	const auto id = _chats[index].id;
 	setActive(id);
 	_chosen.fire_copy(id);
 }
@@ -350,7 +418,7 @@ void List::contextMenuEvent(QContextMenuEvent *e) {
 	if (row < 0) {
 		return;
 	} else if (const auto index = chatIndex(row); index >= 0) {
-		_contextRequests.fire({ _chats[index], e->globalPos() });
+		_contextRequests.fire({ _chats[index].id, e->globalPos() });
 	} else {
 		_archiveMenuRequests.fire_copy(e->globalPos());
 	}
@@ -360,75 +428,60 @@ void List::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto clip = e->rect();
 	p.fillRect(clip, st::dialogsBg);
-	const auto from = std::max(rowAt(QPoint(0, std::max(clip.top(), 0))), 0);
-	const auto lastRow = rowAt(QPoint(0, clip.bottom()));
-	const auto till = (lastRow < 0) ? rowCount() : std::min(lastRow + 1, rowCount());
 	if (!rowCount()) {
 		p.setFont(st::normalFont);
 		p.setPen(st::windowSubTextFg);
 		p.drawText(QRect(0, 0, width(), 3 * st::dialogsRowHeight), Qt::AlignCenter, u"No chats here."_q);
+		return;
 	}
-	const auto moving = !_shifts.empty();
-	const auto progress = moving ? _moveAnimation.value(1.) : 1.;
-	const auto shiftOf = [&](int index) {
-		if (!moving || index < 0) {
-			return 0;
+	if (_ripple && _ripple->empty()) {
+		_ripple.reset();
+	}
+	const auto paintRipple = [&](const QString &id, int top, bool active) {
+		if (_ripple && _rippleId == id) {
+			const auto color = (active ? st::dialogsRippleBgActive : st::dialogsRippleBg)->c;
+			_ripple->paint(p, 0, top, width(), &color);
 		}
-		const auto i = _shifts.find(_chats[index].id);
-		return (i == _shifts.end()) ? 0 : int(std::round(i->second * (1. - progress)));
 	};
-	// While rows slide, any of them may cross the visible part.
-	const auto first = moving ? 0 : from;
-	const auto last = moving ? rowCount() : till;
-	auto movers = std::vector<int>();
-	for (auto row = first; row < last; ++row) {
-		const auto index = chatIndex(row);
-		if (index < 0 && _narrow) {
-			paintArchiveRow(p, 0, row == _over);
-			continue;
-		} else if (index < 0) {
-			const auto h = folderHeight();
-			if (h >= st::dialogsRowHeight) {
-				paintArchiveRow(p, 0, row == _over);
-			} else {
-				paintArchiveCollapsed(p, 0, h, row == _over);
+	const auto paintChat = [&](int row, int top) {
+		if (top > clip.bottom() || top + rowHeight(row) <= clip.top()) {
+			return;
+		}
+		const auto &chat = _chats[chatIndex(row)];
+		const auto over = (_over == chat.id);
+		const auto active = (chat.id == _active);
+		if (_screenPrivacy && !over) {
+			paintCover(p, top, active, false);
+		} else {
+			paintRow(p, chat, top, active, over);
+		}
+		paintRipple(chat.id, top, active);
+	};
+	const auto firstChat = hasFolderRow() ? 1 : 0;
+	const auto from = layoutRowAt(std::max(clip.top(), 0));
+	const auto last = layoutRowAt(clip.bottom());
+	if (from >= 0) {
+		for (auto row = std::max(from, firstChat); row < (last < 0 ? rowCount() : last + 1); ++row) {
+			if (!rowOffset(row)) {
+				paintChat(row, rowTop(row));
 			}
-			continue;
-		}
-		if (shiftOf(index)) {
-			movers.push_back(row); // drawn last, above the others
-			continue;
-		}
-		const auto top = rowTop(row);
-		if (top > clip.bottom() || top + st::dialogsRowHeight < clip.top()) {
-			continue;
-		}
-		if (_screenPrivacy && row != _over) {
-			paintCover(p, top, _chats[index].id == _active, false);
-		} else {
-			paintRow(p, _chats[index], top, _chats[index].id == _active, row == _over);
 		}
 	}
-	for (const auto row : movers) {
-		const auto index = chatIndex(row);
-		const auto top = rowTop(row) + shiftOf(index);
-		if (top > clip.bottom() || top + st::dialogsRowHeight < clip.top()) {
-			continue;
-		}
-		if (_screenPrivacy && row != _over) {
-			paintCover(p, top, _chats[index].id == _active, false);
-		} else {
-			paintRow(p, _chats[index], top, _chats[index].id == _active, row == _over);
+	for (const auto &shift : _shifts) {
+		const auto row = shift.first + firstChat;
+		if (const auto offset = rowOffset(row)) {
+			paintChat(row, rowTop(row) + offset);
 		}
 	}
-	if (_ripple && _rippleRow >= from && _rippleRow < till) {
-		const auto index = chatIndex(_rippleRow);
-		const auto active = (index >= 0) && (_chats[index].id == _active);
-		const auto color = (active ? st::dialogsRippleBgActive : st::dialogsRippleBg)->c;
-		_ripple->paint(p, 0, rowTop(_rippleRow), width(), &color);
-		if (_ripple->empty()) {
-			_ripple.reset();
+	if (firstChat && clip.top() < folderHeight()) {
+		const auto over = _over && _over->isEmpty();
+		const auto h = folderHeight();
+		if (h >= st::dialogsRowHeight) {
+			paintArchiveRow(p, 0, over);
+		} else {
+			paintArchiveCollapsed(p, 0, h, over);
 		}
+		paintRipple(QString(), 0, false);
 	}
 }
 

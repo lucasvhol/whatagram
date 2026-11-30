@@ -135,6 +135,8 @@ struct Chat {
 	bool pinned = false;
 	bool muted = false;
 	int64_t mutedUntil = 0; // unix seconds; -1 always
+	int64_t syncedMutedUntil = 0;
+	int64_t localMutedUntil = 0;
 	QString lastText;
 	int64_t lastKind = -1;
 	bool lastFromMe = false;
@@ -505,6 +507,7 @@ public:
 	[[nodiscard]] ArchiveSummary archiveSummary() const;
 	// A chat in either list, if it exists.
 	[[nodiscard]] std::optional<Chat> chat(const QString &id) const;
+	[[nodiscard]] bool chatMuted(const QString &id) const;
 	[[nodiscard]] QString chatTitle(const QString &chat) const;
 	[[nodiscard]] std::vector<Message> messagesBefore(
 		const QString &chat,
@@ -580,6 +583,7 @@ public:
 	void setPinned(const QString &chat, bool pinned);
 	// `until`: unix seconds, -1 = always, 0 = unmute.
 	void setMuted(const QString &chat, int64_t until);
+	void setLocalMuted(const QString &chat, int64_t until);
 	void setArchived(const QString &chat, bool archived);
 	void markRead(const QString &chat);
 	// Synced chat management.
@@ -595,6 +599,7 @@ private:
 	struct Private;
 	static void Wake(void *context);
 	void drain();
+	void scheduleMuteExpiry();
 
 	std::unique_ptr<Private> _private;
 	rpl::event_stream<LinkUpdate> _link;

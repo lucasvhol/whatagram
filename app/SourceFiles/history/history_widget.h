@@ -53,17 +53,16 @@ class Widget final : public Ui::RpWidget {
 public:
 	Widget(QWidget *parent, not_null<Bridge::Core*> core);
 
-	void showChat(const QString &chat, const QString &title, bool group);
+	void showChat(const QString &chat, const QString &title, bool group, const QString &messageId = {});
 	[[nodiscard]] QString chat() const;
 
 	void messagesChanged(const Bridge::MessagesChanged &update);
+	void requestOlderFromPhone(bool announce = true);
 	void typing(const Bridge::Typing &update);
 	void presence(const Bridge::Presence &update);
 	// The connection dropped: presence and typing are no longer known.
 	void connectionLost();
 	void showEmojiPanel();
-	// Scrolls to a message (loading the page around it) and highlights it.
-	void showMessage(const QString &id);
 	// tdesktop's in-chat search (Ctrl+F).
 	void showSearch();
 	void hideSearch();
@@ -111,10 +110,18 @@ protected:
 	void mouseMoveEvent(QMouseEvent *e) override;
 
 private:
+	struct ReadingPosition {
+		QString id;
+		Bridge::Anchor anchor;
+		int offset = 0;
+	};
+	[[nodiscard]] std::optional<ReadingPosition> readingPosition() const;
+	bool restoreReadingPosition(const ReadingPosition &position);
+	[[nodiscard]] bool atLiveBottom() const;
 	void updateControlsGeometry();
 	void checkLoadOlder();
 	void checkLoadNewer();
-	void loadAround(const QString &id);
+	std::vector<Bridge::Message> historyAround(Bridge::Anchor anchor, int before, int after);
 	// `scheduleAt`: unix seconds to send it then (0: now).
 	void send(int64_t scheduleAt = 0);
 public:
@@ -126,10 +133,8 @@ private:
 	[[nodiscard]] bool atBottom() const;
 	void scrollToBottom();
 	// tdesktop's animated scroll (jump to a message, to the bottom).
-	void animatedScrollTo(int top);
+	void animatedScrollTo(int top, const QString &messageId = {});
 	Ui::Animations::Simple _scrollAnimation;
-	int _scrollFrom = 0;
-	int _scrollTo = 0;
 	// tdesktop's floating date: the day of the top message, shown while
 	// the list scrolls and faded out once it stops.
 	object_ptr<Ui::RpWidget> _floatingDate = { nullptr };
@@ -177,6 +182,7 @@ private:
 	const not_null<Bridge::Core*> _core;
 	QString _chat;
 	QString _title;
+	bool _verified = false;
 	QString _typingText;
 	QString _presenceText;
 	std::optional<Bridge::Presence> _presence;
@@ -186,6 +192,8 @@ private:
 	bool _storeExhausted = false;
 	// Showing an older part of the chat: newer messages load on scroll.
 	bool _hasNewer = false;
+	bool _adjustingHistory = false;
+	std::map<QString, ReadingPosition> _readingPositions;
 	bool _askedPhone = false;
 	bool _composing = false;
 	QTimer _composingTimer;

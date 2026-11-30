@@ -12,6 +12,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QProcess>
 #include <QtGui/QFont>
+#include <QtGui/QFontMetricsF>
 #include <QtGui/QImage>
 #include <QtGui/QImageWriter>
 #include <QtGui/QPainter>
@@ -28,13 +29,15 @@ namespace {
 // lib_ui's set format (ui/emoji_config.cpp): 72 px cells, 32 per row,
 // 16 rows per sheet, config.json {"id", "version": 8}, sheets
 // emoji_1.webp…, and a "current" file naming the selected set.
-constexpr auto kSetId = 1;
+// lib_ui keys its scaled sprite cache by set ID.
+constexpr auto kSetId = 2;
 constexpr auto kSetVersion = 8;
 constexpr auto kCell = 72;
 constexpr auto kPerRow = 32;
 constexpr auto kRowsPerSheet = 16;
 // Bump to regenerate existing sets (e.g. after changing the rendering).
-constexpr auto kGeneratorVersion = 1;
+constexpr auto kGeneratorVersion = 2;
+constexpr auto kCellPadding = 4;
 constexpr auto kGenerateTimeoutMs = 120 * 1000;
 // 100 = lossless in Qt's WebP plugin, several times slower to encode; the
 // sheets are downscaled to 18-24 px before display, so lossy is invisible.
@@ -165,11 +168,20 @@ int Generate(const QString &folder) {
 		p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
 		p.setFont(font);
 		p.setPen(Qt::black); // Only for glyphs the font has no color for.
+		const auto metrics = QFontMetricsF(font);
+		const auto available = kCell - 2 * kCellPadding;
 		for (const auto emoji : byCell.at({ strip.sheet, strip.row })) {
-			p.drawText(
-				QRect(emoji->column() * kCell, 0, kCell, kCell),
-				Qt::AlignCenter,
-				emoji->text());
+			const auto text = emoji->text();
+			const auto bounds = metrics.boundingRect(text);
+			const auto width = std::max(bounds.width(), metrics.horizontalAdvance(text));
+			const auto scale = std::min({ 1., available / std::max(width, 1.), available / std::max(bounds.height(), 1.) });
+			const auto cell = QRectF(emoji->column() * kCell, 0, kCell, kCell);
+			p.save();
+			p.setClipRect(cell.adjusted(1, 1, -1, -1));
+			p.translate(cell.center());
+			p.scale(scale, scale);
+			p.drawText(-bounds.center(), text);
+			p.restore();
 		}
 	});
 	const auto rendered = timer.elapsed();

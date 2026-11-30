@@ -128,6 +128,11 @@ Inner::Inner(QWidget *parent, bool group)
 		}
 	}, lifetime());
 	_autoScrollTimer.setInterval(16);
+	_highlightTimer.setSingleShot(true);
+	connect(&_highlightTimer, &QTimer::timeout, [=] {
+		_highlighted.clear();
+		update();
+	});
 	connect(&_autoScrollTimer, &QTimer::timeout, [=] { autoScrollTick(); });
 	_appearAnimation.init([=](crl::time now) {
 		std::erase_if(_appearing, [&](const auto &pair) {
@@ -373,6 +378,10 @@ void Inner::setMediaLoader(Fn<QByteArray(const QString &id)> loader) {
 	_mediaLoader = std::move(loader);
 }
 
+void Inner::setPhotoStreamLoader(Fn<std::unique_ptr<QIODevice>(const QString &id)> loader) {
+	_photoStreamLoader = std::move(loader);
+}
+
 void Inner::setPlayback(const QString &id, double progress, bool playing) {
 	const auto changed = (_playingId != id);
 	const auto old = _playingId;
@@ -503,20 +512,30 @@ void Inner::prepend(std::vector<Bridge::Message> messages) {
 	update();
 }
 
-void Inner::upsert(std::vector<Bridge::Message> messages) {
+void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
 	for (auto &m : messages) {
 		const auto i = ranges::find(_items, m.id, [](const Item &item) {
 			return item.message.id;
 		});
 		if (i != end(_items)) {
-			*i = makeItem(std::move(m));
+			auto item = makeItem(std::move(m));
+			const auto &oldMedia = i->message.media;
+			const auto &newMedia = item.message.media;
+			if (oldMedia && newMedia && oldMedia->cached && newMedia->cached
+				&& oldMedia->kind == newMedia->kind && oldMedia->size == newMedia->size
+				&& oldMedia->width == newMedia->width && oldMedia->height == newMedia->height) {
+				item.full = std::move(i->full);
+				item.previewSize = i->previewSize;
+				item.previewDpr = i->previewDpr;
+			}
+			*i = std::move(item);
 			continue;
 		}
 		const auto key = std::make_pair(m.ts, m.seq);
 		const auto where = ranges::upper_bound(_items, key, std::less<>(), [](const Item &item) {
 			return std::make_pair(item.message.ts, item.message.seq);
 		});
-		if (where == end(_items) && !_items.empty()) {
+		if (animate && !anim::Disabled() && where == end(_items) && !_items.empty()) {
 			// A new message at the bottom (not history loading in).
 			_appearing[m.id] = crl::now();
 			if (!_appearAnimation.animating()) {
@@ -569,10 +588,42 @@ std::optional<int> Inner::bubbleTop(const QString &id) const {
 	return shown.top + shown.bubbleTop;
 }
 
+const Bridge::Message *Inner::messageAtViewportTop(int y) const {
+	auto i = ranges::upper_bound(_items, y, std::less<>(), [](const Item &item) {
+		return item.top + item.height;
+	});
+	while (i != end(_items) && (i->albumHidden || i->height == 0)) {
+		++i;
+	}
+	return (i != end(_items)) ? &i->message : nullptr;
+}
+
+std::optional<int> Inner::nearestBubbleTop(Bridge::Anchor anchor) const {
+	if (_items.empty()) {
+		return std::nullopt;
+	}
+	const auto i = ranges::lower_bound(
+		_items,
+		std::make_pair(anchor.ts, anchor.seq),
+		std::less<>(),
+		[](const Item &item) { return std::make_pair(item.message.ts, item.message.seq); });
+	return bubbleTop((i != end(_items) ? *i : _items.back()).message.id);
+}
+
 void Inner::highlight(const QString &id) {
-	_highlighted = id;
 	// tdesktop: the found message glows, then fades back.
 	_highlightAnimation.stop();
+	_highlightTimer.stop();
+	const auto item = ranges::find(_items, id, [](const Item &item) { return item.message.id; });
+	if (item == end(_items)) {
+		return;
+	}
+	_highlighted = item->albumHidden ? _items[item->albumLeader].message.id : id;
+	if (anim::Disabled()) {
+		_highlightTimer.start(kHighlightDuration);
+		update();
+		return;
+	}
 	_highlightAnimation.start([=] {
 		if (!_highlightAnimation.animating()) {
 			_highlighted.clear();
@@ -1049,7 +1100,7 @@ void Inner::paintEvent(QPaintEvent *e) {
 
 double Inner::appearProgress(const QString &id) const {
 	const auto i = _appearing.find(id);
-	if (i == _appearing.end()) {
+	if (anim::Disabled() || i == _appearing.end()) {
 		return 1.;
 	}
 	const auto t = std::clamp((crl::now() - i->second) / double(kAppearDuration), 0., 1.);
@@ -1239,7 +1290,7 @@ void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 	}
 }
 
-void Inner::paintItem(QPainter &p, const Item &item) const {
+void Inner::paintItem(QPainter &p, const Item &item) {
 	const auto out = item.message.fromMe;
 	const auto &padding = st::msgPadding;
 	const auto rect = bubbleRect(item);
@@ -1262,8 +1313,11 @@ void Inner::paintItem(QPainter &p, const Item &item) const {
 		if (item.message.id != _highlighted) {
 			return 0.;
 		}
+		if (_highlightTimer.isActive()) {
+			return 1.;
+		}
 		// Up quickly, hold, then down.
-		const auto t = _highlightAnimation.value(1.);
+		const auto t = _highlightAnimation.value(0.);
 		return (t < 0.12) ? (t / 0.12) : (t > 0.55) ? std::max((1. - t) / 0.45, 0.) : 1.;
 	}();
 	const auto bubbleless = item.sticker && item.text.isEmpty() && !item.message.reply;
@@ -1490,7 +1544,7 @@ void Inner::requestDownload(const Item &item) const {
 	}
 }
 
-void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble, const QPainterPath &clip) const {
+void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble, const QPainterPath &clip) {
 	if (item.album.size() > 1) {
 		// The grid, clipped to one outline; square cells inside.
 		const auto outer = item.mediaRect.translated(bubble.topLeft());
@@ -1501,8 +1555,12 @@ void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble, const QPaint
 		auto square = QPainterPath();
 		p.save();
 		p.setClipPath(path);
+		const auto viewport = QRect(0, -y(), width(), parentWidget()->height());
 		for (auto k = 0; k != int(item.albumRects.size()); ++k) {
 			const auto cell = item.albumRects[k].translated(bubble.topLeft());
+			if (!cell.intersects(viewport)) {
+				continue;
+			}
 			square = QPainterPath();
 			square.addRect(cell);
 			paintVisual(p, _items[item.album[k]], cell, &square);
@@ -1579,34 +1637,42 @@ void Inner::stickerTick() {
 	}
 }
 
-void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainterPath *clip) const {
+void Inner::requestPhotoPreview(const Item &item, QSize target, qreal dpr) {
+	if (!_photoStreamLoader || _photoPreviewPending || target.isEmpty()
+		|| (item.previewSize == target && item.previewDpr == dpr)) {
+		return;
+	}
+	item.previewSize = target;
+	item.previewDpr = dpr;
+	_photoPreviewPending = true;
+	const auto id = item.message.id;
+	const auto sticker = item.sticker;
+	QTimer::singleShot(0, this, [=] {
+		Ui::Telezap::ReadMediaPreview(this, _photoStreamLoader(id), target, sticker,
+			[=](QImage decoded) {
+				_photoPreviewPending = false;
+				const auto i = ranges::find(_items, id, [](const Item &item) { return item.message.id; });
+				if (i != end(_items) && i->previewSize == target && i->previewDpr == dpr && !decoded.isNull()) {
+					i->full = QPixmap::fromImage(decoded);
+					i->full.setDevicePixelRatio(dpr);
+				}
+				update();
+			});
+	});
+}
+
+void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainterPath *clip) {
+	if (rect.isEmpty()) {
+		return;
+	}
 	const auto &media = *item.message.media;
 	if (item.sticker && paintStickerFrame(p, item, rect)) {
 		return;
 	}
-	const auto auto_download = Window::AutoDownload::Allowed(media.kind, media.size, _group);
-	if (media.cached && item.full.isNull() && !item.fullTried && _mediaLoader) {
-		item.fullTried = true;
-		auto image = QImage();
-		image.loadFromData(_mediaLoader(item.message.id));
-		if (!image.isNull()) {
-			const auto ratio = devicePixelRatioF();
-			const auto target = rect.size() * ratio;
-			image = item.sticker
-				? image.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-				: image.scaled(target, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-			if (!item.sticker) {
-				// Center-crop to the box.
-				image = image.copy(
-					(image.width() - target.width()) / 2,
-					(image.height() - target.height()) / 2,
-					target.width(),
-					target.height());
-			}
-			item.full = QPixmap::fromImage(std::move(image));
-			item.full.setDevicePixelRatio(ratio);
-		}
-	} else if (!media.cached && auto_download) {
+	if (media.cached && (media.kind == Bridge::Kind::Image || item.sticker)) {
+		const auto dpr = devicePixelRatioF();
+		requestPhotoPreview(item, rect.size() * dpr, dpr);
+	} else if (!media.cached && Window::AutoDownload::Allowed(media.kind, media.size, _group)) {
 		requestDownload(item);
 	}
 
@@ -1622,18 +1688,16 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 		p.setClipPath(path, Qt::IntersectClip);
 	}
 	if (!item.full.isNull()) {
-		const auto size = item.full.size() / item.full.devicePixelRatio();
-		p.drawPixmap(
-			rect.x() + (rect.width() - size.width()) / 2,
-			rect.y() + (rect.height() - size.height()) / 2,
-			item.full);
+		if (item.sticker) {
+			const auto size = item.full.deviceIndependentSize().toSize().scaled(rect.size(), Qt::KeepAspectRatio);
+			p.drawPixmap(QRect(rect.topLeft() + QPoint((rect.width() - size.width()) / 2,
+				(rect.height() - size.height()) / 2), size), item.full, item.full.rect());
+		} else {
+			p.drawPixmap(rect, item.full, item.full.rect());
+		}
 	} else if (!item.thumbnail.isNull()) {
-		// The tiny embedded preview, stretched: reads as a blur until the
-		// real image arrives (tdesktop blurs it properly).
-		p.drawImage(rect, item.thumbnail.scaled(
-			rect.size(),
-			Qt::KeepAspectRatioByExpanding,
-			Qt::SmoothTransformation));
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(rect, item.thumbnail, Ui::Telezap::CoverSourceRect(item.thumbnail.size(), rect.size()));
 	} else if (!item.sticker) {
 		p.fillRect(rect, item.message.fromMe ? st::msgOutBgSelected : st::msgInBgSelected);
 	}
@@ -2177,8 +2241,11 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		}
 	}
 	if (!item.text.isEmpty()) {
-		const auto state = item.text.getState(local - item.textPosition, item.contentWidth);
+		auto request = Ui::Text::StateRequest();
+		request.flags |= Ui::Text::StateRequest::Flag::LookupSymbol;
+		const auto state = item.text.getState(local - item.textPosition, item.contentWidth, request);
 		result.link = state.link;
+		result.text = state.uponSymbol;
 	}
 	if (item.webPageRect.contains(local) && item.message.preview) {
 		result.link = std::make_shared<UrlClickHandler>(QUrl::fromUserInput(item.message.preview->url).toString(), false);
@@ -2277,6 +2344,8 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 	const auto target = targetAt(e->pos());
 	setCursor((target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0 || target.sound)
 		? style::cur_pointer
+		: (target.text && _selected.empty())
+		? style::cur_text
 		: style::cur_default);
 	const auto overButton = (target.button >= 0)
 		? std::make_pair(_items[target.item].message.id, target.button)

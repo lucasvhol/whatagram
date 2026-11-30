@@ -8,6 +8,8 @@
 #include "window/group_boxes.h"
 
 #include <QtGui/QImage>
+#include <deque>
+#include <set>
 
 namespace Window {
 
@@ -40,12 +42,16 @@ private:
 		QString title;
 		QString subtitle;
 		QImage thumb;
+		QImage preview;
+		int previewSize = 0;
 		bool video = false;
 		std::optional<Bridge::Message> message;
 	};
 	int layoutContent(int left, int top, int width) override;
 	void paintContent(QPainter &p, QRect panel) override;
 	void loadMore();
+	void refreshItems();
+	void requestPreview(Item &item, int side);
 	[[nodiscard]] bool grid() const;
 	[[nodiscard]] int rowHeight() const;
 	[[nodiscard]] int perRow() const;
@@ -60,6 +66,10 @@ private:
 	const SharedKind _kind;
 	std::vector<Item> _items;
 	bool _exhausted = false;
+	int _nextOffset = 0;
+	bool _previewPending = false;
+	std::deque<QString> _previewOrder;
+	std::set<QString> _requestedDownloads;
 	object_ptr<Ui::RoundButton> _done;
 	int _listTop = 0;
 	int _scroll = 0;

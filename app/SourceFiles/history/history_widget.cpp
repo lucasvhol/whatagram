@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QtCore/QRegularExpression>
+#include <QtCore/QScopedValueRollback>
 #include <QtWidgets/QTextEdit>
 #include "history/history_widget.h"
 #include "history/schedule_box.h"
@@ -90,8 +91,6 @@ QString LastSeenText(int64_t lastSeen) {
 // within about 2 days (the server has the final word).
 constexpr auto kEditWindow = 15 * 60;
 constexpr auto kRevokeWindow = 2 * 24 * 3600;
-// Pages loaded while looking for a quoted message above the loaded ones.
-constexpr auto kJumpPages = 10;
 
 const auto kQuickReactions = std::array{
 	u"\U0001F44D"_q, // thumbs up
@@ -513,6 +512,10 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		update();
 	});
 	updateSendButton();
+	// A fixed-height, emoji-only line can paint below its reported bounds.
+	// Keep the padding inside the document so the viewport can show it.
+	_field->setDocumentMargin(st::historyComposeDocumentMargin);
+	_field->document()->clearUndoRedoStacks();
 	setAcceptDrops(true);
 	// Ctrl+V of an image or of copied files opens the send box (tdesktop).
 	_field->setMimeDataHook([=](not_null<const QMimeData*> data, Ui::InputField::MimeAction action) {
@@ -766,8 +769,12 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 		const auto info = _core->chat(_chat);
 		const auto ephemeral = info ? info->ephemeral : 0;
-		if (_ephemeral != ephemeral) {
+		const auto verified = info && info->verified;
+		const auto title = info && !info->title.isEmpty() ? info->title : _title;
+		if (_ephemeral != ephemeral || _verified != verified || _title != title) {
 			_ephemeral = ephemeral;
+			_verified = verified;
+			_title = title;
 			repaintTopBar();
 		}
 	}, lifetime());
@@ -803,15 +810,14 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_toDown->setClickedCallback([=] { toDownClicked(); });
 	_toMention->hide();
 	_phoneHistoryTimer.setSingleShot(true);
-	_phoneHistoryTimer.setInterval(8000);
+	_phoneHistoryTimer.setInterval(20000);
 	connect(&_phoneHistoryTimer, &QTimer::timeout, [=] {
 		if (_chat.isEmpty() || !_askedPhone) {
 			return;
 		}
-		// WhatsApp keeps older messages on the phone: it must be online.
 		Ui::Toast::Show(
 			window(),
-			u"Older messages are on your phone. Open WhatsApp on it, keep it connected, then scroll up again."_q);
+			u"No older messages arrived. Keep WhatsApp open on your phone and try again."_q);
 		_askedPhone = false; // scrolling up asks again
 	});
 	_toMention->setClickedCallback([=] {
@@ -842,10 +848,23 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			repaintTopBar();
 		}
 	}, lifetime());
+	_scroll->setCustomWheelProcess([=](not_null<QWheelEvent*> event) {
+		_scrollAnimation.stop();
+		const auto delta = event->pixelDelta().isNull() ? event->angleDelta() : event->pixelDelta();
+		if (delta.y() > std::abs(delta.x()) && _scroll->scrollTop() <= 0) {
+			checkLoadOlder();
+		}
+		return false;
+	});
+	_scroll->installEventFilter(this);
 	_scroll->scrolls() | rpl::on_next([=] {
 		if (_inner) {
 			_inner->update(); // keep the wallpaper fixed
 		}
+		if (_adjustingHistory) {
+			return;
+		}
+		_scrollAnimation.stop();
 		updateFloatingDate();
 		checkLoadOlder();
 		checkLoadNewer();
@@ -1060,6 +1079,47 @@ void Widget::chooseMention(int index) {
 }
 
 bool Widget::eventFilter(QObject *o, QEvent *e) {
+	if (o == _field->rawTextEdit() && e->type() == QEvent::InputMethod) {
+		const auto ime = static_cast<QInputMethodEvent*>(e);
+		const auto &text = ime->commitString();
+		const auto hasReplacement = ime->replacementStart() || ime->replacementLength();
+		if (hasReplacement && Ui::Emoji::Find(text)) {
+			// The toolkit routes emoji commits through paste, losing the IME's
+			// replacement range. Finish preedit and restore that range first.
+			const auto edit = _field->rawTextEdit();
+			QInputMethodEvent clear;
+			QCoreApplication::sendEvent(edit, &clear);
+			auto cursor = edit->textCursor();
+			cursor.beginEditBlock();
+			cursor.removeSelectedText();
+			const auto limit = edit->document()->characterCount() - 1;
+			const auto replacement = int64_t(cursor.position()) + ime->replacementStart();
+			const auto start = std::clamp<int64_t>(replacement, 0, limit);
+			const auto end = std::clamp<int64_t>(replacement + ime->replacementLength(), start, limit);
+			cursor.setPosition(int(start));
+			cursor.setPosition(int(end), QTextCursor::KeepAnchor);
+			edit->setTextCursor(cursor);
+			edit->insertPlainText(text);
+			cursor.endEditBlock();
+			if (!ime->preeditString().isEmpty() || !ime->attributes().isEmpty()) {
+				QInputMethodEvent continuation(ime->preeditString(), ime->attributes());
+				QCoreApplication::sendEvent(edit, &continuation);
+			}
+			ime->accept();
+			return true;
+		}
+	}
+	if (o == _scroll.data()) {
+		if (e->type() == QEvent::KeyPress) {
+			_scrollAnimation.stop();
+			const auto key = static_cast<QKeyEvent*>(e);
+			if (key->modifiers() == Qt::NoModifier && _scroll->scrollTop() <= 0
+				&& (key->key() == Qt::Key_Up || key->key() == Qt::Key_PageUp)) {
+				checkLoadOlder();
+			}
+		}
+		return RpWidget::eventFilter(o, e);
+	}
 	if (e->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(e)->matches(QKeySequence::Find)) {
 		showSearch();
 		return true;
@@ -1067,7 +1127,7 @@ bool Widget::eventFilter(QObject *o, QEvent *e) {
 	// Ctrl+C copies text selected in a message when the field has none.
 	if (e->type() == QEvent::KeyPress
 		&& static_cast<QKeyEvent*>(e)->matches(QKeySequence::Copy)
-		&& _inner->hasTextSelection()
+		&& _inner && _inner->hasTextSelection()
 		&& !_field->rawTextEdit()->textCursor().hasSelection()) {
 		TextUtilities::SetClipboardText(_inner->selectedText());
 		return true;
@@ -1229,7 +1289,9 @@ void Widget::updateToDown() {
 void Widget::toDownClicked() {
 	if (_hasNewer) {
 		// We show an older part of the chat: load the newest page.
+		const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 		_hasNewer = false;
+		_storeExhausted = false;
 		_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, kPage));
 	}
 	_toDownUnread = 0;
@@ -1306,6 +1368,7 @@ void Widget::setupInner() {
 		_phoneRequests.fire_copy(digits);
 	}, _inner->lifetime());
 	_inner->autoScrollRequests() | rpl::on_next([=](int delta) {
+		_scrollAnimation.stop();
 		_scroll->scrollToY(_scroll->scrollTop() + delta);
 	}, _inner->lifetime());
 	_inner->reactionClicks() | rpl::on_next([=](ReactionClick click) {
@@ -1375,6 +1438,9 @@ void Widget::setupInner() {
 	});
 	_inner->setMediaLoader([=](const QString &id) {
 		return _core->mediaBytes(_chat, id);
+	});
+	_inner->setPhotoStreamLoader([=](const QString &id) {
+		return _core->openMediaStream(_chat, id);
 	});
 	_inner->downloadRequests() | rpl::on_next([=](QString id) {
 		_core->downloadMedia(_chat, id);
@@ -2368,10 +2434,6 @@ void Widget::updatePlayback() {
 	}
 }
 
-void Widget::showMessage(const QString &id) {
-	jumpToMessage(id);
-}
-
 void Widget::showSearch() {
 	if (_chat.isEmpty()) {
 		return;
@@ -2400,22 +2462,16 @@ void Widget::hideSearch() {
 	}
 }
 
-void Widget::loadAround(const QString &id) {
-	const auto rows = _core->messagesById(_chat, { id });
-	if (rows.empty()) {
-		return;
-	}
-	const auto anchor = Bridge::Anchor{ rows.front().ts, rows.front().seq };
-	const auto half = kPage / 2;
+std::vector<Bridge::Message> Widget::historyAround(Bridge::Anchor anchor, int before, int after) {
 	// messagesBefore is exclusive: seq + 1 includes the message itself.
-	auto messages = _core->messagesBefore(_chat, Bridge::Anchor{ anchor.ts, anchor.seq + 1 }, half);
-	auto after = _core->messagesAfter(_chat, anchor, half);
-	_hasNewer = (int(after.size()) == half);
-	for (auto &m : after) {
-		messages.push_back(std::move(m));
+	auto messages = _core->messagesBefore(_chat, Bridge::Anchor{ anchor.ts, anchor.seq + 1 }, before + 1);
+	auto newer = _core->messagesAfter(_chat, anchor, after + 1);
+	_hasNewer = (int(newer.size()) > after);
+	if (_hasNewer) {
+		newer.pop_back();
 	}
-	_storeExhausted = false;
-	_inner->setMessages(std::move(messages));
+	messages.insert(end(messages), std::make_move_iterator(begin(newer)), std::make_move_iterator(end(newer)));
+	return messages;
 }
 
 void Widget::checkLoadNewer() {
@@ -2429,32 +2485,45 @@ void Widget::checkLoadNewer() {
 	if (!last) {
 		return;
 	}
-	const auto newer = _core->messagesAfter(_chat, *last, kPage);
-	_hasNewer = (int(newer.size()) == kPage);
+	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+	const auto position = readingPosition();
+	auto newer = _core->messagesAfter(_chat, *last, kPage + 1);
+	_hasNewer = (int(newer.size()) > kPage);
+	if (_hasNewer) {
+		newer.pop_back();
+	}
 	if (!newer.empty()) {
-		_inner->upsert(newer);
+		_inner->upsert(std::move(newer), false);
+		if (position) {
+			restoreReadingPosition(*position);
+		}
 	}
 }
 
 void Widget::jumpToMessage(const QString &id) {
-	// Load older pages until the quoted message is there (bounded).
-	for (auto i = 0; !_inner->bubbleTop(id) && i != kJumpPages; ++i) {
-		const auto older = _core->messagesBefore(_chat, _inner->firstAnchor(), kPage);
-		if (older.empty()) {
-			break;
-		}
-		const auto before = _inner->height();
-		const auto top = _scroll->scrollTop();
-		_inner->prepend(std::move(older));
-		_scroll->scrollToY(top + (_inner->height() - before));
+	if (!_inner || id.isEmpty()) {
+		return;
 	}
+	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+	_scrollAnimation.stop();
 	if (!_inner->bubbleTop(id)) {
-		// Deep in history: show the page around it instead.
-		loadAround(id);
+		const auto rows = _core->messagesById(_chat, { id });
+		if (!rows.empty()) {
+			_storeExhausted = false;
+			_inner->setMessages(historyAround({ rows.front().ts, rows.front().seq }, kPage / 2, kPage / 2));
+			if (const auto top = _inner->bubbleTop(id)) {
+				_scroll->scrollToY(std::max(*top - _scroll->height() / 3, 0));
+				_inner->highlight(id);
+				updateToDown();
+				return;
+			}
+		}
 	}
 	if (const auto top = _inner->bubbleTop(id)) {
-		animatedScrollTo(std::max(*top - _scroll->height() / 3, 0));
+		animatedScrollTo(std::max(*top - _scroll->height() / 3, 0), id);
 		_inner->highlight(id);
+	} else {
+		Ui::Toast::Show(window(), u"This message is unavailable."_q);
 	}
 }
 
@@ -2505,9 +2574,8 @@ void Widget::setupEmojiPanel() {
 			_emojiDropdown->hideAnimated();
 			return;
 		}
-		auto cursor = _field->textCursor();
-		Ui::InsertEmojiAtCursor(cursor, emoji);
-		_field->setTextCursor(cursor);
+		_field->rawTextEdit()->insertPlainText(emoji->text());
+		_field->setFocus();
 		RememberEmoji(emoji);
 	}, lifetime());
 
@@ -2592,7 +2660,23 @@ void Widget::loadDraft() {
 	_draftTimer.stop(); // loading is not typing
 }
 
-void Widget::showChat(const QString &chat, const QString &title, bool group) {
+void Widget::showChat(const QString &chat, const QString &title, bool group, const QString &messageId) {
+	if (!chat.isEmpty() && chat == _chat && _inner) {
+		jumpToMessage(messageId);
+		_field->setFocus();
+		markReadIfVisible();
+		return;
+	}
+	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+	_scrollAnimation.stop();
+	_phoneHistoryTimer.stop();
+	if (!_chat.isEmpty()) {
+		if (const auto position = readingPosition(); position && !chat.isEmpty()) {
+			_readingPositions[_chat] = *position;
+		} else {
+			_readingPositions.erase(_chat);
+		}
+	}
 	// Keep what was typed in the chat we leave; start the next one clean.
 	saveDraft();
 	if (_composing && !_chat.isEmpty()) {
@@ -2618,6 +2702,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	_mentionList->hide();
 	_ephemeral = [&] {
 		const auto info = _core->chat(chat);
+		_verified = info && info->verified;
 		return info ? info->ephemeral : 0;
 	}();
 	updatePresenceText();
@@ -2651,39 +2736,39 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 	updateControlsGeometry();
 	updatePlayback();
 	updateSelectionBar();
-	// tdesktop: open at the first unread message, under an "Unread
-	// messages" bar (bounded: very long backlogs open near the end).
 	const auto unread = [&] {
 		const auto info = _core->chat(chat);
 		return info ? int(std::min<int64_t>(info->unread, 300)) : 0;
 	}();
-	_inner->setMessages(_core->messagesBefore(chat, std::nullopt, std::max(kPage, unread + 20)));
+	auto saved = _readingPositions.find(chat);
+	const auto target = messageId.isEmpty()
+		? std::vector<Bridge::Message>()
+		: _core->messagesById(chat, { messageId });
+	const auto position = !target.empty()
+		? std::optional{ Bridge::Anchor{ target.front().ts, target.front().seq } }
+		: (saved != end(_readingPositions)) ? std::optional{ saved->second.anchor } : std::nullopt;
+	auto rows = position
+		? historyAround(*position, kPage / 2, kPage / 2)
+		: _core->messagesBefore(chat, std::nullopt, std::max(kPage, unread + 20));
 	auto firstUnread = QString();
-	if (unread > 0) {
+	_unreadMentions.clear();
+	if (unread > 0 && !_hasNewer) {
 		auto left = unread;
-		const auto rows = _core->messagesBefore(chat, std::nullopt, std::max(kPage, unread + 20));
 		for (auto i = rows.rbegin(); i != rows.rend() && left > 0; ++i) {
 			if (!i->fromMe) {
 				firstUnread = i->id;
 				--left;
-			}
-		}
-	}
-	_inner->setUnreadBar(firstUnread);
-	_unreadMentions.clear();
-	if (unread > 0 && group) {
-		// tdesktop's unread mentions: @us or replies to us among the unread.
-		auto left = unread;
-		const auto rows = _core->messagesBefore(chat, std::nullopt, std::max(kPage, unread + 20));
-		for (auto i = rows.rbegin(); i != rows.rend() && left > 0; ++i) {
-			if (!i->fromMe) {
-				--left;
-				if (_core->mentionsMe(chat, i->id)) {
-					_unreadMentions.insert(_unreadMentions.begin(), i->id);
+				if (group && _core->mentionsMe(chat, i->id)) {
+					_unreadMentions.push_back(i->id);
 				}
 			}
 		}
+		std::reverse(begin(_unreadMentions), end(_unreadMentions));
 	}
+	if (!firstUnread.isEmpty()) {
+		_inner->setUnreadBar(firstUnread);
+	}
+	_inner->setMessages(std::move(rows));
 	_field->clear();
 	loadDraft();
 	if (const auto reply = std::exchange(_privateReply, std::nullopt)) {
@@ -2697,20 +2782,60 @@ void Widget::showChat(const QString &chat, const QString &title, bool group) {
 		}
 	}
 	show();
-	if (const auto top = firstUnread.isEmpty() ? std::nullopt : _inner->bubbleTop(firstUnread)) {
+	updateSendButton(); // mic when the field is empty
+	updateRestriction();
+	const auto targetTop = messageId.isEmpty() ? std::nullopt : _inner->bubbleTop(messageId);
+	const auto unreadTop = firstUnread.isEmpty() ? std::nullopt : _inner->bubbleTop(firstUnread);
+	if (targetTop) {
+		_scroll->scrollToY(std::max(*targetTop - _scroll->height() / 3, 0));
+		_inner->highlight(messageId);
+	} else if (saved != end(_readingPositions) && restoreReadingPosition(saved->second)) {
+		// The saved position takes precedence over the unread bar.
+	} else if (const auto top = unreadTop) {
 		_scroll->scrollToY(std::max(*top - st::historyUnreadBarHeight - st::historyUnreadBarMargin - 8, 0));
 	} else {
 		scrollToBottom();
 	}
 	_field->setFocus();
 	_core->markRead(chat);
-	updateSendButton(); // mic when the field is empty
-	updateRestriction();
+	updateToDown();
+	if (!messageId.isEmpty() && !targetTop) {
+		Ui::Toast::Show(window(), u"This message is unavailable."_q);
+	}
 	update();
 }
 
 bool Widget::atBottom() const {
 	return _scroll->scrollTop() >= _scroll->scrollTopMax() - 4;
+}
+
+bool Widget::atLiveBottom() const {
+	return !_hasNewer && atBottom();
+}
+
+std::optional<Widget::ReadingPosition> Widget::readingPosition() const {
+	if (!_inner || atLiveBottom()) {
+		return std::nullopt;
+	}
+	const auto scrollTop = _scroll->scrollTop();
+	if (const auto message = _inner->messageAtViewportTop(scrollTop)) {
+		if (const auto top = _inner->bubbleTop(message->id)) {
+			return ReadingPosition{ message->id, { message->ts, message->seq }, *top - scrollTop };
+		}
+	}
+	return std::nullopt;
+}
+
+bool Widget::restoreReadingPosition(const ReadingPosition &position) {
+	auto top = _inner->bubbleTop(position.id);
+	if (!top) {
+		top = _inner->nearestBubbleTop(position.anchor);
+	}
+	if (!top) {
+		return false;
+	}
+	_scroll->scrollToY(std::clamp(*top - position.offset, 0, _scroll->scrollTopMax()));
+	return true;
 }
 
 void Widget::updateFloatingDate() {
@@ -2750,27 +2875,39 @@ void Widget::updateFloatingDate() {
 	_floatingDateHide.start(1200);
 }
 
-void Widget::animatedScrollTo(int top) {
+void Widget::animatedScrollTo(int top, const QString &messageId) {
 	_scrollAnimation.stop();
+	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 	top = std::clamp(top, 0, _scroll->scrollTopMax());
 	auto from = _scroll->scrollTop();
+	if (from == top || anim::Disabled()) {
+		_scroll->scrollToY(top);
+		updateToDown();
+		return;
+	}
 	// Far away: start a screen short of it (tdesktop does the same).
 	const auto screen = _scroll->height();
 	if (std::abs(top - from) > 2 * screen) {
 		from = (top > from) ? (top - screen) : (top + screen);
 		_scroll->scrollToY(from);
 	}
-	_scrollFrom = from;
-	_scrollTo = top;
 	_scrollAnimation.start([=] {
+		const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+		const auto target = (_inner && !messageId.isEmpty()) ? _inner->bubbleTop(messageId) : std::nullopt;
+		const auto to = target
+			? std::clamp(*target - _scroll->height() / 3, 0, _scroll->scrollTopMax())
+			: top;
 		const auto value = _scrollAnimation.value(1.);
-		_scroll->scrollToY(int(std::round(_scrollFrom + (_scrollTo - _scrollFrom) * value)));
+		_scroll->scrollToY(int(std::round(from + (to - from) * value)));
+		updateToDown();
 	}, 0., 1., 260, anim::easeOutCubic);
 }
 
 void Widget::scrollToBottom() {
+	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 	_scrollAnimation.stop();
 	_scroll->scrollToY(_scroll->scrollTopMax());
+	updateToDown();
 }
 
 void Widget::checkLoadOlder() {
@@ -2778,47 +2915,69 @@ void Widget::checkLoadOlder() {
 		return;
 	}
 	if (_storeExhausted) {
-		// Nothing older stored here: ask the phone once per chat; its answer
-		// arrives as a history sync and reloads the chat.
-		if (!_askedPhone && !_inner->empty()) {
-			_askedPhone = true;
-			_core->loadOlder(_chat);
-			_phoneHistoryTimer.start();
-		}
+		requestOlderFromPhone(false);
 		return;
 	}
-	_loadingOlder = true;
+	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+	const auto loading = QScopedValueRollback(_loadingOlder, true);
+	const auto position = readingPosition();
 	const auto older = _core->messagesBefore(_chat, _inner->firstAnchor(), kPage);
 	if (older.empty()) {
 		_storeExhausted = true;
+		if (_scroll->scrollTop() <= 0) {
+			requestOlderFromPhone(false);
+		}
 	} else {
-		const auto before = _inner->height();
-		const auto top = _scroll->scrollTop();
 		_inner->prepend(std::move(older));
-		_scroll->scrollToY(top + (_inner->height() - before));
+		if (position) {
+			restoreReadingPosition(*position);
+		} else {
+			scrollToBottom();
+		}
 	}
-	_loadingOlder = false;
+}
+
+void Widget::requestOlderFromPhone(bool announce) {
+	if (_askedPhone || _chat.isEmpty() || !_inner) {
+		return;
+	}
+	if (_inner->empty()) {
+		if (announce) {
+			Ui::Toast::Show(window(), u"This chat needs a synced message before it can request older history."_q);
+		}
+		return;
+	}
+	_askedPhone = true;
+	_phoneHistoryTimer.start();
+	_core->loadOlder(_chat);
+	if (announce) {
+		Ui::Toast::Show(window(), u"Requesting older messages from your phone…"_q);
+	}
 }
 
 void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 	if (update.chat != _chat || !_inner) {
 		return;
 	}
-	const auto wasAtBottom = atBottom();
+	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+	const auto wasAtBottom = atLiveBottom();
+	const auto position = readingPosition();
 	if (update.ids.isEmpty()) {
-		_hasNewer = false;
 		// History arrived (sync or phone answer): reload what we show,
-		// extended to anything older that now exists.
+		// with room for newly available history around the viewport.
 		const auto count = std::max(_inner->itemCount(), kPage);
 		_storeExhausted = false;
 		_askedPhone = false;
 		_phoneHistoryTimer.stop(); // the phone answered
-		const auto bottomOffset = _scroll->scrollTopMax() - _scroll->scrollTop();
-		_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, count + kPage));
-		_scroll->scrollToY(_scroll->scrollTopMax() - bottomOffset);
+		if (position) {
+			_inner->setMessages(historyAround(position->anchor, count / 2 + kPage, count / 2));
+		} else {
+			_hasNewer = false;
+			_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, count + kPage));
+		}
 	} else {
 		auto rows = _core->messagesById(_chat, update.ids);
-		if (!wasAtBottom || _hasNewer) {
+		if (!wasAtBottom) {
 			for (const auto &row : rows) {
 				if (!row.fromMe && !_inner->find(row.id)) {
 					++_toDownUnread;
@@ -2840,8 +2999,18 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 				_inner->setProgress(row.id, -1, 0);
 			}
 		}
-		_inner->upsert(std::move(rows));
-		_inner->remove(missing);
+		if (const auto last = _hasNewer ? _inner->lastAnchor() : std::nullopt) {
+			// Leave the gap after a historical page to normal pagination.
+			std::erase_if(rows, [&](const Bridge::Message &row) {
+				return std::tie(row.ts, row.seq) > std::tie(last->ts, last->seq);
+			});
+		}
+		if (!rows.empty()) {
+			_inner->upsert(std::move(rows));
+		}
+		if (!missing.isEmpty()) {
+			_inner->remove(missing);
+		}
 		if (!_soundPending.isEmpty() && update.ids.contains(_soundPending)) {
 			const auto message = _inner->find(_soundPending);
 			if (message && message->soundCached) {
@@ -2864,10 +3033,12 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 			}
 		}
 	}
+	refreshPins();
 	if (wasAtBottom) {
 		scrollToBottom();
+	} else if (position) {
+		restoreReadingPosition(*position);
 	}
-	refreshPins();
 	updateToDown();
 	markReadIfVisible();
 }
@@ -3123,17 +3294,22 @@ void Widget::updateControlsGeometry() {
 	_playerBar->setGeometry(0, st::historyTopBarHeight, width(), st::playerBarHeight);
 	_pinnedBar->setGeometry(0, st::historyTopBarHeight + playerBarHeight(), width(), st::historyPinnedHeight);
 	_pinnedClose->moveToRight(0, 0);
-	updateToDown();
 	const auto top = st::historyTopBarHeight + playerBarHeight() + pinnedBarHeight();
-	const auto wasAtBottom = _inner && atBottom();
+	const auto preservePosition = !_adjustingHistory && _inner;
+	const auto wasAtBottom = preservePosition && atLiveBottom();
+	const auto position = preservePosition ? readingPosition() : std::nullopt;
+	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 	_scroll->setGeometry(0, top, width(), height() - top - _composeHeight);
 	if (_inner) {
 		_inner->setMinHeight(_scroll->height());
 		_inner->resizeToWidth(_scroll->width());
 		if (wasAtBottom) {
 			scrollToBottom();
+		} else if (position) {
+			restoreReadingPosition(*position);
 		}
 	}
+	updateToDown();
 	update();
 }
 
@@ -3185,16 +3361,26 @@ void Widget::paintEvent(QPaintEvent *e) {
 	const auto shownWidth = selectedCount
 		? std::max(_selectForward->x() - textLeft - 8, 0)
 		: textWidth;
+	const auto showBadge = _verified && !selectedCount;
+	const auto badgeWidth = showBadge ? st::dialogsVerifiedBadge.width() + st::dialogsVerifiedSkip : 0;
+	const auto elidedTitle = st::historyTopBarNameFont->elided(shownTitle, std::max(0, shownWidth - badgeWidth));
 	p.drawText(
 		textLeft,
 		selectedCount ? ((st::historyTopBarHeight - st::historyTopBarNameFont->height) / 2 + st::historyTopBarNameFont->ascent) : nameBaseline,
-		st::historyTopBarNameFont->elided(shownTitle, shownWidth));
+		elidedTitle);
+	if (showBadge) {
+		const auto x = textLeft + st::historyTopBarNameFont->width(elidedTitle) + st::dialogsVerifiedSkip;
+		const auto y = nameBaseline - st::historyTopBarNameFont->ascent
+			+ (st::historyTopBarNameFont->height - st::dialogsVerifiedBadge.height()) / 2;
+		st::dialogsVerifiedBadgeBg.paint(p, x, y, width());
+		st::dialogsVerifiedBadge.paint(p, x, y, width());
+	}
 	if (!status.isEmpty()) {
 		const auto active = !_typingText.isEmpty() || (_presence && _presence->online);
 		p.setFont(st::historyTopBarStatusFont);
 		p.setPen(active ? st::windowActiveTextFg : st::windowSubTextFg);
 		const auto baseline = st::historyTopBarHeight - padding.bottom() - st::historyTopBarStatusFont->descent;
-		const auto typing = !_typingText.isEmpty();
+		const auto typing = !_typingText.isEmpty() && !anim::Disabled();
 		const auto dotsWidth = typing ? 16 : 0;
 		const auto shown = st::historyTopBarStatusFont->elided(status, textWidth - dotsWidth);
 		p.drawText(textLeft, baseline, shown);
@@ -3202,7 +3388,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 			// tdesktop's typing dots: a wave running through three dots.
 			if (!_typingAnimation.animating()) {
 				_typingAnimation.init([=](crl::time now) {
-					if (_typingText.isEmpty()) {
+					if (_typingText.isEmpty() || anim::Disabled()) {
 						return false;
 					}
 					repaintTopBar();

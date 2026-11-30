@@ -374,17 +374,21 @@ historyBubbleTailOutLeftShadow: icon {{ "bubble_tail", msgOutShadow }};
 
 // ---- compose area (tdesktop chat_helpers.style)
 
+historyComposeDocumentMargin: 7px;
 historyComposeField: InputField(defaultInputField) {
-	textMargins: margins(0px, 8px, 0px, 8px);
+	style: TextStyle(boxTextStyle) {
+		lineHeight: 22px;
+	}
+	textMargins: margins(0px, 1px, 0px, 1px);
 	textAlign: align(left);
 	textFg: historyComposeAreaFg;
 	textBg: historyComposeAreaBg;
-	heightMin: 36px;
+	heightMin: 38px;
 	heightMax: 160px;
 	placeholderFg: placeholderFg;
 	placeholderFgActive: placeholderFgActive;
 	placeholderFgError: placeholderFgActive;
-	placeholderMargins: margins(2px, 0px, 2px, 0px);
+	placeholderMargins: margins(9px, 7px, 9px, 0px);
 	placeholderAlign: align(topleft);
 	placeholderScale: 0.;
 	placeholderFont: normalFont;

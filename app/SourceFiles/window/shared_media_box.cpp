@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/shared_media_box.h"
+#include "window/auto_download.h"
 
 #include "ui/fade.h"
 #include "ui/helpers.h"
@@ -13,6 +14,8 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QTimer>
+#include <QtCore/QIODevice>
 #include <QtGui/QtEvents>
 
 namespace Window {
@@ -21,6 +24,7 @@ namespace {
 constexpr auto kPage = 200;
 constexpr auto kGridSkip = 2;
 constexpr auto kViewport = 420;
+constexpr auto kRetainedPreviews = 36;
 
 QString DateText(int64_t ts) {
 	return QLocale().toString(QDateTime::fromSecsSinceEpoch(ts).date(), QLocale::ShortFormat);
@@ -67,6 +71,39 @@ SharedMediaBox::SharedMediaBox(
 	setMouseTracking(true);
 	_done->setClickedCallback([=] { close(); });
 	loadMore();
+	if (grid()) {
+		_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &change) {
+			if (change.chat != _chat) {
+				return;
+			}
+			if (change.ids.isEmpty()) {
+				refreshItems();
+				return;
+			}
+			const auto messages = _core->messagesById(_chat, change.ids);
+			for (const auto &id : change.ids) {
+				const auto item = ranges::find(_items, id, &Item::id);
+				const auto message = ranges::find(messages, id, &Bridge::Message::id);
+				if (item == end(_items) || message == end(messages) || !message->media) {
+					if (item != end(_items) || (message != end(messages)
+						&& (message->kind == Bridge::Kind::Image || message->kind == Bridge::Kind::Video))) {
+						refreshItems();
+						return;
+					}
+					continue;
+				}
+				if (!item->message->media || item->message->media->cached != message->media->cached) {
+					item->preview = {};
+					item->previewSize = 0;
+				}
+				item->message = *message;
+				if (!message->media->thumbnail.isEmpty()) {
+					item->thumb.loadFromData(message->media->thumbnail);
+				}
+			}
+			update();
+		}, lifetime());
+	}
 	relayout();
 	show();
 	raise();
@@ -123,7 +160,8 @@ void SharedMediaBox::loadMore() {
 		_exhausted = true;
 		return;
 	}
-	const auto ids = _core->sharedMedia(_chat, int(_kind), int(_items.size()), kPage);
+	const auto ids = _core->sharedMedia(_chat, int(_kind), _nextOffset, kPage);
+	_nextOffset += ids.size();
 	_exhausted = (ids.size() < kPage);
 	auto messages = _core->messagesById(_chat, ids);
 	// messagesById answers in store order: keep ours (newest first).
@@ -166,6 +204,71 @@ void SharedMediaBox::loadMore() {
 	}
 }
 
+void SharedMediaBox::refreshItems() {
+	const auto index = std::min((_scroll / rowHeight()) * perRow(), int(_items.size()));
+	const auto anchor = index < int(_items.size()) ? _items[index].id : QString();
+	const auto offset = _scroll % rowHeight();
+	const auto loaded = std::max(_nextOffset, kPage);
+	_items.clear();
+	_previewOrder.clear();
+	_nextOffset = 0;
+	_exhausted = false;
+	while (!_exhausted && _nextOffset < loaded) {
+		loadMore();
+	}
+	const auto item = ranges::find(_items, anchor, &Item::id);
+	if (item != end(_items)) {
+		_scroll = int(item - begin(_items)) / perRow() * rowHeight() + offset;
+	}
+	_scroll = std::clamp(_scroll, 0, std::max(contentHeight() - viewportHeight(), 0));
+	_over = -1;
+	relayout();
+}
+
+void SharedMediaBox::requestPreview(Item &item, int side) {
+	if (!item.message || !item.message->media || item.video) {
+		return;
+	}
+	const auto &media = *item.message->media;
+	const auto id = item.id;
+	if (!media.cached) {
+		if (item.thumb.isNull()
+			&& AutoDownload::Allowed(media.kind, media.size, _chat.endsWith(u"@g.us"_q))
+			&& _requestedDownloads.insert(id).second) {
+			QTimer::singleShot(0, this, [=] { _core->downloadMedia(_chat, id); });
+		}
+		return;
+	}
+	if (item.previewSize == side || _previewPending || side <= 0) {
+		return;
+	}
+	item.previewSize = side;
+	_previewPending = true;
+	QTimer::singleShot(0, this, [=] {
+		Ui::Telezap::ReadMediaPreview(this, _core->openMediaStream(_chat, id), QSize(side, side), false,
+			[=](QImage image) {
+				_previewPending = false;
+				const auto i = ranges::find(_items, id, &Item::id);
+				if (i != end(_items) && i->previewSize == side) {
+					i->preview = std::move(image);
+					if (!i->preview.isNull()) {
+						std::erase(_previewOrder, id);
+						_previewOrder.push_back(id);
+						if (_previewOrder.size() > kRetainedPreviews) {
+							const auto old = ranges::find(_items, _previewOrder.front(), &Item::id);
+							if (old != end(_items)) {
+								old->preview = {};
+								old->previewSize = 0;
+							}
+							_previewOrder.pop_front();
+						}
+					}
+				}
+				update();
+			});
+	});
+}
+
 int SharedMediaBox::layoutContent(int left, int top, int width) {
 	_listTop = top;
 	auto y = top + (_items.empty() ? 2 * st::forwardRowHeight : std::min(contentHeight(), viewportHeight()));
@@ -192,12 +295,13 @@ int SharedMediaBox::itemAt(QPoint point) const {
 	if (point.y() < _listTop || point.y() >= _listTop + viewportHeight()) {
 		return -1;
 	}
-	for (auto i = 0; i != int(_items.size()); ++i) {
-		if (itemRect(i).contains(point)) {
-			return i;
-		}
-	}
-	return -1;
+	const auto x = point.x() - panelRect().x();
+	const auto column = grid() ? x / rowHeight() : 0;
+	const auto row = (point.y() - _listTop + _scroll) / rowHeight();
+	const auto index = row * perRow() + column;
+	return x >= 0 && column < perRow() && index < int(_items.size()) && itemRect(index).contains(point)
+		? index
+		: -1;
 }
 
 void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
@@ -213,19 +317,25 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 	p.save();
 	p.setClipRect(panel.x(), _listTop, panel.width(), viewportHeight());
 	const auto left = panel.x() + st::forwardPadding.left();
-	for (auto i = 0; i != int(_items.size()); ++i) {
+	const auto first = _scroll / rowHeight() * perRow();
+	const auto last = std::min(int(_items.size()), ((_scroll + viewportHeight()) / rowHeight() + 1) * perRow());
+	for (auto i = first; i < last; ++i) {
 		const auto rect = itemRect(i);
 		if (rect.bottom() < _listTop || rect.top() > _listTop + viewportHeight()) {
 			continue;
 		}
-		const auto &item = _items[i];
+		auto &item = _items[i];
 		if (grid()) {
-			if (item.thumb.isNull()) {
+			requestPreview(item, qRound(rect.width() * devicePixelRatioF()));
+			const auto &image = item.preview.isNull() ? item.thumb : item.preview;
+			if (image.isNull()) {
 				p.fillRect(rect, st::windowBgOver);
+				if (!item.video && item.message && item.message->media && !item.message->media->cached) {
+					st::menuIconDownload.paintInCenter(p, rect);
+				}
 			} else {
-				// Cover the square, as tdesktop's shared media grid.
-				const auto scaled = item.thumb.scaled(rect.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-				p.drawImage(rect, scaled, QRect((scaled.width() - rect.width()) / 2, (scaled.height() - rect.height()) / 2, rect.width(), rect.height()));
+				auto hq = PainterHighQualityEnabler(p);
+				p.drawImage(rect, image, Ui::Telezap::CoverSourceRect(image.size(), rect.size()));
 			}
 			if (item.video) {
 				auto hq = PainterHighQualityEnabler(p);
@@ -310,7 +420,7 @@ void SharedMediaBox::mousePressEvent(QMouseEvent *e) {
 		const auto id = item.id;
 		close();
 		_openChatRequests.fire_copy(id);
-	} else if (_kind == SharedKind::Media && item.message) {
+	} else if (_kind == SharedKind::Media && item.message && item.message->media) {
 		_viewRequests.fire_copy(*item.message);
 	} else {
 		const auto id = item.id;
@@ -332,7 +442,7 @@ void SharedMediaBox::scrollBy(int delta) {
 }
 
 void SharedMediaBox::wheelEvent(QWheelEvent *e) {
-	scrollBy(-e->angleDelta().y() / 2);
+	scrollBy(e->pixelDelta().isNull() ? -e->angleDelta().y() / 2 : -e->pixelDelta().y());
 }
 
 } // namespace Window

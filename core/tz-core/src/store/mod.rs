@@ -130,7 +130,7 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -146,11 +146,14 @@ CREATE TABLE IF NOT EXISTS chats (
     unread      INTEGER NOT NULL DEFAULT 0,
     pinned      INTEGER NOT NULL DEFAULT 0,   -- pin timestamp, 0 = not pinned
     muted_until INTEGER NOT NULL DEFAULT 0,
+    local_muted_until INTEGER NOT NULL DEFAULT 0,
     archived    INTEGER NOT NULL DEFAULT 0,
     ephemeral   INTEGER NOT NULL DEFAULT 0,   -- disappearing messages timer, seconds (0 = off)
     marked_unread INTEGER NOT NULL DEFAULT 0  -- the user marked it unread
 );
 CREATE INDEX IF NOT EXISTS chats_order ON chats(archived, pinned DESC, last_ts DESC);
+CREATE INDEX IF NOT EXISTS chats_mute_expiry ON chats(muted_until) WHERE muted_until > 0;
+CREATE INDEX IF NOT EXISTS chats_local_mute_expiry ON chats(local_muted_until) WHERE local_muted_until > 0;
 
 CREATE TABLE IF NOT EXISTS messages (
     seq       INTEGER PRIMARY KEY,            -- local insertion order, keyset tiebreak
@@ -461,6 +464,7 @@ pub struct GroupInfo {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatListRow {
     pub chat: ChatRow,
+    pub local_muted_until: i64,
     /// Display name: chat name, else the contact's name, else None (UI shows the number).
     pub title: Option<String>,
     /// Marked as unread by the user (shown as a badge without a number).
@@ -478,6 +482,36 @@ pub struct ChatListRow {
     pub local_pinned: bool,
     /// An official business account (WhatsApp's verified badge).
     pub verified: bool,
+}
+
+/// Mute expiries in Unix seconds. A negative value is an indefinite mute.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ChatMutes {
+    pub synced_until: i64,
+    pub local_until: i64,
+}
+
+impl ChatMutes {
+    pub fn effective_until(self) -> i64 {
+        if self.synced_until < 0 || self.local_until < 0 {
+            -1
+        } else {
+            self.synced_until.max(self.local_until)
+        }
+    }
+
+    pub fn is_muted(self, now: i64) -> bool {
+        let until = self.effective_until();
+        until < 0 || until > now
+    }
+}
+
+fn read_chat_mutes(conn: &Connection, chat: &str) -> Result<ChatMutes> {
+    Ok(conn
+        .prepare_cached("SELECT muted_until, local_muted_until FROM chats WHERE id = ?1")?
+        .query_row([chat], |r| Ok(ChatMutes { synced_until: r.get(0)?, local_until: r.get(1)? }))
+        .optional()?
+        .unwrap_or_default())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -698,14 +732,12 @@ impl Store {
             .optional()?)
     }
 
-    /// One-to-one chats whose person is not a saved contact and whose
-    /// business name was not asked for in the last week.
-    pub fn unnamed_chats(&self, limit: i64) -> Result<Vec<String>> {
+    /// One-to-one chats due for a business identity lookup, including saved contacts.
+    pub fn business_lookup_chats(&self, limit: i64) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT ch.id FROM chats ch
-             LEFT JOIN contacts ct ON ct.jid = ch.id
              LEFT JOIN business_names bn ON bn.jid = ch.id
-             WHERE ch.id LIKE '%@s.whatsapp.net' AND (ct.full_name IS NULL OR ct.full_name = '')
+             WHERE ch.kind = 0 AND (ch.id LIKE '%@s.whatsapp.net' OR ch.id LIKE '%@lid')
                AND (bn.ts IS NULL OR bn.ts < ?2)
              ORDER BY ch.last_ts DESC LIMIT ?1",
         )?;
@@ -779,6 +811,9 @@ impl Store {
             if (1..=14).contains(&version) {
                 // v15: chats marked as unread (on any of our devices).
                 conn.execute_batch("ALTER TABLE chats ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;")?;
+            }
+            if (1..=21).contains(&version) {
+                conn.execute_batch("ALTER TABLE chats ADD COLUMN local_muted_until INTEGER NOT NULL DEFAULT 0;")?;
             }
             conn.execute_batch(SCHEMA)?;
             if (1..=2).contains(&version) {
@@ -916,6 +951,10 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?)
+    }
+
+    pub fn chat_mutes(&self, chat: &str) -> Result<ChatMutes> {
+        read_chat_mutes(&self.conn, chat)
     }
 
     /// A contact's address-book or push name.
@@ -1097,17 +1136,22 @@ impl Batch<'_> {
     }
 
     pub fn upsert_chat(&self, chat: &ChatRow) -> Result<()> {
+        self.upsert_chat_with_mute(chat, Some(chat.muted_until))
+    }
+
+    /// History can omit the mute field even when app state has a current value.
+    pub fn upsert_chat_with_mute(&self, chat: &ChatRow, synced_until: Option<i64>) -> Result<()> {
         self.tx
             .prepare_cached(
                 "INSERT INTO chats (id, name, kind, last_ts, unread, pinned, muted_until, archived)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, 0), ?8)
                  ON CONFLICT(id) DO UPDATE SET
                     name = coalesce(excluded.name, chats.name),
                     kind = excluded.kind,
                     last_ts = max(chats.last_ts, excluded.last_ts),
                     unread = excluded.unread,
                     pinned = excluded.pinned,
-                    muted_until = excluded.muted_until,
+                    muted_until = coalesce(?7, chats.muted_until),
                     archived = excluded.archived",
             )?
             .execute(params![
@@ -1117,7 +1161,7 @@ impl Batch<'_> {
                 chat.last_ts,
                 chat.unread,
                 chat.pinned,
-                chat.muted_until,
+                synced_until,
                 chat.archived
             ])?;
         Ok(())
@@ -1170,12 +1214,14 @@ impl Batch<'_> {
         Ok(())
     }
 
-    /// `pinned_at`: unix seconds of the pin (newer pins sort first), 0 = unpinned.
-    /// A business's verified name (empty: not a business); true if changed.
-    pub fn set_business_name(&self, jid: &str, name: &str, verified: bool) -> Result<bool> {
+    /// Fill in the business identity fields actually reported by the server.
+    pub fn set_business_name(&self, jid: &str, name: Option<&str>, verified: Option<bool>) -> Result<bool> {
         let n = self.tx.execute(
-            "INSERT INTO business_names (jid, name, verified, ts) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(jid) DO UPDATE SET name = ?2, verified = ?3, ts = ?4
+            "INSERT INTO business_names (jid, name, verified, ts) VALUES (?1, coalesce(?2, ''), coalesce(?3, 0), ?4)
+             ON CONFLICT(jid) DO UPDATE SET
+                name = coalesce(?2, business_names.name),
+                verified = coalesce(?3, business_names.verified),
+                ts = ?4
              WHERE business_names.name != ?2 OR business_names.verified != ?3 OR business_names.ts < ?4 - 86400",
             params![jid, name, verified, now_secs()],
         )?;
@@ -1208,6 +1254,14 @@ impl Batch<'_> {
         let n = self
             .tx
             .prepare_cached("UPDATE chats SET muted_until = ?2 WHERE id = ?1 AND muted_until <> ?2")?
+            .execute(params![id, until])?;
+        Ok(n > 0)
+    }
+
+    pub fn set_local_muted(&self, id: &str, until: i64) -> Result<bool> {
+        let n = self
+            .tx
+            .prepare_cached("UPDATE chats SET local_muted_until = ?2 WHERE id = ?1 AND local_muted_until <> ?2")?
             .execute(params![id, until])?;
         Ok(n > 0)
     }
@@ -2030,14 +2084,17 @@ impl Batch<'_> {
         if had_chat {
             self.tx
                 .prepare_cached(
-                    "INSERT INTO chats (id, name, kind, last_ts, unread, pinned, muted_until, archived)
-                     SELECT ?2, name, kind, last_ts, unread, pinned, muted_until, archived FROM chats WHERE id = ?1
+                    "INSERT INTO chats (id, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until)
+                     SELECT ?2, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until FROM chats WHERE id = ?1
                      ON CONFLICT(id) DO UPDATE SET
                         name = coalesce(chats.name, excluded.name),
                         last_ts = max(chats.last_ts, excluded.last_ts),
                         unread = max(chats.unread, excluded.unread),
                         pinned = max(chats.pinned, excluded.pinned),
-                        muted_until = max(chats.muted_until, excluded.muted_until)",
+                        muted_until = CASE WHEN chats.muted_until < 0 OR excluded.muted_until < 0 THEN -1
+                                           ELSE max(chats.muted_until, excluded.muted_until) END,
+                        local_muted_until = CASE WHEN chats.local_muted_until < 0 OR excluded.local_muted_until < 0 THEN -1
+                                                 ELSE max(chats.local_muted_until, excluded.local_muted_until) END",
                 )?
                 .execute(params![from, to])?;
             self.tx
@@ -2082,6 +2139,15 @@ impl Batch<'_> {
             )?
             .execute(params![from, to])?;
         self.tx.prepare_cached("DELETE FROM contacts WHERE jid = ?1")?.execute([&from])?;
+        self.tx.prepare_cached(
+            "INSERT INTO business_names (jid, name, verified, ts)
+             SELECT ?2, name, verified, ts FROM business_names WHERE jid = ?1
+             ON CONFLICT(jid) DO UPDATE SET
+                name = coalesce(nullif(business_names.name, ''), excluded.name),
+                verified = max(business_names.verified, excluded.verified),
+                ts = max(business_names.ts, excluded.ts)",
+        )?.execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM business_names WHERE jid = ?1")?.execute([&from])?;
         Ok(had_chat)
     }
 }
@@ -2459,7 +2525,7 @@ impl Reader {
                          THEN 10 ELSE m.kind END,
                     m.from_me, m.status,
                     coalesce(mc.full_name, mc.push_name),
-                    d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL, coalesce(bn.verified, 0)
+                    d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL, coalesce(bn.verified, 0), ch.local_muted_until
              FROM chats ch
              LEFT JOIN local_pins lp ON lp.chat = ch.id
              LEFT JOIN business_names bn ON bn.jid = ch.id
@@ -2496,10 +2562,25 @@ impl Reader {
                     marked_unread: r.get(16)?,
                     local_pinned: r.get(17)?,
                     verified: r.get(18)?,
+                    local_muted_until: r.get(19)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+
+    pub fn chat_mutes(&self, chat: &str) -> Result<ChatMutes> {
+        read_chat_mutes(&self.conn, chat)
+    }
+
+    pub fn next_mute_expiry(&self, now: i64) -> Result<Option<i64>> {
+        Ok(self.conn.prepare_cached(
+            "SELECT min(expiry) FROM (
+                 SELECT min(muted_until) AS expiry FROM chats WHERE muted_until > 0 AND muted_until > ?1
+                 UNION ALL
+                 SELECT min(local_muted_until) FROM chats WHERE local_muted_until > 0 AND local_muted_until > ?1
+             )",
+        )?.query_row([now], |r| r.get(0))?)
     }
 
     /// Message info: (recipient, delivered, read, played) per recipient.
@@ -2897,6 +2978,33 @@ mod tests {
     }
 
     #[test]
+    fn business_badge_survives_partial_lookup_and_lid_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("archive.db"), &key(1)).unwrap();
+        let lid = "123@lid";
+        let pn = "456@s.whatsapp.net";
+        store.batch(|b| {
+            b.ensure_chat(lid, chat_kind::USER)?;
+            b.ensure_chat(pn, chat_kind::USER)?;
+            b.set_full_name(pn, "Saved business")?;
+            Ok(())
+        }).unwrap();
+        let due = store.business_lookup_chats(10).unwrap();
+        assert!(due.contains(&lid.to_owned()) && due.contains(&pn.to_owned()));
+        store.batch(|b| {
+            b.set_business_name(lid, None, Some(true))?;
+            b.set_business_name(lid, Some("Business name"), None)?;
+            b.merge_lid("123", "456")?;
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&dir.path().join("archive.db"), &key(1)).unwrap();
+        let chats = reader.chat_list(false, 0, 10).unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].chat.id, pn);
+        assert!(chats[0].verified);
+    }
+
+    #[test]
     fn encrypted_and_rejects_wrong_key() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("archive.db");
@@ -3117,6 +3225,7 @@ mod tests {
                     text TEXT, status INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0, raw BLOB,
                     UNIQUE (chat, id));
                  INSERT INTO messages (chat, id, sender, from_me, ts, kind) VALUES ('c', 'gone', 's', 0, 1, 10);
+                 INSERT INTO chats (id, muted_until) VALUES ('c', -1);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
@@ -3130,6 +3239,7 @@ mod tests {
             .unwrap();
         let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(store.chat_mutes("c").unwrap(), ChatMutes { synced_until: -1, local_until: 0 });
         assert_eq!(row(&path, 15, "c", "gone").text, None);
     }
 
@@ -3615,6 +3725,9 @@ mod tests {
                  ALTER TABLE messages DROP COLUMN starred;
                  ALTER TABLE chats DROP COLUMN ephemeral;
                  ALTER TABLE chats DROP COLUMN marked_unread;
+                 DROP INDEX chats_mute_expiry;
+                 DROP INDEX chats_local_mute_expiry;
+                 ALTER TABLE chats DROP COLUMN local_muted_until;
                  PRAGMA user_version = 2;",
             )
             .unwrap();
@@ -3718,6 +3831,50 @@ mod tests {
         let q = r2.reply.unwrap();
         assert_eq!((q.text.as_deref(), q.kind, q.from_me, r2.forwarded), (Some("old photo"), content::kind::IMAGE, true, true));
         assert!(row(&path, 22, "c", "orig").reply.is_none());
+    }
+
+    #[test]
+    fn local_mute_survives_history_merge_and_restart() -> Result<()> {
+        let (_dir, path, mut store) = open_tmp(23);
+        let lid = "999@lid";
+        let pn = "555@s.whatsapp.net";
+        let expiry = now_secs() + 300;
+        store.batch(|b| {
+            b.ensure_chat(lid, chat_kind::USER)?;
+            b.ensure_chat(pn, chat_kind::USER)?;
+            b.set_muted(pn, -1)?;
+            b.set_local_muted(lid, expiry)?;
+            b.merge_lid("999", "555")?;
+            b.upsert_chat_with_mute(&ChatRow {
+                id: pn.into(),
+                name: None,
+                kind: chat_kind::USER,
+                last_ts: 0,
+                unread: 0,
+                pinned: 0,
+                muted_until: 0,
+                archived: false,
+            }, None)?;
+            Ok(())
+        })?;
+        drop(store);
+
+        let mut store = Store::open(&path, &key(23))?;
+        let reader = Reader::open(&path, &key(23))?;
+        let mutes = reader.chat_mutes(pn)?;
+        assert_eq!(mutes, ChatMutes { synced_until: -1, local_until: expiry });
+        assert_eq!(mutes.effective_until(), -1);
+        assert_eq!(reader.chat_list(false, 0, 10)?[0].local_muted_until, expiry);
+        assert_eq!(reader.next_mute_expiry(expiry - 1)?, Some(expiry));
+        assert_eq!(reader.next_mute_expiry(expiry)?, None);
+
+        store.batch(|b| b.set_muted(pn, 0))?;
+        let mutes = reader.chat_mutes(pn)?;
+        assert!(mutes.is_muted(expiry - 1));
+        assert!(!mutes.is_muted(expiry));
+        store.batch(|b| b.delete_chat(pn))?;
+        assert_eq!(reader.chat_mutes(pn)?, ChatMutes::default());
+        Ok(())
     }
 
     #[test]

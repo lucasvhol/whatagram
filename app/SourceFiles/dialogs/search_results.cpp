@@ -27,15 +27,40 @@ SearchResults::SearchResults(QWidget *parent, not_null<Bridge::Core*> core)
 	setMouseTracking(true);
 }
 
-void SearchResults::setQuery(const QString &query) {
-	_query = query.trimmed();
+bool SearchResults::setQuery(const QString &query) {
+	if (_query == query) {
+		return false;
+	}
+	_query = query;
 	rebuild();
+	return true;
+}
+
+std::optional<QRect> SearchResults::moveSelection(int delta) {
+	const auto size = int(_rows.size());
+	auto next = (_selected < 0) ? (delta > 0 ? 0 : size - 1) : _selected + delta;
+	for (; next >= 0 && next < size; next += delta) {
+		const auto &row = _rows[next];
+		if (row.type != Row::Type::Header) {
+			_selected = next;
+			update();
+			return QRect(0, row.top, width(), row.height);
+		}
+	}
+	return std::nullopt;
+}
+
+void SearchResults::chooseSelection() {
+	if (_selected >= 0 || moveSelection(1)) {
+		chooseRow(_selected);
+	}
 }
 
 void SearchResults::setHits(const QString &header, std::vector<Bridge::SearchHit> hits) {
 	_query.clear();
 	_rows.clear();
 	_over = -1;
+	_selected = -1;
 	_rows.push_back({ .header = header });
 	for (auto &hit : hits) {
 		_rows.push_back({ .type = Row::Type::Message, .hit = std::move(hit) });
@@ -55,6 +80,7 @@ void SearchResults::setMinHeight(int height) {
 void SearchResults::rebuild() {
 	_rows.clear();
 	_over = -1;
+	_selected = -1;
 	if (!_query.isEmpty()) {
 		// Chats by name (all words must appear), main list and archive.
 		const auto words = _query.split(u' ', Qt::SkipEmptyParts);
@@ -128,10 +154,16 @@ void SearchResults::paintEvent(QPaintEvent *e) {
 				st::dialogsPadding.left(),
 				row.top + (row.height - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
 				row.header);
-		} else if (row.type == Row::Type::Chat) {
-			paintChat(p, row, i == _over);
+			continue;
+		}
+		const auto over = (i == _over || i == _selected);
+		if (row.type == Row::Type::Chat) {
+			paintChat(p, row, over);
 		} else {
-			paintHit(p, row, i == _over);
+			paintHit(p, row, over);
+		}
+		if (i == _selected) {
+			p.fillRect(0, row.top, 2 * st::lineWidth, row.height, st::windowActiveTextFg);
 		}
 	}
 }
@@ -214,12 +246,16 @@ void SearchResults::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	if (const auto index = rowAt(e->pos().y()); index >= 0) {
-		const auto &row = _rows[index];
-		if (row.type == Row::Type::Chat) {
-			_chosen.fire({ .chat = row.chat.id });
-		} else {
-			_chosen.fire({ .chat = row.hit.chat, .messageId = row.hit.id });
-		}
+		chooseRow(index);
+	}
+}
+
+void SearchResults::chooseRow(int index) {
+	const auto &row = _rows[index];
+	if (row.type == Row::Type::Chat) {
+		_chosen.fire({ .chat = row.chat.id });
+	} else if (row.type == Row::Type::Message) {
+		_chosen.fire({ .chat = row.hit.chat, .messageId = row.hit.id });
 	}
 }
 
