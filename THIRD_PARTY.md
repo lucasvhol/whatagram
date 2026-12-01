@@ -34,3 +34,11 @@ ZapFast's MIT notice and an origin comment.
 
 The call audio capture and playback (`core/tz-core/src/calls.rs`) is adapted
 from whatsapp-rust's MIT-licensed `voip-cli` example.
+
+The country-specific ringback table and synthesized call-tone generator in
+`app/SourceFiles/window/sound.cpp` are adapted from whatSnap's MIT-licensed
+frontend (`https://github.com/aryanchoudharypro/whatSnap`, commit
+`2b2d3bc3f78c66a9e0b4a0bb3bc433816bde436e`, `src/audio/ringback.rs`).
+The `.ogg` sound files under `whatSnap/sounds/` are not bundled because their
+redistribution rights could not be established under `whatSnap`'s `LICENSE` or
+`THIRD-PARTY-NOTICES.md` (see `third_party/Resources/PROVENANCE.md`).

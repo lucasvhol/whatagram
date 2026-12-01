@@ -11,6 +11,9 @@
 
 namespace Ui::Telezap {
 
+// Formatting ranges in the original draft, with markers left in place.
+[[nodiscard]] EntitiesInText WhatsAppDraftSpans(const QString &raw);
+
 // Mentions link here; the chat view opens the chat instead of a browser.
 inline constexpr auto kMentionScheme = QLatin1String("telezap-chat://");
 // Phone numbers in text link here (WhatsApp: tap a number to chat).

@@ -6,8 +6,11 @@
 #pragma once
 
 #include "history/send_files.h"
+#include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
 #include "base/object_ptr.h"
+
+#include <vector>
 
 namespace Ui {
 class InputField;
@@ -34,23 +37,57 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
 
 private:
+	struct PreviewItem {
+		QImage thumb;
+		int durationSecs = 0;
+		bool loading = false;
+	};
+	enum class RowAction {
+		None,
+		MoveUp,
+		MoveDown,
+		Remove,
+	};
 	[[nodiscard]] QRect panelRect() const;
+	[[nodiscard]] QRect listRect() const;
+	[[nodiscard]] int maxPreviewHeight() const;
 	[[nodiscard]] int previewHeight() const;
+	[[nodiscard]] int maxScroll() const;
 	[[nodiscard]] QString title() const;
+	void loadPreviewsFrom(int startIndex);
+	void updateControls();
+	void addMoreFiles();
+	void removeAt(int index);
+	void moveUp(int index);
+	void moveDown(int index);
 	void confirm();
+	void confirmAt(int64_t at);
 	void close();
+	[[nodiscard]] QRect actionRect(int row, RowAction action) const;
 
-	const std::vector<PendingFile> _files;
-	QImage _preview; // a single photo
+	std::vector<PendingFile> _files;
+	std::vector<PreviewItem> _previews;
+	int _scroll = 0;
+	int _overRow = -1;
+	RowAction _overAction = RowAction::None;
+	int _pressedRow = -1;
+	RowAction _pressedAction = RowAction::None;
+	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Telezap::RowRipple<int> _ripple;
 	object_ptr<Ui::Checkbox> _compress = { nullptr };
+	object_ptr<Ui::Checkbox> _audioAsFile = { nullptr };
 	object_ptr<Ui::InputField> _caption;
 	object_ptr<Ui::RoundButton> _send;
 	object_ptr<Ui::RoundButton> _cancel;
 	object_ptr<Ui::RoundButton> _schedule;
-	void confirmAt(int64_t at);
+	object_ptr<Ui::RoundButton> _addMore;
 	rpl::event_stream<SendFilesResult> _confirmed;
 };
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/main_menu.h"
+#include "window/status_box.h"
 
 #include "window/theme.h"
 #include "ui/helpers.h"
@@ -10,6 +11,9 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QTimer>
+#include <QtCore/QUrl>
+#include <QtGui/QDesktopServices>
+#include <QtGui/QPainterPath>
 #include <QtGui/QtEvents>
 
 namespace Window {
@@ -27,7 +31,20 @@ MainMenu::MainMenu(
 : RpWidget(parent)
 , _core(core)
 , _actions(std::move(actions))
-, _showProfile(std::move(showProfile)) {
+, _showProfile(std::move(showProfile))
+, _profile(_core->cachedProfile()) {
+	if (!_profile.jid.isEmpty()) {
+		_core->fetchFullPicture(_profile.jid);
+	}
+	const auto refreshStatus = [=] { _statusUnseen = HasUnseenStatuses(_core); update(); };
+	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &changed) {
+		if (changed.chat == u"status@broadcast"_q) {
+			refreshStatus();
+		}
+	}, lifetime());
+	_core->statusSeenChanged() | rpl::on_next(refreshStatus, lifetime());
+	_core->chatsChanged() | rpl::on_next(refreshStatus, lifetime());
+	refreshStatus();
 	setMouseTracking(true);
 	setGeometry(parent->rect());
 	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
@@ -51,17 +68,31 @@ int MainMenu::panelLeft() const {
 	return int(std::round(-panelWidth() * (1. - shown)));
 }
 
+QRect MainMenu::footerRect(int index) const {
+	const auto left = panelLeft();
+	const auto w = panelWidth();
+	const auto padding = st::mainMenuCoverPadding;
+	const auto rowH = st::normalFont->height + 4;
+	const auto y = (index == 0)
+		? (height() - padding.bottom() - 2 * rowH - 2)
+		: (height() - padding.bottom() - rowH);
+	return QRect(left + padding.left(), y, std::max(w - padding.left() - padding.right(), 0), rowH);
+}
+
 QRect MainMenu::rowRect(int row) const {
 	const auto left = panelLeft();
 	if (row == -1) {
 		return QRect(left, 0, panelWidth(), st::mainMenuCoverHeight);
+	}
+	if (row > int(_actions.size())) {
+		return footerRect(row - int(_actions.size()) - 1);
 	}
 	const auto top = st::mainMenuCoverHeight + st::mainMenuSkip + row * st::mainMenuRowHeight;
 	return QRect(left, top, panelWidth(), st::mainMenuRowHeight);
 }
 
 int MainMenu::rowAt(QPoint point) const {
-	for (auto row = -1; row <= int(_actions.size()); ++row) {
+	for (auto row = -1; row <= int(_actions.size()) + 2; ++row) {
 		if (rowRect(row).contains(point)) {
 			return row;
 		}
@@ -80,16 +111,17 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	const auto left = panelLeft();
 	const auto w = panelWidth();
 	p.fillRect(QRect(left, 0, w, height()), st::windowBg);
-	// A soft edge on the right of the panel.
-	p.fillRect(QRect(left + w, 0, st::lineWidth, height()), st::shadowFg);
+	// A soft shadow on the right of the panel.
+	Ui::Telezap::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
 
 	// Cover: photo, name, number; the night switch on its right.
 	const auto &padding = st::mainMenuCoverPadding;
 	const auto photo = st::mainMenuPhotoSize;
 	const auto cover = rowRect(-1);
-	if (_over == -1) {
-		p.fillRect(cover, st::windowBgOver);
+	if (const auto over = _hover.value(-1); over > 0.) {
+		p.fillRect(cover, anim::color(st::windowBg, st::windowBgOver, over));
 	}
+	_ripple.paint(p, -1, cover.x(), cover.y(), w);
 	Ui::Telezap::PaintInitialsUserpic(
 		p,
 		left + padding.left(),
@@ -115,24 +147,25 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	// Actions, then the night mode switch.
 	for (auto row = 0; row <= int(_actions.size()); ++row) {
 		const auto r = rowRect(row);
-		if (row == _over) {
-			p.fillRect(r, st::windowBgOver);
+		if (const auto over = _hover.value(row); over > 0.) {
+			p.fillRect(r, anim::color(st::windowBg, st::windowBgOver, over));
 		}
-		if (_ripple && row == _rippleRow) {
-			_ripple->paint(p, r.x(), r.y(), width());
-			if (_ripple->empty()) {
-				_ripple.reset();
-			}
-		}
+		_ripple.paint(p, row, r.x(), r.y(), w);
 		const auto night = (row == int(_actions.size()));
 		const auto &icon = night ? st::menuIconNight : *_actions[row].icon;
-		icon.paint(p, r.x() + st::mainMenuIconLeft, r.y() + (r.height() - icon.height()) / 2, width());
+		icon.paint(p, r.x() + st::mainMenuIconLeft, r.y() + (r.height() - icon.height()) / 2, w);
 		p.setFont(st::mainMenuFont);
 		p.setPen(st::windowBoldFg);
 		p.drawText(
 			r.x() + st::mainMenuTextLeft,
 			r.y() + (r.height() - st::mainMenuFont->height) / 2 + st::mainMenuFont->ascent,
 			night ? u"Night Mode"_q : _actions[row].text);
+		if (!night && _actions[row].status && _statusUnseen) {
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowActiveTextFg);
+			p.drawEllipse(QPointF(r.right() - 22., r.center().y()), 4., 4.);
+		}
 		if (night) {
 			// tdesktop's toggle switch.
 			const auto on = _nightToggle.value(Theme::NightMode() ? 1. : 0.);
@@ -151,31 +184,90 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 			p.drawEllipse(QRectF(x, tr.center().y() - knob / 2., knob, knob));
 		}
 	}
-	// The app and version at the bottom (tdesktop).
+	// Centered version & attribution at the bottom.
+	const auto versionText = u"Whatagram Desktop \u00B7 v"_q + QCoreApplication::applicationVersion();
+	const auto authorText = u"Made by @lucasvhol"_q;
+	const auto githubText = u"GitHub"_q;
+	const auto rowH = st::normalFont->height + 4;
+	const auto githubRect = footerRect(1);
+	const auto authorRect = footerRect(0);
+	const auto versionRect = QRect(left + padding.left(), authorRect.y() - rowH - 2, w - padding.left() - padding.right(), rowH);
 	p.setFont(st::normalFont);
 	p.setPen(st::windowSubTextFg);
+	p.drawText(versionRect, Qt::AlignCenter, versionText);
+
+	const auto authorOver = _hover.value(int(_actions.size()) + 1);
+	auto authorFont = st::normalFont->f;
+	authorFont.setUnderline(authorOver > 0.2);
+	p.setFont(authorFont);
+	p.setPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, std::max(0.4, authorOver)));
+	p.drawText(authorRect, Qt::AlignCenter, authorText);
+
+	const auto githubOver = _hover.value(int(_actions.size()) + 2);
+	auto githubFont = st::semiboldFont->f;
+	githubFont.setUnderline(githubOver > 0.2);
+	p.setFont(githubFont);
+	const auto githubColor = anim::color(st::windowSubTextFg, st::windowActiveTextFg, std::max(0.5, githubOver));
+	p.setPen(githubColor);
+	const auto iconSize = 14;
+	const auto textW = QFontMetrics(githubFont).horizontalAdvance(githubText);
+	const auto totalW = iconSize + 6 + textW;
+	const auto startX = githubRect.x() + (githubRect.width() - totalW) / 2;
+	const auto iconY = githubRect.y() + (githubRect.height() - iconSize) / 2;
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		auto path = QPainterPath();
+		// Compact GitHub octocat silhouette scaled to 14x14.
+		const auto sx = iconSize / 16.0;
+		const auto sy = iconSize / 16.0;
+		path.addEllipse(QRectF(startX + 1 * sx, iconY + 1 * sy, 14 * sx, 14 * sy));
+		p.setPen(Qt::NoPen);
+		p.setBrush(githubColor);
+		p.drawPath(path);
+		// Cutout inner mark for crisp octocat look.
+		p.setBrush(st::windowBg);
+		auto inner = QPainterPath();
+		inner.moveTo(startX + 6.2 * sx, iconY + 13.8 * sy);
+		inner.lineTo(startX + 6.2 * sx, iconY + 11.7 * sy);
+		inner.cubicTo(startX + 4.3 * sx, iconY + 12.1 * sy, startX + 3.9 * sx, iconY + 10.8 * sy, startX + 3.9 * sx, iconY + 10.8 * sy);
+		inner.cubicTo(startX + 3.6 * sx, iconY + 10.0 * sy, startX + 3.1 * sx, iconY + 9.8 * sy, startX + 3.1 * sx, iconY + 9.8 * sy);
+		inner.cubicTo(startX + 2.5 * sx, iconY + 9.4 * sy, startX + 3.2 * sx, iconY + 9.4 * sy, startX + 3.2 * sx, iconY + 9.4 * sy);
+		inner.cubicTo(startX + 3.9 * sx, iconY + 9.5 * sy, startX + 4.3 * sx, iconY + 10.1 * sy, startX + 4.3 * sx, iconY + 10.1 * sy);
+		inner.cubicTo(startX + 4.9 * sx, iconY + 11.2 * sy, startX + 5.9 * sx, iconY + 10.9 * sy, startX + 6.3 * sx, iconY + 10.7 * sy);
+		inner.cubicTo(startX + 6.4 * sx, iconY + 10.2 * sy, startX + 6.6 * sx, iconY + 9.9 * sy, startX + 6.8 * sx, iconY + 9.7 * sy);
+		inner.cubicTo(startX + 5.2 * sx, iconY + 9.5 * sy, startX + 3.5 * sx, iconY + 8.9 * sy, startX + 3.5 * sx, iconY + 6.2 * sy);
+		inner.cubicTo(startX + 3.5 * sx, iconY + 5.4 * sy, startX + 3.8 * sx, iconY + 4.8 * sy, startX + 4.3 * sx, iconY + 4.3 * sy);
+		inner.cubicTo(startX + 4.2 * sx, iconY + 4.1 * sy, startX + 4.0 * sx, iconY + 3.3 * sy, startX + 4.4 * sx, iconY + 2.3 * sy);
+		inner.cubicTo(startX + 4.4 * sx, iconY + 2.3 * sy, startX + 5.0 * sx, iconY + 2.1 * sy, startX + 6.4 * sx, iconY + 3.0 * sy);
+		inner.cubicTo(startX + 7.0 * sx, iconY + 2.8 * sy, startX + 7.6 * sx, iconY + 2.7 * sy, startX + 8.2 * sx, iconY + 2.7 * sy);
+		inner.cubicTo(startX + 8.8 * sx, iconY + 2.7 * sy, startX + 9.4 * sx, iconY + 2.8 * sy, startX + 10.0 * sx, iconY + 3.0 * sy);
+		inner.cubicTo(startX + 11.4 * sx, iconY + 2.1 * sy, startX + 12.0 * sx, iconY + 2.3 * sy, startX + 12.0 * sx, iconY + 2.3 * sy);
+		inner.cubicTo(startX + 12.4 * sx, iconY + 3.3 * sy, startX + 12.2 * sx, iconY + 4.1 * sy, startX + 12.1 * sx, iconY + 4.3 * sy);
+		inner.cubicTo(startX + 12.6 * sx, iconY + 4.8 * sy, startX + 12.9 * sx, iconY + 5.4 * sy, startX + 12.9 * sx, iconY + 6.2 * sy);
+		inner.cubicTo(startX + 12.9 * sx, iconY + 8.9 * sy, startX + 11.2 * sx, iconY + 9.5 * sy, startX + 9.6 * sx, iconY + 9.7 * sy);
+		inner.cubicTo(startX + 9.9 * sx, iconY + 10.0 * sy, startX + 10.1 * sx, iconY + 10.4 * sy, startX + 10.1 * sx, iconY + 11.1 * sy);
+		inner.lineTo(startX + 10.1 * sx, iconY + 13.8 * sy);
+		inner.closeSubpath();
+		p.drawPath(inner);
+	}
+	p.setPen(githubColor);
 	p.drawText(
-		left + padding.left(),
-		height() - padding.bottom() - st::normalFont->height + st::normalFont->ascent - st::normalFont->height - 2,
-		u"Whatagram Desktop"_q);
-	p.drawText(
-		left + padding.left(),
-		height() - padding.bottom() - st::normalFont->height + st::normalFont->ascent,
-		u"Version "_q + QCoreApplication::applicationVersion());
+		startX + iconSize + 6,
+		githubRect.y() + (githubRect.height() - QFontMetrics(githubFont).height()) / 2 + QFontMetrics(githubFont).ascent(),
+		githubText);
 }
 
 void MainMenu::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = rowAt(e->pos());
-	if (_over != over) {
-		_over = over;
-		setCursor(over >= -1 ? style::cur_pointer : style::cur_default);
-		update();
+	const auto key = (over >= -1) ? std::optional{ over } : std::nullopt;
+	if (_hover.current() != key) {
+		_hover.setOver(key, [=] { update(); });
+		setCursor(key ? style::cur_pointer : style::cur_default);
 	}
 }
 
 void MainMenu::leaveEventHook(QEvent *e) {
-	_over = -2;
-	update();
+	_hover.clear([=] { update(); });
 }
 
 void MainMenu::mousePressEvent(QMouseEvent *e) {
@@ -191,18 +283,11 @@ void MainMenu::mousePressEvent(QMouseEvent *e) {
 	}
 	_pressed = row;
 	const auto r = rowRect(row);
-	_rippleRow = row;
-	_ripple = std::make_unique<Ui::RippleAnimation>(
-		st::defaultRippleAnimation,
-		Ui::RippleAnimation::RectMask(r.size()),
-		[=] { update(); });
-	_ripple->add(e->pos() - r.topLeft());
+	_ripple.start(row, r.size(), e->pos() - r.topLeft(), [=] { update(); });
 }
 
 void MainMenu::mouseReleaseEvent(QMouseEvent *e) {
-	if (_ripple) {
-		_ripple->lastStop();
-	}
+	_ripple.stop();
 	const auto pressed = std::exchange(_pressed, -2);
 	if (pressed >= -1 && pressed == rowAt(e->pos())) {
 		activate(pressed);
@@ -215,6 +300,16 @@ void MainMenu::activate(int row) {
 		const auto night = !Theme::NightMode();
 		_nightToggle.start([=] { update(); }, night ? 0. : 1., night ? 1. : 0., 150);
 		QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
+		return;
+	}
+	if (row == int(_actions.size()) + 1) {
+		hideAnimated();
+		QDesktopServices::openUrl(QUrl(u"https://github.com/lucasvhol"_q));
+		return;
+	}
+	if (row == int(_actions.size()) + 2) {
+		hideAnimated();
+		QDesktopServices::openUrl(QUrl(u"https://github.com/lucasvhol/whatagram"_q));
 		return;
 	}
 	const auto callback = (row == -1) ? _showProfile : _actions[row].callback;

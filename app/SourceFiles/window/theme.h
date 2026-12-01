@@ -30,9 +30,12 @@ void SetCurrent(Kind kind);
 void SetNightMode(bool night);
 // At startup, before the first window shows.
 void ApplySaved();
+void RefreshAppearance();
 
 // The chat area's plain color for WhatsApp's themes (none for the others,
 // which draw their own gradient).
 [[nodiscard]] std::optional<QColor> ChatBackground();
+// WCAG 2.1 contrast ratio between two opaque colors (1.0..21.0).
+[[nodiscard]] double ContrastRatio(QColor a, QColor b);
 
 } // namespace Window::Theme

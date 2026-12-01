@@ -26,13 +26,24 @@ QString ImagePath() {
 
 // Created on first use: a QPixmap must not exist before QGuiApplication
 // (a global one aborts the process at load time).
+struct CacheEntry {
+	QPixmap scaled;
+	QSize scaledFor;
+	qreal scaledRatio = 0.;
+	int scaledNight = -1;
+	Mode scaledMode = Mode::Plain;
+};
+
 struct State {
+	State() {
+		style::PaletteChanged() | rpl::on_next([this] {
+			rendered.clear();
+		}, lifetime);
+	}
 	std::optional<Mode> cached;
 	QImage source; // the chosen image, loaded once
-	QPixmap scaled; // for the last viewport size
-	QSize scaledFor;
-	int scaledNight = -1; // the theme it was drawn for
-	Mode scaledMode = Mode::Plain;
+	std::vector<CacheEntry> rendered;
+	rpl::lifetime lifetime;
 };
 
 State &S() {
@@ -41,8 +52,7 @@ State &S() {
 }
 
 void Invalidate() {
-	S().scaled = QPixmap();
-	S().scaledFor = QSize();
+	S().rendered.clear();
 }
 
 QPixmap Render(QSize size, qreal ratio) {
@@ -65,26 +75,34 @@ QPixmap Render(QSize size, qreal ratio) {
 				size.width() * ratio,
 				size.height() * ratio));
 	} else {
-		// Telezap's gradient: a gentle diagonal, darker for night mode.
+		// Telezap's gradient: rich Telegram-style multi-stop backdrop.
 		const auto night = Theme::NightMode();
 		auto gradient = QLinearGradient(rect.topLeft(), rect.bottomRight());
 		if (const auto plain = Theme::ChatBackground()) {
 			gradient.setColorAt(0., *plain);
 			gradient.setColorAt(1., *plain);
 		} else if (night && Theme::Current() == Theme::Kind::Green) {
-			gradient.setColorAt(0., QColor(0x0c, 0x1a, 0x18));
-			gradient.setColorAt(0.5, QColor(0x10, 0x22, 0x1f));
-			gradient.setColorAt(1., QColor(0x0b, 0x17, 0x16));
+			gradient.setColorAt(0., QColor(0x0b, 0x18, 0x16));
+			gradient.setColorAt(0.5, QColor(0x11, 0x26, 0x22));
+			gradient.setColorAt(1., QColor(0x0a, 0x16, 0x14));
 		} else if (night) {
-			gradient.setColorAt(0., QColor(0x0f, 0x1b, 0x27));
-			gradient.setColorAt(0.5, QColor(0x13, 0x23, 0x30));
-			gradient.setColorAt(1., QColor(0x0e, 0x1a, 0x24));
+			gradient.setColorAt(0., QColor(0x0e, 0x19, 0x24));
+			gradient.setColorAt(0.5, QColor(0x15, 0x27, 0x37));
+			gradient.setColorAt(1., QColor(0x0d, 0x18, 0x22));
 		} else {
-			gradient.setColorAt(0., QColor(0xd8, 0xe7, 0xd0));
-			gradient.setColorAt(0.5, QColor(0xc4, 0xdc, 0xcf));
-			gradient.setColorAt(1., QColor(0xd2, 0xe1, 0xe8));
+			gradient.setColorAt(0., QColor(0xd6, 0xe7, 0xce));
+			gradient.setColorAt(0.5, QColor(0xc2, 0xdc, 0xce));
+			gradient.setColorAt(1., QColor(0xd0, 0xe0, 0xe9));
 		}
 		p.fillRect(rect, gradient);
+		if (!Theme::ChatBackground()) {
+			auto glow = QRadialGradient(
+				QPointF(rect.width() * 0.5, rect.height() * 0.42),
+				std::max(rect.width(), rect.height()) * 0.65);
+			glow.setColorAt(0., night ? QColor(255, 255, 255, 10) : QColor(255, 255, 255, 24));
+			glow.setColorAt(1., QColor(0, 0, 0, night ? 28 : 0));
+			p.fillRect(rect, glow);
+		}
 	}
 	p.end();
 	return QPixmap::fromImage(std::move(image));
@@ -199,17 +217,28 @@ void Paint(QPainter &p, QRect viewport, QRect clip) {
 	}
 	const auto ratio = p.device() ? p.device()->devicePixelRatioF() : 1.;
 	const auto night = int(Theme::Current());
-	if (S().scaled.isNull()
-		|| S().scaledFor != viewport.size()
-		|| S().scaledNight != night
-		|| S().scaledMode != mode) {
-		S().scaled = Render(viewport.size(), ratio);
-		S().scaledFor = viewport.size();
-		S().scaledNight = night;
-		S().scaledMode = mode;
+	auto &cache = S().rendered;
+	auto it = std::find_if(cache.begin(), cache.end(), [&](const CacheEntry &entry) {
+		return entry.scaledFor == viewport.size()
+			&& entry.scaledRatio == ratio
+			&& entry.scaledNight == night
+			&& entry.scaledMode == mode;
+	});
+	if (it == cache.end()) {
+		if (cache.size() >= 3) {
+			cache.erase(cache.begin());
+		}
+		cache.push_back({
+			.scaled = Render(viewport.size(), ratio),
+			.scaledFor = viewport.size(),
+			.scaledRatio = ratio,
+			.scaledNight = night,
+			.scaledMode = mode,
+		});
+		it = cache.end() - 1;
 	}
 	const auto source = clip.translated(-viewport.topLeft());
-	p.drawPixmap(clip, S().scaled, QRectF(
+	p.drawPixmap(clip, it->scaled, QRectF(
 		source.x() * ratio,
 		source.y() * ratio,
 		source.width() * ratio,

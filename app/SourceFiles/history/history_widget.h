@@ -2,6 +2,7 @@
 #pragma once
 
 #include "bridge/bridge.h"
+#include "history/composer_preview.h"
 #include "history/send_files.h"
 #include "history/voice_recorder.h"
 #include "window/link_preview.h"
@@ -19,6 +20,7 @@ class QMediaPlayer;
 class QAudioOutput;
 
 #include <QtCore/QPointer>
+#include <QtGui/QImage>
 
 namespace Ui {
 class RoundButton;
@@ -51,6 +53,7 @@ class VoiceRecorder;
 // Top bar + message list + compose area for the open chat.
 class Widget final : public Ui::RpWidget {
 public:
+	[[nodiscard]] bool preparingAttachments() const { return _preparingAttachments != 0; }
 	Widget(QWidget *parent, not_null<Bridge::Core*> core);
 
 	void showChat(const QString &chat, const QString &title, bool group, const QString &messageId = {});
@@ -62,6 +65,7 @@ public:
 	void presence(const Bridge::Presence &update);
 	// The connection dropped: presence and typing are no longer known.
 	void connectionLost();
+	void connectionRestored();
 	void showEmojiPanel();
 	// tdesktop's in-chat search (Ctrl+F).
 	void showSearch();
@@ -78,14 +82,19 @@ public:
 	[[nodiscard]] rpl::producer<QPoint> moreRequests() const;
 	// The info column is open: the profile button shows it (tdesktop).
 	void setInfoShown(bool shown);
+	[[nodiscard]] rpl::producer<int> feedbackBottomInset() const;
 	// A phone number clicked in a message: its digits.
 	[[nodiscard]] rpl::producer<QString> phoneRequests() const;
 	// An @mention was clicked: open that chat.
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
+	// A sender avatar was clicked (Telegram layout or groups): open their profile.
+	[[nodiscard]] rpl::producer<QString> profileRequests() const;
 	// Forward several messages: (chat, ids in chat order).
 	[[nodiscard]] rpl::producer<std::pair<QString, QStringList>> forwardManyRequests() const;
 	// Show a message, possibly in another chat: (chat, id).
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> showMessageRequests() const;
+	// Plays or toggles a voice/audio message (e.g. from SharedMediaBox).
+	void playAudio(const QString &chat, const QString &id);
 	// A photo or video to show in the media viewer.
 	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const;
 	// Debug: the context menu of the newest message, at its bubble.
@@ -108,6 +117,7 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
 
 private:
 	struct ReadingPosition {
@@ -147,9 +157,27 @@ private:
 	// The reply / edit bar slides open and closed.
 	Ui::Animations::Simple _replyBarAnimation;
 	bool _replyBarShown = false;
-	// The jump-to-bottom button fades in and out.
+	// The link preview bar slides open and closed.
+	Ui::Animations::Simple _previewBarAnimation;
+	bool _previewBarShown = false;
+	QString _previewShownTitle;
+	QString _previewShownDesc;
+	// The pinned and player bars slide open and closed.
+	Ui::Animations::Simple _pinnedBarAnimation;
+	bool _pinnedBarShown = false;
+	Ui::Animations::Simple _playerBarAnimation;
+	bool _playerBarShown = false;
+	// Top bar clickable header hover.
+	Ui::Animations::Simple _headerHoverAnimation;
+	bool _headerOver = false;
+	// Modern look floating compose pill.
+	bool _modern = false;
+	[[nodiscard]] QRect composePillRect() const;
+	// The jump-to-bottom and mention buttons fade in and out.
 	Ui::Animations::Simple _toDownAnimation;
 	bool _toDownShown = false;
+	Ui::Animations::Simple _toMentionAnimation;
+	bool _toMentionShown = false;
 	// tdesktop's typing animation in the top bar.
 	Ui::Animations::Basic _typingAnimation;
 	void updatePresenceText();
@@ -171,6 +199,7 @@ private:
 	void updateSendButton();
 	[[nodiscard]] bool recordMode() const;
 	void showSendFiles(std::vector<PendingFile> files);
+	int _preparingAttachments = 0;
 	void sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress);
 	// Files or an image in dragged/pasted data, if any.
 	[[nodiscard]] std::vector<PendingFile> filesFromMime(const QMimeData *data) const;
@@ -193,6 +222,7 @@ private:
 	// Showing an older part of the chat: newer messages load on scroll.
 	bool _hasNewer = false;
 	bool _adjustingHistory = false;
+	bool _pinToBottomOnOpen = false;
 	std::map<QString, ReadingPosition> _readingPositions;
 	bool _askedPhone = false;
 	bool _composing = false;
@@ -240,23 +270,32 @@ private:
 	QString _soundPending; // downloading, to play when it arrives
 	// Asked the phone for older messages: no answer by then, a hint.
 	QTimer _phoneHistoryTimer;
+	bool _backendConnected = false;
+	void clearOlderPhoneRequest();
 	void updateToDown();
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known
 	QString _reactTarget; // the emoji panel picks a reaction for this message
 	// Link preview for the message being typed.
 	std::unique_ptr<Window::LinkPreviewFetcher> _previewFetcher;
-	std::optional<Window::LinkPreviewData> _linkPreview;
-	QString _previewUrl; // the link being previewed (or fetched)
-	std::set<QString> _previewDismissed;
+	ComposerPreviewController _previewController;
+	QImage _previewThumbnail;
 	QTimer _previewTimer;
 	object_ptr<Ui::IconButton> _previewCancel = { nullptr };
 	void checkLinkPreview();
+	void syncPreviewBar(bool animate);
+	// Background preview hydration for incoming hyperlinks without embedded metadata.
+	std::unique_ptr<Window::LinkPreviewFetcher> _hydrateFetcher;
+	QStringList _hydrateQueue;
+	QString _hydratingUrl;
+	void enqueueMissingPreviews();
+	void pumpHydration();
 	// A business message's button (open, call, copy, reply, list).
 	void businessButtonClicked(const QString &id, int index);
 	// Attach menu: share a contact, or a place by its coordinates.
 	void chooseContact();
 	void saveMedia(const QString &chat, const QString &id, const Bridge::Media &media);
+	void saveAlbum(const QString &chat, const std::vector<QString> &ids);
 	void chooseLocation();
 	[[nodiscard]] int previewBarHeight() const;
 	[[nodiscard]] int replyBarHeight() const;
@@ -283,6 +322,7 @@ private:
 	rpl::event_stream<QString> _phoneRequests;
 	QString _menuLink; // the link right-clicked for the message menu
 	rpl::event_stream<QString> _chatRequests;
+	rpl::event_stream<QString> _profileRequests;
 	rpl::event_stream<std::pair<QString, QStringList>> _forwardManyRequests;
 	// Multi-select: tdesktop's bar over the chat header.
 	object_ptr<Ui::RoundButton> _selectForward;
@@ -305,8 +345,9 @@ private:
 	[[nodiscard]] int pinnedBarHeight() const;
 	void paintPinnedBar(QPainter &p);
 	QString _continueId; // the next unheard note, playing once downloaded
-	void playVoice(const Bridge::Message &message, double startAt = 0.);
+	void playVoice(const Bridge::Message &message, double startAt = 0., const QString &chatOverride = {});
 	void playNextAfter(const Media::Track &track);
+	void playAdjacentAudio(int delta);
 	[[nodiscard]] int playerBarHeight() const;
 	// Recording a voice note into memory (Opus in Ogg).
 	std::unique_ptr<VoiceRecorder> _voiceRecorder;
@@ -316,9 +357,13 @@ private:
 	bool _recordCancelHint = false;
 	// Slid up while holding the mic: recording continues hands-free.
 	bool _recordLocked = false;
+	double _recordDragProgress = 0.;
 	QPoint _recordPressPos;
 	QString _recordChat;
 	qint64 _recordStateSent = 0; // when "recording audio..." was last sent
+	Ui::Animations::Basic _recordPulse;
+	object_ptr<Ui::RpWidget> _recordLockBubble = { nullptr };
+	void updateRecordLockGeometry();
 	// Stopped while locked: listen before sending or deleting it.
 	std::optional<VoiceRecorder::Result> _recorded;
 	std::unique_ptr<Media::AudioPlayer> _previewPlayer;
@@ -348,6 +393,7 @@ private:
 	QPointer<EmojiPanel> _emojiPanel;
 	QTimer _emojiHideCheck;
 	int _composeHeight = 0;
+	rpl::variable<int> _feedbackBottomInset = 0;
 };
 
 } // namespace History

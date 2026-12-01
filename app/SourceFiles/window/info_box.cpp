@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/info_box.h"
 
+#include "ui/box_chrome.h"
 #include "window/join_requests_box.h"
 #include "window/photo_view.h"
 
@@ -9,9 +10,10 @@
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "styles/style_layers.h"
-#include "ui/toast/toast.h"
+#include "window/feedback.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -20,6 +22,8 @@
 #include "window/forward_box.h"
 #include "window/group_boxes.h"
 #include "window/shared_media_box.h"
+
+#include <QtCore/QTimer>
 #include <QtCore/QBuffer>
 #include <QtGui/QImageReader>
 #include <QtWidgets/QFileDialog>
@@ -59,6 +63,45 @@ namespace {
 		text).height();
 }
 
+[[nodiscard]] QString CanonicalUser(const QString &jid) {
+	const auto at = jid.indexOf(u'@');
+	if (at <= 0) {
+		return jid;
+	}
+	const auto colon = jid.indexOf(u':');
+	if (colon > 0 && colon < at) {
+		return jid.left(colon) + jid.mid(at);
+	}
+	return jid;
+}
+
+[[nodiscard]] QString LastSeenText(int64_t lastSeen) {
+	if (lastSeen <= 0) {
+		return u"last seen recently"_q;
+	}
+	const auto when = QDateTime::fromSecsSinceEpoch(lastSeen);
+	const auto now = QDateTime::currentDateTime();
+	const auto minutes = when.secsTo(now) / 60;
+	if (minutes < 1) {
+		return u"last seen just now"_q;
+	} else if (minutes < 60) {
+		return (minutes == 1)
+			? u"last seen 1 minute ago"_q
+			: u"last seen %1 minutes ago"_q.arg(minutes);
+	}
+	const auto time = QLocale().toString(when.time(), QLocale::ShortFormat);
+	const auto days = when.date().daysTo(now.date());
+	if (days == 0) {
+		return u"last seen today at %1"_q.arg(time);
+	} else if (days == 1) {
+		return u"last seen yesterday at %1"_q.arg(time);
+	}
+	return u"last seen %1"_q.arg(QLocale().toString(when.date(), QLocale::ShortFormat));
+}
+
+constexpr auto kMemberSearchMinCount = 9;
+constexpr auto kMemberSearchHeight = 36;
+
 } // namespace
 
 // Everything below the title, scrolled as one.
@@ -89,6 +132,21 @@ public:
 			relayout();
 		}, lifetime());
 		refreshShared();
+		_sharedRefresh.setSingleShot(true);
+		_sharedRefresh.setInterval(80);
+		connect(&_sharedRefresh, &QTimer::timeout, this, [=] {
+			const auto counts = _shared;
+			const auto groups = _commonGroups;
+			refreshShared();
+			if (_shared != counts || _commonGroups != groups) {
+				relayout();
+			}
+		});
+		_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &change) {
+			if (change.chat == _chat && !_sharedRefresh.isActive()) {
+				_sharedRefresh.start();
+			}
+		}, lifetime());
 		_blocked = _core->isBlocked(_chat);
 		_core->blockedChanged() | rpl::on_next([=] {
 			_blocked = _core->isBlocked(_chat);
@@ -97,19 +155,41 @@ public:
 		_core->groupChanged() | rpl::on_next([=](QString chat) {
 			if (chat == _chat) {
 				_core->fetchChatInfo(_chat);
+			} else if (!_group && !_sharedRefresh.isActive()) {
+				_sharedRefresh.start();
 			}
 		}, lifetime());
 		_core->fetchChatInfo(_chat);
+		_core->fetchFullPicture(_chat);
+		if (!_group) {
+			_core->watchPresence(_chat);
+			_core->presence() | rpl::on_next([=](const Bridge::Presence &p) {
+				if (p.chat == _chat) {
+					_presence = p;
+					update();
+				}
+			}, lifetime());
+		}
+		_memberSearch.create(
+			this,
+			st::forwardSearchField,
+			Ui::InputField::Mode::SingleLine,
+			rpl::single(u"Search members"_q));
+		_memberSearch->hide();
+		_memberSearch->changes() | rpl::on_next([=] {
+			filterMembers();
+			relayout();
+		}, lifetime());
 	}
 
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const {
 		return _openChat.events();
 	}
-	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const {
-		return _view.events();
+	[[nodiscard]] rpl::producer<QString> viewProfileRequests() const {
+		return _viewProfile.events();
 	}
-	[[nodiscard]] rpl::producer<QString> showMessageRequests() const {
-		return _showMessage.events();
+	[[nodiscard]] rpl::producer<SharedKind> sharedMediaRequests() const {
+		return _sharedMediaRequests.events();
 	}
 	[[nodiscard]] rpl::producer<> heightChanges() const {
 		return _heightChanges.events();
@@ -122,12 +202,16 @@ public:
 		} else if (name.startsWith(u"shared"_q)) {
 			const auto index = name.mid(6).toInt();
 			activate(std::array{
-				Action::SharedMedia,
+				Action::SharedPhotos,
+				Action::SharedVideos,
+				Action::SharedGifs,
 				Action::SharedFiles,
 				Action::SharedLinks,
+				Action::SharedAudio,
 				Action::SharedVoice,
+				Action::SharedPolls,
 				Action::CommonGroups,
-			}[std::clamp(index, 0, 4)]);
+			}[std::clamp(index, 0, 8)]);
 			return;
 		}
 		const auto action = (name == u"edit"_q)
@@ -166,6 +250,8 @@ protected:
 		const auto over = itemAt(e->pos());
 		if (_over != over) {
 			_over = over;
+			const auto key = (over >= 0 && over != kCoverPhoto) ? std::optional{ over } : std::nullopt;
+			_hover.setOver(key, [=] { update(); });
 			setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
 			update();
 		}
@@ -173,7 +259,7 @@ protected:
 
 	void leaveEventHook(QEvent *e) override {
 		_over = -1;
-		update();
+		_hover.clear([=] { update(); });
 	}
 
 	void mousePressEvent(QMouseEvent *e) override {
@@ -181,19 +267,43 @@ protected:
 			return;
 		}
 		if (_over == kCoverPhoto) {
-			showPhotoMenu();
-		} else if (_over < int(_actions.size())) {
-			activate(_actions[_over].kind);
+			_pressed = kCoverPhoto;
+			return;
+		}
+		_pressed = _over;
+		if (_over < int(_actions.size())) {
+			const auto top = _actions[_over].top;
+			_ripple.start(_over, QSize(width(), st::infoActionHeight), e->pos() - QPoint(0, top), [=] { update(); });
 		} else {
 			const auto index = _over - int(_actions.size());
-			if (index < int(_members.size())) {
-				memberClicked(_members[index]);
+			if (index < int(_filteredMembers.size())) {
+				const auto top = membersListTop() + index * st::infoMemberHeight;
+				_ripple.start(_over, QSize(width(), st::infoMemberHeight), e->pos() - QPoint(0, top), [=] { update(); });
+			}
+		}
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		_ripple.stop();
+		const auto pressed = std::exchange(_pressed, -1);
+		if (e->button() != Qt::LeftButton || pressed < 0 || pressed != itemAt(e->pos())) {
+			return;
+		}
+		if (pressed == kCoverPhoto) {
+			showPhotoMenu();
+		} else if (pressed < int(_actions.size())) {
+			activate(_actions[pressed].kind);
+		} else {
+			const auto index = pressed - int(_actions.size());
+			if (index < int(_filteredMembers.size())) {
+				memberClicked(_members[_filteredMembers[index]]);
 			}
 		}
 	}
 
 private:
 	enum class Action {
+		SendMessage,
 		Mute,
 		Pin,
 		Archive,
@@ -204,10 +314,14 @@ private:
 		JoinRequests,
 		Leave,
 		Block,
-		SharedMedia,
+		SharedPhotos,
+		SharedVideos,
+		SharedGifs,
 		SharedFiles,
 		SharedLinks,
+		SharedAudio,
 		SharedVoice,
+		SharedPolls,
 		CommonGroups,
 	};
 	static constexpr auto kCoverPhoto = 100000;
@@ -225,6 +339,7 @@ private:
 		QString jid;
 		QString name;
 		int role = 0;
+		bool isSelf = false;
 	};
 
 	static QString Plural(int count, const QString &one, const QString &many) {
@@ -232,7 +347,7 @@ private:
 	}
 
 	void refreshShared() {
-		_shared = _core->sharedCounts(_chat);
+		_shared = _core->sharedCategoryCounts(_chat);
 		_commonGroups = _group ? 0 : int(_core->commonGroups(_chat).size());
 	}
 
@@ -249,16 +364,30 @@ private:
 		if (_info.id.isEmpty()) {
 			_info.id = _chat;
 		}
+		if (_info.title.isEmpty()) {
+			_info.title = _core->chatTitle(_chat);
+		}
 	}
 
 	void setMembers(const std::vector<std::pair<QString, int>> &members) {
 		_members.clear();
+		const auto selfCanon = CanonicalUser(_me);
+		auto seen = std::map<QString, int>();
 		for (const auto &[jid, role] : members) {
-			auto name = (jid == _me) ? u"You"_q : _core->chatTitle(jid);
+			const auto canon = CanonicalUser(jid);
+			const auto isSelf = (jid == _me)
+				|| (!selfCanon.isEmpty() && canon == selfCanon);
+			const auto key = isSelf ? u"__self__"_q : canon;
+			if (const auto it = seen.find(key); it != seen.end()) {
+				_members[it->second].role = std::max(_members[it->second].role, role);
+				continue;
+			}
+			auto name = isSelf ? u"You"_q : _core->chatTitle(jid);
 			if (name.isEmpty()) {
 				name = Ui::Telezap::FallbackTitle(jid);
 			}
-			_members.push_back({ jid, name, role });
+			seen.emplace(key, int(_members.size()));
+			_members.push_back({ jid, name, role, isSelf });
 		}
 		// Owner and admins first, then by name (as WhatsApp lists them).
 		std::sort(_members.begin(), _members.end(), [](const Member &a, const Member &b) {
@@ -266,6 +395,27 @@ private:
 				? (a.role > b.role)
 				: (a.name.localeAwareCompare(b.name) < 0);
 		});
+		filterMembers();
+	}
+
+	void filterMembers() {
+		_filteredMembers.clear();
+		const auto query = (_memberSearch && _members.size() >= kMemberSearchMinCount)
+			? _memberSearch->getLastText().trimmed()
+			: QString();
+		for (auto i = 0; i != int(_members.size()); ++i) {
+			if (query.isEmpty()
+				|| _members[i].name.contains(query, Qt::CaseInsensitive)
+				|| _members[i].jid.contains(query, Qt::CaseInsensitive)) {
+				_filteredMembers.push_back(i);
+			}
+		}
+	}
+
+	[[nodiscard]] int membersListTop() const {
+		return _membersTop
+			+ st::infoMembersHeader
+			+ ((_group && _members.size() >= kMemberSearchMinCount) ? kMemberSearchHeight : 0);
 	}
 
 	void relayout() {
@@ -283,7 +433,12 @@ private:
 
 	[[nodiscard]] QString status() const {
 		if (!_group) {
-			return QString();
+			if (!_presence) {
+				return QString();
+			}
+			return _presence->online
+				? u"online"_q
+				: LastSeenText(_presence->lastSeen);
 		}
 		return (_loaded && !_members.empty())
 			? ((_members.size() == 1) ? u"1 member"_q : u"%1 members"_q.arg(_members.size()))
@@ -299,7 +454,7 @@ private:
 
 		// Info rows: phone and bio, or the group description.
 		auto rows = std::vector<std::pair<QString, QString>>();
-		if (!_group) {
+		if (!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) {
 			rows.push_back({ Ui::Telezap::FallbackTitle(_chat), u"Mobile"_q });
 		}
 		if (!_about.isEmpty()) {
@@ -323,10 +478,14 @@ private:
 		// Shared media (tdesktop: under the info, one row per kind).
 		auto shared = std::vector<Action>();
 		for (const auto &[action, count] : {
-			std::pair{ Action::SharedMedia, _shared[0] },
-			std::pair{ Action::SharedFiles, _shared[1] },
-			std::pair{ Action::SharedLinks, _shared[2] },
-			std::pair{ Action::SharedVoice, _shared[3] },
+			std::pair{ Action::SharedPhotos, _shared[0] },
+			std::pair{ Action::SharedVideos, _shared[1] },
+			std::pair{ Action::SharedGifs, _shared[2] },
+			std::pair{ Action::SharedFiles, _shared[3] },
+			std::pair{ Action::SharedLinks, _shared[4] },
+			std::pair{ Action::SharedAudio, _shared[5] },
+			std::pair{ Action::SharedVoice, _shared[6] },
+			std::pair{ Action::SharedPolls, _shared[7] },
 			std::pair{ Action::CommonGroups, _commonGroups },
 		}) {
 			if (count > 0) {
@@ -346,7 +505,11 @@ private:
 		// Actions.
 		_dividers.push_back(y);
 		y += st::infoDividerHeight + st::infoSectionPadding;
-		auto actions = std::vector<Action>{ Action::Mute };
+		auto actions = std::vector<Action>();
+		if (!_group) {
+			actions.push_back(Action::SendMessage);
+		}
+		actions.push_back(Action::Mute);
 		if (!_archived) {
 			actions.push_back(Action::Pin);
 		}
@@ -382,8 +545,21 @@ private:
 			y += st::infoDividerHeight;
 			_membersTop = y;
 			y += st::infoMembersHeader;
-			y += int(_members.size()) * st::infoMemberHeight;
+			if (_memberSearch) {
+				if (_members.size() >= kMemberSearchMinCount) {
+					const auto searchWidth = std::max(width - st::infoRowLeft - st::infoRowRight + 4, 40);
+					_memberSearch->resizeToWidth(searchWidth);
+					_memberSearch->moveToLeft(st::infoRowLeft - 4, y + (kMemberSearchHeight - _memberSearch->height()) / 2);
+					_memberSearch->show();
+					y += kMemberSearchHeight;
+				} else {
+					_memberSearch->hide();
+				}
+			}
+			y += int(_filteredMembers.size()) * st::infoMemberHeight;
 			y += st::infoSectionPadding;
+		} else if (_memberSearch) {
+			_memberSearch->hide();
 		}
 		_height = y;
 	}
@@ -442,11 +618,13 @@ private:
 
 	void paintAction(QPainter &p, int index) {
 		const auto &row = _actions[index];
-		if (_over == index) {
-			p.fillRect(0, row.top, width(), st::infoActionHeight, st::windowBgOver);
+		if (const auto over = _hover.value(index); over > 0.) {
+			p.fillRect(0, row.top, width(), st::infoActionHeight, anim::color(st::boxBg, st::windowBgOver, over));
 		}
+		_ripple.paint(p, index, 0, row.top, width());
 		const auto &icon = [&]() -> const style::icon& {
 			switch (row.kind) {
+			case Action::SendMessage: return st::menuIconChats;
 			case Action::Mute: return _info.muted ? st::menuIconUnmute : st::menuIconMute;
 			case Action::Pin: return _info.pinned ? st::menuIconUnpin : st::menuIconPin;
 			case Action::Archive: return _archived ? st::menuIconUnarchive : st::menuIconArchive;
@@ -457,10 +635,14 @@ private:
 			case Action::JoinRequests: return st::menuIconInvite;
 			case Action::Leave: return st::menuIconLeaveAttention;
 			case Action::Block: return _blocked ? st::menuIconUnblock : st::menuIconBlockAttention;
-			case Action::SharedMedia: return st::infoIconMediaPhoto;
+			case Action::SharedPhotos: return st::infoIconMediaPhoto;
+			case Action::SharedVideos: return st::menuIconVideoCall;
+			case Action::SharedGifs: return st::menuIconPhoto;
 			case Action::SharedFiles: return st::infoIconMediaFile;
 			case Action::SharedLinks: return st::infoIconMediaLink;
+			case Action::SharedAudio: return st::infoIconMediaVoice;
 			case Action::SharedVoice: return st::infoIconMediaVoice;
+			case Action::SharedPolls: return st::menuIconPoll;
 			case Action::CommonGroups: return st::infoIconCommonGroups;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
@@ -468,6 +650,7 @@ private:
 		icon.paint(p, st::infoIconLeft, row.top + (st::infoActionHeight - icon.height()) / 2, width());
 		const auto text = [&] {
 			switch (row.kind) {
+			case Action::SendMessage: return u"Send Message"_q;
 			case Action::Mute: return u"Notifications"_q;
 			case Action::Pin: return _info.pinned ? u"Unpin chat"_q : u"Pin chat"_q;
 			case Action::Archive: return _archived ? u"Unarchive chat"_q : u"Archive chat"_q;
@@ -478,10 +661,14 @@ private:
 			case Action::JoinRequests: return u"Pending requests"_q;
 			case Action::Leave: return u"Exit group"_q;
 			case Action::Block: return _blocked ? u"Unblock user"_q : u"Block user"_q;
-			case Action::SharedMedia: return Plural(_shared[0], u"photo or video"_q, u"photos and videos"_q);
-			case Action::SharedFiles: return Plural(_shared[1], u"file"_q, u"files"_q);
-			case Action::SharedLinks: return Plural(_shared[2], u"shared link"_q, u"shared links"_q);
-			case Action::SharedVoice: return Plural(_shared[3], u"voice message"_q, u"voice messages"_q);
+			case Action::SharedPhotos: return Plural(_shared[0], u"photo"_q, u"photos"_q);
+			case Action::SharedVideos: return Plural(_shared[1], u"video"_q, u"videos"_q);
+			case Action::SharedGifs: return Plural(_shared[2], u"GIF"_q, u"GIFs"_q);
+			case Action::SharedFiles: return Plural(_shared[3], u"file"_q, u"files"_q);
+			case Action::SharedLinks: return Plural(_shared[4], u"shared link"_q, u"shared links"_q);
+			case Action::SharedAudio: return Plural(_shared[5], u"audio file"_q, u"audio files"_q);
+			case Action::SharedVoice: return Plural(_shared[6], u"voice message"_q, u"voice messages"_q);
+			case Action::SharedPolls: return Plural(_shared[7], u"poll"_q, u"polls"_q);
 			case Action::CommonGroups: return Plural(_commonGroups, u"group in common"_q, u"groups in common"_q);
 			}
 			Unexpected("Action in InfoContent::paintAction.");
@@ -528,21 +715,23 @@ private:
 			st::infoRowLeft,
 			_membersTop + (st::infoMembersHeader - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
 			header);
-		const auto top = _membersTop + st::infoMembersHeader;
+		const auto top = membersListTop();
 		const auto h = st::infoMemberHeight;
 		const auto from = std::max((clip.top() - top) / h, 0);
-		const auto till = std::min((clip.bottom() - top) / h + 1, int(_members.size()));
+		const auto till = std::min((clip.bottom() - top) / h + 1, int(_filteredMembers.size()));
 		for (auto i = from; i < till; ++i) {
-			const auto &m = _members[i];
+			const auto &m = _members[_filteredMembers[i]];
 			const auto y = top + i * h;
-			if (_over == int(_actions.size()) + i) {
-				p.fillRect(0, y, width(), h, st::windowBgOver);
+			const auto key = int(_actions.size()) + i;
+			if (const auto over = _hover.value(key); over > 0.) {
+				p.fillRect(0, y, width(), h, anim::color(st::boxBg, st::windowBgOver, over));
 			}
+			_ripple.paint(p, key, 0, y, width());
 			const auto size = st::infoMemberPhotoSize;
 			Ui::Telezap::PaintInitialsUserpic(p, st::infoMemberPhotoLeft, y + (h - size) / 2, size, m.jid, m.name);
 			auto right = width() - st::infoRowRight;
-			if (m.role > 0 || m.jid == _me) {
-				const auto role = (m.jid == _me)
+			if (m.role > 0 || m.isSelf) {
+				const auto role = m.isSelf
 					? u"you"_q
 					: (m.role == 2)
 					? u"owner"_q
@@ -600,45 +789,43 @@ private:
 		const auto jpeg = ChooseSquarePhoto(window());
 		if (!jpeg.isEmpty()) {
 			_core->setGroupPhoto(_chat, jpeg);
-			Ui::Toast::Show(window(), u"Updating the group photo\u2026"_q);
+			ShowFeedbackToast(window(), u"Updating the group photo\u2026"_q);
 		}
 	}
 
 	void memberClicked(const Member &member) {
-		if (member.jid == _me) {
+		if (member.isSelf) {
 			return;
 		}
-		if (_myRole <= 0 || member.role == 2) {
-			_openChat.fire_copy(member.jid);
-			return;
-		}
-		// Admins: tdesktop's participant menu.
 		const auto jid = member.jid;
 		const auto name = member.name;
 		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		_menu->addAction(u"View profile"_q, [=] { _viewProfile.fire_copy(jid); }, &st::menuIconProfile);
 		_menu->addAction(u"Message"_q, [=] { _openChat.fire_copy(jid); }, &st::menuIconChats);
-		if (member.role == 0) {
-			_menu->addAction(u"Make group admin"_q, [=] {
-				_core->changeGroupMembers(_chat, { jid }, Bridge::MemberChange::Promote);
-			}, &st::menuIconAdmin);
-		} else {
-			_menu->addAction(u"Dismiss as admin"_q, [=] {
-				_core->changeGroupMembers(_chat, { jid }, Bridge::MemberChange::Demote);
-			}, &st::menuIconAdmin);
+		if (_myRole > 0 && member.role < 2) {
+			if (member.role == 0) {
+				_menu->addAction(u"Make group admin"_q, [=] {
+					_core->changeGroupMembers(_chat, { jid }, Bridge::MemberChange::Promote);
+				}, &st::menuIconAdmin);
+			} else {
+				_menu->addAction(u"Dismiss as admin"_q, [=] {
+					_core->changeGroupMembers(_chat, { jid }, Bridge::MemberChange::Demote);
+				}, &st::menuIconAdmin);
+			}
+			Ui::Menu::CreateAddActionCallback(_menu)({
+				.text = u"Remove from group"_q,
+				.handler = [=] {
+					Ui::CreateChild<ConfirmBox>(
+						window(),
+						u"Remove member"_q,
+						u"Remove %1 from \u201C%2\u201D?"_q.arg(name, title()),
+						u"Remove"_q,
+						[=] { _core->changeGroupMembers(_chat, { jid }, Bridge::MemberChange::Remove); });
+				},
+				.icon = &st::menuIconRemoveAttention,
+				.isAttention = true,
+			});
 		}
-		Ui::Menu::CreateAddActionCallback(_menu)({
-			.text = u"Remove from group"_q,
-			.handler = [=] {
-				Ui::CreateChild<ConfirmBox>(
-					window(),
-					u"Remove member"_q,
-					u"Remove %1 from \u201C%2\u201D?"_q.arg(name, title()),
-					u"Remove"_q,
-					[=] { _core->changeGroupMembers(_chat, { jid }, Bridge::MemberChange::Remove); });
-			},
-			.icon = &st::menuIconRemoveAttention,
-			.isAttention = true,
-		});
 		_menu->popup(QCursor::pos());
 	}
 
@@ -653,10 +840,10 @@ private:
 			}
 		}
 		if (_group) {
-			const auto top = _membersTop + st::infoMembersHeader;
+			const auto top = membersListTop();
 			if (point.y() >= top) {
 				const auto index = (point.y() - top) / st::infoMemberHeight;
-				if (index < int(_members.size())) {
+				if (index < int(_filteredMembers.size())) {
 					return int(_actions.size()) + index;
 				}
 			}
@@ -666,6 +853,9 @@ private:
 
 	void activate(Action action) {
 		switch (action) {
+		case Action::SendMessage:
+			_openChat.fire_copy(_chat);
+			break;
 		case Action::Mute:
 			ShowChatNotifications(window(), _core, _chat);
 			break;
@@ -716,30 +906,33 @@ private:
 					[=] { _core->setBlocked(_chat, true); });
 			}
 			break;
-		case Action::SharedMedia:
+		case Action::SharedPhotos:
+		case Action::SharedVideos:
+		case Action::SharedGifs:
 		case Action::SharedFiles:
 		case Action::SharedLinks:
+		case Action::SharedAudio:
 		case Action::SharedVoice:
+		case Action::SharedPolls:
 		case Action::CommonGroups: {
-			const auto kind = (action == Action::SharedMedia)
-				? SharedKind::Media
+			const auto kind = (action == Action::SharedPhotos)
+				? SharedKind::Photos
+				: (action == Action::SharedVideos)
+				? SharedKind::Videos
+				: (action == Action::SharedGifs)
+				? SharedKind::Gifs
 				: (action == Action::SharedFiles)
 				? SharedKind::Files
 				: (action == Action::SharedLinks)
 				? SharedKind::Links
+				: (action == Action::SharedAudio)
+				? SharedKind::Audio
 				: (action == Action::SharedVoice)
 				? SharedKind::Voice
+				: (action == Action::SharedPolls)
+				? SharedKind::Polls
 				: SharedKind::CommonGroups;
-			const auto box = Ui::CreateChild<SharedMediaBox>(window(), _core, _chat, kind);
-			box->viewRequests() | rpl::on_next([=](Bridge::Message message) {
-				_view.fire(std::move(message));
-			}, box->lifetime());
-			box->showRequests() | rpl::on_next([=](QString id) {
-				_showMessage.fire_copy(id);
-			}, box->lifetime());
-			box->openChatRequests() | rpl::on_next([=](QString chat) {
-				_openChat.fire_copy(chat);
-			}, box->lifetime());
+			_sharedMediaRequests.fire_copy(kind);
 		} break;
 		case Action::Pin: _core->setPinned(_chat, !_info.pinned); break;
 		case Action::Archive: _core->setArchived(_chat, !_archived); break;
@@ -764,47 +957,40 @@ private:
 	QString _about;
 	int _myRole = -1;
 	bool _blocked = false;
-	std::array<int, 4> _shared = {};
+	std::optional<Bridge::Presence> _presence;
+	std::array<int, 8> _shared = {};
+	QTimer _sharedRefresh;
 	int _commonGroups = 0;
-	rpl::event_stream<Bridge::Message> _view;
-	rpl::event_stream<QString> _showMessage;
+	rpl::event_stream<SharedKind> _sharedMediaRequests;
 	int _settings = 0;
 	QString _me;
 	std::vector<Member> _members;
+	std::vector<int> _filteredMembers;
+	object_ptr<Ui::InputField> _memberSearch = { nullptr };
 	std::vector<int> _dividers;
 	std::vector<Labeled> _labeled;
 	std::vector<ActionRow> _actions;
 	int _membersTop = 0;
 	int _height = 0;
 	int _over = -1;
+	int _pressed = -1;
+	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Telezap::RowRipple<int> _ripple;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	rpl::event_stream<QString> _openChat;
+	rpl::event_stream<QString> _viewProfile;
 	rpl::event_stream<> _heightChanges;
 };
 
 InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &chat)
 : RpWidget(parent)
-, _group(chat.endsWith(u"@g.us"_q))
+, _core(core)
 , _scroll(this)
+, _back(this, st::settingsBack)
 , _close(this, st::infoBoxClose) {
-	_content = _scroll->setOwnedWidget(object_ptr<InfoContent>(_scroll.data(), core, chat));
-	_content->show(); // ElasticScroll shows only widgets it reparents.
-	_content->openChatRequests() | rpl::on_next([=](QString jid) {
-		_openChatRequests.fire_copy(jid);
-		close();
-	}, lifetime());
-	_content->viewRequests() | rpl::on_next([=](Bridge::Message message) {
-		_viewRequests.fire({ chat, std::move(message) });
-	}, lifetime());
-	_content->showMessageRequests() | rpl::on_next([=](QString id) {
-		_showMessageRequests.fire({ chat, id });
-		close();
-	}, lifetime());
-	_content->heightChanges() | rpl::on_next([=] {
-		resizeEvent(nullptr);
-		update();
-	}, lifetime());
+	_back->setClickedCallback([=] { popChat(); });
 	_close->setClickedCallback([=] { close(); });
+	pushChat(chat);
 
 	setGeometry(parent->rect());
 	show();
@@ -819,40 +1005,97 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 	setFocus();
 }
 
+void InfoBox::pushChat(const QString &chat) {
+	_stack.push_back(chat);
+	rebuildContent(chat);
+}
+
+void InfoBox::popChat() {
+	if (_stack.size() <= 1) {
+		return;
+	}
+	_stack.pop_back();
+	rebuildContent(_stack.back());
+}
+
+void InfoBox::rebuildContent(const QString &chat) {
+	_contentLifetime.destroy();
+	_group = chat.endsWith(u"@g.us"_q);
+	_back->setVisible(_stack.size() > 1);
+	_content = _scroll->setOwnedWidget(object_ptr<InfoContent>(_scroll.data(), _core, chat));
+	_content->show(); // ElasticScroll shows only widgets it reparents.
+	_content->openChatRequests() | rpl::on_next([=](QString jid) {
+		_openChatRequests.fire_copy(jid);
+		close();
+	}, _contentLifetime);
+	_content->viewProfileRequests() | rpl::on_next([=](QString jid) {
+		pushChat(jid);
+	}, _contentLifetime);
+	_content->sharedMediaRequests() | rpl::on_next([=](SharedKind kind) {
+		_sharedMediaRequests.fire({ chat, kind });
+	}, _contentLifetime);
+	_content->heightChanges() | rpl::on_next([=] {
+		resizeEvent(nullptr);
+		update();
+	}, _contentLifetime);
+	resizeEvent(nullptr);
+	update();
+}
+
 InfoColumn::InfoColumn(QWidget *parent, not_null<Bridge::Core*> core, const QString &chat)
 : RpWidget(parent)
-, _chat(chat)
-, _group(chat.endsWith(u"@g.us"_q))
+, _core(core)
 , _scroll(this)
+, _back(this, st::settingsBack)
 , _close(this, st::infoColumnClose) {
-	_content = _scroll->setOwnedWidget(object_ptr<InfoContent>(_scroll.data(), core, chat));
+	_back->setClickedCallback([=] { popChat(); });
+	_close->setClickedCallback([=] { _closeRequests.fire({}); });
+	pushChat(chat);
+	show();
+}
+
+void InfoColumn::pushChat(const QString &chat) {
+	_stack.push_back(chat);
+	rebuildContent(chat);
+}
+
+void InfoColumn::popChat() {
+	if (_stack.size() <= 1) {
+		return;
+	}
+	_stack.pop_back();
+	rebuildContent(_stack.back());
+}
+
+void InfoColumn::rebuildContent(const QString &chat) {
+	_contentLifetime.destroy();
+	_chat = chat;
+	_group = chat.endsWith(u"@g.us"_q);
+	_back->setVisible(_stack.size() > 1);
+	_content = _scroll->setOwnedWidget(object_ptr<InfoContent>(_scroll.data(), _core, chat));
 	_content->show();
 	_content->openChatRequests() | rpl::on_next([=](QString jid) {
 		_openChatRequests.fire_copy(jid);
-	}, lifetime());
-	_content->viewRequests() | rpl::on_next([=](Bridge::Message message) {
-		_viewRequests.fire({ chat, std::move(message) });
-	}, lifetime());
-	_content->showMessageRequests() | rpl::on_next([=](QString id) {
-		_showMessageRequests.fire({ chat, id });
-	}, lifetime());
+	}, _contentLifetime);
+	_content->viewProfileRequests() | rpl::on_next([=](QString jid) {
+		pushChat(jid);
+	}, _contentLifetime);
+	_content->sharedMediaRequests() | rpl::on_next([=](SharedKind kind) {
+		_sharedMediaRequests.fire({ chat, kind });
+	}, _contentLifetime);
 	_content->heightChanges() | rpl::on_next([=] {
 		resizeEvent(nullptr);
-	}, lifetime());
-	_close->setClickedCallback([=] { _closeRequests.fire({}); });
-	show();
+	}, _contentLifetime);
+	resizeEvent(nullptr);
+	update();
 }
 
 rpl::producer<QString> InfoColumn::openChatRequests() const {
 	return _openChatRequests.events();
 }
 
-rpl::producer<std::pair<QString, Bridge::Message>> InfoColumn::viewRequests() const {
-	return _viewRequests.events();
-}
-
-rpl::producer<std::pair<QString, QString>> InfoColumn::showMessageRequests() const {
-	return _showMessageRequests.events();
+rpl::producer<std::pair<QString, SharedKind>> InfoColumn::sharedMediaRequests() const {
+	return _sharedMediaRequests.events();
 }
 
 rpl::producer<> InfoColumn::closeRequests() const {
@@ -892,8 +1135,13 @@ void InfoColumn::resizeEvent(QResizeEvent *e) {
 	}
 	// No taller than the details, so the column's own background shows below.
 	const auto available = height() - top;
-	_scroll->setGeometry(0, top, width(), _content ? std::min(_content->height(), available) : available);
+	_scroll->setGeometry(
+		st::lineWidth,
+		top,
+		std::max(width() - st::lineWidth, 0),
+		_content ? std::min(_content->height(), available) : available);
 	update();
+	_back->moveToLeft(st::lineWidth, (top - _back->height()) / 2);
 	_close->moveToRight(0, (top - _close->height()) / 2);
 }
 
@@ -902,10 +1150,14 @@ void InfoColumn::paintEvent(QPaintEvent *e) {
 	p.fillRect(e->rect(), st::boxBg);
 	p.fillRect(0, 0, width(), st::historyTopBarHeight, st::windowBg);
 	p.fillRect(0, st::historyTopBarHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
+	p.fillRect(0, 0, st::lineWidth, height(), st::shadowFg);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
+	const auto titleLeft = (_stack.size() > 1)
+		? (_back->width() + 4)
+		: st::settingsPadding.left();
 	p.drawText(
-		st::settingsPadding.left(),
+		titleLeft,
 		(st::historyTopBarHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
 		_group ? u"Group Info"_q : u"User Info"_q);
 }
@@ -914,12 +1166,8 @@ rpl::producer<QString> InfoBox::openChatRequests() const {
 	return _openChatRequests.events();
 }
 
-rpl::producer<std::pair<QString, Bridge::Message>> InfoBox::viewRequests() const {
-	return _viewRequests.events();
-}
-
-rpl::producer<std::pair<QString, QString>> InfoBox::showMessageRequests() const {
-	return _showMessageRequests.events();
+rpl::producer<std::pair<QString, SharedKind>> InfoBox::sharedMediaRequests() const {
+	return _sharedMediaRequests.events();
 }
 
 void InfoBox::debugAction(const QString &name) {
@@ -949,25 +1197,23 @@ void InfoBox::positionPanel() {
 	const auto panel = panelRect();
 	const auto top = panel.y() + st::forwardTitleHeight;
 	_scroll->setGeometry(panel.x(), top, panel.width(), panel.bottom() + 1 - st::forwardRadius - top);
+	_back->moveToLeft(panel.x(), panel.y() + (st::forwardTitleHeight - _back->height()) / 2);
 	_close->moveToLeft(panel.right() + 1 - _close->width(), panel.y());
 	update();
 }
 
 void InfoBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(rect(), st::layerBg);
 	const auto panel = panelRect();
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::boxBg);
-		p.drawRoundedRect(panel, st::forwardRadius, st::forwardRadius);
-	}
+	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	// tdesktop: "User Info" / "Group Info" in the layer's title.
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
+	const auto titleLeft = (_stack.size() > 1)
+		? (_back->width() + 4)
+		: st::settingsPadding.left();
 	p.drawText(
-		panel.x() + st::settingsPadding.left(),
+		panel.x() + titleLeft,
 		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
 		_group ? u"Group Info"_q : u"User Info"_q);
 }
@@ -980,7 +1226,11 @@ void InfoBox::mousePressEvent(QMouseEvent *e) {
 
 void InfoBox::keyPressEvent(QKeyEvent *e) {
 	if (e->key() == Qt::Key_Escape) {
-		close();
+		if (_stack.size() > 1) {
+			popChat();
+		} else {
+			close();
+		}
 	}
 }
 

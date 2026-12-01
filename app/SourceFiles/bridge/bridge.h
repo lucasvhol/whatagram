@@ -17,9 +17,12 @@
 
 #include <memory>
 #include <optional>
+#include <compare>
 #include <vector>
 
 namespace Bridge {
+
+[[nodiscard]] std::optional<QString> NewerReleaseTag(const QString &current, const QByteArray &json);
 
 enum class Link {
 	Starting,
@@ -152,6 +155,7 @@ struct Chat {
 struct Draft {
 	QString text;
 	QString replyTo;
+	QString suppressedPreview;
 };
 
 struct Reaction {
@@ -181,6 +185,52 @@ struct Media {
 	QByteArray thumbnail; // small embedded JPEG, may be empty
 	QByteArray waveform; // voice notes: loudness bars 0..100, may be empty
 	bool cached = false; // downloaded; mediaBytes()/openMedia() work
+	bool gif = false; // Video with gif_playback=true
+};
+
+struct Anchor {
+	int64_t ts = 0;
+	int64_t seq = 0;
+	auto operator<=>(const Anchor &) const = default;
+};
+
+enum class SharedCategory {
+	Photos = 0,
+	Videos = 1,
+	Gifs = 2,
+	Files = 3,
+	Links = 4,
+	Audio = 5,
+	Voice = 6,
+	Polls = 7,
+	Media = 8,
+	FilesAndAudio = 9,
+};
+
+struct SharedItem {
+	QString id;
+	Anchor anchor;
+	Kind kind = Kind::Text;
+	bool fromMe = false;
+	QString sender;
+	QString senderName;
+	QString text;
+	QString linkTitle;
+	QString linkUrl;
+	std::optional<Media> media;
+};
+
+struct SharedPage {
+	QStringList ids;
+	bool hasMore = false;
+	Anchor nextCursor;
+};
+
+struct SharedMonth {
+	int year = 0;
+	int month = 0;
+	int64_t count = 0;
+	Anchor anchor;
 };
 
 struct SearchHit {
@@ -205,6 +255,10 @@ struct Sticker {
 };
 
 struct Message {
+	QString chat;
+	uint32_t statusBackground = 0;
+	uint32_t statusTextColor = 0;
+	int statusFont = 0;
 	int64_t seq = 0;
 	QString id;
 	QString sender;
@@ -223,17 +277,13 @@ struct Message {
 	QString album; // photos and videos sent together share this
 	bool starred = false;
 	bool deleted = false; // deleted for everyone by its sender, kept here
+	QString revokedBy;
 	std::optional<WebPage> preview;
 	std::vector<BusinessButton> buttons; // business messages
 	std::optional<Poll> poll;
 	std::optional<Card> card;
 	bool sound = false; // a sticker with sound (download it as "id#audio")
 	bool soundCached = false;
-};
-
-struct Anchor {
-	int64_t ts = 0;
-	int64_t seq = 0;
 };
 
 struct MessagesChanged {
@@ -340,6 +390,25 @@ struct Incoming {
 	QString id;
 };
 
+struct OutgoingAck {
+	QString chat;
+	QString id;
+	bool isVoice = false;
+};
+
+struct MediaFailed {
+	QString chat;
+	QString id;
+	bool permanent = false;
+};
+
+struct SyncStatus {
+	QString kind;
+	bool active = false;
+	bool ok = true;
+	QString text;
+};
+
 struct Presence {
 	QString chat;
 	bool online = false;
@@ -361,6 +430,8 @@ public:
 	[[nodiscard]] rpl::producer<Presence> presence() const;
 	// New messages worth a notification (not muted, not a backlog).
 	[[nodiscard]] rpl::producer<Incoming> incoming() const;
+	// Locally sent message acknowledged by the server (once per message).
+	[[nodiscard]] rpl::producer<OutgoingAck> outgoingAcks() const;
 	// A contact's or group's picture is now cached (jid).
 	[[nodiscard]] rpl::producer<QString> pictureChanged() const;
 	void fetchPicture(const QString &jid);
@@ -374,6 +445,7 @@ public:
 	void groupInviteLink(const QString &chat, bool reset);
 	void fetchJoinRequests(const QString &chat);
 	void fetchFullPicture(const QString &jid);
+	[[nodiscard]] QByteArray cachedFullPicture(const QString &jid) const;
 	void syncWithPhone();
 	void setLocalPinned(const QString &chat, bool pinned);
 	[[nodiscard]] rpl::producer<FullPicture> fullPictures() const;
@@ -393,6 +465,7 @@ public:
 	void setProfileName(const QString &name);
 	void setAbout(const QString &text);
 	void setProfilePhoto(const QByteArray &jpeg); // empty removes it
+	[[nodiscard]] Profile cachedProfile() const;
 	[[nodiscard]] rpl::producer<Profile> profile() const;
 	void fetchPrivacy();
 	// Wire names: category "last", value "contacts".
@@ -422,6 +495,12 @@ public:
 	void setKeepDeleted(int mode);
 	// Read groups here without sending them read receipts (zapfastX).
 	void setPrivateGroupReads(bool on);
+	void setSyncGroupReads(bool on);
+	void setArrivalDownloads(uint32_t mask);
+	void cleanOldMedia();
+	void querySendActivity();
+	void cancelFailed(const QString &chat, const QString &id);
+	[[nodiscard]] rpl::producer<bool> sendActivity() const;
 	// A picture of the peer's video waits.
 	[[nodiscard]] rpl::producer<> callVideoFrames() const;
 	[[nodiscard]] rpl::producer<CallState> calls() const;
@@ -440,7 +519,27 @@ public:
 	// Shared media: [photos and videos, files, links, voice] counts, and
 	// one category's message ids, newest first.
 	[[nodiscard]] std::array<int, 4> sharedCounts(const QString &chat) const;
-	[[nodiscard]] QStringList sharedMedia(const QString &chat, int category, int offset, int limit) const;
+	[[nodiscard]] std::array<int, 8> sharedCategoryCounts(const QString &chat) const;
+	[[nodiscard]] SharedPage sharedMediaPage(
+		const QString &chat,
+		SharedCategory category,
+		std::optional<Anchor> cursor,
+		int limit,
+		bool newestFirst = true,
+		const QString &query = QString()) const;
+	[[nodiscard]] std::vector<SharedMonth> sharedMediaMonths(
+		const QString &chat,
+		SharedCategory category) const;
+	[[nodiscard]] std::vector<SharedItem> sharedMediaItems(
+		const QString &chat,
+		SharedCategory category,
+		const QStringList &ids) const;
+	[[nodiscard]] QStringList chatMediaWindow(
+		const QString &chat,
+		uint32_t categoryMask,
+		std::optional<Anchor> center,
+		int before,
+		int after) const;
 	[[nodiscard]] QStringList commonGroups(const QString &jid) const;
 	[[nodiscard]] bool isBlocked(const QString &jid) const;
 	[[nodiscard]] rpl::producer<> blockedChanged() const;
@@ -451,7 +550,11 @@ public:
 	// As last fetched; nullopt when never fetched.
 	[[nodiscard]] std::optional<GroupState> groupState(const QString &chat) const;
 	[[nodiscard]] std::vector<Contact> contacts() const;
-	void setDraft(const QString &chat, const QString &text, const QString &replyTo);
+	void setDraft(
+		const QString &chat,
+		const QString &text,
+		const QString &replyTo,
+		const QString &suppressedPreview = {});
 	void retry(const QString &chat, const QString &id);
 	void markPlayed(const QString &chat, const QString &id);
 	void setRecording(const QString &chat, bool recording);
@@ -490,12 +593,13 @@ public:
 	};
 	[[nodiscard]] std::vector<Reactor> reactors(const QString &chat, const QString &id) const;
 	// The chat's photos and videos, oldest first.
-	[[nodiscard]] QStringList chatMediaIds(const QString &chat) const;
 	void checkNumber(const QString &phone);
 	[[nodiscard]] rpl::producer<NumberCheck> numberChecked() const;
 	[[nodiscard]] rpl::producer<ChatInfo> chatInfo() const;
 	[[nodiscard]] QByteArray pictureBytes(const QString &jid) const;
 	[[nodiscard]] rpl::producer<int> syncProgress() const;
+	[[nodiscard]] rpl::producer<MediaFailed> mediaFailed() const;
+	[[nodiscard]] rpl::producer<SyncStatus> syncStatus() const;
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
 	// The main list, or the archive folder's.
@@ -535,6 +639,7 @@ public:
 	// Empty emoji removes our reaction.
 	void react(const QString &chat, const QString &id, const QString &emoji);
 	void forward(const QString &chat, const QString &id, const QStringList &to);
+	void forwardAlbum(const QString &chat, const QStringList &ids, const QStringList &to);
 	// Media: fetch into the encrypted cache (messagesChanged follows), read
 	// it decrypted, or get a plaintext copy's path for the system app.
 	void downloadMedia(const QString &chat, const QString &id);
@@ -554,6 +659,18 @@ public:
 		QByteArray waveform; // voice: loudness bars 0..100
 		QString caption;
 	};
+	[[nodiscard]] std::vector<Message> activeStatuses() const;
+	[[nodiscard]] QString myJid() const;
+	[[nodiscard]] QStringList statusMuted() const;
+	[[nodiscard]] QString statusPrivacy() const;
+	void publishStatus(const QString &text, uint32_t color, int font, const OutgoingMedia *media = nullptr);
+	void revokeStatus(const QString &id);
+	void muteStatus(const QString &sender, bool muted);
+	void readStatus(const QString &id);
+	void reactStatus(const QString &id, const QString &emoji);
+	void replyStatus(const QString &id, const QString &text);
+	void notifyStatusSeen();
+	[[nodiscard]] rpl::producer<> statusSeenChanged() const;
 	void sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo = QString());
 	// Photos / videos sent together as one album.
 	void sendAlbum(const QString &chat, const std::vector<OutgoingMedia> &items, const QString &replyTo = QString());
@@ -602,12 +719,17 @@ private:
 	void scheduleMuteExpiry();
 
 	std::unique_ptr<Private> _private;
+	mutable Profile _cachedProfile;
+	mutable std::map<QString, QByteArray> _fullPictureCache;
 	rpl::event_stream<LinkUpdate> _link;
 	rpl::event_stream<> _chatsChanged;
 	rpl::event_stream<MessagesChanged> _messagesChanged;
 	rpl::event_stream<Typing> _typing;
 	rpl::event_stream<Presence> _presence;
 	rpl::event_stream<Incoming> _incoming;
+	rpl::event_stream<OutgoingAck> _outgoingAcks;
+	rpl::event_stream<bool> _sendActivity;
+	rpl::event_stream<> _statusSeenChanged;
 	rpl::event_stream<QString> _pictureChanged;
 	rpl::event_stream<ChatInfo> _chatInfo;
 	rpl::event_stream<QString> _openChatRequests;
@@ -625,6 +747,8 @@ private:
 	rpl::event_stream<NumberCheck> _numberChecked;
 	rpl::event_stream<MediaProgress> _mediaProgress;
 	rpl::event_stream<int> _syncProgress;
+	rpl::event_stream<MediaFailed> _mediaFailed;
+	rpl::event_stream<SyncStatus> _syncStatus;
 	rpl::event_stream<QString> _errors;
 };
 

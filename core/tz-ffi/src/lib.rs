@@ -78,6 +78,10 @@ mod ffi {
         id: String,
         sender: String,
         sender_name: String,
+        chat: String,
+        status_background: u32,
+        status_text_color: u32,
+        status_font: i32,
         from_me: bool,
         ts: i64,
         kind: i64,
@@ -112,6 +116,7 @@ mod ffi {
         starred: bool,
         /// Deleted for everyone by its sender; kept here (zapfastX).
         deleted: bool,
+        revoked_by: String,
         /// Polls (has_poll): options, votes per option, ours, voters.
         has_poll: bool,
         poll_options: Vec<String>,
@@ -144,6 +149,44 @@ mod ffi {
         card_thumbnail: Vec<u8>,
         /// The file is in the local cache (media_bytes / open_media work).
         media_cached: bool,
+        media_gif: bool,
+    }
+
+    #[derive(Debug, Clone)]
+    struct SharedPageDto {
+        ids: Vec<String>,
+        has_more: bool,
+        next_ts: i64,
+        next_seq: i64,
+    }
+
+    struct SharedItemDto {
+        id: String,
+        ts: i64,
+        seq: i64,
+        kind: i64,
+        from_me: bool,
+        sender: String,
+        sender_name: String,
+        text: String,
+        link_title: String,
+        link_url: String,
+        media_kind: i64,
+        media_size: u64,
+        media_mime: String,
+        media_file_name: String,
+        media_duration: u32,
+        media_thumbnail: Vec<u8>,
+        media_cached: bool,
+    }
+
+    #[derive(Debug, Clone)]
+    struct SharedMonthDto {
+        year: i32,
+        month: u32,
+        count: i64,
+        anchor_ts: i64,
+        anchor_seq: i64,
     }
 
     #[derive(Debug, Clone)]
@@ -239,6 +282,17 @@ mod ffi {
         /// Messages older than (anchor_ts, anchor_seq), or the newest if `!has_anchor`; oldest first.
         fn messages_before(self: &Core, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
         fn messages_after(self: &Core, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
+        fn newer_release_tag(current: &str, json: &[u8]) -> Result<String>;
+        fn active_statuses(self: &Core) -> Result<Vec<MessageDto>>;
+        fn my_jid(self: &Core) -> Result<String>;
+        fn status_muted(self: &Core) -> Result<Vec<String>>;
+        fn status_privacy(self: &Core) -> Result<String>;
+        fn publish_status(self: &Core, text: &str, color: u32, font: i32, items: Vec<OutgoingMediaDto>);
+        fn revoke_status(self: &Core, id: &str);
+        fn mute_status(self: &Core, sender: &str, muted: bool);
+        fn read_status(self: &Core, id: &str);
+        fn react_status(self: &Core, id: &str, emoji: &str);
+        fn reply_status(self: &Core, id: &str, text: &str);
         fn messages_by_id(self: &Core, chat: &str, ids: Vec<String>) -> Result<Vec<MessageDto>>;
 
         /// `reply_to`: id of the quoted message, or empty.
@@ -367,6 +421,11 @@ mod ffi {
         /// but covered.
         fn set_keep_deleted(self: &Core, mode: u8);
         /// Read groups here without sending them read receipts (zapfastX).
+        fn set_sync_group_reads(self: &Core, on: bool);
+        fn set_arrival_downloads(self: &Core, mask: u32);
+        fn clean_old_media(self: &Core);
+        fn query_send_activity(self: &Core);
+        fn cancel_failed(self: &Core, chat: &str, id: &str);
         fn set_private_group_reads(self: &Core, on: bool);
         /// Block or unblock (online only); BlockedChanged follows.
         fn set_blocked(self: &Core, jid: &str, blocked: bool);
@@ -374,8 +433,34 @@ mod ffi {
         fn blocklist(self: &Core) -> Result<Vec<String>>;
         /// [photos and videos, files, links, voice] counts in a chat.
         fn shared_counts(self: &Core, chat: &str) -> Result<Vec<i64>>;
-        /// Message ids of one category (0..=3, as counted), newest first.
-        fn shared_media(self: &Core, chat: &str, category: u32, offset: i64, limit: i64) -> Result<Vec<String>>;
+        /// 8-category indexed counts `[photos, videos, gifs, files, links, audio, voice, polls]`.
+        fn shared_category_counts(self: &Core, chat: &str) -> Result<Vec<i64>>;
+        /// Keyset-cursor paged shared items.
+        fn shared_media_page(
+            self: &Core,
+            chat: &str,
+            category: i64,
+            has_cursor: bool,
+            cursor_ts: i64,
+            cursor_seq: i64,
+            limit: i64,
+            newest_first: bool,
+            query: &str,
+        ) -> Result<SharedPageDto>;
+        fn shared_media_items(self: &Core, chat: &str, category: i64, ids: Vec<String>) -> Result<Vec<SharedItemDto>>;
+        /// Month buckets with counts & anchor timestamps for quick jump-to-date.
+        fn shared_media_months(self: &Core, chat: &str, category: i64) -> Result<Vec<SharedMonthDto>>;
+        /// Windowed gallery ids around `center` for `category_mask` bitmask.
+        fn chat_media_window(
+            self: &Core,
+            chat: &str,
+            category_mask: u32,
+            has_center: bool,
+            center_ts: i64,
+            center_seq: i64,
+            before: i64,
+            after: i64,
+        ) -> Result<Vec<String>>;
         /// Groups we share with a contact.
         fn common_groups(self: &Core, jid: &str) -> Result<Vec<String>>;
         /// [settings, our role] of a group as last fetched; empty if unknown.
@@ -411,7 +496,7 @@ mod ffi {
         /// We listened to a voice note (sends the "played" receipt).
         fn mark_played(self: &Core, chat: &str, id: &str);
         /// Save (empty text and reply: remove) the chat's unsent text.
-        fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str);
+        fn set_draft(self: &Core, chat: &str, text: &str, reply_to: &str, suppressed_preview: &str);
         /// Vote in a poll (empty: retract our vote).
         fn poll_vote(self: &Core, chat: &str, id: &str, options: Vec<String>);
         /// A business message's reply button was clicked (row < 0), or
@@ -446,8 +531,7 @@ mod ffi {
         /// Who reacted: [sender, emoji, "1" if us] per reaction, newest first.
         fn reactors(self: &Core, chat: &str, id: &str) -> Result<Vec<String>>;
         /// Ids of the chat's photos and videos, oldest first.
-        fn chat_media_ids(self: &Core, chat: &str) -> Result<Vec<String>>;
-        /// [text, reply_to] of the chat's draft, or empty.
+        /// [text, reply_to, suppressed_preview] of the chat's draft, or empty.
         fn draft(self: &Core, chat: &str) -> Result<Vec<String>>;
         /// Is this phone number on WhatsApp? NumberChecked follows.
         fn check_number(self: &Core, phone: &str);
@@ -466,6 +550,7 @@ mod ffi {
         fn set_composing(self: &Core, chat: &str, composing: bool);
         fn load_older(self: &Core, chat: &str);
         fn forward(self: &Core, chat: &str, id: &str, to: Vec<String>);
+        fn forward_album(self: &Core, chat: &str, ids: Vec<String>, to: Vec<String>);
         fn set_pinned(self: &Core, chat: &str, pinned: bool);
         /// `until`: unix seconds, -1 = always, 0 = unmute.
         fn set_muted(self: &Core, chat: &str, until: i64);
@@ -528,6 +613,10 @@ pub mod kind {
     pub const SCHEDULED_CHANGED: u32 = 22;
     pub const JOIN_REQUESTS: u32 = 23;
     pub const FULL_PICTURE: u32 = 24;
+    pub const SEND_ACTIVITY: u32 = 25;
+    pub const OUTGOING_ACK: u32 = 26;
+    pub const MEDIA_FAILED: u32 = 27;
+    pub const SYNC_STATUS: u32 = 28;
     pub const STRESS: u32 = 100;
 }
 
@@ -536,6 +625,42 @@ type WakeFn = unsafe extern "C" fn(*mut c_void);
 fn epoch() -> Instant {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     *EPOCH.get_or_init(Instant::now)
+}
+
+fn newer_release_tag(current: &str, json: &[u8]) -> anyhow::Result<String> {
+    fn version(raw: &str) -> anyhow::Result<[u32; 3]> {
+        let parts: Vec<_> = raw.split('.').collect();
+        let [major, minor, patch] = parts.as_slice() else {
+            anyhow::bail!("invalid release version");
+        };
+        let parse = |n: &str| -> anyhow::Result<u32> {
+            anyhow::ensure!(!n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()), "invalid release version");
+            Ok(n.parse()?)
+        };
+        Ok([parse(major)?, parse(minor)?, parse(patch)?])
+    }
+
+    let data: serde_json::Value = serde_json::from_slice(json)?;
+    anyhow::ensure!(data["draft"].as_bool() == Some(false) && data["prerelease"].as_bool() == Some(false), "expected a stable release");
+    let tag = data["tag_name"].as_str().ok_or_else(|| anyhow::anyhow!("missing release tag"))?;
+    let latest = version(tag.strip_prefix('v').unwrap_or(tag))?;
+    Ok(if latest > version(current)? { tag.to_owned() } else { String::new() })
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::newer_release_tag;
+
+    #[test]
+    fn stable_release_metadata_is_compared_numerically() {
+        let json = |tag: &str| format!(r#"{{"draft":false,"prerelease":false,"tag_name":"{tag}"}}"#);
+        assert_eq!(newer_release_tag("1.2.0", json("v1.11.0").as_bytes()).unwrap(), "v1.11.0");
+        assert!(newer_release_tag("1.2.0", json("v1.2.0").as_bytes()).unwrap().is_empty());
+        assert!(newer_release_tag("2.0.0", json("v1.99.0").as_bytes()).unwrap().is_empty());
+        assert!(newer_release_tag("1.2.0", json("../evil").as_bytes()).is_err());
+        assert!(newer_release_tag("1.2.0", br#"{"draft":false,"prerelease":true,"tag_name":"v2.0.0"}"#).is_err());
+        assert!(newer_release_tag("1.2.0", br#"{"message":"rate limit exceeded"}"#).is_err());
+    }
 }
 
 fn monotonic_ns() -> u64 {
@@ -701,6 +826,11 @@ impl account::EventSink for Shared {
                 ev.chat = chat;
                 ev
             }
+            A::SendActivity(active) => {
+                let mut ev = event(kind::SEND_ACTIVITY, account);
+                ev.flag = active;
+                ev
+            }
             A::Privacy(settings) => {
                 // ids: "category=value".
                 let mut ev = event(kind::PRIVACY, account);
@@ -723,6 +853,13 @@ impl account::EventSink for Shared {
                 ev.ids = vec![id];
                 ev
             }
+            A::OutgoingAck { chat, id, is_voice } => {
+                let mut ev = event(kind::OUTGOING_ACK, account);
+                ev.chat = chat;
+                ev.ids = vec![id];
+                ev.flag = is_voice;
+                ev
+            }
             A::Presence { chat, online, last_seen } => {
                 let mut ev = event(kind::PRESENCE, account);
                 ev.chat = chat;
@@ -733,6 +870,21 @@ impl account::EventSink for Shared {
             A::SyncProgress(p) => {
                 let mut ev = event(kind::SYNC_PROGRESS, account);
                 ev.value = p as i64;
+                ev
+            }
+            A::MediaFailed { chat, id, permanent } => {
+                let mut ev = event(kind::MEDIA_FAILED, account);
+                ev.chat = chat;
+                ev.ids = vec![id];
+                ev.flag = permanent;
+                ev
+            }
+            A::SyncStatus { kind: k, active, ok, text } => {
+                let mut ev = event(kind::SYNC_STATUS, account);
+                ev.payload = k;
+                ev.flag = active;
+                ev.value = if ok { 1 } else { 0 };
+                ev.text = text;
                 ev
             }
             A::Error(text) => {
@@ -779,13 +931,20 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
 }
 
 fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> MessageDto {
-    let media = m.media.clone().unwrap_or_default();
+    let mut media = m.media.clone().unwrap_or_default();
+    if m.from_me && m.kind == tz_core::content::kind::AUDIO && media.file_name.is_empty() {
+        media.file_name = m.text.clone().unwrap_or_default();
+    }
     let has_media = m.media.is_some();
     MessageDto {
         seq: m.seq,
         id: m.id,
         sender: m.sender,
         sender_name: m.sender_name.unwrap_or_default(),
+        chat: m.chat,
+        status_background: m.status_text_style.0,
+        status_text_color: m.status_text_style.1,
+        status_font: m.status_text_style.2,
         from_me: m.from_me,
         ts: m.ts,
         kind: m.kind,
@@ -817,6 +976,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         album: m.album.clone().unwrap_or_default(),
         starred: m.starred,
         deleted: m.deleted,
+        revoked_by: m.revoked_by.unwrap_or_default(),
         button_labels: m.buttons.iter().map(|b| b.label.clone()).collect(),
         button_kinds: m.buttons.iter().map(|b| b.kind).collect(),
         button_targets: m.buttons.iter().map(|b| b.target.clone()).collect(),
@@ -839,6 +999,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         card_phone: m.card.as_ref().map(|c| c.phone.clone()).unwrap_or_default(),
         card_thumbnail: m.card.as_ref().map(|c| c.thumbnail.clone()).unwrap_or_default(),
         media_cached: has_media && cache.is_some_and(|c| c.contains(&media.cache_name)),
+        media_gif: media.gif,
         sound: m.sound.is_some(),
         sound_cached: m.sound.as_ref().is_some_and(|sound| cache.is_some_and(|c| c.contains(&sound.cache_name))),
     }
@@ -997,6 +1158,7 @@ impl Core {
             waveform: waveform.to_vec(),
             album: None,
             caption: caption.to_owned(),
+            mentions: Vec::new(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         })));
     }
@@ -1154,6 +1316,30 @@ impl Core {
             .collect()
     }
 
+    fn set_sync_group_reads(&self, on: bool) {
+        self.command(Command::SetSyncGroupReads(on));
+    }
+
+    fn set_arrival_downloads(&self, mask: u32) {
+        self.command(Command::SetArrivalDownloads(mask));
+    }
+
+    fn clean_old_media(&self) {
+        self.command(Command::CleanOldMedia);
+    }
+
+    fn query_send_activity(&self) {
+        if self.account.is_some() {
+            self.command(Command::QuerySendActivity);
+        } else {
+            account::EventSink::emit(self.shared.as_ref(), 1, account::Event::SendActivity(false));
+        }
+    }
+
+    fn cancel_failed(&self, chat: &str, id: &str) {
+        self.command(Command::CancelFailed { chat: chat.to_owned(), id: id.to_owned() });
+    }
+
     fn set_private_group_reads(&self, on: bool) {
         self.command(Command::SetPrivateGroupReads(on));
     }
@@ -1182,8 +1368,99 @@ impl Core {
         self.with_reader(|r| Ok(r.shared_counts(chat)?.to_vec()))
     }
 
-    fn shared_media(&self, chat: &str, category: u32, offset: i64, limit: i64) -> anyhow::Result<Vec<String>> {
-        self.with_reader(|r| Ok(r.shared_media(chat, category as usize, offset, limit)?))
+    fn shared_category_counts(&self, chat: &str) -> anyhow::Result<Vec<i64>> {
+        self.with_reader(|r| Ok(r.shared_category_counts(chat)?.to_vec()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shared_media_page(
+        &self,
+        chat: &str,
+        category: i64,
+        has_cursor: bool,
+        cursor_ts: i64,
+        cursor_seq: i64,
+        limit: i64,
+        newest_first: bool,
+        query: &str,
+    ) -> anyhow::Result<ffi::SharedPageDto> {
+        let cursor = has_cursor.then_some(Anchor { ts: cursor_ts, seq: cursor_seq });
+        self.with_reader(|r| {
+            let page = r.shared_media_page(chat, category, cursor, limit, newest_first, Some(query))?;
+            Ok(ffi::SharedPageDto {
+                ids: page.items.into_iter().map(|i| i.id).collect(),
+                has_more: page.has_more,
+                next_ts: page.next_ts,
+                next_seq: page.next_seq,
+            })
+        })
+    }
+
+    fn shared_media_months(&self, chat: &str, category: i64) -> anyhow::Result<Vec<ffi::SharedMonthDto>> {
+        self.with_reader(|r| {
+            Ok(r.shared_media_months(chat, category)?
+                .into_iter()
+                .map(|m| ffi::SharedMonthDto {
+                    year: m.year,
+                    month: m.month,
+                    count: m.count,
+                    anchor_ts: m.anchor_ts,
+                    anchor_seq: m.anchor_seq,
+                })
+                .collect())
+        })
+    }
+
+    fn shared_media_items(&self, chat: &str, category: i64, ids: Vec<String>) -> anyhow::Result<Vec<ffi::SharedItemDto>> {
+        use tz_core::{content, media, store::shared_category};
+
+        let rows = self.with_reader(|r| r.shared_media_rows(chat, category, &ids))?;
+        Ok(rows.into_iter().map(|row| {
+            let (link_title, link_url) = if category == shared_category::LINKS {
+                let preview = (row.kind == content::kind::TEXT)
+                    .then(|| row.raw.as_deref().and_then(|raw| content::text_extras(raw).0))
+                    .flatten();
+                match preview {
+                    Some(p) if !p.url.is_empty() => (p.title, p.url),
+                    _ => (String::new(), content::extract_links(row.text.as_deref()).into_iter().next().unwrap_or_default()),
+                }
+            } else {
+                (String::new(), String::new())
+            };
+            let meta = if category == shared_category::LINKS {
+                None
+            } else {
+                row.raw.as_deref().and_then(|raw| media::meta(raw, chat, &row.id))
+            };
+            let media_kind = meta.as_ref().map_or(-1, |m| m.kind);
+            let mut meta = meta.unwrap_or_default();
+            if row.from_me && row.kind == content::kind::AUDIO && meta.file_name.is_empty() {
+                meta.file_name = row.text.clone().unwrap_or_default();
+            }
+            let media_cached = media_kind >= 0 && self.media.as_ref().is_some_and(|cache| cache.contains(&meta.cache_name));
+            ffi::SharedItemDto {
+                id: row.id, ts: row.anchor.ts, seq: row.anchor.seq, kind: row.kind,
+                from_me: row.from_me, sender: row.sender, sender_name: row.sender_name.unwrap_or_default(),
+                text: row.text.unwrap_or_default(), link_title, link_url,
+                media_kind, media_size: meta.size, media_mime: meta.mime, media_file_name: meta.file_name,
+                media_duration: meta.duration_secs, media_thumbnail: meta.thumbnail, media_cached,
+            }
+        }).collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn chat_media_window(
+        &self,
+        chat: &str,
+        category_mask: u32,
+        has_center: bool,
+        center_ts: i64,
+        center_seq: i64,
+        before: i64,
+        after: i64,
+    ) -> anyhow::Result<Vec<String>> {
+        let center = has_center.then_some(Anchor { ts: center_ts, seq: center_seq });
+        self.with_reader(|r| r.chat_media_window(chat, category_mask, center, before, after))
     }
 
     fn common_groups(&self, jid: &str) -> anyhow::Result<Vec<String>> {
@@ -1249,6 +1526,7 @@ impl Core {
                 waveform: Vec::new(),
                 album: None,
                 caption: m.caption,
+                mentions: Vec::new(),
                 reply_to: None,
             })
             .collect();
@@ -1311,6 +1589,7 @@ impl Core {
                 waveform: Vec::new(),
                 album: None,
                 caption: m.caption,
+                mentions: Vec::new(),
                 reply_to: None,
             })
             .collect();
@@ -1337,11 +1616,12 @@ impl Core {
         self.command(Command::Retry { chat: chat.to_owned(), id: id.to_owned() });
     }
 
-    fn set_draft(&self, chat: &str, text: &str, reply_to: &str) {
+    fn set_draft(&self, chat: &str, text: &str, reply_to: &str, suppressed_preview: &str) {
         self.command(Command::SetDraft {
             chat: chat.to_owned(),
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+            suppressed_preview: (!suppressed_preview.is_empty()).then(|| suppressed_preview.to_owned()),
         });
     }
 
@@ -1466,13 +1746,13 @@ impl Core {
         })
     }
 
-    fn chat_media_ids(&self, chat: &str) -> anyhow::Result<Vec<String>> {
-        self.with_reader(|r| r.chat_media_ids(chat))
-    }
-
     fn draft(&self, chat: &str) -> anyhow::Result<Vec<String>> {
         self.with_reader(|r| {
-            Ok(r.draft(chat)?.map(|(text, reply)| vec![text, reply.unwrap_or_default()]).unwrap_or_default())
+            Ok(r.draft(chat)?
+                .map(|(text, reply, suppressed)| {
+                    vec![text, reply.unwrap_or_default(), suppressed.unwrap_or_default()]
+                })
+                .unwrap_or_default())
         })
     }
 
@@ -1634,6 +1914,10 @@ impl Core {
         self.command(Command::Forward { chat: chat.to_owned(), id: id.to_owned(), to });
     }
 
+    fn forward_album(&self, chat: &str, ids: Vec<String>, to: Vec<String>) {
+        self.command(Command::ForwardAlbum { chat: chat.to_owned(), ids, to });
+    }
+
     fn set_pinned(&self, chat: &str, pinned: bool) {
         self.command(Command::Pin { chat: chat.to_owned(), pinned });
     }
@@ -1707,6 +1991,52 @@ impl Core {
     fn messages_after(&self, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> anyhow::Result<Vec<MessageDto>> {
         let anchor = Anchor { ts: anchor_ts, seq: anchor_seq };
         self.with_reader(|r| Ok(r.messages_after(chat, anchor, limit)?.into_iter().map(|m| message_dto(m, self.media.as_deref())).collect()))
+    }
+
+    fn active_statuses(&self) -> anyhow::Result<Vec<MessageDto>> {
+        self.with_reader(|r| Ok(r.active_statuses(now_secs())?.into_iter()
+            .map(|m| message_dto(m, self.media.as_deref())).collect()))
+    }
+
+    fn my_jid(&self) -> anyhow::Result<String> {
+        self.with_reader(|r| Ok(r.my_jid()?.unwrap_or_default()))
+    }
+
+    fn status_muted(&self) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| r.status_muted())
+    }
+
+    fn status_privacy(&self) -> anyhow::Result<String> {
+        self.with_reader(|r| Ok(r.status_privacy()?.unwrap_or_default()))
+    }
+
+    fn publish_status(&self, text: &str, color: u32, font: i32, items: Vec<OutgoingMediaDto>) {
+        let media = items.into_iter().next().map(|m| Box::new(account::OutgoingMedia {
+            chat: tz_core::store::STATUS_CHAT.to_owned(), kind: m.kind, bytes: m.bytes, file_name: m.file_name,
+            mime: m.mime, width: m.width, height: m.height, thumbnail: m.thumbnail, duration_secs: m.duration_secs,
+            waveform: Vec::new(), album: None, caption: m.caption, mentions: Vec::new(), reply_to: None,
+        }));
+        self.command(Command::PublishStatus { text: text.to_owned(), color, font, media });
+    }
+
+    fn revoke_status(&self, id: &str) {
+        self.command(Command::RevokeStatus { id: id.to_owned() });
+    }
+
+    fn mute_status(&self, sender: &str, muted: bool) {
+        self.command(Command::MuteStatus { sender: sender.to_owned(), muted });
+    }
+
+    fn read_status(&self, id: &str) {
+        self.command(Command::ReadStatus { id: id.to_owned() });
+    }
+
+    fn react_status(&self, id: &str, emoji: &str) {
+        self.command(Command::ReactStatus { id: id.to_owned(), emoji: emoji.to_owned() });
+    }
+
+    fn reply_status(&self, id: &str, text: &str) {
+        self.command(Command::ReplyStatus { id: id.to_owned(), text: text.to_owned() });
     }
 
     fn messages_by_id(&self, chat: &str, ids: Vec<String>) -> anyhow::Result<Vec<MessageDto>> {

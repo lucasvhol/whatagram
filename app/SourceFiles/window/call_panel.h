@@ -8,6 +8,7 @@
 #pragma once
 
 #include "bridge/bridge.h"
+#include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
 
@@ -60,6 +61,7 @@ private:
 	void paintButton(QPainter &p, const ButtonGeometry &button);
 	void finish();
 	void syncCamera();
+	void syncVideoTransition();
 	void cameraFrame(const QImage &image);
 	[[nodiscard]] bool ended() const;
 	[[nodiscard]] const QImage &mainVideo() const;
@@ -72,18 +74,22 @@ private:
 	QImage _photo;
 	Button _over = Button::None;
 	Button _pressed = Button::None;
+	Ui::Telezap::HoverAnimator<Button> _buttonHover;
 	QPoint _dragFrom;
 	bool _dragging = false;
 	Ui::Animations::Basic _pulse;
 	QTimer _ticker;
 	Ui::Animations::Simple _showAnimation;
+	Ui::Animations::Simple _videoFade;
 	bool _finishing = false;
+	bool _videoActive = false;
 
 	// Video.
 	class Camera;
 	std::unique_ptr<Camera> _camera;
 	QImage _remote; // the peer's newest picture
 	QImage _local; // our camera's newest picture
+	QImage _lastVideo; // held briefly while fading back to audio-only view
 	crl::time _lastPush = 0;
 	bool _noCamera = false;
 	bool _demo = false;

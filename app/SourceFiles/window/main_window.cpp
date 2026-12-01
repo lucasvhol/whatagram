@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/main_window.h"
+#include "window/auto_download.h"
 
 #include "dialogs/dialogs_list.h"
 #include "history/history_widget.h"
@@ -12,9 +13,9 @@
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
-#include "ui/toast/toast.h"
 #include "window/forward_box.h"
 #include "window/media_view.h"
+#include "window/photo_view.h"
 #include "window/tray.h"
 #include "dialogs/search_results.h"
 #include "dialogs/filter_tabs.h"
@@ -22,6 +23,7 @@
 #include "window/notifications.h"
 #include "window/settings_box.h"
 #include "window/info_box.h"
+#include "window/shared_media_box.h"
 #include "window/background.h"
 #include "window/theme.h"
 #include "window/starred_box.h"
@@ -191,7 +193,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 , _core(core)
 , _intro(this)
 , _filterTabs(this)
-, _dialogsScroll(this)
+, _dialogsScroll(this, st::dialogsScrollArea)
 , _history(this, core)
 , _back(this, st::dialogsBack)
 , _menuButton(this, st::dialogsMenu)
@@ -201,10 +203,25 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	st::dialogsSearchField,
 	Ui::InputField::Mode::SingleLine,
 	_searchPlaceholder.value())
-, _searchScroll(this) {
+, _searchClear(this, st::dialogsSearchClear)
+, _searchScroll(this, st::dialogsScrollArea) {
 	_results = _searchScroll->setOwnedWidget(
 		object_ptr<Dialogs::SearchResults>(_searchScroll.data(), core));
 	_results->show(); // ElasticScroll shows only widgets it reparents.
+	FeedbackController::Install(this, &_feedback);
+	_feedback.setToastSink([=](const ToastRequest &request) {
+		showFeedback(request);
+	});
+	_feedback.setStatusSink([=](const PersistentStatusView &view) {
+		const auto previousHeight = feedbackStatusHeight();
+		_statusView = view;
+		const auto nextHeight = feedbackStatusHeight();
+		if (previousHeight != nextHeight) {
+			updateGeometries();
+		} else {
+			update(0, height() - nextHeight, narrowDialogs() ? width() : dialogsWidth(), nextHeight);
+		}
+	});
 	_menuButton->setClickedCallback([=] { showMainMenu(); });
 	setupResizeHandle();
 	_cardCorners.create(this);
@@ -229,10 +246,37 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	SettingsChanges() | rpl::on_next([=] { updateGeometries(); }, lifetime());
 	_core->setKeepDeleted(KeepDeleted());
 	_core->setPrivateGroupReads(PrivateGroupReads());
-	if (CleanOldMedia()) {
-		// Off the startup path.
-		QTimer::singleShot(30000, this, [=] { _core->cleanMedia(90); });
-	}
+	const auto syncExtraPreferences = [=] {
+		using Type = AutoDownload::Type;
+		auto mask = uint32_t(0);
+		for (const auto group : { false, true }) {
+			const auto bit = group ? 2 : 0;
+			if (AutoDownload::Enabled(Type::Photos, group)) mask |= 1u << bit;
+			if (AutoDownload::Enabled(Type::Voice, group)) mask |= 2u << bit;
+		}
+		_core->setArrivalDownloads(mask);
+		_core->setSyncGroupReads(SyncGroupReadsWithoutReceipts());
+	};
+	syncExtraPreferences();
+	const auto cleanIfEnabled = [=] {
+		if (CleanOldMedia()) {
+			_core->cleanOldMedia();
+		}
+	};
+	QTimer::singleShot(30000, this, cleanIfEnabled);
+	const auto cleanupTimer = new QTimer(this);
+	connect(cleanupTimer, &QTimer::timeout, this, cleanIfEnabled);
+	cleanupTimer->start(60 * 60 * 1000);
+	SettingsChanges() | rpl::on_next([=] {
+		syncExtraPreferences();
+		cleanIfEnabled();
+	}, lifetime());
+	_core->sendActivity() | rpl::on_next([=](bool active) {
+		if (_quitting && !active && !_history->preparingAttachments()) {
+			finishQuit();
+		}
+	}, lifetime());
+	connect(&_quitPoll, &QTimer::timeout, this, [=] { _core->querySendActivity(); });
 	_archiveButton.create(this);
 	_archiveButton->setToolTip(u"Archived chats"_q);
 	_archiveButton->setClickedCallback([=] { setArchiveMode(true); });
@@ -244,6 +288,11 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_menuButton->hide();
 	_searchScroll->hide();
 	_search->hide();
+	_searchClear->hide();
+	_searchClear->setClickedCallback([=] {
+		clearSearch();
+		_search->setFocus();
+	});
 	_searchTimer.setSingleShot(true);
 	connect(&_searchTimer, &QTimer::timeout, [=] { applySearch(); });
 	_search->rawTextEdit()->installEventFilter(this);
@@ -253,7 +302,14 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			_searchReturnFocus = previous;
 		}
 	});
-	_search->changes() | rpl::on_next([=] { _searchTimer.start(250); }, lifetime());
+	_search->changes() | rpl::on_next([=] {
+		const auto hasText = !_search->getLastText().isEmpty();
+		_searchClear->setVisible(hasText && _search->isVisibleTo(this));
+		if (hasText) {
+			_searchClear->raise();
+		}
+		_searchTimer.start(250);
+	}, lifetime());
 	_search->cancelled() | rpl::on_next([=] {
 		clearSearch();
 		if (_searchReturnFocus && _searchReturnFocus->isVisible()) {
@@ -322,6 +378,15 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_filterTabs->setStatusTab(StatusTabShown());
 	_statusList = Ui::CreateChild<StatusList>(this, core);
 	_statusList->hide();
+	const auto refreshStatusDot = [=] { _filterTabs->setStatusUnseen(HasUnseenStatuses(_core)); };
+	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &changed) {
+		if (changed.chat == u"status@broadcast"_q) {
+			refreshStatusDot();
+		}
+	}, lifetime());
+	_core->chatsChanged() | rpl::on_next(refreshStatusDot, lifetime());
+	_core->statusSeenChanged() | rpl::on_next(refreshStatusDot, lifetime());
+	refreshStatusDot();
 	Window::SettingsChanges() | rpl::on_next([=] {
 		_filterTabs->setStatusTab(StatusTabShown());
 		updateGeometries();
@@ -351,7 +416,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		}, collapsed ? &st::menuIconExpand : &st::menuIconCollapse);
 		_chatMenu->addAction(u"Move to Main Menu"_q, [=] {
 			SetArchiveDisplay(ArchivePlace::MainMenu);
-			Ui::Toast::Show(this, u"Archived chats moved to the main menu. Settings \u2192 Chat Settings brings them back."_q);
+			_feedback.notify(
+				u"Archived chats moved to the main menu. Settings \u2192 Chat Settings brings them back."_q,
+				FeedbackCategory::Action,
+				FeedbackSeverity::RoutineInfo);
 		}, &st::menuIconArchive);
 		_chatMenu->popup(position);
 	}, lifetime());
@@ -365,6 +433,19 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_history->chatRequests() | rpl::on_next([=](QString jid) {
 		openChat(jid);
+	}, lifetime());
+	_history->profileRequests() | rpl::on_next([=](QString jid) {
+		const auto my = _core->myJid();
+		auto sameMe = false;
+		if (!my.isEmpty()) {
+			const auto user = [](const QString &j) { return j.section(u'@', 0, 0).section(u':', 0, 0); };
+			sameMe = (jid == my) || (user(jid) == user(my));
+		}
+		if (sameMe) {
+			showProfile();
+		} else {
+			showInfo(jid);
+		}
 	}, lifetime());
 	_history->infoRequests() | rpl::on_next([=](QString chat) {
 		// tdesktop: a third column on wide windows, a box otherwise.
@@ -395,16 +476,15 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		showCall(state);
 	}, lifetime());
 	_history->viewRequests() | rpl::on_next([=](Bridge::Message message) {
-		const auto view = Ui::CreateChild<MediaView>(this, _core, _history->chat(), message);
-		view->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> what) {
-			forwardMessage(what.first, what.second);
-		}, lifetime());
+		openMediaView(_history->chat(), message);
 	}, lifetime());
 	_history->forwardManyRequests() | rpl::on_next([=](std::pair<QString, QStringList> what) {
 		const auto box = Ui::CreateChild<ForwardBox>(this, _core);
 		box->chosen() | rpl::on_next([=](QString target) {
-			for (const auto &id : what.second) {
-				_core->forward(what.first, id, { target });
+			if (what.second.size() > 1) {
+				_core->forwardAlbum(what.first, what.second, { target });
+			} else if (!what.second.isEmpty()) {
+				_core->forward(what.first, what.second.front(), { target });
 			}
 			openChat(target);
 		}, box->lifetime());
@@ -413,11 +493,36 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		forwardMessage(what.first, what.second);
 	}, lifetime());
 	_core->errors() | rpl::on_next([=](QString text) {
-		Ui::Toast::Show(this, text);
+		_feedback.reportError(text);
+	}, lifetime());
+	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &failed) {
+		_feedback.reportMediaDownloadFailed(failed.chat, failed.id, failed.permanent);
+	}, lifetime());
+	_core->syncStatus() | rpl::on_next([=](const Bridge::SyncStatus &status) {
+		if (status.kind == u"phone_sync"_q) {
+			_feedback.setPhoneSyncState(status.active, status.ok, status.text);
+		}
+	}, lifetime());
+	_core->outgoingAcks() | rpl::on_next([=](const Bridge::OutgoingAck &ack) {
+		Window::TriggerSoundEvent({
+			.event = ack.isVoice ? Window::SoundEvent::VoiceMsgOutgoing : Window::SoundEvent::MsgOutgoing,
+			.eventKey = u"out:"_q + ack.chat + u':' + ack.id,
+		});
 	}, lifetime());
 	_core->openChatRequests() | rpl::on_next([=](QString chat) {
 		openChat(chat);
 	}, lifetime());
+	_core->fullPictures() | rpl::on_next([=](const Bridge::FullPicture &pic) {
+		if (!pic.bytes.isEmpty() && pic.jid == _core->myJid()) {
+			Ui::Telezap::ForgetUserpic(pic.jid);
+			Ui::Telezap::PrewarmUserpic(pic.jid, st::mainMenuPhotoSize, devicePixelRatioF());
+		}
+	}, lifetime());
+	if (const auto me = _core->myJid(); !me.isEmpty()) {
+		_core->fetchProfile();
+		_core->fetchFullPicture(me);
+		Ui::Telezap::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
+	}
 	setupShortcuts();
 	// chat.whatsapp.com links in messages: offer to join.
 	Core::SetUrlHandler([=](const QString &url) {
@@ -466,7 +571,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_core->linkUpdates() | rpl::on_next([=](Bridge::LinkUpdate update) {
 		using Bridge::Link;
 		switch (update.state) {
-		case Link::Starting: setConnectionStatus(u"Starting..."_q); break;
+		case Link::Starting:
+			_feedback.setConnectionState(ConnectionKind::Starting);
+			break;
 		case Link::Qr:
 			showIntro();
 			_intro->setQr(update.payload);
@@ -477,21 +584,33 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			break;
 		case Link::Connecting:
 			_intro->setStatus(u"Linked. Loading your chats..."_q);
-			setConnectionStatus(u"Connecting..."_q);
+			_feedback.setConnectionState(ConnectionKind::Connecting);
 			showMain();
 			break;
-		case Link::Connected: setConnectionStatus(QString()); showMain(); break;
+		case Link::Connected:
+			_feedback.setConnectionState(ConnectionKind::Connected);
+			_history->connectionRestored();
+			showMain();
+			_core->fetchProfile();
+			if (const auto me = _core->myJid(); !me.isEmpty()) {
+				_core->fetchPicture(me);
+				_core->fetchFullPicture(me);
+				Ui::Telezap::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
+			}
+			break;
 		case Link::Disconnected:
-			setConnectionStatus(u"Waiting for network..."_q);
+			_feedback.setConnectionState(ConnectionKind::WaitingNetwork);
 			_history->connectionLost();
 			break;
 		case Link::LoggedOut:
-			setConnectionStatus(u"Logged out"_q);
+			_feedback.setConnectionState(ConnectionKind::LoggedOut);
+			_history->connectionLost();
 			_intro->setStatus(u"This device was logged out. Restart to link again."_q);
 			showIntro();
 			break;
 		case Link::Failed:
-			setConnectionStatus(u"Error: "_q + update.payload);
+			_feedback.setConnectionState(ConnectionKind::Failed, update.payload);
+			_history->connectionLost();
 			_intro->setStatus(update.payload);
 			break;
 		}
@@ -503,6 +622,19 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_core->messagesChanged() | rpl::on_next([=](Bridge::MessagesChanged update) {
 		_history->messagesChanged(update);
+		QStringList failed;
+		for (const auto &id : update.ids) {
+			if (_feedback.hasMediaFailure(update.chat, id)) {
+				failed.push_back(id);
+			}
+		}
+		if (!failed.isEmpty()) {
+			for (const auto &message : _core->messagesById(update.chat, failed)) {
+				if (message.media && message.media->cached) {
+					_feedback.clearMediaFailure(update.chat, message.id);
+				}
+			}
+		}
 	}, lifetime());
 	_core->typing() | rpl::on_next([=](Bridge::Typing update) {
 		_history->typing(update);
@@ -513,9 +645,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_dialogs->setOnline(update.chat, update.online);
 	}, lifetime());
 	_core->syncProgress() | rpl::on_next([=](int progress) {
-		setConnectionStatus((progress < 100)
-			? u"Syncing chats... %1%"_q.arg(progress)
-			: QString());
+		_feedback.setHistorySyncProgress(progress);
 	}, lifetime());
 
 	// Cached chats render immediately, before the network is up.
@@ -577,7 +707,10 @@ void MainWindow::showSettings() {
 				u"Log out"_q,
 				[=] {
 					_core->logout();
-					Ui::Toast::Show(this, u"Logging out\u2026"_q);
+					_feedback.notify(
+						u"Logging out\u2026"_q,
+						FeedbackCategory::Connection,
+						FeedbackSeverity::RoutineInfo);
 					QTimer::singleShot(2500, qApp, [] {
 						QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q });
 						QCoreApplication::quit();
@@ -599,9 +732,43 @@ void MainWindow::updateSearchVisibility() {
 	const auto searching = _search->isVisibleTo(this) && _results->hasQuery();
 	const auto status = _filterTabs->isVisibleTo(this)
 		&& _filterTabs->active() == Dialogs::Filter::Status;
+	const auto changed = (_searchingShown != searching) || (_statusShown != status);
+	const auto canAnimate = changed && _mainShown && isVisible() && !anim::Disabled();
+	const auto area = _dialogsScroll->geometry();
+	auto from = (canAnimate && !area.isEmpty())
+		? Ui::GrabWidget(this, area, st::dialogsBg->c)
+		: QPixmap();
+	_searchingShown = searching;
+	_statusShown = status;
 	_searchScroll->setVisible(searching);
 	_dialogsScroll->setVisible(!searching && !status && _mainShown);
 	_statusList->setVisible(!searching && status);
+	if (!from.isNull()) {
+		auto to = Ui::GrabWidget(this, area, st::dialogsBg->c);
+		// Cross-fade via an ephemeral fade overlay over the sidebar list area.
+		const auto overlay = Ui::CreateChild<Ui::RpWidget>(this);
+		overlay->setGeometry(area);
+		overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+		const auto anim = std::make_shared<Ui::Animations::Simple>();
+		const auto fromPix = std::make_shared<QPixmap>(std::move(from));
+		const auto toPix = std::make_shared<QPixmap>(std::move(to));
+		overlay->paintRequest() | rpl::on_next([=](QRect) {
+			auto p = QPainter(overlay);
+			const auto t = anim->value(1.);
+			p.drawPixmap(0, 0, *fromPix);
+			p.setOpacity(t);
+			p.drawPixmap(0, 0, *toPix);
+		}, overlay->lifetime());
+		overlay->show();
+		overlay->raise();
+		anim->start([=] {
+			overlay->update();
+			if (!anim->animating()) {
+				overlay->hide();
+				overlay->deleteLater();
+			}
+		}, 0., 1., 140, anim::easeOutCirc);
+	}
 }
 
 bool MainWindow::eventFilter(QObject *object, QEvent *event) {
@@ -628,13 +795,6 @@ void MainWindow::clearSearch() {
 
 void MainWindow::openChatAt(const QString &chat, const QString &messageId) {
 	openConversation(chat, messageId);
-}
-
-void MainWindow::setConnectionStatus(const QString &status) {
-	_connection = status;
-	// tdesktop shows the connection state where the search field is.
-	_searchPlaceholder = status.isEmpty() ? u"Search"_q : status;
-	update(0, 0, dialogsWidth(), st::dialogsHeaderHeight);
 }
 
 int MainWindow::dialogsWidth() const {
@@ -708,7 +868,9 @@ void MainWindow::debugReplyToLast() {
 	_history->debugReplyToLast();
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow() {
+	FeedbackController::Uninstall(this);
+}
 
 bool MainWindow::hasTray() const {
 	return _tray != nullptr;
@@ -725,17 +887,31 @@ void MainWindow::showAndActivate() {
 }
 
 void MainWindow::quit() {
+	if (_quitting) {
+		return;
+	}
 	_quitting = true;
+	hide();
+	_quitPoll.start(250);
+	_core->querySendActivity();
+	QTimer::singleShot(60000, this, [=] { finishQuit(); });
+}
+
+void MainWindow::finishQuit() {
+	if (_quitComplete) {
+		return;
+	}
+	_quitComplete = true;
+	_quitPoll.stop();
 	close();
 	QCoreApplication::quit();
 }
 
 void MainWindow::closeEvent(QCloseEvent *e) {
-	if (_tray && !_quitting) {
-		if (CloseToTray()) {
-			// Quietly to the tray (no balloon), as tdesktop.
+	if (!_quitComplete) {
+		if (_tray && CloseToTray() && !_quitting) {
 			hide();
-		} else {
+		} else if (!_quitting) {
 			QTimer::singleShot(0, this, [=] { quit(); });
 		}
 		e->ignore();
@@ -765,16 +941,12 @@ void MainWindow::updateUnread() {
 
 void MainWindow::flushNotifications() {
 	auto pending = std::exchange(_pendingNotify, {});
-	// Nothing for the chat being read right now.
 	const auto reading = isActiveWindow() && isVisible() && !isMinimized();
-	std::erase_if(pending, [&](const Bridge::Incoming &one) {
-		return reading && one.chat == _history->chat();
-	});
 	if (NotificationsPaused()) {
 		// The tray's "Disable notifications": no popups and no sound.
 		return;
 	}
-	// Chats of a kind turned off in Settings stay quiet.
+	// Chats of a kind turned off in Settings or muted stay quiet.
 	std::erase_if(pending, [&](const Bridge::Incoming &one) {
 		const auto group = one.chat.endsWith(u"@g.us"_q);
 		return (group ? !NotifyGroups() : !NotifyPrivateChats()) || _core->chatMuted(one.chat);
@@ -782,27 +954,87 @@ void MainWindow::flushNotifications() {
 	if (pending.empty()) {
 		return;
 	}
-	if (FlashTaskbar() && !isActiveWindow()) {
+	// Split incoming events into active-chat vs background-chat:
+	// - Desktop popups & taskbar flash apply only to non-focused / background events.
+	// - Sound eligibility is decided centrally by Window::TriggerSoundEvent() per active sound pack
+	//   (Telegram suppresses active-chat sound; WhatsApp plays in-chat sound when enabled).
+	auto popupPending = std::vector<Bridge::Incoming>();
+	auto activePending = std::vector<Bridge::Incoming>();
+	for (const auto &one : pending) {
+		if (reading && one.chat == _history->chat()) {
+			activePending.push_back(one);
+		} else {
+			popupPending.push_back(one);
+		}
+	}
+	if (!popupPending.empty() && FlashTaskbar() && !isActiveWindow()) {
 		QApplication::alert(this);
 	}
-	if (!DesktopNotifications()) {
-		// No popups: the sound alone, when allowed.
-		if (NotificationSound()) {
-			auto mention = false;
-			auto plain = false;
-			for (const auto &one : pending) {
-				if (_core->mentionsMe(one.chat, one.id)) {
-					mention = true;
-				} else if (!one.chat.endsWith(u"@g.us"_q) || GroupSounds()) {
-					plain = true;
+	const auto dispatchSoundFor = [&](const std::vector<Bridge::Incoming> &list, bool activeChat) {
+		if (list.empty()) {
+			return;
+		}
+		auto mention = false;
+		auto video = false;
+		auto audio = false;
+		auto isGroup = false;
+		QString chosenId;
+		QString chosenChat;
+		for (const auto &one : list) {
+			const auto chatGroup = one.chat.endsWith(u"@g.us"_q);
+			if (_core->mentionsMe(one.chat, one.id)) {
+				mention = true;
+				isGroup = chatGroup;
+				chosenChat = one.chat;
+				chosenId = one.id;
+			} else if (!chatGroup || GroupSounds()) {
+				const auto rows = _core->messagesById(one.chat, { one.id });
+				if (!rows.empty()) {
+					const auto &m = rows.front();
+					if (m.kind == Bridge::Kind::Video) {
+						video = true;
+					} else if (m.kind == Bridge::Kind::Voice
+						|| m.kind == Bridge::Kind::Audio
+						|| (m.media && Ui::Telezap::IsAudioMedia(*m.media))) {
+						audio = true;
+					}
+				}
+				if (chosenId.isEmpty()) {
+					isGroup = chatGroup;
+					chosenChat = one.chat;
+					chosenId = one.id;
 				}
 			}
-			if (mention) {
-				PlaySound(MentionSound());
-			} else if (plain) {
-				PlaySound(MessageSound());
-			}
 		}
+		if (chosenId.isEmpty()) {
+			return;
+		}
+		const auto msgKind = mention
+			? Window::MessageAudioKind::Mention
+			: video
+			? Window::MessageAudioKind::Video
+			: audio
+			? Window::MessageAudioKind::AudioOrVoice
+			: Window::MessageAudioKind::Plain;
+		Window::TriggerSoundEvent({
+			.event = activeChat
+				? Window::SoundEvent::MsgIncomingCurrent
+				: Window::SoundEvent::MsgIncomingBackground,
+			.messageKind = msgKind,
+			.isGroup = isGroup,
+			.activeConversation = activeChat,
+			.appFocused = reading,
+			.chatMuted = false,
+			.historySync = false,
+			.eventKey = u"msg:"_q + chosenChat + u':' + chosenId,
+		});
+	};
+	if (!popupPending.empty()) {
+		dispatchSoundFor(popupPending, false);
+	} else if (!activePending.empty()) {
+		dispatchSoundFor(activePending, true);
+	}
+	if (popupPending.empty() || !DesktopNotifications()) {
 		return;
 	}
 	if (!_nativeNotifications || !_tray) {
@@ -810,7 +1042,7 @@ void MainWindow::flushNotifications() {
 		auto order = QStringList();
 		auto counts = std::map<QString, int>();
 		auto lastId = std::map<QString, QString>();
-		for (const auto &one : pending) {
+		for (const auto &one : popupPending) {
 			if (!counts.contains(one.chat)) {
 				order.push_back(one.chat);
 			}
@@ -848,33 +1080,15 @@ void MainWindow::flushNotifications() {
 				.text = text,
 			});
 		}
-		if (NotificationSound()) {
-			// A mention or a reply to us has its own sound; groups may be
-			// quiet otherwise (ZapFast).
-			auto mention = false;
-			auto plain = false;
-			for (const auto &one : pending) {
-				if (_core->mentionsMe(one.chat, one.id)) {
-					mention = true;
-				} else if (!one.chat.endsWith(u"@g.us"_q) || GroupSounds()) {
-					plain = true;
-				}
-			}
-			if (mention) {
-				PlaySound(MentionSound());
-			} else if (plain) {
-				PlaySound(MessageSound());
-			}
-		}
 		return;
 	}
 	auto chats = QStringList();
-	for (const auto &one : pending) {
+	for (const auto &one : popupPending) {
 		if (!chats.contains(one.chat)) {
 			chats.push_back(one.chat);
 		}
 	}
-	const auto &last = pending.back();
+	const auto &last = popupPending.back();
 	const auto info = _core->chat(last.chat);
 	const auto title = (info && !info->title.isEmpty())
 		? info->title
@@ -913,7 +1127,7 @@ void MainWindow::setArchiveMode(bool archive) {
 	if (_dialogs->archiveMode() == archive) {
 		return;
 	}
-	const auto sidebar = QRect(0, 0, dialogsWidth(), height());
+	const auto sidebar = QRect(0, 0, dialogsWidth(), height() - feedbackStatusHeight());
 	const auto animate = _mainShown && isVisible() && !anim::Disabled();
 	auto from = animate ? Ui::GrabWidget(this, sidebar, st::dialogsBg->c) : QPixmap();
 	delete _archiveSlide.data();
@@ -924,9 +1138,9 @@ void MainWindow::setArchiveMode(bool archive) {
 	_dialogsScroll->scrollToY(0);
 	_back->setVisible(archive && _mainShown);
 	updateGeometries();
-	update(0, 0, _dialogsScroll->width(), st::dialogsHeaderHeight);
+	update(0, 0, dialogsWidth(), st::dialogsHeaderHeight);
 	updateArchiveButton();
-	if (!from.isNull() && sidebar.size() == QSize(dialogsWidth(), height())) {
+	if (!from.isNull() && sidebar.size() == QSize(dialogsWidth(), height() - feedbackStatusHeight())) {
 		auto to = Ui::GrabWidget(this, sidebar, st::dialogsBg->c);
 		_archiveSlide = Ui::CreateChild<ArchiveSlide>(this, sidebar, std::move(from), std::move(to), archive);
 	}
@@ -979,7 +1193,10 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 					if (count >= kMaxPinned) {
 						// WhatsApp's limit: pin it here instead.
 						_core->setLocalPinned(id, true);
-						Ui::Toast::Show(this, u"WhatsApp allows 3 pinned chats, so this one is pinned on this computer only."_q);
+						_feedback.notify(
+							u"WhatsApp allows 3 pinned chats, so this one is pinned on this computer only."_q,
+							FeedbackCategory::Action,
+							FeedbackSeverity::RoutineInfo);
 						return;
 					}
 				}
@@ -1091,10 +1308,10 @@ void MainWindow::exportChat(const QString &chat, const QString &title) {
 	}
 	auto file = QFile(path);
 	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(out.toUtf8()) < 0) {
-		Ui::Toast::Show(this, u"Could not save the file."_q);
+		_feedback.notify(u"Could not save the file."_q, FeedbackCategory::Storage, FeedbackSeverity::Warning);
 		return;
 	}
-	Ui::Toast::Show(this, u"Exported %1 messages."_q.arg(rows.size()));
+	_feedback.notify(u"Exported %1 messages."_q.arg(rows.size()), FeedbackCategory::Storage, FeedbackSeverity::RoutineInfo);
 }
 
 void MainWindow::showMainMenu() {
@@ -1110,7 +1327,7 @@ void MainWindow::showMainMenu() {
 	add(QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
 	add(u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
 	add(u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
-	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { Ui::CreateChild<StatusBox>(this, _core); } });
+	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { Ui::CreateChild<StatusBox>(this, _core); }, true });
 	add(u"join"_q, { u"Join Group by Link"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
 	add(u"starred"_q, { u"Starred Messages"_q, &st::menuIconStar, [=] {
 		const auto box = Ui::CreateChild<StarredBox>(this, _core);
@@ -1150,7 +1367,7 @@ void MainWindow::showNewGroup() {
 			u"Create"_q,
 			[=](QString name) {
 				_core->createGroup(name, members);
-				Ui::Toast::Show(this, u"Creating the group\u2026"_q);
+				_feedback.notify(u"Creating the group\u2026"_q, FeedbackCategory::Action, FeedbackSeverity::RoutineInfo);
 			});
 	}, box->lifetime());
 }
@@ -1179,6 +1396,14 @@ void MainWindow::setupShortcuts() {
 			_filterTabs->setActive(Dialogs::Filter(i));
 		});
 	}
+	add(QKeySequence(u"Ctrl+5"_q), [=] {
+		if (StatusTabShown() && _filterTabs->isVisibleTo(this)) {
+			_filterTabs->setActive(Dialogs::Filter::Status);
+			_statusList->setFocus();
+		} else {
+			Ui::CreateChild<StatusBox>(this, _core);
+		}
+	});
 	// WhatsApp Desktop's.
 	add(QKeySequence(u"Ctrl+N"_q), [=] { showNewChat(); });
 	add(QKeySequence(u"Ctrl+Shift+N"_q), [=] { showNewGroup(); });
@@ -1209,7 +1434,11 @@ void MainWindow::setupShortcuts() {
 	add(QKeySequence(u"Ctrl+Shift+H"_q), [=] {
 		const auto on = !ScreenPrivacy();
 		SetScreenPrivacy(on);
-		Ui::Toast::Show(this, on ? u"Screen privacy on"_q : u"Screen privacy off"_q);
+		_feedback.notify(
+			on ? u"Screen privacy on"_q : u"Screen privacy off"_q,
+			FeedbackCategory::Action,
+			FeedbackSeverity::RoutineInfo,
+			u"screen_privacy"_q);
 	});
 	add(QKeySequence(u"Ctrl+W"_q), [=] { hide(); });
 	add(QKeySequence(u"Ctrl+M"_q), [=] { showMinimized(); });
@@ -1249,9 +1478,16 @@ void MainWindow::showCall(const Bridge::CallState &state) {
 			.title = title,
 			.text = state.video ? u"Missed video call"_q : u"Missed voice call"_q,
 		});
-		if (NotificationSound()) {
-			PlaySound(MessageSound());
-		}
+		Window::TriggerSoundEvent({
+			.event = Window::SoundEvent::MsgIncomingBackground,
+			.messageKind = Window::MessageAudioKind::Plain,
+			.isGroup = false,
+			.activeConversation = false,
+			.appFocused = isActiveWindow(),
+			.chatMuted = false,
+			.historySync = false,
+			.eventKey = u"missed:"_q + state.id,
+		});
 		if (_callPanel && _callPanel->state().id == state.id) {
 			_callPanel->update(state);
 		}
@@ -1307,7 +1543,10 @@ void MainWindow::showProfile() {
 }
 
 void MainWindow::showPrivacy() {
-	Ui::CreateChild<PrivacyBox>(this, _core, [=] { showBlocked(); });
+	showSettings();
+	if (_debugSettings) {
+		_debugSettings->openPrivacy();
+	}
 }
 
 void MainWindow::showBlocked() {
@@ -1336,11 +1575,34 @@ void MainWindow::forwardMessage(const QString &chat, const QString &id) {
 	}, box->lifetime());
 }
 
+void MainWindow::openMediaView(
+		const QString &chat,
+		const Bridge::Message &message,
+		uint32_t categoryMask,
+		SharedMediaBox *fromShared) {
+	const auto view = Ui::CreateChild<MediaView>(this, _core, chat, message, categoryMask);
+	const auto shared = QPointer<SharedMediaBox>(fromShared);
+	view->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> what) {
+		forwardMessage(what.first, what.second);
+	}, view->lifetime());
+	view->showInChatRequests() | rpl::on_next([=](std::pair<QString, QString> what) {
+		if (shared) {
+			shared->close();
+		}
+		openChatAt(what.first, what.second);
+	}, view->lifetime());
+	view->closedAt() | rpl::on_next([=](QString id) {
+		if (shared) {
+			shared->restoreViewedItem(id);
+		}
+	}, view->lifetime());
+}
+
 void MainWindow::debugViewMedia(const QString &id) {
 	const auto chat = _history->chat();
 	const auto rows = _core->messagesById(chat, { id });
 	if (!rows.empty()) {
-		Ui::CreateChild<MediaView>(this, _core, chat, rows.front());
+		openMediaView(chat, rows.front());
 	}
 }
 
@@ -1391,14 +1653,8 @@ void MainWindow::showInfoColumn(const QString &chat) {
 	column->openChatRequests() | rpl::on_next([=](QString jid) {
 		openChat(jid);
 	}, column->lifetime());
-	column->showMessageRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
-		openChatAt(target.first, target.second);
-	}, column->lifetime());
-	column->viewRequests() | rpl::on_next([=](std::pair<QString, Bridge::Message> what) {
-		const auto view = Ui::CreateChild<MediaView>(this, _core, what.first, what.second);
-		view->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
-			forwardMessage(target.first, target.second);
-		}, view->lifetime());
+	column->sharedMediaRequests() | rpl::on_next([=](std::pair<QString, SharedKind> req) {
+		openSharedMedia(req.first, req.second);
 	}, column->lifetime());
 	column->closeRequests() | rpl::on_next([=] {
 		crl::on_main(this, [=, column = QPointer(column)] {
@@ -1414,16 +1670,33 @@ InfoBox *MainWindow::showInfo(const QString &chat) {
 	box->openChatRequests() | rpl::on_next([=](QString jid) {
 		openChat(jid);
 	}, box->lifetime());
-	box->showMessageRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
-		openChatAt(target.first, target.second);
-	}, box->lifetime());
-	box->viewRequests() | rpl::on_next([=](std::pair<QString, Bridge::Message> what) {
-		const auto view = Ui::CreateChild<MediaView>(this, _core, what.first, what.second);
-		view->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
-			forwardMessage(target.first, target.second);
-		}, view->lifetime());
+	box->sharedMediaRequests() | rpl::on_next([=](std::pair<QString, SharedKind> req) {
+		openSharedMedia(req.first, req.second, box);
 	}, box->lifetime());
 	return box;
+}
+
+void MainWindow::openSharedMedia(const QString &chat, SharedKind kind, InfoBox *profile) {
+	const auto box = Ui::CreateChild<SharedMediaBox>(this, _core, chat, kind);
+	const auto closeProfile = [profile = QPointer(profile)] {
+		if (profile) {
+			profile->close();
+		}
+	};
+	box->viewRequests() | rpl::on_next([=](std::pair<Bridge::Message, uint32_t> req) {
+		openMediaView(chat, req.first, req.second, box);
+	}, box->lifetime());
+	box->playAudioRequests() | rpl::on_next([=](QString id) {
+		_history->playAudio(chat, id);
+	}, box->lifetime());
+	box->showRequests() | rpl::on_next([=](QString id) {
+		closeProfile();
+		openChatAt(chat, id);
+	}, box->lifetime());
+	box->openChatRequests() | rpl::on_next([=](QString jid) {
+		closeProfile();
+		openChat(jid);
+	}, box->lifetime());
 }
 
 void MainWindow::debugInfo() {
@@ -1570,10 +1843,41 @@ void MainWindow::updateArchiveButton() {
 	}
 }
 
+int MainWindow::feedbackStatusHeight() const {
+	return _mainShown
+		? 26 * (int(!_statusView.text.isEmpty()) + int(!_statusView.syncText.isEmpty()))
+		: 0;
+}
+
+void MainWindow::showFeedback(const ToastRequest &request) {
+	const auto &widgets = children();
+	for (auto i = widgets.crbegin(); i != widgets.crend(); ++i) {
+		const auto widget = qobject_cast<QWidget*>(*i);
+		if (!widget || !widget->isVisible()) {
+			continue;
+		} else if (const auto media = dynamic_cast<MediaView*>(widget)) {
+			_feedbackToast.show(media, request, rpl::single(media->feedbackBottomInset()));
+			return;
+		} else if (const auto status = dynamic_cast<StatusViewer*>(widget)) {
+			_feedbackToast.show(status, request, rpl::single(status->feedbackBottomInset()));
+			return;
+		} else if (dynamic_cast<PhotoView*>(widget)) {
+			_feedbackToast.show(widget, request);
+			return;
+		}
+	}
+	_feedbackToast.show(this, request, rpl::combine(
+		_history->feedbackBottomInset(),
+		_feedbackWindowInset.value(),
+		[](int composer, int window) { return composer + window; }));
+}
+
 void MainWindow::updateGeometries() {
 	_intro->setGeometry(rect());
 	const auto dialogsWidth = this->dialogsWidth();
-	if (_archiveSlide && (!_mainShown || _archiveSlide->size() != QSize(dialogsWidth, height()))) {
+	const auto statusHeight = feedbackStatusHeight();
+	const auto listHeight = height() - statusHeight;
+	if (_archiveSlide && (!_mainShown || _archiveSlide->size() != QSize(dialogsWidth, listHeight))) {
 		delete _archiveSlide.data();
 	}
 	_back->moveToLeft(0, 0);
@@ -1587,17 +1891,20 @@ void MainWindow::updateGeometries() {
 	_filterTabs->setVisible(tabs);
 	_filterTabs->setGeometry(0, st::dialogsHeaderHeight, dialogsWidth, st::dialogsFiltersHeight);
 	const auto listTop = st::dialogsHeaderHeight + (tabs ? st::dialogsFiltersHeight : 0);
-	_dialogsScroll->setGeometry(0, listTop, dialogsWidth, height() - listTop);
+	const auto contentHeight = narrow ? listHeight : height();
+	const auto listWidth = dialogsWidth;
+	_dialogsScroll->setGeometry(0, listTop, listWidth, std::max(0, listHeight - listTop));
 	_statusList->setGeometry(_dialogsScroll->geometry());
 	_dialogs->setMinHeight(_dialogsScroll->height());
-	_dialogs->resizeToWidth(dialogsWidth);
+	_dialogs->resizeToWidth(listWidth);
 	_searchScroll->setGeometry(_dialogsScroll->geometry());
 	_results->setMinHeight(_searchScroll->height());
-	_results->resizeToWidth(dialogsWidth);
+	_results->resizeToWidth(listWidth);
 	const auto &padding = st::dialogsPadding;
 	const auto searchLeft = _menuButton->width();
 	if (_resizeHandle) {
-		_resizeHandle->setGeometry(dialogsWidth - 3, 0, 6, height());
+		// Place the split handle on the divider's chat side so it never clashes with the scrollbar.
+		_resizeHandle->setGeometry(dialogsWidth, 0, 5, contentHeight);
 		_resizeHandle->setVisible(_mainShown);
 		_resizeHandle->raise();
 	}
@@ -1611,7 +1918,15 @@ void MainWindow::updateGeometries() {
 		_archiveButton->moveToLeft(dialogsWidth - _archiveButton->width(), 0);
 	}
 	_search->moveToLeft(searchLeft, (st::dialogsHeaderHeight - st::dialogsSearchHeight) / 2);
-	_search->setVisible(_mainShown && !_dialogs->archiveMode() && !narrow);
+	const auto searchShown = _mainShown && !_dialogs->archiveMode() && !narrow;
+	_search->setVisible(searchShown);
+	_searchClear->moveToLeft(
+		_search->x() + _search->width() - _searchClear->width() - 2,
+		_search->y());
+	_searchClear->setVisible(searchShown && !_search->getLastText().isEmpty());
+	if (_searchClear->isVisible()) {
+		_searchClear->raise();
+	}
 	updateSearchVisibility();
 	_menuButton->moveToLeft(narrow ? (dialogsWidth - _menuButton->width()) / 2 : 0, 0);
 	_menuButton->setVisible(_mainShown && !_dialogs->archiveMode());
@@ -1630,7 +1945,7 @@ void MainWindow::updateGeometries() {
 		dialogsWidth + st::lineWidth,
 		0,
 		width() - dialogsWidth - st::lineWidth - columnWidth,
-		height());
+		contentHeight);
 	const auto modern = ModernLook() && _mainShown;
 	if (modern) {
 		// zapfastX's Modern look: the chat floats in a rounded card.
@@ -1647,8 +1962,9 @@ void MainWindow::updateGeometries() {
 		}
 	}
 	if (_infoColumn) {
-		_infoColumn->setDockGeometry(QRect(width() - st::infoColumnWidth, 0, st::infoColumnWidth, height()));
+		_infoColumn->setDockGeometry(QRect(width() - st::infoColumnWidth, 0, st::infoColumnWidth, contentHeight));
 	}
+	_feedbackWindowInset = (height() - contentHeight) + (modern ? st::modernCardMargin : 0);
 	update();
 }
 
@@ -1657,7 +1973,7 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	if (!_mainShown) {
 		return;
 	}
-	const auto dialogsWidth = _dialogsScroll->width();
+	const auto dialogsWidth = this->dialogsWidth();
 	// Dialogs header: app name or connection state (tdesktop shows
 	// "Connecting..." / "Updating..." in the same place).
 	p.fillRect(0, 0, dialogsWidth, st::dialogsHeaderHeight, st::dialogsBg);
@@ -1693,6 +2009,22 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 		p.setFont(font);
 		p.setPen(st::msgServiceFg);
 		p.drawText(pill, Qt::AlignCenter, text);
+	}
+	if (const auto statusHeight = feedbackStatusHeight()) {
+		const auto strip = QRect(0, height() - statusHeight, narrowDialogs() ? width() : dialogsWidth, statusHeight);
+		p.fillRect(strip, st::dialogsBg);
+		p.fillRect(strip.x(), strip.y(), strip.width(), st::lineWidth, st::shadowFg);
+		p.setFont(st::msgDateFont);
+		auto row = QRect(10, strip.y(), strip.width() - 20, 26);
+		const auto draw = [&](const QString &text, bool error) {
+			if (!text.isEmpty()) {
+				p.setPen(error ? st::attentionButtonFg : st::windowSubTextFg);
+				p.drawText(row, Qt::AlignVCenter | Qt::AlignLeft, st::msgDateFont->elided(text, row.width()));
+				row.translate(0, row.height());
+			}
+		};
+		draw(_statusView.text, _statusView.errorTone);
+		draw(_statusView.syncText, false);
 	}
 }
 

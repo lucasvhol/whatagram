@@ -1,18 +1,31 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Builds Whatagram's release: dist\Whatagram-<version>\ (the app and what
-# it needs), a portable zip, and the MSI installer (WiX Toolset v3: candle,
-# light and heat on the PATH, or in $env:WIX\bin).
+# it needs), a portable zip, and the Windows installer (Inno Setup 6 with
+# per-user / admin selection, or WiX Toolset v3 MSI fallback).
 #
-#   pwsh installer/build-installer.ps1 [-Version 1.2.0]
+#   pwsh installer/build-installer.ps1 [-Version 1.3.0]
 
 param(
-    [string]$Version = "1.2.0",
-    [string]$Build = "out\build\app\RelWithDebInfo"
+    [string]$Version = "1.3.0",
+    [string]$Build = "out\extras-build"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+
+function Find-Iscc {
+    $cmd = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    foreach ($dir in @(
+        "$env:LocalAppData\Programs\Inno Setup 6",
+        "${env:ProgramFiles(x86)}\Inno Setup 6",
+        "${env:ProgramFiles}\Inno Setup 6"
+    )) {
+        if ($dir -and (Test-Path "$dir\ISCC.exe")) { return "$dir\ISCC.exe" }
+    }
+    return $null
+}
 
 function Find-Wix([string]$tool) {
     $cmd = Get-Command $tool -ErrorAction SilentlyContinue
@@ -20,11 +33,8 @@ function Find-Wix([string]$tool) {
     foreach ($dir in @("$env:WIX\bin", "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin", "${env:ProgramFiles(x86)}\WiX Toolset v3.11\bin")) {
         if ($dir -and (Test-Path "$dir\$tool.exe")) { return "$dir\$tool.exe" }
     }
-    throw "WiX Toolset v3 ($tool.exe) not found. Install it: winget install WiXToolset.WiXToolset"
+    throw "Neither Inno Setup 6 (ISCC.exe) nor WiX Toolset v3 ($tool.exe) was found."
 }
-$heat = Find-Wix "heat"
-$candle = Find-Wix "candle"
-$light = Find-Wix "light"
 
 # The release folder: everything the build deployed, without debug files.
 $dist = Join-Path $root "dist\Whatagram-$Version"
@@ -39,6 +49,19 @@ Copy-Item third_party\Resources\PROVENANCE.md (Join-Path $dist "RESOURCES_PROVEN
 $zip = Join-Path $root "dist\Whatagram-$Version-x64.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path $dist -DestinationPath $zip -CompressionLevel Optimal
+
+$iscc = Find-Iscc
+if ($iscc) {
+    & $iscc "/DMyAppVersion=$Version" "/DMySourceDir=$dist" (Join-Path $PSScriptRoot "whatagram.iss")
+    if ($LASTEXITCODE) { throw "ISCC failed" }
+    $setup = Join-Path $root "dist\Whatagram-$Version-x64-Setup.exe"
+    Get-Item $setup, $zip | Select-Object Name, @{ n = "MB"; e = { "{0:N1}" -f ($_.Length / 1MB) } }
+    exit 0
+}
+
+$heat = Find-Wix "heat"
+$candle = Find-Wix "candle"
+$light = Find-Wix "light"
 
 # The license page wants RTF: the GPL's text, as plain paragraphs.
 $work = Join-Path $root "out\installer"

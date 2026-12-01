@@ -50,6 +50,51 @@ void ChatSearchBar::activate() {
 	_field->selectAll();
 }
 
+void ChatSearchBar::showAnimated() {
+	_shown = true;
+	_targetGeometry = geometry();
+	if (anim::Disabled()) {
+		_shownAnimation.stop();
+		show();
+		raise();
+		activate();
+		return;
+	}
+	show();
+	raise();
+	const auto from = _shownAnimation.value(0.);
+	_shownAnimation.start([=] {
+		const auto t = _shownAnimation.value(1.);
+		const auto offset = int(std::round((1. - t) * -height()));
+		setGeometry(_targetGeometry.translated(0, offset));
+		update();
+	}, from, 1., 160, anim::easeOutCirc);
+	activate();
+}
+
+void ChatSearchBar::hideAnimated() {
+	_shown = false;
+	if (isHidden()) {
+		return;
+	}
+	if (anim::Disabled()) {
+		_shownAnimation.stop();
+		hide();
+		return;
+	}
+	_targetGeometry = QRect(x(), 0, width(), height());
+	const auto from = _shownAnimation.value(1.);
+	_shownAnimation.start([=] {
+		const auto t = _shownAnimation.value(0.);
+		const auto offset = int(std::round((1. - t) * -height()));
+		setGeometry(_targetGeometry.translated(0, offset));
+		if (!_shownAnimation.animating() && !_shown) {
+			hide();
+			setGeometry(_targetGeometry);
+		}
+	}, from, 0., 140, anim::easeInCubic);
+}
+
 void ChatSearchBar::setQuery(const QString &query) {
 	_field->setText(query);
 	_debounce.stop();

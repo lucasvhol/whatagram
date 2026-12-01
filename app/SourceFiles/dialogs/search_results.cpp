@@ -59,7 +59,9 @@ void SearchResults::chooseSelection() {
 void SearchResults::setHits(const QString &header, std::vector<Bridge::SearchHit> hits) {
 	_query.clear();
 	_rows.clear();
-	_over = -1;
+	_hover.clear();
+	_ripple.reset();
+	_pressed = -1;
 	_selected = -1;
 	_rows.push_back({ .header = header });
 	for (auto &hit : hits) {
@@ -79,7 +81,9 @@ void SearchResults::setMinHeight(int height) {
 
 void SearchResults::rebuild() {
 	_rows.clear();
-	_over = -1;
+	_hover.clear();
+	_ripple.reset();
+	_pressed = -1;
 	_selected = -1;
 	if (!_query.isEmpty()) {
 		// Chats by name (all words must appear), main list and archive.
@@ -156,21 +160,24 @@ void SearchResults::paintEvent(QPaintEvent *e) {
 				row.header);
 			continue;
 		}
-		const auto over = (i == _over || i == _selected);
+		const auto over = (i == _selected) ? 1. : _hover.value(i);
+		const auto bg = anim::color(st::dialogsBg, st::dialogsBgOver, over);
 		if (row.type == Row::Type::Chat) {
-			paintChat(p, row, over);
+			paintChat(p, row, bg);
 		} else {
-			paintHit(p, row, over);
+			paintHit(p, row, bg);
 		}
+		const auto rippleColor = st::dialogsRippleBg->c;
+		_ripple.paint(p, i, 0, row.top, width(), &rippleColor);
 		if (i == _selected) {
 			p.fillRect(0, row.top, 2 * st::lineWidth, row.height, st::windowActiveTextFg);
 		}
 	}
 }
 
-void SearchResults::paintChat(QPainter &p, const Row &row, bool over) const {
+void SearchResults::paintChat(QPainter &p, const Row &row, const QColor &bg) const {
 	const auto &padding = st::dialogsPadding;
-	p.fillRect(0, row.top, width(), row.height, over ? st::dialogsBgOver : st::dialogsBg);
+	p.fillRect(0, row.top, width(), row.height, bg);
 	const auto title = Title(row.chat);
 	Ui::Telezap::PaintInitialsUserpic(p, padding.left(), row.top + padding.top(), st::dialogsPhotoSize, row.chat.id, title);
 	const auto left = st::dialogsNameLeft;
@@ -185,10 +192,10 @@ void SearchResults::paintChat(QPainter &p, const Row &row, bool over) const {
 	p.drawText(left, row.top + st::dialogsTextTop + st::dialogsDateFont->ascent, st::dialogsDateFont->elided(preview, available));
 }
 
-void SearchResults::paintHit(QPainter &p, const Row &row, bool over) const {
+void SearchResults::paintHit(QPainter &p, const Row &row, const QColor &bg) const {
 	const auto &padding = st::dialogsPadding;
 	const auto &hit = row.hit;
-	p.fillRect(0, row.top, width(), row.height, over ? st::dialogsBgOver : st::dialogsBg);
+	p.fillRect(0, row.top, width(), row.height, bg);
 	const auto title = hit.chatTitle.isEmpty() ? Ui::Telezap::FallbackTitle(hit.chat) : hit.chatTitle;
 	Ui::Telezap::PaintInitialsUserpic(p, padding.left(), row.top + padding.top(), st::dialogsPhotoSize, hit.chat, title);
 	const auto left = st::dialogsNameLeft;
@@ -234,10 +241,10 @@ void SearchResults::paintHit(QPainter &p, const Row &row, bool over) const {
 
 void SearchResults::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = rowAt(e->pos().y());
-	if (_over != over) {
-		_over = over;
+	const auto key = (over >= 0) ? std::optional{ over } : std::nullopt;
+	if (_hover.current() != key) {
+		_hover.setOver(key, [=] { update(); });
 		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
-		update();
 	}
 }
 
@@ -246,7 +253,17 @@ void SearchResults::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	if (const auto index = rowAt(e->pos().y()); index >= 0) {
-		chooseRow(index);
+		_pressed = index;
+		const auto &row = _rows[index];
+		_ripple.start(index, QSize(width(), row.height), e->pos() - QPoint(0, row.top), [=] { update(); });
+	}
+}
+
+void SearchResults::mouseReleaseEvent(QMouseEvent *e) {
+	_ripple.stop();
+	const auto pressed = std::exchange(_pressed, -1);
+	if (e->button() == Qt::LeftButton && pressed >= 0 && pressed == rowAt(e->pos().y())) {
+		chooseRow(pressed);
 	}
 }
 
@@ -260,8 +277,7 @@ void SearchResults::chooseRow(int index) {
 }
 
 void SearchResults::leaveEventHook(QEvent *e) {
-	_over = -1;
-	update();
+	_hover.clear([=] { update(); });
 }
 
 } // namespace Dialogs

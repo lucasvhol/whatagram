@@ -26,3 +26,22 @@ distributes them under the GNU General Public License (version 2, as
 ZapFast records it); they are separate data files Telezap plays.
 They were taken from ZapFast's `assets/sounds/`, which copies them from that
 release unmodified.
+
+## Note on `aryanchoudharypro/whatSnap` sound assets (blocker recorded)
+
+Audited `https://github.com/aryanchoudharypro/whatSnap` at commit
+`2b2d3bc3f78c66a9e0b4a0bb3bc433816bde436e`:
+- Its `LICENSE` covers only `whatSnap.exe` (MIT) and `backend.exe` (GPLv3), and
+  `THIRD-PARTY-NOTICES.md` records no third-party license grant for the 18
+  `.ogg` files in `whatSnap/sounds/` (`alert_01.ogg`..`alert_10.ogg`,
+  `message_background.ogg`, `message_current.ogg`, `message_sent.ogg`,
+  `voicemsg_send.ogg`, `voice_seq_next.ogg`, `voice_seq_end.ogg`,
+  `ringtone_incoming_call.ogg`, `whatsapp_windows_hangup_01_705kbps.ogg`), whose
+  commit history identifies them as extracted from WhatsApp for Windows / Web.
+- Because redistribution rights for those `.ogg` assets cannot be established,
+  they are NOT bundled in `third_party/Resources/sounds/`. Whatagram uses
+  clean-room synthesized distributable presets and user-selected local audio
+  files (`.ogg`, `.wav`, `.mp3`, `.m4a`, `.flac`) via `window/sound.cpp`.
+- `src/audio/ringback.rs` (MIT) is adapted in `app/SourceFiles/window/sound.cpp`
+  for ITU/country dialing-code ringback, busy, call-waiting, reconnect, and
+  synthesized poor-connection tones.

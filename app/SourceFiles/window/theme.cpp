@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/theme.h"
+#include "window/settings_box.h"
 
 #include "core/application.h"
 #include "ui/style/style_core.h"
@@ -33,7 +34,10 @@ QColor Greener(QByteArrayView key, QColor color) {
 	if (h < 0 || s < 0.3 || l < 0.22 || degrees < 185. || degrees > 235.) {
 		return color;
 	}
-	return QColor::fromHslF(168.f / 360.f, std::min(s * 1.1f, 1.f), l, a);
+	// Green has higher perceived luminance than blue at the same HSL lightness;
+	// darken outgoing bubble backgrounds slightly to preserve WCAG AA contrast.
+	const auto outL = key.startsWith("msgOutBg") ? (l * 0.78f) : l;
+	return QColor::fromHslF(168.f / 360.f, std::min(s * 1.1f, 1.f), outL, a);
 }
 
 // WhatsApp's own colors (WhatsApp Web's dark and light palettes): dark
@@ -203,22 +207,51 @@ windowBoldFgOver: #111b21;
 windowBgActive: #00a884;
 windowFgActive: #ffffff;
 windowActiveTextFg: #008069;
-activeButtonBg: #00a884;
-activeButtonBgOver: #008069;
-activeButtonBgRipple: #017561;
+windowShadowFg: #00000028;
+shadowFg: #00000018;
+activeButtonBg: #008069;
+activeButtonBgOver: #006c59;
+activeButtonBgRipple: #015c4b;
 activeButtonFg: #ffffff;
 activeButtonFgOver: #ffffff;
 activeLineFg: #00a884;
+lightButtonBg: #ffffff;
 lightButtonFg: #008069;
 lightButtonFgOver: #008069;
 lightButtonBgOver: #f0f2f5;
 lightButtonBgRipple: #e9edef;
+attentionButtonFg: #d92d20;
+attentionButtonFgOver: #b42318;
+attentionButtonBgOver: #fef3f2;
+attentionButtonBgRipple: #fee4e2;
+menuBg: #ffffff;
+menuBgOver: #f5f6f6;
+menuBgRipple: #e9edef;
 menuIconFg: #54656f;
 menuIconFgOver: #111b21;
+menuSeparatorFg: #e9edef;
+boxBg: #ffffff;
+boxTextFg: #111b21;
+boxTitleFg: #111b21;
+boxDividerBg: #f0f2f5;
+layerBg: #111b2166;
+tooltipBg: #233138;
+tooltipFg: #ffffff;
+placeholderFg: #667781;
+placeholderFgActive: #8696a0;
+inputBorderFg: #d1d7db;
+filterInputActiveBg: #f0f2f5;
+filterInputInactiveBg: #f0f2f5;
+filterInputBorderFg: #00a884;
+checkboxFg: #667781;
 titleBg: #f0f2f5;
 titleBgActive: #f0f2f5;
+titleFg: #667781;
 titleFgActive: #111b21;
+titleButtonFg: #667781;
 titleButtonFgActive: #54656f;
+titleButtonBgOver: #e9edef;
+titleButtonBgActiveOver: #e9edef;
 dialogsBg: #ffffff;
 dialogsVerifiedIconBg: #00a884;
 dialogsVerifiedIconFg: #ffffff;
@@ -227,14 +260,23 @@ dialogsVerifiedIconFgActive: #ffffff;
 dialogsVerifiedIconBgOver: #00a884;
 dialogsVerifiedIconFgOver: #ffffff;
 dialogsNameFg: #111b21;
+dialogsNameFgOver: #111b21;
 dialogsTextFg: #667781;
+dialogsTextFgOver: #667781;
 dialogsDateFg: #667781;
+dialogsDateFgOver: #667781;
 dialogsDraftFg: #008069;
+dialogsDraftFgOver: #008069;
+dialogsSendingIconFg: #667781;
 dialogsSentIconFg: #667781;
+dialogsSentIconFgOver: #667781;
 dialogsUnreadBg: #25d366;
 dialogsUnreadBgMuted: #c4c9cc;
+dialogsUnreadBgMutedOver: #b8bec2;
 dialogsUnreadFg: #ffffff;
+dialogsUnreadFgOver: #ffffff;
 dialogsOnlineBadgeFg: #25d366;
+dialogsOnlineBadgeFgOver: #25d366;
 dialogsBgOver: #f5f6f6;
 dialogsUnreadBgOver: #25d366;
 dialogsBgActive: #f0f2f5;
@@ -245,7 +287,7 @@ dialogsTextFgActive: #667781;
 dialogsTextFgServiceActive: #111b21;
 dialogsDraftFgActive: #008069;
 dialogsSendingIconFgActive: #667781;
-dialogsSentIconFgActive: #53bdeb;
+dialogsSentIconFgActive: #008069;
 dialogsUnreadBgActive: #25d366;
 dialogsUnreadBgMutedActive: #c4c9cc;
 dialogsUnreadFgActive: #ffffff;
@@ -254,10 +296,12 @@ dialogsRippleBgActive: #e9edef;
 topBarBg: #f0f2f5;
 historyTextInFg: #111b21;
 historyTextOutFg: #111b21;
-historyLinkInFg: #027eb5;
-historyLinkOutFg: #027eb5;
+historyLinkInFg: #006c59;
+historyLinkOutFg: #006c59;
+historyInMonoFg: #111b21;
+historyOutMonoFg: #111b21;
 historyOutIconFg: #667781;
-historyOutIconFgSelected: #53bdeb;
+historyOutIconFgSelected: #008069;
 historySendingOutIconFg: #667781;
 msgInBg: #ffffff;
 msgInBgSelected: #f5f6f6;
@@ -265,25 +309,51 @@ msgOutBg: #d9fdd3;
 msgOutBgSelected: #c8f0c1;
 msgInDateFg: #667781;
 msgOutDateFg: #667781;
+msgInDateFgSelected: #54656f;
+msgOutDateFgSelected: #54656f;
 msgInServiceFg: #008069;
 msgOutServiceFg: #008069;
+msgInServiceFgSelected: #008069;
+msgOutServiceFgSelected: #008069;
 msgServiceFg: #54656f;
 msgServiceBg: #ffffffee;
 msgInReplyBarColor: #06cf9c;
 msgOutReplyBarColor: #06cf9c;
+msgInReplyBarSelColor: #00a884;
+msgOutReplyBarSelColor: #00a884;
 msgFileInBg: #00a884;
+msgFileInBgOver: #008069;
 msgFileOutBg: #00a884;
+msgFileOutBgOver: #008069;
+historyFileInIconFg: #ffffff;
+historyFileOutIconFg: #ffffff;
+historyFileThumbIconFg: #ffffff;
 msgWaveformInActive: #00a884;
-msgWaveformOutActive: #00a884;
+msgWaveformInInactive: #aebac1;
+msgWaveformOutActive: #008069;
+msgWaveformOutInactive: #8fd3a6;
 historyToDownBg: #ffffff;
+historyToDownBgOver: #f5f6f6;
 historyToDownFg: #54656f;
+historyToDownFgOver: #111b21;
 historyComposeAreaBg: #f0f2f5;
 historyComposeIconFg: #54656f;
+historyComposeIconFgOver: #111b21;
 historySendIconFg: #54656f;
 historySendIconFgOver: #008069;
 historyPinnedBg: #f0f2f5;
+historyReplyBg: #f0f2f5;
 historyReplyIconFg: #008069;
+historyComposeButtonBg: #ffffff;
+historyComposeButtonBgOver: #f5f6f6;
+mainMenuBg: #ffffff;
 mainMenuCoverBg: #008069;
+scrollBarBg: #00000022;
+scrollBarBgOver: #00000044;
+historyScrollBarBg: #00000022;
+historyScrollBarBgOver: #00000044;
+toastBg: #233138f0;
+toastFg: #ffffff;
 )";
 
 // The keys a colors text sets ("name: value;" per line).
@@ -317,10 +387,12 @@ QSettings Settings() {
 }
 
 // "name: #rrggbb[aa]; // comment" or "name: otherName;" per line, as in a
-// .tdesktop-theme colors file.
+// .tdesktop-theme colors file. Two passes ensure aliases always resolve
+// after overrides even when an alias precedes its target in `Overlay`.
 bool ApplyColors(const QByteArray &text, bool green) {
 	auto palette = style::palette();
 	auto applied = 0;
+	auto aliases = std::vector<std::pair<QByteArray, QByteArray>>();
 	for (auto line : text.split('\n')) {
 		const auto comment = line.indexOf("//");
 		if (comment >= 0) {
@@ -336,30 +408,34 @@ bool ApplyColors(const QByteArray &text, bool green) {
 		if (name.isEmpty() || value.isEmpty()) {
 			continue;
 		}
+		if (!value.startsWith('#')) {
+			aliases.emplace_back(name, value);
+			continue;
+		}
 		const auto key = QLatin1String(name.constData(), name.size());
-		if (value.startsWith('#')) {
-			const auto hex = value.mid(1);
-			if (hex.size() != 6 && hex.size() != 8) {
-				continue;
-			}
-			auto ok = true;
-			const auto byte = [&](int i) {
-				return uchar(hex.mid(i * 2, 2).toUInt(&ok, 16));
-			};
-			auto color = QColor(byte(0), byte(1), byte(2), (hex.size() == 8) ? byte(3) : uchar(255));
-			if (green) {
-				color = Greener(QByteArrayView(name), color);
-			}
-			const auto r = uchar(color.red()), g = uchar(color.green()), b = uchar(color.blue());
-			const auto a = uchar(color.alpha());
-			if (ok && palette.setColor(key, r, g, b, a) == style::palette::SetResult::Ok) {
-				++applied;
-			}
-		} else {
-			const auto from = QLatin1String(value.constData(), value.size());
-			if (palette.setColor(key, from) == style::palette::SetResult::Ok) {
-				++applied;
-			}
+		const auto hex = value.mid(1);
+		if (hex.size() != 6 && hex.size() != 8) {
+			continue;
+		}
+		auto ok = true;
+		const auto byte = [&](int i) {
+			return uchar(hex.mid(i * 2, 2).toUInt(&ok, 16));
+		};
+		auto color = QColor(byte(0), byte(1), byte(2), (hex.size() == 8) ? byte(3) : uchar(255));
+		if (green) {
+			color = Greener(QByteArrayView(name), color);
+		}
+		const auto r = uchar(color.red()), g = uchar(color.green()), b = uchar(color.blue());
+		const auto a = uchar(color.alpha());
+		if (ok && palette.setColor(key, r, g, b, a) == style::palette::SetResult::Ok) {
+			++applied;
+		}
+	}
+	for (const auto &[name, value] : aliases) {
+		const auto key = QLatin1String(name.constData(), name.size());
+		const auto from = QLatin1String(value.constData(), value.size());
+		if (palette.setColor(key, from) == style::palette::SetResult::Ok) {
+			++applied;
 		}
 	}
 	if (!applied) {
@@ -377,16 +453,38 @@ void Repaint() {
 	}
 }
 
+constexpr auto kModernDark = R"(
+windowBg: #181818;
+windowBgOver: #232323;
+boxBg: #202020;
+dialogsBg: #181818;
+dialogsBgOver: #242424;
+dialogsBgActive: #313131;
+msgInBg: #252525;
+msgOutBg: #333333;
+historyComposeAreaBg: #252525;
+)";
+constexpr auto kModernLight = R"(
+windowBg: #fafafa;
+windowBgOver: #eeeeee;
+boxBg: #ffffff;
+dialogsBg: #fafafa;
+dialogsBgOver: #eeeeee;
+dialogsBgActive: #e1e1e1;
+msgInBg: #ffffff;
+msgOutBg: #e6e6e6;
+historyComposeAreaBg: #fafafa;
+)";
 bool Apply(Kind kind) {
 	if (kind == Kind::WhatsAppDark) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
 		if (!file.open(QIODevice::ReadOnly)
-			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kWhatsAppDark)), false)) {
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kWhatsAppDark) + (ModernLook() ? kModernDark : "")), false)) {
 			return false;
 		}
 	} else if (kind == Kind::WhatsAppLight) {
 		style::main_palette::reset();
-		if (!ApplyColors(QByteArray(kWhatsAppLight), false)) {
+		if (!ApplyColors(QByteArray(kWhatsAppLight) + (ModernLook() ? kModernLight : ""), false)) {
 			return false;
 		}
 	} else if (kind != Kind::Day) {
@@ -433,14 +531,20 @@ void SetCurrent(Kind kind) {
 	Repaint();
 }
 
+void RefreshAppearance() {
+	if (Apply(Theme)) {
+		Repaint();
+	}
+}
+
 bool NightMode() {
 	return Theme != Kind::Day && Theme != Kind::WhatsAppLight;
 }
 
 std::optional<QColor> ChatBackground() {
 	switch (Theme) {
-	case Kind::WhatsAppDark: return QColor(0x0b, 0x14, 0x1a);
-	case Kind::WhatsAppLight: return QColor(0xef, 0xea, 0xe2);
+	case Kind::WhatsAppDark: return ModernLook() ? QColor(0x14, 0x14, 0x14) : QColor(0x0b, 0x14, 0x1a);
+	case Kind::WhatsAppLight: return ModernLook() ? QColor(0xf0, 0xf0, 0xf0) : QColor(0xef, 0xea, 0xe2);
 	default: return std::nullopt;
 	}
 }
@@ -463,6 +567,20 @@ void ApplySaved() {
 	if (const auto kind = Saved(); kind != Kind::Day) {
 		Apply(kind);
 	}
+}
+
+double ContrastRatio(QColor a, QColor b) {
+	const auto luminance = [](QColor c) {
+		const auto channel = [](double v) {
+			return (v <= 0.03928) ? (v / 12.92) : std::pow((v + 0.055) / 1.055, 2.4);
+		};
+		return 0.2126 * channel(c.redF())
+			+ 0.7152 * channel(c.greenF())
+			+ 0.0722 * channel(c.blueF());
+	};
+	const auto l1 = luminance(a);
+	const auto l2 = luminance(b);
+	return (std::max(l1, l2) + 0.05) / (std::min(l1, l2) + 0.05);
 }
 
 } // namespace Window::Theme

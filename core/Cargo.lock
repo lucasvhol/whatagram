@@ -3277,6 +3277,7 @@ dependencies = [
  "cxx-build",
  "env_logger",
  "log",
+ "serde_json",
  "tokio",
  "tz-core",
 ]

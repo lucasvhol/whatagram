@@ -9,10 +9,13 @@
 #include "bridge/bridge.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QIODevice>
 #include <QtCore/QObject>
+#include <QtGui/QImage>
 #include <QtMultimedia/QAudioOutput>
 #include <QtMultimedia/QMediaPlayer>
 
+#include <memory>
 #include <optional>
 
 namespace Media {
@@ -20,7 +23,11 @@ namespace Media {
 struct Track {
 	QString chat;
 	QString id;
-	QString title; // who sent it ("You" for ours)
+	QString title; // who sent it ("You" for ours) or filename
+	QString trackTitle; // ID3/tag title when present
+	QString trackArtist; // ID3/tag artist when present
+	QString trackAlbum; // ID3/tag album when present
+	QImage coverArt; // embedded cover art when present
 	int64_t ts = 0;
 	int64_t seq = 0;
 	Bridge::Kind kind = Bridge::Kind::Voice;
@@ -32,9 +39,16 @@ public:
 	AudioPlayer();
 	~AudioPlayer();
 
-	// Starts `track` from `bytes` (Opus in Ogg for voice notes), optionally
-	// at a fraction of its length.
+	// Starts `track` from `bytes` (e.g. local voice recording preview),
+	// optionally at a fraction of its length.
 	void play(Track track, const QByteArray &bytes, const QString &mime, double startAt = 0.);
+	// Streams `track` chunk-by-chunk from `stream` (encrypted cache), without buffering full audio.
+	void playStream(
+		Track track,
+		std::unique_ptr<QIODevice> stream,
+		const QString &mime,
+		double startAt = 0.,
+		const QString &fileName = {});
 	void toggle();
 	void pause();
 	void stop();
@@ -43,6 +57,10 @@ public:
 	void cycleSpeed();
 	void setSpeed(double speed);
 	[[nodiscard]] static std::vector<double> Speeds();
+	void setVolume(double volume);
+	void setMuted(bool muted);
+	[[nodiscard]] double volume() const;
+	[[nodiscard]] bool muted() const;
 
 	[[nodiscard]] const std::optional<Track> &track() const;
 	[[nodiscard]] bool playing() const;
@@ -58,13 +76,22 @@ public:
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
 private:
+	void startSource(
+		Track track,
+		QIODevice *device,
+		const QString &mime,
+		double startAt,
+		const QString &fileName = {});
 	void applySpeed();
 
 	QMediaPlayer _player;
 	QAudioOutput _output;
 	QBuffer _buffer;
+	std::unique_ptr<QIODevice> _stream;
 	std::optional<Track> _track;
 	double _speed = 1.;
+	double _volume = 1.;
+	bool _muted = false;
 	double _pendingSeek = -1.; // applied once the media is loaded
 	rpl::event_stream<> _updates;
 	rpl::event_stream<Track> _finished;

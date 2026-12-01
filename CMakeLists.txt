@@ -100,6 +100,7 @@ if (WIN32)
         ws2_32 userenv ntdll bcrypt advapi32 crypt32 user32 kernel32 synchronization)
 endif()
 
+enable_testing()
 add_subdirectory(app)
 add_subdirectory(experiments/e1_lib_ui)
 add_subdirectory(experiments/e3_bridge)

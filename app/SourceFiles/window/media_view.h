@@ -15,18 +15,23 @@
 #include "ui/rp_widget.h"
 
 #include <QtCore/QTimer>
+#include "ui/box_chrome.h"
 #include "ui/effects/animations.h"
 #include "base/object_ptr.h"
+#include "base/unique_qptr.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QPointer>
+#include <map>
+#include <set>
 
 class QMediaPlayer;
 class QAudioOutput;
-class QVideoWidget;
+class QVideoSink;
 
 namespace Ui {
 class IconButton;
+class PopupMenu;
 } // namespace Ui
 
 namespace Ui::Telezap {
@@ -41,11 +46,17 @@ public:
 		QWidget *parent,
 		not_null<Bridge::Core*> core,
 		const QString &chat,
-		const Bridge::Message &message);
+		const Bridge::Message &message,
+		uint32_t categoryMask = 0);
 	~MediaView();
+	[[nodiscard]] int feedbackBottomInset() const;
 
 	// Forward was clicked: (chat, message id). The viewer closes.
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
+	// Show in Chat was clicked: (chat, message id). The viewer closes.
+	[[nodiscard]] rpl::producer<std::pair<QString, QString>> showInChatRequests() const;
+	// Fired when the viewer closes with the last viewed message id.
+	[[nodiscard]] rpl::producer<QString> closedAt() const;
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -66,45 +77,75 @@ private:
 	};
 
 	void showIndex(int index);
+	void refreshWindow();
+	void removeCurrent();
 	void loadCurrent();
 	void clearMedia();
 	[[nodiscard]] QRect fitRect() const; // photo or video fitted to the view
 	[[nodiscard]] QRect imageRect() const; // the photo with zoom and pan
 	[[nodiscard]] QRect barRect() const;
+	[[nodiscard]] QRect stripRect() const;
+	[[nodiscard]] QRect captionRect() const;
+	[[nodiscard]] QRect retryRect() const;
 	[[nodiscard]] QRect seekRect() const;
+	[[nodiscard]] QRect volumeSliderRect() const;
 	[[nodiscard]] QRect speedRect() const;
 	[[nodiscard]] QRect navRect(Nav nav) const;
 	[[nodiscard]] Nav navAt(QPoint point) const;
+	[[nodiscard]] int bottomChromeHeight() const;
+	[[nodiscard]] std::pair<int, int> stripRange() const;
+	[[nodiscard]] QRect stripCellRect(int stripPos) const;
+	[[nodiscard]] int stripIndexAt(QPoint point) const;
 	[[nodiscard]] bool isVideo() const;
 	[[nodiscard]] bool isSticker() const;
 	// Stickers: add to or remove from favorites (synced to the phone).
 	void toggleFavorite();
 	void updateFaveButton();
 	[[nodiscard]] bool zoomed() const;
+	[[nodiscard]] double fitScale() const;
+	[[nodiscard]] QRect rectForZoom(double zoom, QPointF pan) const;
+	void animateZoomTo(double targetZoom, QPointF targetPan);
 	void setZoom(double zoom, QPointF around);
 	void step(int delta);
 	void togglePlay();
 	void seekTo(int x);
-	void cycleSpeed();
+	void setVolume(int x);
+	void showSpeedMenu();
+	void setSpeed(double speed);
+	void wakeControls();
+	void updateControlsVisibility();
 	void toggleMute();
 	void toggleFullscreen();
 	void rotate();
 	void copy();
 	void save();
+	void deleteCurrent();
+	void ensureStripThumbs();
+	void loadSettings();
+	void saveSettings() const;
 	void close();
 
 	const not_null<Bridge::Core*> _core;
 	const QString _chat;
-	QStringList _ids; // the chat's photos and videos, oldest first
+	const uint32_t _categoryMask = 0;
+	QStringList _ids; // bounded window around the current item, oldest first
 	int _index = 0;
+	bool _moreOlder = false;
+	bool _moreNewer = false;
+	bool _windowDirty = false;
+	std::set<QString> _pendingDeletes;
 	Bridge::Message _message;
 	QByteArray _bytes;
 	QImage _image;
+	QImage _videoFrame;
 	QImage _thumbnail; // shown blurred while the full media downloads
 	// Animated stickers (WebP or Lottie) play here too.
 	std::unique_ptr<Ui::Telezap::StickerPlayer> _sticker;
 	QTimer _stickerTimer;
 	bool _loading = false;
+	bool _downloadFailed = false;
+	std::set<QString> _failedDownloads;
+	double _downloadProgress = -1.;
 	int _rotation = 0; // degrees, photos only
 	double _zoom = 0.; // 0: fit to the view
 	QPointF _pan;
@@ -112,18 +153,34 @@ private:
 	QPoint _panStart;
 	QPointF _panFrom;
 	Nav _overNav = Nav::None;
+	Ui::Telezap::HoverAnimator<int> _navHover;
 	int _wheelAccumulated = 0; // plain wheel: one item per notch
 	std::unique_ptr<QIODevice> _stream; // video, decrypted as played
 	std::unique_ptr<QMediaPlayer> _player;
 	QAudioOutput *_audio = nullptr;
-	QPointer<QVideoWidget> _video;
+	QVideoSink *_videoSink = nullptr;
 	double _speed = 1.;
+	double _volume = 1.;
+	bool _muted = false;
+	std::map<QString, QImage> _stripThumbs;
+	std::set<QString> _stripLoading;
+	std::set<QString> _stripVideoExtracting;
 	// tdesktop's viewer opens and closes with a quick fade and zoom.
 	Ui::Animations::Simple _shownAnimation;
+	Ui::Animations::Simple _zoomAnimation;
+	double _animFromZoom = 0.;
+	QPointF _animFromPan;
+	double _animCurrentZoom = 0.;
+	QPointF _animCurrentPan;
+	Ui::Animations::Simple _rotateAnimation;
+	double _rotateStartAngle = 0.;
+	double _rotateStartScale = 1.;
 	bool _closing = false;
 	bool _madeFullscreen = false;
 	object_ptr<Ui::IconButton> _closeButton;
+	object_ptr<Ui::IconButton> _deleteButton;
 	object_ptr<Ui::IconButton> _saveButton;
+	object_ptr<Ui::IconButton> _showInChatButton;
 	object_ptr<Ui::IconButton> _copyButton;
 	object_ptr<Ui::IconButton> _faveButton;
 	object_ptr<Ui::IconButton> _forwardButton;
@@ -132,7 +189,19 @@ private:
 	object_ptr<Ui::IconButton> _volumeButton;
 	object_ptr<Ui::IconButton> _fullscreenButton;
 	bool _seeking = false;
+	bool _adjustingVolume = false;
+	bool _overSeek = false;
+	base::unique_qptr<Ui::PopupMenu> _speedMenu;
+	QTimer _controlsHideTimer;
+	bool _controlsVisible = true;
+	Ui::Animations::Simple _controlsAnimation;
+	QTimer _zoomBadgeTimer;
+	bool _showZoomBadge = false;
+	Ui::Animations::Simple _centerFeedbackAnimation;
+	bool _centerFeedbackPlaying = false;
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
+	rpl::event_stream<std::pair<QString, QString>> _showInChatRequests;
+	rpl::event_stream<QString> _closedAt;
 };
 
 } // namespace Window

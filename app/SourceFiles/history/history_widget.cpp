@@ -2,6 +2,9 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QScopedValueRollback>
 #include <QtWidgets/QTextEdit>
+#include <QtGui/QSyntaxHighlighter>
+#include <QtGui/QTextBlock>
+#include <QtGui/QFontDatabase>
 #include "history/history_widget.h"
 #include "history/schedule_box.h"
 
@@ -10,11 +13,15 @@
 #include "media/player_bar.h"
 #include "window/poll_box.h"
 #include "window/forward_box.h"
+#include "window/confirm_box.h"
 #include "window/group_boxes.h"
 #include "history/chat_search_bar.h"
 #include "ui/wa_markup.h"
 #include "ui/basic_click_handlers.h"
 #include "window/settings_box.h"
+#include "window/feedback.h"
+#include "window/sound.h"
+#include "window/background.h"
 #include "window/message_info_box.h"
 #include "history/emoji_panel.h"
 #include "history/send_files.h"
@@ -24,6 +31,7 @@
 #include "ui/widgets/inner_dropdown.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/ui_utility.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
@@ -37,6 +45,7 @@
 #include "styles/palette.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QDir>
 #include <QtCore/QLocale>
 #include <QtGui/QClipboard>
 #include "ui/text/text_entity.h"
@@ -219,6 +228,250 @@ private:
 	const QString _mine;
 	int _over = -1;
 	int _pressed = -1;
+};
+
+[[nodiscard]] QString FormatReceiptTime(int64_t ts) {
+	const auto date = QDateTime::fromSecsSinceEpoch(ts);
+	const auto today = QDate::currentDate();
+	const auto time = Ui::Telezap::MessageTime(ts);
+	if (date.date() == today) {
+		return time;
+	} else if (date.date() == today.addDays(-1)) {
+		return u"Yesterday, "_q + time;
+	}
+	return QLocale().toString(date.date(), QLocale::ShortFormat) + u", "_q + time;
+}
+
+struct ReceiptViewerRow {
+	QString jid;
+	QString name;
+	int64_t readTs = 0;
+	int64_t playedTs = 0;
+	int64_t deliveredTs = 0;
+};
+
+// Telegram-style "N Seen" / "Read · HH:MM" row inside the message context menu
+// with overlapping mini-avatars on the right and an expandable viewer submenu.
+class ReadReceiptsItem final : public Ui::Menu::ItemBase {
+public:
+	ReadReceiptsItem(
+		not_null<Ui::Menu::Menu*> menu,
+		const QString &text,
+		const style::icon *icon,
+		std::vector<ReceiptViewerRow> avatars,
+		bool hasSubmenu,
+		Fn<void()> onClick)
+	: ItemBase(menu, menu->st())
+	, _st(menu->st())
+	, _action(Ui::CreateChild<QAction>(menu.get()))
+	, _text(text)
+	, _icon(icon)
+	, _avatars(std::move(avatars))
+	, _hasSubmenu(hasSubmenu) {
+		enableMouseSelecting();
+		setActionTriggered(std::move(onClick));
+		const auto avCount = std::min(int(_avatars.size()), 3);
+		const auto avWidth = avCount ? (18 + (avCount - 1) * 12 + 8) : 0;
+		const auto arrowW = _hasSubmenu ? (_st.arrow.width() + 8) : 0;
+		const auto minW = _st.itemPadding.left()
+			+ _st.itemStyle.font->width(_text)
+			+ avWidth
+			+ arrowW
+			+ _st.itemPadding.right();
+		setMinWidth(minW);
+		fitToMenuWidth();
+		paintRequest() | rpl::on_next([=] { paint(); }, lifetime());
+	}
+
+	not_null<QAction*> action() const override {
+		return _action;
+	}
+	bool isEnabled() const override {
+		return true;
+	}
+
+protected:
+	int contentHeight() const override {
+		return _st.itemPadding.top() + _st.itemStyle.font->height + _st.itemPadding.bottom();
+	}
+
+private:
+	void paint() {
+		auto p = QPainter(this);
+		const auto selected = isSelected();
+		p.fillRect(rect(), selected ? _st.itemBgOver : _st.itemBg);
+		paintRipple(p, 0, 0);
+		if (_icon) {
+			_icon->paint(
+				p,
+				_st.itemIconPosition.x(),
+				(height() - _icon->height()) / 2,
+				width());
+		}
+		auto right = width() - _st.itemPadding.right();
+		if (_hasSubmenu) {
+			const auto &arrow = _st.arrow;
+			arrow.paint(p, right - arrow.width(), (height() - arrow.height()) / 2, width());
+			right -= arrow.width() + 8;
+		}
+		const auto avCount = std::min(int(_avatars.size()), 3);
+		if (avCount > 0) {
+			constexpr auto kAvSize = 18;
+			constexpr auto kAvStep = 12;
+			const auto totalW = kAvSize + (avCount - 1) * kAvStep;
+			const auto startX = right - totalW;
+			const auto y = (height() - kAvSize) / 2;
+			for (auto i = avCount - 1; i >= 0; --i) {
+				const auto x = startX + i * kAvStep;
+				auto hq = PainterHighQualityEnabler(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(selected ? _st.itemBgOver : _st.itemBg);
+				p.drawEllipse(x - 1, y - 1, kAvSize + 2, kAvSize + 2);
+				Ui::Telezap::PaintInitialsUserpic(p, x, y, kAvSize, _avatars[i].jid, _avatars[i].name);
+			}
+			right = startX - 8;
+		}
+		p.setFont(_st.itemStyle.font);
+		p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+		const auto left = _st.itemPadding.left();
+		p.drawText(
+			left,
+			_st.itemPadding.top() + _st.itemStyle.font->ascent,
+			_st.itemStyle.font->elided(_text, std::max(right - left, 0)));
+	}
+
+	const style::Menu &_st;
+	const not_null<QAction*> _action;
+	QString _text;
+	const style::icon *_icon = nullptr;
+	std::vector<ReceiptViewerRow> _avatars;
+	bool _hasSubmenu = false;
+};
+
+// One viewer row inside the "N Seen" submenu: userpic, name, and read/played time.
+class ReceiptViewerItem final : public Ui::Menu::ItemBase {
+public:
+	ReceiptViewerItem(
+		not_null<Ui::Menu::Menu*> menu,
+		ReceiptViewerRow row,
+		Fn<void()> onClick)
+	: ItemBase(menu, menu->st())
+	, _st(menu->st())
+	, _action(Ui::CreateChild<QAction>(menu.get()))
+	, _row(std::move(row)) {
+		enableMouseSelecting();
+		setActionTriggered(std::move(onClick));
+		const auto ts = _row.playedTs > 0
+			? _row.playedTs
+			: (_row.readTs > 0 ? _row.readTs : _row.deliveredTs);
+		_subtitle = (_row.playedTs > 0 ? u"Played "_q : (_row.readTs > 0 ? u"Read "_q : u"Delivered "_q))
+			+ FormatReceiptTime(ts);
+		const auto textW = std::max(
+			st::semiboldFont->width(_row.name),
+			st::normalFont->width(_subtitle));
+		setMinWidth(14 + 28 + 10 + textW + 16);
+		fitToMenuWidth();
+		paintRequest() | rpl::on_next([=] { paint(); }, lifetime());
+	}
+
+	not_null<QAction*> action() const override {
+		return _action;
+	}
+	bool isEnabled() const override {
+		return true;
+	}
+
+protected:
+	int contentHeight() const override {
+		return 44;
+	}
+
+private:
+	void paint() {
+		auto p = QPainter(this);
+		const auto selected = isSelected();
+		p.fillRect(rect(), selected ? _st.itemBgOver : _st.itemBg);
+		paintRipple(p, 0, 0);
+		constexpr auto kSize = 28;
+		Ui::Telezap::PaintInitialsUserpic(p, 12, (height() - kSize) / 2, kSize, _row.jid, _row.name);
+		const auto left = 12 + kSize + 10;
+		const auto avail = std::max(width() - left - 14, 0);
+		const auto top = (height() - st::semiboldFont->height - st::normalFont->height) / 2;
+		p.setFont(st::semiboldFont);
+		p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+		p.drawText(left, top + st::semiboldFont->ascent, st::semiboldFont->elided(_row.name, avail));
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(left, top + st::semiboldFont->height + st::normalFont->ascent, st::normalFont->elided(_subtitle, avail));
+	}
+
+	const style::Menu &_st;
+	const not_null<QAction*> _action;
+	ReceiptViewerRow _row;
+	QString _subtitle;
+};
+
+class DraftHighlighter final : public QSyntaxHighlighter {
+public:
+	explicit DraftHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
+		_refresh.setSingleShot(true);
+		connect(document, &QTextDocument::contentsChanged, this, [=] {
+			if (_enabled && !_refresh.isActive()) {
+				_refresh.start(0);
+			}
+		});
+		connect(&_refresh, &QTimer::timeout, this, [=] {
+			const auto text = this->document()->toPlainText();
+			if (_enabled && text != _raw) {
+				_raw = text;
+				_spans = Ui::Telezap::WhatsAppDraftSpans(_raw);
+				rehighlight();
+			}
+		});
+	}
+
+	void setEnabled(bool enabled) {
+		if (_enabled != enabled) {
+			_enabled = enabled;
+			if (enabled) {
+				_raw = document()->toPlainText();
+				_spans = Ui::Telezap::WhatsAppDraftSpans(_raw);
+			}
+			rehighlight();
+		}
+	}
+
+private:
+	void highlightBlock(const QString &text) override {
+		if (!_enabled || text.isEmpty()) {
+			return;
+		}
+		const auto offset = currentBlock().position();
+		for (const auto &span : _spans) {
+			const auto end = std::min(int(text.size()), span.offset() + span.length() - offset);
+			for (auto i = std::max(0, span.offset() - offset); i < end; ++i) {
+				if (text[i] == QChar::ObjectReplacementCharacter) {
+					continue;
+				}
+				auto style = format(i);
+				switch (span.type()) {
+				case EntityType::Bold: style.setFontWeight(QFont::Bold); break;
+				case EntityType::Italic: style.setFontItalic(true); break;
+				case EntityType::StrikeOut: style.setFontStrikeOut(true); break;
+				case EntityType::Code:
+				case EntityType::Pre: style.setFontFamilies({ QFontDatabase::systemFont(QFontDatabase::FixedFont).family() }); break;
+				case EntityType::Invalid: style.setForeground(st::windowSubTextFg->c); break;
+				default: break;
+				}
+				setFormat(i, 1, style);
+			}
+		}
+	}
+
+	bool _enabled = false;
+	QTimer _refresh;
+	QString _raw;
+	EntitiesInText _spans;
 };
 
 } // namespace
@@ -487,7 +740,16 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		} else if (type == QEvent::MouseMove && _recording && !_recordLocked) {
 			const auto mouse = static_cast<QMouseEvent*>(e.get());
 			// tdesktop / WhatsApp: slide up to lock.
-			if (_recordPressPos.y() - mouse->pos().y() > st::historyRecordLockDistance) {
+			const auto drag = std::max(0, _recordPressPos.y() - mouse->pos().y());
+			const auto progress = std::clamp(double(drag) / st::historyRecordLockDistance, 0., 1.);
+			if (_recordDragProgress != progress) {
+				_recordDragProgress = progress;
+				updateRecordLockGeometry();
+				if (_recordLockBubble) {
+					_recordLockBubble->update();
+				}
+			}
+			if (drag > st::historyRecordLockDistance) {
 				lockRecording();
 				return;
 			}
@@ -556,6 +818,11 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			.typedTags = false,
 		},
 	}));
+	const auto highlighter = new DraftHighlighter(_field->rawTextEdit()->document());
+	highlighter->setEnabled(Window::FormatAsYouType());
+	Window::SettingsChanges() | rpl::on_next([=] {
+		highlighter->setEnabled(Window::FormatAsYouType());
+	}, lifetime());
 	const auto applySubmit = [=] {
 		_field->setSubmitSettings(Window::SendWithEnter()
 			? Ui::InputField::SubmitSettings::Enter
@@ -643,8 +910,16 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	});
 	_restrictBar->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(_restrictBar.data());
-		p.fillRect(_restrictBar->rect(), st::historyComposeAreaBg);
-		p.fillRect(0, 0, _restrictBar->width(), st::lineWidth, st::shadowFg);
+		if (_modern) {
+			const auto r = QRectF(_restrictBar->rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(QPen(st::shadowFg, 1.));
+			p.setBrush(st::historyComposeAreaBg);
+			p.drawRoundedRect(r, r.height() / 2., r.height() / 2.);
+		} else {
+			p.fillRect(_restrictBar->rect(), st::historyComposeAreaBg);
+			p.fillRect(0, 0, _restrictBar->width(), st::lineWidth, st::shadowFg);
+		}
 		const auto &font = _restrictionClickable ? st::semiboldFont : st::normalFont;
 		p.setFont(font);
 		p.setPen(_restrictionClickable ? st::windowActiveTextFg : st::windowSubTextFg);
@@ -695,18 +970,19 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_previewCancel.create(this, st::historyReplyCancel);
 	_previewCancel->hide();
 	_previewCancel->setClickedCallback([=] {
-		if (!_previewUrl.isEmpty()) {
-			_previewDismissed.insert(_previewUrl);
+		_previewTimer.stop();
+		_previewController.dismiss();
+		if (_previewFetcher) {
+			_previewFetcher->cancel();
 		}
-		_linkPreview.reset();
-		_previewCancel->hide();
-		updateControlsGeometry();
-		update();
+		syncPreviewBar(true);
+		saveDraft();
 	});
 	_previewTimer.setSingleShot(true);
 	_previewTimer.setInterval(700);
 	connect(&_previewTimer, &QTimer::timeout, [=] { checkLinkPreview(); });
 	_field->changes() | rpl::on_next([=] { _previewTimer.start(); }, lifetime());
+	Window::SettingsChanges() | rpl::on_next([=] { checkLinkPreview(); }, lifetime());
 	_mentionList->hide();
 	_mentionList->setMouseTracking(true);
 	_mentionList->paintRequest() | rpl::on_next([=] {
@@ -784,13 +1060,40 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 		if (progress.done < 0) {
 			_openWhenReady.erase(progress.id);
+			if (progress.id == _continueId) {
+				_continueId.clear();
+			}
+		}
+	}, lifetime());
+	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &failed) {
+		if (_inner && failed.chat == _chat) {
+			_inner->setMediaFailed(failed.id, failed.permanent);
+		}
+		_openWhenReady.erase(failed.id);
+		if (failed.id == _continueId) {
+			_continueId.clear();
 		}
 	}, lifetime());
 	_player->updates() | rpl::on_next([=] {
 		const auto shown = _player->track().has_value();
-		if (_playerBar->isHidden() == shown) {
-			_playerBar->setVisible(shown);
-			updateControlsGeometry();
+		if (_playerBarShown != shown) {
+			const auto from = playerBarHeight();
+			_playerBarShown = shown;
+			if (shown) {
+				_playerBar->show();
+			}
+			if (isVisible() && !anim::Disabled()) {
+				_playerBarAnimation.start([=] {
+					updateControlsGeometry();
+					if (!_playerBarAnimation.animating() && !_playerBarShown) {
+						_playerBar->hide();
+					}
+				}, from, shown ? st::playerBarHeight : 0, 160, anim::easeOutCirc);
+			} else {
+				_playerBarAnimation.stop();
+				_playerBar->setVisible(shown);
+				updateControlsGeometry();
+			}
 		}
 		updatePlayback();
 	}, lifetime());
@@ -798,7 +1101,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		playNextAfter(track);
 	}, lifetime());
 	_player->errors() | rpl::on_next([=](QString text) {
-		Ui::Toast::Show(window(), u"Could not play this audio: "_q + text);
+		Window::ShowFeedbackToast(window(), u"Could not play this audio: "_q + text, Window::FeedbackCategory::MediaDownload, Window::FeedbackSeverity::Warning);
 	}, lifetime());
 	_playerBar->showRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
 		if (target.first == _chat) {
@@ -806,6 +1109,9 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		} else {
 			_showMessageRequests.fire_copy(target);
 		}
+	}, lifetime());
+	_playerBar->stepRequests() | rpl::on_next([=](int delta) {
+		playAdjacentAudio(delta);
 	}, lifetime());
 	_toDown->setClickedCallback([=] { toDownClicked(); });
 	_toMention->hide();
@@ -815,10 +1121,12 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		if (_chat.isEmpty() || !_askedPhone) {
 			return;
 		}
-		Ui::Toast::Show(
+		Window::ShowFeedbackToast(
 			window(),
-			u"No older messages arrived. Keep WhatsApp open on your phone and try again."_q);
-		_askedPhone = false; // scrolling up asks again
+			u"No older messages arrived. Keep WhatsApp open on your phone and try again."_q,
+			Window::FeedbackCategory::Sync,
+			Window::FeedbackSeverity::Warning);
+		clearOlderPhoneRequest();
 	});
 	_toMention->setClickedCallback([=] {
 		if (_unreadMentions.empty()) {
@@ -864,6 +1172,9 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		if (_adjustingHistory) {
 			return;
 		}
+		if (!atBottom()) {
+			_pinToBottomOnOpen = false;
+		}
 		_scrollAnimation.stop();
 		updateFloatingDate();
 		checkLoadOlder();
@@ -871,6 +1182,48 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		updateToDown();
 	}, lifetime());
 	setupEmojiPanel();
+	_modern = Window::ModernLook();
+	Window::SettingsChanges() | rpl::on_next([=] {
+		const auto modern = Window::ModernLook();
+		if (_modern != modern) {
+			_modern = modern;
+			updateControlsGeometry();
+			update();
+		}
+	}, lifetime());
+	_recordPulse.init([=](crl::time) {
+		if (!_recording) {
+			return false;
+		}
+		update(0, height() - _composeHeight, width(), _composeHeight);
+		return true;
+	});
+	_recordLockBubble.create(this);
+	_recordLockBubble->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_recordLockBubble->resize(38, 56);
+	_recordLockBubble->hide();
+	_recordLockBubble->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(_recordLockBubble.data());
+		auto hq = PainterHighQualityEnabler(p);
+		const auto r = QRectF(_recordLockBubble->rect()).adjusted(1, 1, -1, -1);
+		p.setPen(QPen(st::shadowFg, 1.));
+		p.setBrush(st::historyComposeAreaBg);
+		p.drawRoundedRect(r, r.width() / 2., r.width() / 2.);
+		const auto &lock = st::historyRecordLockIcon;
+		lock.paint(
+			p,
+			(_recordLockBubble->width() - lock.width()) / 2,
+			8 + int(std::round(4 * (1. - _recordDragProgress))),
+			_recordLockBubble->width());
+		// Subtle upward chevron hinting drag-to-lock.
+		auto pen = QPen(anim::color(st::historyComposeIconFg, st::windowActiveTextFg, _recordDragProgress), 1.8);
+		pen.setCapStyle(Qt::RoundCap);
+		pen.setJoinStyle(Qt::RoundJoin);
+		p.setPen(pen);
+		const auto cx = _recordLockBubble->width() / 2.;
+		const auto cy = _recordLockBubble->height() - 13. - _recordDragProgress * 3.;
+		p.drawPolyline(QPolygonF({ QPointF(cx - 4, cy + 3), QPointF(cx, cy - 1), QPointF(cx + 4, cy + 3) }));
+	}, _recordLockBubble->lifetime());
 	hide();
 }
 
@@ -968,7 +1321,7 @@ void Widget::copySelected() {
 	}
 	QGuiApplication::clipboard()->setText(lines.join(u'\n'));
 	_inner->clearSelection();
-	Ui::Toast::Show(window(), u"%1 messages copied."_q.arg(lines.size()));
+	Window::ShowFeedbackToast(window(), u"%1 messages copied."_q.arg(lines.size()), Window::FeedbackCategory::Clipboard);
 }
 
 void Widget::deleteSelected() {
@@ -1168,16 +1521,34 @@ bool Widget::eventFilter(QObject *o, QEvent *e) {
 }
 
 int Widget::pinnedBarHeight() const {
-	return _pinnedBar->isHidden() ? 0 : st::historyPinnedHeight;
+	const auto full = _pinnedBarShown ? st::historyPinnedHeight : 0;
+	return _pinnedBarAnimation.animating()
+		? int(std::round(_pinnedBarAnimation.value(full)))
+		: full;
 }
 
 void Widget::refreshPins() {
 	_pins = _chat.isEmpty() ? std::vector<Bridge::Message>() : _core->pinnedMessages(_chat);
 	_pinIndex = _pins.empty() ? 0 : std::min(_pinIndex, int(_pins.size()) - 1);
 	const auto shown = !_pins.empty();
-	if (_pinnedBar->isHidden() == shown) {
-		_pinnedBar->setVisible(shown);
-		updateControlsGeometry();
+	if (_pinnedBarShown != shown) {
+		const auto from = pinnedBarHeight();
+		_pinnedBarShown = shown;
+		if (shown) {
+			_pinnedBar->show();
+		}
+		if (isVisible() && !anim::Disabled()) {
+			_pinnedBarAnimation.start([=] {
+				updateControlsGeometry();
+				if (!_pinnedBarAnimation.animating() && !_pinnedBarShown) {
+					_pinnedBar->hide();
+				}
+			}, from, shown ? st::historyPinnedHeight : 0, 160, anim::easeOutCirc);
+		} else {
+			_pinnedBarAnimation.stop();
+			_pinnedBar->setVisible(shown);
+			updateControlsGeometry();
+		}
 	}
 	_pinnedBar->update();
 }
@@ -1227,11 +1598,18 @@ void Widget::paintPinnedBar(QPainter &p) {
 }
 
 int Widget::playerBarHeight() const {
-	return _playerBar->isHidden() ? 0 : st::playerBarHeight;
+	const auto full = _playerBarShown ? st::playerBarHeight : 0;
+	return _playerBarAnimation.animating()
+		? int(std::round(_playerBarAnimation.value(full)))
+		: full;
 }
 
 rpl::producer<QString> Widget::chatRequests() const {
 	return _chatRequests.events();
+}
+
+rpl::producer<QString> Widget::profileRequests() const {
+	return _profileRequests.events();
 }
 
 void Widget::updateToDown() {
@@ -1261,8 +1639,22 @@ void Widget::updateToDown() {
 	_toMention->moveToRight(
 		st::historyToDownPosition.x(),
 		shown ? (downTop - _toMention->height() + st::historyToDownPaddingTop - st::historyMentionsSkip) : downTop);
-	_toMention->setVisible(!_unreadMentions.empty());
-	if (!_unreadMentions.empty()) {
+	const auto mentionShown = !_unreadMentions.empty();
+	if (_toMentionShown != mentionShown) {
+		_toMentionShown = mentionShown;
+		const auto button = static_cast<ToDownButton*>(_toMention.data());
+		if (mentionShown) {
+			_toMention->show();
+			_toMention->raise();
+		}
+		_toMentionAnimation.start([=] {
+			const auto value = _toMentionAnimation.value(_toMentionShown ? 1. : 0.);
+			button->setOpacity(value);
+			if (!_toMentionAnimation.animating() && !_toMentionShown) {
+				_toMention->hide();
+			}
+		}, mentionShown ? 0. : 1., mentionShown ? 1. : 0., 150);
+	} else if (mentionShown) {
 		_toMention->raise();
 		_toMention->update();
 	}
@@ -1293,6 +1685,7 @@ void Widget::toDownClicked() {
 		_hasNewer = false;
 		_storeExhausted = false;
 		_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, kPage));
+		enqueueMissingPreviews();
 	}
 	_toDownUnread = 0;
 	animatedScrollTo(_scroll->scrollTopMax());
@@ -1335,9 +1728,23 @@ void Widget::mousePressEvent(QMouseEvent *e) {
 }
 
 void Widget::mouseMoveEvent(QMouseEvent *e) {
-	setCursor((e->pos().y() < st::historyTopBarHeight && !_chat.isEmpty())
-		? style::cur_pointer
-		: style::cur_default);
+	const auto over = (e->pos().y() < st::historyTopBarHeight)
+		&& !_chat.isEmpty()
+		&& (!_inner || _inner->selected().empty());
+	setCursor(over ? style::cur_pointer : style::cur_default);
+	if (_headerOver != over) {
+		_headerOver = over;
+		const auto from = _headerHoverAnimation.value(over ? 0. : 1.);
+		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, over ? 1. : 0., 120, anim::easeOutCirc);
+	}
+}
+
+void Widget::leaveEventHook(QEvent *e) {
+	if (_headerOver) {
+		_headerOver = false;
+		const auto from = _headerHoverAnimation.value(1.);
+		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, 0., 120, anim::easeOutCirc);
+	}
 }
 
 rpl::producer<Bridge::Message> Widget::viewRequests() const {
@@ -1375,6 +1782,23 @@ void Widget::setupInner() {
 		// Clicking our own reaction removes it; another one sets it.
 		_core->react(_chat, click.id, click.mine ? QString() : click.emoji);
 	}, _inner->lifetime());
+	_inner->replyRequests() | rpl::on_next([=](QString id) {
+		if (const auto message = _inner->find(id); message && message->kind != Bridge::Kind::Revoked) {
+			startReply(*message);
+		}
+	}, _inner->lifetime());
+	_inner->reactRequests() | rpl::on_next([=](QString id) {
+		if (const auto message = _inner->find(id); message && message->kind != Bridge::Kind::Revoked) {
+			const auto heart = u"\u2764\uFE0F"_q;
+			auto alreadyHeart = false;
+			for (const auto &r : message->reactions) {
+				if (r.mine && r.emoji == heart) {
+					alreadyHeart = true;
+				}
+			}
+			_core->react(_chat, id, alreadyHeart ? QString() : heart);
+		}
+	}, _inner->lifetime());
 	_inner->quoteClicks() | rpl::on_next([=](QString id) {
 		jumpToMessage(id);
 	}, _inner->lifetime());
@@ -1406,6 +1830,9 @@ void Widget::setupInner() {
 	}, _inner->lifetime());
 	_inner->chatClicks() | rpl::on_next([=](QString jid) {
 		_chatRequests.fire_copy(jid);
+	}, _inner->lifetime());
+	_inner->avatarClicks() | rpl::on_next([=](QString jid) {
+		_profileRequests.fire_copy(jid);
 	}, _inner->lifetime());
 	// "@digits" in WhatsApp text: a phone number or a LID; show the name we
 	// know for it (otherwise leave it as typed).
@@ -1490,6 +1917,104 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		_menu->addAction(u"Retry"_q, [=] {
 			_core->retry(chat, id);
 		}, &st::menuIconRetry);
+		_menu->addAction(u"Cancel failed send"_q, [=] {
+			_core->cancelFailed(chat, id);
+		}, &st::menuIconDeleteMe);
+	}
+	if (message.fromMe && !revoked && !pending) {
+		const auto receipts = _core->messageReceipts(chat, id);
+		auto viewers = std::vector<ReceiptViewerRow>();
+		auto deliveredOnly = 0;
+		auto latestDelivered = int64_t(0);
+		auto latestRead = int64_t(0);
+		for (const auto &r : receipts) {
+			if (r.read > 0 || r.played > 0) {
+				auto name = _core->chatTitle(r.participant);
+				if (name.isEmpty()) {
+					name = Ui::Telezap::FallbackTitle(r.participant);
+				}
+				viewers.push_back({ r.participant, name, r.read, r.played, r.delivered });
+				latestRead = std::max({ latestRead, r.read, r.played });
+			} else if (r.delivered > 0) {
+				++deliveredOnly;
+				latestDelivered = std::max(latestDelivered, r.delivered);
+			}
+		}
+		std::sort(viewers.begin(), viewers.end(), [](const ReceiptViewerRow &a, const ReceiptViewerRow &b) {
+			return std::max(a.playedTs, a.readTs) > std::max(b.playedTs, b.readTs);
+		});
+		const auto label = [&] {
+			if (!_group) {
+				if (!viewers.empty()) {
+					const auto &v = viewers.front();
+					return (v.playedTs > 0 ? u"Played \u00B7 "_q : u"Seen \u00B7 "_q)
+						+ FormatReceiptTime(v.playedTs > 0 ? v.playedTs : v.readTs);
+				} else if (latestDelivered > 0) {
+					return u"Delivered \u00B7 "_q + FormatReceiptTime(latestDelivered);
+				} else if (message.status == Bridge::Status::Read) {
+					return u"Seen"_q;
+				} else if (message.status >= Bridge::Status::Delivered) {
+					return u"Delivered"_q;
+				}
+				return u"Sent"_q;
+			}
+			if (!viewers.empty()) {
+				return u"%1 Seen"_q.arg(viewers.size());
+			} else if (deliveredOnly > 0) {
+				return u"Delivered to %1"_q.arg(deliveredOnly);
+			} else if (message.status == Bridge::Status::Read) {
+				return u"Seen"_q;
+			} else if (message.status >= Bridge::Status::Delivered) {
+				return u"Delivered"_q;
+			}
+			return u"Sent"_q;
+		}();
+		const auto &tickIcon = (!viewers.empty() || message.status == Bridge::Status::Read)
+			? st::historyReadIcon
+			: (latestDelivered > 0 || deliveredOnly > 0 || message.status >= Bridge::Status::Delivered)
+			? st::historyReceivedIcon
+			: st::historySentIcon;
+		// In 1:1 chats show the receipt directly at the top with no expanding submenu;
+		// clicking it opens Message Info. Groups keep the expandable viewer list.
+		const auto hasSubmenu = _group && (!viewers.empty() || deliveredOnly > 0);
+		auto avatars = _group ? viewers : std::vector<ReceiptViewerRow>();
+		const auto readAction = _menu->addAction(base::make_unique_q<ReadReceiptsItem>(
+			_menu->menu(),
+			label,
+			&tickIcon,
+			std::move(avatars),
+			hasSubmenu,
+			[=] {
+				Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
+			}));
+		if (hasSubmenu) {
+			const auto sub = _menu->ensureSubmenu(readAction, st::popupMenuWithIcons);
+			auto shown = 0;
+			for (const auto &v : viewers) {
+				if (++shown > 15) {
+					break;
+				}
+				const auto jid = v.jid;
+				sub->addAction(base::make_unique_q<ReceiptViewerItem>(sub->menu(), v, [=] {
+					_profileRequests.fire_copy(jid);
+				}));
+			}
+			if (int(viewers.size()) > 15) {
+				sub->addAction(u"+%1 more…"_q.arg(int(viewers.size()) - 15), [=] {
+					Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
+				});
+			}
+			if (deliveredOnly > 0) {
+				sub->addAction(
+					u"Delivered to %1 more"_q.arg(deliveredOnly),
+					[=] { Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id); });
+			}
+			sub->addSeparator();
+			sub->addAction(u"Message Info…"_q, [=] {
+				Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
+			}, &st::menuIconInfo);
+		}
+		_menu->addSeparator();
 	}
 	if (!revoked && !pending) {
 		const auto mine = [&] {
@@ -1542,24 +2067,35 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			}, &st::menuIconReply);
 		}
 	}
+	const auto album = !revoked ? _inner->albumIds(id) : std::vector<QString>();
 	if (!revoked && !pending) {
 		_menu->addAction(u"Forward"_q, [=] {
 			_forwardRequests.fire({ chat, id });
 		}, &st::menuIconForward);
+		if (album.size() > 1) {
+			auto list = QStringList();
+			list.reserve(album.size());
+			for (const auto &memberId : album) {
+				list.push_back(memberId);
+			}
+			_menu->addAction(u"Forward Album"_q, [=] {
+				_forwardManyRequests.fire({ chat, list });
+			}, &st::menuIconForward);
+		}
 	}
 	// Below the reactions, with the other message actions.
 	if (message.kind == Bridge::Kind::Sticker && !revoked) {
 		const auto favorite = _core->stickerIsFavorite(chat, id);
 		_menu->addAction(favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q, [=] {
 			_core->setFavoriteSticker(chat, id, !favorite);
-			Ui::Toast::Show(window(), favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
+			Window::ShowFeedbackToast(window(), favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
 		}, favorite ? &st::menuIconUnfave : &st::menuIconFave);
 	}
 	if (message.card && !message.card->phone.isEmpty()) {
 		const auto phone = message.card->phone;
 		_menu->addAction(u"Copy Phone Number"_q, [=] {
 			QGuiApplication::clipboard()->setText(u"+"_q + phone);
-			Ui::Toast::Show(window(), u"Phone number copied."_q);
+			Window::ShowFeedbackToast(window(), u"Phone number copied."_q, Window::FeedbackCategory::Clipboard);
 		}, &st::menuIconCopy);
 	}
 	if (message.media && message.media->cached && !revoked) {
@@ -1567,6 +2103,32 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		_menu->addAction(u"Save As\u2026"_q, [=] {
 			saveMedia(chat, id, media);
 		}, &st::menuIconDownload);
+	}
+	if (album.size() > 1 && !revoked) {
+		auto failedMembers = std::vector<QString>();
+		for (const auto &member : album) {
+			if (const auto row = _inner->find(member); row && row->status == Bridge::Status::Failed) {
+				failedMembers.push_back(member);
+			}
+		}
+		if (!failedMembers.empty() && (!failed || failedMembers.size() > 1)) {
+			_menu->addAction(u"Retry failed album items"_q, [=] {
+				for (const auto &member : failedMembers) {
+					_core->retry(chat, member);
+				}
+			}, &st::menuIconRetry);
+		}
+		_menu->addAction(u"Save All…"_q, [=] {
+			saveAlbum(chat, album);
+		}, &st::menuIconDownload);
+		_menu->addAction(u"Delete Album…"_q, [=] {
+			Ui::CreateChild<Window::ConfirmBox>(window(), u"Delete album"_q,
+				u"Delete all items in this album from your chat?"_q, u"Delete"_q, crl::guard(this, [=] {
+					for (const auto &member : album) {
+						_core->deleteForMe(chat, member);
+					}
+				}), true);
+		}, &st::menuIconDeleteMe);
 	}
 	if (!message.text.isEmpty()) {
 		if (_inner->hasTextSelection() && _inner->textSelectionItem() == message.id) {
@@ -1579,10 +2141,15 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			}, &st::menuIconCopy);
 		}
 	}
+	const auto editable = (message.kind == Bridge::Kind::Text)
+		|| (!message.text.isEmpty()
+			&& (message.kind == Bridge::Kind::Image
+				|| message.kind == Bridge::Kind::Video
+				|| message.kind == Bridge::Kind::Document));
 	if (message.fromMe
 		&& !revoked
 		&& !pending
-		&& message.kind == Bridge::Kind::Text
+		&& editable
 		&& age < kEditWindow) {
 		_menu->addAction(u"Edit"_q, [=, message = message] {
 			startEdit(message);
@@ -1617,11 +2184,6 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		_menu->addAction(starred ? u"Unstar"_q : u"Star"_q, [=] {
 			_core->star(chat, id, !starred);
 		}, &st::menuIconStar);
-	}
-	if (message.fromMe && !revoked && !pending) {
-		_menu->addAction(u"Message info"_q, [=] {
-			Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
-		}, &st::menuIconInfo);
 	}
 	_menu->addAction(u"Select"_q, [=] {
 		if (_inner) {
@@ -1658,7 +2220,10 @@ int Widget::replyBarHeight() const {
 }
 
 int Widget::previewBarHeight() const {
-	return _linkPreview ? st::historyReplyHeight : 0;
+	const auto full = _previewBarShown ? st::historyReplyHeight : 0;
+	return _previewBarAnimation.animating()
+		? int(std::round(_previewBarAnimation.value(full)))
+		: full;
 }
 
 int Widget::barHeight() const {
@@ -1666,12 +2231,12 @@ int Widget::barHeight() const {
 }
 
 void Widget::saveMedia(const QString &chat, const QString &id, const Bridge::Media &media) {
-	const auto source = _core->openMedia(chat, id);
-	if (source.isEmpty()) {
-		Ui::Toast::Show(window(), u"The file is not downloaded yet."_q);
+	auto source = _core->openMediaStream(chat, id);
+	if (!source) {
+		Window::ShowFeedbackToast(window(), u"The file is not downloaded yet."_q, Window::FeedbackCategory::Storage, Window::FeedbackSeverity::Warning);
 		return;
 	}
-	const auto suffix = QMimeDatabase().mimeTypeForName(media.mime).preferredSuffix();
+	const auto suffix = QMimeDatabase().mimeTypeForName(media.mime.section(u';', 0, 0)).preferredSuffix();
 	const auto name = !media.fileName.isEmpty()
 		? media.fileName
 		: u"whatsapp_"_q
@@ -1687,12 +2252,96 @@ void Widget::saveMedia(const QString &chat, const QString &id, const Bridge::Med
 	if (path.isEmpty()) {
 		return;
 	}
-	QFile::remove(path); // the dialog already asked to replace it
-	if (!QFile::copy(source, path)) {
-		Ui::Toast::Show(window(), u"Could not save the file."_q);
+	if (!Ui::Telezap::CopyDeviceToFile(*source, path)) {
+		Window::ShowFeedbackToast(window(), u"Could not save the file."_q, Window::FeedbackCategory::Storage, Window::FeedbackSeverity::Warning);
 		return;
 	}
-	Ui::Toast::Show(window(), u"Saved to "_q + QFileInfo(path).fileName());
+	Window::ShowFeedbackToast(window(), u"Saved to "_q + QFileInfo(path).fileName(), Window::FeedbackCategory::Storage);
+}
+
+void Widget::saveAlbum(const QString &chat, const std::vector<QString> &ids) {
+	if (ids.empty()) {
+		return;
+	}
+	const auto folder = QFileDialog::getExistingDirectory(this, u"Save Album"_q,
+		QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
+	if (folder.isEmpty()) {
+		return;
+	}
+	struct Transfer {
+		rpl::lifetime lifetime;
+		QStringList pending;
+		int saved = 0;
+		bool finished = false;
+	};
+	const auto transfer = std::make_shared<Transfer>();
+	for (const auto &id : ids) {
+		transfer->pending.push_back(id);
+	}
+	const auto job = new QTimer(this);
+	job->setSingleShot(true);
+	QObject::connect(job, &QObject::destroyed, [transfer] { transfer->lifetime.destroy(); });
+	const auto finish = [=] {
+		if (std::exchange(transfer->finished, true)) {
+			return;
+		}
+		job->stop();
+		job->deleteLater();
+		Window::ShowFeedbackToast(window(), transfer->saved == int(ids.size())
+			? u"Saved %1 items."_q.arg(transfer->saved)
+			: u"Saved %1 of %2 items."_q.arg(transfer->saved).arg(ids.size()),
+			Window::FeedbackCategory::Storage);
+	};
+	const auto storeFiles = [=] {
+		if (transfer->finished) {
+			return;
+		}
+		const auto rows = _core->messagesById(chat, transfer->pending);
+		const auto stamp = QDateTime::currentDateTime().toString(u"yyyyMMdd_HHmmss"_q);
+		const auto dir = QDir(folder);
+		for (const auto &message : rows) {
+			if (!message.media || message.deleted || !message.media->cached) {
+				continue;
+			}
+			transfer->pending.removeAll(message.id);
+			auto stream = _core->openMediaStream(chat, message.id);
+			if (!stream) {
+				continue;
+			}
+			const auto index = ranges::find(ids, message.id) - ids.begin() + 1;
+			const auto base = u"whatsapp_%1_%2"_q.arg(stamp).arg(index);
+			const auto suffix = QMimeDatabase().mimeTypeForName(message.media->mime.section(u';', 0, 0)).preferredSuffix();
+			const auto ext = suffix.isEmpty() ? QString() : u'.' + suffix;
+			auto name = base + ext;
+			for (auto copy = 1; QFileInfo::exists(dir.filePath(name)); ++copy) {
+				name = u"%1 (%2)%3"_q.arg(base).arg(copy).arg(ext);
+			}
+			if (Ui::Telezap::CopyDeviceToFile(*stream, dir.filePath(name))) {
+				++transfer->saved;
+			}
+		}
+		if (transfer->pending.isEmpty()) {
+			finish();
+		}
+	};
+	connect(job, &QTimer::timeout, this, finish);
+	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &update) {
+		if (update.chat == chat) {
+			storeFiles();
+		}
+	}, transfer->lifetime);
+	_core->mediaProgress() | rpl::on_next([=](const Bridge::MediaProgress &update) {
+		if (!transfer->finished && update.chat == chat && update.done < 0 && transfer->pending.removeAll(update.id) && transfer->pending.isEmpty()) {
+			finish();
+		}
+	}, transfer->lifetime);
+	storeFiles();
+	if (!transfer->finished) {
+		job->start(60000);
+		for (const auto &id : std::as_const(transfer->pending)) {
+			_core->downloadMedia(chat, id);
+		}
+	}
 }
 
 void Widget::chooseContact() {
@@ -1719,7 +2368,7 @@ void Widget::chooseLocation() {
 			const auto latitude = match.hasMatch() ? match.captured(1).toDouble() : 0.;
 			const auto longitude = match.hasMatch() ? match.captured(2).toDouble() : 0.;
 			if (!match.hasMatch() || std::abs(latitude) > 90. || std::abs(longitude) > 180.) {
-				Ui::Toast::Show(window(), u"No coordinates found. Paste them as \"-23.55, -46.63\" or a map link."_q);
+				Window::ShowFeedbackToast(window(), u"No coordinates found. Paste them as \"-23.55, -46.63\" or a map link."_q, Window::FeedbackCategory::Action, Window::FeedbackSeverity::Warning);
 				return;
 			}
 			_core->sendLocation(chat, latitude, longitude, QString(), QString());
@@ -1748,6 +2397,7 @@ void Widget::playStickerSound(const QString &id) {
 	if (path.isEmpty()) {
 		return;
 	}
+	_player->pause();
 	if (!_soundPlayer) {
 		_soundPlayer = std::make_unique<QMediaPlayer>();
 		_soundOutput = std::make_unique<QAudioOutput>();
@@ -1778,7 +2428,7 @@ void Widget::businessButtonClicked(const QString &id, int index) {
 		break;
 	case Kind::Copy:
 		QGuiApplication::clipboard()->setText(button.target);
-		Ui::Toast::Show(window(), u"Code copied."_q);
+		Window::ShowFeedbackToast(window(), u"Code copied."_q, Window::FeedbackCategory::Clipboard);
 		break;
 	case Kind::Call: {
 		// A computer can't place a phone call itself: WhatsApp's choices.
@@ -1805,7 +2455,7 @@ void Widget::businessButtonClicked(const QString &id, int index) {
 	case Kind::List: {
 		const auto rows = _core->listRows(_chat, id, index);
 		if (rows.empty()) {
-			Ui::Toast::Show(window(), u"Open this list on your phone."_q);
+			Window::ShowFeedbackToast(window(), u"Open this list on your phone."_q);
 			break;
 		}
 		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
@@ -1829,43 +2479,139 @@ void Widget::businessButtonClicked(const QString &id, int index) {
 		_menu->popup(QCursor::pos());
 	} break;
 	case Kind::Phone:
-		Ui::Toast::Show(window(), u"Open this on your phone to continue."_q);
+		Window::ShowFeedbackToast(window(), u"Open this on your phone to continue."_q);
 		break;
 	}
 }
 
+void Widget::syncPreviewBar(bool animate) {
+	const auto shown = _previewController.barVisible();
+	if (shown) {
+		_previewShownTitle = _previewController.displayTitle();
+		_previewShownDesc = _previewController.displayDescription();
+		_previewThumbnail = _previewController.displayThumbnail();
+	} else if (!animate || !isVisible()) {
+		_previewShownTitle.clear();
+		_previewShownDesc.clear();
+		_previewThumbnail = QImage();
+	}
+	_previewCancel->setVisible(_previewController.cancelVisible());
+	if (_previewBarShown != shown) {
+		const auto from = previewBarHeight();
+		_previewBarShown = shown;
+		if (animate && isVisible()) {
+			_previewBarAnimation.start([=] {
+				updateControlsGeometry();
+				update();
+			}, from, shown ? st::historyReplyHeight : 0, 160, anim::easeOutCirc);
+		} else {
+			_previewBarAnimation.stop();
+		}
+	}
+	updateControlsGeometry();
+	update();
+}
+
 void Widget::checkLinkPreview() {
-	const auto url = (_editing.isEmpty() && Window::LinkPreviewsEnabled())
-		? Window::FirstLink(_field->getLastText())
-		: QString();
-	if (url == _previewUrl) {
+	const auto action = _previewController.evaluateText(
+		_field->getLastText(),
+		!_editing.isEmpty(),
+		Window::LinkPreviewsEnabled());
+	if (action == ComposerPreviewController::UpdateAction::None) {
 		return;
 	}
-	_previewUrl = url;
-	if (_previewFetcher) {
-		_previewFetcher->cancel();
-	}
-	const auto had = _linkPreview.has_value();
-	_linkPreview.reset();
-	if (!url.isEmpty() && !_previewDismissed.contains(url)) {
-		if (!_previewFetcher) {
-			_previewFetcher = std::make_unique<Window::LinkPreviewFetcher>();
+	if (action != ComposerPreviewController::UpdateAction::StartFetch) {
+		if (_previewFetcher) {
+			_previewFetcher->cancel();
 		}
-		_previewFetcher->fetch(url, crl::guard(this, [=](std::optional<Window::LinkPreviewData> data) {
-			if (_previewUrl != url) {
-				return;
+		syncPreviewBar(true);
+		return;
+	}
+	syncPreviewBar(true);
+	if (!_previewFetcher) {
+		_previewFetcher = std::make_unique<Window::LinkPreviewFetcher>();
+	}
+	const auto chat = _chat;
+	const auto rawUrl = _previewController.rawUrl();
+	_previewFetcher->fetch(rawUrl, crl::guard(this, [=](std::optional<Window::LinkPreviewData> data) {
+		if (_previewController.onFetchResult(chat, rawUrl, std::move(data))) {
+			syncPreviewBar(true);
+		}
+	}));
+}
+
+void Widget::enqueueMissingPreviews() {
+	if (!_inner || !Window::LinkPreviewsEnabled()) {
+		return;
+	}
+	for (const auto &url : _inner->missingPreviewUrls()) {
+		if (url != _hydratingUrl && !_hydrateQueue.contains(url)) {
+			_hydrateQueue.push_back(url);
+		}
+	}
+	pumpHydration();
+}
+
+void Widget::pumpHydration() {
+	if (!_hydratingUrl.isEmpty() || _hydrateQueue.isEmpty() || !_inner || !Window::LinkPreviewsEnabled()) {
+		return;
+	}
+	const auto url = _hydrateQueue.takeFirst();
+	if (const auto cached = Window::CachedLinkPreview(url)) {
+		const auto wasAtBottom = atLiveBottom() || _pinToBottomOnOpen;
+		const auto position = wasAtBottom ? std::nullopt : readingPosition();
+		_inner->hydrateLinkPreview(url, Bridge::WebPage{
+			.url = url,
+			.title = cached->title.isEmpty() ? cached->site : cached->title,
+			.description = cached->description,
+			.thumbnail = cached->thumbnail,
+		});
+		if (wasAtBottom && !_hasNewer) {
+			scrollToBottom();
+		} else if (position) {
+			const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+			restoreReadingPosition(*position);
+		}
+		pumpHydration();
+		return;
+	}
+	if (Window::FailedLinkPreviewRecently(url)) {
+		pumpHydration();
+		return;
+	}
+	if (!_hydrateFetcher) {
+		_hydrateFetcher = std::make_unique<Window::LinkPreviewFetcher>();
+	}
+	_hydratingUrl = url;
+	const auto chat = _chat;
+	_hydrateFetcher->fetch(url, crl::guard(this, [=](std::optional<Window::LinkPreviewData> data) {
+		if (_chat != chat || _hydratingUrl != url) {
+			return;
+		}
+		if (data) {
+			if (_inner) {
+				const auto wasAtBottom = atLiveBottom() || _pinToBottomOnOpen;
+				const auto position = wasAtBottom ? std::nullopt : readingPosition();
+				_inner->hydrateLinkPreview(url, Bridge::WebPage{
+					.url = url,
+					.title = data->title.isEmpty() ? data->site : data->title,
+					.description = data->description,
+					.thumbnail = data->thumbnail,
+				});
+				if (wasAtBottom && !_hasNewer) {
+					scrollToBottom();
+				} else if (position) {
+					const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+					restoreReadingPosition(*position);
+				}
 			}
-			_linkPreview = std::move(data);
-			_previewCancel->setVisible(_linkPreview.has_value());
-			updateControlsGeometry();
-			update();
-		}));
-	}
-	if (had) {
-		_previewCancel->hide();
-		updateControlsGeometry();
-		update();
-	}
+			if (data->pendingImage) {
+				return; // Wait for the thumbnail callback before starting the next URL.
+			}
+		}
+		_hydratingUrl.clear();
+		pumpHydration();
+	}));
 }
 
 void Widget::setBar(bool edit, const QString &id, const QString &title, const QString &text) {
@@ -1899,8 +2645,13 @@ bool Widget::editLastMessage() {
 	const auto now = QDateTime::currentSecsSinceEpoch();
 	const auto rows = _core->messagesBefore(_chat, std::nullopt, 40);
 	for (auto i = rows.rbegin(); i != rows.rend(); ++i) {
+		const auto editable = (i->kind == Bridge::Kind::Text)
+			|| (!i->text.isEmpty()
+				&& (i->kind == Bridge::Kind::Image
+					|| i->kind == Bridge::Kind::Video
+					|| i->kind == Bridge::Kind::Document));
 		if (i->fromMe
-			&& i->kind == Bridge::Kind::Text
+			&& editable
 			&& i->status != Bridge::Status::Pending
 			&& i->status != Bridge::Status::Failed
 			&& now - i->ts < kEditWindow) {
@@ -1962,6 +2713,12 @@ void Widget::startReply(const Bridge::Message &message) {
 }
 
 void Widget::startEdit(const Bridge::Message &message) {
+	_previewTimer.stop();
+	if (_previewFetcher) {
+		_previewFetcher->cancel();
+	}
+	_previewController.onStartEdit();
+	syncPreviewBar(true);
 	setBar(true, message.id, u"Edit message"_q, message.text);
 	_field->setTextWithTags(Ui::Telezap::TagsFromWhatsApp(message.text));
 	_field->setFocus();
@@ -2006,18 +2763,27 @@ void Widget::startRecording() {
 	}
 	auto error = QString();
 	if (!_voiceRecorder->start(&error)) {
-		Ui::Toast::Show(window(), error);
+		Window::ShowFeedbackToast(window(), error, Window::FeedbackCategory::Action, Window::FeedbackSeverity::Warning);
 		return;
 	}
 	_player->pause();
 	_recording = true;
 	_recordLocked = false;
 	_recordCancelHint = false;
+	_recordDragProgress = 0.;
 	_recordChat = _chat;
 	_recordStarted.start();
 	_recordStateSent = 0;
 	_core->setRecording(_recordChat, true);
 	_recordTick.start();
+	if (!anim::Disabled()) {
+		_recordPulse.start();
+	}
+	if (_recordLockBubble) {
+		updateRecordLockGeometry();
+		_recordLockBubble->show();
+		_recordLockBubble->raise();
+	}
 	_field->hide();
 	_attachButton->hide();
 	_emojiButton->hide();
@@ -2031,7 +2797,12 @@ void Widget::finishRecording(bool send) {
 	}
 	_recording = false;
 	_recordLocked = false;
+	_recordDragProgress = 0.;
 	_recordTick.stop();
+	_recordPulse.stop();
+	if (_recordLockBubble) {
+		_recordLockBubble->hide();
+	}
 	_core->setRecording(_recordChat, false);
 	if (send) {
 		const auto result = _voiceRecorder->finish();
@@ -2068,6 +2839,10 @@ void Widget::debugRecord(bool preview) {
 void Widget::lockRecording() {
 	_recordLocked = true;
 	_recordCancelHint = false;
+	_recordDragProgress = 1.;
+	if (_recordLockBubble) {
+		_recordLockBubble->hide();
+	}
 	updateRecordControls();
 	update();
 }
@@ -2078,7 +2853,12 @@ void Widget::stopRecordingToPreview() {
 	}
 	_recording = false;
 	_recordLocked = false;
+	_recordDragProgress = 0.;
 	_recordTick.stop();
+	_recordPulse.stop();
+	if (_recordLockBubble) {
+		_recordLockBubble->hide();
+	}
 	_core->setRecording(_recordChat, false);
 	auto result = _voiceRecorder->finish();
 	if (result.durationMs < 1000 || result.ogg.isEmpty()) {
@@ -2154,7 +2934,8 @@ void Widget::updateRestriction() {
 	_restrictionClickable = clickable;
 	_restrictBar->setCursor(clickable ? style::cur_pointer : style::cur_default);
 	if (restricted && !_recording) {
-		_restrictBar->setGeometry(0, height() - _sendButton->height(), width(), _sendButton->height());
+		const auto pill = composePillRect();
+		_restrictBar->setGeometry(pill.x(), pill.bottom() + 1 - _sendButton->height(), pill.width(), _sendButton->height());
 		_restrictBar->show();
 		_restrictBar->raise();
 		_field->hide();
@@ -2258,50 +3039,66 @@ void Widget::showSendFiles(std::vector<PendingFile> files) {
 }
 
 void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress) {
-	// Several photos / videos sent as media go as one album (tdesktop's
-	// grouped media; WhatsApp's album).
-	if (compress && files.size() > 1) {
-		auto items = std::vector<Bridge::Core::OutgoingMedia>();
-		auto visual = true;
-		for (const auto &file : files) {
-			auto error = QString();
-			auto media = Prepare(file, compress, &error);
-			if (!error.isEmpty() || media.bytes.isEmpty()) {
-				Ui::Toast::Show(window(), error.isEmpty() ? u"Could not read the file."_q : error);
-				continue;
-			}
-			visual = visual && (media.kind == Bridge::Kind::Image || media.kind == Bridge::Kind::Video);
-			items.push_back(std::move(media));
-		}
-		if (visual && items.size() > 1) {
-			items.front().caption = caption;
-			_core->sendAlbum(_chat, items, _replyTo);
-			return;
-		}
-		auto first = true;
-		for (auto &media : items) {
-			if (first) {
-				media.caption = caption;
-			}
-			_core->sendMedia(_chat, media, first ? _replyTo : QString());
-			first = false;
-		}
+	if (files.empty() || _chat.isEmpty()) {
 		return;
 	}
-	auto first = true;
-	for (const auto &file : files) {
-		auto error = QString();
-		auto media = Prepare(file, compress, &error);
-		if (!error.isEmpty() || media.bytes.isEmpty()) {
-			Ui::Toast::Show(window(), error.isEmpty() ? u"Could not read the file."_q : error);
-			continue;
+	const auto chat = _chat;
+	const auto replyTo = _replyChat.isEmpty() ? _replyTo : (_replyChat + u'|' + _replyTo);
+	++_preparingAttachments;
+	PrepareBatchAsync(this, files, compress, [=](
+			std::vector<Bridge::Core::OutgoingMedia> items,
+			QStringList errors) {
+		--_preparingAttachments;
+		if (!errors.isEmpty()) {
+			if (const auto fb = Window::FeedbackController::ForWidget(this)) {
+				fb->reportBatchErrors(errors);
+			} else {
+				Window::ShowFeedbackToast(
+					window(),
+					Window::FeedbackController::CoalesceBatchErrors(errors),
+					Window::FeedbackCategory::MediaUpload,
+					Window::FeedbackSeverity::Warning);
+			}
 		}
-		if (first) {
-			media.caption = caption;
+		if (items.empty()) {
+			return;
 		}
-		_core->sendMedia(_chat, media, first ? _replyTo : QString());
-		first = false;
-	}
+		const auto sendFlat = [&](std::vector<Bridge::Core::OutgoingMedia> &list) {
+			auto first = true;
+			const auto target = ranges::find_if(list, [](const auto &media) { return media.kind != Bridge::Kind::Audio; });
+			if (target != list.end()) {
+				target->caption = caption;
+			} else if (!caption.trimmed().isEmpty()) {
+				_core->sendText(chat, caption, replyTo);
+				first = false;
+			}
+			for (auto &media : list) {
+				_core->sendMedia(chat, media, first ? replyTo : QString());
+				first = false;
+			}
+		};
+		const auto visual = [](const Bridge::Core::OutgoingMedia &media) {
+			return media.kind == Bridge::Kind::Image || media.kind == Bridge::Kind::Video;
+		};
+		if (compress && ranges::count_if(items, visual) > 1) {
+			auto visuals = std::vector<Bridge::Core::OutgoingMedia>();
+			auto others = std::vector<Bridge::Core::OutgoingMedia>();
+			for (auto &media : items) {
+				if (media.kind == Bridge::Kind::Image || media.kind == Bridge::Kind::Video) {
+					visuals.push_back(std::move(media));
+				} else {
+					others.push_back(std::move(media));
+				}
+			}
+			visuals.front().caption = caption;
+			_core->sendAlbum(chat, visuals, replyTo);
+			for (auto &media : others) {
+				_core->sendMedia(chat, media);
+			}
+			return;
+		}
+		sendFlat(items);
+	});
 }
 
 void Widget::openMedia(const QString &id) {
@@ -2349,6 +3146,12 @@ void Widget::openMedia(const QString &id) {
 	case Bridge::Kind::Audio:
 		toggleVoice(id);
 		return;
+	case Bridge::Kind::Document:
+		if (Ui::Telezap::IsAudioMedia(*message->media)) {
+			toggleVoice(id);
+			return;
+		}
+		break;
 	default:
 		break;
 	}
@@ -2369,45 +3172,106 @@ void Widget::toggleVoice(const QString &id) {
 	}
 }
 
-void Widget::playVoice(const Bridge::Message &message, double startAt) {
+void Widget::playAudio(const QString &chat, const QString &id) {
+	if (chat.isEmpty() || id.isEmpty()) {
+		return;
+	}
+	const auto &track = _player->track();
+	if (track && track->chat == chat && track->id == id) {
+		_player->toggle();
+		return;
+	}
+	const auto rows = _core->messagesById(chat, { id });
+	if (rows.empty() || !rows.front().media) {
+		return;
+	}
+	const auto &message = rows.front();
+	if (message.media->cached) {
+		playVoice(message, 0., chat);
+	} else {
+		if (chat == _chat) {
+			_continueId = id;
+		}
+		_core->downloadMedia(chat, id);
+	}
+}
+
+void Widget::playVoice(const Bridge::Message &message, double startAt, const QString &chatOverride) {
 	if (!message.media) {
 		return;
 	}
-	const auto bytes = _core->mediaBytes(_chat, message.id);
-	if (bytes.isEmpty()) {
+	const auto targetChat = chatOverride.isEmpty() ? _chat : chatOverride;
+	if (targetChat.isEmpty()) {
+		return;
+	}
+	auto meta = Ui::Telezap::AudioMetadata();
+	if (message.media->kind != Bridge::Kind::Voice) {
+		if (auto probe = _core->openMediaStream(targetChat, message.id)) {
+			meta = Ui::Telezap::ReadAudioMetadata(*probe, message.media->mime);
+		}
+	}
+	auto stream = _core->openMediaStream(targetChat, message.id);
+	if (!stream) {
 		return;
 	}
 	_continueId.clear();
-	_player->play(Media::Track{
-		.chat = _chat,
+	const auto title = message.fromMe
+		? u"You"_q
+		: !message.senderName.isEmpty()
+		? message.senderName
+		: _group ? Ui::Telezap::FallbackTitle(message.sender) : _title;
+	if (_inner && targetChat == _chat && !meta.empty()) {
+		_inner->setAudioMeta(message.id, meta);
+	}
+	_player->playStream(Media::Track{
+		.chat = targetChat,
 		.id = message.id,
-		.title = message.fromMe
-			? u"You"_q
-			: !message.senderName.isEmpty()
-			? message.senderName
-			: _group ? Ui::Telezap::FallbackTitle(message.sender) : _title,
+		.title = (message.media->kind != Bridge::Kind::Voice && !message.media->fileName.isEmpty())
+			? message.media->fileName
+			: title,
+		.trackTitle = meta.title,
+		.trackArtist = meta.artist,
+		.trackAlbum = meta.album,
+		.coverArt = meta.cover,
 		.ts = message.ts,
 		.seq = message.seq,
-		.kind = message.media->kind,
+		.kind = (message.media->kind == Bridge::Kind::Document)
+			? Bridge::Kind::Audio
+			: message.media->kind,
 		.fromMe = message.fromMe,
-	}, bytes, message.media->mime, startAt);
-	if (!message.fromMe && !message.played) {
-		_core->markPlayed(_chat, message.id);
+	}, std::move(stream), message.media->mime, startAt, message.media->fileName);
+	if (message.media->kind == Bridge::Kind::Voice && !message.fromMe && !message.played) {
+		_core->markPlayed(targetChat, message.id);
 	}
 }
 
 void Widget::playNextAfter(const Media::Track &track) {
-	// tdesktop and WhatsApp: a voice note runs on into the next unheard one.
-	if (track.kind != Bridge::Kind::Voice || track.chat != _chat) {
+	// tdesktop and WhatsApp: a voice note runs on into the next unheard one,
+	// and sequential audio files continue to the next audio track in the chat.
+	if ((track.kind != Bridge::Kind::Voice && track.kind != Bridge::Kind::Audio)
+		|| track.chat != _chat) {
 		return;
 	}
 	const auto after = _core->messagesAfter(_chat, Bridge::Anchor{ track.ts, track.seq }, 20);
 	for (const auto &message : after) {
-		if (!message.fromMe
+		if (!message.media) {
+			continue;
+		}
+		const auto matchesVoice = (track.kind == Bridge::Kind::Voice)
+			&& !message.fromMe
 			&& !message.played
-			&& message.media
-			&& message.media->kind == Bridge::Kind::Voice) {
+			&& (message.media->kind == Bridge::Kind::Voice);
+		const auto isAudioMsg = Ui::Telezap::IsAudioMedia(*message.media)
+			&& (message.media->kind != Bridge::Kind::Voice);
+		const auto matchesAudio = (track.kind == Bridge::Kind::Audio) && isAudioMsg;
+		if (matchesVoice || matchesAudio) {
 			if (message.media->cached) {
+				if (matchesVoice) {
+					Window::TriggerSoundEvent({
+						.event = Window::SoundEvent::VoiceSeqNext,
+						.eventKey = u"vnext:"_q + _chat + u':' + message.id,
+					});
+				}
 				playVoice(message);
 			} else {
 				_continueId = message.id;
@@ -2415,6 +3279,45 @@ void Widget::playNextAfter(const Media::Track &track) {
 			}
 			return;
 		}
+	}
+	if (track.kind == Bridge::Kind::Voice) {
+		Window::TriggerSoundEvent({
+			.event = Window::SoundEvent::VoiceSeqEnd,
+			.eventKey = u"vend:"_q + track.chat + u':' + track.id,
+		});
+	}
+}
+
+void Widget::playAdjacentAudio(int delta) {
+	const auto &track = _player->track();
+	if (!track || delta == 0) {
+		return;
+	}
+	const auto targetChat = track->chat;
+	const auto anchor = Bridge::Anchor{ track->ts, track->seq };
+	auto list = (delta > 0)
+		? _core->messagesAfter(targetChat, anchor, 40)
+		: _core->messagesBefore(targetChat, anchor, 40);
+	if (delta < 0) {
+		std::reverse(list.begin(), list.end());
+	}
+	for (const auto &message : list) {
+		if (!message.media || message.id == track->id) {
+			continue;
+		}
+		const auto isAudio = Ui::Telezap::IsAudioMedia(*message.media);
+		if (!isAudio) {
+			continue;
+		}
+		if (message.media->cached) {
+			playVoice(message, 0., targetChat);
+		} else {
+			if (targetChat == _chat) {
+				_continueId = message.id;
+			}
+			_core->downloadMedia(targetChat, message.id);
+		}
+		return;
 	}
 }
 
@@ -2428,9 +3331,24 @@ void Widget::updatePlayback() {
 	}
 	const auto &track = _player->track();
 	if (track && track->chat == _chat) {
-		_inner->setPlayback(track->id, _player->progress(), _player->playing());
+		if (!track->trackTitle.isEmpty()
+			|| !track->trackArtist.isEmpty()
+			|| !track->trackAlbum.isEmpty()
+			|| !track->coverArt.isNull()) {
+			_inner->setAudioMeta(track->id, {
+				.title = track->trackTitle,
+				.artist = track->trackArtist,
+				.album = track->trackAlbum,
+				.cover = track->coverArt,
+			});
+		}
+		_inner->setPlayback(
+			track->id,
+			_player->progress(),
+			_player->playing(),
+			int(_player->durationMs() / 1000));
 	} else {
-		_inner->setPlayback(QString(), 0., false);
+		_inner->setPlayback(QString(), 0., false, 0);
 	}
 }
 
@@ -2438,9 +3356,7 @@ void Widget::showSearch() {
 	if (_chat.isEmpty()) {
 		return;
 	}
-	_searchBar->show();
-	_searchBar->raise();
-	_searchBar->activate();
+	_searchBar->showAnimated();
 }
 
 void Widget::debugSearch(const QString &query) {
@@ -2450,7 +3366,7 @@ void Widget::debugSearch(const QString &query) {
 
 void Widget::hideSearch() {
 	if (!_searchBar->isHidden()) {
-		_searchBar->hide();
+		_searchBar->hideAnimated();
 		_searchBar->setResults({});
 		_searchQuery.clear();
 		if (_inner) {
@@ -2511,6 +3427,7 @@ void Widget::jumpToMessage(const QString &id) {
 		if (!rows.empty()) {
 			_storeExhausted = false;
 			_inner->setMessages(historyAround({ rows.front().ts, rows.front().seq }, kPage / 2, kPage / 2));
+			enqueueMissingPreviews();
 			if (const auto top = _inner->bubbleTop(id)) {
 				_scroll->scrollToY(std::max(*top - _scroll->height() / 3, 0));
 				_inner->highlight(id);
@@ -2523,7 +3440,7 @@ void Widget::jumpToMessage(const QString &id) {
 		animatedScrollTo(std::max(*top - _scroll->height() / 3, 0), id);
 		_inner->highlight(id);
 	} else {
-		Ui::Toast::Show(window(), u"This message is unavailable."_q);
+		Window::ShowFeedbackToast(window(), u"This message is unavailable."_q);
 	}
 }
 
@@ -2557,7 +3474,7 @@ void Widget::setupEmojiPanel() {
 	}, lifetime());
 	_emojiPanel->favoriteToggles() | rpl::on_next([=](Bridge::Sticker sticker) {
 		_core->setFavoriteSticker(sticker.chat, sticker.id, !sticker.favorite);
-		Ui::Toast::Show(window(), sticker.favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
+		Window::ShowFeedbackToast(window(), sticker.favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
 	}, lifetime());
 	_emojiPanel->stickerChosen() | rpl::on_next([=](Bridge::Sticker sticker) {
 		if (_chat.isEmpty()) {
@@ -2625,9 +3542,34 @@ void Widget::updateEmojiPanelGeometry() {
 	// Bottom-right corner over the emoji button; the dropdown's padding is
 	// its shadow, so overlap by it.
 	const auto &padding = st::emojiPanDropdown.padding;
+	const auto side = _modern ? 10 : 0;
 	_emojiDropdown->move(
-		width() - _emojiDropdown->width() + padding.right() - _sendButton->width() / 2,
+		width() - side - _emojiDropdown->width() + padding.right() - _sendButton->width() / 2,
 		height() - _composeHeight - _emojiDropdown->height() + padding.bottom());
+}
+
+QRect Widget::composePillRect() const {
+	if (!_modern) {
+		return QRect(0, height() - _composeHeight, width(), _composeHeight);
+	}
+	constexpr auto kSide = 10;
+	constexpr auto kTop = 4;
+	constexpr auto kBottom = 10;
+	return QRect(
+		kSide,
+		height() - _composeHeight + kTop,
+		std::max(width() - 2 * kSide, 0),
+		std::max(_composeHeight - kTop - kBottom, 0));
+}
+
+void Widget::updateRecordLockGeometry() {
+	if (!_recordLockBubble) {
+		return;
+	}
+	const auto lift = int(std::round(_recordDragProgress * 18.));
+	_recordLockBubble->move(
+		_sendButton->x() + (_sendButton->width() - _recordLockBubble->width()) / 2,
+		height() - _composeHeight - _recordLockBubble->height() - 6 - lift);
 }
 
 QString Widget::chat() const {
@@ -2640,11 +3582,16 @@ void Widget::saveDraft() {
 	if (_chat.isEmpty() || !_editing.isEmpty()) {
 		return;
 	}
-	_core->setDraft(_chat, Ui::Telezap::WhatsAppFromTags(_field->getTextWithTags()), _replyTo);
+	_core->setDraft(
+		_chat,
+		Ui::Telezap::WhatsAppFromTags(_field->getTextWithTags()),
+		_replyTo,
+		_previewController.draftSuppressedToSave(_chat));
 }
 
 void Widget::loadDraft() {
 	const auto draft = _core->draft(_chat);
+	_previewController.restoreDraftSuppressed(_chat, draft.suppressedPreview);
 	if (!draft.replyTo.isEmpty()) {
 		const auto found = _core->messagesById(_chat, { draft.replyTo });
 		if (!found.empty()) {
@@ -2658,6 +3605,8 @@ void Widget::loadDraft() {
 		_field->setTextCursor(cursor);
 	}
 	_draftTimer.stop(); // loading is not typing
+	_previewTimer.stop();
+	checkLinkPreview();
 }
 
 void Widget::showChat(const QString &chat, const QString &title, bool group, const QString &messageId) {
@@ -2668,8 +3617,13 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 		return;
 	}
 	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+	const auto crossFade = !_chat.isEmpty() && (_chat != chat) && isVisible() && !anim::Disabled();
+	const auto scrollArea = _scroll->geometry();
+	auto from = (crossFade && !scrollArea.isEmpty())
+		? Ui::GrabWidget(this, scrollArea)
+		: QPixmap();
 	_scrollAnimation.stop();
-	_phoneHistoryTimer.stop();
+	clearOlderPhoneRequest();
 	if (!_chat.isEmpty()) {
 		if (const auto position = readingPosition(); position && !chat.isEmpty()) {
 			_readingPositions[_chat] = *position;
@@ -2679,11 +3633,17 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	}
 	// Keep what was typed in the chat we leave; start the next one clean.
 	saveDraft();
+	_previewTimer.stop();
+	if (_previewFetcher) {
+		_previewFetcher->cancel();
+	}
 	if (_composing && !_chat.isEmpty()) {
 		_core->setComposing(_chat, false);
 		_composing = false;
 	}
 	_chat = chat;
+	_previewController.setActiveChat(chat);
+	syncPreviewBar(false);
 	_hasScheduled = false;
 	QTimer::singleShot(0, this, [=] { refreshScheduled(); });
 	_title = title;
@@ -2708,9 +3668,8 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	updatePresenceText();
 	if (!group) {
 		_core->watchPresence(chat);
-	} else {
-		_core->fetchChatInfo(chat);
 	}
+	_core->fetchChatInfo(chat);
 	_infoButton->show();
 	_searchButton->show();
 	_callButton->setVisible(!group && chat.endsWith(u"@s.whatsapp.net"_q));
@@ -2725,6 +3684,11 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	}
 	_continueId.clear();
 	_openWhenReady.clear();
+	_hydrateQueue.clear();
+	_hydratingUrl.clear();
+	if (_hydrateFetcher) {
+		_hydrateFetcher->cancel();
+	}
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), group));
 	// ElasticScroll shows the widget only when it reparents it; ours is
 	// created already parented, and a child created under a visible parent
@@ -2768,7 +3732,14 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	if (!firstUnread.isEmpty()) {
 		_inner->setUnreadBar(firstUnread);
 	}
-	_inner->setMessages(std::move(rows));
+	const auto sparseInitialHistory = !position && !rows.empty() && int(rows.size()) < 20;
+	if (_inner) {
+		_inner->setMessages(std::move(rows));
+		enqueueMissingPreviews();
+	}
+	if (sparseInitialHistory) {
+		requestOlderFromPhone(false);
+	}
 	_field->clear();
 	loadDraft();
 	if (const auto reply = std::exchange(_privateReply, std::nullopt)) {
@@ -2784,6 +3755,8 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	show();
 	updateSendButton(); // mic when the field is empty
 	updateRestriction();
+	updateControlsGeometry();
+	_pinToBottomOnOpen = false;
 	const auto targetTop = messageId.isEmpty() ? std::nullopt : _inner->bubbleTop(messageId);
 	const auto unreadTop = firstUnread.isEmpty() ? std::nullopt : _inner->bubbleTop(firstUnread);
 	if (targetTop) {
@@ -2794,13 +3767,47 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	} else if (const auto top = unreadTop) {
 		_scroll->scrollToY(std::max(*top - st::historyUnreadBarHeight - st::historyUnreadBarMargin - 8, 0));
 	} else {
+		_pinToBottomOnOpen = true;
 		scrollToBottom();
+		const auto openedChat = chat;
+		QTimer::singleShot(0, this, [=] {
+			if (_chat == openedChat && _pinToBottomOnOpen && !_hasNewer) {
+				scrollToBottom();
+			}
+		});
 	}
 	_field->setFocus();
 	_core->markRead(chat);
 	updateToDown();
 	if (!messageId.isEmpty() && !targetTop) {
-		Ui::Toast::Show(window(), u"This message is unavailable."_q);
+		Window::ShowFeedbackToast(window(), u"This message is unavailable."_q);
+	}
+	if (!from.isNull() && _scroll->geometry() == scrollArea) {
+		const auto overlay = Ui::CreateChild<Ui::RpWidget>(this);
+		overlay->setGeometry(scrollArea);
+		overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+		const auto anim = std::make_shared<Ui::Animations::Simple>();
+		const auto pix = std::make_shared<QPixmap>(std::move(from));
+		overlay->paintRequest() | rpl::on_next([=](QRect) {
+			auto p = QPainter(overlay);
+			p.setOpacity(1. - anim->value(1.));
+			p.drawPixmap(0, 0, *pix);
+		}, overlay->lifetime());
+		overlay->show();
+		overlay->raise();
+		if (_toDown->isVisible()) {
+			_toDown->raise();
+		}
+		if (_toMention->isVisible()) {
+			_toMention->raise();
+		}
+		anim->start([=] {
+			overlay->update();
+			if (!anim->animating()) {
+				overlay->hide();
+				overlay->deleteLater();
+			}
+		}, 0., 1., 110, anim::easeOutCirc);
 	}
 	update();
 }
@@ -2929,6 +3936,7 @@ void Widget::checkLoadOlder() {
 		}
 	} else {
 		_inner->prepend(std::move(older));
+		enqueueMissingPreviews();
 		if (position) {
 			restoreReadingPosition(*position);
 		} else {
@@ -2943,15 +3951,32 @@ void Widget::requestOlderFromPhone(bool announce) {
 	}
 	if (_inner->empty()) {
 		if (announce) {
-			Ui::Toast::Show(window(), u"This chat needs a synced message before it can request older history."_q);
+			Window::ShowFeedbackToast(window(), u"This chat needs a synced message before it can request older history."_q, Window::FeedbackCategory::Sync);
+		}
+		return;
+	}
+	if (!_backendConnected) {
+		if (announce) {
+			Window::ShowFeedbackToast(window(), u"You are offline. Try again when connected."_q,
+				Window::FeedbackCategory::Sync, Window::FeedbackSeverity::Warning);
 		}
 		return;
 	}
 	_askedPhone = true;
 	_phoneHistoryTimer.start();
 	_core->loadOlder(_chat);
-	if (announce) {
-		Ui::Toast::Show(window(), u"Requesting older messages from your phone…"_q);
+	if (const auto feedback = Window::FeedbackController::ForWidget(this)) {
+		feedback->setOlderHistoryPending(true);
+	}
+}
+
+void Widget::clearOlderPhoneRequest() {
+	if (!std::exchange(_askedPhone, false)) {
+		return;
+	}
+	_phoneHistoryTimer.stop();
+	if (const auto feedback = Window::FeedbackController::ForWidget(this)) {
+		feedback->setOlderHistoryPending(false);
 	}
 }
 
@@ -2967,14 +3992,14 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		// with room for newly available history around the viewport.
 		const auto count = std::max(_inner->itemCount(), kPage);
 		_storeExhausted = false;
-		_askedPhone = false;
-		_phoneHistoryTimer.stop(); // the phone answered
+		clearOlderPhoneRequest();
 		if (position) {
 			_inner->setMessages(historyAround(position->anchor, count / 2 + kPage, count / 2));
 		} else {
 			_hasNewer = false;
 			_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, count + kPage));
 		}
+		enqueueMissingPreviews();
 	} else {
 		auto rows = _core->messagesById(_chat, update.ids);
 		if (!wasAtBottom) {
@@ -2996,7 +4021,7 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		}
 		for (const auto &row : rows) {
 			if (row.media && row.media->cached) {
-				_inner->setProgress(row.id, -1, 0);
+				_inner->mediaCached(row.id);
 			}
 		}
 		if (const auto last = _hasNewer ? _inner->lastAnchor() : std::nullopt) {
@@ -3007,6 +4032,7 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		}
 		if (!rows.empty()) {
 			_inner->upsert(std::move(rows));
+			enqueueMissingPreviews();
 		}
 		if (!missing.isEmpty()) {
 			_inner->remove(missing);
@@ -3020,6 +4046,12 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		if (!_continueId.isEmpty() && update.ids.contains(_continueId)) {
 			const auto next = _inner->find(_continueId);
 			if (next && next->media && next->media->cached && !_player->track()) {
+				if (next->media->kind == Bridge::Kind::Voice) {
+					Window::TriggerSoundEvent({
+						.event = Window::SoundEvent::VoiceSeqNext,
+						.eventKey = u"vnext:"_q + _chat + u':' + next->id,
+					});
+				}
 				playVoice(*next);
 			}
 		}
@@ -3083,10 +4115,16 @@ void Widget::presence(const Bridge::Presence &update) {
 }
 
 void Widget::connectionLost() {
+	_backendConnected = false;
+	clearOlderPhoneRequest();
 	_typingText.clear();
 	_typingExpire.stop();
 	_presence.reset();
 	updatePresenceText();
+}
+
+void Widget::connectionRestored() {
+	_backendConnected = true;
 }
 
 void Widget::updatePresenceText() {
@@ -3167,22 +4205,47 @@ void Widget::showSendMenu() {
 }
 
 void Widget::scheduleFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress, int64_t at) {
-	auto items = std::vector<Bridge::Core::OutgoingMedia>();
-	for (const auto &file : files) {
-		auto error = QString();
-		auto media = Prepare(file, compress, &error);
-		if (!error.isEmpty() || media.bytes.isEmpty()) {
-			Ui::Toast::Show(window(), error.isEmpty() ? u"Could not read the file."_q : error);
-			continue;
-		}
-		items.push_back(std::move(media));
-	}
-	if (items.empty()) {
+	if (files.empty() || _chat.isEmpty()) {
 		return;
 	}
-	items.front().caption = caption;
-	_core->scheduleMessage(_chat, at, QString(), _replyTo, {}, items);
-	Ui::Toast::Show(window(), u"Scheduled for "_q + QLocale().toString(QDateTime::fromSecsSinceEpoch(at), QLocale::ShortFormat));
+	const auto chat = _chat;
+	const auto replyTo = _replyTo;
+	auto mentions = std::vector<std::pair<QString, QString>>();
+	for (const auto &mention : _mentionsTyped) {
+		if (caption.contains(mention.first)) {
+			mentions.push_back(mention);
+		}
+	}
+	++_preparingAttachments;
+	PrepareBatchAsync(this, files, compress, [=](
+			std::vector<Bridge::Core::OutgoingMedia> items,
+			QStringList errors) {
+		--_preparingAttachments;
+		if (!errors.isEmpty()) {
+			if (const auto fb = Window::FeedbackController::ForWidget(this)) {
+				fb->reportBatchErrors(errors);
+			} else {
+				Window::ShowFeedbackToast(
+					window(),
+					Window::FeedbackController::CoalesceBatchErrors(errors),
+					Window::FeedbackCategory::MediaUpload,
+					Window::FeedbackSeverity::Warning);
+			}
+		}
+		if (items.empty()) {
+			return;
+		}
+		const auto target = ranges::find_if(items, [](const auto &media) { return media.kind != Bridge::Kind::Audio; });
+		if (target != items.end()) {
+			target->caption = caption;
+		}
+		const auto separateText = target == items.end() && !caption.trimmed().isEmpty();
+		if (separateText) {
+			_core->scheduleMessage(chat, at, caption, replyTo, mentions, {});
+		}
+		_core->scheduleMessage(chat, at, QString(), separateText ? QString() : replyTo, mentions, items);
+		Window::ShowFeedbackToast(window(), u"Scheduled for "_q + QLocale().toString(QDateTime::fromSecsSinceEpoch(at), QLocale::ShortFormat));
+	});
 }
 
 void Widget::send(int64_t scheduleAt) {
@@ -3210,18 +4273,10 @@ void Widget::send(int64_t scheduleAt) {
 				mentions.push_back(mention);
 			}
 		}
-		auto page = std::optional<Bridge::WebPage>();
-		if (_linkPreview && text.contains(_previewUrl)) {
-			page = Bridge::WebPage{
-				.url = _previewUrl,
-				.title = _linkPreview->title,
-				.description = _linkPreview->description,
-				.thumbnail = _linkPreview->thumbnail,
-			};
-		}
+		auto page = _previewController.takePayloadForSend(text);
 		if (scheduleAt > 0) {
 			_core->scheduleMessage(_chat, scheduleAt, text, _replyTo, mentions, {});
-			Ui::Toast::Show(window(), u"Scheduled for "_q + QLocale().toString(QDateTime::fromSecsSinceEpoch(scheduleAt), QLocale::ShortFormat));
+			Window::ShowFeedbackToast(window(), u"Scheduled for "_q + QLocale().toString(QDateTime::fromSecsSinceEpoch(scheduleAt), QLocale::ShortFormat));
 		} else {
 			_core->sendText(
 				_chat,
@@ -3234,15 +4289,10 @@ void Widget::send(int64_t scheduleAt) {
 	_field->clear();
 	_mentionsTyped.clear();
 	_previewTimer.stop();
-	_previewUrl.clear();
 	if (_previewFetcher) {
 		_previewFetcher->cancel();
 	}
-	if (_linkPreview) {
-		_linkPreview.reset();
-		_previewCancel->hide();
-		updateControlsGeometry();
-	}
+	syncPreviewBar(true);
 	cancelReplyOrEdit();
 	_composing = false;
 	_composingTimer.stop();
@@ -3254,6 +4304,10 @@ void Widget::resizeEvent(QResizeEvent *e) {
 	updateControlsGeometry();
 }
 
+rpl::producer<int> Widget::feedbackBottomInset() const {
+	return _feedbackBottomInset.value();
+}
+
 void Widget::updateControlsGeometry() {
 	const auto &padding = st::historyComposePadding;
 	const auto sendWidth = _sendButton->width();
@@ -3262,23 +4316,39 @@ void Widget::updateControlsGeometry() {
 	const auto scheduled = _hasScheduled && !_emojiButton->isHidden();
 	_scheduledButton->setVisible(scheduled);
 	const auto scheduledWidth = scheduled ? _scheduledButton->width() : 0;
-	_scheduledButton->moveToRight(sendWidth + emojiWidth, height() - _scheduledButton->height());
+	const auto sideInset = _modern ? 14 : 0;
+	const auto topPad = _modern ? 4 : 0;
+	const auto bottomPad = _modern ? 10 : 0;
+	const auto rightInset = _modern ? 14 : 0;
+	const auto fieldTopPad = _modern ? 5 : padding.top();
+	const auto fieldBottomPad = _modern ? 5 : padding.bottom();
 	_field->resizeToWidth(
-		width() - attachWidth - padding.right() - sendWidth - emojiWidth - scheduledWidth);
-	_composeHeight = std::max(
-		_field->height() + padding.top() + padding.bottom(),
-		_sendButton->height()) + barHeight();
-	_barCancel->moveToRight(0, height() - _composeHeight + previewBarHeight());
+		std::max(width() - sideInset - rightInset - attachWidth - padding.right() - sendWidth - emojiWidth - scheduledWidth, 40));
+	const auto rowHeight = std::max(
+		_field->height() + fieldTopPad + fieldBottomPad,
+		_sendButton->height());
+	_composeHeight = rowHeight + barHeight() + topPad + bottomPad;
+	_feedbackBottomInset = _chat.isEmpty() ? 0 : _composeHeight;
+	const auto pillTop = height() - _composeHeight + topPad;
+	const auto rowBottom = height() - bottomPad;
+	const auto buttonBottomOffset = (_field->height() <= st::historyComposeField.heightMin + 6)
+		? std::max((rowHeight - _sendButton->height()) / 2, 0)
+		: (_modern ? 1 : 2);
+	const auto buttonBottom = rowBottom - buttonBottomOffset;
+	_scheduledButton->moveToRight(rightInset + sendWidth + emojiWidth, buttonBottom - _scheduledButton->height());
+	_barCancel->moveToRight(rightInset, pillTop + previewBarHeight());
 	if (_previewCancel) {
-		_previewCancel->moveToRight(0, height() - _composeHeight);
+		_previewCancel->moveToRight(rightInset, pillTop);
 	}
-	_field->moveToLeft(attachWidth, height() - _composeHeight + barHeight() + padding.top());
-	_attachButton->moveToLeft(0, height() - _attachButton->height());
-	_sendButton->moveToRight(0, height() - _sendButton->height());
-	_emojiButton->moveToRight(sendWidth, height() - _emojiButton->height());
-	_recordDelete->moveToLeft(0, height() - _recordDelete->height());
-	_recordStop->moveToRight(sendWidth, height() - _recordStop->height());
-	_restrictBar->setGeometry(0, height() - _sendButton->height(), width(), _sendButton->height());
+	_field->moveToLeft(sideInset + attachWidth, pillTop + barHeight() + fieldTopPad);
+	_attachButton->moveToLeft(sideInset, buttonBottom - _attachButton->height());
+	_sendButton->moveToRight(rightInset, buttonBottom - _sendButton->height());
+	_emojiButton->moveToRight(rightInset + sendWidth, buttonBottom - _emojiButton->height());
+	_recordDelete->moveToLeft(sideInset, buttonBottom - _recordDelete->height());
+	_recordStop->moveToRight(rightInset + sendWidth, buttonBottom - _recordStop->height());
+	const auto pill = composePillRect();
+	_restrictBar->setGeometry(pill.x(), pillTop + barHeight(), pill.width(), rowHeight);
+	updateRecordLockGeometry();
 	updateEmojiPanelGeometry();
 
 	_moreButton->moveToRight(st::historyTopBarRight, 0);
@@ -3291,13 +4361,15 @@ void Widget::updateControlsGeometry() {
 			+ ((!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) ? _videoCallButton->width() : 0),
 		0);
 	_searchBar->setGeometry(0, 0, width(), st::historyTopBarHeight);
-	_playerBar->setGeometry(0, st::historyTopBarHeight, width(), st::playerBarHeight);
-	_pinnedBar->setGeometry(0, st::historyTopBarHeight + playerBarHeight(), width(), st::historyPinnedHeight);
+	const auto playerH = playerBarHeight();
+	const auto pinnedH = pinnedBarHeight();
+	_playerBar->setGeometry(0, st::historyTopBarHeight - (st::playerBarHeight - playerH), width(), st::playerBarHeight);
+	_pinnedBar->setGeometry(0, st::historyTopBarHeight + playerH - (st::historyPinnedHeight - pinnedH), width(), st::historyPinnedHeight);
 	_pinnedClose->moveToRight(0, 0);
-	const auto top = st::historyTopBarHeight + playerBarHeight() + pinnedBarHeight();
-	const auto preservePosition = !_adjustingHistory && _inner;
-	const auto wasAtBottom = preservePosition && atLiveBottom();
-	const auto position = preservePosition ? readingPosition() : std::nullopt;
+	const auto top = st::historyTopBarHeight + playerH + pinnedH;
+	const auto preservePosition = (!_adjustingHistory || _pinToBottomOnOpen) && _inner;
+	const auto wasAtBottom = preservePosition && (atLiveBottom() || (_pinToBottomOnOpen && !_hasNewer));
+	const auto position = (preservePosition && !wasAtBottom) ? readingPosition() : std::nullopt;
 	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 	_scroll->setGeometry(0, top, width(), height() - top - _composeHeight);
 	if (_inner) {
@@ -3317,7 +4389,14 @@ void Widget::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto &padding = st::historyTopBarPadding;
 	// Top bar.
-	p.fillRect(0, 0, width(), st::historyTopBarHeight, st::windowBg);
+	const auto headerHover = _headerHoverAnimation.value(_headerOver ? 1. : 0.);
+	auto header = anim::color(st::windowBg, st::windowBgOver, headerHover * 0.45);
+	if (_modern) {
+		const auto viewport = QRect(0, _scroll->y(), width(), std::max(_scroll->height(), 1));
+		Window::Background::Paint(p, viewport, QRect(0, 0, width(), st::historyTopBarHeight));
+		header.setAlphaF(.88);
+	}
+	p.fillRect(0, 0, width(), st::historyTopBarHeight, header);
 	p.fillRect(0, st::historyTopBarHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
 	const auto photo = st::historyTopBarPhotoSize;
 	Ui::Telezap::PaintInitialsUserpic(
@@ -3414,20 +4493,49 @@ void Widget::paintEvent(QPaintEvent *e) {
 	}
 	// Compose area.
 	const auto composeTop = height() - _composeHeight;
-	p.fillRect(0, composeTop, width(), _composeHeight, st::historyComposeAreaBg);
-	p.fillRect(0, composeTop, width(), st::lineWidth, st::shadowFg);
+	const auto pill = composePillRect();
+	const auto pillRadius = (barHeight() > 0 || _field->height() > st::historyComposeField.heightMin + 8) ? 20. : 23.;
+	if (_modern) {
+		const auto viewport = QRect(0, _scroll->y(), width(), std::max(_scroll->height(), 1));
+		Window::Background::Paint(p, viewport, QRect(0, composeTop, width(), _composeHeight));
+		if (_restrictBar->isHidden()) {
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0, 0, 0, 22));
+			p.drawRoundedRect(QRectF(pill).translated(0, 2), pillRadius, pillRadius);
+			p.setPen(QPen(st::shadowFg, 1.));
+			auto glass = st::historyComposeAreaBg->c;
+			glass.setAlphaF(.86);
+			p.setBrush(glass);
+			p.drawRoundedRect(QRectF(pill).adjusted(0.5, 0.5, -0.5, -0.5), pillRadius, pillRadius);
+		}
+	} else {
+		p.fillRect(0, composeTop, width(), _composeHeight, st::historyComposeAreaBg);
+		p.fillRect(0, composeTop, width(), st::lineWidth, st::shadowFg);
+	}
+	const auto sideInset = _modern ? 14 : 0;
+	const auto rightInset = _modern ? 14 : 0;
+	const auto rowBottom = _sendButton->y() + _sendButton->height();
+	const auto barsTop = pill.y();
 	if (_recording) {
-		// tdesktop: red dot, timer, and how to cancel or lock.
-		const auto rowTop = height() - _sendButton->height();
+		// tdesktop: red dot with smooth breathing pulse, timer, and cancel/lock hints.
+		const auto rowTop = rowBottom - _sendButton->height();
 		const auto rowCenter = rowTop + _sendButton->height() / 2;
-		const auto dotX = _recordLocked ? (_recordDelete->width() + 12) : 24;
+		const auto dotX = sideInset + (_recordLocked ? (_recordDelete->width() + 12) : 24);
 		{
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
+			const auto ms = _recordStarted.elapsed();
+			const auto wave = anim::Disabled()
+				? 0.5
+				: (0.5 + 0.5 * std::sin((ms % 1000) / 1000. * M_PI * 2.));
+			auto halo = st::attentionButtonFg->c;
+			halo.setAlphaF(0.18 + 0.14 * wave);
+			p.setBrush(halo);
+			p.drawEllipse(QPointF(dotX, rowCenter), 8. + wave * 3., 8. + wave * 3.);
 			p.setBrush(st::attentionButtonFg);
-			const auto pulse = (_recordStarted.elapsed() / 500) % 2;
-			const auto r = pulse ? 5 : 6;
-			p.drawEllipse(QPoint(dotX, rowCenter), r, r);
+			const auto r = 4.8 + 1.4 * wave;
+			p.drawEllipse(QPointF(dotX, rowCenter), r, r);
 		}
 		const auto ms = _recordStarted.elapsed();
 		const auto time = u"%1:%2"_q.arg(ms / 60000).arg((ms / 1000) % 60, 2, 10, QChar('0'));
@@ -3441,24 +4549,15 @@ void Widget::paintEvent(QPaintEvent *e) {
 			: _recordCancelHint
 			? u"Release to cancel"_q
 			: u"Slide up to lock \u00B7 release to send \u00B7 move away to cancel"_q;
-		const auto right = _recordLocked ? _recordStop->x() : (width() - _sendButton->width());
+		const auto right = _recordLocked ? _recordStop->x() : (width() - rightInset - _sendButton->width());
 		p.drawText(
 			QRect(dotX + 80, rowTop, std::max(right - 12 - dotX - 80, 0), _sendButton->height()),
 			Qt::AlignVCenter | Qt::AlignRight,
 			hint);
-		if (!_recordLocked) {
-			// The lock above the mic, like tdesktop's lock bubble.
-			const auto &lock = st::historyRecordLockIcon;
-			lock.paint(
-				p,
-				_sendButton->x() + (_sendButton->width() - lock.width()) / 2,
-				composeTop - lock.height() - 6,
-				width());
-		}
 	} else if (_recorded) {
 		// Preview: the recording's waveform and length, filling as it plays.
-		const auto rowTop = height() - _sendButton->height();
-		const auto left = _recordDelete->width() + 8;
+		const auto rowTop = rowBottom - _sendButton->height();
+		const auto left = sideInset + _recordDelete->width() + 8;
 		const auto durationText = [&] {
 			const auto secs = _recorded->durationMs / 1000;
 			return u"%1:%2"_q.arg(secs / 60).arg(secs % 60, 2, 10, QChar('0'));
@@ -3486,38 +4585,53 @@ void Widget::paintEvent(QPaintEvent *e) {
 			Qt::AlignVCenter | Qt::AlignLeft,
 			durationText);
 	}
-	if (_linkPreview) {
-		// The link preview for the message being typed (tdesktop).
-		const auto bar = previewBarHeight();
+	if (const auto shownPreview = previewBarHeight()) {
+		// The link preview for the message being typed (tdesktop), clipped smoothly.
+		const auto bar = st::historyReplyHeight;
+		const auto previewTop = barsTop - (bar - shownPreview);
+		p.save();
+		p.setClipRect(pill.x(), barsTop, pill.width(), shownPreview);
 		const auto &icon = st::historyLinkIcon;
-		icon.paint(p, (st::historyReplyLeft - icon.width()) / 2, composeTop + (bar - icon.height()) / 2, width());
-		const auto left = st::historyReplyLeft;
-		const auto available = width() - left - _previewCancel->width();
-		p.fillRect(left - st::msgReplyBarWidth * 3, composeTop + 8, st::msgReplyBarWidth, bar - 16, st::msgInReplyBarColor);
+		if (_previewThumbnail.isNull()) {
+			icon.paint(p, sideInset + (st::historyReplyLeft - icon.width()) / 2, previewTop + (bar - icon.height()) / 2, width());
+		} else {
+			const auto side = std::min(st::historyReplyLeft - 16, bar - 12);
+			const auto target = QRect(sideInset + (st::historyReplyLeft - side) / 2,
+				previewTop + (bar - side) / 2, side, side);
+			const auto size = std::min(_previewThumbnail.width(), _previewThumbnail.height());
+			const auto source = QRect((_previewThumbnail.width() - size) / 2,
+				(_previewThumbnail.height() - size) / 2, size, size);
+			auto hq = PainterHighQualityEnabler(p);
+			p.drawImage(target, _previewThumbnail, source);
+		}
+		const auto left = sideInset + st::historyReplyLeft;
+		const auto available = width() - rightInset - left - _previewCancel->width();
+		p.fillRect(left - st::msgReplyBarWidth * 3, previewTop + 8, st::msgReplyBarWidth, bar - 16, st::msgInReplyBarColor);
 		p.setFont(st::historyReplyNameFont);
 		p.setPen(st::windowActiveTextFg);
-		p.drawText(left, composeTop + 6 + st::historyReplyNameFont->ascent,
-			st::historyReplyNameFont->elided(_linkPreview->title.isEmpty() ? _linkPreview->site : _linkPreview->title, available));
+		p.drawText(left, previewTop + 6 + st::historyReplyNameFont->ascent,
+			st::historyReplyNameFont->elided(_previewShownTitle, available));
 		p.setFont(st::historyReplyTextFont);
 		p.setPen(st::windowFg);
-		p.drawText(left, composeTop + bar - 6 - st::historyReplyTextFont->descent,
-			st::historyReplyTextFont->elided(_linkPreview->description.isEmpty() ? _linkPreview->site : _linkPreview->description, available));
+		p.drawText(left, previewTop + bar - 6 - st::historyReplyTextFont->descent,
+			st::historyReplyTextFont->elided(_previewShownDesc, available));
+		p.restore();
 	}
 	if (const auto shownBar = replyBarHeight()) {
 		// Laid out at full height, clipped to what is open of it.
 		const auto bar = st::historyReplyHeight;
-		const auto replyTop = composeTop + previewBarHeight() - (bar - shownBar);
+		const auto replyTop = barsTop + previewBarHeight() - (bar - shownBar);
 		p.save();
-		p.setClipRect(0, composeTop + previewBarHeight(), width(), shownBar);
+		p.setClipRect(pill.x(), barsTop + previewBarHeight(), pill.width(), shownBar);
 		// tdesktop's reply/edit bar: icon, accent line, title and text.
 		const auto &icon = _editing.isEmpty() ? st::historyReplyIcon : st::historyEditIcon;
 		icon.paint(
 			p,
-			(st::historyReplyLeft - icon.width()) / 2,
+			sideInset + (st::historyReplyLeft - icon.width()) / 2,
 			replyTop + (bar - icon.height()) / 2,
 			width());
-		const auto left = st::historyReplyLeft;
-		const auto available = width() - left - _barCancel->width();
+		const auto left = sideInset + st::historyReplyLeft;
+		const auto available = width() - rightInset - left - _barCancel->width();
 		p.fillRect(left - st::msgReplyBarWidth * 3, replyTop + 8, st::msgReplyBarWidth, bar - 16, st::msgInReplyBarColor);
 		p.setFont(st::historyReplyNameFont);
 		p.setPen(st::windowActiveTextFg);

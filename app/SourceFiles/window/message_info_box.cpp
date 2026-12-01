@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/message_info_box.h"
 
+#include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -148,14 +149,8 @@ void MessageInfoBox::resizeEvent(QResizeEvent *e) {
 
 void MessageInfoBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(rect(), st::layerBg);
 	const auto panel = panelRect();
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::boxBg);
-		p.drawRoundedRect(panel, st::forwardRadius, st::forwardRadius);
-	}
+	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(

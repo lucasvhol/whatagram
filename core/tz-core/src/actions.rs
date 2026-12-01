@@ -16,8 +16,15 @@ pub const MAX_ATTEMPTS: i64 = 5;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Action {
-    /// Edit one of our text messages; `old` is the text before.
-    Edit { text: String, old: Option<String> },
+    /// Edit one of our text or captioned media messages; `old` is the text before.
+    Edit {
+        text: String,
+        old: Option<String>,
+        #[serde(default)]
+        raw_edit: Option<Vec<u8>>,
+    },
+    /// Send a queued AlbumMessage header before its member items upload.
+    SendAlbumHeader { images: u32, videos: u32 },
     /// Set (empty: remove) our reaction; `old` is our previous one.
     React { emoji: String, old: String, sender: Option<String>, from_me: bool },
     /// Delete for everyone. Applied locally once the server accepts it,
@@ -54,6 +61,7 @@ impl Action {
     pub fn what(&self) -> &'static str {
         match self {
             Action::Edit { .. } => "edit the message",
+            Action::SendAlbumHeader { .. } => "send the album",
             Action::React { .. } => "react",
             Action::Revoke { .. } => "delete the message",
             Action::DeleteForMe { .. } => "delete the message on your other devices",

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "bridge/bridge.h"
+#include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
 
 namespace Dialogs {
@@ -34,6 +35,7 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
 private:
@@ -49,13 +51,15 @@ private:
 	void rebuild();
 	void chooseRow(int index);
 	[[nodiscard]] int rowAt(int y) const;
-	void paintChat(QPainter &p, const Row &row, bool over) const;
-	void paintHit(QPainter &p, const Row &row, bool over) const;
+	void paintChat(QPainter &p, const Row &row, const QColor &bg) const;
+	void paintHit(QPainter &p, const Row &row, const QColor &bg) const;
 
 	const not_null<Bridge::Core*> _core;
 	QString _query;
 	std::vector<Row> _rows;
-	int _over = -1;
+	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Telezap::RowRipple<int> _ripple;
+	int _pressed = -1;
 	int _selected = -1;
 	int _minHeight = 0;
 	rpl::event_stream<SearchChosen> _chosen;

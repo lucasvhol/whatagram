@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/history_inner.h"
+#include "window/link_preview.h"
 #include "window/settings_box.h"
 #include <QtWidgets/QToolTip>
 
@@ -18,6 +19,7 @@
 #include "styles/palette.h"
 
 #include <QtGui/QPainterPath>
+#include <QtGui/QTextLayout>
 #include <QtGui/QtEvents>
 #include <QtCore/QFileInfo>
 #include <QtCore/QTimer>
@@ -141,7 +143,15 @@ Inner::Inner(QWidget *parent, bool group)
 		update();
 		return !_appearing.empty();
 	});
-
+	_hoverPillTimer.setSingleShot(true);
+	_hoverPillTimer.setInterval(120);
+	connect(&_hoverPillTimer, &QTimer::timeout, [=] {
+		if (_pendingHoverId.isEmpty() || !_selected.empty()) {
+			return;
+		}
+		_hoverRowId = _pendingHoverId;
+		_hoverPillAnim.start([=] { update(); }, 0., 1., 140, anim::easeOutCirc);
+	});
 }
 
 rpl::producer<ContextRequest> Inner::contextRequests() const {
@@ -150,6 +160,14 @@ rpl::producer<ContextRequest> Inner::contextRequests() const {
 
 rpl::producer<ReactionClick> Inner::reactionClicks() const {
 	return _reactionClicks.events();
+}
+
+rpl::producer<QString> Inner::replyRequests() const {
+	return _replyRequests.events();
+}
+
+rpl::producer<QString> Inner::reactRequests() const {
+	return _reactRequests.events();
 }
 
 void Inner::toggleSelected(const QString &id) {
@@ -208,9 +226,47 @@ void Inner::setUnreadBar(const QString &id) {
 void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
 	if (done < 0) {
 		_progress.erase(id);
+		_downloadRadials.erase(id);
 	} else {
-		_progress[id] = (total > 0) ? std::clamp(double(done) / total, 0., 1.) : 0.;
+		_requested.insert(id);
+		_failedMedia.erase(id);
+		const auto prg = (total > 0) ? std::clamp(double(done) / total, 0., 1.) : 0.;
+		_progress[id] = prg;
+		auto &radial = _downloadRadials[id];
+		if (!radial) {
+			radial = std::make_unique<Ui::RadialAnimation>([=](crl::time now) {
+				const auto p = _progress.find(id);
+				const auto r = _downloadRadials.find(id);
+				if (p == _progress.end() || r == _downloadRadials.end()) {
+					return false;
+				}
+				r->second->update(p->second, false, now);
+				if (const auto top = bubbleTop(id)) {
+					update(0, *top, width(), height() - *top);
+				}
+				return true;
+			});
+			radial->start(prg);
+		} else {
+			radial->update(prg, false, crl::now());
+		}
 	}
+	if (const auto top = bubbleTop(id)) {
+		update(0, *top, width(), height() - *top);
+	}
+}
+
+void Inner::mediaCached(const QString &id) {
+	_requested.erase(id);
+	_failedMedia.erase(id);
+	setProgress(id, -1, 0);
+}
+
+void Inner::setMediaFailed(const QString &id, bool permanent) {
+	_progress.erase(id);
+	_downloadRadials.erase(id);
+	_requested.erase(id);
+	_failedMedia[id] = permanent;
 	if (const auto top = bubbleTop(id)) {
 		update(0, *top, width(), height() - *top);
 	}
@@ -222,9 +278,12 @@ bool Inner::downloading(const QString &id) const {
 
 void Inner::paintDownloadControl(QPainter &p, QRect circle, const QString &id, bool overMedia) const {
 	auto hq = PainterHighQualityEnabler(p);
+	const auto failed = _failedMedia.find(id);
 	if (overMedia) {
 		p.setPen(Qt::NoPen);
-		p.setBrush(QColor(0, 0, 0, 110));
+		p.setBrush((failed != _failedMedia.end())
+			? QColor(150, 38, 38, 175)
+			: QColor(0, 0, 0, 110));
 		p.drawEllipse(circle);
 	}
 	const auto c = QPointF(circle.center()) + QPointF(0.5, 0.5);
@@ -233,17 +292,30 @@ void Inner::paintDownloadControl(QPainter &p, QRect circle, const QString &id, b
 	pen.setCapStyle(Qt::RoundCap);
 	p.setBrush(Qt::NoBrush);
 	if (const auto i = _progress.find(id); i != _progress.end()) {
-		// Ring (a short arc while the size is unknown) and a cross.
+		// Rotating radial ring (tdesktop's RadialAnimation) and a cross.
 		const auto ring = QRectF(c.x() - r + 4, c.y() - r + 4, 2 * r - 8, 2 * r - 8);
 		pen.setWidthF(2.5);
 		p.setPen(pen);
-		const auto span = std::max(i->second, 0.05) * 360.;
-		p.drawArc(ring, 90 * 16, -int(span * 16));
+		if (const auto rad = _downloadRadials.find(id); rad != _downloadRadials.end() && rad->second) {
+			const auto state = rad->second->computeState();
+			p.drawArc(ring, state.arcFrom, state.arcLength);
+		} else {
+			const auto span = std::max(i->second, 0.05) * 360.;
+			p.drawArc(ring, 90 * 16, -int(span * 16));
+		}
 		const auto x = r * 0.28;
 		pen.setWidthF(2.);
 		p.setPen(pen);
 		p.drawLine(c + QPointF(-x, -x), c + QPointF(x, x));
 		p.drawLine(c + QPointF(-x, x), c + QPointF(x, -x));
+	} else if (failed != _failedMedia.end()) {
+		// Subtle alert cue: click to retry.
+		const auto h = r * 0.42;
+		p.setPen(pen);
+		p.drawLine(c + QPointF(0, -h), c + QPointF(0, h * 0.25));
+		p.setBrush(Qt::white);
+		p.setPen(Qt::NoPen);
+		p.drawEllipse(c + QPointF(0, h * 0.72), 1.6, 1.6);
 	} else {
 		// Arrow down.
 		const auto h = r * 0.42;
@@ -271,11 +343,12 @@ void Inner::paintWaveform(QPainter &p, const Item &item, QRect rect) const {
 	const auto &media = *item.message.media;
 	const auto out = item.message.fromMe;
 	const auto id = item.message.id;
+	const auto key = item.message.chat + u'|' + id;
 	const auto bars = media.cached
 		? Media::Waveform::Get(
-			id,
+			key,
 			media.waveform,
-			[=] { return _mediaLoader ? _mediaLoader(id) : QByteArray(); },
+			[=] { return _photoStreamLoader ? _photoStreamLoader(id) : nullptr; },
 			crl::guard(const_cast<Inner*>(this), [self = const_cast<Inner*>(this)] { self->update(); }))
 		: media.waveform;
 	const auto step = st::msgWaveformBar + st::msgWaveformSkip;
@@ -325,6 +398,10 @@ rpl::producer<QString> Inner::chatClicks() const {
 	return _chatClicks.events();
 }
 
+rpl::producer<QString> Inner::avatarClicks() const {
+	return _avatarClicks.events();
+}
+
 void Inner::setEditHistory(Fn<std::vector<std::pair<int64_t, QString>>(const QString &id)> loader) {
 	_editHistory = std::move(loader);
 }
@@ -333,8 +410,7 @@ bool Inner::covered(const Item &item) const {
 	if (item.message.id == _uncovered) {
 		return false;
 	}
-	return _screenPrivacy
-		|| (item.message.deleted && Window::KeepDeleted() == 2);
+	return item.message.deleted && Window::KeepDeleted() == 2;
 }
 
 QRect Inner::infoRect(const Item &item) const {
@@ -356,6 +432,15 @@ void Inner::setNameResolver(Fn<QString(const QString &jid)> resolver) {
 
 bool Inner::hasPhoto(const Item &item) const {
 	return _allLeft || (_group && !item.message.fromMe);
+}
+
+QRect Inner::avatarRect(const Item &item) const {
+	if (!hasPhoto(item) || item.attachedBottom) {
+		return QRect();
+	}
+	const auto bubble = bubbleRect(item);
+	const auto size = st::msgPhotoSize;
+	return QRect(st::msgMargin.left(), bubble.bottom() + 1 - size, size, size);
 }
 
 void Inner::setMentionResolver(Ui::Telezap::MentionResolver resolver) {
@@ -382,12 +467,13 @@ void Inner::setPhotoStreamLoader(Fn<std::unique_ptr<QIODevice>(const QString &id
 	_photoStreamLoader = std::move(loader);
 }
 
-void Inner::setPlayback(const QString &id, double progress, bool playing) {
+void Inner::setPlayback(const QString &id, double progress, bool playing, int durationSecs) {
 	const auto changed = (_playingId != id);
 	const auto old = _playingId;
 	_playingId = id;
 	_playProgress = progress;
 	_playing = playing;
+	_playDuration = durationSecs;
 	for (const auto &one : { old, id }) {
 		if (const auto top = bubbleTop(one)) {
 			update(0, *top, width(), st::msgFileHeight * 3);
@@ -396,6 +482,46 @@ void Inner::setPlayback(const QString &id, double progress, bool playing) {
 	if (changed) {
 		update();
 	}
+}
+
+void Inner::setAudioMeta(const QString &id, const Ui::Telezap::AudioMetadata &meta) {
+	if (id.isEmpty() || meta.empty()) {
+		return;
+	}
+	auto &slot = _audioMeta[id];
+	auto updated = false;
+	if (slot.title.isEmpty() && !meta.title.isEmpty()) {
+		slot.title = meta.title;
+		updated = true;
+	}
+	if (slot.artist.isEmpty() && !meta.artist.isEmpty()) {
+		slot.artist = meta.artist;
+		updated = true;
+	}
+	if (slot.album.isEmpty() && !meta.album.isEmpty()) {
+		slot.album = meta.album;
+		updated = true;
+	}
+	if (slot.cover.isNull() && !meta.cover.isNull()) {
+		slot.cover = meta.cover;
+		updated = true;
+	}
+	if (updated) {
+		if (const auto top = bubbleTop(id)) {
+			update(0, *top, width(), st::msgFileHeight * 3);
+		}
+	}
+}
+
+[[nodiscard]] QString FormatItemTime(
+		int64_t ts,
+		bool starred,
+		bool deleted,
+		bool edited) {
+	return (starred ? u"\u2605 "_q : QString())
+		+ (deleted ? u"deleted "_q : QString())
+		+ (edited ? u"edited "_q : QString())
+		+ Ui::Telezap::MessageTime(ts);
 }
 
 Inner::Item Inner::makeItem(Bridge::Message &&message) const {
@@ -407,10 +533,7 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		st::msgTextStyle,
 		Ui::Telezap::WhatsAppMarkup(message.text, _mentions),
 		kMarkupTextOptions);
-	item.time = (message.starred ? u"\u2605 "_q : QString())
-		+ (message.deleted ? u"deleted "_q : QString())
-		+ (message.edited ? u"edited "_q : QString())
-		+ Ui::Telezap::MessageTime(message.ts);
+	item.time = FormatItemTime(message.ts, message.starred, message.deleted, message.edited);
 	item.name = message.senderName.isEmpty()
 		? Ui::Telezap::FallbackTitle(message.sender)
 		: message.senderName;
@@ -431,6 +554,20 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 			: (label + u", "_q + Ui::Telezap::WhatsAppPlain(quote->text));
 		item.quoteText.replace(u'\n', u' ');
 		item.quoteColor = Ui::Telezap::ColorIndex(quote->sender);
+	}
+	if (!message.fromMe && !message.preview && message.kind == Bridge::Kind::Text && Window::LinkPreviewsEnabled()) {
+		const auto link = Window::FirstLink(message.text);
+		if (!link.isEmpty()) {
+			item.autoPreviewUrl = Window::NormalizePreviewUrl(link);
+			if (const auto cached = Window::CachedLinkPreview(item.autoPreviewUrl)) {
+				message.preview = Bridge::WebPage{
+					.url = item.autoPreviewUrl,
+					.title = cached->title.isEmpty() ? cached->site : cached->title,
+					.description = cached->description,
+					.thumbnail = cached->thumbnail,
+				};
+			}
+		}
 	}
 	if (const auto &page = message.preview; page && !page->thumbnail.isEmpty()) {
 		item.webPageThumb.loadFromData(page->thumbnail);
@@ -471,22 +608,73 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 			item.thumbnail.loadFromData(media->thumbnail);
 		}
 	}
+	item.pills = makePills(message);
+	item.message = std::move(message);
+	return item;
+}
+
+std::vector<Inner::Pill> Inner::makePills(const Bridge::Message &message) {
+	auto result = std::vector<Pill>();
 	for (const auto &reaction : message.reactions) {
-		item.pills.push_back(Pill{
+		result.push_back(Pill{
 			.emojiText = reaction.emoji,
 			.emoji = Ui::Emoji::Find(reaction.emoji),
 			.count = QString::number(reaction.count),
 			.mine = reaction.mine,
 		});
 	}
-	item.message = std::move(message);
-	return item;
+	return result;
+}
+
+QStringList Inner::missingPreviewUrls() const {
+	auto urls = QStringList();
+	auto seen = std::set<QString>();
+	for (const auto &item : _items) {
+		if (!item.message.preview
+			&& !item.autoPreviewUrl.isEmpty()
+			&& !Window::FailedLinkPreviewRecently(item.autoPreviewUrl)
+			&& seen.insert(item.autoPreviewUrl).second) {
+			urls.push_back(item.autoPreviewUrl);
+		}
+	}
+	return urls;
+}
+
+void Inner::hydrateLinkPreview(const QString &url, const Bridge::WebPage &page) {
+	const auto norm = Window::NormalizePreviewUrl(url);
+	auto changed = false;
+	for (auto &item : _items) {
+		if (!item.message.preview && !item.autoPreviewUrl.isEmpty() && item.autoPreviewUrl == norm) {
+			item.message.preview = page;
+			if (!page.thumbnail.isEmpty()) {
+				item.webPageThumb.loadFromData(page.thumbnail);
+			}
+			changed = true;
+		} else if (item.message.preview
+			&& Window::NormalizePreviewUrl(item.message.preview->url) == norm
+			&& item.webPageThumb.isNull()
+			&& !page.thumbnail.isEmpty()) {
+			item.message.preview->thumbnail = page.thumbnail;
+			item.webPageThumb.loadFromData(page.thumbnail);
+			changed = true;
+		}
+	}
+	if (changed) {
+		resizeToWidth(width());
+		update();
+	}
 }
 
 void Inner::setMessages(std::vector<Bridge::Message> messages) {
 	_items.clear();
 	_items.reserve(messages.size());
 	for (auto &m : messages) {
+		if (m.media && m.media->cached) {
+			_requested.erase(m.id);
+			_failedMedia.erase(m.id);
+			_progress.erase(m.id);
+			_downloadRadials.erase(m.id);
+		}
 		_items.push_back(makeItem(std::move(m)));
 	}
 	refreshNeighbours();
@@ -550,6 +738,12 @@ void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
 }
 
 void Inner::remove(const QStringList &ids) {
+	for (const auto &id : ids) {
+		_requested.erase(id);
+		_failedMedia.erase(id);
+		_progress.erase(id);
+		_downloadRadials.erase(id);
+	}
 	const auto removed = std::remove_if(begin(_items), end(_items), [&](const Item &item) {
 		return ids.contains(item.message.id);
 	});
@@ -632,6 +826,25 @@ void Inner::highlight(const QString &id) {
 	}, 0., 1., kHighlightDuration);
 }
 
+std::vector<QString> Inner::albumIds(const QString &id) const {
+	const auto i = ranges::find(_items, id, [](const Item &item) { return item.message.id; });
+	if (i == end(_items)) {
+		return {};
+	}
+	const auto &leader = i->albumHidden ? _items[i->albumLeader] : *i;
+	if (leader.album.size() <= 1) {
+		return {};
+	}
+	auto result = std::vector<QString>();
+	result.reserve(leader.album.size());
+	for (const auto index : leader.album) {
+		if (index >= 0 && index < int(_items.size())) {
+			result.push_back(_items[index].message.id);
+		}
+	}
+	return result;
+}
+
 std::optional<Bridge::Anchor> Inner::firstAnchor() const {
 	if (_items.empty()) {
 		return std::nullopt;
@@ -656,6 +869,25 @@ void Inner::refreshNeighbours() {
 		item.albumRects.clear();
 		item.albumHidden = false;
 		item.albumLeader = -1;
+		item.albumQuote = -1;
+		if (std::exchange(item.albumPills, false)) {
+			item.pills = makePills(item.message);
+		}
+		item.albumStatus = item.message.status;
+		item.albumFailed = (item.message.status == Bridge::Status::Failed);
+		item.albumDeleted = item.message.deleted;
+		item.time = FormatItemTime(
+			item.message.ts,
+			item.message.starred,
+			item.message.deleted,
+			item.message.edited);
+		if (std::exchange(item.albumInheritedText, false)) {
+			item.text = Ui::Text::String(st::msgMinWidth);
+			item.text.setMarkedText(
+				st::msgTextStyle,
+				Ui::Telezap::WhatsAppMarkup(item.message.text, _mentions),
+				kMarkupTextOptions);
+		}
 	}
 	const auto groupable = [](const Item &item) {
 		return item.visual && !item.sticker && !item.message.album.isEmpty();
@@ -670,17 +902,70 @@ void Inner::refreshNeighbours() {
 			&& j - i < kAlbumMax
 			&& groupable(_items[j])
 			&& _items[j].message.album == _items[i].message.album
-			&& _items[j].message.sender == _items[i].message.sender
-			&& Ui::Telezap::DayKey(_items[j].message.ts) == Ui::Telezap::DayKey(_items[i].message.ts)) {
+			&& _items[j].message.sender == _items[i].message.sender) {
 			++j;
 		}
 		if (j - i > 1) {
+			auto minStatus = _items[i].message.status;
+			auto failed = false;
+			auto deleted = false;
+			auto edited = false;
+			auto starred = false;
+			auto captionSource = -1;
+			auto &leader = _items[i];
+			const auto appendReactions = [&](int index) {
+				for (const auto &reaction : _items[index].message.reactions) {
+					const auto existing = ranges::find(leader.pills, reaction.emoji, &Pill::emojiText);
+					if (existing == leader.pills.end()) {
+						leader.pills.push_back({
+							.emojiText = reaction.emoji, .emoji = Ui::Emoji::Find(reaction.emoji),
+							.count = QString::number(reaction.count), .mine = reaction.mine, .member = index,
+						});
+					} else {
+						existing->count = QString::number(existing->count.toInt() + reaction.count);
+						if (reaction.mine && !existing->mine) {
+							existing->mine = true;
+							existing->member = index;
+						}
+					}
+				}
+			};
+			leader.pills.clear();
+			leader.albumPills = true;
 			for (auto k = i; k != j; ++k) {
 				_items[i].album.push_back(k);
 				if (k != i) {
 					_items[k].albumHidden = true;
 					_items[k].albumLeader = i;
 				}
+				const auto &m = _items[k].message;
+				appendReactions(k);
+				if (leader.albumQuote < 0 && m.reply) {
+					leader.albumQuote = k;
+				}
+				if (m.status == Bridge::Status::Failed) {
+					failed = true;
+				} else if (minStatus == Bridge::Status::Failed || m.status < minStatus) {
+					minStatus = m.status;
+				}
+				deleted = deleted || m.deleted;
+				edited = edited || m.edited;
+				starred = starred || m.starred;
+				if (captionSource < 0 && !m.text.isEmpty()) {
+					captionSource = k;
+				}
+			}
+			_items[i].albumStatus = minStatus;
+			_items[i].albumFailed = failed;
+			_items[i].albumDeleted = deleted;
+			_items[i].time = FormatItemTime(_items[i].message.ts, starred, deleted, edited);
+			if (_items[i].message.text.isEmpty() && captionSource >= 0) {
+				_items[i].text = Ui::Text::String(st::msgMinWidth);
+				_items[i].text.setMarkedText(
+					st::msgTextStyle,
+					Ui::Telezap::WhatsAppMarkup(_items[captionSource].message.text, _mentions),
+					kMarkupTextOptions);
+				_items[i].albumInheritedText = true;
 			}
 		}
 		i = j;
@@ -748,12 +1033,13 @@ void Inner::layoutItem(Item &item, int width) const {
 	const auto forwardedWidth = item.message.forwarded
 		? st::msgForwardedFont->width(forwardedText)
 		: 0;
-	const auto hasQuote = item.message.reply.has_value();
+	const auto &quotedBy = item.albumQuote >= 0 ? _items[item.albumQuote] : item;
+	const auto hasQuote = quotedBy.message.reply.has_value();
 	const auto quoteWidth = hasQuote
 		? (st::msgReplyPadding.left()
 			+ std::max(
-				st::msgReplyNameFont->width(item.quoteName),
-				st::msgReplyTextFont->width(item.quoteText))
+				st::msgReplyNameFont->width(quotedBy.quoteName),
+				st::msgReplyTextFont->width(quotedBy.quoteText))
 			+ st::msgReplyPadding.right())
 		: 0;
 	auto pillsWidth = 0;
@@ -877,7 +1163,10 @@ void Inner::layoutItem(Item &item, int width) const {
 	// as wide as the media, a caption wraps to that width.
 	item.bleed = item.visual && !item.sticker && !item.poll && !mediaSize.isEmpty();
 	if (item.bleed) {
-		content = std::max(mediaSize.width() - padding.left() - padding.right(), 1);
+		content = std::max(
+			mediaSize.width() - padding.left() - padding.right(),
+			std::min(headerWidth, maxContent));
+		content = std::max(content, 1);
 		if (hasText) {
 			item.textHeight = item.text.countHeight(content);
 			const auto lines = item.text.countLineWidths(content);
@@ -936,8 +1225,11 @@ void Inner::layoutItem(Item &item, int width) const {
 			y += st::msgMediaSkip;
 		}
 		item.mediaRect = QRect(QPoint(0, y), QSize(item.bubbleWidth, mediaSize.height()));
+		const auto albumShift = (item.album.size() > 1 && item.bubbleWidth > mediaSize.width())
+			? QPoint((item.bubbleWidth - mediaSize.width()) / 2, y)
+			: item.mediaRect.topLeft();
 		for (auto &cell : item.albumRects) {
-			cell.translate(item.mediaRect.topLeft());
+			cell.translate(albumShift);
 		}
 		item.mediaAtTop = headerless;
 		item.mediaAtBottom = !hasText && item.pills.empty() && !item.message.preview;
@@ -1064,7 +1356,11 @@ void Inner::paintEvent(QPaintEvent *e) {
 		if (appear < 1.) {
 			p.save();
 			p.setOpacity(appear);
-			p.translate(0, (1. - appear) * 14.);
+			const auto bubble = bubbleRect(*i);
+			const auto s = 0.97 + 0.03 * appear;
+			p.translate(bubble.center().x(), bubble.bottom() + 14. * (1. - appear));
+			p.scale(s, s);
+			p.translate(-bubble.center().x(), -bubble.bottom());
 		}
 		paintItem(p, *i);
 		// tdesktop: the sender's photo next to the last bubble of a run.
@@ -1075,7 +1371,7 @@ void Inner::paintEvent(QPaintEvent *e) {
 			if (name.isEmpty()) {
 				name = i->message.fromMe ? u"You"_q : i->name;
 			}
-			if (_screenPrivacy && i->message.id != _uncovered) {
+			if (_screenPrivacy && Window::ScreenPrivacyHides(Window::PrivacyPart::Avatars) && i->message.id != _uncovered) {
 				auto hq = PainterHighQualityEnabler(p);
 				auto shape = st::msgInDateFg->c;
 				shape.setAlphaF(0.35);
@@ -1094,6 +1390,11 @@ void Inner::paintEvent(QPaintEvent *e) {
 		}
 		if (appear < 1.) {
 			p.restore();
+		} else if (_selected.empty() && !_hoverRowId.isEmpty() && i->message.id == _hoverRowId) {
+			const auto shown = _hoverPillAnim.value(1.);
+			if (shown > 0.) {
+				paintHoverPill(p, *i, shown);
+			}
 		}
 	}
 }
@@ -1134,9 +1435,22 @@ void Inner::updateDrag(QPoint point) {
 	}
 	if (_dragMessages) {
 		if (now >= 0) {
+			const auto leaderOf = [&](int idx) {
+				return _items[idx].albumHidden ? _items[idx].albumLeader : idx;
+			};
+			const auto from = leaderOf(index);
+			const auto to = leaderOf(now);
 			auto selected = std::set<QString>();
-			for (auto k = std::min(index, now); k <= std::max(index, now); ++k) {
-				if (_items[k].message.kind != Bridge::Kind::Revoked) {
+			for (auto k = std::min(from, to); k <= std::max(from, to); ++k) {
+				if (_items[k].albumHidden) {
+					continue;
+				} else if (!_items[k].album.empty()) {
+					for (const auto member : _items[k].album) {
+						if (_items[member].message.kind != Bridge::Kind::Revoked) {
+							selected.insert(_items[member].message.id);
+						}
+					}
+				} else if (_items[k].message.kind != Bridge::Kind::Revoked) {
 					selected.insert(_items[k].message.id);
 				}
 			}
@@ -1224,16 +1538,20 @@ void Inner::paintDate(QPainter &p, const Item &item) const {
 }
 
 void Inner::paintQuote(QPainter &p, const Item &item, QRect bubble) const {
+	const auto &quotedBy = item.albumQuote >= 0 ? _items[item.albumQuote] : item;
 	const auto out = item.message.fromMe;
 	const auto rect = item.quoteRect.translated(bubble.topLeft());
+	const auto hovered = (_overTarget.item >= 0)
+		&& (_items[_overTarget.item].message.id == item.message.id)
+		&& _overTarget.quote;
 	const auto color = out
 		? st::msgOutReplyBarColor->c
-		: Ui::Telezap::NameFg(item.quoteColor);
+		: Ui::Telezap::NameFg(quotedBy.quoteColor);
 	{
 		// tdesktop: tinted background with a colored left bar.
 		auto hq = PainterHighQualityEnabler(p);
 		auto bg = color;
-		bg.setAlphaF(0.12);
+		bg.setAlphaF(hovered ? 0.20 : 0.12);
 		p.setPen(Qt::NoPen);
 		p.setBrush(bg);
 		p.drawRoundedRect(rect, st::msgReplyRadius, st::msgReplyRadius);
@@ -1249,22 +1567,36 @@ void Inner::paintQuote(QPainter &p, const Item &item, QRect bubble) const {
 	auto y = rect.y() + padding.top();
 	p.setFont(st::msgReplyNameFont);
 	p.setPen(color);
-	p.drawText(x, y + st::msgReplyNameFont->ascent, st::msgReplyNameFont->elided(item.quoteName, available));
+	p.drawText(x, y + st::msgReplyNameFont->ascent, st::msgReplyNameFont->elided(quotedBy.quoteName, available));
 	y += st::msgReplyNameFont->height;
 	p.setFont(st::msgReplyTextFont);
 	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
-	p.drawText(x, y + st::msgReplyTextFont->ascent, st::msgReplyTextFont->elided(item.quoteText, available));
+	p.drawText(x, y + st::msgReplyTextFont->ascent, st::msgReplyTextFont->elided(quotedBy.quoteText, available));
 }
 
 void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 	const auto out = item.message.fromMe;
 	const auto size = Ui::Emoji::GetSizeNormal();
 	const auto shown = EmojiShownSize();
-	for (const auto &pill : item.pills) {
+	const auto overItem = (_overTarget.item >= 0)
+		&& (_items[_overTarget.item].message.id == item.message.id);
+	const auto popT = _pillPopAnim.animating() ? _pillPopAnim.value(1.) : 0.;
+	for (auto idx = 0; idx != int(item.pills.size()); ++idx) {
+		const auto &pill = item.pills[idx];
 		const auto rect = pill.rect.translated(bubble.topLeft());
 		const auto accent = out ? st::msgOutReplyBarColor->c : st::msgInReplyBarColor->c;
+		const auto hovered = overItem && (_overTarget.pill == idx);
+		const auto pop = (popT > 0. && item.message.id == _pillPopId && pill.emojiText == _pillPopEmoji)
+			? (1. + 0.14 * std::sin(popT * M_PI))
+			: 1.;
+		if (pop != 1.) {
+			p.save();
+			p.translate(rect.center());
+			p.scale(pop, pop);
+			p.translate(-rect.center());
+		}
 		auto bg = accent;
-		bg.setAlphaF(pill.mine ? 1. : 0.12);
+		bg.setAlphaF(pill.mine ? 1. : (hovered ? 0.22 : 0.12));
 		{
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
@@ -1287,6 +1619,9 @@ void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 			x,
 			rect.y() + (rect.height() - st::msgReactionFont->height) / 2 + st::msgReactionFont->ascent,
 			pill.count);
+		if (pop != 1.) {
+			p.restore();
+		}
 	}
 }
 
@@ -1320,7 +1655,10 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		const auto t = _highlightAnimation.value(0.);
 		return (t < 0.12) ? (t / 0.12) : (t > 0.55) ? std::max((1. - t) / 0.45, 0.) : 1.;
 	}();
-	const auto bubbleless = item.sticker && item.text.isEmpty() && !item.message.reply;
+	const auto bubbleless = item.sticker
+		&& item.text.isEmpty()
+		&& !item.message.reply
+		&& item.pills.empty();
 	if (!bubbleless && _modern) {
 		// zapfastX's Modern look: flat and rounder, a hairline edge, no
 		// tail; a run's last bubble a little squarer toward its sender.
@@ -1369,12 +1707,47 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		}
 	}
 
+	const auto masked = [&](Window::PrivacyPart part) {
+		return _screenPrivacy && item.message.id != _uncovered && Window::ScreenPrivacyHides(part);
+	};
+	const auto placeholder = [&](QRectF area) {
+		auto hq = PainterHighQualityEnabler(p);
+		const auto base = (out ? st::msgOutBg : st::msgInBg)->c;
+		const auto ink = (out ? st::msgOutDateFg : st::msgInDateFg)->c;
+		p.setPen(Qt::NoPen);
+		p.setBrush(anim::color(base, ink, .28));
+		p.drawRoundedRect(area, 4., 4.);
+	};
+	if (covered(item)) {
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(out ? st::msgOutBg : st::msgInBg);
+		p.drawRoundedRect(rect, st::msgRadius, st::msgRadius);
+		auto name = item.message.revokedBy;
+		if (name.contains(u'@')) {
+			const auto resolved = _nameResolver ? _nameResolver(name) : QString();
+			name = resolved.isEmpty() ? Ui::Telezap::FallbackTitle(name) : resolved;
+		}
+		const auto text = name.isEmpty() ? u"Deleted message · point to show"_q
+			: u"Deleted by %1 · point to show"_q.arg(name);
+		p.setFont(st::msgDateFont);
+		p.setPen(st::attentionButtonFg);
+		p.drawText(rect, Qt::AlignCenter, st::msgDateFont->elided(text, std::max(0, rect.width() - 12)));
+		return;
+	}
+	const auto hideMessage = masked(Window::PrivacyPart::Messages);
+	const auto hideMedia = masked(Window::PrivacyPart::Media);
+	const auto mediaBounds = item.mediaRect.translated(rect.topLeft());
 	auto y = top + padding.top();
 	const auto x = left + padding.left();
 	if (item.showName) {
 		p.setFont(st::msgNameFont);
 		p.setPen(Ui::Telezap::NameFg(item.nameColor));
-		p.drawText(x, y + st::msgNameFont->ascent, st::msgNameFont->elided(item.name, item.contentWidth));
+		if (masked(Window::PrivacyPart::Names)) {
+			placeholder(QRectF(x, y + 3, std::min(item.contentWidth, 90), st::msgNameFont->height - 5));
+		} else {
+			p.drawText(x, y + st::msgNameFont->ascent, st::msgNameFont->elided(item.name, item.contentWidth));
+		}
 		y += st::msgNameFont->height;
 	}
 	if (item.message.forwarded) {
@@ -1383,14 +1756,22 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		p.drawText(x, y + st::msgForwardedFont->ascent, u"Forwarded message"_q);
 		y += st::msgForwardedFont->height;
 	}
-	if (item.message.reply) {
-		paintQuote(p, item, rect);
+	if (item.message.reply || item.albumQuote >= 0) {
+		if (hideMessage || masked(Window::PrivacyPart::Names)) {
+			placeholder(item.quoteRect.translated(rect.topLeft()));
+		} else {
+			paintQuote(p, item, rect);
+		}
 		y += QuoteHeight() + st::msgReplySkip;
 	}
 	if (!item.label.isEmpty()) {
 		p.setFont(st::msgServiceFont);
 		p.setPen(out ? st::msgOutServiceFg : st::msgInServiceFg);
-		p.drawText(x, y + st::msgServiceFont->ascent, item.label);
+		if (hideMessage) {
+			placeholder(QRectF(x, y + 3, std::min(item.contentWidth, 80), st::msgServiceFont->height - 5));
+		} else {
+			p.drawText(x, y + st::msgServiceFont->ascent, item.label);
+		}
 		y += st::msgServiceFont->height;
 	}
 	if (item.visual) {
@@ -1404,8 +1785,9 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 				item.mediaAtBottom ? br : 0.,
 				item.mediaAtBottom ? bl : 0.);
 		}
-		paintMedia(p, item, rect, clip);
-		if (item.sticker && item.message.sound && _stickerSounds) {
+		if (hideMedia) placeholder(mediaBounds);
+		else paintMedia(p, item, rect, clip);
+		if (!hideMedia && item.sticker && item.message.sound && _stickerSounds) {
 			const auto badge = soundBadgeRect(item).translated(rect.topLeft());
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
@@ -1424,19 +1806,29 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 			? (top + item.mediaRect.y() + item.mediaRect.height() + (item.mediaAtBottom ? 0 : padding.top()))
 			: (y + item.mediaRect.height() + (item.text.isEmpty() ? 0 : st::msgMediaSkip));
 	} else if (item.file) {
-		paintFile(p, item, rect);
+		if (hideMedia) placeholder(mediaBounds);
+		else paintFile(p, item, rect);
 		y += item.mediaRect.height();
 	} else if (item.card) {
-		paintCard(p, item, rect);
+		if (hideMedia) placeholder(mediaBounds);
+		else paintCard(p, item, rect);
 		y += item.mediaRect.height();
 	} else if (item.call) {
-		paintCall(p, item, rect);
+		if (hideMessage) placeholder(mediaBounds);
+		else paintCall(p, item, rect);
 		y += item.mediaRect.height();
 	}
 	if (item.poll) {
-		paintPoll(p, item, rect);
+		if (hideMessage) placeholder(mediaBounds);
+		else paintPoll(p, item, rect);
 	}
-	if (!item.text.isEmpty()) {
+	if (!item.text.isEmpty() && hideMessage) {
+		const auto height = std::max(8, st::msgDateFont->height - 2);
+		const auto count = std::clamp(item.textHeight / (height + 4), 1, 8);
+		for (auto line = 0; line != count; ++line) {
+			placeholder(QRectF(x, y + line * (height + 4), item.contentWidth * ((line + 1 == count) ? .58 : .92), height));
+		}
+	} else if (!item.text.isEmpty()) {
 		p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
 		item.textPosition = QPoint(x, y) - rect.topLeft();
 		const auto bar = (out ? st::msgOutReplyBarColor : st::msgInReplyBarColor)->c;
@@ -1464,13 +1856,15 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		});
 	}
 	if (!item.webPageRect.isEmpty()) {
-		paintWebPage(p, item, rect);
+		if (hideMedia || hideMessage) placeholder(item.webPageRect.translated(rect.topLeft()));
+		else paintWebPage(p, item, rect);
 	}
 	if (!item.pills.empty()) {
 		paintReactions(p, item, rect);
 	}
 	if (item.buttonsHeight > 0) {
-		paintButtons(p, item, rect);
+		if (hideMessage) placeholder(QRect(rect.x(), rect.bottom() - item.buttonsHeight, rect.width(), item.buttonsHeight));
+		else paintButtons(p, item, rect);
 	}
 
 	if (item.visual && item.text.isEmpty() && item.pills.empty()) {
@@ -1485,19 +1879,21 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 	const auto infoBaseline = rect.bottom() + 1 - item.buttonsHeight - padding.bottom() + st::msgDateDelta.y()
 		- st::msgDateFont->height + st::msgDateFont->ascent;
 	auto timeRight = right;
-	if (out && item.message.status == Bridge::Status::Failed) {
+	const auto itemFailed = item.albumFailed || (item.message.status == Bridge::Status::Failed);
+	const auto itemStatus = (item.album.size() > 1) ? item.albumStatus : item.message.status;
+	const auto itemDeleted = item.albumDeleted || item.message.deleted;
+	if (out && itemFailed) {
 		const auto size = st::msgDateFont->height;
 		const auto iconLeft = right - size;
 		Ui::Telezap::PaintSendFailed(p, iconLeft, infoBaseline - st::msgDateFont->ascent, size);
 		timeRight = iconLeft - st::msgDateDelta.x();
 	} else if (out && !item.call) {
 		// A call has no delivery to show.
-		const auto status = item.message.status;
-		const style::icon &icon = (status <= Bridge::Status::Pending)
+		const style::icon &icon = (itemStatus <= Bridge::Status::Pending)
 			? st::historySendingIcon
-			: (status == Bridge::Status::Sent)
+			: (itemStatus == Bridge::Status::Sent)
 			? st::historySentIcon
-			: (status == Bridge::Status::Read)
+			: (itemStatus == Bridge::Status::Read)
 			? st::historyReadIcon
 			: st::historyReceivedIcon;
 		const auto iconLeft = right - st::historyReceivedIcon.width();
@@ -1505,40 +1901,16 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		timeRight = iconLeft - st::msgDateDelta.x();
 	}
 	p.setFont(st::msgDateFont);
-	p.setPen(item.message.deleted
+	p.setPen(itemDeleted
 		? st::attentionButtonFg
 		: out ? st::msgOutDateFg : st::msgInDateFg);
 	p.drawText(timeRight - st::msgDateFont->width(item.time), infoBaseline, item.time);
-	if (covered(item)) {
-		// zapfastX: covered until pointed at.
-		auto hq = PainterHighQualityEnabler(p);
-		auto path = QPainterPath();
-		path.addRoundedRect(QRectF(rect), st::msgRadius, st::msgRadius);
-		p.setPen(Qt::NoPen);
-		p.setBrush(out ? st::msgOutBg : st::msgInBg);
-		p.drawPath(path);
-		if (item.message.deleted && Window::KeepDeleted() == 2) {
-			p.setFont(st::msgDateFont);
-			p.setPen(st::attentionButtonFg);
-			p.drawText(rect, Qt::AlignCenter, u"Deleted message \u00B7 point to show"_q);
-		} else {
-			// Screen privacy: the bubble's shape, its lines as gray bars.
-			auto shape = (out ? st::msgOutDateFg : st::msgInDateFg)->c;
-			shape.setAlphaF(0.35);
-			p.setBrush(shape);
-			const auto inner = rect.marginsRemoved(st::msgPadding);
-			const auto lines = std::clamp(inner.height() / 18, 1, 6);
-			for (auto i = 0; i != lines; ++i) {
-				const auto w = (i + 1 == lines) ? inner.width() * 0.55 : inner.width() * 0.9;
-				p.drawRoundedRect(QRectF(inner.x(), inner.y() + i * 18 + 4, std::max(w, 20.), 8), 4, 4);
-			}
-		}
-	}
+
 }
 
 void Inner::requestDownload(const Item &item) const {
 	const auto &id = item.message.id;
-	if (_requested.insert(id).second) {
+	if (!_failedMedia.contains(id) && _requested.insert(id).second) {
 		// Not from inside paint: the request may update the list.
 		QTimer::singleShot(0, this, [=] { _downloadRequests.fire_copy(id); });
 	}
@@ -1564,6 +1936,19 @@ void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble, const QPaint
 			square = QPainterPath();
 			square.addRect(cell);
 			paintVisual(p, _items[item.album[k]], cell, &square);
+			if (!_selected.empty() && _selected.contains(_items[item.album[k]].message.id)) {
+				auto hq = PainterHighQualityEnabler(p);
+				auto scrim = st::msgSelectOverlay->c;
+				p.fillRect(cell, scrim);
+				const auto badge = QRect(cell.right() - 24, cell.top() + 6, 18, 18);
+				p.setPen(QPen(Qt::white, 1.5));
+				p.setBrush(st::historyComposeButtonBg->c);
+				p.drawEllipse(badge);
+				p.setPen(QPen(Qt::white, 2., Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+				const auto c = QPointF(badge.center()) + QPointF(0.5, 0.5);
+				p.drawLine(c + QPointF(-3.5, 0.2), c + QPointF(-1., 2.8));
+				p.drawLine(c + QPointF(-1., 2.8), c + QPointF(3.8, -2.5));
+			}
 		}
 		p.restore();
 		return;
@@ -1638,26 +2023,37 @@ void Inner::stickerTick() {
 }
 
 void Inner::requestPhotoPreview(const Item &item, QSize target, qreal dpr) {
-	if (!_photoStreamLoader || _photoPreviewPending || target.isEmpty()
+	constexpr auto kMaxConcurrentDecodes = 4;
+	const auto id = item.message.id;
+	if (!_photoStreamLoader
+		|| target.isEmpty()
+		|| !item.message.media
+		|| _decodingPreviews.contains(id)
+		|| _decodingPreviews.size() >= kMaxConcurrentDecodes
 		|| (item.previewSize == target && item.previewDpr == dpr)) {
 		return;
 	}
 	item.previewSize = target;
 	item.previewDpr = dpr;
-	_photoPreviewPending = true;
-	const auto id = item.message.id;
+	_decodingPreviews.insert(id);
 	const auto sticker = item.sticker;
+	const auto isVideo = (item.message.media->kind == Bridge::Kind::Video);
+	const auto mime = item.message.media->mime;
 	QTimer::singleShot(0, this, [=] {
-		Ui::Telezap::ReadMediaPreview(this, _photoStreamLoader(id), target, sticker,
-			[=](QImage decoded) {
-				_photoPreviewPending = false;
-				const auto i = ranges::find(_items, id, [](const Item &item) { return item.message.id; });
-				if (i != end(_items) && i->previewSize == target && i->previewDpr == dpr && !decoded.isNull()) {
-					i->full = QPixmap::fromImage(decoded);
-					i->full.setDevicePixelRatio(dpr);
-				}
-				update();
-			});
+		auto finish = [=](QImage decoded) {
+			_decodingPreviews.erase(id);
+			const auto i = ranges::find(_items, id, [](const Item &item) { return item.message.id; });
+			if (i != end(_items) && i->previewSize == target && i->previewDpr == dpr && !decoded.isNull()) {
+				i->full = QPixmap::fromImage(decoded);
+				i->full.setDevicePixelRatio(dpr);
+			}
+			update();
+		};
+		if (isVideo) {
+			Ui::Telezap::ReadVideoPreview(this, _photoStreamLoader(id), mime, target, std::move(finish));
+		} else {
+			Ui::Telezap::ReadMediaPreview(this, _photoStreamLoader(id), target, sticker, std::move(finish));
+		}
 	});
 }
 
@@ -1669,10 +2065,12 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 	if (item.sticker && paintStickerFrame(p, item, rect)) {
 		return;
 	}
-	if (media.cached && (media.kind == Bridge::Kind::Image || item.sticker)) {
+	if (media.cached && (media.kind == Bridge::Kind::Image || media.kind == Bridge::Kind::Video || item.sticker)) {
 		const auto dpr = devicePixelRatioF();
 		requestPhotoPreview(item, rect.size() * dpr, dpr);
-	} else if (!media.cached && Window::AutoDownload::Allowed(media.kind, media.size, _group)) {
+	} else if (!media.cached
+			&& !_failedMedia.contains(item.message.id)
+			&& Window::AutoDownload::Allowed(media.kind, media.size, _group)) {
 		requestDownload(item);
 	}
 
@@ -1760,15 +2158,43 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	const auto size = st::msgFileIconSize;
 	const auto icon = QRect(rect.x(), rect.y() + (rect.height() - size) / 2, size, size);
 	const auto accent = out ? st::msgOutReplyBarColor->c : st::msgInReplyBarColor->c;
+	const auto audio = Ui::Telezap::IsAudioMedia(media);
+	const auto music = (media.kind != Bridge::Kind::Voice) && audio;
+	auto meta = Ui::Telezap::AudioMetadata();
+	if (music) {
+		if (media.cached && !_audioMetaChecked.contains(item.message.id) && _photoStreamLoader) {
+			_audioMetaChecked.insert(item.message.id);
+			if (const auto stream = _photoStreamLoader(item.message.id)) {
+				auto parsed = Ui::Telezap::ReadAudioMetadata(*stream, media.mime);
+				if (!parsed.empty()) {
+					_audioMeta.insert_or_assign(item.message.id, std::move(parsed));
+				}
+			}
+		}
+		if (const auto it = _audioMeta.find(item.message.id); it != _audioMeta.end()) {
+			meta = it->second;
+		}
+	}
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(accent);
 		p.drawEllipse(icon);
-		const auto audio = (media.kind == Bridge::Kind::Voice || media.kind == Bridge::Kind::Audio);
+		if (music && !meta.cover.isNull()) {
+			auto path = QPainterPath();
+			path.addEllipse(icon);
+			p.save();
+			p.setClipPath(path);
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			p.drawImage(icon, meta.cover, Ui::Telezap::CoverSourceRect(meta.cover.size(), icon.size()));
+			p.fillRect(icon, QColor(0, 0, 0, 90));
+			p.restore();
+		}
 		const auto playing = audio && _playing && (item.message.id == _playingId);
 		if (!media.cached || _progress.contains(item.message.id)) {
-			if (!media.cached && Window::AutoDownload::Allowed(media.kind, media.size, _group)) {
+			if (!media.cached
+				&& !_failedMedia.contains(item.message.id)
+				&& Window::AutoDownload::Allowed(media.kind, media.size, _group)) {
 				requestDownload(item);
 			}
 			paintDownloadControl(p, icon, item.message.id, false);
@@ -1789,6 +2215,14 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 				c + QPointF(-r * 0.7, r),
 				c + QPointF(r, 0),
 			}));
+		} else if (!item.thumbnail.isNull()) {
+			auto path = QPainterPath();
+			path.addRoundedRect(icon, 8, 8);
+			p.save();
+			p.setClipPath(path);
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			p.drawImage(icon, item.thumbnail, Ui::Telezap::CoverSourceRect(item.thumbnail.size(), icon.size()));
+			p.restore();
 		} else {
 			auto ext = QFileInfo(media.fileName).suffix().toUpper().left(4);
 			if (ext.isEmpty()) {
@@ -1801,11 +2235,12 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	}
 	const auto left = icon.right() + 1 + 10;
 	const auto available = rect.right() + 1 - left;
+	const auto current = (item.message.id == _playingId);
+	const auto totalSecs = (media.duration > 0) ? media.duration : (current ? _playDuration : 0);
 	if (media.kind == Bridge::Kind::Voice) {
 		const auto wave = waveformRect(item).translated(bubble.topLeft());
 		paintWaveform(p, item, wave);
-		const auto current = (item.message.id == _playingId);
-		auto info = FormatDuration(current ? int(_playProgress * media.duration) : media.duration);
+		auto info = FormatDuration(current ? int(_playProgress * totalSecs) : totalSecs);
 		if (!media.cached) {
 			info += u" \u00B7 "_q + FormatSize(media.size);
 		}
@@ -1815,38 +2250,41 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 		p.drawText(left, infoTop + st::msgFileInfoFont->ascent, info);
 		if (!out && !item.message.played) {
 			// tdesktop: a dot after the duration until the note is heard.
-			const auto size = st::msgUnheardSize;
+			const auto dotSize = st::msgUnheardSize;
 			const auto x = left + st::msgFileInfoFont->width(info) + 6;
-			const auto y = infoTop + (st::msgFileInfoFont->height - size) / 2;
+			const auto y = infoTop + (st::msgFileInfoFont->height - dotSize) / 2;
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::msgFileInBg);
-			p.drawEllipse(x, y, size, size);
+			p.drawEllipse(x, y, dotSize, dotSize);
 		}
 		return;
 	}
-	const auto title = (media.kind == Bridge::Kind::Voice)
-		? u"Voice message"_q
+	const auto title = !meta.title.isEmpty()
+		? meta.title
 		: !media.fileName.isEmpty()
 		? media.fileName
 		: (media.kind == Bridge::Kind::Audio)
 		? u"Audio"_q
 		: u"File"_q;
 	auto info = QString();
-	if (media.duration > 0) {
-		info = FormatDuration(media.duration);
+	if (totalSecs > 0) {
+		info = FormatDuration(totalSecs);
 	}
-	if (media.size > 0 && media.kind != Bridge::Kind::Voice) {
+	if (media.size > 0) {
 		info += (info.isEmpty() ? QString() : u", "_q) + FormatSize(media.size);
 	}
-	const auto current = (item.message.id == _playingId);
-	if (current && media.duration > 0) {
-		info = FormatDuration(int(_playProgress * media.duration)) + u" / "_q + FormatDuration(media.duration);
+	if (current && totalSecs > 0) {
+		info = FormatDuration(int(_playProgress * totalSecs)) + u" / "_q + FormatDuration(totalSecs);
 	} else if (!media.cached) {
 		const auto i = _progress.find(item.message.id);
 		if (i != _progress.end() && media.size > 0) {
 			info = FormatSize(int64_t(i->second * media.size)) + u" / "_q + FormatSize(media.size);
 		}
+	}
+	if (!meta.artist.isEmpty() || !meta.album.isEmpty()) {
+		const auto tag = !meta.artist.isEmpty() ? meta.artist : meta.album;
+		info = info.isEmpty() ? tag : (tag + u" \u00B7 "_q + info);
 	}
 	p.setFont(st::msgFileNameFont);
 	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
@@ -1858,11 +2296,13 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 		left,
 		nameTop + st::msgFileNameFont->height + st::msgFileInfoFont->ascent,
 		st::msgFileInfoFont->elided(info, available));
-	if (current) {
-		// Playback progress under the row.
+	if (audio && media.cached && available > 0) {
+		// Scrubbable playback progress under audio tracks.
 		const auto line = QRect(left, rect.bottom() - 3, available, 3);
 		p.fillRect(line, out ? st::msgOutBgSelected : st::msgInBgSelected);
-		p.fillRect(QRect(line.x(), line.y(), int(line.width() * _playProgress), line.height()), accent);
+		if (current) {
+			p.fillRect(QRect(line.x(), line.y(), int(line.width() * _playProgress), line.height()), accent);
+		}
 	}
 }
 
@@ -1876,13 +2316,25 @@ void Inner::paintButtons(QPainter &p, const Item &item, QRect bubble) const {
 	for (auto i = 0; i != int(item.message.buttons.size()); ++i) {
 		const auto &button = item.message.buttons[i];
 		const auto row = QRect(bubble.x(), top, bubble.width(), st::msgBotButtonHeight);
-		if (_overButton.first == item.message.id && _overButton.second == i) {
+		const auto key = std::make_pair(item.message.id, i);
+		const auto hover = _buttonHover.value(key);
+		if (hover > 0.) {
 			auto hq = PainterHighQualityEnabler(p);
 			auto clip = QPainterPath();
 			clip.addRoundedRect(QRectF(bubble), st::msgRadius, st::msgRadius);
 			p.save();
 			p.setClipPath(clip);
-			p.fillRect(row, line);
+			auto fill = line->c;
+			fill.setAlphaF(fill.alphaF() * hover);
+			p.fillRect(row, fill);
+			p.restore();
+		}
+		{
+			auto clip = QPainterPath();
+			clip.addRoundedRect(QRectF(bubble), st::msgRadius, st::msgRadius);
+			p.save();
+			p.setClipPath(clip);
+			_buttonRipple.paint(p, key, row.x(), row.y(), width());
 			p.restore();
 		}
 		p.fillRect(QRect(row.x(), row.y(), row.width(), st::lineWidth), line);
@@ -2082,59 +2534,113 @@ void Inner::paintCard(QPainter &p, const Item &item, QRect bubble) const {
 
 int Inner::webPageHeight(const Item &item, int width) const {
 	const auto &page = *item.message.preview;
-	const auto textWidth = width - st::msgWebPageLeft - (item.webPageThumb.isNull() ? 0 : (st::msgWebPageThumb + 8));
-	auto h = st::semiboldFont->height; // site
+	const auto thumbSpace = item.webPageThumb.isNull() ? 0 : (st::msgWebPageThumb + 10);
+	const auto textWidth = std::max(width - st::msgWebPageLeft - 6 - thumbSpace, 40);
+	const auto url = page.url.isEmpty() ? item.autoPreviewUrl : page.url;
+	const auto host = QUrl::fromUserInput(url).host();
+	const auto hasSite = !host.isEmpty();
+	auto h = 8; // top + bottom inner card padding
+	if (hasSite) {
+		h += st::semiboldFont->height;
+	}
 	if (!page.title.isEmpty()) {
 		h += st::semiboldFont->height;
 	}
 	if (!page.description.isEmpty()) {
-		const auto lines = std::min(
-			3,
-			std::max(1, QFontMetrics(st::normalFont->f).boundingRect(
-				QRect(0, 0, std::max(textWidth, 1), 10000),
-				Qt::TextWordWrap,
-				page.description).height() / std::max(st::normalFont->height, 1)));
-		h += lines * st::normalFont->height;
+		auto layout = QTextLayout(page.description, st::normalFont->f);
+		layout.beginLayout();
+		auto lines = 0;
+		while (lines < 3) {
+			auto line = layout.createLine();
+			if (!line.isValid()) {
+				break;
+			}
+			line.setLineWidth(textWidth);
+			++lines;
+		}
+		layout.endLayout();
+		h += std::max(lines, 1) * st::normalFont->height;
 	}
-	return std::max(h, item.webPageThumb.isNull() ? 0 : st::msgWebPageThumb);
+	return std::max(h, item.webPageThumb.isNull() ? 0 : (st::msgWebPageThumb + 8));
 }
 
 void Inner::paintWebPage(QPainter &p, const Item &item, QRect bubble) const {
 	const auto rect = item.webPageRect.translated(bubble.topLeft());
 	const auto &page = *item.message.preview;
 	const auto out = item.message.fromMe;
-	const auto accent = out ? st::msgOutReplyBarColor : st::msgInReplyBarColor;
-	p.fillRect(QRect(rect.x(), rect.y(), st::msgWebPageBar, rect.height()), accent);
-	auto right = rect.right() + 1;
+	const auto accent = (out ? st::msgOutReplyBarColor : st::msgInReplyBarColor)->c;
+	const auto url = page.url.isEmpty() ? item.autoPreviewUrl : page.url;
+	const auto targetUrl = url.isEmpty() ? QString() : QUrl::fromUserInput(url).toString();
+	const auto hovered = (_overTarget.item >= 0)
+		&& (_items[_overTarget.item].message.id == item.message.id)
+		&& _overTarget.link
+		&& !targetUrl.isEmpty()
+		&& (_overTarget.link->url() == targetUrl);
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		auto bg = accent;
+		bg.setAlphaF(hovered ? 0.16 : 0.09);
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		p.drawRoundedRect(rect, st::msgReplyRadius, st::msgReplyRadius);
+		auto clip = QPainterPath();
+		clip.addRoundedRect(rect, st::msgReplyRadius, st::msgReplyRadius);
+		p.save();
+		p.setClipPath(clip);
+		p.fillRect(rect.x(), rect.y(), st::msgReplyBarWidth, rect.height(), accent);
+		p.restore();
+	}
+	auto right = rect.right() + 1 - 6;
 	if (!item.webPageThumb.isNull()) {
 		const auto size = st::msgWebPageThumb;
-		const auto thumb = QRect(right - size, rect.y(), size, size);
+		const auto thumb = QRect(right - size, rect.y() + 4, size, size);
 		auto path = QPainterPath();
 		path.addRoundedRect(thumb, 6, 6);
 		p.save();
 		auto hq = PainterHighQualityEnabler(p);
 		p.setClipPath(path);
-		p.drawImage(thumb, item.webPageThumb.scaled(thumb.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(thumb, item.webPageThumb, Ui::Telezap::CoverSourceRect(item.webPageThumb.size(), thumb.size()));
 		p.restore();
 		right = thumb.x() - 8;
 	}
 	const auto left = rect.x() + st::msgWebPageLeft;
 	const auto width = std::max(right - left, 1);
-	auto y = rect.y();
-	const auto host = QUrl::fromUserInput(page.url).host();
-	p.setFont(st::semiboldFont);
-	p.setPen(accent);
-	p.drawText(left, y + st::semiboldFont->ascent, st::semiboldFont->elided(host.startsWith(u"www."_q) ? host.mid(4) : host, width));
-	y += st::semiboldFont->height;
+	auto y = rect.y() + 4;
+	const auto host = QUrl::fromUserInput(url).host();
+	if (!host.isEmpty()) {
+		p.setFont(st::semiboldFont);
+		p.setPen(accent);
+		p.drawText(left, y + st::semiboldFont->ascent, st::semiboldFont->elided(host.startsWith(u"www."_q) ? host.mid(4) : host, width));
+		y += st::semiboldFont->height;
+	}
 	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
 	if (!page.title.isEmpty()) {
+		p.setFont(st::semiboldFont);
 		p.drawText(left, y + st::semiboldFont->ascent, st::semiboldFont->elided(page.title, width));
 		y += st::semiboldFont->height;
 	}
 	if (!page.description.isEmpty()) {
 		p.setFont(st::normalFont);
-		const auto bottom = rect.bottom() + 1;
-		p.drawText(QRect(left, y, width, std::max(bottom - y, 0)), Qt::TextWordWrap, page.description);
+		const auto bottom = rect.bottom() - 3;
+		const auto availH = std::max(bottom - y, 0);
+		auto layout = QTextLayout(page.description, st::normalFont->f);
+		layout.beginLayout();
+		auto lineY = y;
+		for (auto lineIdx = 0; lineIdx < 3; ++lineIdx) {
+			auto line = layout.createLine();
+			if (!line.isValid() || lineY + st::normalFont->height > y + availH + 2) {
+				break;
+			}
+			line.setLineWidth(width);
+			auto textSlice = page.description.mid(line.textStart(), line.textLength());
+			if (lineIdx == 2 && line.textStart() + line.textLength() < page.description.size()) {
+				textSlice = st::normalFont->elided(page.description.mid(line.textStart()), width);
+			}
+			p.drawText(left, lineY + st::normalFont->ascent, textSlice);
+			lineY += st::normalFont->height;
+		}
+		layout.endLayout();
 	}
 }
 
@@ -2155,20 +2661,21 @@ void Inner::paintInfoOver(QPainter &p, const Item &item, QRect media) const {
 	p.setFont(st::msgDateFont);
 	p.setPen(Qt::white);
 	p.drawText(pill.x() + pad.left(), pill.y() + pad.top() + st::msgDateFont->ascent, item.time);
-	if (out && item.message.status == Bridge::Status::Failed) {
+	const auto itemFailed = item.albumFailed || (item.message.status == Bridge::Status::Failed);
+	const auto itemStatus = (item.album.size() > 1) ? item.albumStatus : item.message.status;
+	if (out && itemFailed) {
 		const auto size = st::msgDateFont->height;
 		Ui::Telezap::PaintSendFailed(p, pill.right() + 1 - pad.right() - size, pill.y() + pad.top(), size);
 	} else if (out) {
 		// Over media every tick is white; "read" gets a light blue tint so
 		// it stays distinguishable from "delivered".
-		const auto status = item.message.status;
-		const style::icon &icon = (status <= Bridge::Status::Pending)
+		const style::icon &icon = (itemStatus <= Bridge::Status::Pending)
 			? st::historySendingIcon
-			: (status == Bridge::Status::Sent)
+			: (itemStatus == Bridge::Status::Sent)
 			? st::historySentIcon
 			: st::historyReceivedIcon;
 		// WhatsApp's: white, and its blue once read, in every theme.
-		const auto color = (status == Bridge::Status::Read)
+		const auto color = (itemStatus == Bridge::Status::Read)
 			? QColor(0x53, 0xbd, 0xeb)
 			: QColor(0xff, 0xff, 0xff);
 		icon.paint(p, pill.right() + 1 - pad.right() - st::historyReceivedIcon.width(), pill.y() + pad.top(), width(), color);
@@ -2182,19 +2689,79 @@ int Inner::itemIndexAt(int y) const {
 	return (i != end(_items) && i->top <= y) ? int(i - begin(_items)) : -1;
 }
 
+QRect Inner::hoverPillRect(const Item &item) const {
+	if (item.message.kind == Bridge::Kind::Revoked || item.message.status <= Bridge::Status::Pending) {
+		return QRect();
+	}
+	const auto bubble = bubbleRect(item);
+	constexpr auto kW = 52;
+	constexpr auto kH = 26;
+	const auto x = onRight(item)
+		? std::max(bubble.x() - 4 - kW, 4)
+		: std::min(bubble.right() + 5, width() - kW - 4);
+	const auto y = std::max(bubble.bottom() + 1 - kH, item.top + 2);
+	return QRect(x, y, kW, kH);
+}
+
+void Inner::paintHoverPill(QPainter &p, const Item &item, double shown) const {
+	const auto pill = hoverPillRect(item);
+	if (pill.isEmpty() || shown <= 0.) {
+		return;
+	}
+	p.save();
+	p.setOpacity(shown);
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(0, 0, 0, 32));
+	p.drawRoundedRect(QRectF(pill).translated(0, 1.5), pill.height() / 2., pill.height() / 2.);
+	p.setPen(QPen(st::shadowFg, 1.));
+	p.setBrush(st::msgServiceBg);
+	p.drawRoundedRect(QRectF(pill).adjusted(0.5, 0.5, -0.5, -0.5), pill.height() / 2., pill.height() / 2.);
+	const auto half = pill.width() / 2;
+	for (auto btn = 0; btn != 2; ++btn) {
+		const auto cell = QRect(pill.x() + btn * half, pill.y(), half, pill.height());
+		const auto over = (_hoverPillButton == btn);
+		if (over) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgOver);
+			p.drawEllipse(cell.adjusted(2, 2, -2, -2));
+		}
+		const auto &icon = (btn == 0)
+			? (over ? st::historyHoverReplyIconOver : st::historyHoverReplyIcon)
+			: (over ? st::historyHoverReactIconOver : st::historyHoverReactIcon);
+		const auto scale = 0.62;
+		p.save();
+		p.translate(cell.center().x() + 0.5, cell.center().y() + 0.5);
+		p.scale(scale, scale);
+		icon.paint(p, -icon.width() / 2, -icon.height() / 2, width());
+		p.restore();
+	}
+	p.restore();
+}
+
 Inner::Target Inner::targetAt(QPoint point) const {
 	const auto index = itemIndexAt(point.y());
 	if (index < 0) {
 		return {};
 	}
 	const auto &item = _items[index];
+	if (_selected.empty() && !item.albumHidden && _hoverRowId == item.message.id) {
+		const auto pill = hoverPillRect(item);
+		if (!pill.isEmpty() && pill.contains(point)) {
+			const auto action = (point.x() < pill.x() + pill.width() / 2) ? 0 : 1;
+			return Target{ .item = index, .hoverAction = action };
+		}
+	}
+	if (const auto av = avatarRect(item); !av.isEmpty() && av.contains(point)) {
+		return Target{ .item = index, .avatar = true };
+	}
 	const auto bubble = bubbleRect(item);
 	if (!bubble.contains(point)) {
 		return {};
 	}
 	const auto local = point - bubble.topLeft();
 	auto result = Target{ .item = index };
-	if (item.message.reply && item.quoteRect.contains(local)) {
+	if ((item.message.reply || item.albumQuote >= 0) && item.quoteRect.contains(local)) {
 		result.quote = true;
 	}
 	for (auto i = 0; i != int(item.pills.size()); ++i) {
@@ -2232,12 +2799,21 @@ Inner::Target Inner::targetAt(QPoint point) const {
 	}
 	if ((item.visual || item.file || item.card || item.call) && item.mediaRect.contains(local)) {
 		result.media = true;
-		const auto wave = waveformRect(item);
-		if (item.message.media
-			&& item.message.media->kind == Bridge::Kind::Voice
-			&& item.message.media->cached
-			&& QRect(wave.x(), item.mediaRect.y(), wave.width(), item.mediaRect.height()).contains(local)) {
-			result.seek = std::clamp(double(local.x() - wave.x()) / std::max(wave.width(), 1), 0., 1.);
+		if (item.message.media && item.message.media->cached) {
+			if (item.message.media->kind == Bridge::Kind::Voice) {
+				const auto wave = waveformRect(item);
+				if (QRect(wave.x(), item.mediaRect.y(), wave.width(), item.mediaRect.height()).contains(local)) {
+					result.seek = std::clamp(double(local.x() - wave.x()) / std::max(wave.width(), 1), 0., 1.);
+				}
+			} else if (Ui::Telezap::IsAudioMedia(*item.message.media)
+				&& item.message.media->kind != Bridge::Kind::Voice
+				&& item.message.id == _playingId) {
+				const auto trackLeft = item.mediaRect.x() + st::msgFileIconSize + 10;
+				const auto trackWidth = item.mediaRect.right() + 1 - trackLeft;
+				if (trackWidth > 0 && local.x() >= trackLeft && local.y() >= item.mediaRect.bottom() - 14) {
+					result.seek = std::clamp(double(local.x() - trackLeft) / trackWidth, 0., 1.);
+				}
+			}
 		}
 	}
 	if (!item.text.isEmpty()) {
@@ -2248,7 +2824,12 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		result.text = state.uponSymbol;
 	}
 	if (item.webPageRect.contains(local) && item.message.preview) {
-		result.link = std::make_shared<UrlClickHandler>(QUrl::fromUserInput(item.message.preview->url).toString(), false);
+		const auto previewUrl = item.message.preview->url.isEmpty()
+			? item.autoPreviewUrl
+			: item.message.preview->url;
+		if (!previewUrl.isEmpty()) {
+			result.link = std::make_shared<UrlClickHandler>(QUrl::fromUserInput(previewUrl).toString(), false);
+		}
 	}
 	return result;
 }
@@ -2330,7 +2911,31 @@ std::optional<uint16> Inner::textSymbolAt(int index, QPoint point) const {
 	return uint16(state.symbol + (state.afterSymbol ? 1 : 0));
 }
 
+double Inner::seekFractionAt(int itemIndex, int x) const {
+	if (itemIndex < 0 || itemIndex >= int(_items.size())) {
+		return 0.;
+	}
+	const auto &item = _items[itemIndex];
+	const auto bubble = bubbleRect(item);
+	if (item.message.media && item.message.media->kind == Bridge::Kind::Voice) {
+		const auto wave = waveformRect(item).translated(bubble.topLeft());
+		return std::clamp(double(x - wave.x()) / std::max(wave.width(), 1), 0., 1.);
+	}
+	const auto rect = item.mediaRect.translated(bubble.topLeft());
+	const auto trackLeft = rect.x() + st::msgFileIconSize + 10;
+	const auto trackWidth = rect.right() + 1 - trackLeft;
+	return std::clamp(double(x - trackLeft) / std::max(trackWidth, 1), 0., 1.);
+}
+
 void Inner::mouseMoveEvent(QMouseEvent *e) {
+	if ((e->buttons() & Qt::LeftButton) && _pressed && _pressed.seek >= 0.) {
+		const auto &item = _items[_pressed.item];
+		if (item.message.id == _playingId) {
+			_seekRequests.fire({ item.message.id, seekFractionAt(_pressed.item, e->pos().x()) });
+		}
+		setCursor(style::cur_pointer);
+		return;
+	}
 	if ((e->buttons() & Qt::LeftButton) && _pressed && (_selected.empty() || _dragMessages)) {
 		updateDrag(e->pos());
 		if (_textDragging || _dragMessages) {
@@ -2342,7 +2947,36 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 		}
 	}
 	const auto target = targetAt(e->pos());
-	setCursor((target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0 || target.sound)
+	const auto rowIdx = itemIndexAt(e->pos().y());
+	const auto rowId = (rowIdx >= 0 && !_items[rowIdx].albumHidden && _selected.empty()
+		&& _items[rowIdx].message.kind != Bridge::Kind::Revoked
+		&& _items[rowIdx].message.status > Bridge::Status::Pending)
+		? _items[rowIdx].message.id
+		: QString();
+	if (rowId != _pendingHoverId) {
+		_pendingHoverId = rowId;
+		if (rowId.isEmpty()) {
+			_hoverPillTimer.stop();
+			if (!_hoverRowId.isEmpty()) {
+				_hoverRowId.clear();
+				_hoverPillButton = -1;
+				_hoverPillAnim.stop();
+				update();
+			}
+		} else {
+			_hoverPillTimer.start();
+		}
+	}
+	const auto pillBtn = (target.hoverAction >= 0) ? target.hoverAction : -1;
+	if (_hoverPillButton != pillBtn) {
+		_hoverPillButton = pillBtn;
+		update();
+	}
+	if (_overTarget.item != target.item || _overTarget.pill != target.pill || _overTarget.quote != target.quote || _overTarget.avatar != target.avatar) {
+		_overTarget = target;
+		update();
+	}
+	setCursor((target.hoverAction >= 0 || target.avatar || target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0 || target.sound)
 		? style::cur_pointer
 		: (target.text && _selected.empty())
 		? style::cur_text
@@ -2352,13 +2986,18 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 		: std::make_pair(QString(), -1);
 	if (overButton != _overButton) {
 		_overButton = overButton;
+		_buttonHover.setOver(
+			(overButton.second >= 0) ? std::optional{ overButton } : std::nullopt,
+			[=] { update(); });
 		update();
 	}
 	// A kept deleted message shows while pointed at.
-	const auto pointed = (target.item >= 0
-		&& (_items[target.item].message.deleted || _screenPrivacy))
-		? _items[target.item].message.id
-		: QString();
+	const auto pointed = [&] {
+		if (target.item < 0) return QString();
+		const auto &hovered = _items[target.item];
+		const auto &visible = hovered.albumHidden ? _items[hovered.albumLeader] : hovered;
+		return (visible.message.deleted || _screenPrivacy) ? visible.message.id : QString();
+	}();
 	if (pointed != _uncovered) {
 		_uncovered = pointed;
 		update();
@@ -2397,6 +3036,16 @@ void Inner::mousePressEvent(QMouseEvent *e) {
 	_pressPoint = e->pos();
 	_textDragging = false;
 	_dragMessages = false;
+	if (_pressed && _pressed.button >= 0) {
+		const auto &item = _items[_pressed.item];
+		const auto bubble = bubbleRect(item);
+		const auto top = bubble.y() + item.bubbleHeight - item.buttonsHeight + _pressed.button * st::msgBotButtonHeight;
+		_buttonRipple.start(
+			std::make_pair(item.message.id, _pressed.button),
+			QSize(bubble.width(), st::msgBotButtonHeight),
+			e->pos() - QPoint(bubble.x(), top),
+			[=] { update(); });
+	}
 	// tdesktop: a third click selects the whole paragraph.
 	if (_pressed
 		&& crl::now() - _doubleClickAt < QApplication::doubleClickInterval()
@@ -2417,6 +3066,7 @@ void Inner::mousePressEvent(QMouseEvent *e) {
 }
 
 void Inner::mouseReleaseEvent(QMouseEvent *e) {
+	_buttonRipple.stop();
 	const auto pressed = std::exchange(_pressed, Target());
 	_autoScrollTimer.stop();
 	if (std::exchange(_dragMessages, false)) {
@@ -2424,6 +3074,11 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 	}
 	if (std::exchange(_textDragging, false)) {
 		return; // a text selection, not a click
+	}
+	if (e->button() == Qt::LeftButton && pressed && pressed.seek >= 0.) {
+		const auto frac = seekFractionAt(pressed.item, e->pos().x());
+		_seekRequests.fire({ _items[pressed.item].message.id, frac });
+		return;
 	}
 	auto released = targetAt(e->pos());
 	if (released.seek >= 0. && pressed.seek >= 0.) {
@@ -2437,7 +3092,24 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto &item = _items[pressed.item];
-	if (pressed.sound) {
+	if (item.message.fromMe && (item.albumFailed || item.message.status == Bridge::Status::Failed)
+		&& infoRect(item).marginsAdded({ 4, 4, 4, 4 }).contains(e->pos())) {
+		_contextRequests.fire({ item.message, e->globalPos(), QString() });
+		return;
+	}
+	if (pressed.hoverAction == 0) {
+		_replyRequests.fire_copy(item.message.id);
+	} else if (pressed.avatar) {
+		const auto jid = item.message.sender.isEmpty() ? item.message.chat : item.message.sender;
+		if (!jid.isEmpty()) {
+			_avatarClicks.fire_copy(jid);
+		}
+	} else if (pressed.hoverAction == 1) {
+		_pillPopId = item.message.id;
+		_pillPopEmoji = u"\u2764\uFE0F"_q;
+		_pillPopAnim.start([=] { update(); }, 0., 1., 180, anim::easeOutCirc);
+		_reactRequests.fire_copy(item.message.id);
+	} else if (pressed.sound) {
 		_soundClicks.fire_copy(item.message.id);
 	} else if (pressed.button >= 0) {
 		_buttonClicks.fire({ item.message.id, pressed.button });
@@ -2458,9 +3130,14 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		}
 	} else if (pressed.pill >= 0) {
 		const auto &pill = item.pills[pressed.pill];
-		_reactionClicks.fire({ item.message.id, pill.emojiText, pill.mine });
+		_pillPopId = item.message.id;
+		_pillPopEmoji = pill.emojiText;
+		_pillPopAnim.start([=] { update(); }, 0., 1., 180, anim::easeOutCirc);
+		const auto &target = pill.member >= 0 ? _items[pill.member] : item;
+		_reactionClicks.fire({ target.message.id, pill.emojiText, pill.mine });
 	} else if (pressed.quote) {
-		_quoteClicks.fire_copy(item.message.reply->id);
+		const auto &target = item.albumQuote >= 0 ? _items[item.albumQuote] : item;
+		_quoteClicks.fire_copy(target.message.reply->id);
 	} else if (pressed.media) {
 		_mediaClicks.fire_copy(item.message.id);
 	}
@@ -2498,15 +3175,20 @@ void Inner::contextMenuEvent(QContextMenuEvent *e) {
 }
 
 void Inner::leaveEventHook(QEvent *e) {
+	_hoverPillTimer.stop();
+	_pendingHoverId.clear();
+	_hoverRowId.clear();
+	_hoverPillButton = -1;
+	_overTarget = Target();
+	_buttonHover.clear([=] { update(); });
 	if (_overButton.second >= 0) {
 		_overButton = { QString(), -1 };
-		update();
 	}
 	if (!_uncovered.isEmpty()) {
 		_uncovered = QString();
-		update();
 	}
 	setCursor(style::cur_default);
+	update();
 }
 
 } // namespace History

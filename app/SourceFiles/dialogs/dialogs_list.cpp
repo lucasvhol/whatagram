@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dialogs/dialogs_list.h"
+#include "window/status_box.h"
 
 #include "ui/helpers.h"
 #include "ui/wa_markup.h"
@@ -24,6 +25,17 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 : RpWidget(parent)
 , _core(core) {
 	setMouseTracking(true);
+	const auto refreshStatus = [=] {
+		_statusRings = Window::StatusRings(_core);
+		update();
+	};
+	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &changed) {
+		if (changed.chat == u"status@broadcast"_q) {
+			refreshStatus();
+		}
+	}, lifetime());
+	_core->statusSeenChanged() | rpl::on_next(refreshStatus, lifetime());
+	refreshStatus();
 	const auto place = Window::ArchiveDisplay();
 	_archiveCollapsed = (place == Window::ArchivePlace::Collapsed);
 	_archiveInMenu = (place == Window::ArchivePlace::MainMenu)
@@ -180,7 +192,7 @@ void List::setOnline(const QString &chat, bool online) {
 	entry.first->start([=] { update(); }, online ? 0. : 1., online ? 1. : 0., 200, anim::easeOutCirc);
 }
 
-void List::paintOnline(QPainter &p, const QString &chat, int photoLeft, int photoTop, bool active, bool over) {
+void List::paintOnline(QPainter &p, const QString &chat, int photoLeft, int photoTop, const QColor &rowBg, bool active) {
 	const auto i = _online.find(chat);
 	if (i == _online.end() || !i->second.first) {
 		return;
@@ -196,7 +208,7 @@ void List::paintOnline(QPainter &p, const QString &chat, int photoLeft, int phot
 		photoLeft + photo - st::dialogsOnlineBadgeSize / 2. + 1,
 		photoTop + photo - st::dialogsOnlineBadgeSize / 2. + 1);
 	auto hq = PainterHighQualityEnabler(p);
-	p.setPen(QPen(active ? st::dialogsBgActive : over ? st::dialogsBgOver : st::dialogsBg, stroke));
+	p.setPen(QPen(rowBg, stroke));
 	p.setBrush(active ? st::dialogsOnlineBadgeFgActive : st::dialogsOnlineBadgeFg);
 	p.drawEllipse(center, size / 2., size / 2.);
 }
@@ -359,6 +371,7 @@ void List::updateHover() {
 		return;
 	}
 	_over = over;
+	_hover.setOver(over, [=] { update(); });
 	if (_narrow) {
 		const auto index = (row >= 0) ? chatIndex(row) : -2;
 		setToolTip((index >= 0)
@@ -448,13 +461,9 @@ void List::paintEvent(QPaintEvent *e) {
 			return;
 		}
 		const auto &chat = _chats[chatIndex(row)];
-		const auto over = (_over == chat.id);
+		const auto hover = _hover.value(chat.id);
 		const auto active = (chat.id == _active);
-		if (_screenPrivacy && !over) {
-			paintCover(p, top, active, false);
-		} else {
-			paintRow(p, chat, top, active, over);
-		}
+		paintRow(p, chat, top, active, hover);
 		paintRipple(chat.id, top, active);
 	};
 	const auto firstChat = hasFolderRow() ? 1 : 0;
@@ -474,12 +483,12 @@ void List::paintEvent(QPaintEvent *e) {
 		}
 	}
 	if (firstChat && clip.top() < folderHeight()) {
-		const auto over = _over && _over->isEmpty();
+		const auto hover = _hover.value(QString());
 		const auto h = folderHeight();
 		if (h >= st::dialogsRowHeight) {
-			paintArchiveRow(p, 0, over);
+			paintArchiveRow(p, 0, hover);
 		} else {
-			paintArchiveCollapsed(p, 0, h, over);
+			paintArchiveCollapsed(p, 0, h, hover);
 		}
 		paintRipple(QString(), 0, false);
 	}
@@ -500,26 +509,27 @@ void List::paintArchiveBadge(QPainter &p, int right, int centerY) {
 	p.drawText(rect, Qt::AlignCenter, text);
 }
 
-void List::paintArchiveCollapsed(QPainter &p, int top, int height, bool over) {
+void List::paintArchiveCollapsed(QPainter &p, int top, int height, double hover) {
 	// tdesktop's collapsed archive: one slim line, the icon and the title.
 	const auto w = width();
 	const auto &padding = st::dialogsPadding;
-	p.fillRect(0, top, w, height, over ? st::dialogsBgOver : st::dialogsBg);
+	const auto rowBg = anim::color(st::dialogsBg, st::dialogsBgOver, hover);
+	p.fillRect(0, top, w, height, rowBg);
 	p.save();
 	p.setClipRect(0, top, w, height);
 	// Between the two sizes the full row's content fades out.
 	const auto full = (height - kCollapsedHeight) / double(st::dialogsRowHeight - kCollapsedHeight);
 	if (full > 0.) {
 		p.setOpacity(full);
-		paintArchiveRow(p, top + (height - st::dialogsRowHeight) / 2, over);
+		paintArchiveRow(p, top + (height - st::dialogsRowHeight) / 2, hover);
 		p.setOpacity(1. - full);
-		p.fillRect(0, top, w, height, over ? st::dialogsBgOver : st::dialogsBg);
+		p.fillRect(0, top, w, height, rowBg);
 	}
 	const auto center = top + height / 2;
 	const auto &icon = st::dialogsArchiveCollapsedIcon;
 	icon.paint(p, padding.left() + (st::dialogsPhotoSize - icon.width()) / 2, center - icon.height() / 2, w);
 	p.setFont(st::dialogsNameFont);
-	p.setPen(over ? st::dialogsArchiveFgOver : st::dialogsArchiveFg);
+	p.setPen(anim::color(st::dialogsArchiveFg, st::dialogsArchiveFgOver, hover));
 	const auto left = st::dialogsNameLeft;
 	p.drawText(
 		QRect(left, top, w - left - padding.right(), height),
@@ -531,11 +541,11 @@ void List::paintArchiveCollapsed(QPainter &p, int top, int height, bool over) {
 	p.restore();
 }
 
-void List::paintArchiveRow(QPainter &p, int top, bool over) {
+void List::paintArchiveRow(QPainter &p, int top, double hover) {
 	// tdesktop's archive folder row: gray userpic with the archive icon.
 	const auto w = width();
 	const auto &padding = st::dialogsPadding;
-	p.fillRect(0, top, w, st::dialogsRowHeight, over ? st::dialogsBgOver : st::dialogsBg);
+	p.fillRect(0, top, w, st::dialogsRowHeight, anim::color(st::dialogsBg, st::dialogsBgOver, hover));
 	const auto size = st::dialogsPhotoSize;
 	const auto photoLeft = _narrow ? (w - size) / 2 : padding.left();
 	{
@@ -556,7 +566,7 @@ void List::paintArchiveRow(QPainter &p, int top, bool over) {
 	const auto left = st::dialogsNameLeft;
 	const auto right = w - padding.right();
 	p.setFont(st::dialogsNameFont);
-	p.setPen(over ? st::dialogsArchiveFgOver : st::dialogsArchiveFg);
+	p.setPen(anim::color(st::dialogsArchiveFg, st::dialogsArchiveFgOver, hover));
 	p.drawText(left, top + st::dialogsNameTop + st::dialogsNameFont->ascent, u"Archived chats"_q);
 	auto textRight = right;
 	if (_archive.unread > 0) {
@@ -589,37 +599,27 @@ void List::paintArchiveRow(QPainter &p, int top, bool over) {
 		st::dialogsDateFont->elided(summary, std::max(textRight - left, 0)));
 }
 
-void List::paintCover(QPainter &p, int top, bool active, bool over) {
-	const auto w = width();
-	const auto &padding = st::dialogsPadding;
-	p.fillRect(0, top, w, st::dialogsRowHeight, active ? st::dialogsBgActive : over ? st::dialogsBgOver : st::dialogsBg);
-	auto hq = PainterHighQualityEnabler(p);
-	p.setPen(Qt::NoPen);
-	auto shape = (active ? st::dialogsTextFgActive : st::dialogsTextFg)->c;
-	shape.setAlphaF(0.25);
-	p.setBrush(shape);
-	const auto size = st::dialogsPhotoSize;
-	const auto photoLeft = _narrow ? (w - size) / 2 : padding.left();
-	p.drawEllipse(photoLeft, top + padding.top(), size, size);
-	if (_narrow) {
-		return;
-	}
-	const auto left = st::dialogsNameLeft;
-	const auto available = w - left - padding.right();
-	p.drawRoundedRect(QRectF(left, top + st::dialogsNameTop + 3, available * 0.45, 10), 5, 5);
-	p.drawRoundedRect(QRectF(left, top + st::dialogsTextTop + 3, available * 0.8, 9), 4.5, 4.5);
-}
-
-void List::paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, bool over) {
+void List::paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, double hover) {
 	using namespace Ui::Telezap;
 	const auto w = width();
 	const auto size = st::dialogsPhotoSize;
-	p.fillRect(0, top, w, st::dialogsRowHeight, active ? st::dialogsBgActive : over ? st::dialogsBgOver : st::dialogsBg);
+	const auto rowBg = active ? st::dialogsBgActive->c : anim::color(st::dialogsBg, st::dialogsBgOver, hover);
+	p.fillRect(0, top, w, st::dialogsRowHeight, rowBg);
 	const auto left = (w - size) / 2;
 	const auto photoTop = top + st::dialogsPadding.top();
 	const auto title = chat.title.isEmpty() ? FallbackTitle(chat.id) : chat.title;
-	PaintInitialsUserpic(p, left, photoTop, size, chat.id, title);
-	paintOnline(p, chat.id, left, photoTop, active, over);
+	if (_screenPrivacy && hover < 0.5 && Window::ScreenPrivacyHides(Window::PrivacyPart::Avatars)) {
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(anim::color(st::dialogsBg, st::dialogsTextFg, .28));
+		p.drawEllipse(left, photoTop, size, size);
+	} else {
+		PaintInitialsUserpic(p, left, photoTop, size, chat.id, title);
+		if (const auto ring = _statusRings.find(chat.id); ring != _statusRings.end()) {
+			Window::PaintStatusRing(p, QRectF(left - 2., photoTop - 2., size + 4., size + 4.), ring->second);
+		}
+		paintOnline(p, chat.id, left, photoTop, rowBg, active);
+	}
 	if (chat.unread > 0 || chat.markedUnread) {
 		// tdesktop: the badge on the photo's corner, cut out by a ring.
 		const auto text = (chat.unread > 0) ? QString::number(chat.unread) : QString();
@@ -628,7 +628,7 @@ void List::paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool a
 		const auto bw = std::max(font->width(text) + 2 * st::dialogsUnreadPadding, h);
 		const auto rect = QRect(std::min(left + size - bw + 4, w - bw - 2), photoTop + size - h + 2, bw, h);
 		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(QPen(active ? st::dialogsBgActive : over ? st::dialogsBgOver : st::dialogsBg, 2.));
+		p.setPen(QPen(rowBg, 2.));
 		p.setBrush(chat.muted ? st::dialogsUnreadBgMuted : st::dialogsUnreadBg);
 		p.drawRoundedRect(QRectF(rect).adjusted(-1, -1, 1, 1), h / 2. + 1, h / 2. + 1);
 		p.setFont(font);
@@ -642,36 +642,53 @@ void List::paintRow(
 		const Bridge::Chat &chat,
 		int top,
 		bool active,
-		bool over) {
+		double hover) {
 	using namespace Ui::Telezap;
 	if (_narrow) {
-		paintNarrowRow(p, chat, top, active, over);
+		paintNarrowRow(p, chat, top, active, hover);
 		return;
 	}
 	const auto w = width();
 	const auto &padding = st::dialogsPadding;
-	p.fillRect(
-		0, top, w, st::dialogsRowHeight,
-		active ? st::dialogsBgActive : over ? st::dialogsBgOver : st::dialogsBg);
+	const auto rowBg = active ? st::dialogsBgActive->c : anim::color(st::dialogsBg, st::dialogsBgOver, hover);
+	p.fillRect(0, top, w, st::dialogsRowHeight, rowBg);
 
 	const auto title = chat.title.isEmpty() ? FallbackTitle(chat.id) : chat.title;
-	PaintInitialsUserpic(
-		p,
-		padding.left(),
-		top + padding.top(),
-		st::dialogsPhotoSize,
-		chat.id,
-		title);
-	PaintTtlBadge(
-		p,
-		QRect(padding.left(), top + padding.top(), st::dialogsPhotoSize, st::dialogsPhotoSize),
-		chat.ephemeral);
-	if (!chat.ephemeral) {
-		paintOnline(p, chat.id, padding.left(), top + padding.top(), active, over);
+	const auto hide = [&](Window::PrivacyPart part) {
+		return _screenPrivacy && hover < 0.5 && Window::ScreenPrivacyHides(part);
+	};
+	const auto placeholder = [&](QRectF bounds, bool avatar = false) {
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(anim::color(st::dialogsBg, st::dialogsTextFg, .28));
+		if (avatar) p.drawEllipse(bounds);
+		else p.drawRoundedRect(bounds, 4., 4.);
+	};
+	if (hide(Window::PrivacyPart::Avatars)) {
+		placeholder(QRectF(padding.left(), top + padding.top(), st::dialogsPhotoSize, st::dialogsPhotoSize), true);
+	} else {
+		PaintInitialsUserpic(
+			p,
+			padding.left(),
+			top + padding.top(),
+			st::dialogsPhotoSize,
+			chat.id,
+			title);
+		if (const auto ring = _statusRings.find(chat.id); ring != _statusRings.end()) {
+			Window::PaintStatusRing(p, QRectF(padding.left() - 2., top + padding.top() - 2., st::dialogsPhotoSize + 4., st::dialogsPhotoSize + 4.), ring->second);
+		}
+		PaintTtlBadge(
+			p,
+			QRect(padding.left(), top + padding.top(), st::dialogsPhotoSize, st::dialogsPhotoSize),
+			chat.ephemeral);
+		if (!chat.ephemeral) {
+			paintOnline(p, chat.id, padding.left(), top + padding.top(), rowBg, active);
+		}
 	}
 
 	const auto left = st::dialogsNameLeft;
 	const auto right = w - padding.right();
+	const auto over = (hover > 0.5);
 
 	// Date and send state (top right).
 	const auto date = DialogDate(chat.lastTs);
@@ -714,19 +731,22 @@ void List::paintRow(
 	// WhatsApp's verified badge after an official business's name.
 	const auto badge = chat.verified ? (st::dialogsVerifiedBadge.width() + st::dialogsVerifiedSkip) : 0;
 	const auto shownName = st::dialogsNameFont->elided(title, std::max(nameRight - nameLeft - badge, 0));
-	p.setFont(st::dialogsNameFont);
-	p.setPen(active ? st::dialogsNameFgActive : over ? st::dialogsNameFgOver : st::dialogsNameFg);
-	p.drawText(
-		nameLeft,
-		top + st::dialogsNameTop + st::dialogsNameFont->ascent,
-		shownName);
-	if (chat.verified) {
-		const auto x = nameLeft + st::dialogsNameFont->width(shownName) + st::dialogsVerifiedSkip;
-		const auto y = top + st::dialogsNameTop + (st::dialogsNameFont->height - st::dialogsVerifiedBadge.height()) / 2;
-		(active ? st::dialogsVerifiedBadgeBgActive : st::dialogsVerifiedBadgeBg).paint(p, x, y, w);
-		(active ? st::dialogsVerifiedBadgeActive : st::dialogsVerifiedBadge).paint(p, x, y, w);
+	if (hide(Window::PrivacyPart::Names)) {
+		placeholder(QRectF(nameLeft, top + st::dialogsNameTop + 4, std::max(0, nameRight - nameLeft) * .6, 9));
+	} else {
+		p.setFont(st::dialogsNameFont);
+		p.setPen(active ? st::dialogsNameFgActive : over ? st::dialogsNameFgOver : st::dialogsNameFg);
+		p.drawText(
+			nameLeft,
+			top + st::dialogsNameTop + st::dialogsNameFont->ascent,
+			shownName);
+		if (chat.verified) {
+			const auto x = nameLeft + st::dialogsNameFont->width(shownName) + st::dialogsVerifiedSkip;
+			const auto y = top + st::dialogsNameTop + (st::dialogsNameFont->height - st::dialogsVerifiedBadge.height()) / 2;
+			(active ? st::dialogsVerifiedBadgeBgActive : st::dialogsVerifiedBadgeBg).paint(p, x, y, w);
+			(active ? st::dialogsVerifiedBadgeActive : st::dialogsVerifiedBadge).paint(p, x, y, w);
+		}
 	}
-
 
 	// Unread badge (bottom right).
 	auto textRight = right;
@@ -769,6 +789,10 @@ void List::paintRow(
 	}
 
 	// Typing (tdesktop): in the active color, with running dots.
+	if (hide(Window::PrivacyPart::Previews)) {
+		placeholder(QRectF(left, top + st::dialogsTextTop + 4, std::max(0, textRight - left) * .8, 9));
+		return;
+	}
 	if (const auto typing = typingText(chat.id); !typing.isEmpty()) {
 		const auto baseline = top + st::dialogsTextTop + st::dialogsDateFont->ascent;
 		p.setFont(st::dialogsDateFont);

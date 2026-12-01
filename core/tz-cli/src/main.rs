@@ -501,10 +501,14 @@ fn main() -> Result<()> {
                 }
             }
             Event::Typing { chat, active, .. } => println!("{} typing chat={} active={active}", t(at), id(&chat)),
-            Event::Incoming { .. } | Event::PictureChanged { .. } | Event::ChatInfo { .. } | Event::NumberChecked { .. } | Event::MediaProgress { .. } => {}
+            Event::Incoming { .. } | Event::OutgoingAck { .. } | Event::PictureChanged { .. } | Event::ChatInfo { .. } | Event::NumberChecked { .. } | Event::MediaProgress { .. } | Event::MediaFailed { .. } => {}
+            Event::SyncStatus { kind, active, ok, text } => {
+                println!("{} sync_status kind={kind} active={active} ok={ok} text={text}", t(at))
+            }
             Event::Presence { chat, online, last_seen } => {
                 println!("{} presence chat={} online={online} last_seen={last_seen}", t(at), id(&chat))
             }
+            Event::SendActivity(_) => {},
             Event::Error(e) => println!("{} error: {e}", t(at)),
         }
     };
@@ -550,6 +554,8 @@ mod tests {
             album: None,
             starred: false,
             deleted: false,
+            status_text_style: (0, 0, 0),
+            revoked_by: None,
             card: None,
             preview: None,
             buttons: Vec::new(),

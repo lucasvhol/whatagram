@@ -13,6 +13,8 @@
 #include "base/object_ptr.h"
 
 #include <QtCore/QPointer>
+#include <utility>
+#include <vector>
 
 namespace Ui {
 class ElasticScroll;
@@ -22,6 +24,7 @@ class IconButton;
 namespace Window {
 
 class InfoContent;
+enum class SharedKind;
 
 class InfoBox final : public Ui::RpWidget {
 public:
@@ -29,9 +32,8 @@ public:
 
 	// A member was clicked: open a chat with them.
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const;
-	// Shared media: a photo or video to view; a message to show.
-	[[nodiscard]] rpl::producer<std::pair<QString, Bridge::Message>> viewRequests() const;
-	[[nodiscard]] rpl::producer<std::pair<QString, QString>> showMessageRequests() const;
+	[[nodiscard]] rpl::producer<std::pair<QString, SharedKind>> sharedMediaRequests() const;
+	void close();
 	// Screenshots: "edit", "add", "invite", "leave", "photo", "sharedN".
 	void debugAction(const QString &name);
 
@@ -44,17 +46,22 @@ protected:
 private:
 	[[nodiscard]] QRect panelRect() const;
 	void positionPanel();
-	void close();
+	void pushChat(const QString &chat);
+	void popChat();
+	void rebuildContent(const QString &chat);
 
-	const bool _group = false;
+	const not_null<Bridge::Core*> _core;
+	std::vector<QString> _stack;
+	bool _group = false;
 	object_ptr<Ui::ElasticScroll> _scroll;
 	QPointer<InfoContent> _content;
+	rpl::lifetime _contentLifetime;
+	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::IconButton> _close;
 	Ui::Animations::Simple _slide;
 	bool _closing = false;
 	rpl::event_stream<QString> _openChatRequests;
-	rpl::event_stream<std::pair<QString, Bridge::Message>> _viewRequests;
-	rpl::event_stream<std::pair<QString, QString>> _showMessageRequests;
+	rpl::event_stream<std::pair<QString, SharedKind>> _sharedMediaRequests;
 };
 
 // The same details as tdesktop's third column: beside the chat on wide
@@ -67,8 +74,7 @@ public:
 		return _chat;
 	}
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const;
-	[[nodiscard]] rpl::producer<std::pair<QString, Bridge::Message>> viewRequests() const;
-	[[nodiscard]] rpl::producer<std::pair<QString, QString>> showMessageRequests() const;
+	[[nodiscard]] rpl::producer<std::pair<QString, SharedKind>> sharedMediaRequests() const;
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 	void setDockGeometry(QRect rect);
 	void animateSlide(bool closing);
@@ -79,17 +85,24 @@ protected:
 	void resizeEvent(QResizeEvent *e) override;
 
 private:
-	const QString _chat;
-	const bool _group = false;
+	void pushChat(const QString &chat);
+	void popChat();
+	void rebuildContent(const QString &chat);
+
+	const not_null<Bridge::Core*> _core;
+	std::vector<QString> _stack;
+	QString _chat;
+	bool _group = false;
 	object_ptr<Ui::ElasticScroll> _scroll;
 	QPointer<InfoContent> _content;
+	rpl::lifetime _contentLifetime;
+	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::IconButton> _close;
 	QRect _dockGeometry;
 	Ui::Animations::Simple _slide;
 	bool _closing = false;
 	rpl::event_stream<QString> _openChatRequests;
-	rpl::event_stream<std::pair<QString, Bridge::Message>> _viewRequests;
-	rpl::event_stream<std::pair<QString, QString>> _showMessageRequests;
+	rpl::event_stream<std::pair<QString, SharedKind>> _sharedMediaRequests;
 	rpl::event_stream<> _closeRequests;
 };
 

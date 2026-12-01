@@ -8,10 +8,13 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
 #include "base/object_ptr.h"
 
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+
+class QGraphicsOpacityEffect;
 
 #include <functional>
 #include <vector>
@@ -60,6 +63,8 @@ public:
 	NotificationPopup(not_null<Notifications*> manager, const NotificationData &data);
 
 	[[nodiscard]] const QString &chat() const;
+	[[nodiscard]] QRect cardRect() const;
+	[[nodiscard]] int cardHeight() const;
 	void update(const NotificationData &data);
 	void moveToSlot(QPoint bottomRight);
 	void fadeOut();
@@ -76,15 +81,22 @@ private:
 	void startReply();
 	void sendReply();
 	void layoutHeight();
+	void applyPosition();
 
 	const not_null<Notifications*> _manager;
 	NotificationData _data;
 	object_ptr<Ui::IconButton> _close;
 	object_ptr<Ui::RoundButton> _replyButton;
+	QGraphicsOpacityEffect *_replyOpacityEffect = nullptr;
 	object_ptr<Ui::InputField> _field = { nullptr };
 	QTimer _hide;
-	QTimer _fade;
-	double _opacity = 0.;
+	Ui::Animations::Simple _fadeAnimation;
+	Ui::Animations::Simple _moveAnimation;
+	Ui::Animations::Simple _replyOpacity;
+	QPoint _targetPos;
+	QPoint _moveFrom;
+	double _slideX = 0.;
+	bool _positioned = false;
 	bool _fadingIn = true;
 	bool _replying = false;
 };

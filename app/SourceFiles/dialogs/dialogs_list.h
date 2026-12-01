@@ -5,9 +5,12 @@
 // list, archived chats sit behind an "Archived chats" folder row at the top.
 #pragma once
 
+#include <map>
+
 #include "dialogs/filter_tabs.h"
 
 #include "bridge/bridge.h"
+#include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/effects/animations.h"
@@ -66,9 +69,9 @@ protected:
 	void leaveEventHook(QEvent *e) override;
 
 private:
-	void paintRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, bool over);
-	void paintArchiveRow(QPainter &p, int top, bool over);
-	void paintArchiveCollapsed(QPainter &p, int top, int height, bool over);
+	void paintRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, double hover);
+	void paintArchiveRow(QPainter &p, int top, double hover);
+	void paintArchiveCollapsed(QPainter &p, int top, int height, double hover);
 	void paintArchiveBadge(QPainter &p, int right, int centerY);
 	// The folder row's height now (animated between full and collapsed).
 	[[nodiscard]] int folderHeight() const;
@@ -86,6 +89,7 @@ private:
 	[[nodiscard]] int rowCount() const;
 
 	const not_null<Bridge::Core*> _core;
+	std::map<QString, std::vector<bool>> _statusRings;
 	std::vector<Bridge::Chat> _chats;
 	Bridge::Core::ArchiveSummary _archive;
 	bool _archiveMode = false;
@@ -93,6 +97,7 @@ private:
 	QString _active;
 	std::optional<QPoint> _pointer;
 	std::optional<QString> _over;
+	Ui::Telezap::HoverAnimator<QString> _hover;
 	int _minHeight = 0;
 	// tdesktop: a ripple spreads from the click in the pressed row.
 	std::unique_ptr<Ui::RippleAnimation> _ripple;
@@ -113,13 +118,12 @@ private:
 	bool _archiveInMenu = false; // in the main menu or the top button
 	bool _narrow = false;
 	bool _archiveTop = false; // the button next to search (none when narrow)
-	void paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, bool over);
+	void paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, double hover);
 	// Screen privacy: a row's photo, name and text as gray shapes.
-	void paintCover(QPainter &p, int top, bool active, bool over);
 	bool _screenPrivacy = false;
 	// Chat -> its dot's animation (0 hidden .. 1 shown) and whether online.
 	std::map<QString, std::pair<std::shared_ptr<Ui::Animations::Simple>, bool>> _online;
-	void paintOnline(QPainter &p, const QString &chat, int photoLeft, int photoTop, bool active, bool over);
+	void paintOnline(QPainter &p, const QString &chat, int photoLeft, int photoTop, const QColor &rowBg, bool active);
 	Ui::Animations::Simple _collapseAnimation;
 };
 

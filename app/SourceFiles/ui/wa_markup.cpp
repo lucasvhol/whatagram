@@ -149,6 +149,20 @@ void ApplyQuotes(TextWithEntities &text);
 void ApplyPhones(TextWithEntities &text);
 } // namespace
 
+EntitiesInText WhatsAppDraftSpans(const QString &raw) {
+	const auto parsed = Parse(raw, true);
+	auto result = EntitiesInText();
+	for (const auto &span : parsed.spans) {
+		result.emplace_back(span.type, span.from, span.till - span.from);
+	}
+	for (auto i = 0; i != int(raw.size()); ++i) {
+		if (parsed.map[i] == parsed.map[i + 1]) {
+			result.emplace_back(EntityType::Invalid, i, 1);
+		}
+	}
+	return result;
+}
+
 TextWithEntities WhatsAppMarkup(const QString &raw, const MentionResolver &mentions) {
 	const auto parsed = Parse(raw, true);
 	auto result = TextWithEntities{ parsed.text };

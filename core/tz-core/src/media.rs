@@ -44,6 +44,7 @@ pub struct MediaMeta {
     pub size: u64,
     pub mime: String,
     pub file_name: String,
+    pub gif: bool,
     /// Small embedded JPEG preview (photos, videos, documents).
     pub thumbnail: Vec<u8>,
     /// Voice notes: loudness bars (0..100, usually 64) sent with the note.
@@ -196,6 +197,7 @@ pub fn meta(raw: &[u8], chat: &str, id: &str) -> Option<MediaMeta> {
             duration_secs: x.seconds.unwrap_or(0),
             size: x.file_length.unwrap_or(0),
             mime: x.mimetype.clone().unwrap_or_default(),
+            gif: m.video_message.as_option().is_some_and(|v| v.gif_playback.unwrap_or(false)),
             thumbnail: x.jpeg_thumbnail.clone().unwrap_or_default(),
             ..Default::default()
         });

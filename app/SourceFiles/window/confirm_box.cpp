@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/confirm_box.h"
 
+#include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
@@ -72,14 +73,8 @@ void ConfirmBox::resizeEvent(QResizeEvent *e) {
 
 void ConfirmBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(rect(), st::layerBg);
 	const auto panel = panelRect();
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::boxBg);
-		p.drawRoundedRect(panel, st::forwardRadius, st::forwardRadius);
-	}
+	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
 	const auto left = panel.x() + st::forwardPadding.left();
 	auto top = panel.y();
 	if (!_title.isEmpty()) {

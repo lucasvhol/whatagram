@@ -130,7 +130,58 @@ impl StoreKey {
     }
 }
 
-const SCHEMA_VERSION: i64 = 22;
+pub mod shared_category {
+    pub const PHOTOS: i64 = 0;
+    pub const VIDEOS: i64 = 1;
+    pub const GIFS: i64 = 2;
+    pub const FILES: i64 = 3;
+    pub const LINKS: i64 = 4;
+    pub const AUDIO: i64 = 5;
+    pub const VOICE: i64 = 6;
+    pub const POLLS: i64 = 7;
+    pub const COUNT: usize = 8;
+    pub const MEDIA: i64 = 8;
+    pub const FILES_AND_AUDIO: i64 = 9;
+
+    pub(super) fn buckets(category: i64) -> Vec<i64> {
+        match category {
+            MEDIA => vec![PHOTOS, VIDEOS, GIFS],
+            FILES_AND_AUDIO => vec![FILES, AUDIO],
+            _ => vec![category],
+        }
+    }
+}
+
+/// One indexed item inside a shared media category.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedMediaEntry {
+    pub id: String,
+    pub category: i64,
+    pub ts: i64,
+    pub seq: i64,
+}
+
+/// Keyset-paged shared media query result.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedMediaPage {
+    pub items: Vec<SharedMediaEntry>,
+    pub has_more: bool,
+    pub next_ts: i64,
+    pub next_seq: i64,
+}
+
+pub struct SharedMediaRow {
+    pub id: String,
+    pub anchor: Anchor,
+    pub kind: i64,
+    pub from_me: bool,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub text: Option<String>,
+    pub raw: Option<Vec<u8>>,
+}
+
+const SCHEMA_VERSION: i64 = 27;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -175,6 +226,8 @@ CREATE TABLE IF NOT EXISTS messages (
     reply_kind   INTEGER NOT NULL DEFAULT 0,  -- snapshot, used when the original is not stored
     reply_text   TEXT,
     forwarded    INTEGER NOT NULL DEFAULT 0,
+    revoked_by   TEXT,
+    send_ttl     INTEGER,
     expires_at   INTEGER,                     -- disappearing message: deleted after (unix s)
     played       INTEGER NOT NULL DEFAULT 1,  -- 0: a voice note we have not listened to (v9)
     album        TEXT,                        -- the album's parent message id (v10)
@@ -182,6 +235,12 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_expiry ON messages(expires_at) WHERE expires_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS album_headers (
+    chat TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, state INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat, id)
+);
+CREATE TABLE IF NOT EXISTS status_mutes (jid TEXT PRIMARY KEY, muted INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS status_audiences (id TEXT PRIMARY KEY, audience TEXT NOT NULL, expires_at INTEGER NOT NULL);
 
 -- One reaction per sender per message (WhatsApp's rule). Kept even when the
 -- message is not stored (yet): the row is shown once it arrives.
@@ -229,12 +288,44 @@ CREATE TABLE IF NOT EXISTS pictures (
     checked    INTEGER NOT NULL DEFAULT 0
 );
 
+-- Full-size profile pictures cached for instant lightbox display.
+CREATE TABLE IF NOT EXISTS full_pictures (
+    jid        TEXT PRIMARY KEY,
+    pic_id     TEXT NOT NULL DEFAULT '',
+    cache_name TEXT NOT NULL DEFAULT '',
+    checked    INTEGER NOT NULL DEFAULT 0
+);
+
 -- Messages deleted for me: history sync must not bring them back.
 CREATE TABLE IF NOT EXISTS deleted (
     chat TEXT NOT NULL,
     id   TEXT NOT NULL,
     PRIMARY KEY (chat, id)
 );
+CREATE TABLE IF NOT EXISTS shared_media_index (
+    chat     TEXT NOT NULL,
+    category INTEGER NOT NULL,
+    ts       INTEGER NOT NULL,
+    seq      INTEGER NOT NULL,
+    msg_id   TEXT NOT NULL,
+    PRIMARY KEY (chat, category, msg_id)
+);
+CREATE INDEX IF NOT EXISTS shared_media_cursor ON shared_media_index(chat, category, ts DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS shared_media_message ON shared_media_index(chat, msg_id);
+CREATE TABLE IF NOT EXISTS shared_media_counts (
+    chat TEXT NOT NULL,
+    category INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (chat, category)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS shared_media_count_insert AFTER INSERT ON shared_media_index BEGIN
+    INSERT INTO shared_media_counts (chat, category, count) VALUES (new.chat, new.category, 1)
+    ON CONFLICT (chat, category) DO UPDATE SET count = count + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS shared_media_count_delete AFTER DELETE ON shared_media_index BEGIN
+    UPDATE shared_media_counts SET count = count - 1 WHERE chat = old.chat AND category = old.category;
+    DELETE FROM shared_media_counts WHERE chat = old.chat AND category = old.category AND count = 0;
+END;
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, seq);
 -- Our messages not acked by the server yet (the outbox).
 CREATE INDEX IF NOT EXISTS messages_outbox ON messages(ts, seq) WHERE from_me = 1 AND status = 1;
@@ -277,12 +368,15 @@ CREATE TABLE IF NOT EXISTS actions (
 -- the media cache's name for it).
 -- Businesses' verified names (sent with their messages, or asked for):
 -- shown when the contact is not saved; `verified` for an official account.
--- An empty name: asked, not a business (not asked again for a week).
 CREATE TABLE IF NOT EXISTS business_names (
     jid      TEXT PRIMARY KEY,
     name     TEXT NOT NULL,
     verified INTEGER NOT NULL DEFAULT 0,
     ts       INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS business_checks (
+    jid        TEXT PRIMARY KEY,
+    checked_at INTEGER NOT NULL
 );
 -- Chats pinned on this computer only (past WhatsApp's 3 pins, not synced):
 -- shown after the phone's pins, newest pin first.
@@ -352,6 +446,7 @@ CREATE TABLE IF NOT EXISTS group_members (
     role   INTEGER NOT NULL DEFAULT 0,        -- 1 admin, 2 owner
     PRIMARY KEY (jid, member)
 );
+CREATE INDEX IF NOT EXISTS group_members_lid ON group_members(member) WHERE member LIKE '%@lid';
 
 -- Receipts per recipient for our messages (v14): message info.
 -- Our edits' own message ids -> the message they edit (zapfastX): people
@@ -394,10 +489,11 @@ CREATE TABLE IF NOT EXISTS pins (
 
 -- Unsent text per chat (v8), like tdesktop's cloud drafts but local.
 CREATE TABLE IF NOT EXISTS drafts (
-    chat     TEXT PRIMARY KEY,
-    text     TEXT NOT NULL,
-    reply_to TEXT,                            -- id of the message being answered
-    updated  INTEGER NOT NULL
+    chat               TEXT PRIMARY KEY,
+    text               TEXT NOT NULL,
+    reply_to           TEXT,                            -- id of the message being answered
+    suppressed_preview TEXT,                            -- normalized URL whose preview was dismissed
+    updated            INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS lids (
@@ -540,6 +636,8 @@ pub struct MessageRow {
     pub starred: bool,
     /// Deleted for everyone by its sender, kept here (zapfastX).
     pub deleted: bool,
+    pub revoked_by: Option<String>,
+    pub status_text_style: (u32, u32, i32),
     /// Locations and contacts: what the card shows.
     pub card: Option<content::Card>,
     /// Text messages: the link preview sent along.
@@ -736,12 +834,24 @@ impl Store {
     pub fn business_lookup_chats(&self, limit: i64) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT ch.id FROM chats ch
-             LEFT JOIN business_names bn ON bn.jid = ch.id
+             LEFT JOIN business_checks bc ON bc.jid = ch.id
              WHERE ch.kind = 0 AND (ch.id LIKE '%@s.whatsapp.net' OR ch.id LIKE '%@lid')
-               AND (bn.ts IS NULL OR bn.ts < ?2)
-             ORDER BY ch.last_ts DESC LIMIT ?1",
+               AND (bc.checked_at IS NULL OR bc.checked_at < ?2)
+             ORDER BY ch.last_ts DESC, ch.id LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit, now_secs() - 7 * 86400], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Top recent non-archived 1:1 chats for background presence subscription.
+    pub fn recent_user_chats(&self, limit: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM chats
+             WHERE kind = 0 AND archived = 0
+               AND (id LIKE '%@s.whatsapp.net' OR id LIKE '%@lid')
+             ORDER BY pinned DESC, last_ts DESC, id LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -815,7 +925,35 @@ impl Store {
             if (1..=21).contains(&version) {
                 conn.execute_batch("ALTER TABLE chats ADD COLUMN local_muted_until INTEGER NOT NULL DEFAULT 0;")?;
             }
+            if (1..=23).contains(&version) {
+                conn.execute_batch("ALTER TABLE messages ADD COLUMN revoked_by TEXT;
+                                    ALTER TABLE messages ADD COLUMN send_ttl INTEGER;")?;
+            }
+            let had_shared_counts: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'shared_media_counts')",
+                [],
+                |row| row.get(0),
+            )?;
             conn.execute_batch(SCHEMA)?;
+            if (1..=24).contains(&version) {
+                let has_suppressed: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('drafts') WHERE name = 'suppressed_preview')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if !has_suppressed {
+                    conn.execute_batch("ALTER TABLE drafts ADD COLUMN suppressed_preview TEXT;")?;
+                }
+            }
+            if version < 23 {
+                conn.execute_batch(
+                    "UPDATE chats SET kind = 4 WHERE id = 'status@broadcast';
+                     UPDATE messages SET expires_at = ts + 86400 WHERE chat = 'status@broadcast';
+                     INSERT OR IGNORE INTO album_headers(chat, id, payload)
+                         SELECT chat, target, payload FROM actions
+                         WHERE CASE WHEN json_valid(payload) THEN json_extract(payload, '$.op') = 'send_album_header' END;",
+                )?;
+            }
             if (1..=2).contains(&version) {
                 // v3: edits parked by v2's history sync were usually the only
                 // copy of an edited message; turn them into stub messages.
@@ -840,6 +978,23 @@ impl Store {
             if (1..=4).contains(&version) {
                 // v5: index the messages already stored.
                 conn.execute_batch("INSERT INTO messages_fts (messages_fts) VALUES ('rebuild');")?;
+            }
+            if (1..=25).contains(&version) {
+                rebuild_shared_media_index(&conn)?;
+            }
+            if version == 26 || (version >= 26 && !had_shared_counts) {
+                conn.execute_batch(
+                    "DROP INDEX IF EXISTS shared_media_chrono;
+                     DELETE FROM shared_media_index AS s
+                        WHERE NOT EXISTS (SELECT 1 FROM messages m
+                            WHERE m.seq = s.seq AND m.chat = s.chat AND m.stub = 0 AND m.revoked = 0);"
+                )?;
+                if !had_shared_counts {
+                    conn.execute_batch(
+                        "INSERT INTO shared_media_counts (chat, category, count)
+                         SELECT chat, category, count(*) FROM shared_media_index GROUP BY chat, category;",
+                    )?;
+                }
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
@@ -1000,6 +1155,18 @@ impl Store {
             .optional()?)
     }
 
+    /// (pic_id, cache_name, checked) of a jid's full-size profile picture.
+    pub fn full_picture(&self, jid: &str) -> Result<Option<(String, String, i64)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT pic_id, cache_name, checked FROM full_pictures WHERE jid = ?1",
+                [jid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
     /// What commands need about a stored message (to quote, edit, react…).
     pub fn message_info(&self, chat: &str, id: &str) -> Result<Option<MessageInfo>> {
         Ok(self
@@ -1022,6 +1189,26 @@ impl Store {
             .optional()?)
     }
 
+    pub fn is_unsent_media(&self, chat: &str, id: &str) -> Result<bool> {
+        let status: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT status FROM messages WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND kind IN (?3, ?4, ?5, ?6, ?7)",
+                params![
+                    chat,
+                    id,
+                    content::kind::IMAGE,
+                    content::kind::VIDEO,
+                    content::kind::VOICE,
+                    content::kind::AUDIO,
+                    content::kind::DOCUMENT,
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(matches!(status, Some(status::PENDING | status::FAILED)))
+    }
+
     /// The oldest stored message of a chat, to ask the phone for what precedes it.
     pub fn oldest_message(&self, chat: &str) -> Result<Option<(String, bool, i64)>> {
         Ok(self
@@ -1035,6 +1222,35 @@ impl Store {
     }
 
     /// Our messages not acked by the server yet, oldest first.
+    pub fn media_to_keep(&self) -> Result<std::collections::HashSet<String>> {
+        media_to_keep(&self.conn)
+    }
+
+    pub fn send_ttl(&self, chat: &str, id: &str) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT send_ttl FROM messages WHERE chat = ?1 AND id = ?2",
+            params![chat, id], |r| r.get(0)).optional()?.flatten())
+    }
+
+    pub fn album_header_pending(&self, chat: &str, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages m JOIN album_headers h ON h.id = m.album
+             WHERE m.chat = ?1 AND m.id = ?2 AND h.state != 1)",
+            params![chat, id], |r| r.get(0),
+        )?)
+    }
+
+    pub fn saved_contact_jids(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT jid FROM contacts WHERE full_name IS NOT NULL AND full_name != ''")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn status_audience(&self, id: &str, now: i64) -> Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT audience FROM status_audiences WHERE id = ?1 AND expires_at > ?2",
+            params![id, now], |r| r.get(0),
+        ).optional()?)
+    }
+
     /// The oldest queued user action.
     pub fn next_action(&self) -> Result<Option<ActionRow>> {
         Ok(self
@@ -1208,9 +1424,21 @@ impl Batch<'_> {
         Ok(())
     }
 
+    pub fn set_full_picture(&self, jid: &str, pic_id: &str, cache_name: &str, checked: i64) -> Result<()> {
+        self.tx
+            .prepare_cached(
+                "INSERT INTO full_pictures (jid, pic_id, cache_name, checked) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(jid) DO UPDATE SET pic_id = excluded.pic_id,
+                    cache_name = excluded.cache_name, checked = excluded.checked",
+            )?
+            .execute(params![jid, pic_id, cache_name, checked])?;
+        Ok(())
+    }
+
     /// Marks a picture stale (the contact changed it).
     pub fn expire_picture(&self, jid: &str) -> Result<()> {
         self.tx.prepare_cached("UPDATE pictures SET checked = 0 WHERE jid = ?1")?.execute([jid])?;
+        self.tx.prepare_cached("UPDATE full_pictures SET checked = 0 WHERE jid = ?1")?.execute([jid])?;
         Ok(())
     }
 
@@ -1222,10 +1450,30 @@ impl Batch<'_> {
                 name = coalesce(?2, business_names.name),
                 verified = coalesce(?3, business_names.verified),
                 ts = ?4
-             WHERE business_names.name != ?2 OR business_names.verified != ?3 OR business_names.ts < ?4 - 86400",
+             WHERE business_names.name IS NOT coalesce(?2, business_names.name)
+                OR business_names.verified IS NOT coalesce(?3, business_names.verified)
+                OR business_names.ts < ?4 - 86400",
             params![jid, name, verified, now_secs()],
         )?;
         Ok(n > 0)
+    }
+
+    pub fn set_business_checked(&self, jid: &str) -> Result<()> {
+        self.tx.prepare_cached(
+            "INSERT INTO business_checks (jid, checked_at) VALUES (?1, ?2)
+             ON CONFLICT(jid) DO UPDATE SET checked_at = excluded.checked_at",
+        )?.execute(params![jid, now_secs()])?;
+        Ok(())
+    }
+
+    /// Re-queues chats that have not yet resolved to a verified business badge.
+    pub fn reset_unverified_business_checks(&self) -> Result<()> {
+        self.tx.execute(
+            "DELETE FROM business_checks
+             WHERE jid NOT IN (SELECT jid FROM business_names WHERE verified = 1)",
+            [],
+        )?;
+        Ok(())
     }
 
     /// Pin (or unpin) a chat on this computer only.
@@ -1282,6 +1530,7 @@ impl Batch<'_> {
             .prepare_cached("INSERT OR IGNORE INTO deleted (chat, id) SELECT chat, id FROM messages WHERE chat = ?1")?
             .execute([id])?;
         for sql in [
+            "DELETE FROM shared_media_index WHERE chat = ?1",
             "DELETE FROM messages WHERE chat = ?1",
             "DELETE FROM reactions WHERE chat = ?1",
             "DELETE FROM pending_ops WHERE chat = ?1",
@@ -1516,6 +1765,7 @@ impl Batch<'_> {
             .execute([id])?;
         let n = self.tx.prepare(&format!("DELETE FROM messages WHERE chat = ?1{keep}"))?.execute([id])?;
         for sql in [
+            "DELETE FROM shared_media_index WHERE chat = ?1 AND msg_id NOT IN (SELECT id FROM messages WHERE chat = ?1)",
             "DELETE FROM reactions WHERE chat = ?1 AND msg_id NOT IN (SELECT id FROM messages WHERE chat = ?1)",
             "DELETE FROM pins WHERE chat = ?1",
             "UPDATE chats SET unread = 0, marked_unread = 0 WHERE id = ?1",
@@ -1628,6 +1878,7 @@ impl Batch<'_> {
         if existing.is_none() {
             self.apply_pending(m.chat, m.id)?;
         }
+        sync_shared_media_row(self.tx, m.chat, m.id)?;
         Ok((seq, existing.is_none()))
     }
 
@@ -1693,6 +1944,7 @@ impl Batch<'_> {
             .execute(params![chat, edit_ts])?;
         // A newer edit or a revoke may already be waiting for this id.
         self.apply_pending(chat, id)?;
+        sync_shared_media_row(self.tx, chat, id)?;
         Ok(true)
     }
 
@@ -1734,7 +1986,15 @@ impl Batch<'_> {
     /// history sync or re-delivery does not bring it back.
     /// Saves (or, when empty, removes) the chat's unsent text; true if it
     /// changed.
-    pub fn set_draft(&self, chat: &str, text: &str, reply_to: Option<&str>, now: i64) -> Result<bool> {
+    pub fn set_draft(
+        &self,
+        chat: &str,
+        text: &str,
+        reply_to: Option<&str>,
+        suppressed_preview: Option<&str>,
+        now: i64,
+    ) -> Result<bool> {
+        let suppressed = suppressed_preview.filter(|s| !s.trim().is_empty());
         if text.trim().is_empty() && reply_to.is_none() {
             let n = self.tx.prepare_cached("DELETE FROM drafts WHERE chat = ?1")?.execute([chat])?;
             return Ok(n > 0);
@@ -1742,12 +2002,14 @@ impl Batch<'_> {
         let n = self
             .tx
             .prepare_cached(
-                "INSERT INTO drafts (chat, text, reply_to, updated) VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO drafts (chat, text, reply_to, suppressed_preview, updated) VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(chat) DO UPDATE SET text = excluded.text, reply_to = excluded.reply_to,
-                    updated = excluded.updated
-                 WHERE drafts.text IS NOT excluded.text OR drafts.reply_to IS NOT excluded.reply_to",
+                    suppressed_preview = excluded.suppressed_preview, updated = excluded.updated
+                 WHERE drafts.text IS NOT excluded.text
+                    OR drafts.reply_to IS NOT excluded.reply_to
+                    OR drafts.suppressed_preview IS NOT excluded.suppressed_preview",
             )?
-            .execute(params![chat, text, reply_to, now])?;
+            .execute(params![chat, text, reply_to, suppressed, now])?;
         Ok(n > 0)
     }
 
@@ -1758,6 +2020,23 @@ impl Batch<'_> {
             .prepare_cached("UPDATE chats SET ephemeral = ?2 WHERE id = ?1 AND ephemeral != ?2")?
             .execute(params![chat, secs])?;
         Ok(n > 0)
+    }
+
+    pub fn record_send_ttl(&self, chat: &str, id: &str, ttl: i64, now: i64) -> Result<()> {
+        self.tx.execute(
+            "UPDATE messages SET send_ttl = ?3, expires_at = CASE WHEN ?3 > 0 THEN coalesce(expires_at, ?4 + ?3) END
+             WHERE chat = ?1 AND id = ?2 AND send_ttl IS NULL",
+            params![chat, id, ttl, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn cancel_failed(&self, chat: &str, id: &str) -> Result<bool> {
+        let failed = self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND status = -1)",
+            params![chat, id], |r| r.get::<_, bool>(0),
+        )?;
+        if failed { self.delete_for_me(chat, id) } else { Ok(false) }
     }
 
     /// A disappearing message: deleted locally after `expires_at`.
@@ -1771,6 +2050,7 @@ impl Batch<'_> {
     /// Deletes disappearing messages whose time is up (as WhatsApp does on
     /// every device); returns (chat, id) of each.
     pub fn purge_expired(&self, now: i64) -> Result<Vec<(String, String)>> {
+        self.tx.execute("DELETE FROM status_audiences WHERE expires_at <= ?1", [now])?;
         let expired: Vec<(String, String)> = self
             .tx
             .prepare_cached("SELECT chat, id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?1")?
@@ -1786,6 +2066,7 @@ impl Batch<'_> {
         self.tx
             .prepare_cached("INSERT INTO deleted (chat, id) VALUES (?1, ?2) ON CONFLICT DO NOTHING")?
             .execute(params![chat, id])?;
+        self.tx.prepare_cached("DELETE FROM shared_media_index WHERE chat = ?1 AND msg_id = ?2")?.execute(params![chat, id])?;
         self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1 AND target = ?2")?.execute(params![chat, id])?;
         self.tx.prepare_cached("DELETE FROM reactions WHERE chat = ?1 AND msg_id = ?2")?.execute(params![chat, id])?;
         let n = self
@@ -1954,6 +2235,51 @@ impl Batch<'_> {
         Ok(n > 0)
     }
 
+    pub fn enqueue_album_header(&self, chat: &str, id: &str, payload: &str, now: i64) -> Result<()> {
+        self.tx.execute("INSERT INTO album_headers(chat, id, payload) VALUES (?1, ?2, ?3)", params![chat, id, payload])?;
+        self.enqueue_action(chat, id, payload, now)?;
+        Ok(())
+    }
+
+    pub fn finish_album_header(&self, chat: &str, id: &str, accepted: bool) -> Result<Vec<String>> {
+        if accepted {
+            self.tx.execute("DELETE FROM album_headers WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+            return Ok(Vec::new());
+        }
+        self.tx.execute("UPDATE album_headers SET state = -1 WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+        let mut stmt = self.tx.prepare(
+            "UPDATE messages SET status = -1 WHERE album = ?1 AND from_me = 1 AND status = 1 RETURNING id",
+        )?;
+        let ids = stmt.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    pub fn retry_album_header(&self, chat: &str, member: &str, now: i64) -> Result<()> {
+        let header: Option<(String, String, String)> = self.tx.query_row(
+            "SELECT h.chat, h.id, h.payload FROM messages m JOIN album_headers h ON h.id = m.album
+             WHERE m.chat = ?1 AND m.id = ?2 AND h.state = -1",
+            params![chat, member], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        if let Some((chat, id, payload)) = header {
+            self.tx.execute("UPDATE album_headers SET state = 0 WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+            self.enqueue_action(&chat, &id, &payload, now)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_status_mute(&self, jid: &str, muted: bool) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO status_mutes(jid, muted) VALUES (?1, ?2) ON CONFLICT(jid) DO UPDATE SET muted = excluded.muted",
+            params![jid, muted],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_status_audience(&self, id: &str, audience: &str, expires_at: i64) -> Result<()> {
+        self.tx.execute("INSERT OR REPLACE INTO status_audiences VALUES (?1, ?2, ?3)", params![id, audience, expires_at])?;
+        Ok(())
+    }
+
     /// Queues a user action for the server; returns its sequence number.
     pub fn enqueue_action(&self, chat: &str, target: &str, payload: &str, now: i64) -> Result<i64> {
         self.tx
@@ -2026,6 +2352,9 @@ impl Batch<'_> {
         if n == 0 && !self.message_exists(chat, id)? {
             self.defer(chat, id, pending_op::EDIT, author, Some(text), edit_ts, 0)?;
         }
+        if n > 0 {
+            sync_shared_media_row(self.tx, chat, id)?;
+        }
         Ok(n > 0)
     }
 
@@ -2046,11 +2375,15 @@ impl Batch<'_> {
             let kept = self
                 .tx
                 .prepare_cached(
-                    "UPDATE messages SET revoked = 2
-                     WHERE chat = ?1 AND id = ?2 AND (?4 OR sender = ?3) AND revoked = 0 AND from_me = 0",
+                    "UPDATE messages SET revoked = 2, revoked_by = ?3
+                     WHERE chat = ?1 AND id = ?2 AND (?4 OR sender = ?3) AND revoked = 0 AND from_me = 0
+                         AND ?3 NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))",
                 )?
                 .execute(params![chat, id, author, any_author])?;
             if kept > 0 {
+                self.tx
+                    .prepare_cached("DELETE FROM shared_media_index WHERE chat = ?1 AND msg_id = ?2")?
+                    .execute(params![chat, id])?;
                 return Ok(true);
             }
         }
@@ -2063,6 +2396,11 @@ impl Batch<'_> {
             .execute(params![chat, id, author, any_author, content::kind::REVOKED])?;
         if n == 0 && !self.message_exists(chat, id)? {
             self.defer(chat, id, pending_op::REVOKE, author, None, any_author as i64, 0)?;
+        }
+        if n > 0 {
+            self.tx
+                .prepare_cached("DELETE FROM shared_media_index WHERE chat = ?1 AND msg_id = ?2")?
+                .execute(params![chat, id])?;
         }
         Ok(n > 0)
     }
@@ -2106,15 +2444,41 @@ impl Batch<'_> {
                 .prepare_cached("UPDATE OR IGNORE pending_ops SET chat = ?2 WHERE chat = ?1")?
                 .execute(params![from, to])?;
             self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1")?.execute([&from])?;
-            for table in ["reactions", "deleted"] {
+            for table in ["reactions", "deleted", "receipts"] {
                 self.tx
                     .prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
                     .execute(params![from, to])?;
                 self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
             }
+            // Only bring over index entries for messages that survived the merge.
+            // A conflicting id already has the destination row's own category entries.
+            self.tx.prepare_cached(
+                "INSERT INTO shared_media_index (chat, category, ts, seq, msg_id)
+                 SELECT ?2, s.category, s.ts, s.seq, s.msg_id
+                 FROM shared_media_index s JOIN messages m ON m.seq = s.seq AND m.chat = ?2
+                 WHERE s.chat = ?1",
+            )?.execute(params![from, to])?;
+            self.tx.prepare_cached("DELETE FROM shared_media_index WHERE chat = ?1")?.execute([&from])?;
+            self.tx.prepare_cached("UPDATE OR IGNORE poll_votes SET chat = ?2 WHERE chat = ?1")?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached("DELETE FROM poll_votes WHERE chat = ?1")?.execute([&from])?;
         }
         // `LIKE '%@lid'` matches the partial indexes, so these stay cheap
         // when history sync delivers thousands of mappings.
+        self.tx
+            .prepare_cached("UPDATE OR IGNORE group_members SET member = ?2 WHERE member = ?1 AND member LIKE '%@lid'")?
+            .execute(params![from, to])?;
+        self.tx
+            .prepare_cached("DELETE FROM group_members WHERE member = ?1 AND member LIKE '%@lid'")?
+            .execute([&from])?;
+        self.tx
+            .prepare_cached("UPDATE OR IGNORE receipts SET participant = ?2 WHERE participant = ?1")?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM receipts WHERE participant = ?1")?.execute([&from])?;
+        self.tx
+            .prepare_cached("UPDATE OR IGNORE poll_votes SET voter = ?2 WHERE voter = ?1")?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM poll_votes WHERE voter = ?1")?.execute([&from])?;
         self.tx
             .prepare_cached("UPDATE OR IGNORE reactions SET sender = ?2 WHERE sender = ?1 AND sender LIKE '%@lid'")?
             .execute(params![from, to])?;
@@ -2139,6 +2503,8 @@ impl Batch<'_> {
             )?
             .execute(params![from, to])?;
         self.tx.prepare_cached("DELETE FROM contacts WHERE jid = ?1")?.execute([&from])?;
+        self.tx.prepare_cached("UPDATE OR IGNORE status_mutes SET jid = ?2 WHERE jid = ?1")?.execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM status_mutes WHERE jid = ?1")?.execute([&from])?;
         self.tx.prepare_cached(
             "INSERT INTO business_names (jid, name, verified, ts)
              SELECT ?2, name, verified, ts FROM business_names WHERE jid = ?1
@@ -2148,6 +2514,13 @@ impl Batch<'_> {
                 ts = max(business_names.ts, excluded.ts)",
         )?.execute(params![from, to])?;
         self.tx.prepare_cached("DELETE FROM business_names WHERE jid = ?1")?.execute([&from])?;
+        self.tx.execute(
+            "INSERT INTO business_checks (jid, checked_at)
+             SELECT ?2, checked_at FROM business_checks WHERE jid = ?1
+             ON CONFLICT(jid) DO UPDATE SET checked_at = max(business_checks.checked_at, excluded.checked_at)",
+            params![&from, &to],
+        )?;
+        self.tx.prepare_cached("DELETE FROM business_checks WHERE jid = ?1")?.execute([&from])?;
         Ok(had_chat)
     }
 }
@@ -2192,13 +2565,15 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
      coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
-     CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2";
+     CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2, \
+     CASE WHEN m.revoked = 2 THEN coalesce(rv.full_name, rv.push_name, m.revoked_by) END";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
 const MESSAGE_FROM: &str = "FROM messages m LEFT JOIN contacts c ON c.jid = m.sender \
      LEFT JOIN messages q ON q.chat = m.chat AND q.id = m.reply_id \
-     LEFT JOIN contacts rc ON rc.jid = coalesce(q.sender, m.reply_sender)";
+     LEFT JOIN contacts rc ON rc.jid = coalesce(q.sender, m.reply_sender) \
+     LEFT JOIN contacts rv ON rv.jid = m.revoked_by";
 
 fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
     let reply_id: Option<String> = r.get(12)?;
@@ -2265,40 +2640,124 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         album: r.get(20)?,
         starred: r.get(21)?,
         deleted: r.get(22)?,
+        revoked_by: r.get(23)?,
+        status_text_style: if r.get::<_, String>(1)? == STATUS_CHAT && r.get::<_, i64>(7)? == content::kind::TEXT {
+            r.get::<_, Option<Vec<u8>>>(18)?.as_deref().map(content::status_text_style).unwrap_or_default()
+        } else {
+            (0, 0, 0)
+        },
     })
 }
 
-/// SQL for a shared media category and its two kind parameters (?2, ?3).
-fn shared_filter(category: usize) -> (&'static str, (i64, i64)) {
-    use content::kind;
-    match category {
-        0 => ("kind IN (?2, ?3) AND raw IS NOT NULL", (kind::IMAGE, kind::VIDEO)),
-        1 => ("kind IN (?2, ?3)", (kind::DOCUMENT, kind::AUDIO)),
-        2 => (
-            "kind = ?2 AND ?3 = ?3 AND (text LIKE '%http://%' OR text LIKE '%https://%' OR text LIKE '%www.%')",
-            (kind::TEXT, 0),
-        ),
-        _ => ("kind = ?2 AND ?3 = ?3", (kind::VOICE, 0)),
+fn message_shared_categories(kind: i64, text: Option<&str>, raw: Option<&[u8]>) -> Vec<i64> {
+    let mut cats = Vec::with_capacity(2);
+    match kind {
+        content::kind::IMAGE if raw.is_some() => cats.push(shared_category::PHOTOS),
+        content::kind::VIDEO if raw.is_some() => {
+            let is_gif = raw
+                .and_then(|bytes| crate::media::meta(bytes, "", ""))
+                .is_some_and(|m| m.gif);
+            cats.push(if is_gif { shared_category::GIFS } else { shared_category::VIDEOS });
+        }
+        content::kind::DOCUMENT => cats.push(shared_category::FILES),
+        content::kind::AUDIO => cats.push(shared_category::AUDIO),
+        content::kind::VOICE => cats.push(shared_category::VOICE),
+        content::kind::POLL => cats.push(shared_category::POLLS),
+        _ => {}
     }
+    if content::contains_link(text) {
+        cats.push(shared_category::LINKS);
+    }
+    cats
+}
+
+fn sync_shared_media_row(conn: &Connection, chat: &str, msg_id: &str) -> Result<()> {
+    conn.prepare_cached("DELETE FROM shared_media_index WHERE chat = ?1 AND msg_id = ?2")?
+        .execute(params![chat, msg_id])?;
+    let row: Option<(i64, i64, i64, Option<String>, Option<Vec<u8>>, i64)> = conn
+        .prepare_cached(
+            "SELECT seq, ts, kind, text, raw, revoked FROM messages WHERE chat = ?1 AND id = ?2 AND stub = 0",
+        )?
+        .query_row(params![chat, msg_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })
+        .optional()?;
+    if let Some((seq, ts, kind, text, raw, revoked)) = row
+        && revoked == 0
+    {
+        let mut ins = conn.prepare_cached(
+            "INSERT INTO shared_media_index (chat, category, ts, seq, msg_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for category in message_shared_categories(kind, text.as_deref(), raw.as_deref()) {
+            ins.execute(params![chat, category, ts, seq, msg_id])?;
+        }
+    }
+    Ok(())
+}
+
+fn rebuild_shared_media_index(conn: &Connection) -> Result<()> {
+    conn.execute_batch("DELETE FROM shared_media_index; DELETE FROM shared_media_counts;")?;
+    let mut stmt = conn.prepare(
+        "SELECT chat, id, seq, ts, kind, text, raw FROM messages WHERE revoked = 0 AND stub = 0",
+    )?;
+    let mut ins = conn.prepare(
+        "INSERT INTO shared_media_index (chat, category, ts, seq, msg_id)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<Vec<u8>>>(6)?,
+        ))
+    })?;
+    for row in rows {
+        let (chat, id, seq, ts, kind, text, raw) = row?;
+        for category in message_shared_categories(kind, text.as_deref(), raw.as_deref()) {
+            ins.execute(params![chat, category, ts, seq, id])?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedMediaMonth {
+    pub year: i32,
+    pub month: u32,
+    pub count: i64,
+    pub anchor_ts: i64,
+    pub anchor_seq: i64,
+}
+
+fn media_to_keep(conn: &Connection) -> Result<std::collections::HashSet<String>> {
+    let mut keep = std::collections::HashSet::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT chat, id, raw FROM messages WHERE (revoked = 2 OR status IN (?1, ?2)) AND raw IS NOT NULL",
+    )?;
+    let rows = stmt.query_map(params![status::PENDING, status::FAILED], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?))
+    })?;
+    for row in rows {
+        let (chat, id, raw) = row?;
+        if let Some(meta) = crate::media::meta(&raw, &chat, &id) {
+            keep.insert(meta.cache_name);
+        }
+    }
+    let mut stmt = conn.prepare_cached("SELECT hash FROM favorite_stickers")?;
+    for hash in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        keep.insert(hash?);
+    }
+    Ok(keep)
 }
 
 impl Reader {
-    /// Media a cleanup must keep: of messages kept after their deletion
-    /// (zapfastX keeps them always), and favorite stickers.
     pub fn media_to_keep(&self) -> Result<std::collections::HashSet<String>> {
-        let mut keep = std::collections::HashSet::new();
-        let mut stmt = self.conn.prepare_cached("SELECT chat, id, raw FROM messages WHERE revoked = 2 AND raw IS NOT NULL")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))?;
-        for row in rows {
-            let (chat, id, raw) = row?;
-            if let Some(meta) = crate::media::meta(&raw, &chat, &id) {
-                keep.insert(meta.cache_name);
-            }
-        }
-        for (hash, _, _) in self.favorite_stickers()? {
-            keep.insert(hash);
-        }
-        Ok(keep)
+        media_to_keep(&self.conn)
     }
 
     /// A chat's queued messages, soonest first.
@@ -2400,29 +2859,312 @@ impl Reader {
             .optional()?)
     }
 
-    /// Shared media counts: [photos and videos, files, links, voice].
-    pub fn shared_counts(&self, chat: &str) -> Result<[i64; 4]> {
-        let mut out = [0i64; 4];
-        for (i, slot) in out.iter_mut().enumerate() {
-            let (sql, args) = shared_filter(i);
-            *slot = self.conn.query_row(
-                &format!("SELECT count(*) FROM messages WHERE chat = ?1 AND revoked = 0 AND {sql}"),
-                params![chat, args.0, args.1],
-                |r| r.get(0),
-            )?;
+    /// Shared category counts:
+    /// `[photos, videos, gifs, files, links, audio, voice, polls]`.
+    pub fn shared_category_counts(&self, chat: &str) -> Result<[i64; shared_category::COUNT]> {
+        let mut out = [0i64; shared_category::COUNT];
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT category, count FROM shared_media_counts WHERE chat = ?1
+             UNION ALL
+             SELECT s.category, -count(*)
+               FROM messages m INDEXED BY messages_expiry
+               CROSS JOIN shared_media_index s ON s.chat = m.chat AND s.msg_id = m.id
+               WHERE m.expires_at <= unixepoch() AND m.chat = ?1 GROUP BY s.category",
+        )?;
+        let rows = stmt.query_map([chat], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (cat, count) = row?;
+            if let Ok(idx) = usize::try_from(cat)
+                && idx < shared_category::COUNT
+            {
+                out[idx] += count;
+            }
         }
         Ok(out)
     }
 
-    /// Ids of a shared media category (see `shared_counts`), newest first.
-    pub fn shared_media(&self, chat: &str, category: usize, offset: i64, limit: i64) -> Result<Vec<String>> {
-        let (sql, args) = shared_filter(category.min(3));
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT id FROM messages WHERE chat = ?1 AND revoked = 0 AND {sql}
-             ORDER BY ts DESC, seq DESC LIMIT ?4 OFFSET ?5"
-        ))?;
-        let rows = stmt.query_map(params![chat, args.0, args.1, limit, offset], |r| r.get(0))?;
+    /// Legacy 4-bucket shared counts: `[photos+videos+gifs, files+audio, links, voice]`.
+    pub fn shared_counts(&self, chat: &str) -> Result<[i64; 4]> {
+        let c = self.shared_category_counts(chat)?;
+        Ok([
+            c[shared_category::PHOTOS as usize]
+                + c[shared_category::VIDEOS as usize]
+                + c[shared_category::GIFS as usize],
+            c[shared_category::FILES as usize] + c[shared_category::AUDIO as usize],
+            c[shared_category::LINKS as usize],
+            c[shared_category::VOICE as usize],
+        ])
+    }
+
+    /// Keyset-cursor paged items of a shared category or a combined view.
+    /// When `newest_first` is true, returns `(ts, seq) < cursor` ordered newest-first;
+    /// when false, returns `(ts, seq) > cursor` ordered oldest-first.
+    pub fn shared_media_page(
+        &self,
+        chat: &str,
+        category: i64,
+        cursor: Option<Anchor>,
+        limit: i64,
+        newest_first: bool,
+        query: Option<&str>,
+    ) -> Result<SharedMediaPage> {
+        let limit = limit.clamp(1, 500);
+        let buckets = shared_category::buckets(category);
+        if buckets.len() > 1 {
+            let mut rows = Vec::new();
+            let mut has_more = false;
+            for bucket in buckets {
+                let page = self.shared_media_page(chat, bucket, cursor, limit, newest_first, query)?;
+                has_more |= page.has_more;
+                rows.extend(page.items);
+            }
+            rows.sort_unstable_by_key(|entry| (entry.ts, entry.seq));
+            if newest_first {
+                rows.reverse();
+            }
+            has_more |= rows.len() > limit as usize;
+            rows.truncate(limit as usize);
+            let (next_ts, next_seq) = rows.last().map(|e| (e.ts, e.seq)).unwrap_or_default();
+            return Ok(SharedMediaPage { items: rows, has_more, next_ts, next_seq });
+        }
+        let q = query.map(str::trim).filter(|s| !s.is_empty());
+        let like = q.map(|s| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+        let mut items = Vec::new();
+        let (cmp, order) = if newest_first {
+            ("(s.ts, s.seq) < (?3, ?4)", "DESC")
+        } else {
+            ("(s.ts, s.seq) > (?3, ?4)", "ASC")
+        };
+        let eligible = "s.seq NOT IN (SELECT seq FROM messages WHERE expires_at <= unixepoch())";
+        let search = if matches!(category, shared_category::FILES | shared_category::AUDIO) {
+            "coalesce(m.text, '') LIKE {param} ESCAPE '\\'
+             OR shared_filename(m.raw) LIKE {param} ESCAPE '\\'"
+        } else {
+            "coalesce(m.text, '') LIKE {param} ESCAPE '\\'"
+        };
+        let query_sql = match (&like, cursor) {
+            (Some(_), Some(_)) => format!(
+                "SELECT s.msg_id, s.category, s.ts, s.seq
+                 FROM shared_media_index s
+                 JOIN messages m ON m.chat = s.chat AND m.id = s.msg_id
+                 WHERE s.chat = ?1 AND s.category = ?2 AND {cmp}
+                   AND {eligible} AND ({})
+                 ORDER BY s.ts {order}, s.seq {order} LIMIT ?5",
+                search.replace("{param}", "?6")
+            ),
+            (Some(_), None) => format!(
+                "SELECT s.msg_id, s.category, s.ts, s.seq
+                 FROM shared_media_index s
+                 JOIN messages m ON m.chat = s.chat AND m.id = s.msg_id
+                 WHERE s.chat = ?1 AND s.category = ?2
+                   AND {eligible} AND ({})
+                 ORDER BY s.ts {order}, s.seq {order} LIMIT ?3",
+                search.replace("{param}", "?4")
+            ),
+            (None, Some(_)) => format!(
+                "SELECT s.msg_id, s.category, s.ts, s.seq
+                 FROM shared_media_index s
+                 WHERE s.chat = ?1 AND s.category = ?2 AND {cmp} AND {eligible}
+                 ORDER BY s.ts {order}, s.seq {order} LIMIT ?5"
+            ),
+            (None, None) => format!(
+                "SELECT s.msg_id, s.category, s.ts, s.seq
+                 FROM shared_media_index s
+                 WHERE s.chat = ?1 AND s.category = ?2 AND {eligible}
+                 ORDER BY s.ts {order}, s.seq {order} LIMIT ?3"
+            ),
+        };
+        let mut stmt = self.conn.prepare_cached(&query_sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| {
+            Ok(SharedMediaEntry {
+                id: r.get(0)?,
+                category: r.get(1)?,
+                ts: r.get(2)?,
+                seq: r.get(3)?,
+            })
+        };
+        let rows: Vec<SharedMediaEntry> = match (&like, cursor) {
+            (Some(pattern), Some(a)) => stmt
+                .query_map(params![chat, category, a.ts, a.seq, limit + 1, pattern], map_row)?
+                .collect::<rusqlite::Result<_>>()?,
+            (Some(pattern), None) => stmt
+                .query_map(params![chat, category, limit + 1, pattern], map_row)?
+                .collect::<rusqlite::Result<_>>()?,
+            (None, Some(a)) => stmt
+                .query_map(params![chat, category, a.ts, a.seq, limit + 1], map_row)?
+                .collect::<rusqlite::Result<_>>()?,
+            (None, None) => stmt
+                .query_map(params![chat, category, limit + 1], map_row)?
+                .collect::<rusqlite::Result<_>>()?,
+        };
+        let has_more = rows.len() as i64 > limit;
+        for row in rows.into_iter().take(limit as usize) {
+            items.push(row);
+        }
+        let (next_ts, next_seq) = items.last().map(|e| (e.ts, e.seq)).unwrap_or((0, 0));
+        Ok(SharedMediaPage { items, has_more, next_ts, next_seq })
+    }
+
+    /// Fetch gallery data without loading replies, reactions, votes or cards.
+    pub fn shared_media_rows(&self, chat: &str, category: i64, ids: &[String]) -> Result<Vec<SharedMediaRow>> {
+        let buckets = shared_category::buckets(category);
+        let a = buckets[0];
+        let b = *buckets.get(1).unwrap_or(&a);
+        let c = *buckets.get(2).unwrap_or(&a);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id, m.ts, m.seq, m.kind, m.from_me, m.sender,
+                    coalesce(c.full_name, c.push_name), m.text, m.raw
+             FROM messages m LEFT JOIN contacts c ON c.jid = m.sender
+             WHERE m.chat = ?1 AND m.id = ?2
+               AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
+               AND EXISTS (SELECT 1 FROM shared_media_index s
+                           WHERE s.chat = m.chat AND s.msg_id = m.id AND s.category IN (?3, ?4, ?5))",
+        )?;
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(row) = stmt.query_row(params![chat, id, a, b, c], |r| {
+                Ok(SharedMediaRow {
+                    id: r.get(0)?,
+                    anchor: Anchor { ts: r.get(1)?, seq: r.get(2)? },
+                    kind: r.get(3)?,
+                    from_me: r.get(4)?,
+                    sender: r.get(5)?,
+                    sender_name: r.get(6)?,
+                    text: r.get(7)?,
+                    raw: r.get(8)?,
+                })
+            }).optional()? {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Chronological Year/Month summary buckets for jump-to-date in `category` (newest month first).
+    pub fn shared_media_months(&self, chat: &str, category: i64) -> Result<Vec<SharedMediaMonth>> {
+        let buckets = shared_category::buckets(category);
+        let first = buckets[0];
+        let mut stmt = self.conn.prepare_cached(
+            "WITH dated AS (
+                SELECT cast(strftime('%Y', ts, 'unixepoch') AS INTEGER) AS year,
+                       cast(strftime('%m', ts, 'unixepoch') AS INTEGER) AS month, ts, seq
+                FROM shared_media_index WHERE chat = ?1 AND category IN (?2, ?3, ?4)
+                  AND seq NOT IN (SELECT seq FROM messages WHERE expires_at <= unixepoch())
+             ), ranked AS (
+                SELECT year, month, ts, seq,
+                       count(*) OVER (PARTITION BY year, month) AS total,
+                       row_number() OVER (PARTITION BY year, month ORDER BY ts DESC, seq DESC) AS rank
+                FROM dated WHERE year IS NOT NULL AND month IS NOT NULL
+             )
+             SELECT year, month, total, ts, seq FROM ranked WHERE rank = 1
+             ORDER BY year DESC, month DESC",
+        )?;
+        let rows = stmt.query_map(params![chat, first, *buckets.get(1).unwrap_or(&first), *buckets.get(2).unwrap_or(&first)], |r| {
+            Ok(SharedMediaMonth {
+                year: r.get(0)?,
+                month: r.get::<_, i64>(1)?.max(1) as u32,
+                count: r.get(2)?,
+                anchor_ts: r.get(3)?,
+                anchor_seq: r.get(4)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Windowed media message IDs around `center` (oldest first), scoped by `category_mask`
+    /// bitmask over `shared_category` bits (0 = default Photos+Videos+GIFs).
+    pub fn chat_media_window(
+        &self,
+        chat: &str,
+        category_mask: u32,
+        center: Option<Anchor>,
+        before: i64,
+        after: i64,
+    ) -> Result<Vec<String>> {
+        let category = if category_mask == 0 {
+            Some(shared_category::MEDIA)
+        } else if category_mask.is_power_of_two() {
+            Some(i64::from(category_mask.trailing_zeros()))
+                .filter(|&category| category < shared_category::COUNT as i64)
+        } else {
+            None
+        };
+        if let Some(category) = category {
+            let page = |cursor, limit, newest_first| {
+                self.shared_media_page(chat, category, cursor, limit, newest_first, None)
+            };
+            let (cut, limit) = match center {
+                Some(a) => (Some(Anchor { ts: a.ts, seq: a.seq.saturating_add(1) }), before.clamp(0, 499) + 1),
+                None => (None, before.saturating_add(after).saturating_add(1)),
+            };
+            let mut ids: Vec<String> = page(cut, limit, true)?.items.into_iter().rev().map(|row| row.id).collect();
+            if center.is_some() && after > 0 {
+                ids.extend(page(center, after, false)?.items.into_iter().map(|row| row.id));
+            }
+            return Ok(ids);
+        }
+        let mask = if category_mask == 0 {
+            (1u32 << shared_category::PHOTOS)
+                | (1u32 << shared_category::VIDEOS)
+                | (1u32 << shared_category::GIFS)
+        } else {
+            category_mask
+        };
+        let mut cats = Vec::new();
+        for bit in 0..shared_category::COUNT {
+            if (mask & (1u32 << bit)) != 0 {
+                cats.push(bit as i64);
+            }
+        }
+        if cats.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = cats.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
+        match center {
+            None => {
+                let total = (before + after + 1).clamp(1, 1000);
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT DISTINCT msg_id FROM shared_media_index
+                     WHERE chat = ?1 AND category IN ({placeholders})
+                       AND seq NOT IN (SELECT seq FROM messages WHERE expires_at <= unixepoch())
+                     ORDER BY ts DESC, seq DESC LIMIT ?2"
+                ))?;
+                let mut rows: Vec<String> = stmt
+                    .query_map(params![chat, total], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                rows.reverse();
+                Ok(rows)
+            }
+            Some(a) => {
+                let before = before.clamp(0, 500);
+                let after = after.clamp(0, 500);
+                let mut prev: Vec<String> = self
+                    .conn
+                    .prepare(&format!(
+                        "SELECT DISTINCT msg_id FROM shared_media_index
+                         WHERE chat = ?1 AND category IN ({placeholders})
+                           AND (ts, seq) <= (?2, ?3)
+                           AND seq NOT IN (SELECT seq FROM messages WHERE expires_at <= unixepoch())
+                         ORDER BY ts DESC, seq DESC LIMIT ?4"
+                    ))?
+                    .query_map(params![chat, a.ts, a.seq, before + 1], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                prev.reverse();
+                let next: Vec<String> = self
+                    .conn
+                    .prepare(&format!(
+                        "SELECT DISTINCT msg_id FROM shared_media_index
+                         WHERE chat = ?1 AND category IN ({placeholders})
+                           AND (ts, seq) > (?2, ?3)
+                           AND seq NOT IN (SELECT seq FROM messages WHERE expires_at <= unixepoch())
+                         ORDER BY ts ASC, seq ASC LIMIT ?4"
+                    ))?
+                    .query_map(params![chat, a.ts, a.seq, after], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                prev.extend(next);
+                Ok(prev)
+            }
+        }
     }
 
     /// Groups we are in that `jid` is in too (as last fetched).
@@ -2457,6 +3199,18 @@ impl Reader {
     pub fn open(path: &Path, key: &StoreKey) -> Result<Self> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = open_keyed(path, key, flags)?;
+        conn.create_scalar_function(
+            "shared_filename",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |context| {
+                let raw = match context.get_raw(0) {
+                    rusqlite::types::ValueRef::Blob(bytes) => bytes,
+                    _ => return Ok(String::new()),
+                };
+                Ok(crate::media::meta(raw, "", "").map_or_else(String::new, |m| m.file_name))
+            },
+        )?;
         Ok(Self { conn })
     }
 
@@ -2603,22 +3357,15 @@ impl Reader {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Ids of the chat's photos and videos, oldest first (the media
-    /// viewer's gallery; later the shared-media tab).
-    pub fn chat_media_ids(&self, chat: &str) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id FROM messages WHERE chat = ?1 AND kind IN (?2, ?3) AND raw IS NOT NULL
-             ORDER BY ts, seq",
-        )?;
-        let rows = stmt.query_map(params![chat, content::kind::IMAGE, content::kind::VIDEO], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// The chat's unsent text and the message it answers.
-    pub fn draft(&self, chat: &str) -> Result<Option<(String, Option<String>)>> {
+    /// The chat's unsent text, the message it answers, and any suppressed link preview URL.
+    pub fn draft(&self, chat: &str) -> Result<Option<(String, Option<String>, Option<String>)>> {
         Ok(self
             .conn
-            .query_row("SELECT text, reply_to FROM drafts WHERE chat = ?1", [chat], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT text, reply_to, suppressed_preview FROM drafts WHERE chat = ?1",
+                [chat],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()?)
     }
 
@@ -2684,6 +3431,34 @@ impl Reader {
             )
             .optional()?
             .flatten())
+    }
+
+    pub fn active_statuses(&self, now: i64) -> Result<Vec<MessageRow>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM}
+             WHERE m.chat = ?1 AND m.expires_at > ?2 AND m.revoked = 0
+             AND m.kind BETWEEN 0 AND 4 ORDER BY m.ts, m.seq"
+        ))?;
+        let mut rows = stmt.query_map(params![STATUS_CHAT, now], message_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        self.fill_reactions(&mut rows)?;
+        Ok(rows)
+    }
+
+    pub fn status_muted(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT jid FROM status_mutes WHERE muted = 1")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn my_jid(&self) -> Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid') AND value != '' ORDER BY key DESC LIMIT 1",
+            [], |r| r.get(0),
+        ).optional()?)
+    }
+
+    pub fn status_privacy(&self) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT value FROM meta WHERE key = 'status_privacy'", [], |r| r.get(0)).optional()?)
     }
 
     /// Up to `limit` messages strictly older than `anchor` (or the newest if
@@ -2978,6 +3753,113 @@ mod tests {
     }
 
     #[test]
+    fn kept_revokes_resolve_the_admin_name_even_when_the_revoke_arrives_first() {
+        let (_dir, path, mut store) = open_tmp(14);
+        store.batch(|b| {
+            b.ensure_chat("group", chat_kind::GROUP)?;
+            b.set_meta("keep_revoked", "2")?;
+            b.set_push_name("admin", "An Admin")?;
+            b.revoke_message("group", "m", "admin", true)?;
+            b.upsert_message(&msg("group", "m", 10, "content"))?;
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(14)).unwrap();
+        let rows = reader.messages_by_id("group", &["m".into()]).unwrap();
+        assert!(rows[0].deleted);
+        assert_eq!(rows[0].revoked_by.as_deref(), Some("An Admin"));
+        assert_eq!(rows[0].text.as_deref(), Some("content"));
+    }
+
+    #[test]
+    fn failed_send_retry_keeps_identity_and_original_timer() {
+        let (_dir, _, mut store) = open_tmp(15);
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                from_me: true, status: status::PENDING, ..msg("c", "same-id", 10, "outgoing")
+            })?;
+            b.record_send_ttl("c", "same-id", 60, 20)?;
+            b.advance_status("c", "same-id", status::FAILED)?;
+            assert!(b.requeue_failed("c", "same-id")?);
+            b.record_send_ttl("c", "same-id", 600, 30)?;
+            assert!(!b.cancel_failed("c", "same-id")?);
+            Ok(())
+        }).unwrap();
+        assert_eq!(store.send_ttl("c", "same-id").unwrap(), Some(60));
+        assert_eq!(store.outbox().unwrap()[0].id, "same-id");
+        store.batch(|b| {
+            assert!(b.purge_expired(79)?.is_empty());
+            assert_eq!(b.purge_expired(80)?, vec![("c".into(), "same-id".into())]);
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn album_waits_for_the_same_header_across_restart_and_retry() {
+        let (_dir, path, mut store) = open_tmp(12);
+        let payload = crate::actions::Action::SendAlbumHeader { images: 2, videos: 0 }.encode();
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            b.enqueue_album_header("c", "parent", &payload, 1)?;
+            for id in ["one", "two"] {
+                b.upsert_message(&NewMessage {
+                    from_me: true, status: status::PENDING, kind: content::kind::IMAGE, ..msg("c", id, 1, "")
+                })?;
+                b.set_album("c", id, "parent")?;
+            }
+            Ok(())
+        }).unwrap();
+        drop(store);
+        let mut store = Store::open(&path, &key(12)).unwrap();
+        assert!(store.album_header_pending("c", "one").unwrap());
+        let header = store.next_action().unwrap().unwrap();
+        assert_eq!(header.target, "parent");
+        store.batch(|b| {
+            assert_eq!(b.finish_album_header("c", "parent", false)?.len(), 2);
+            b.finish_action(header.seq)?;
+            assert!(b.requeue_failed("c", "one")?);
+            assert!(b.requeue_failed("c", "two")?);
+            b.retry_album_header("c", "one", 2)?;
+            b.retry_album_header("c", "two", 2)
+        }).unwrap();
+        let retry = store.next_action().unwrap().unwrap();
+        assert_eq!((retry.target.as_str(), retry.payload.as_str()), ("parent", payload.as_str()));
+        assert!(store.album_header_pending("c", "two").unwrap());
+        store.batch(|b| {
+            b.finish_album_header("c", "parent", true)?;
+            b.finish_action(retry.seq)
+        }).unwrap();
+        assert!(store.next_action().unwrap().is_none());
+        assert_eq!(store.outbox().unwrap().len(), 2);
+        assert!(!store.album_header_pending("c", "one").unwrap());
+    }
+
+    #[test]
+    fn active_statuses_are_uncapped_and_hide_expired_and_kept_deleted() {
+        let (_dir, path, mut store) = open_tmp(13);
+        store.batch(|b| {
+            b.ensure_chat(STATUS_CHAT, chat_kind::STATUS)?;
+            b.ensure_chat("c", chat_kind::USER)?;
+            for i in 0..1002 {
+                let id = format!("status-{i}");
+                b.upsert_message(&msg(STATUS_CHAT, &id, i, "status"))?;
+                b.set_expiry(STATUS_CHAT, &id, i + 86_400)?;
+            }
+            b.set_meta("keep_revoked", "2")?;
+            b.revoke_message(STATUS_CHAT, "status-1", "s@s.whatsapp.net", false)?;
+            b.upsert_message(&msg("c", "ordinary", 2, "chat"))?;
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(13)).unwrap();
+        assert_eq!(reader.active_statuses(86_399).unwrap().len(), 1001);
+        let active = reader.active_statuses(86_400).unwrap();
+        assert_eq!(active.len(), 1000);
+        assert_eq!(active.first().unwrap().id, "status-2");
+        assert_eq!(active.last().unwrap().id, "status-1001");
+        assert!(reader.active_statuses(87_401).unwrap().is_empty());
+    }
+
+    #[test]
     fn business_badge_survives_partial_lookup_and_lid_merge() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("archive.db"), &key(1)).unwrap();
@@ -2994,9 +3876,15 @@ mod tests {
         store.batch(|b| {
             b.set_business_name(lid, None, Some(true))?;
             b.set_business_name(lid, Some("Business name"), None)?;
+            Ok(())
+        }).unwrap();
+        assert!(store.business_lookup_chats(10).unwrap().contains(&lid.to_owned()));
+        store.batch(|b| {
+            b.set_business_checked(lid)?;
             b.merge_lid("123", "456")?;
             Ok(())
         }).unwrap();
+        assert!(store.business_lookup_chats(10).unwrap().is_empty());
         let reader = Reader::open(&dir.path().join("archive.db"), &key(1)).unwrap();
         let chats = reader.chat_list(false, 0, 10).unwrap();
         assert_eq!(chats.len(), 1);
@@ -3378,7 +4266,7 @@ mod tests {
             })
             .unwrap();
         let reader = Reader::open(&path, &key(28)).unwrap();
-        assert_eq!(reader.chat_media_ids("c").unwrap(), vec!["early".to_owned(), "late".to_owned()]);
+        assert_eq!(reader.chat_media_window("c", 0, None, 10, 0).unwrap(), ["early", "late"]);
     }
 
     #[test]
@@ -3403,7 +4291,8 @@ mod tests {
             .unwrap();
         let reader = Reader::open(&path, &key(33)).unwrap();
         assert_eq!(reader.shared_counts("c").unwrap(), [0, 1, 1, 1]);
-        assert_eq!(reader.shared_media("c", 2, 0, 10).unwrap(), vec!["l".to_string()]);
+        let links = reader.shared_media_page("c", shared_category::LINKS, None, 10, true, None).unwrap();
+        assert_eq!(links.items.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["l"]);
         assert_eq!(reader.common_groups("c").unwrap(), vec!["g@g.us".to_string()]);
     }
 
@@ -3644,19 +4533,50 @@ mod tests {
                 b.ensure_chat("b", chat_kind::USER)?;
                 b.upsert_message(&msg("a", "1", 100, "older chat"))?;
                 b.upsert_message(&msg("b", "2", 200, "newer chat"))?;
-                assert!(b.set_draft("a", "half typed", Some("1"), 300)?);
-                assert!(!b.set_draft("a", "half typed", Some("1"), 301)?, "same draft is not a change");
+                assert!(b.set_draft("a", "half typed", Some("1"), Some("https://example.com"), 300)?);
+                assert!(!b.set_draft("a", "half typed", Some("1"), Some("https://example.com"), 301)?, "same draft is not a change");
                 Ok(())
             })
             .unwrap();
         let reader = Reader::open(&path, &key(24)).unwrap();
-        assert_eq!(reader.draft("a").unwrap(), Some(("half typed".to_owned(), Some("1".to_owned()))));
+        assert_eq!(
+            reader.draft("a").unwrap(),
+            Some(("half typed".to_owned(), Some("1".to_owned()), Some("https://example.com".to_owned()))),
+        );
         let list = reader.chat_list(false, 0, 10).unwrap();
         assert_eq!(list[0].chat.id, "a", "a draft newer than the last message lifts the chat");
         assert_eq!(list[0].draft.as_deref(), Some("half typed"));
-        store.batch(|b| b.set_draft("a", "  ", None, 400).map(|_| ())).unwrap();
+        store.batch(|b| b.set_draft("a", "  ", None, None, 400).map(|_| ())).unwrap();
         assert_eq!(reader.draft("a").unwrap(), None);
         assert_eq!(reader.chat_list(false, 0, 10).unwrap()[0].chat.id, "b");
+    }
+
+    #[test]
+    fn migrates_v24_drafts_to_v25() {
+        let (_d, path, store) = open_tmp(25);
+        store
+            .conn
+            .execute_batch(
+                "DROP TABLE drafts;
+                 CREATE TABLE drafts (
+                     chat TEXT PRIMARY KEY,
+                     text TEXT NOT NULL,
+                     reply_to TEXT,
+                     updated INTEGER NOT NULL
+                 );
+                 INSERT INTO drafts (chat, text, reply_to, updated) VALUES ('a', 'check https://example.com', NULL, 100);
+                 PRAGMA user_version = 24;",
+            )
+            .unwrap();
+        drop(store);
+        let store = Store::open(&path, &key(25)).unwrap();
+        let reader = Reader::open(&path, &key(25)).unwrap();
+        assert_eq!(
+            reader.draft("a").unwrap(),
+            Some(("check https://example.com".to_owned(), None, None)),
+        );
+        drop(reader);
+        drop(store);
     }
 
     #[test]
@@ -3720,6 +4640,8 @@ mod tests {
                  ALTER TABLE messages DROP COLUMN stub;
                  DROP INDEX messages_expiry;
                  ALTER TABLE messages DROP COLUMN expires_at;
+                 ALTER TABLE messages DROP COLUMN revoked_by;
+                 ALTER TABLE messages DROP COLUMN send_ttl;
                  ALTER TABLE messages DROP COLUMN played;
                  ALTER TABLE messages DROP COLUMN album;
                  ALTER TABLE messages DROP COLUMN starred;
@@ -4113,6 +5035,298 @@ mod tests {
         let reader = Reader::open(&path, &key(7)).unwrap();
         let rows = reader.messages_by_id("c", &["orig".to_owned()]).unwrap();
         assert_eq!(rows[0].status, status::READ);
+    }
+
+    #[test]
+    fn migrates_v25_to_v26_backfills_shared_media_index_with_gifs_and_caption_links() {
+        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::whatsapp as wa;
+
+        let make_video = |gif: bool| {
+            let mut v = wa::message::VideoMessage::default();
+            v.file_sha256 = Some(vec![if gif { 2 } else { 1 }; 32]);
+            v.gif_playback = Some(gif);
+            let mut m = wa::Message::default();
+            m.video_message = v.into();
+            m.encode_to_vec()
+        };
+        let make_image = || {
+            let mut img = wa::message::ImageMessage::default();
+            img.file_sha256 = Some(vec![3; 32]);
+            let mut m = wa::Message::default();
+            m.image_message = img.into();
+            m.encode_to_vec()
+        };
+
+        let img_raw = make_image();
+        let vid_raw = make_video(false);
+        let gif_raw = make_video(true);
+
+        let (_d, path, mut store) = open_tmp(41);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&NewMessage {
+                    kind: content::kind::IMAGE,
+                    raw: Some(&img_raw),
+                    ..msg("c", "img1", 10, "look https://example.com/photo")
+                })?;
+                b.upsert_message(&NewMessage {
+                    kind: content::kind::VIDEO,
+                    raw: Some(&vid_raw),
+                    ..msg("c", "vid1", 11, "")
+                })?;
+                b.upsert_message(&NewMessage {
+                    kind: content::kind::VIDEO,
+                    raw: Some(&gif_raw),
+                    ..msg("c", "gif1", 12, "")
+                })?;
+                b.upsert_message(&NewMessage { kind: content::kind::DOCUMENT, ..msg("c", "doc1", 13, "spec.pdf") })?;
+                b.upsert_message(&NewMessage { kind: content::kind::AUDIO, ..msg("c", "aud1", 14, "song.mp3") })?;
+                b.upsert_message(&NewMessage { kind: content::kind::VOICE, ..msg("c", "voc1", 15, "") })?;
+                b.upsert_message(&NewMessage { kind: content::kind::POLL, ..msg("c", "pol1", 16, "Lunch?") })?;
+                Ok(())
+            })
+            .unwrap();
+        // Simulate pre-v26 database without shared_media_index populated.
+        store
+            .conn
+            .execute_batch("DROP TABLE shared_media_index; PRAGMA user_version = 25;")
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path, &key(41)).unwrap();
+        let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        drop(store);
+
+        let reader = Reader::open(&path, &key(41)).unwrap();
+        assert_eq!(
+            reader.shared_category_counts("c").unwrap(),
+            [1, 1, 1, 1, 1, 1, 1, 1]
+        );
+        // Media-with-caption-link appears in both Photos and Links!
+        assert_eq!(
+            reader
+                .shared_media_page("c", shared_category::PHOTOS, None, 10, true, None)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            vec!["img1".to_string()]
+        );
+        assert_eq!(
+            reader
+                .shared_media_page("c", shared_category::LINKS, None, 10, true, None)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            vec!["img1".to_string()]
+        );
+        assert_eq!(
+            reader
+                .shared_media_page("c", shared_category::GIFS, None, 10, true, None)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            vec!["gif1".to_string()]
+        );
+    }
+
+    #[test]
+    fn v26_shared_index_drops_stubs_and_queries_hide_expired_rows() {
+        let (_d, path, mut store) = open_tmp(44);
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            b.upsert_message(&msg("c", "stub", 10, "https://example.org/stub"))?;
+            b.upsert_message(&msg("c", "expired", 20, "https://example.org/expired"))?;
+            b.upsert_message(&msg("c", "live", 30, "https://example.org/live"))?;
+            b.set_expiry("c", "expired", 1)?;
+            Ok(())
+        }).unwrap();
+        store.conn.execute_batch(
+            "DROP TRIGGER shared_media_count_insert;
+             DROP TRIGGER shared_media_count_delete;
+             DROP TABLE shared_media_counts;
+             UPDATE messages SET stub = 1 WHERE chat = 'c' AND id = 'stub';
+             PRAGMA user_version = 26;",
+        ).unwrap();
+        drop(store);
+        let _store = Store::open(&path, &key(44)).unwrap();
+        let reader = Reader::open(&path, &key(44)).unwrap();
+        assert_eq!(reader.shared_counts("c").unwrap(), [0, 0, 1, 0]);
+        let hidden = ["stub".to_owned(), "expired".to_owned()];
+        assert!(reader.shared_media_rows("c", shared_category::LINKS, &hidden).unwrap().is_empty());
+    }
+
+    #[test]
+    fn combined_shared_pages_and_viewer_windows_stay_ordered_across_categories() {
+        use shared_category::{FILES_AND_AUDIO, MEDIA, PHOTOS};
+        use whatsapp_rust::waproto::{buffa::Message as _, whatsapp as wa};
+
+        let (_d, path, mut store) = open_tmp(45);
+        let mut file = wa::message::DocumentMessage::default();
+        file.file_name = Some("re_port.pdf".into());
+        let mut document = wa::Message::default();
+        document.document_message = file.into();
+        let raw = document.encode_to_vec();
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            for i in 0..=130 {
+                b.upsert_message(&NewMessage {
+                    kind: if i % 2 == 0 { content::kind::IMAGE } else { content::kind::VIDEO },
+                    raw: Some(&[0x0a, 0x00]),
+                    ..msg("c", &format!("m{i:03}"), i / 3, "")
+                })?;
+            }
+            b.upsert_message(&NewMessage {
+                kind: content::kind::DOCUMENT, raw: Some(&raw),
+                ..msg("c", "file", 10, "A caption")
+            })?;
+            b.upsert_message(&NewMessage {
+                kind: content::kind::AUDIO, ..msg("c", "music", 10, "report")
+            })?;
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(45)).unwrap();
+        let first = reader.shared_media_page("c", MEDIA, None, 3, true, None).unwrap();
+        assert!(first.has_more);
+        assert_eq!(first.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["m130", "m129", "m128"]);
+        let cursor = Anchor { ts: first.next_ts, seq: first.next_seq };
+        store.batch(|b| {
+            b.delete_for_me("c", "m128")?;
+            b.upsert_message(&NewMessage { kind: content::kind::IMAGE, raw: Some(&[0x0a, 0x00]), ..msg("c", "new", 100, "") })?;
+            Ok(())
+        }).unwrap();
+        let second = reader.shared_media_page("c", MEDIA, Some(cursor), 3, true, None).unwrap();
+        assert_eq!(second.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["m127", "m126", "m125"]);
+        let center = Anchor { ts: second.items[1].ts, seq: second.items[1].seq };
+        assert_eq!(reader.chat_media_window("c", 0, Some(center), 2, 2).unwrap(), ["m124", "m125", "m126", "m127", "m129"]);
+        assert_eq!(reader.chat_media_window("c", 1 << PHOTOS, Some(center), 1, 1).unwrap(), ["m124", "m126", "m130"]);
+        let search = reader.shared_media_page("c", FILES_AND_AUDIO, None, 5, true, Some("re_port")).unwrap();
+        assert_eq!(search.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["file"]);
+        let rows = reader.shared_media_rows("c", FILES_AND_AUDIO, &["file".into(), "m125".into()]).unwrap();
+        assert_eq!(rows.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["file"]);
+    }
+
+    #[test]
+    fn shared_media_index_updates_on_edit_revoke_delete_and_cursor_paging() {
+        let (_d, path, mut store) = open_tmp(42);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                for i in 1..=5 {
+                    b.upsert_message(&msg("c", &format!("l{i}"), i * 10, &format!("see https://example.com/{i}")))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let reader = Reader::open(&path, &key(42)).unwrap();
+        let p1 = reader
+            .shared_media_page("c", shared_category::LINKS, None, 2, true, None)
+            .unwrap();
+        assert!(p1.has_more);
+        assert_eq!(p1.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["l5", "l4"]);
+
+        // Insert a newer item concurrently before loading page 2: keyset cursor avoids duplicates/skips.
+        store
+            .batch(|b| b.upsert_message(&msg("c", "l6", 60, "https://example.com/6")).map(|_| ()))
+            .unwrap();
+        let cursor = Anchor { ts: p1.next_ts, seq: p1.next_seq };
+        let p2 = reader
+            .shared_media_page("c", shared_category::LINKS, Some(cursor), 10, true, None)
+            .unwrap();
+        assert!(!p2.has_more);
+        assert_eq!(p2.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["l3", "l2", "l1"]);
+
+        // Editing out a link removes it from LINKS index; revoking removes it completely.
+        store
+            .batch(|b| {
+                b.edit_message("c", "l2", "s@s.whatsapp.net", "plain edited text", 25)?;
+                b.revoke_message("c", "l3", "s@s.whatsapp.net", false)?;
+                b.delete_for_me("c", "l1")?;
+                Ok(())
+            })
+            .unwrap();
+        let counts = reader.shared_category_counts("c").unwrap();
+        assert_eq!(counts[shared_category::LINKS as usize], 3); // l6, l5, l4
+
+        // Windowed media gallery around middle anchor respects category mask.
+        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::whatsapp as wa;
+        let mut img = wa::Message::default();
+        img.image_message = wa::message::ImageMessage::default().into();
+        let raw_img = img.encode_to_vec();
+        let mut vid = wa::Message::default();
+        vid.video_message = wa::message::VideoMessage::default().into();
+        let raw_vid = vid.encode_to_vec();
+        let mut p2_seq = 0;
+        store
+            .batch(|b| {
+                b.upsert_message(&NewMessage { kind: content::kind::IMAGE, raw: Some(&raw_img), ..msg("c", "p1", 100, "") })?;
+                b.upsert_message(&NewMessage { kind: content::kind::VIDEO, raw: Some(&raw_vid), ..msg("c", "v1", 110, "") })?;
+                p2_seq = b.upsert_message(&NewMessage { kind: content::kind::IMAGE, raw: Some(&raw_img), ..msg("c", "p2", 120, "") })?.0;
+                b.upsert_message(&NewMessage { kind: content::kind::IMAGE, raw: Some(&raw_img), ..msg("c", "p3", 130, "") })?;
+                Ok(())
+            })
+            .unwrap();
+        let photos_only = reader
+            .chat_media_window(
+                "c",
+                1u32 << shared_category::PHOTOS,
+                Some(Anchor { ts: 120, seq: p2_seq }),
+                1,
+                1,
+            )
+            .unwrap();
+        assert_eq!(photos_only, vec!["p1".to_string(), "p2".to_string(), "p3".to_string()]);
+    }
+
+    #[test]
+    fn merge_lid_reconciles_group_members_receipts_poll_votes_and_shared_index() {
+        let (_d, path, mut store) = open_tmp(43);
+        store
+            .batch(|b| {
+                b.ensure_chat("999@lid", chat_kind::USER)?;
+                b.ensure_chat("15550001234@s.whatsapp.net", chat_kind::USER)?;
+                b.ensure_chat("g@g.us", chat_kind::GROUP)?;
+                b.upsert_message(&NewMessage {
+                    kind: content::kind::DOCUMENT,
+                    ..msg("999@lid", "m_lid", 10, "file.pdf")
+                })?;
+                b.upsert_message(&msg("999@lid", "duplicate", 11, "stale https://example.org"))?;
+                b.upsert_message(&msg("15550001234@s.whatsapp.net", "duplicate", 11, "canonical edit"))?;
+                b.set_group_info(
+                    "g@g.us",
+                    &GroupInfo {
+                        my_role: 0,
+                        members: vec![("999@lid".into(), 1)],
+                        ..Default::default()
+                    },
+                )?;
+                b.set_receipt("g@g.us", "gp1", "999@lid", status::READ, 50)?;
+                b.set_poll_vote("g@g.us", "poll1", "999@lid", &[vec![1; 32]], 60)?;
+                assert!(b.merge_lid("999", "15550001234")?);
+                Ok(())
+            })
+            .unwrap();
+
+        let reader = Reader::open(&path, &key(43)).unwrap();
+        assert_eq!(reader.common_groups("15550001234@s.whatsapp.net").unwrap(), vec!["g@g.us".to_string()]);
+        assert_eq!(reader.receipts("g@g.us", "gp1").unwrap()[0].0, "15550001234@s.whatsapp.net");
+        assert_eq!(
+            reader.shared_category_counts("15550001234@s.whatsapp.net").unwrap()[shared_category::FILES as usize],
+            1
+        );
+        assert_eq!(reader.shared_counts("999@lid").unwrap(), [0; 4]);
+        assert_eq!(reader.shared_counts("15550001234@s.whatsapp.net").unwrap(), [0, 1, 0, 0]);
+        assert_eq!(reader.integrity().unwrap().violations(), 0);
     }
 
 }

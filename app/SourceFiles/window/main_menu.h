@@ -6,9 +6,9 @@
 #pragma once
 
 #include "bridge/bridge.h"
+#include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
-#include "ui/effects/ripple_animation.h"
 #include "ui/style/style_core_icon.h"
 
 namespace Window {
@@ -19,6 +19,7 @@ public:
 		QString text;
 		const style::icon *icon = nullptr;
 		Fn<void()> callback;
+		bool status = false;
 	};
 	MainMenu(
 		QWidget *parent,
@@ -37,9 +38,10 @@ protected:
 	void leaveEventHook(QEvent *e) override;
 
 private:
-	// Rows: -1 cover, 0..n-1 actions, n night mode.
+	// Rows: -1 cover, 0..n-1 actions, n night mode, n+1 author, n+2 github.
 	[[nodiscard]] int rowAt(QPoint point) const;
 	[[nodiscard]] QRect rowRect(int row) const;
+	[[nodiscard]] QRect footerRect(int index) const;
 	[[nodiscard]] int panelWidth() const;
 	[[nodiscard]] int panelLeft() const;
 	void activate(int row);
@@ -51,10 +53,10 @@ private:
 	Ui::Animations::Simple _shown;
 	Ui::Animations::Simple _nightToggle;
 	bool _hiding = false;
-	int _over = -2;
+	bool _statusUnseen = false;
+	Ui::Telezap::HoverAnimator<int> _hover;
 	int _pressed = -2;
-	std::unique_ptr<Ui::RippleAnimation> _ripple;
-	int _rippleRow = -2;
+	Ui::Telezap::RowRipple<int> _ripple;
 };
 
 } // namespace Window

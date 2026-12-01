@@ -13,13 +13,15 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
 #include <QtGui/QtEvents>
+#include <QtWidgets/QGraphicsOpacityEffect>
 
 namespace Window {
 namespace {
 
 constexpr auto kShowFor = 5000; // ms
-constexpr auto kFadeStep = 16; // ms
-constexpr auto kFadeDelta = 0.12;
+constexpr auto kNotifyRadius = 10;
+constexpr auto kNotifyShadow = 10;
+constexpr auto kSlideOffset = 18.;
 
 } // namespace
 
@@ -91,10 +93,11 @@ void Notifications::relayout() {
 			continue;
 		}
 		const auto x = left
-			? (area.x() + st::notifyMargin + popup->width())
+			? (area.x() + st::notifyMargin + st::notifyWidth)
 			: (area.right() + 1 - st::notifyMargin);
-		popup->moveToSlot(QPoint(x, top ? (y + popup->height()) : y));
-		y += (top ? 1 : -1) * (popup->height() + st::notifySkip);
+		const auto cardH = popup->cardHeight();
+		popup->moveToSlot(QPoint(x, top ? (y + cardH) : y));
+		y += (top ? 1 : -1) * (cardH + st::notifySkip);
 	}
 }
 
@@ -107,33 +110,21 @@ NotificationPopup::NotificationPopup(
 , _close(this, st::notifyClose)
 , _replyButton(this, rpl::single(u"Reply"_q), st::notifyReplyButton) {
 	setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::NoDropShadowWindowHint);
+	setAttribute(Qt::WA_TranslucentBackground);
 	setAttribute(Qt::WA_ShowWithoutActivating);
 	setAttribute(Qt::WA_DeleteOnClose);
 	setMouseTracking(true);
 	_close->setClickedCallback([=] { fadeOut(); });
 	_replyButton->setClickedCallback([=] { startReply(); });
+	_replyOpacityEffect = new QGraphicsOpacityEffect(_replyButton.data());
+	_replyOpacityEffect->setOpacity(0.);
+	_replyButton->setGraphicsEffect(_replyOpacityEffect);
 	_replyButton->hide();
-	resize(st::notifyWidth, st::notifyHeight);
-	_fade.setInterval(kFadeStep);
-	connect(&_fade, &QTimer::timeout, [=] {
-		_opacity += _fadingIn ? kFadeDelta : -kFadeDelta;
-		if (_opacity >= 1.) {
-			_opacity = 1.;
-			_fade.stop();
-		} else if (_opacity <= 0.) {
-			_fade.stop();
-			hide();
-			_manager->closed(this);
-			deleteLater();
-			return;
-		}
-		setWindowOpacity(_opacity);
-	});
+	resize(st::notifyWidth + 2 * kNotifyShadow, st::notifyHeight + 2 * kNotifyShadow);
 	_hide.setSingleShot(true);
 	connect(&_hide, &QTimer::timeout, [=] { fadeOut(); });
-	setWindowOpacity(0.);
+	setWindowOpacity(anim::Disabled() ? 1. : 0.);
 	show();
-	_fade.start();
 	startHideTimer();
 }
 
@@ -141,21 +132,83 @@ const QString &NotificationPopup::chat() const {
 	return _data.chat;
 }
 
+QRect NotificationPopup::cardRect() const {
+	return rect().marginsRemoved({ kNotifyShadow, kNotifyShadow, kNotifyShadow, kNotifyShadow });
+}
+
+int NotificationPopup::cardHeight() const {
+	return std::max(height() - 2 * kNotifyShadow, 0);
+}
+
 void NotificationPopup::update(const NotificationData &data) {
 	_data = data;
 	if (!_replying) {
 		startHideTimer();
 	}
-	if (_fadingIn == false) {
+	if (!_fadingIn) {
 		// Revive a popup that had started fading.
 		_fadingIn = true;
-		_fade.start();
+		if (anim::Disabled()) {
+			_fadeAnimation.stop();
+			setWindowOpacity(1.);
+		} else {
+			const auto from = _fadeAnimation.value(0.);
+			_fadeAnimation.start([=] {
+				setWindowOpacity(_fadeAnimation.value(1.));
+			}, from, 1., 180, anim::easeOutCirc);
+		}
 	}
 	RpWidget::update();
 }
 
+void NotificationPopup::applyPosition() {
+	const auto moveT = _moveAnimation.animating() ? _moveAnimation.value(1.) : 1.;
+	const auto baseX = _moveAnimation.animating()
+		? anim::interpolate(_moveFrom.x(), _targetPos.x(), moveT)
+		: _targetPos.x();
+	const auto baseY = _moveAnimation.animating()
+		? anim::interpolate(_moveFrom.y(), _targetPos.y(), moveT)
+		: _targetPos.y();
+	const auto slideT = _fadingIn ? (1. - _fadeAnimation.value(1.)) : 0.;
+	move(baseX + int(std::lround(_slideX * slideT)), baseY);
+}
+
 void NotificationPopup::moveToSlot(QPoint bottomRight) {
-	move(bottomRight.x() - width(), bottomRight.y() - height());
+	const auto target = QPoint(
+		bottomRight.x() - st::notifyWidth - kNotifyShadow,
+		bottomRight.y() - cardHeight() - kNotifyShadow);
+	if (!_positioned) {
+		_positioned = true;
+		_targetPos = target;
+		const auto corner = NotifyCorner();
+		const auto left = (corner == 1 || corner == 3);
+		_slideX = left ? -kSlideOffset : kSlideOffset;
+		if (anim::Disabled()) {
+			_slideX = 0.;
+			move(_targetPos);
+			setWindowOpacity(1.);
+			return;
+		}
+		applyPosition();
+		_fadeAnimation.start([=] {
+			setWindowOpacity(_fadeAnimation.value(1.));
+			applyPosition();
+		}, 0., 1., 200, anim::easeOutCirc);
+		return;
+	}
+	if (_targetPos == target) {
+		return;
+	}
+	if (anim::Disabled()) {
+		_moveAnimation.stop();
+		_targetPos = target;
+		applyPosition();
+		return;
+	}
+	const auto slidePx = _fadingIn ? int(std::lround(_slideX * (1. - _fadeAnimation.value(1.)))) : 0;
+	_moveFrom = pos() - QPoint(slidePx, 0);
+	_targetPos = target;
+	_moveAnimation.start([=] { applyPosition(); }, 0., 1., 160, anim::easeOutCirc);
 }
 
 void NotificationPopup::startHideTimer() {
@@ -166,8 +219,27 @@ void NotificationPopup::startHideTimer() {
 
 void NotificationPopup::fadeOut() {
 	_hide.stop();
+	if (!_fadingIn) {
+		return;
+	}
 	_fadingIn = false;
-	_fade.start();
+	if (anim::Disabled()) {
+		_fadeAnimation.stop();
+		hide();
+		_manager->closed(this);
+		deleteLater();
+		return;
+	}
+	const auto from = _fadeAnimation.value(1.);
+	_fadeAnimation.start([=] {
+		const auto v = _fadeAnimation.value(0.);
+		setWindowOpacity(v);
+		if (!_fadeAnimation.animating()) {
+			hide();
+			_manager->closed(this);
+			deleteLater();
+		}
+	}, from, 0., 160, anim::easeInCubic);
 }
 
 void NotificationPopup::startReply() {
@@ -209,40 +281,62 @@ void NotificationPopup::layoutHeight() {
 	if (_field) {
 		h += _field->height() + st::notifyPadding.bottom();
 	}
-	resize(width(), h);
+	resize(st::notifyWidth + 2 * kNotifyShadow, h + 2 * kNotifyShadow);
 	_manager->relayout();
 }
 
 void NotificationPopup::resizeEvent(QResizeEvent *e) {
-	_close->moveToRight(0, 0);
-	_replyButton->moveToRight(st::notifyPadding.right(), st::notifyHeight - st::notifyPadding.bottom() - _replyButton->height());
+	_close->moveToRight(kNotifyShadow, kNotifyShadow);
+	_replyButton->moveToRight(
+		kNotifyShadow + st::notifyPadding.right(),
+		kNotifyShadow + st::notifyHeight - st::notifyPadding.bottom() - _replyButton->height());
 	if (_field) {
 		const auto &padding = st::notifyPadding;
-		_field->resizeToWidth(width() - padding.left() - padding.right());
-		_field->moveToLeft(padding.left(), st::notifyHeight);
+		_field->resizeToWidth(st::notifyWidth - padding.left() - padding.right());
+		_field->moveToLeft(kNotifyShadow + padding.left(), kNotifyShadow + st::notifyHeight);
 	}
 }
 
 void NotificationPopup::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(rect(), st::notificationBg);
-	p.fillRect(0, 0, width(), st::lineWidth, st::shadowFg);
-	p.fillRect(0, height() - st::lineWidth, width(), st::lineWidth, st::shadowFg);
-	p.fillRect(0, 0, st::lineWidth, height(), st::shadowFg);
-	p.fillRect(width() - st::lineWidth, 0, st::lineWidth, height(), st::shadowFg);
+	const auto card = cardRect();
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		struct ShadowLayer {
+			int spread;
+			int offsetY;
+			int alpha;
+		};
+		constexpr ShadowLayer kShadows[] = {
+			{ 8, 2, 10 },
+			{ 5, 2, 16 },
+			{ 2, 1, 22 },
+		};
+		for (const auto &s : kShadows) {
+			p.setBrush(QColor(0, 0, 0, s.alpha));
+			p.drawRoundedRect(
+				QRectF(card).adjusted(-s.spread, -s.spread + s.offsetY, s.spread, s.spread + s.offsetY),
+				kNotifyRadius + s.spread * 0.5,
+				kNotifyRadius + s.spread * 0.5);
+		}
+		p.setBrush(st::notificationBg);
+		p.setPen(QPen(st::shadowFg->c, st::lineWidth));
+		p.drawRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), kNotifyRadius, kNotifyRadius);
+	}
 	const auto &padding = st::notifyPadding;
 	const auto size = st::notifyPhotoSize;
-	Ui::Telezap::PaintInitialsUserpic(p, padding.left(), padding.top(), size, _data.chat, _data.title);
-	const auto left = padding.left() + size + padding.left();
-	const auto right = width() - _close->width();
+	Ui::Telezap::PaintInitialsUserpic(p, card.x() + padding.left(), card.y() + padding.top(), size, _data.chat, _data.title);
+	const auto left = card.x() + padding.left() + size + padding.left();
+	const auto right = card.x() + card.width() - _close->width();
 	p.setFont(st::semiboldFont);
 	p.setPen(st::windowBoldFg);
-	p.drawText(left, padding.top() + st::semiboldFont->ascent, st::semiboldFont->elided(_data.title, right - left));
+	p.drawText(left, card.y() + padding.top() + st::semiboldFont->ascent, st::semiboldFont->elided(_data.title, right - left));
 	// Two lines of preview.
 	p.setFont(st::normalFont);
 	p.setPen(st::windowSubTextFg);
-	const auto textTop = padding.top() + st::semiboldFont->height + 4;
-	const auto lineWidth = width() - padding.right() - left;
+	const auto textTop = card.y() + padding.top() + st::semiboldFont->height + 4;
+	const auto lineWidth = card.x() + card.width() - padding.right() - left;
 	auto text = _data.text;
 	text.replace(u'\n', u' ');
 	const auto metrics = QFontMetrics(st::normalFont->f);
@@ -273,23 +367,56 @@ void NotificationPopup::paintEvent(QPaintEvent *e) {
 void NotificationPopup::enterEventHook(QEnterEvent *e) {
 	_hide.stop();
 	if (!_replying) {
-		_replyButton->show();
+		if (anim::Disabled()) {
+			_replyOpacityEffect->setOpacity(1.);
+			_replyButton->show();
+		} else {
+			_replyButton->show();
+			const auto from = _replyOpacity.value(0.);
+			_replyOpacity.start([=] {
+				_replyOpacityEffect->setOpacity(_replyOpacity.value(1.));
+			}, from, 1., 120, anim::easeOutCirc);
+		}
 	}
 	if (!_fadingIn) {
 		_fadingIn = true;
-		_fade.start();
+		if (anim::Disabled()) {
+			_fadeAnimation.stop();
+			setWindowOpacity(1.);
+		} else {
+			const auto from = _fadeAnimation.value(0.);
+			_fadeAnimation.start([=] {
+				setWindowOpacity(_fadeAnimation.value(1.));
+			}, from, 1., 180, anim::easeOutCirc);
+		}
 	}
 }
 
 void NotificationPopup::leaveEventHook(QEvent *e) {
 	if (!_replying) {
-		_replyButton->hide();
+		if (anim::Disabled()) {
+			_replyOpacity.stop();
+			_replyOpacityEffect->setOpacity(0.);
+			_replyButton->hide();
+		} else {
+			const auto from = _replyOpacity.value(1.);
+			_replyOpacity.start([=] {
+				const auto v = _replyOpacity.value(0.);
+				_replyOpacityEffect->setOpacity(v);
+				if (!_replyOpacity.animating()) {
+					_replyButton->hide();
+				}
+			}, from, 0., 120, anim::easeOutCirc);
+		}
 		startHideTimer();
 		_hide.start(kShowFor);
 	}
 }
 
 void NotificationPopup::mousePressEvent(QMouseEvent *e) {
+	if (!cardRect().contains(e->pos())) {
+		return;
+	}
 	if (e->button() == Qt::LeftButton && !_replying) {
 		if (_manager->_callbacks.open) {
 			_manager->_callbacks.open(_data.chat);

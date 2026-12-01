@@ -58,6 +58,9 @@ private:
 } // namespace
 
 void FadeInLayer(not_null<QWidget*> layer) {
+	if (anim::Disabled()) {
+		return;
+	}
 	new Fader(layer, true);
 }
 
@@ -68,6 +71,11 @@ void FadeOutLayer(not_null<QWidget*> layer) {
 	layer->setProperty(kClosingProperty, true);
 	layer->setAttribute(Qt::WA_TransparentForMouseEvents);
 	layer->clearFocus();
+	if (anim::Disabled()) {
+		layer->hide();
+		layer->deleteLater();
+		return;
+	}
 	// A fade-in still running would fight over the effect.
 	for (const auto child : layer->children()) {
 		if (const auto fader = dynamic_cast<Fader*>(child)) {

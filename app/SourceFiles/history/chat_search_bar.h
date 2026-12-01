@@ -5,6 +5,7 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
 #include "base/object_ptr.h"
 
 #include <QtCore/QTimer>
@@ -21,6 +22,8 @@ public:
 	explicit ChatSearchBar(QWidget *parent);
 
 	void activate();
+	void showAnimated();
+	void hideAnimated();
 	void setQuery(const QString &query);
 	// Matches for the current query, newest first.
 	void setResults(std::vector<QString> ids);
@@ -46,6 +49,9 @@ private:
 	std::vector<QString> _results;
 	int _current = -1;
 	bool _searched = false;
+	Ui::Animations::Simple _shownAnimation;
+	bool _shown = false;
+	QRect _targetGeometry;
 	rpl::event_stream<QString> _queries;
 	rpl::event_stream<QString> _jumps;
 	rpl::event_stream<> _closes;

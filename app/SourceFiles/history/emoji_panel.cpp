@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/emoji_panel.h"
+#include "ui/box_chrome.h"
 #include "ui/sticker_player.h"
 #include "base/unique_qptr.h"
 #include "ui/widgets/popup_menu.h"
@@ -13,6 +14,7 @@
 #include "styles/palette.h"
 
 #include <QtCore/QSettings>
+#include <QtCore/QTimer>
 #include <QtGui/QtEvents>
 
 namespace History {
@@ -110,6 +112,7 @@ private:
 	std::vector<Block> _blocks;
 	Cell _selected;
 	Cell _pressed;
+	Ui::Telezap::HoverAnimator<int> _hover;
 	rpl::event_stream<EmojiPtr> _chosen;
 };
 
@@ -203,14 +206,11 @@ void EmojiList::setSelected(Cell cell) {
 	if (_selected == cell) {
 		return;
 	}
-	if (_selected) {
-		update(cellRect(_selected));
-	}
 	_selected = cell;
-	if (_selected) {
-		update(cellRect(_selected));
-	}
+	const auto key = cell ? std::optional{ cell.block * 10000 + cell.index } : std::nullopt;
+	_hover.setOver(key, [=] { update(); });
 	setCursor(_selected ? style::cur_pointer : style::cur_default);
+	update();
 }
 
 void EmojiList::paintEvent(QPaintEvent *e) {
@@ -239,21 +239,33 @@ void EmojiList::paintEvent(QPaintEvent *e) {
 			if (!rect.intersects(clip)) {
 				continue;
 			}
-			if (_selected == Cell{ i, index }) {
+			const auto hover = _hover.value(i * 10000 + index);
+			if (hover > 0.) {
 				auto hq = PainterHighQualityEnabler(p);
 				p.setPen(Qt::NoPen);
-				p.setBrush(st::windowBgOver);
+				auto bg = st::windowBgOver->c;
+				bg.setAlphaF(bg.alphaF() * hover);
+				p.setBrush(bg);
 				p.drawRoundedRect(
 					rect.marginsRemoved({ 1, 1, 1, 1 }),
 					st::emojiPanHoverRadius,
 					st::emojiPanHoverRadius);
 			}
-			Ui::Emoji::Draw(
-				p,
-				block.emoji[index],
-				size,
-				rect.x() + skip,
-				rect.y() + skip);
+			const auto scale = 1. + 0.10 * hover;
+			if (scale != 1.) {
+				p.save();
+				p.translate(rect.center() + QPointF(0.5, 0.5));
+				p.scale(scale, scale);
+				Ui::Emoji::Draw(p, block.emoji[index], size, -shown / 2, -shown / 2);
+				p.restore();
+			} else {
+				Ui::Emoji::Draw(
+					p,
+					block.emoji[index],
+					size,
+					rect.x() + skip,
+					rect.y() + skip);
+			}
 		}
 	}
 }
@@ -289,6 +301,8 @@ class StickerList final : public Ui::RpWidget {
 public:
 	explicit StickerList(QWidget *parent) : RpWidget(parent) {
 		setMouseTracking(true);
+		_animTimer.setInterval(33);
+		connect(&_animTimer, &QTimer::timeout, [=] { tickAnimations(); });
 	}
 
 	void setSource(StickerSource source) {
@@ -309,6 +323,8 @@ public:
 		}
 		_stickers = std::move(stickers);
 		_images.assign(_stickers.size(), QPixmap());
+		_players.clear();
+		_animTimer.stop();
 		for (auto i = 0; i != int(_stickers.size()); ++i) {
 			const auto j = images.find(_stickers[i].chat + u'\n' + _stickers[i].id);
 			if (j != images.end()) {
@@ -316,6 +332,7 @@ public:
 			}
 		}
 		_over = -1;
+		_hover.clear();
 		resizeToWidth(width());
 		update();
 	}
@@ -393,31 +410,56 @@ protected:
 				title);
 		}
 		const auto size = cell();
+		auto anyAnimated = false;
+		const auto now = crl::now();
 		for (auto i = 0; i != int(_stickers.size()); ++i) {
 			const auto r = cellRect(i);
 			if (!r.intersects(e->rect())) {
 				continue;
 			}
-			if (i == _over) {
+			const auto hover = _hover.value(i);
+			if (hover > 0.) {
 				auto hq = PainterHighQualityEnabler(p);
 				p.setPen(Qt::NoPen);
-				p.setBrush(st::windowBgOver);
+				auto bg = st::windowBgOver->c;
+				bg.setAlphaF(bg.alphaF() * hover);
+				p.setBrush(bg);
 				p.drawRoundedRect(r.marginsRemoved({ 2, 2, 2, 2 }), st::emojiPanHoverRadius, st::emojiPanHoverRadius);
 			}
 			auto &image = _images[i];
 			auto &sticker = _stickers[i];
-			if (image.isNull() && sticker.cached && _source.bytes) {
+			const auto ratio = devicePixelRatioF();
+			const auto inner = int((size - 8) * ratio);
+			if (sticker.cached && _source.bytes && !_players.contains(i) && !_staticStickers.contains(i)) {
+				const auto bytes = _source.bytes(sticker);
+				auto player = std::make_unique<Ui::Telezap::StickerPlayer>(bytes, QSize(inner, inner));
+				if (player->animated()) {
+					_players.emplace(i, std::move(player));
+				} else {
+					_staticStickers.insert(i);
+					if (image.isNull()) {
+						auto decoded = QImage();
+						decoded.loadFromData(bytes);
+						if (decoded.isNull() && player->lottie()) {
+							decoded = player->frame();
+						}
+						if (!decoded.isNull()) {
+							image = QPixmap::fromImage(decoded.scaled(
+								QSize(inner, inner),
+								Qt::KeepAspectRatio,
+								Qt::SmoothTransformation));
+							image.setDevicePixelRatio(ratio);
+						}
+					}
+				}
+			} else if (image.isNull() && sticker.cached && _source.bytes && _staticStickers.contains(i)) {
 				const auto bytes = _source.bytes(sticker);
 				auto decoded = QImage();
 				decoded.loadFromData(bytes);
 				if (decoded.isNull()) {
-					// A Lottie sticker: its first frame.
-					const auto side = int(size * devicePixelRatioF());
-					decoded = Ui::Telezap::StickerPlayer(bytes, QSize(side, side)).frame();
+					decoded = Ui::Telezap::StickerPlayer(bytes, QSize(inner, inner)).frame();
 				}
 				if (!decoded.isNull()) {
-					const auto ratio = devicePixelRatioF();
-					const auto inner = (size - 8) * ratio;
 					image = QPixmap::fromImage(decoded.scaled(
 						QSize(inner, inner),
 						Qt::KeepAspectRatio,
@@ -427,13 +469,31 @@ protected:
 			} else if (!sticker.cached && _source.download && _requested.insert(sticker.chat + u'\n' + sticker.id).second) {
 				_source.download(sticker);
 			}
-			if (!image.isNull()) {
-				const auto shown = image.size() / image.devicePixelRatio();
-				p.drawPixmap(
-					r.x() + (r.width() - shown.width()) / 2,
-					r.y() + (r.height() - shown.height()) / 2,
-					image);
+			const auto drawScale = 1. + 0.06 * hover;
+			if (const auto pit = _players.find(i); pit != _players.end() && pit->second) {
+				anyAnimated = true;
+				_painted[i] = now;
+				auto frame = pit->second->frame();
+				if (!frame.isNull()) {
+					frame.setDevicePixelRatio(ratio);
+					const auto shown = QSizeF(frame.size()) / ratio;
+					p.save();
+					p.translate(r.center() + QPointF(0.5, 0.5));
+					p.scale(drawScale, drawScale);
+					p.drawImage(QRectF(-shown.width() / 2., -shown.height() / 2., shown.width(), shown.height()), frame);
+					p.restore();
+				}
+			} else if (!image.isNull()) {
+				const auto shown = QSizeF(image.size()) / image.devicePixelRatio();
+				p.save();
+				p.translate(r.center() + QPointF(0.5, 0.5));
+				p.scale(drawScale, drawScale);
+				p.drawPixmap(QPointF(-shown.width() / 2., -shown.height() / 2.), image);
+				p.restore();
 			}
+		}
+		if (anyAnimated && !anim::Disabled() && !_animTimer.isActive()) {
+			_animTimer.start();
 		}
 	}
 
@@ -441,6 +501,7 @@ protected:
 		const auto index = indexAt(e->pos());
 		if (_over != index) {
 			_over = index;
+			_hover.setOver((index >= 0) ? std::optional{ index } : std::nullopt, [=] { update(); });
 			setCursor(index >= 0 ? style::cur_pointer : style::cur_default);
 			update();
 		}
@@ -477,11 +538,42 @@ protected:
 
 	void leaveEventHook(QEvent *e) override {
 		_over = -1;
+		_hover.clear([=] { update(); });
 		update();
+	}
+
+	void hideEvent(QHideEvent *e) override {
+		_animTimer.stop();
+		RpWidget::hideEvent(e);
 	}
 
 private:
 	static constexpr auto kColumns = 4;
+
+	void tickAnimations() {
+		if (!isVisible() || anim::Disabled()) {
+			_animTimer.stop();
+			return;
+		}
+		const auto now = crl::now();
+		auto dirty = false;
+		for (auto it = _players.begin(); it != _players.end();) {
+			const auto pit = _painted.find(it->first);
+			if (pit != _painted.end() && now - pit->second > 500) {
+				it = _players.erase(it);
+				continue;
+			}
+			if (it->second && it->second->advance(now)) {
+				dirty = true;
+			}
+			++it;
+		}
+		if (_players.empty()) {
+			_animTimer.stop();
+		} else if (dirty) {
+			update();
+		}
+	}
 
 	int cell() const {
 		return (width() - 2 * st::emojiPanSidePadding) / kColumns;
@@ -504,6 +596,11 @@ private:
 	std::vector<QRect> _rects;
 	std::vector<std::pair<int, QString>> _headers;
 	std::set<QString> _requested;
+	std::map<int, std::unique_ptr<Ui::Telezap::StickerPlayer>> _players;
+	std::set<int> _staticStickers;
+	std::map<int, crl::time> _painted;
+	QTimer _animTimer;
+	Ui::Telezap::HoverAnimator<int> _hover;
 	int _over = -1;
 	rpl::event_stream<Bridge::Sticker> _chosen;
 	rpl::event_stream<Bridge::Sticker> _favoriteToggles;
@@ -514,6 +611,7 @@ EmojiPanel::EmojiPanel(QWidget *parent)
 : RpWidget(parent)
 , _scroll(this)
 , _stickerScroll(this) {
+	setMouseTracking(true);
 	_stickers = _stickerScroll->setOwnedWidget(object_ptr<StickerList>(_stickerScroll.data()));
 	_stickers->show();
 	_stickerScroll->hide();
@@ -527,13 +625,27 @@ EmojiPanel::EmojiPanel(QWidget *parent)
 	for (auto i = 0; i != int(sections.size()); ++i) {
 		auto tab = object_ptr<Ui::IconButton>(this, *sections[i].tab);
 		tab->setClickedCallback([=] {
-			_scroll->scrollToY(_list->sectionTop(i));
+			scrollToCategory(i);
 		});
 		_tabs.push_back(std::move(tab));
 	}
 	// The container (InnerDropdown) sets our width; we set our height.
 	resizeToWidth(NaturalWidth());
 	refreshRecent();
+}
+
+void EmojiPanel::scrollToCategory(int index) {
+	const auto target = _list->sectionTop(index);
+	const auto from = _scroll->scrollTop();
+	if (from == target || anim::Disabled()) {
+		_scrollAnim.stop();
+		_scroll->scrollToY(target);
+		return;
+	}
+	_scrollAnim.start([=] {
+		const auto t = _scrollAnim.value(1.);
+		_scroll->scrollToY(int(std::round(from + (target - from) * t)));
+	}, 0., 1., 180, anim::easeOutCubic);
 }
 
 int EmojiPanel::resizeGetHeight(int newWidth) {
@@ -585,7 +697,11 @@ QRect EmojiPanel::modeTabRect(bool stickers) const {
 }
 
 void EmojiPanel::setStickersMode(bool stickers) {
-	_stickersMode = stickers;
+	if (_stickersMode != stickers) {
+		const auto from = _modeBarAnim.value(_stickersMode ? 1. : 0.);
+		_stickersMode = stickers;
+		_modeBarAnim.start([=] { update(); }, from, stickers ? 1. : 0., 180, anim::easeOutCirc);
+	}
 	_scroll->setVisible(!stickers);
 	for (const auto &tab : _tabs) {
 		tab->setVisible(!stickers);
@@ -598,6 +714,26 @@ void EmojiPanel::setStickersMode(bool stickers) {
 		resizeToWidth(width());
 	}
 	update();
+}
+
+void EmojiPanel::mouseMoveEvent(QMouseEvent *e) {
+	const auto over = modeTabRect(false).contains(e->pos())
+		? 0
+		: modeTabRect(true).contains(e->pos())
+		? 1
+		: -1;
+	if (_modeOver != over) {
+		_modeOver = over;
+		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+		update();
+	}
+}
+
+void EmojiPanel::leaveEventHook(QEvent *e) {
+	if (_modeOver >= 0) {
+		_modeOver = -1;
+		update();
+	}
 }
 
 void EmojiPanel::mousePressEvent(QMouseEvent *e) {
@@ -634,27 +770,47 @@ void EmojiPanel::updateActiveTab() {
 			(i == active) ? &st.iconOver : nullptr,
 			(i == active) ? &st.iconOver : nullptr);
 	}
+	update();
 }
 
 void EmojiPanel::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	// tdesktop's selector tabs: Emoji | Stickers, active one underlined.
+	// tdesktop's selector tabs: Emoji | Stickers, active one underlined smoothly.
 	p.fillRect(0, 0, width(), st::emojiPanModeTabsHeight, st::emojiPanBg);
 	p.setFont(st::semiboldFont);
 	for (const auto stickers : { false, true }) {
 		const auto r = modeTabRect(stickers);
 		const auto active = (stickers == _stickersMode);
-		p.setPen(active ? st::windowActiveTextFg : st::emojiPanHeaderFg);
-		p.drawText(r, Qt::AlignCenter, stickers ? u"Stickers"_q : u"Emoji"_q);
-		if (active) {
-			p.fillRect(r.x() + r.width() / 4, r.bottom() - 1, r.width() / 2, 2, st::windowActiveTextFg);
+		const auto over = (_modeOver == (stickers ? 1 : 0)) && !active;
+		if (over) {
+			p.fillRect(r, st::windowBgOver);
 		}
+		p.setPen(active ? st::windowActiveTextFg : over ? st::windowFg : st::emojiPanHeaderFg);
+		p.drawText(r, Qt::AlignCenter, stickers ? u"Stickers"_q : u"Emoji"_q);
+	}
+	const auto leftRect = modeTabRect(false);
+	const auto rightRect = modeTabRect(true);
+	const auto slide = _modeBarAnim.value(_stickersMode ? 1. : 0.);
+	const auto barW = leftRect.width() / 2.;
+	const auto barX = (leftRect.x() + leftRect.width() / 4.)
+		+ (rightRect.x() - leftRect.x()) * slide;
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowActiveTextFg);
+		p.drawRoundedRect(QRectF(barX, st::emojiPanModeTabsHeight - 2., barW, 3.), 1.5, 1.5);
 	}
 	p.fillRect(0, st::emojiPanModeTabsHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
 	if (!_stickersMode) {
 		const auto top = height() - st::emojiPanTabsHeight;
 		p.fillRect(0, top, width(), st::emojiPanTabsHeight, st::emojiPanCategories);
 		p.fillRect(0, top, width(), st::lineWidth, st::shadowFg);
+		if (_active >= 0 && _active < int(_tabs.size()) && !_tabs[_active]->isHidden()) {
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgOver);
+			p.drawRoundedRect(_tabs[_active]->geometry().marginsRemoved({ 4, 4, 4, 4 }), 6, 6);
+		}
 	}
 }
 

@@ -19,6 +19,8 @@ PRIVATE
     bridge/bridge.cpp
     bridge/bridge.h
     ui/helpers.cpp
+    ui/box_chrome.cpp
+    ui/box_chrome.h
     ui/fade.cpp
     ui/fade.h
     ui/wa_markup.cpp
@@ -60,6 +62,8 @@ PRIVATE
     history/chat_search_bar.cpp
     history/chat_search_bar.h
     history/history_inner.h
+    history/composer_preview.cpp
+    history/composer_preview.h
     history/history_widget.cpp
     history/history_widget.h
     intro/intro_widget.cpp
@@ -111,6 +115,8 @@ PRIVATE
     window/tray.cpp
     window/tray.h
     window/forward_box.cpp
+    window/feedback.cpp
+    window/feedback.h
     window/media_view.cpp
     window/media_view.h
     window/forward_box.h
@@ -146,6 +152,12 @@ PRIVATE
 )
 
 # tdesktop's night theme colors (vendored, see Resources/PROVENANCE.md).
+qt_add_resources(Telezap "telezap_app_icon"
+    PREFIX "/app"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/Resources/whatagram.ico"
+)
+
 qt_add_resources(Telezap "telezap_themes"
     PREFIX "/themes"
     BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/themes"
@@ -161,6 +173,24 @@ qt_add_resources(Telezap "telezap_sounds"
         "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_alert.wav"
 )
 
+qt_add_resources(Telezap "telezap_user_sounds"
+    PREFIX "/sounds"
+    BASE "${CMAKE_SOURCE_DIR}/sounds"
+    FILES "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_busy.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_connect.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_end.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_incoming.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_outgoing.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_allowed.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_connect.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_end.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_recording_start.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_start.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_msg_incoming.mp3"
+        "${CMAKE_SOURCE_DIR}/sounds/whatsapp/Whatsapp_Resources_sounds_call_incoming.ogg"
+        "${CMAKE_SOURCE_DIR}/sounds/whatsapp/Whatsapp_Resources_sounds_msg_incoming.ogg"
+)
+
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)
 
 if (WIN32)
@@ -173,3 +203,113 @@ if (WIN32)
         VERBATIM
     )
 endif()
+
+find_package(Qt6 COMPONENTS Test REQUIRED)
+add_executable(TelezapTests
+    SourceFiles/core/application.cpp
+    SourceFiles/core/application.h
+    SourceFiles/window/link_preview.cpp
+    SourceFiles/window/link_preview.h
+    SourceFiles/history/composer_preview.cpp
+    SourceFiles/history/composer_preview.h
+    Tests/link_preview_tests.cpp
+)
+init_target(TelezapTests)
+set_target_properties(TelezapTests PROPERTIES AUTOMOC ON)
+target_include_directories(TelezapTests PRIVATE ${src_loc})
+target_precompile_headers(TelezapTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(TelezapTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Network
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET TelezapTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:TelezapTests> $<TARGET_FILE_DIR:TelezapTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME LinkPreviewTests COMMAND TelezapTests)
+
+add_executable(TelezapSoundTests
+    SourceFiles/core/application.cpp
+    SourceFiles/core/application.h
+    SourceFiles/window/sound.cpp
+    SourceFiles/window/sound.h
+    Tests/sound_tests.cpp
+)
+init_target(TelezapSoundTests)
+set_target_properties(TelezapSoundTests PROPERTIES AUTOMOC ON)
+target_include_directories(TelezapSoundTests PRIVATE ${src_loc})
+target_precompile_headers(TelezapSoundTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(TelezapSoundTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Multimedia
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET TelezapSoundTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:TelezapSoundTests> $<TARGET_FILE_DIR:TelezapSoundTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME SoundTests COMMAND TelezapSoundTests)
+
+add_executable(TelezapFeedbackTests
+    SourceFiles/core/application.cpp
+    SourceFiles/core/application.h
+    SourceFiles/window/feedback.cpp
+    SourceFiles/window/feedback.h
+    Tests/feedback_tests.cpp
+)
+init_target(TelezapFeedbackTests)
+set_target_properties(TelezapFeedbackTests PROPERTIES AUTOMOC ON)
+target_include_directories(TelezapFeedbackTests PRIVATE ${src_loc})
+target_precompile_headers(TelezapFeedbackTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(TelezapFeedbackTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET TelezapFeedbackTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:TelezapFeedbackTests> $<TARGET_FILE_DIR:TelezapFeedbackTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME FeedbackTests COMMAND TelezapFeedbackTests)
+
+add_executable(TelezapThemeTests
+    SourceFiles/core/application.cpp
+    SourceFiles/core/application.h
+    SourceFiles/window/theme.cpp
+    SourceFiles/window/theme.h
+    Tests/theme_tests.cpp
+)
+init_target(TelezapThemeTests)
+set_target_properties(TelezapThemeTests PROPERTIES AUTOMOC ON)
+target_include_directories(TelezapThemeTests PRIVATE ${src_loc})
+target_precompile_headers(TelezapThemeTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(TelezapThemeTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Test
+)
+qt_add_resources(TelezapThemeTests "telezap_themes"
+    PREFIX "/themes"
+    BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/themes"
+    FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
+)
+if (WIN32)
+    add_custom_command(TARGET TelezapThemeTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:TelezapThemeTests> $<TARGET_FILE_DIR:TelezapThemeTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME ThemeTests COMMAND TelezapThemeTests)

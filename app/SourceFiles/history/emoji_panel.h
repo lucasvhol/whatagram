@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
 #include "ui/emoji_config.h"
 #include "base/object_ptr.h"
 #include "bridge/bridge.h"
@@ -50,9 +51,12 @@ protected:
 	int resizeGetHeight(int newWidth) override;
 	void paintEvent(QPaintEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
 
 private:
 	void updateActiveTab();
+	void scrollToCategory(int index);
 	[[nodiscard]] QRect modeTabRect(bool stickers) const;
 
 	object_ptr<Ui::ElasticScroll> _scroll;
@@ -62,6 +66,9 @@ private:
 	object_ptr<Ui::ElasticScroll> _stickerScroll;
 	QPointer<StickerList> _stickers;
 	bool _stickersMode = false;
+	Ui::Animations::Simple _modeBarAnim;
+	Ui::Animations::Simple _scrollAnim;
+	int _modeOver = -1;
 };
 
 // Most recently used first; persisted in the app's settings.

@@ -54,6 +54,24 @@ fn non_empty(s: &Option<String>) -> Option<String> {
     s.as_ref().filter(|s| !s.trim().is_empty()).cloned()
 }
 
+fn edit_text(message: &wa::Message) -> Option<String> {
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    let base = message.get_base_message();
+    if let Some(text) = base.text_content() {
+        return Some(text.to_owned());
+    }
+    if let Some(m) = base.image_message.as_option() {
+        return non_empty(&m.caption);
+    }
+    if let Some(m) = base.video_message.as_option().or(base.ptv_message.as_option()) {
+        return non_empty(&m.caption);
+    }
+    if let Some(m) = base.document_message.as_option() {
+        return non_empty(&m.caption);
+    }
+    None
+}
+
 /// Disappearing-messages timer stamped on a message (seconds, 0 = none).
 pub fn expiration(message: &wa::Message) -> i64 {
     use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
@@ -155,16 +173,18 @@ pub fn link_preview(raw: &[u8]) -> Option<LinkPreview> {
 
 fn link_preview_of(message: &wa::Message) -> Option<LinkPreview> {
     let text = message.get_base_message().extended_text_message.as_option()?;
+    let url = text.matched_text.clone().unwrap_or_default();
     let title = text.title.clone().unwrap_or_default();
     let description = text.description.clone().unwrap_or_default();
-    if title.trim().is_empty() && description.trim().is_empty() {
+    let thumbnail = text.jpeg_thumbnail.clone().unwrap_or_default();
+    if title.trim().is_empty() && description.trim().is_empty() && (url.trim().is_empty() || thumbnail.is_empty()) {
         return None;
     }
     Some(LinkPreview {
-        url: text.matched_text.clone().unwrap_or_default(),
+        url,
         title,
         description,
-        thumbnail: text.jpeg_thumbnail.clone().unwrap_or_default(),
+        thumbnail,
     })
 }
 
@@ -338,7 +358,7 @@ pub fn classify(message: &wa::Message) -> Classified {
                 Classified::Ephemeral { secs: i64::from(protocol.ephemeral_expiration.unwrap_or(0)) }
             }
             (Some(Type::MESSAGE_EDIT), Some(target_id)) => {
-                match protocol.edited_message.as_option().and_then(|m| m.text_content().map(str::to_owned)) {
+                match protocol.edited_message.as_option().and_then(edit_text) {
                     Some(text) => Classified::Edit { target_id, text },
                     None => Classified::Ignore,
                 }
@@ -400,7 +420,7 @@ pub fn classify(message: &wa::Message) -> Classified {
         return Classified::Show { kind: k, text: None };
     }
     if let Some(m) = base.document_message.as_option() {
-        let text = non_empty(&m.caption).or_else(|| non_empty(&m.file_name));
+        let text = non_empty(&m.caption).or_else(|| non_empty(&m.file_name)).or_else(|| non_empty(&m.title));
         return Classified::Show { kind: kind::DOCUMENT, text };
     }
     if base.sticker_message.as_option().is_some() {
@@ -957,6 +977,55 @@ pub fn mentioned(message: &wa::Message) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Extracts HTTP(S), `www.`, and bare domain links from text or media captions.
+pub fn extract_links(text: Option<&str>) -> Vec<String> {
+    const EXCLUDED_EXTS: &[&str] = &[
+        "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "heic",
+        "mp4", "mov", "mkv", "avi", "webm", "m4v", "3gp",
+        "mp3", "ogg", "opus", "wav", "flac", "aac", "m4a",
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "json", "xml",
+        "exe", "msi", "apk", "dll", "so", "dmg", "iso",
+    ];
+    let Some(body) = text else { return Vec::new() };
+    let mut out = Vec::new();
+    for raw in body.split_whitespace() {
+        let token = raw
+            .trim_start_matches(['(', '[', '{', '<', '"', '\''])
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'']);
+        if token.is_empty() {
+            continue;
+        }
+        let lower = token.to_ascii_lowercase();
+        let is_url = if lower.starts_with("http://") || lower.starts_with("https://") {
+            token.len() > "http://a".len()
+        } else if lower.starts_with("www.") {
+            token.len() > 6 && token[4..].contains('.')
+        } else if !token.contains('@') {
+            let host = token.split(['/', '?', '#']).next().unwrap_or("");
+            if let Some((left, tld)) = host.rsplit_once('.') {
+                !left.is_empty()
+                    && left.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+                    && (2..=12).contains(&tld.len())
+                    && tld.chars().all(|c| c.is_ascii_alphabetic())
+                    && !EXCLUDED_EXTS.contains(&tld.to_ascii_lowercase().as_str())
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if is_url {
+            out.push(token.to_owned());
+        }
+    }
+    out
+}
+
+pub fn contains_link(text: Option<&str>) -> bool {
+    !extract_links(text).is_empty()
+}
+
 /// True for envelopes that carry only metadata (no user-visible payload).
 fn is_effectively_empty(m: &wa::Message) -> bool {
     let mut probe = m.clone();
@@ -1251,11 +1320,45 @@ It is on its way.".into())
     }
 
     #[test]
-    fn image_caption() {
+    fn image_caption_and_caption_edit() {
         let mut img = wa::message::ImageMessage::default();
         img.caption = Some("look".into());
         let mut m = wa::Message::default();
-        m.image_message = img.into();
+        m.image_message = img.clone().into();
         assert_eq!(classify(&m), Classified::Show { kind: kind::IMAGE, text: Some("look".into()) });
+
+        let mut img2 = img;
+        img2.caption = Some("updated".into());
+        let mut edited = wa::Message::default();
+        edited.image_message = img2.into();
+        let mut key = wa::MessageKey::default();
+        key.id = Some("IMG1".into());
+        let mut p = wa::message::ProtocolMessage::default();
+        p.r#type = Some(wa::message::protocol_message::Type::MESSAGE_EDIT);
+        p.key = key.into();
+        p.edited_message = edited.into();
+        let mut m = wa::Message::default();
+        m.protocol_message = p.into();
+        assert_eq!(classify(&m), Classified::Edit { target_id: "IMG1".into(), text: "updated".into() });
     }
+
+    #[test]
+    fn extract_links_handles_schemes_bare_domains_and_exclusions() {
+        assert_eq!(
+            extract_links(Some("Check https://example.com/a?b=1 and www.github.com/lucasvhol.")),
+            vec![
+                "https://example.com/a?b=1".to_string(),
+                "www.github.com/lucasvhol".to_string(),
+            ]
+        );
+        assert_eq!(extract_links(Some("bare domain docs.rs/serde ok")), vec!["docs.rs/serde".to_string()]);
+        assert!(!contains_link(Some("see report.pdf or v1.2 or user@example.com")));
+    }
+}
+
+pub fn status_text_style(raw: &[u8]) -> (u32, u32, i32) {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    let Ok(message) = wa::Message::decode_from_slice(raw) else { return (0, 0, 0) };
+    let Some(text) = message.extended_text_message.as_option() else { return (0, 0, 0) };
+    (text.background_argb.unwrap_or_default(), text.text_argb.unwrap_or_default(), text.font.map_or(0, |font| font as i32))
 }

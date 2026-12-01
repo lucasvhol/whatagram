@@ -137,9 +137,10 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 	// Quick choices, as tdesktop's menu rows.
 	for (auto i = 0; i != int(_quick.size()); ++i) {
 		const auto r = quickRect(i);
-		if (_over == i) {
-			p.fillRect(r, st::windowBgOver);
+		if (const auto over = _hover.value(i); over > 0.) {
+			p.fillRect(r, anim::color(st::boxBg, st::windowBgOver, over));
 		}
+		_ripple.paint(p, i, r.x(), r.y(), width());
 		st::menuIconTimer.paint(p, _left, r.y() + (r.height() - st::menuIconTimer.height()) / 2, width());
 		p.setFont(st::normalFont);
 		p.setPen(st::windowBoldFg);
@@ -156,7 +157,9 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 		const auto r = dayRect(i);
 		const auto chosen = (i == _day);
 		p.setPen(chosen ? Qt::NoPen : QPen(st::windowSubTextFg, 1.));
-		p.setBrush(chosen ? st::windowActiveTextFg : (_over == 100 + i ? st::windowBgOver : st::boxBg));
+		p.setBrush(chosen
+			? st::windowActiveTextFg->c
+			: anim::color(st::boxBg, st::windowBgOver, _hover.value(100 + i)));
 		p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), kChipHeight / 2., kChipHeight / 2.);
 		p.setFont(st::normalFont);
 		p.setPen(chosen ? st::windowFgActive : st::windowBoldFg);
@@ -169,10 +172,11 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 	// The time with steppers.
 	for (auto i = 0; i != 4; ++i) {
 		const auto r = stepRect(i);
+		const auto over = _hover.value(200 + i);
 		p.setPen(Qt::NoPen);
-		p.setBrush(_over == 200 + i ? st::windowBgActive : st::windowBgOver);
+		p.setBrush(anim::color(st::windowBgOver, st::windowBgActive, over));
 		p.drawEllipse(r);
-		p.setPen(QPen(_over == 200 + i ? st::windowFgActive : st::windowBoldFg, 2.));
+		p.setPen(QPen(anim::color(st::windowBoldFg, st::windowFgActive, over), 2.));
 		const auto c = QRectF(r).center();
 		p.drawLine(QPointF(c.x() - 6, c.y()), QPointF(c.x() + 6, c.y()));
 		if (i % 2) {
@@ -216,8 +220,13 @@ void ScheduleBox::mouseMoveEvent(QMouseEvent *e) {
 	setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
 	if (_over != over) {
 		_over = over;
-		update();
+		_hover.setOver((over >= 0) ? std::optional{ over } : std::nullopt, [=] { update(); });
 	}
+}
+
+void ScheduleBox::leaveEventHook(QEvent *e) {
+	_over = -1;
+	_hover.clear([=] { update(); });
 }
 
 void ScheduleBox::mousePressEvent(QMouseEvent *e) {
@@ -225,9 +234,14 @@ void ScheduleBox::mousePressEvent(QMouseEvent *e) {
 		LayerPanel::mousePressEvent(e);
 		return;
 	}
+	if (e->button() != Qt::LeftButton) {
+		return;
+	}
 	for (auto i = 0; i != int(_quick.size()); ++i) {
-		if (quickRect(i).contains(e->pos())) {
-			choose(_quick[i].at);
+		const auto r = quickRect(i);
+		if (r.contains(e->pos())) {
+			_pressedQuick = i;
+			_ripple.start(i, r.size(), e->pos() - r.topLeft(), [=] { update(); });
 			return;
 		}
 	}
@@ -252,6 +266,14 @@ void ScheduleBox::mousePressEvent(QMouseEvent *e) {
 			update();
 			return;
 		}
+	}
+}
+
+void ScheduleBox::mouseReleaseEvent(QMouseEvent *e) {
+	_ripple.stop();
+	const auto pressed = std::exchange(_pressedQuick, -1);
+	if (e->button() == Qt::LeftButton && pressed >= 0 && quickRect(pressed).contains(e->pos())) {
+		choose(_quick[pressed].at);
 	}
 }
 

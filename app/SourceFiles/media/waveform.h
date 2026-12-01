@@ -9,7 +9,10 @@
 #include <QtCore/QString>
 
 #include <functional>
+#include <memory>
 #include <vector>
+
+class QIODevice;
 
 namespace Media::Waveform {
 
@@ -21,7 +24,7 @@ inline constexpr auto kBars = 64;
 [[nodiscard]] QByteArray Get(
 	const QString &key,
 	const QByteArray &sent,
-	std::function<QByteArray()> load,
+	std::function<std::unique_ptr<QIODevice>()> load,
 	std::function<void()> ready);
 
 // Bars from loudness levels (RMS of consecutive slices).

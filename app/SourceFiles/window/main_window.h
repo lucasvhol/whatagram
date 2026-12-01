@@ -5,6 +5,8 @@
 #include "ui/rp_widget.h"
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
+#include "base/weak_ptr.h"
+#include "window/feedback.h"
 
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
@@ -40,6 +42,8 @@ class ArchiveSlide;
 class InfoBox;
 class StatusList;
 class InfoColumn;
+class SharedMediaBox;
+enum class SharedKind;
 class CallPanel;
 class SettingsBox;
 
@@ -65,6 +69,11 @@ public:
 	[[nodiscard]] bool wideForInfo() const;
 	void toggleInfoColumn(const QString &chat);
 	void showInfoColumn(const QString &chat);
+	void openMediaView(
+		const QString &chat,
+		const Bridge::Message &message,
+		uint32_t categoryMask = 0,
+		SharedMediaBox *fromShared = nullptr);
 	void showBlocked();
 	void showProfile();
 	void showShortcuts();
@@ -123,7 +132,6 @@ protected:
 private:
 	void showIntro();
 	void showMain();
-	void setConnectionStatus(const QString &status);
 	void setArchiveMode(bool archive);
 	// `inChat`: from the open chat's top bar (adds its calls).
 	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat = false);
@@ -136,11 +144,14 @@ private:
 	void updateSearchVisibility();
 	void openConversation(const QString &chat, const QString &messageId);
 	void showSettings();
+	void openSharedMedia(const QString &chat, SharedKind kind, InfoBox *profile = nullptr);
 	ForwardBox *showNewChat();
 	void clearSearch();
 	void updateUnread();
 	void flushNotifications();
 	void updateGeometries();
+	[[nodiscard]] int feedbackStatusHeight() const;
+	void showFeedback(const ToastRequest &request);
 
 	const not_null<Bridge::Core*> _core;
 	object_ptr<Intro::Widget> _intro;
@@ -162,6 +173,9 @@ private:
 	std::unique_ptr<Notifications> _notifications;
 	bool _nativeNotifications = false;
 	bool _quitting = false;
+	bool _quitComplete = false;
+	QTimer _quitPoll;
+	void finishQuit();
 	// New messages are batched briefly, so a burst is one notification.
 	QTimer _notifyBatch;
 	std::vector<Bridge::Incoming> _pendingNotify;
@@ -174,12 +188,18 @@ private:
 	void updateArchiveButton();
 	rpl::variable<QString> _searchPlaceholder;
 	object_ptr<Ui::InputField> _search;
+	object_ptr<Ui::IconButton> _searchClear;
 	object_ptr<Ui::ElasticScroll> _searchScroll;
+	bool _searchingShown = false;
+	bool _statusShown = false;
 	QPointer<Dialogs::SearchResults> _results;
 	QPointer<QWidget> _searchReturnFocus;
 	QTimer _searchTimer;
 	QTimer _refreshChats;
-	QString _connection;
+	FeedbackController _feedback;
+	PersistentStatusView _statusView;
+	FeedbackToast _feedbackToast;
+	rpl::variable<int> _feedbackWindowInset = 0;
 	bool _mainShown = false;
 	QPointer<InfoBox> _debugInfo;
 	QPointer<InfoColumn> _infoColumn;

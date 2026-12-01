@@ -333,10 +333,18 @@ msgWaveformWidth: 210px;
 msgUnheardSize: 6px;
 
 // Player bar under the chat header (tdesktop media player panel).
-playerBarHeight: 38px;
-playerBarProgress: 2px;
-playerBarSeekArea: 8px;
+playerBarHeight: 48px;
+playerBarProgress: 3px;
+playerBarSeekArea: 12px;
 playerBarPadding: 8px;
+dialogsScrollArea: ScrollArea(defaultScrollArea) {
+	width: 11px;
+	deltax: 3px;
+	deltat: 4px;
+	deltab: 4px;
+	round: 2px;
+	hiding: 900;
+}
 playerBarPlay: IconButton(defaultIconButton) {
 	width: 36px;
 	height: 36px;
@@ -376,19 +384,17 @@ historyBubbleTailOutLeftShadow: icon {{ "bubble_tail", msgOutShadow }};
 
 historyComposeDocumentMargin: 7px;
 historyComposeField: InputField(defaultInputField) {
-	style: TextStyle(boxTextStyle) {
-		lineHeight: 22px;
-	}
-	textMargins: margins(0px, 1px, 0px, 1px);
+	style: boxTextStyle;
+	textMargins: margins(0px, 2px, 0px, 2px);
 	textAlign: align(left);
 	textFg: historyComposeAreaFg;
 	textBg: historyComposeAreaBg;
-	heightMin: 38px;
+	heightMin: 36px;
 	heightMax: 160px;
 	placeholderFg: placeholderFg;
 	placeholderFgActive: placeholderFgActive;
 	placeholderFgError: placeholderFgActive;
-	placeholderMargins: margins(9px, 7px, 9px, 0px);
+	placeholderMargins: margins(6px, 0px, 9px, 0px);
 	placeholderAlign: align(topleft);
 	placeholderScale: 0.;
 	placeholderFont: normalFont;
@@ -397,7 +403,7 @@ historyComposeField: InputField(defaultInputField) {
 	borderActive: 0px;
 	duration: 100;
 }
-historyComposePadding: margins(14px, 12px, 4px, 6px);
+historyComposePadding: margins(14px, 6px, 4px, 6px);
 historySend: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 46px;
@@ -491,6 +497,10 @@ dialogsBack: IconButton(defaultIconButton) {
 	ripple: defaultRippleAnimationBgOver;
 }
 menuIconReply: icon {{ "menu/reply", menuIconFg }};
+historyHoverReplyIcon: icon {{ "menu/reply", menuIconFg }};
+historyHoverReplyIconOver: icon {{ "menu/reply", menuIconFgOver }};
+historyHoverReactIcon: icon {{ "chat/input_like", menuIconFg }};
+historyHoverReactIconOver: icon {{ "chat/input_liked", windowActiveTextFg }};
 menuIconSelect: icon {{ "menu/select", menuIconFg }};
 menuIconStar: icon {{ "menu/star", menuIconFg }};
 menuIconFave: icon {{ "menu/favorite", menuIconFg }};
@@ -658,6 +668,14 @@ mediaViewVolume: IconButton(mediaViewClose) {
 	iconOver: icon {{ "player/player_volume_on", mediaViewFg }};
 }
 mediaViewVolumeOffIcon: icon {{ "player/player_volume_off", mediaViewFg }};
+mediaViewShowInChat: IconButton(mediaViewClose) {
+	icon: icon {{ "menu/show_in_chat", mediaViewFg }};
+	iconOver: icon {{ "menu/show_in_chat", mediaViewFg }};
+}
+mediaViewDelete: IconButton(mediaViewClose) {
+	icon: icon {{ "menu/delete", mediaViewFg }};
+	iconOver: icon {{ "menu/delete", mediaViewFg }};
+}
 mediaViewNextIcon: icon {{ "mediaview/next", mediaViewFg }};
 mediaViewPrevIcon: icon {{ "mediaview/next-flip_horizontal", mediaViewFg }};
 mediaViewNavWidth: 90px;
@@ -739,6 +757,16 @@ dialogsSearchField: InputField(defaultInputField) {
 	borderFgActive: windowBgRipple;
 	borderRadius: 18px;
 	borderDenominator: 2;
+}
+dialogsSearchClear: IconButton(defaultIconButton) {
+	width: 32px;
+	height: 35px;
+	icon: icon {{ "dialogs/dialogs_cancel_search", menuIconFg }};
+	iconOver: icon {{ "dialogs/dialogs_cancel_search", menuIconFgOver }};
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(1px, 3px);
+	rippleAreaSize: 30px;
+	ripple: defaultRippleAnimationBgOver;
 }
 
 forwardSearchField: InputField(dialogsSearchField) {
@@ -907,3 +935,8 @@ introTitleFont: font(20px semibold);
 introTextFont: font(14px);
 introStepSkip: 10px;
 introWidth: 420px;
+introSpinner: InfiniteRadialAnimation(defaultInfiniteRadialAnimation) {
+	color: windowActiveTextFg;
+	thickness: 3px;
+	size: size(36px, 36px);
+}

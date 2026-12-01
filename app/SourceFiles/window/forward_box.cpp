@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/forward_box.h"
 
+#include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -53,7 +54,9 @@ public:
 				_shown.push_back(&chat);
 			}
 		}
-		_over = -1;
+		_hover.clear();
+		_ripple.reset();
+		_pressed = -1;
 		resizeToWidth(width());
 		update();
 	}
@@ -123,10 +126,10 @@ protected:
 		const auto till = std::min(clip.bottom() / h + 1 - skip(), int(_shown.size()));
 		for (auto i = from; i < till; ++i) {
 			const auto &chat = *_shown[i];
-			const auto top = (i + skip()) * h;
-			if (i + skip() == _over) {
-				p.fillRect(0, top, width(), h, st::windowBgOver);
-			}
+			const auto row = i + skip();
+			const auto top = row * h;
+			p.fillRect(0, top, width(), h, anim::color(st::boxBg, st::windowBgOver, _hover.value(row)));
+			_ripple.paint(p, row, 0, top, width());
 			const auto size = st::forwardPhotoSize;
 			const auto title = Title(chat);
 			Ui::Telezap::PaintInitialsUserpic(
@@ -166,30 +169,39 @@ protected:
 
 	void mouseMoveEvent(QMouseEvent *e) override {
 		const auto index = indexAt(e->pos());
-		if (_over != index) {
-			_over = index;
+		if (_hover.current().value_or(-1) != index) {
+			_hover.setOver((index >= 0) ? std::optional{ index } : std::nullopt, [=] { update(); });
 			setCursor(index >= 0 ? style::cur_pointer : style::cur_default);
-			update();
 		}
 	}
 
 	void mousePressEvent(QMouseEvent *e) override {
-		if (e->button() == Qt::LeftButton) {
-			if (const auto index = indexAt(e->pos()); index >= 0) {
-				if (index < skip()) {
-					_numberChosen.fire_copy(_number);
-				} else if (_multi) {
-					toggle(_shown[index - skip()]->id);
-				} else {
-					_chosen.fire_copy(_shown[index - skip()]->id);
-				}
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		if (const auto index = indexAt(e->pos()); index >= 0) {
+			_pressed = index;
+			const auto h = st::forwardRowHeight;
+			_ripple.start(index, QSize(width(), h), e->pos() - QPoint(0, index * h), [=] { update(); });
+		}
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		_ripple.stop();
+		const auto pressed = std::exchange(_pressed, -1);
+		if (e->button() == Qt::LeftButton && pressed >= 0 && pressed == indexAt(e->pos())) {
+			if (pressed < skip()) {
+				_numberChosen.fire_copy(_number);
+			} else if (_multi) {
+				toggle(_shown[pressed - skip()]->id);
+			} else {
+				_chosen.fire_copy(_shown[pressed - skip()]->id);
 			}
 		}
 	}
 
 	void leaveEventHook(QEvent *e) override {
-		_over = -1;
-		update();
+		_hover.clear([=] { update(); });
 	}
 
 private:
@@ -209,9 +221,8 @@ private:
 	// "Message +5511..." with a round plus, as Telegram's "Add contact".
 	void paintNumber(QPainter &p) {
 		const auto h = st::forwardRowHeight;
-		if (_over == 0) {
-			p.fillRect(0, 0, width(), h, st::windowBgOver);
-		}
+		p.fillRect(0, 0, width(), h, anim::color(st::boxBg, st::windowBgOver, _hover.value(0)));
+		_ripple.paint(p, 0, 0, 0, width());
 		const auto size = st::forwardPhotoSize;
 		const auto left = st::forwardPadding.left();
 		{
@@ -250,7 +261,9 @@ private:
 	QString _numberStatus;
 	rpl::event_stream<QString> _numberChosen;
 	std::vector<const Bridge::Chat*> _shown;
-	int _over = -1;
+	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Telezap::RowRipple<int> _ripple;
+	int _pressed = -1;
 	rpl::event_stream<QString> _chosen;
 };
 
@@ -413,14 +426,8 @@ void ForwardBox::resizeEvent(QResizeEvent *e) {
 
 void ForwardBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(rect(), st::layerBg);
 	const auto panel = panelRect();
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::boxBg);
-		p.drawRoundedRect(panel, st::forwardRadius, st::forwardRadius);
-	}
+	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(

@@ -40,6 +40,8 @@ protected:
 	}
 	void relayout();
 	void close();
+	void setTitle(const QString &title);
+	[[nodiscard]] virtual int preferredWidth() const;
 	[[nodiscard]] QRect panelRect() const;
 	[[nodiscard]] int innerWidth() const;
 

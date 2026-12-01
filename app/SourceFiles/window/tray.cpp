@@ -12,41 +12,25 @@
 namespace Window {
 namespace {
 
-QPixmap Paint(int size, int unread) {
+QPixmap Paint(int size, int unread, bool muted = false) {
 	auto pixmap = QPixmap(size, size);
 	pixmap.fill(Qt::transparent);
 	auto p = QPainter(&pixmap);
 	p.setRenderHint(QPainter::Antialiasing);
-	p.setPen(Qt::NoPen);
-	// Whatagram: WhatsApp's green, a white bubble, and Telegram's paper
-	// plane in it.
-	auto gradient = QLinearGradient(0, 0, size, size);
-	gradient.setColorAt(0., QColor(0x3d, 0xd9, 0x8c));
-	gradient.setColorAt(1., QColor(0x0f, 0x9d, 0x80));
-	p.setBrush(gradient);
-	p.drawEllipse(QRectF(0, 0, size, size));
-	const auto s = size / 64.;
-	auto bubble = QPainterPath();
-	bubble.addRoundedRect(QRectF(15 * s, 17 * s, 34 * s, 24 * s), 8 * s, 8 * s);
-	auto tail = QPainterPath();
-	tail.moveTo(22 * s, 38 * s);
-	tail.lineTo(19 * s, 48 * s);
-	tail.lineTo(31 * s, 40 * s);
-	tail.closeSubpath();
-	p.setBrush(Qt::white);
-	p.drawPath(bubble.united(tail));
-	if (size >= 20) {
-		auto plane = QPainterPath();
-		plane.moveTo(22 * s, 29.5 * s);
-		plane.lineTo(42 * s, 22 * s);
-		plane.lineTo(37 * s, 37 * s);
-		plane.lineTo(31.5 * s, 32.5 * s);
-		plane.lineTo(29 * s, 36 * s);
-		plane.lineTo(28.5 * s, 31.5 * s);
-		plane.closeSubpath();
-		p.setBrush(QColor(0x12, 0xa5, 0x84));
-		p.drawPath(plane);
+	p.setRenderHint(QPainter::SmoothPixmapTransform);
+	static const auto baseIcon = QIcon(u":/app/whatagram.ico"_q);
+	const auto base = baseIcon.pixmap(size, size);
+	if (!base.isNull()) {
+		p.drawPixmap(0, 0, size, size, base);
+	} else {
+		p.setPen(Qt::NoPen);
+		auto gradient = QLinearGradient(0, 0, size, size);
+		gradient.setColorAt(0., QColor(0x3d, 0xd9, 0x8c));
+		gradient.setColorAt(1., QColor(0x0f, 0x9d, 0x80));
+		p.setBrush(gradient);
+		p.drawEllipse(QRectF(0, 0, size, size));
 	}
+	p.setPen(Qt::NoPen);
 	if (unread > 0) {
 		// Badge, bottom right (tdesktop: red, or gray when all muted).
 		const auto text = (unread > 99) ? u"99+"_q : QString::number(unread);
@@ -56,7 +40,7 @@ QPixmap Paint(int size, int unread) {
 		font.setBold(true);
 		const auto w = std::max(h, QFontMetricsF(font).horizontalAdvance(text) + h * 0.45);
 		const auto r = QRectF(size - w, size - h, w, h);
-		p.setBrush(QColor(0xe5, 0x39, 0x35));
+		p.setBrush(muted ? QColor(0x88, 0x88, 0x88) : QColor(0xe5, 0x39, 0x35));
 		p.drawRoundedRect(r, h / 2, h / 2);
 		p.setFont(font);
 		p.setPen(Qt::white);
@@ -70,7 +54,7 @@ QPixmap Paint(int size, int unread) {
 QIcon AppIcon(int unread, bool muted) {
 	auto icon = QIcon();
 	for (const auto size : { 16, 20, 24, 32, 48, 64, 256 }) {
-		icon.addPixmap(Paint(size, unread));
+		icon.addPixmap(Paint(size, unread, muted));
 	}
 	return icon;
 }

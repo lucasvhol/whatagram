@@ -7,7 +7,11 @@
 
 #include "bridge/bridge.h"
 
+#include <QtCore/QObject>
 #include <QtGui/QImage>
+#include <base/basic_types.h>
+
+#include <vector>
 
 namespace History {
 
@@ -15,19 +19,37 @@ namespace History {
 struct PendingFile {
 	QString path;
 	QImage image;
+	bool audioAsFile = false;
 
 	[[nodiscard]] bool isImage() const;
-	// MP4/MOV, sent as a playable video (others go as files).
+	// Playable video formats (MP4, MOV, WebM, MKV, AVI).
 	[[nodiscard]] bool isVideo() const;
+	// Standalone audio formats (MP3, M4A, AAC, OGG, OPUS, WAV, FLAC).
+	[[nodiscard]] bool isAudio() const;
 	[[nodiscard]] QString displayName() const;
+	[[nodiscard]] qint64 byteSize() const;
 };
 
 [[nodiscard]] std::vector<PendingFile> PendingFromPaths(const QStringList &paths);
 
-// Reads and prepares a file; empty bytes with `error` set on failure.
+// Non-blocking video/audio metadata & first-frame probe on Qt Multimedia.
+void ProbeMediaAsync(
+	not_null<QObject*> context,
+	const QString &path,
+	Fn<void(QImage frame, int durationSecs)> done);
+
+// Reads and prepares a file synchronously (used for small tests / direct callers).
 [[nodiscard]] Bridge::Core::OutgoingMedia Prepare(
 	const PendingFile &file,
 	bool compress,
 	QString *error);
+
+// Prepares a batch asynchronously off the UI thread (file reads, image scaling/JPEG,
+// and non-blocking video/audio probes).
+void PrepareBatchAsync(
+	not_null<QObject*> context,
+	std::vector<PendingFile> files,
+	bool compress,
+	Fn<void(std::vector<Bridge::Core::OutgoingMedia> items, QStringList errors)> done);
 
 } // namespace History

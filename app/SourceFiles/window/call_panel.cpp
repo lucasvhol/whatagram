@@ -138,6 +138,7 @@ CallPanel::CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge:
 		auto image = _core->takeCallVideoFrame();
 		if (!image.isNull() && !_demo) {
 			_remote = std::move(image);
+			syncVideoTransition();
 			RpWidget::update();
 		}
 	}, lifetime());
@@ -148,10 +149,14 @@ CallPanel::CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge:
 	_showAnimation.start([=] {
 		setWindowOpacity(_showAnimation.value(1.));
 	}, 0., 1., 200, anim::easeOutCirc);
+	// Force initial tone sync (member initializer already copied `state`).
+	_state.state.clear();
 	update(state);
 }
 
-CallPanel::~CallPanel() = default;
+CallPanel::~CallPanel() {
+	StopCallTone();
+}
 
 bool CallPanel::ended() const {
 	return _state.state == u"ended"_q
@@ -165,7 +170,30 @@ void CallPanel::debugVideo() {
 	_state.peerVideo = true;
 	_remote = DemoPicture(QSize(480, 640), QColor(64, 92, 120), QColor(30, 38, 52), QPointF(0.5, 0.36));
 	_local = DemoPicture(QSize(320, 240), QColor(150, 120, 96), QColor(70, 52, 40), QPointF(0.5, 0.4));
+	syncVideoTransition();
 	RpWidget::update();
+}
+
+void CallPanel::syncVideoTransition() {
+	const auto active = !mainVideo().isNull();
+	if (active == _videoActive) {
+		return;
+	}
+	_videoActive = active;
+	if (anim::Disabled() || !isVisible()) {
+		_videoFade.stop();
+		if (!_videoActive) {
+			_lastVideo = QImage();
+		}
+		return;
+	}
+	const auto from = _videoFade.value(_videoActive ? 0. : 1.);
+	_videoFade.start([=] {
+		if (!_videoFade.animating() && !_videoActive) {
+			_lastVideo = QImage();
+		}
+		RpWidget::update();
+	}, from, _videoActive ? 1. : 0., 180, anim::easeOutCirc);
 }
 
 void CallPanel::syncCamera() {
@@ -181,9 +209,13 @@ void CallPanel::syncCamera() {
 			_core->setCallVideo(false);
 		}
 	} else if (!want && _camera) {
+		if (_remote.isNull() && !_local.isNull()) {
+			_lastVideo = _local;
+		}
 		_camera = nullptr;
 		_local = QImage();
 	}
+	syncVideoTransition();
 }
 
 void CallPanel::cameraFrame(const QImage &image) {
@@ -193,6 +225,7 @@ void CallPanel::cameraFrame(const QImage &image) {
 	_core->pushCameraFrame(scaled);
 	// We see ourselves as in a mirror, as every call app shows it.
 	_local = scaled.flipped(Qt::Horizontal);
+	syncVideoTransition();
 	RpWidget::update();
 }
 
@@ -259,11 +292,31 @@ void CallPanel::update(const Bridge::CallState &state) {
 	// Tones: our ringtone while it rings here, ringback while it rings there.
 	if (_state.state != was) {
 		if (_state.state == u"incoming"_q) {
-			PlayCallTone(true);
+			PlayCallTone(CallToneKind::Incoming);
 		} else if (_state.state == u"ringing"_q) {
-			PlayCallTone(false);
+			PlayCallTone(CallToneKind::OutgoingRingback, _core->myJid());
+		} else if (_state.state == u"busy"_q) {
+			PlayCallTone(CallToneKind::Busy);
+		} else if (_state.state == u"reconnecting"_q) {
+			PlayCallTone(CallToneKind::Reconnecting);
 		} else if (!ringing()) {
 			StopCallTone();
+			if (_state.state == u"active"_q
+				&& (was == u"connecting"_q || was == u"calling"_q || was == u"ringing"_q || was == u"incoming"_q)) {
+				TriggerSoundEvent({
+					.event = SoundEvent::CallConnect,
+					.eventKey = u"call_connect:"_q + _state.id,
+				});
+			} else if ((_state.state == u"ended"_q || _state.state == u"failed"_q)
+				&& !was.isEmpty()
+				&& was != u"ended"_q
+				&& was != u"failed"_q
+				&& was != u"missed"_q) {
+				TriggerSoundEvent({
+					.event = SoundEvent::CallEnd,
+					.eventKey = u"call_end:"_q + _state.id,
+				});
+			}
 		}
 	}
 	if (_state.state == u"active"_q) {
@@ -272,12 +325,16 @@ void CallPanel::update(const Bridge::CallState &state) {
 		_ticker.stop();
 	}
 	if (!_state.peerVideo && !_demo) {
+		if (!_remote.isNull()) {
+			_lastVideo = _remote;
+		}
 		_remote = QImage();
 	}
 	if (_state.camera) {
 		_noCamera = false;
 	}
 	syncCamera();
+	syncVideoTransition();
 	if (ended()) {
 		StopCallTone();
 		QTimer::singleShot(kEndedShownFor, this, [=] { finish(); });
@@ -372,8 +429,75 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 		(_backdrop.height() - height()) / 2,
 		width(),
 		height()));
-	const auto &video = mainVideo();
-	if (!video.isNull()) {
+
+	const auto videoAlpha = anim::Disabled()
+		? (_videoActive ? 1. : 0.)
+		: _videoFade.value(_videoActive ? 1. : 0.);
+	const auto &liveVideo = mainVideo();
+	const auto &video = !liveVideo.isNull() ? liveVideo : _lastVideo;
+
+	if (videoAlpha < 1. || video.isNull()) {
+		// Darken so white text reads on any photo; a little more at the bottom.
+		auto shade = QLinearGradient(0, 0, 0, height());
+		shade.setColorAt(0., QColor(0, 0, 0, 90));
+		shade.setColorAt(1., QColor(0, 0, 0, 170));
+		p.fillRect(rect(), shade);
+
+		// The pulse: two rings spreading from the photo while it rings.
+		const auto center = QPointF(width() / 2., kPhotoTop + kPhoto / 2.);
+		if (ringing()) {
+			const auto now = crl::now();
+			for (auto i = 0; i != 2; ++i) {
+				const auto phase = std::fmod((now % kPulsePeriod) / double(kPulsePeriod) + i * 0.5, 1.);
+				const auto radius = kPhoto / 2. + phase * 46.;
+				auto color = QColor(255, 255, 255);
+				color.setAlphaF(0.32 * (1. - phase));
+				p.setPen(Qt::NoPen);
+				p.setBrush(color);
+				p.drawEllipse(center, radius, radius);
+			}
+		}
+		// The photo.
+		{
+			const auto photoRect = QRect(width() / 2 - kPhoto / 2, kPhotoTop, kPhoto, kPhoto);
+			if (!_photo.isNull()) {
+				auto path = QPainterPath();
+				path.addEllipse(QRectF(photoRect));
+				p.save();
+				p.setClipPath(path, Qt::IntersectClip);
+				p.drawImage(photoRect, _photo.scaled(photoRect.size() * devicePixelRatioF(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+				p.restore();
+			} else {
+				Ui::Telezap::PaintInitialsUserpic(p, photoRect.x(), photoRect.y(), kPhoto, _state.peer, _name);
+			}
+		}
+		// Name and status.
+		p.setPen(QColor(255, 255, 255));
+		p.setFont(st::callNameFont);
+		const auto nameTop = kPhotoTop + kPhoto + 28;
+		p.drawText(
+			QRect(16, nameTop, width() - 32, st::callNameFont->height),
+			Qt::AlignHCenter | Qt::AlignTop,
+			st::callNameFont->elided(_name, width() - 32));
+		p.setFont(st::callStatusFont);
+		p.setPen(QColor(255, 255, 255, 200));
+		p.drawText(
+			QRect(16, nameTop + st::callNameFont->height + 6, width() - 32, st::callStatusFont->height),
+			Qt::AlignHCenter | Qt::AlignTop,
+			statusText());
+		if (_state.muted && _state.state == u"active"_q) {
+			p.setFont(st::callStatusFont);
+			p.setPen(QColor(255, 255, 255, 150));
+			p.drawText(
+				QRect(16, nameTop + st::callNameFont->height + 30, width() - 32, st::callStatusFont->height),
+				Qt::AlignHCenter | Qt::AlignTop,
+				u"Your microphone is off"_q);
+		}
+	}
+
+	if (videoAlpha > 0. && !video.isNull()) {
+		p.save();
+		p.setOpacity(videoAlpha);
 		p.fillRect(rect(), QColor(0, 0, 0, 120));
 		paintVideo(p, video, rect());
 		// Shades top and bottom, under the name and the buttons.
@@ -413,79 +537,34 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 			QRect(18, 18 + st::callNameFont->height, width() - 18 - right, st::callStatusFont->height),
 			Qt::AlignLeft | Qt::AlignTop,
 			statusText() + (_state.muted && _state.state == u"active"_q ? u" · Muted"_q : QString()));
-		for (const auto &button : buttons()) {
-			paintButton(p, button);
-		}
-		return;
+		p.restore();
 	}
-	// Darken so white text reads on any photo; a little more at the bottom.
-	auto shade = QLinearGradient(0, 0, 0, height());
-	shade.setColorAt(0., QColor(0, 0, 0, 90));
-	shade.setColorAt(1., QColor(0, 0, 0, 170));
-	p.fillRect(rect(), shade);
 
-	// The pulse: two rings spreading from the photo while it rings.
-	const auto center = QPointF(width() / 2., kPhotoTop + kPhoto / 2.);
-	if (ringing()) {
-		const auto now = crl::now();
-		for (auto i = 0; i != 2; ++i) {
-			const auto phase = std::fmod((now % kPulsePeriod) / double(kPulsePeriod) + i * 0.5, 1.);
-			const auto radius = kPhoto / 2. + phase * 46.;
-			auto color = QColor(255, 255, 255);
-			color.setAlphaF(0.32 * (1. - phase));
-			p.setPen(Qt::NoPen);
-			p.setBrush(color);
-			p.drawEllipse(center, radius, radius);
-		}
-	}
-	// The photo.
-	{
-		const auto rect = QRect(width() / 2 - kPhoto / 2, kPhotoTop, kPhoto, kPhoto);
-		if (!_photo.isNull()) {
-			auto path = QPainterPath();
-			path.addEllipse(QRectF(rect));
-			p.save();
-			p.setClipPath(path, Qt::IntersectClip);
-			p.drawImage(rect, _photo.scaled(rect.size() * devicePixelRatioF(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
-			p.restore();
-		} else {
-			Ui::Telezap::PaintInitialsUserpic(p, rect.x(), rect.y(), kPhoto, _state.peer, _name);
-		}
-	}
-	// Name and status.
-	p.setPen(QColor(255, 255, 255));
-	p.setFont(st::callNameFont);
-	const auto nameTop = kPhotoTop + kPhoto + 28;
-	p.drawText(
-		QRect(16, nameTop, width() - 32, st::callNameFont->height),
-		Qt::AlignHCenter | Qt::AlignTop,
-		st::callNameFont->elided(_name, width() - 32));
-	p.setFont(st::callStatusFont);
-	p.setPen(QColor(255, 255, 255, 200));
-	p.drawText(
-		QRect(16, nameTop + st::callNameFont->height + 6, width() - 32, st::callStatusFont->height),
-		Qt::AlignHCenter | Qt::AlignTop,
-		statusText());
-	if (_state.muted && _state.state == u"active"_q) {
-		p.setFont(st::callStatusFont);
-		p.setPen(QColor(255, 255, 255, 150));
-		p.drawText(
-			QRect(16, nameTop + st::callNameFont->height + 30, width() - 32, st::callStatusFont->height),
-			Qt::AlignHCenter | Qt::AlignTop,
-			u"Your microphone is off"_q);
-	}
 	for (const auto &button : buttons()) {
 		paintButton(p, button);
 	}
 }
 
 void CallPanel::paintButton(QPainter &p, const ButtonGeometry &button) {
-	const auto over = (_over == button.button);
+	const auto hover = _buttonHover.value(button.button);
+	const auto scale = 1. + 0.06 * hover;
 	const auto r = QRectF(button.rect);
 	if (button.button == Button::Minimize) {
-		p.setPen(QPen(QColor(255, 255, 255, over ? 255 : 170), 2));
+		p.save();
+		if (scale != 1.) {
+			p.translate(r.center());
+			p.scale(scale, scale);
+			p.translate(-r.center());
+		}
+		if (hover > 0.) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(255, 255, 255, int(std::lround(28 * hover))));
+			p.drawEllipse(r);
+		}
+		p.setPen(QPen(QColor(255, 255, 255, anim::interpolate(170, 255, hover)), 2));
 		const auto c = r.center();
 		p.drawLine(QPointF(c.x() - 7, c.y()), QPointF(c.x() + 7, c.y()));
+		p.restore();
 		return;
 	}
 	auto bg = QColor();
@@ -520,6 +599,13 @@ void CallPanel::paintButton(QPainter &p, const ButtonGeometry &button) {
 	default:
 		return;
 	}
+	const auto paintedBg = anim::color(bg, bg.lighter(114), hover);
+	p.save();
+	if (scale != 1.) {
+		p.translate(r.center());
+		p.scale(scale, scale);
+		p.translate(-r.center());
+	}
 	if (button.button == Button::Accept
 		|| (button.button == Button::Camera && _state.videoRequested)) {
 		// tdesktop: the answer button breathes while it rings.
@@ -532,7 +618,7 @@ void CallPanel::paintButton(QPainter &p, const ButtonGeometry &button) {
 		p.drawEllipse(r.adjusted(-grow - 4, -grow - 4, grow + 4, grow + 4));
 	}
 	p.setPen(Qt::NoPen);
-	p.setBrush(over ? bg.lighter(112) : bg);
+	p.setBrush(paintedBg);
 	p.drawEllipse(r);
 	if (icon) {
 		icon->paint(
@@ -541,6 +627,7 @@ void CallPanel::paintButton(QPainter &p, const ButtonGeometry &button) {
 			int(r.y() + (r.height() - icon->height()) / 2),
 			width());
 	}
+	p.restore();
 	p.setPen(QColor(255, 255, 255, 220));
 	p.setFont(st::callButtonLabelFont);
 	p.drawText(
@@ -570,7 +657,7 @@ void CallPanel::mouseMoveEvent(QMouseEvent *e) {
 	if (_over != over) {
 		_over = over;
 		setCursor(over != Button::None ? style::cur_pointer : style::cur_default);
-		RpWidget::update();
+		_buttonHover.setOver((over != Button::None) ? std::optional(over) : std::nullopt, [=] { RpWidget::update(); });
 	}
 }
 
@@ -596,7 +683,7 @@ void CallPanel::mouseReleaseEvent(QMouseEvent *e) {
 
 void CallPanel::leaveEventHook(QEvent *e) {
 	_over = Button::None;
-	RpWidget::update();
+	_buttonHover.clear([=] { RpWidget::update(); });
 }
 
 } // namespace Window

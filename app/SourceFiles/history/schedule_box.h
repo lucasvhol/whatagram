@@ -5,6 +5,7 @@
 #pragma once
 
 #include "bridge/bridge.h"
+#include "ui/box_chrome.h"
 #include "window/group_boxes.h"
 
 #include <QtCore/QDateTime>
@@ -23,7 +24,9 @@ public:
 protected:
 	void paintContent(QPainter &p, QRect panel) override;
 	void mousePressEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
 
 private:
 	struct Quick {
@@ -46,6 +49,9 @@ private:
 	int _top = 0;
 	int _width = 0;
 	int _over = -1;
+	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Telezap::RowRipple<int> _ripple;
+	int _pressedQuick = -1;
 	object_ptr<Ui::RoundButton> _schedule;
 	object_ptr<Ui::RoundButton> _cancel;
 };

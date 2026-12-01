@@ -13,6 +13,11 @@ class QImage;
 class QIODevice;
 class QObject;
 class QPainter;
+class QUrl;
+
+namespace Bridge {
+struct Media;
+} // namespace Bridge
 
 namespace Ui::Telezap {
 
@@ -30,6 +35,8 @@ struct UserpicSource {
 void SetUserpicSource(UserpicSource source);
 // The picture of `jid` changed: reload it on the next paint.
 void ForgetUserpic(const QString &jid);
+// Decodes and caches a userpic synchronously at startup so first menu paint has zero delay.
+void PrewarmUserpic(const QString &jid, int size, qreal ratio = 1.);
 
 // The contact's or group's picture when there is one, else the initials
 // circle (tdesktop draws Ui::EmptyUserpic the same way).
@@ -43,12 +50,38 @@ void PaintTtlBadge(QPainter &p, QRect photo, int64_t secs);
 void PaintSendFailed(QPainter &p, int x, int y, int size);
 
 [[nodiscard]] QRectF CoverSourceRect(QSize source, QSize target);
+// True for audio MIME types or audio file extensions (including audio sent as documents).
+[[nodiscard]] bool IsAudioFile(const QString &mime, const QString &fileName);
+[[nodiscard]] bool IsAudioMedia(const Bridge::Media &media);
+// Infers a dummy URL with extension hint so FFmpeg/Qt Multimedia chooses the right demuxer.
+[[nodiscard]] QUrl MediaHintUrl(const QString &mime, const QString &fileName = {});
+// Streams a QIODevice to disk in fixed-size chunks without loading whole files in memory.
+[[nodiscard]] bool CopyDeviceToFile(QIODevice &source, const QString &path);
 void ReadMediaPreview(
 	QObject *context,
 	std::unique_ptr<QIODevice> stream,
 	QSize target,
 	bool contain,
 	std::function<void(QImage)> done);
+// Non-blocking first-frame thumbnail extraction for cached videos on Qt Multimedia.
+void ReadVideoPreview(
+	QObject *context,
+	std::unique_ptr<QIODevice> stream,
+	const QString &mime,
+	QSize target,
+	std::function<void(QImage)> done);
+
+struct AudioMetadata {
+	QString title;
+	QString artist;
+	QString album;
+	QImage cover;
+	[[nodiscard]] bool empty() const {
+		return title.isEmpty() && artist.isEmpty() && album.isEmpty() && cover.isNull();
+	}
+};
+// Fast header/tag parser (ID3v2, MP4 ilst, Ogg Vorbis/Opus, FLAC) on a cached audio stream.
+[[nodiscard]] AudioMetadata ReadAudioMetadata(QIODevice &stream, const QString &mime);
 
 void PaintInitialsUserpic(
 	QPainter &p,

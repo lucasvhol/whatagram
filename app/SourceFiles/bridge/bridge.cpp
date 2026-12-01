@@ -6,6 +6,8 @@
 
 #include <QtCore/QDateTime>
 #include <QtCore/QDebug>
+#include <QtCore/QMutex>
+#include <QtCore/QMutexLocker>
 #include <QtCore/QTimer>
 #include <QtGui/QTransform>
 
@@ -37,6 +39,10 @@ constexpr uint32_t kEventCallVideoFrame = 21;
 constexpr uint32_t kEventScheduledChanged = 22;
 constexpr uint32_t kEventJoinRequests = 23;
 constexpr uint32_t kEventFullPicture = 24;
+constexpr uint32_t kEventSendActivity = 25;
+constexpr uint32_t kEventOutgoingAck = 26;
+constexpr uint32_t kEventMediaFailed = 27;
+constexpr uint32_t kEventSyncStatus = 28;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -57,6 +63,10 @@ rust::Str R(const QByteArray &utf8) {
 
 Message Convert(const tz::MessageDto &m) {
 	return Message{
+		.chat = Q(m.chat),
+		.statusBackground = m.status_background,
+		.statusTextColor = m.status_text_color,
+		.statusFont = m.status_font,
 		.seq = m.seq,
 		.id = Q(m.id),
 		.sender = Q(m.sender),
@@ -103,11 +113,13 @@ Message Convert(const tz::MessageDto &m) {
 					reinterpret_cast<const char*>(m.media_waveform.data()),
 					qsizetype(m.media_waveform.size())),
 				.cached = m.media_cached,
+				.gif = m.media_gif,
 			}),
 		.played = m.played,
 		.album = Q(m.album),
 		.starred = m.starred,
 		.deleted = m.deleted,
+		.revokedBy = Q(m.revoked_by),
 		.preview = !m.has_preview
 			? std::nullopt
 			: std::make_optional(WebPage{
@@ -289,9 +301,11 @@ void Core::drain() {
 			}
 			_chatInfo.fire(std::move(info));
 		} break;
-		case kEventPicture:
-			_pictureChanged.fire(Q(e.chat));
-			break;
+		case kEventPicture: {
+			const auto jid = Q(e.chat);
+			_fullPictureCache.erase(jid);
+			_pictureChanged.fire_copy(jid);
+		} break;
 		case kEventOpenChat:
 			_openChatRequests.fire(Q(e.chat));
 			break;
@@ -299,13 +313,17 @@ void Core::drain() {
 			_inviteLinks.fire({ Q(e.chat), Q(e.text) });
 			break;
 		case kEventFullPicture: {
+			const auto jid = Q(e.chat);
 			auto bytes = QByteArray();
 			if (!e.text.empty()) {
 				const auto name = Q(e.text).toUtf8();
 				const auto file = (*_private->core)->cached_file(R(name));
 				bytes = QByteArray(reinterpret_cast<const char*>(file.data()), qsizetype(file.size()));
 			}
-			_fullPictures.fire({ Q(e.chat), bytes });
+			if (!bytes.isEmpty()) {
+				_fullPictureCache[jid] = bytes;
+			}
+			_fullPictures.fire({ jid, bytes });
 		} break;
 		case kEventJoinRequests: {
 			auto requests = JoinRequests{ .chat = Q(e.chat) };
@@ -347,7 +365,8 @@ void Core::drain() {
 			});
 		} break;
 		case kEventProfile:
-			_profile.fire({ .jid = Q(e.chat), .name = Q(e.text), .about = Q(e.payload) });
+			_cachedProfile = { .jid = Q(e.chat), .name = Q(e.text), .about = Q(e.payload) };
+			_profile.fire_copy(_cachedProfile);
 			break;
 		case kEventPrivacy: {
 			auto values = std::map<QString, QString>();
@@ -360,9 +379,17 @@ void Core::drain() {
 			}
 			_privacy.fire(std::move(values));
 		} break;
+		case kEventSendActivity:
+			_sendActivity.fire_copy(e.flag);
+			break;
 		case kEventIncoming:
 			if (!e.ids.empty()) {
 				_incoming.fire({ Q(e.chat), Q(e.ids[0]) });
+			}
+			break;
+		case kEventOutgoingAck:
+			if (!e.ids.empty()) {
+				_outgoingAcks.fire({ Q(e.chat), Q(e.ids[0]), e.flag });
 			}
 			break;
 		case kEventPresence:
@@ -370,6 +397,14 @@ void Core::drain() {
 			break;
 		case kEventSyncProgress:
 			_syncProgress.fire(int(e.value));
+			break;
+		case kEventMediaFailed:
+			if (!e.ids.empty()) {
+				_mediaFailed.fire({ Q(e.chat), Q(e.ids[0]), e.flag });
+			}
+			break;
+		case kEventSyncStatus:
+			_syncStatus.fire({ Q(e.payload), e.flag, e.value != 0, Q(e.text) });
 			break;
 		case kEventError:
 			_errors.fire(Q(e.text));
@@ -430,11 +465,16 @@ void Core::retry(const QString &chat, const QString &id) {
 	(*_private->core)->retry(R(c), R(i));
 }
 
-void Core::setDraft(const QString &chat, const QString &text, const QString &replyTo) {
+void Core::setDraft(
+		const QString &chat,
+		const QString &text,
+		const QString &replyTo,
+		const QString &suppressedPreview) {
 	const auto c = chat.toUtf8();
 	const auto t = text.toUtf8();
 	const auto r = replyTo.toUtf8();
-	(*_private->core)->set_draft(R(c), R(t), R(r));
+	const auto s = suppressedPreview.toUtf8();
+	(*_private->core)->set_draft(R(c), R(t), R(r), R(s));
 }
 
 std::vector<Core::Receipt> Core::messageReceipts(const QString &chat, const QString &id) const {
@@ -486,25 +526,16 @@ std::vector<Core::Reactor> Core::reactors(const QString &chat, const QString &id
 	return result;
 }
 
-QStringList Core::chatMediaIds(const QString &chat) const {
-	auto result = QStringList();
-	try {
-		const auto c = chat.toUtf8();
-		for (const auto &id : (*_private->core)->chat_media_ids(R(c))) {
-			result.push_back(Q(id));
-		}
-	} catch (const rust::Error &e) {
-		qWarning() << "chat_media_ids:" << e.what();
-	}
-	return result;
-}
-
 Draft Core::draft(const QString &chat) const {
 	try {
 		const auto c = chat.toUtf8();
 		const auto parts = (*_private->core)->draft(R(c));
-		if (parts.size() == 2) {
-			return { Q(parts[0]), Q(parts[1]) };
+		if (parts.size() >= 2) {
+			return {
+				Q(parts[0]),
+				Q(parts[1]),
+				parts.size() >= 3 ? Q(parts[2]) : QString(),
+			};
 		}
 	} catch (const rust::Error &e) {
 		qWarning() << "draft:" << e.what();
@@ -607,6 +638,21 @@ void Core::syncWithPhone() {
 void Core::fetchFullPicture(const QString &jid) {
 	const auto j = jid.toUtf8();
 	(*_private->core)->fetch_full_picture(R(j));
+}
+
+QByteArray Core::cachedFullPicture(const QString &jid) const {
+	if (const auto it = _fullPictureCache.find(jid); it != _fullPictureCache.end()) {
+		return it->second;
+	}
+	return {};
+}
+
+Profile Core::cachedProfile() const {
+	auto out = _cachedProfile;
+	if (out.jid.isEmpty()) {
+		out.jid = myJid();
+	}
+	return out;
 }
 
 rpl::producer<FullPicture> Core::fullPictures() const {
@@ -763,6 +809,39 @@ std::vector<std::pair<int64_t, QString>> Core::editHistory(const QString &chat, 
 	return result;
 }
 
+std::optional<QString> NewerReleaseTag(const QString &current, const QByteArray &json) {
+	try {
+		return Q(tz::newer_release_tag(R(current.toUtf8()), rust::Slice<const uint8_t>(
+			reinterpret_cast<const uint8_t*>(json.constData()), size_t(json.size()))));
+	} catch (const rust::Error &) {
+		return std::nullopt;
+	}
+}
+
+void Core::setSyncGroupReads(bool on) {
+	(*_private->core)->set_sync_group_reads(on);
+}
+
+void Core::setArrivalDownloads(uint32_t mask) {
+	(*_private->core)->set_arrival_downloads(mask);
+}
+
+void Core::cleanOldMedia() {
+	(*_private->core)->clean_old_media();
+}
+
+void Core::querySendActivity() {
+	(*_private->core)->query_send_activity();
+}
+
+void Core::cancelFailed(const QString &chat, const QString &id) {
+	(*_private->core)->cancel_failed(R(chat.toUtf8()), R(id.toUtf8()));
+}
+
+rpl::producer<bool> Core::sendActivity() const {
+	return _sendActivity.events();
+}
+
 void Core::setPrivateGroupReads(bool on) {
 	(*_private->core)->set_private_group_reads(on);
 }
@@ -816,15 +895,137 @@ std::array<int, 4> Core::sharedCounts(const QString &chat) const {
 	return result;
 }
 
-QStringList Core::sharedMedia(const QString &chat, int category, int offset, int limit) const {
+std::array<int, 8> Core::sharedCategoryCounts(const QString &chat) const {
+	auto result = std::array<int, 8>{};
+	try {
+		const auto c = chat.toUtf8();
+		const auto counts = (*_private->core)->shared_category_counts(R(c));
+		for (auto i = 0; i != 8 && i < int(counts.size()); ++i) {
+			result[i] = int(counts[i]);
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "shared_category_counts:" << e.what();
+	}
+	return result;
+}
+
+SharedPage Core::sharedMediaPage(
+		const QString &chat,
+		SharedCategory category,
+		std::optional<Anchor> cursor,
+		int limit,
+		bool newestFirst,
+		const QString &query) const {
+	auto out = SharedPage();
+	try {
+		const auto c = chat.toUtf8();
+		const auto q = query.toUtf8();
+		const auto page = (*_private->core)->shared_media_page(
+			R(c),
+			int64_t(category),
+			cursor.has_value(),
+			cursor ? cursor->ts : 0,
+			cursor ? cursor->seq : 0,
+			limit,
+			newestFirst,
+			R(q));
+		for (const auto &id : page.ids) {
+			out.ids.push_back(Q(id));
+		}
+		out.hasMore = page.has_more;
+		out.nextCursor = Anchor{ page.next_ts, page.next_seq };
+	} catch (const rust::Error &e) {
+		qWarning() << "shared_media_page:" << e.what();
+	}
+	return out;
+}
+
+std::vector<SharedMonth> Core::sharedMediaMonths(
+		const QString &chat,
+		SharedCategory category) const {
+	auto out = std::vector<SharedMonth>();
+	try {
+		const auto c = chat.toUtf8();
+		for (const auto &m : (*_private->core)->shared_media_months(R(c), int64_t(category))) {
+			out.push_back(SharedMonth{
+				.year = m.year,
+				.month = int(m.month),
+				.count = m.count,
+				.anchor = Anchor{ m.anchor_ts, m.anchor_seq },
+			});
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "shared_media_months:" << e.what();
+	}
+	return out;
+}
+
+std::vector<SharedItem> Core::sharedMediaItems(
+		const QString &chat,
+		SharedCategory category,
+		const QStringList &ids) const {
+	try {
+		const auto c = chat.toUtf8();
+		auto list = rust::Vec<rust::String>();
+		for (const auto &id : ids) {
+			const auto bytes = id.toUtf8();
+			list.push_back(rust::String(bytes.constData(), size_t(bytes.size())));
+		}
+		const auto rows = (*_private->core)->shared_media_items(R(c), int64_t(category), std::move(list));
+		auto result = std::vector<SharedItem>();
+		result.reserve(rows.size());
+		for (const auto &row : rows) {
+			result.push_back({
+				.id = Q(row.id),
+				.anchor = { row.ts, row.seq },
+				.kind = Kind(row.kind),
+				.fromMe = row.from_me,
+				.sender = Q(row.sender),
+				.senderName = Q(row.sender_name),
+				.text = Q(row.text),
+				.linkTitle = Q(row.link_title),
+				.linkUrl = Q(row.link_url),
+				.media = (row.media_kind < 0) ? std::nullopt : std::make_optional(Media{
+					.kind = Kind(row.media_kind),
+					.duration = int(row.media_duration),
+					.size = int64_t(row.media_size),
+					.mime = Q(row.media_mime),
+					.fileName = Q(row.media_file_name),
+					.thumbnail = QByteArray(
+						reinterpret_cast<const char*>(row.media_thumbnail.data()),
+						qsizetype(row.media_thumbnail.size())),
+					.cached = row.media_cached,
+				}),
+			});
+		}
+		return result;
+	} catch (const rust::Error &e) {
+		qWarning() << "shared_media_items:" << e.what();
+		return {};
+	}
+}
+
+QStringList Core::chatMediaWindow(
+		const QString &chat,
+		uint32_t categoryMask,
+		std::optional<Anchor> center,
+		int before,
+		int after) const {
 	auto result = QStringList();
 	try {
 		const auto c = chat.toUtf8();
-		for (const auto &id : (*_private->core)->shared_media(R(c), uint32_t(category), offset, limit)) {
+		for (const auto &id : (*_private->core)->chat_media_window(
+				R(c),
+				categoryMask,
+				center.has_value(),
+				center ? center->ts : 0,
+				center ? center->seq : 0,
+				before,
+				after)) {
 			result.push_back(Q(id));
 		}
 	} catch (const rust::Error &e) {
-		qWarning() << "shared_media:" << e.what();
+		qWarning() << "chat_media_window:" << e.what();
 	}
 	return result;
 }
@@ -869,6 +1070,9 @@ void Core::fetchPicture(const QString &jid) {
 }
 
 QByteArray Core::pictureBytes(const QString &jid) const {
+	if (const auto it = _fullPictureCache.find(jid); it != _fullPictureCache.end() && !it->second.isEmpty()) {
+		return it->second;
+	}
 	const auto j = jid.toUtf8();
 	const auto bytes = (*_private->core)->picture_bytes(R(j));
 	return QByteArray(reinterpret_cast<const char*>(bytes.data()), qsizetype(bytes.size()));
@@ -878,12 +1082,24 @@ rpl::producer<Incoming> Core::incoming() const {
 	return _incoming.events();
 }
 
+rpl::producer<OutgoingAck> Core::outgoingAcks() const {
+	return _outgoingAcks.events();
+}
+
 rpl::producer<Presence> Core::presence() const {
 	return _presence.events();
 }
 
 rpl::producer<int> Core::syncProgress() const {
 	return _syncProgress.events();
+}
+
+rpl::producer<MediaFailed> Core::mediaFailed() const {
+	return _mediaFailed.events();
+}
+
+rpl::producer<SyncStatus> Core::syncStatus() const {
+	return _syncStatus.events();
 }
 
 rpl::producer<QString> Core::errors() const {
@@ -959,12 +1175,12 @@ bool Core::chatMuted(const QString &id) const {
 void Core::forward(const QString &chat, const QString &id, const QStringList &to) {
 	const auto c = chat.toUtf8();
 	const auto i = id.toUtf8();
-	auto list = rust::Vec<rust::String>();
-	for (const auto &one : to) {
-		const auto utf8 = one.toUtf8();
-		list.push_back(rust::String(utf8.constData(), size_t(utf8.size())));
-	}
-	(*_private->core)->forward(R(c), R(i), std::move(list));
+	(*_private->core)->forward(R(c), R(i), StringVec(to));
+}
+
+void Core::forwardAlbum(const QString &chat, const QStringList &ids, const QStringList &to) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->forward_album(R(c), StringVec(ids), StringVec(to));
 }
 
 void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo) {
@@ -999,7 +1215,8 @@ namespace {
 class MediaStreamDevice final : public QIODevice {
 public:
 	explicit MediaStreamDevice(rust::Box<tz::MediaStream> stream)
-	: _stream(std::move(stream)) {
+	: _stream(std::move(stream))
+	, _cachedSize(qint64(_stream->size())) {
 		open(QIODevice::ReadOnly);
 	}
 
@@ -1008,17 +1225,25 @@ public:
 	}
 
 	qint64 size() const override {
-		return qint64(_stream->size());
+		return _cachedSize;
 	}
 
 protected:
 	qint64 readData(char *data, qint64 maxSize) override {
-		const auto left = size() - pos();
+		if (maxSize <= 0) {
+			return 0;
+		}
+		const auto currentPos = pos();
+		if (currentPos < 0) {
+			return -1;
+		}
+		const auto left = _cachedSize - currentPos;
 		if (left <= 0) {
 			return 0;
 		}
 		try {
-			const auto chunk = _stream->read_at(uint64_t(pos()), size_t(std::min(maxSize, left)));
+			QMutexLocker lock(&_mutex);
+			const auto chunk = _stream->read_at(uint64_t(currentPos), size_t(std::min(maxSize, left)));
 			std::memcpy(data, chunk.data(), chunk.size());
 			return qint64(chunk.size());
 		} catch (const rust::Error &e) {
@@ -1032,7 +1257,9 @@ protected:
 	}
 
 private:
+	mutable QMutex _mutex;
 	rust::Box<tz::MediaStream> _stream;
+	qint64 _cachedSize = 0;
 };
 
 } // namespace
@@ -1428,6 +1655,96 @@ QString Core::chatTitle(const QString &chat) const {
 	} catch (const rust::Error &) {
 		return QString();
 	}
+}
+
+std::vector<Message> Core::activeStatuses() const {
+	try {
+		return Convert((*_private->core)->active_statuses());
+	} catch (const rust::Error &e) {
+		qWarning() << "active_statuses:" << e.what();
+		return {};
+	}
+}
+
+QString Core::myJid() const {
+	try {
+		return Q((*_private->core)->my_jid());
+	} catch (const rust::Error &) {
+		return {};
+	}
+}
+
+QStringList Core::statusMuted() const {
+	try {
+		auto result = QStringList();
+		for (const auto &jid : (*_private->core)->status_muted()) {
+			result.push_back(Q(jid));
+		}
+		return result;
+	} catch (const rust::Error &) {
+		return {};
+	}
+}
+
+QString Core::statusPrivacy() const {
+	try {
+		return Q((*_private->core)->status_privacy());
+	} catch (const rust::Error &) {
+		return {};
+	}
+}
+
+void Core::publishStatus(const QString &text, uint32_t color, int font, const OutgoingMedia *media) {
+	auto items = rust::Vec<tz::OutgoingMediaDto>();
+	if (media) {
+		const auto bytes = [](const QByteArray &data) {
+			auto result = rust::Vec<uint8_t>();
+			result.reserve(size_t(data.size()));
+			for (const auto byte : data) {
+				result.push_back(uint8_t(byte));
+			}
+			return result;
+		};
+		items.push_back({
+			.kind = int64_t(media->kind),
+			.bytes = bytes(media->bytes),
+			.file_name = rust::String(media->fileName.toStdString()),
+			.mime = rust::String(media->mime.toStdString()),
+			.width = uint32_t(media->width),
+			.height = uint32_t(media->height),
+			.thumbnail = bytes(media->thumbnail),
+			.duration_secs = uint32_t(media->duration),
+		});
+	}
+	(*_private->core)->publish_status(R(text.toUtf8()), color, font, std::move(items));
+}
+
+void Core::revokeStatus(const QString &id) {
+	(*_private->core)->revoke_status(R(id.toUtf8()));
+}
+
+void Core::muteStatus(const QString &sender, bool muted) {
+	(*_private->core)->mute_status(R(sender.toUtf8()), muted);
+}
+
+void Core::readStatus(const QString &id) {
+	(*_private->core)->read_status(R(id.toUtf8()));
+}
+
+void Core::reactStatus(const QString &id, const QString &emoji) {
+	(*_private->core)->react_status(R(id.toUtf8()), R(emoji.toUtf8()));
+}
+
+void Core::replyStatus(const QString &id, const QString &text) {
+	(*_private->core)->reply_status(R(id.toUtf8()), R(text.toUtf8()));
+}
+
+void Core::notifyStatusSeen() {
+	_statusSeenChanged.fire({});
+}
+
+rpl::producer<> Core::statusSeenChanged() const {
+	return _statusSeenChanged.events();
 }
 
 std::vector<Message> Core::messagesBefore(

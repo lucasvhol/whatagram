@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/poll_box.h"
 
+#include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "ui/painter.h"
-#include "ui/toast/toast.h"
+#include "window/feedback.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
@@ -82,7 +83,7 @@ void PollBox::submit() {
 		_question->showError();
 		return;
 	} else if (poll.options.size() < 2) {
-		Ui::Toast::Show(parentWidget(), u"A poll needs at least two different options."_q);
+		ShowFeedbackToast(parentWidget(), u"A poll needs at least two different options."_q, FeedbackCategory::Action, FeedbackSeverity::Warning);
 		return;
 	}
 	close();
@@ -138,14 +139,8 @@ void PollBox::resizeEvent(QResizeEvent *e) {
 
 void PollBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(rect(), st::layerBg);
 	const auto panel = panelRect();
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::boxBg);
-		p.drawRoundedRect(panel, st::forwardRadius, st::forwardRadius);
-	}
+	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	const auto &padding = st::forwardPadding;
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);

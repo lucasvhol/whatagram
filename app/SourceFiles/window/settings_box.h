@@ -20,6 +20,7 @@
 namespace Ui {
 class ElasticScroll;
 class IconButton;
+class InputField;
 class PopupMenu;
 class RadiobuttonGroup;
 } // namespace Ui
@@ -39,6 +40,9 @@ struct SettingsCallbacks {
 
 // Persisted options read elsewhere.
 [[nodiscard]] bool NotificationPreview();
+[[nodiscard]] int NotificationVolume(); // 0..100
+[[nodiscard]] QString DownloadPath();
+[[nodiscard]] bool AskDownloadPath();
 [[nodiscard]] int SavedScale(); // percent; 0 = automatic
 [[nodiscard]] bool SendWithEnter(); // off: Ctrl+Enter sends
 [[nodiscard]] bool SendTypingStatus();
@@ -47,6 +51,8 @@ struct SettingsCallbacks {
 // us; group messages may stay quiet unless they mention us.
 [[nodiscard]] QString MessageSound();
 [[nodiscard]] QString MentionSound();
+[[nodiscard]] QString AudioSound();
+[[nodiscard]] QString VideoSound();
 [[nodiscard]] bool GroupSounds();
 // Where the "Archived chats" folder shows (tdesktop's choices).
 enum class ArchivePlace {
@@ -77,15 +83,28 @@ enum class ArchivePlace {
 [[nodiscard]] bool StartMinimized();
 [[nodiscard]] bool CloseToTray();
 [[nodiscard]] bool AnimationsEnabled();
+[[nodiscard]] bool EffectiveAnimationsEnabled();
+[[nodiscard]] bool StickerAnimationsEnabled();
+[[nodiscard]] bool GifAnimationsEnabled();
+[[nodiscard]] bool ChatEffectsAnimationsEnabled();
+[[nodiscard]] bool ReduceAnimationsOnBattery();
+[[nodiscard]] QByteArray SelectedAudioOutputId();
+[[nodiscard]] QByteArray SelectedAudioInputId();
+[[nodiscard]] QByteArray SelectedCameraId();
 // Double-click on a message: 0 nothing, 1 reply, 2 react with a heart.
 [[nodiscard]] int DoubleClickAction();
 // zapfastX's ghost mode: never tell WhatsApp we are online.
+[[nodiscard]] bool SendStatusViewReceipts();
 [[nodiscard]] bool GhostMode();
 // zapfastX: messages others delete for everyone. 0 gone (WhatsApp's way),
 // 1 kept and marked deleted, 2 kept but covered until pointed at.
 [[nodiscard]] int KeepDeleted();
 // zapfastX's screen privacy: chats and messages covered until pointed at.
+enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool ScreenPrivacy();
+[[nodiscard]] bool ScreenPrivacyHides(PrivacyPart part);
+[[nodiscard]] bool FormatAsYouType();
+[[nodiscard]] bool SyncGroupReadsWithoutReceipts();
 // zapfastX: remove media downloaded more than three months ago.
 [[nodiscard]] bool CleanOldMedia();
 // zapfastX: reading a group sends it no read receipts.
@@ -122,6 +141,7 @@ public:
 	void debugPage(int page);
 	// Screenshots: a real click at this height of the page.
 	void debugClick(int y);
+	void openPrivacy();
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -138,11 +158,23 @@ private:
 		Advanced,
 		Privacy,
 		PrivacyChoice, // one setting's options (_privacyCategory)
-		SoundChoice, // _soundMention: the mention sound, else the message one
+		SoundChoice, // _soundTarget selects which notification sound is edited
+		SpeakersAndCamera,
+		BatteryAndAnimations,
 	};
-	bool _soundMention = false;
+	enum class SoundTarget {
+		Message,
+		CurrentChat,
+		Mention,
+		Audio,
+		Video,
+		CallRingtone,
+	};
+	SoundTarget _soundTarget = SoundTarget::Message;
 	// Rebuilds the page in place (a choice changed what it shows).
 	void rebuild();
+	void checkForUpdates();
+	bool _checkingForUpdates = false;
 	void showMoreMenu();
 	[[nodiscard]] Page parentPage() const;
 	[[nodiscard]] QString pageTitle() const;
@@ -162,6 +194,7 @@ private:
 	SettingsCallbacks _callbacks;
 	Page _page = Page::Main;
 	object_ptr<Ui::ElasticScroll> _scroll;
+	object_ptr<Ui::InputField> _search;
 	QPointer<SettingsPage> _content;
 	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::IconButton> _close;

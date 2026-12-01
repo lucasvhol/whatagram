@@ -7,7 +7,7 @@
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
-#include "ui/toast/toast.h"
+#include "window/feedback.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/popup_menu.h"
@@ -21,6 +21,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QProcess>
 #include <QtCore/QTimer>
+#include <QtGui/QPainterPath>
 #include <QtGui/QtEvents>
 
 namespace Window {
@@ -76,6 +77,8 @@ ProfileBox::ProfileBox(QWidget *parent, not_null<Bridge::Core*> core)
 	}, lifetime());
 	_nameField->submits() | rpl::on_next([=] { _aboutField->setFocus(); }, lifetime());
 	_aboutField->submits() | rpl::on_next([=] { save(); }, lifetime());
+	_nameField->changes() | rpl::on_next([=] { update(); }, lifetime());
+	_aboutField->changes() | rpl::on_next([=] { update(); }, lifetime());
 	_save->setClickedCallback([=] { save(); });
 	_cancel->setClickedCallback([=] { close(); });
 	_logout->setClickedCallback([=] { confirmLogout(); });
@@ -87,21 +90,31 @@ ProfileBox::ProfileBox(QWidget *parent, not_null<Bridge::Core*> core)
 	_nameField->setFocus();
 }
 
+int ProfileBox::preferredWidth() const {
+	return std::min(420, width() - 2 * st::forwardMargin);
+}
+
 QRect ProfileBox::photoRect() const {
 	const auto panel = panelRect();
 	return QRect(panel.x() + (panel.width() - kPhotoSize) / 2, _photoTop, kPhotoSize, kPhotoSize);
 }
 
 int ProfileBox::layoutContent(int left, int top, int width) {
-	auto y = top;
+	auto y = top + 6;
 	_photoTop = y;
-	y += kPhotoSize + st::normalFont->height + 16;
+	y += kPhotoSize + 10 + st::infoNameFont->height + 4 + st::normalFont->height + 16;
+	_dividerTop = y;
+	y += st::infoDividerHeight + 14;
+	_nameLabelTop = y;
+	y += st::semiboldFont->height + 6;
 	_nameField->resizeToWidth(width);
 	_nameField->moveToLeft(left, y);
-	y += _nameField->height() + 8;
+	y += _nameField->height() + 14;
+	_aboutLabelTop = y;
+	y += st::semiboldFont->height + 6;
 	_aboutField->resizeToWidth(width);
 	_aboutField->moveToLeft(left, y);
-	y += _aboutField->height() + 22;
+	y += _aboutField->height() + 8 + st::normalFont->height + 18;
 	const auto right = left + width + st::forwardPadding.right();
 	_save->moveToLeft(right - 10 - _save->width(), y);
 	_cancel->moveToLeft(_save->x() - _cancel->width(), y);
@@ -112,20 +125,95 @@ int ProfileBox::layoutContent(int left, int top, int width) {
 
 void ProfileBox::paintContent(QPainter &p, QRect panel) {
 	const auto photo = photoRect();
-	Ui::Telezap::PaintInitialsUserpic(p, photo.x(), photo.y(), kPhotoSize, _jid.isEmpty() ? u"me"_q : _jid, _name);
+	const auto bytes = _jid.isEmpty() ? QByteArray() : _core->pictureBytes(_jid);
+	auto avatar = QImage();
+	if (!bytes.isEmpty()) {
+		avatar.loadFromData(bytes);
+	}
+	if (!avatar.isNull()) {
+		auto hq = PainterHighQualityEnabler(p);
+		auto path = QPainterPath();
+		path.addEllipse(photo);
+		p.save();
+		p.setClipPath(path);
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(photo, avatar, Ui::Telezap::CoverSourceRect(avatar.size(), photo.size()));
+		p.restore();
+	} else {
+		Ui::Telezap::PaintInitialsUserpic(p, photo.x(), photo.y(), kPhotoSize, _jid.isEmpty() ? u"me"_q : _jid, _name);
+	}
+	if (_photoOver) {
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0, 0, 0, 95));
+		p.drawEllipse(photo);
+		p.setFont(st::semiboldFont);
+		p.setPen(Qt::white);
+		p.drawText(photo, Qt::AlignCenter, u"Edit"_q);
+	}
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		const auto badgeSize = 28;
+		const auto badge = QRect(photo.right() - badgeSize + 2, photo.bottom() - badgeSize + 2, badgeSize, badgeSize);
+		p.setPen(QPen(st::boxBg->c, 2.0));
+		p.setBrush(st::activeButtonBg);
+		p.drawEllipse(badge);
+		const auto &cam = st::menuIconPhotoSet;
+		cam.paint(p, badge.x() + (badge.width() - cam.width()) / 2, badge.y() + (badge.height() - cam.height()) / 2, panel.width(), st::activeButtonFg->c);
+	}
+	const auto shownName = _nameField->getLastText().trimmed().isEmpty()
+		? (_name.isEmpty() ? u"Your Name"_q : _name)
+		: _nameField->getLastText().trimmed();
+	p.setFont(st::infoNameFont);
+	p.setPen(st::windowBoldFg);
+	p.drawText(
+		QRect(panel.x() + st::forwardPadding.left(), photo.bottom() + 10, panel.width() - st::forwardPadding.left() - st::forwardPadding.right(), st::infoNameFont->height),
+		Qt::AlignHCenter | Qt::AlignTop,
+		st::infoNameFont->elided(shownName, panel.width() - 2 * st::forwardPadding.left()));
 	p.setFont(st::normalFont);
 	p.setPen(st::windowSubTextFg);
 	const auto phone = _jid.isEmpty()
-		? (_loaded ? QString() : u"Loading…"_q)
+		? (_loaded ? QString() : u"Loading\u2026"_q)
 		: Ui::Telezap::FallbackTitle(_jid);
 	p.drawText(
-		QRect(panel.x(), photo.bottom() + 8, panel.width(), st::normalFont->height),
+		QRect(panel.x(), photo.bottom() + 10 + st::infoNameFont->height + 4, panel.width(), st::normalFont->height),
 		Qt::AlignHCenter | Qt::AlignTop,
 		phone);
+	p.fillRect(panel.x(), _dividerTop, panel.width(), st::infoDividerHeight, st::boxDividerBg);
+
+	const auto fieldLeft = panel.x() + st::forwardPadding.left();
+	const auto fieldRight = panel.right() + 1 - st::forwardPadding.right();
+	p.setFont(st::semiboldFont);
+	p.setPen(st::windowActiveTextFg);
+	p.drawText(fieldLeft, _nameLabelTop + st::semiboldFont->ascent, u"Name"_q);
+	p.drawText(fieldLeft, _aboutLabelTop + st::semiboldFont->ascent, u"Bio"_q);
+
+	p.setFont(st::normalFont);
+	p.setPen(st::windowSubTextFg);
+	const auto nameCount = u"%1 / 25"_q.arg(_nameField->getLastText().size());
+	const auto aboutCount = u"%1 / 139"_q.arg(_aboutField->getLastText().size());
+	p.drawText(fieldRight - st::normalFont->width(nameCount), _nameLabelTop + st::normalFont->ascent, nameCount);
+	p.drawText(fieldRight - st::normalFont->width(aboutCount), _aboutLabelTop + st::normalFont->ascent, aboutCount);
+	p.drawText(
+		fieldLeft,
+		_aboutField->y() + _aboutField->height() + 8 + st::normalFont->ascent,
+		u"Any details such as age, occupation or city."_q);
 }
 
 void ProfileBox::mouseMoveEvent(QMouseEvent *e) {
-	setCursor(photoRect().contains(e->pos()) ? style::cur_pointer : style::cur_default);
+	const auto over = photoRect().contains(e->pos());
+	if (_photoOver != over) {
+		_photoOver = over;
+		update();
+	}
+	setCursor(over ? style::cur_pointer : style::cur_default);
+}
+
+void ProfileBox::leaveEventHook(QEvent *e) {
+	if (_photoOver) {
+		_photoOver = false;
+		update();
+	}
 }
 
 void ProfileBox::mousePressEvent(QMouseEvent *e) {
@@ -143,7 +231,7 @@ void ProfileBox::mousePressEvent(QMouseEvent *e) {
 		const auto jpeg = ChooseSquarePhoto(window());
 		if (!jpeg.isEmpty()) {
 			_core->setProfilePhoto(jpeg);
-			Ui::Toast::Show(window(), u"Updating your photo…"_q);
+			ShowFeedbackToast(window(), u"Updating your photo…"_q);
 		}
 	}, &st::menuIconPhotoSet);
 	if (!_jid.isEmpty() && !_core->pictureBytes(_jid).isEmpty()) {
@@ -185,7 +273,7 @@ void ProfileBox::confirmLogout() {
 			core->logout();
 			// The data is wiped by the next start, which then shows a new
 			// QR code. Give the unlink request a moment to go out.
-			Ui::Toast::Show(parent, u"Logging out…"_q);
+			ShowFeedbackToast(parent, u"Logging out…"_q, FeedbackCategory::Connection);
 			QTimer::singleShot(2500, qApp, [] {
 				QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q });
 				QCoreApplication::quit();
@@ -206,7 +294,7 @@ ShortcutsBox::ShortcutsBox(QWidget *parent)
 	{ u"Edit last message"_q, u"\u2191 in an empty field"_q },
 	{ u"Reply to a message"_q, u"Ctrl+\u2191 / Ctrl+\u2193"_q },
 	{ u"New chat / new group"_q, u"Ctrl+N / Ctrl+Shift+N"_q },
-	{ u"Mute or unmute chat"_q, u"Ctrl+Shift+M"_q },
+	{ u"Mute or unmute chat"_q, u"Ctrl+Alt+M"_q },
 	{ u"Mark as unread / read"_q, u"Ctrl+Shift+U"_q },
 	{ u"Archive chat"_q, u"Ctrl+E"_q },
 	{ u"My profile / settings"_q, u"Ctrl+P / Ctrl+,"_q },
@@ -246,166 +334,6 @@ void ShortcutsBox::paintContent(QPainter &p, QRect panel) {
 		p.setPen(st::windowBoldFg);
 		p.drawText(left, baseline, _rows[i].first);
 	}
-}
-
-// ---- PrivacyBox
-
-PrivacyBox::PrivacyBox(QWidget *parent, not_null<Bridge::Core*> core, Fn<void()> showBlocked)
-: LayerPanel(parent, u"Privacy"_q)
-, _core(core)
-, _showBlocked(std::move(showBlocked))
-, _rows({
-	{ u"last"_q, u"Last seen"_q },
-	{ u"online"_q, u"Online"_q },
-	{ u"profile"_q, u"Profile photo"_q },
-	{ u"status"_q, u"About"_q },
-	{ u"groupadd"_q, u"Who can add me to groups"_q },
-	{ u"readreceipts"_q, u"Read receipts"_q },
-	{ u"timer"_q, u"Default message timer"_q },
-	{ QString(), u"Blocked users"_q },
-})
-, _done(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
-	setMouseTracking(true);
-	_core->privacy() | rpl::on_next([=](std::map<QString, QString> values) {
-		_loaded = true;
-		const auto timer = _values[u"timer"_q];
-		_values = std::move(values);
-		if (!timer.isEmpty()) {
-			_values[u"timer"_q] = timer;
-		}
-		update();
-	}, lifetime());
-	_done->setClickedCallback([=] { close(); });
-	_core->fetchPrivacy();
-	relayout();
-	show();
-	raise();
-	Ui::Telezap::FadeInLayer(this);
-	setFocus();
-}
-
-int PrivacyBox::layoutContent(int left, int top, int width) {
-	_listTop = top;
-	auto y = top + int(_rows.size()) * kRowHeight + 16;
-	const auto right = left + width + st::forwardPadding.right();
-	_done->moveToLeft(right - 10 - _done->width(), y);
-	y += _done->height() + 10;
-	return y - top;
-}
-
-QString PrivacyBox::valueText(const Row &row) const {
-	if (row.category.isEmpty()) {
-		const auto count = _core->blocklist().size();
-		return count ? QString::number(count) : u"None"_q;
-	}
-	const auto i = _values.find(row.category);
-	if (row.category == u"timer"_q) {
-		return (i == _values.end()) ? QString() : Ui::Telezap::TtlText(i->second.toInt());
-	}
-	if (i == _values.end()) {
-		return _loaded ? QString() : u"…"_q;
-	}
-	if (row.category == u"readreceipts"_q) {
-		return (i->second == u"all"_q) ? u"On"_q : u"Off"_q;
-	}
-	return ValueName(i->second);
-}
-
-void PrivacyBox::paintContent(QPainter &p, QRect panel) {
-	for (auto i = 0; i != int(_rows.size()); ++i) {
-		const auto top = _listTop + i * kRowHeight;
-		if (i == _over) {
-			p.fillRect(panel.x(), top, panel.width(), kRowHeight, st::windowBgOver);
-		}
-		const auto left = panel.x() + st::forwardPadding.left();
-		const auto right = panel.right() + 1 - st::forwardPadding.right();
-		const auto value = valueText(_rows[i]);
-		p.setFont(st::normalFont);
-		p.setPen(st::windowActiveTextFg);
-		const auto valueWidth = st::normalFont->width(value);
-		p.drawText(right - valueWidth, top + (kRowHeight - st::normalFont->height) / 2 + st::normalFont->ascent, value);
-		p.setPen(st::windowBoldFg);
-		p.drawText(
-			left,
-			top + (kRowHeight - st::normalFont->height) / 2 + st::normalFont->ascent,
-			st::normalFont->elided(_rows[i].title, right - valueWidth - 12 - left));
-	}
-}
-
-int PrivacyBox::rowAt(QPoint point) const {
-	const auto panel = panelRect();
-	if (point.x() < panel.x() || point.x() > panel.right() || point.y() < _listTop) {
-		return -1;
-	}
-	const auto index = (point.y() - _listTop) / kRowHeight;
-	return (index < int(_rows.size())) ? index : -1;
-}
-
-void PrivacyBox::mouseMoveEvent(QMouseEvent *e) {
-	const auto over = rowAt(e->pos());
-	if (_over != over) {
-		_over = over;
-		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
-		update();
-	}
-}
-
-void PrivacyBox::leaveEventHook(QEvent *e) {
-	_over = -1;
-	update();
-}
-
-void PrivacyBox::mousePressEvent(QMouseEvent *e) {
-	const auto index = rowAt(e->pos());
-	if (index < 0) {
-		LayerPanel::mousePressEvent(e);
-	} else {
-		choose(index);
-	}
-}
-
-void PrivacyBox::choose(int index) {
-	const auto &row = _rows[index];
-	if (row.category.isEmpty()) {
-		if (const auto show = _showBlocked) {
-			close();
-			show();
-		}
-		return;
-	}
-	const auto category = row.category;
-	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-	const auto current = _values.contains(category) ? _values.at(category) : QString();
-	const auto add = [&](const QString &text, const QString &value) {
-		const auto mark = (value == current) ? u"  ✓"_q : QString();
-		_menu->addAction(text + mark, [=] {
-			if (category == u"timer"_q) {
-				_core->setDefaultTimer(value.toInt());
-				_values[category] = value;
-				update();
-			} else {
-				_core->setPrivacy(category, value);
-			}
-		});
-	};
-	if (category == u"timer"_q) {
-		for (const auto secs : { 0, 86400, 7 * 86400, 90 * 86400 }) {
-			add(Ui::Telezap::TtlText(secs), QString::number(secs));
-		}
-	} else if (category == u"online"_q) {
-		add(u"Everybody"_q, u"all"_q);
-		add(u"Same as last seen"_q, u"match_last_seen"_q);
-	} else if (category == u"readreceipts"_q) {
-		add(u"On"_q, u"all"_q);
-		add(u"Off"_q, u"none"_q);
-	} else {
-		add(u"Everybody"_q, u"all"_q);
-		add(u"My contacts"_q, u"contacts"_q);
-		if (category != u"groupadd"_q) {
-			add(u"Nobody"_q, u"none"_q);
-		}
-	}
-	_menu->popup(QCursor::pos());
 }
 
 } // namespace Window

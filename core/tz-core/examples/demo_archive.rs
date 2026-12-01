@@ -284,21 +284,27 @@ print(bernoulli(n))```"),
             audio.mimetype = Some("audio/ogg; codecs=opus".into());
             // WhatsApp's loudness bars (64 values, 0..100).
             audio.waveform = Some((0..64u32).map(|i| ((i * 37 % 97) as f32 * 0.8 + 20.0 * ((i as f32) / 6.0).sin().abs()) as u8).collect());
-            // Cached, so the note shows as downloaded (not playable audio).
+            // A playable fixture when DEMO_VOICE is supplied.
             let voice_bytes = std::env::var("DEMO_VOICE")
                 .ok()
                 .and_then(|p| std::fs::read(p).ok())
                 .unwrap_or_else(|| b"demo voice note".to_vec());
+            if voice_bytes.starts_with(b"RIFF") && voice_bytes.get(8..12) == Some(b"WAVE") {
+                audio.mimetype = Some("audio/wav".into());
+            } else if voice_bytes.get(4..8) == Some(b"ftyp") {
+                audio.mimetype = Some("audio/mp4".into());
+            }
             cache.put(&"33".repeat(32), &voice_bytes)?;
             let mut voice = wa::Message::default();
             voice.audio_message = audio.into();
             let voice_raw = voice.encode_to_vec();
 
             // A sticker (any image format Qt reads stands in for WebP).
-            let sticker_bytes = bmp(128, 128, |x, y| {
+            let sticker_bytes = std::env::var("DEMO_STICKER").ok()
+                .and_then(|path| std::fs::read(path).ok()).unwrap_or_else(|| bmp(128, 128, |x, y| {
                 let (dx, dy) = (x as i32 - 64, y as i32 - 64);
                 if dx * dx + dy * dy < 56 * 56 { [255, 200, 60] } else { [255, 255, 255] }
-            });
+            }));
             let sticker_hash = sha2::Sha256::digest(&sticker_bytes).to_vec();
             let sticker_name: String = sticker_hash.iter().map(|b| format!("{b:02x}")).collect();
             cache.put(&sticker_name, &sticker_bytes)?;
@@ -588,6 +594,19 @@ print(bernoulli(n))```"),
                 ..Default::default()
             })?;
             b.set_album(grace, "GH_ALBUM_VIDEO", "GH_ALBUM")?;
+            let status_chat = tz_core::store::STATUS_CHAT;
+            b.ensure_chat(status_chat, chat_kind::STATUS)?;
+            for (id, sender, kind, caption, raw) in [
+                ("ST_PHOTO", grace, kind::IMAGE, Some("Sunset over the harbor"), &photo_raw),
+                ("ST_VIDEO", people[3].0, kind::VIDEO, None, &clip_raw),
+                ("ST_AUDIO", people[4].0, kind::VOICE, None, &voice_raw),
+            ] {
+                b.upsert_message(&NewMessage {
+                    chat: status_chat, id, sender, ts: now - 60, kind, text: caption,
+                    status: status::NONE, raw: Some(raw), ..Default::default()
+                })?;
+                b.set_expiry(status_chat, id, now - 60 + 86_400)?;
+            }
         }
         // Statuses (stories) from the last day.
         {
@@ -607,6 +626,7 @@ print(bernoulli(n))```"),
                     chat: status_chat, id: &id, sender, from_me: false, ts: now - 3600 * (3 - i as i64),
                     kind: kind::TEXT, text: Some(text), status: status::NONE, raw: None, ..Default::default()
                 })?;
+                b.set_expiry(status_chat, &id, now - 3600 * (3 - i as i64) + 86_400)?;
             }
         }
         // An archived chat with unread messages, and a muted one.
@@ -663,7 +683,7 @@ print(bernoulli(n))```"),
         // Disappearing messages on (7 days) in Katherine's chat.
         b.set_ephemeral(people[3].0, 7 * 86400)?;
         // An unsent draft in Alan's chat (shown as "Draft:" in the list).
-        b.set_draft(people[2].0, "Shall we meet at *5 pm*?", None, now)?;
+        b.set_draft(people[2].0, "Shall we meet at *5 pm*?", None, None, now)?;
         Ok(())
     })?;
     println!("demo archive written to {}", dirs.archive_db().display());

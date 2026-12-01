@@ -72,6 +72,8 @@ the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc
 - **Keep deleted messages** (optional): what others delete for everyone
   stays, marked deleted. **Edit history:** point at "edited" to see earlier
   versions.
+- **Settings → Extras** brings the ZapFastX-inspired controls together.
+  [ZapFastX patch inventory](docs/zapfastx-parity.md)
 - Everything stored on your computer is encrypted (SQLCipher archive,
   encrypted media cache), with the key kept in Windows' credential store.
 

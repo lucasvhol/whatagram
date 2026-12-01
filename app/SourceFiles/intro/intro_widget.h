@@ -5,6 +5,8 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
+#include "ui/effects/radial_animation.h"
 
 #include <rpl/event_stream.h>
 
@@ -28,12 +30,26 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
 
 private:
+	void syncSpinner();
+	void paintAuthTarget(
+		QPainter &p,
+		const QRect &box,
+		bool showPair,
+		const QString &pairCode);
+
 	QImage _qr;
 	QString _status;
 	QString _pairCode;
+	QString _fadePairCode;
+	bool _fadingOutPair = false;
+	bool _linkOver = false;
 	mutable QRect _linkRect;
+	Ui::InfiniteRadialAnimation _spinner;
+	Ui::Animations::Simple _modeFade;
+	Ui::Animations::Simple _linkHoverAnim;
 	rpl::event_stream<> _phoneLinkClicks;
 };
 

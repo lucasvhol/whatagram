@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, anyhow, bail};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::history_sync::HistorySyncStream;
-use whatsapp_rust::wacore::iq::{spec::IqSpec, usync::UserInfoSpec};
+use whatsapp_rust::wacore::iq::{spec::IqSpec, usync::{UserInfo, UserInfoSpec}};
 use whatsapp_rust::wacore::request::InfoQuery;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -107,15 +107,35 @@ impl IqSpec for BusinessVerificationSpec {
     }
 }
 
-async fn lookup_business_levels(client: &Client, jids: Vec<Jid>) -> HashMap<Jid, bool> {
+async fn lookup_business_levels(client: &Client, jids: Vec<Jid>) -> Option<HashMap<Jid, bool>> {
     let jids: Vec<_> = jids.into_iter().filter(|jid| !jid.is_psa()).collect();
-    if jids.is_empty() {
-        return HashMap::new();
+    let mut result = HashMap::new();
+    for chunk in jids.chunks(50) {
+        let sid = client.generate_message_id().into_string();
+        let levels = client.execute(BusinessVerificationSpec(UserInfoSpec::new(chunk.to_vec(), sid)))
+            .await.ok()?;
+        result.extend(levels);
     }
-    let sid = client.generate_message_id().into_string();
-    client.execute(BusinessVerificationSpec(UserInfoSpec::new(jids, sid)))
-        .await
-        .unwrap_or_default()
+    Some(result)
+}
+
+fn business_info<'a>(map: &'a HashMap<Jid, UserInfo>, jid: &Jid) -> Option<&'a UserInfo> {
+    map.get(jid).or_else(|| map.values().find(|info| {
+        info.pn_jid.as_ref() == Some(jid) || info.lid.as_ref() == Some(jid)
+    }))
+}
+
+fn business_alternate<'a>(info: &'a UserInfo, jid: &Jid) -> Option<&'a Jid> {
+    info.lid.as_ref().filter(|alt| *alt != jid)
+        .or_else(|| info.pn_jid.as_ref().filter(|alt| *alt != jid))
+}
+
+fn merge_verification(first: Option<bool>, second: Option<bool>) -> Option<bool> {
+    if first == Some(true) || second == Some(true) {
+        Some(true)
+    } else {
+        first.or(second)
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +205,8 @@ pub enum Event {
     /// A new message from someone else, in a chat that is not muted, worth
     /// a desktop notification (the UI decides whether to show it).
     Incoming { chat: String, id: String },
+    /// A locally sent message received its first server acknowledgement (`SENT`).
+    OutgoingAck { chat: String, id: String, is_voice: bool },
     /// Details for the chat info panel: a contact's "about", or a group's
     /// description and members (`(jid, role)`; role 0 member, 1 admin,
     /// 2 owner).
@@ -210,6 +232,7 @@ pub enum Event {
     Profile { name: String, about: String, jid: String },
     /// Privacy settings as (category, value) wire names.
     Privacy(Vec<(String, String)>),
+    SendActivity(bool),
     /// The call changed: `state` is incoming, calling, ringing, connecting,
     /// active, ended or missed; `since` (unix seconds) when it became active;
     /// `reason` says why it ended.
@@ -231,12 +254,22 @@ pub enum Event {
     Presence { chat: String, online: bool, last_seen: i64 },
     /// Initial history sync progress, 0..=100.
     SyncProgress(u32),
+    /// Downloading an attachment failed (`permanent`: server/phone no longer has it).
+    MediaFailed { chat: String, id: String, permanent: bool },
+    /// Background sync / resync progress (`kind`, `active`, `ok`, user-facing `text`).
+    SyncStatus { kind: String, active: bool, ok: bool, text: String },
     /// A non-fatal problem worth showing.
     Error(String),
 }
 
 #[derive(Debug, Clone)]
 pub enum Command {
+    PublishStatus { text: String, color: u32, font: i32, media: Option<Box<OutgoingMedia>> },
+    RevokeStatus { id: String },
+    MuteStatus { sender: String, muted: bool },
+    ReadStatus { id: String },
+    ReactStatus { id: String, emoji: String },
+    ReplyStatus { id: String, text: String },
     /// `reply_to`: id of a stored message in `chat` to quote.
     /// `mentions`: (text as typed, e.g. "@Ada", and the JID it names).
     /// `preview`: a link preview made by the UI (sent with the text).
@@ -297,7 +330,12 @@ pub enum Command {
     /// Pin a message for `secs` (24 h, 7 or 30 days; 0 unpins).
     PinMessage { chat: String, id: String, secs: u32 },
     /// Save (or, when empty, drop) the chat's unsent text.
-    SetDraft { chat: String, text: String, reply_to: Option<String> },
+    SetDraft {
+        chat: String,
+        text: String,
+        reply_to: Option<String>,
+        suppressed_preview: Option<String>,
+    },
     /// Is this phone number on WhatsApp? (NumberChecked follows.)
     CheckNumber { phone: String },
     /// Ask the server for a chat's details (ChatInfo follows).
@@ -342,6 +380,8 @@ pub enum Command {
     SendSticker { chat: String, from_chat: String, from_id: String, reply_to: Option<String> },
     /// Send a copy of a stored message to other chats, marked forwarded.
     Forward { chat: String, id: String, to: Vec<String> },
+    /// Forward multiple visual items as an album (up to 10 per album) to other chats.
+    ForwardAlbum { chat: String, ids: Vec<String>, to: Vec<String> },
     Pin { chat: String, pinned: bool },
     /// `until`: unix seconds, -1 = always, 0 = unmute.
     Mute { chat: String, until: i64 },
@@ -376,6 +416,11 @@ pub enum Command {
     /// zapfastX: reading a group here sends it no read receipts (WhatsApp's
     /// apps always send them in groups); the phone keeps it unread.
     SetPrivateGroupReads(bool),
+    SetSyncGroupReads(bool),
+    SetArrivalDownloads(u32),
+    CleanOldMedia,
+    QuerySendActivity,
+    CancelFailed { chat: String, id: String },
     /// Messages others delete for everyone (zapfastX): 0 removed, 1 kept
     /// and marked deleted, 2 kept but covered (the chat list hides them).
     SetKeepDeleted(u8),
@@ -406,7 +451,17 @@ pub struct OutgoingMedia {
     /// Part of an album: the album header's message id.
     pub album: Option<String>,
     pub caption: String,
+    pub mentions: Vec<String>,
     pub reply_to: Option<String>,
+}
+
+struct QueuedMedia {
+    id: String,
+    kind: i64,
+    text: Option<String>,
+    raw: Vec<u8>,
+    quoted: Option<(String, store::MessageInfo)>,
+    album: Option<String>,
 }
 
 /// A server-accepted action to mirror in the archive.
@@ -448,8 +503,17 @@ pub struct AccountConfig {
 }
 
 enum Input {
+    PhoneSyncFinished { generation: u64, ok: bool },
+    StatusPublished { id: String, message: Box<wa::Message> },
+    StatusRevoked { id: String },
+    StatusMuteApplied { sender: String, muted: bool },
     /// Business identities returned by a contact lookup.
     BusinessNames(Vec<(String, Option<String>, Option<bool>)>),
+    BusinessRefreshDone {
+        names: Vec<(String, Option<String>, Option<bool>)>,
+        checked: Vec<String>,
+        more: bool,
+    },
     Cmd(Command),
     Wa(Arc<whatsapp_rust::types::events::Event>),
     SendDone { chat: String, id: String, error: Option<String> },
@@ -472,6 +536,7 @@ enum Input {
     GroupDone { chat: String, outcome: GroupOutcome },
     /// A picture changed: fetch it again.
     PictureStale { jid: String },
+    FullPictureFetched { jid: String, pic_id: String, cache_name: String, unchanged: bool },
     /// A favorite sticker's download ended (cached or not; `gone`: the
     /// server no longer has the file).
     FavoriteDownloaded { name: String, gone: bool },
@@ -769,10 +834,12 @@ struct Worker {
     upload_tasks: HashMap<String, tokio::task::AbortHandle>,
     /// The queued user action being sent (its sequence number).
     action_in_flight: Option<i64>,
+    album_ack: Option<(String, tokio::sync::oneshot::Sender<Option<String>>)>,
     /// After a failure the queue waits before trying again.
     action_backoff_until: Option<Instant>,
     /// Chats read while offline: their receipts go out once connected.
     pending_reads: BTreeSet<String>,
+    arrival_downloads: u32,
     /// The call in progress, if any.
     call: Option<ActiveCall>,
     /// Downloads started in the background (sticker prefetch): their
@@ -783,11 +850,17 @@ struct Worker {
     presence: HashMap<String, (bool, i64)>,
     /// When every group's details were last fetched (this run).
     groups_synced: Option<Instant>,
+    business_refresh_running: bool,
+    business_refresh_at: Option<Instant>,
+    phone_sync_generation: u64,
+    phone_sync_task: Option<tokio::task::AbortHandle>,
     connected: bool,
     /// The window has focus (see `Command::SetActive`).
     active: bool,
     /// The chat whose presence is followed.
     watched: Option<String>,
+    /// Chat-list 1:1 JIDs already subscribed on the current connection.
+    watched_presences: HashSet<String>,
     /// Set when the worker exits; background tasks poll it.
     stop: Arc<AtomicBool>,
     media: Arc<MediaCache>,
@@ -809,7 +882,84 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+fn local_group_reads(always_private: bool, receipts: Option<&str>, sync_when_off: bool) -> bool {
+    always_private || (receipts == Some("none") && !sync_when_off)
+}
+
+fn cleanup_due(last: Option<i64>, now: i64) -> bool {
+    last.is_none_or(|last| now < last || now - last >= 86_400)
+}
+
+fn arrival_download_allowed(mask: u32, kind: i64, group: bool) -> bool {
+    let kind_bit = match kind {
+        content::kind::IMAGE => 0,
+        content::kind::VOICE => 1,
+        _ => return false,
+    };
+    mask & (1 << (kind_bit + if group { 2 } else { 0 })) != 0
+}
+
+#[cfg(test)]
+mod extras_tests {
+    use super::*;
+
+    #[test]
+    fn explicitly_private_group_reads_always_win() {
+        assert!(local_group_reads(true, Some("all"), true));
+        assert!(local_group_reads(false, Some("none"), false));
+        assert!(!local_group_reads(false, Some("none"), true));
+        assert!(!local_group_reads(false, Some("all"), false));
+        assert!(!local_group_reads(false, None, false));
+    }
+
+    #[test]
+    fn arrival_downloads_follow_media_type_and_chat_scope() {
+        assert!(arrival_download_allowed(0b1001, content::kind::IMAGE, false));
+        assert!(arrival_download_allowed(0b1001, content::kind::VOICE, true));
+        assert!(!arrival_download_allowed(0b1001, content::kind::VOICE, false));
+        assert!(!arrival_download_allowed(0b1001, content::kind::IMAGE, true));
+        assert!(!arrival_download_allowed(0b1111, content::kind::VIDEO, false));
+    }
+
+    #[test]
+    fn automatic_cleanup_is_due_at_one_day() {
+        assert!(cleanup_due(None, 100));
+        assert!(!cleanup_due(Some(100), 86_499));
+        assert!(cleanup_due(Some(100), 86_500));
+        assert!(cleanup_due(Some(200), 100));
+    }
+}
+
+fn status_user_jid(s: &str) -> Result<Jid> {
+    let jid = s.parse::<Jid>()?;
+    anyhow::ensure!(matches!(jid.server, Server::Pn | Server::Lid), "Invalid status recipient.");
+    Ok(jid.to_non_ad_string().parse()?)
+}
+
+fn status_audience_mode(audience: &wa::sync_action_value::StatusPrivacyAction) -> Option<(whatsapp_rust::StatusPrivacySetting, &'static str)> {
+    use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
+    use whatsapp_rust::StatusPrivacySetting as Privacy;
+    let mode = audience.mode?;
+    if audience.modes.iter().any(|other| *other != mode) {
+        return None;
+    }
+    if mode == Mode::CONTACTS {
+        Some((Privacy::Contacts, "My contacts"))
+    } else if mode == Mode::DENY_LIST {
+        Some((Privacy::DenyList, "My contacts except selected contacts"))
+    } else if mode == Mode::ALLOW_LIST {
+        Some((Privacy::AllowList, "Only selected contacts"))
+    } else if mode == Mode::CUSTOM_LIST && audience.custom_lists.iter().any(|list| list.is_selected == Some(true)) {
+        Some((Privacy::AllowList, "Selected custom lists"))
+    } else {
+        None
+    }
+}
+
 fn chat_kind_of(jid: &Jid) -> i64 {
+    if jid.is_status_broadcast() {
+        return chat_kind::STATUS;
+    }
     match jid.server {
         Server::Group => chat_kind::GROUP,
         Server::Broadcast => chat_kind::BROADCAST,
@@ -867,6 +1017,10 @@ fn forwarded_copy(info: &store::MessageInfo) -> wa::Message {
         context.forwarding_score = Some(score + 1);
         return wa::Message::text_with_context(text, context);
     }
+    if let Some(mut ctx) = message.message_context_info.as_option().cloned() {
+        ctx.message_association = Default::default();
+        message.message_context_info = ctx.into();
+    }
     if let Some(context) = context_info_mut(&mut message) {
         context.is_forwarded = Some(true);
         context.forwarding_score = Some(score + 1);
@@ -876,6 +1030,20 @@ fn forwarded_copy(info: &store::MessageInfo) -> wa::Message {
         context.remote_jid = None;
     }
     message
+}
+
+fn attach_album_association(message: &mut wa::Message, chat: &str, parent_id: &str) {
+    use wa::message_association::AssociationType;
+    let mut key = wa::MessageKey::default();
+    key.remote_jid = Some(chat.to_owned());
+    key.from_me = Some(true);
+    key.id = Some(parent_id.to_owned());
+    let mut association = wa::MessageAssociation::default();
+    association.association_type = Some(AssociationType::MEDIA_ALBUM);
+    association.parent_message_key = key.into();
+    let mut context = message.message_context_info.as_option().cloned().unwrap_or_default();
+    context.message_association = association.into();
+    message.message_context_info = context.into();
 }
 
 /// Collects a download in memory and reports how far it got, at most
@@ -1011,14 +1179,31 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action, 
     let sender_jid = |sender: &Option<String>| sender.as_ref().and_then(|s| s.parse::<Jid>().ok());
     let actions = client.chat_actions();
     match action {
-        Action::Edit { text, .. } => {
-            let mut content = wa::Message::default();
-            content.conversation = Some(text.clone());
+        Action::Edit { text, raw_edit, .. } => {
+            let content = if let Some(bytes) = raw_edit {
+                use whatsapp_rust::waproto::buffa::Message as _;
+                wa::Message::decode_from_slice(bytes).map_err(|e| format!("decode: {e:?}"))?
+            } else {
+                let mut msg = wa::Message::default();
+                msg.conversation = Some(text.clone());
+                msg
+            };
             let target = MessageRef::new(&jid, id()?, None, true).map_err(|e| format!("{e}"))?;
             let sent = client.edit_message(EditRequest::new(target, content)).await.map_err(|e| format!("{e}"))?;
             // Receipts for the edit's own id count for the message.
             *edit_id.lock().unwrap() = Some(sent.message_id.to_string());
             Ok(())
+        }
+        Action::SendAlbumHeader { images, videos } => {
+            let mut album = wa::message::AlbumMessage::default();
+            album.expected_image_count = Some(*images);
+            album.expected_video_count = Some(*videos);
+            let mut header = wa::Message::default();
+            header.album_message = album.into();
+            let message_id = id()?;
+            let request = SendRequest::new(&jid, header)
+                .with_options(SendOptions::default().with_message_id(message_id));
+            client.send(request).await.map(|_| ()).map_err(|e| format!("{e}"))
         }
         Action::React { emoji, sender, from_me, .. } => {
             let sender = sender_jid(sender);
@@ -1183,6 +1368,263 @@ fn history_status(s: Option<wa::web_message_info::Status>) -> i64 {
     }
 }
 
+fn build_text_message(
+    wire_text: &str,
+    quoted: Option<(&str, &crate::store::MessageInfo)>,
+    reply_chat: Option<&str>,
+    mentioned: Vec<String>,
+    preview: Option<&content::LinkPreview>,
+) -> wa::Message {
+    if quoted.is_none() && mentioned.is_empty() && preview.is_none() {
+        let mut message = wa::Message::default();
+        message.conversation = Some(wire_text.to_owned());
+        return message;
+    }
+    use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
+    let mut context = wa::ContextInfo::default();
+    if let Some((target, info)) = quoted {
+        context.stanza_id = Some(target.to_owned());
+        context.participant = Some(info.sender.clone());
+        context.quoted_message = quoted_message(info).into();
+        // Quoted from another chat (WhatsApp's "reply privately").
+        context.remote_jid = reply_chat.map(str::to_owned);
+    }
+    context.mentioned_jid = mentioned;
+    let mut message = wa::Message::text_with_context(wire_text.to_owned(), context);
+    if let (Some(p), Some(text)) = (preview, message.extended_text_message.as_option_mut()) {
+        // The preview rides inline (no upload), as WhatsApp does for small images.
+        text.matched_text = Some(p.url.clone());
+        text.title = Some(p.title.clone());
+        text.description = Some(p.description.clone());
+        text.preview_type = Some(if p.thumbnail.is_empty() {
+            wa::message::extended_text_message::PreviewType::NONE
+        } else {
+            text.jpeg_thumbnail = Some(p.thumbnail.clone());
+            wa::message::extended_text_message::PreviewType::IMAGE
+        });
+    }
+    message
+}
+
+#[cfg(test)]
+mod text_preview_tests {
+    use super::*;
+
+    #[test]
+    fn suppressed_preview_omits_metadata_while_keeping_url_text() {
+        let url_text = "Check https://example.com/article";
+        let plain = build_text_message(url_text, None, None, Vec::new(), None);
+        assert_eq!(plain.conversation.as_deref(), Some(url_text));
+        assert!(plain.extended_text_message.as_option().is_none());
+
+        // Even with mentions/context, suppressing preview must omit matched_text/title/thumbnail.
+        let with_mention = build_text_message(
+            "@15551234567 https://example.com/article",
+            None,
+            None,
+            vec!["15551234567@s.whatsapp.net".to_owned()],
+            None,
+        );
+        let ext = with_mention.extended_text_message.as_option().expect("extended text");
+        assert_eq!(ext.text.as_deref(), Some("@15551234567 https://example.com/article"));
+        assert_eq!(ext.matched_text, None);
+        assert_eq!(ext.title, None);
+        assert_eq!(ext.description, None);
+        assert_eq!(ext.jpeg_thumbnail, None);
+    }
+
+    #[test]
+    fn enabled_preview_populates_extended_text_fields() {
+        let preview = content::LinkPreview {
+            url: "https://example.com/article".to_owned(),
+            title: "Example Article".to_owned(),
+            description: "Summary".to_owned(),
+            thumbnail: vec![0xff, 0xd8, 0xff],
+        };
+        let msg = build_text_message("See https://example.com/article", None, None, Vec::new(), Some(&preview));
+        let ext = msg.extended_text_message.as_option().expect("extended text");
+        assert_eq!(ext.matched_text.as_deref(), Some("https://example.com/article"));
+        assert_eq!(ext.title.as_deref(), Some("Example Article"));
+        assert_eq!(ext.description.as_deref(), Some("Summary"));
+        assert_eq!(ext.jpeg_thumbnail.as_deref(), Some([0xff, 0xd8, 0xff].as_slice()));
+        assert_eq!(ext.preview_type, Some(wa::message::extended_text_message::PreviewType::IMAGE.into()));
+    }
+
+    #[test]
+    fn server_ack_emits_outgoing_ack_once_per_message() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let dir = tempfile::tempdir()?;
+        let dirs = AccountDirs { root: dir.path().into() };
+        let key = StoreKey::from_bytes([7; 32]);
+        let store = Store::open(&dirs.archive_db(), &key)?;
+        let media = Arc::new(MediaCache::new(dirs.media_dir(), &key));
+        let config = AccountConfig { id: 1, dirs, device_name: "test".into(), offline: true };
+
+        #[derive(Default)]
+        struct AckLog(Mutex<Vec<(String, String, bool)>>);
+        impl EventSink for AckLog {
+            fn emit(&self, _: u32, event: Event) {
+                if let Event::OutgoingAck { chat, id, is_voice } = event {
+                    self.0.lock().unwrap().push((chat, id, is_voice));
+                }
+            }
+        }
+        let sink = Arc::new(AckLog::default());
+        let mut worker = Worker::new(config, store, runtime.handle().clone(), sink.clone(), mpsc::channel().0, media);
+        let chat = "15550001111@s.whatsapp.net";
+        worker.store.batch(|b| {
+            b.ensure_chat(chat, chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                chat,
+                id: "MSG_TEXT",
+                sender: "me@s.whatsapp.net",
+                from_me: true,
+                ts: 100,
+                kind: content::kind::TEXT,
+                text: Some("hello"),
+                status: status::PENDING,
+                ..Default::default()
+            })?;
+            b.upsert_message(&NewMessage {
+                chat,
+                id: "MSG_VOICE",
+                sender: "me@s.whatsapp.net",
+                from_me: true,
+                ts: 101,
+                kind: content::kind::VOICE,
+                text: None,
+                status: status::PENDING,
+                ..Default::default()
+            })?;
+            Ok(())
+        })?;
+        worker.awaiting_ack.insert("MSG_TEXT".into(), chat.into());
+        worker.awaiting_ack.insert("MSG_VOICE".into(), chat.into());
+
+        let mut ack = |id: &str| worker.handle_server_ack(id, None, false);
+        ack("MSG_TEXT")?;
+        ack("MSG_TEXT")?; // duplicate ack must not emit again
+        ack("MSG_VOICE")?;
+
+        let log = sink.0.lock().unwrap().clone();
+        assert_eq!(
+            log,
+            vec![
+                (chat.to_owned(), "MSG_TEXT".to_owned(), false),
+                (chat.to_owned(), "MSG_VOICE".to_owned(), true),
+            ],
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn media_download_failures_emit_structured_events_without_error_toasts() -> Result<()> {
+        use whatsapp_rust::waproto::buffa::Message as _;
+
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        let chat = "chat1@s.whatsapp.net";
+        let mut image = wa::message::ImageMessage::default();
+        image.file_sha256 = Some(vec![3; 32]);
+        let mut message = wa::Message::default();
+        message.image_message = image.into();
+        let raw = message.encode_to_vec();
+        assert!(media::meta(&raw, chat, "OFFLINE").is_some());
+        worker.store.batch(|b| {
+            b.ensure_chat(chat, chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                chat,
+                id: "OFFLINE",
+                sender: chat,
+                ts: 100,
+                kind: content::kind::IMAGE,
+                raw: Some(&raw),
+                ..Default::default()
+            })?;
+            Ok(())
+        })?;
+        worker.command(Command::Download { chat: chat.into(), id: "MISSING".into() })?;
+        worker.command(Command::Download { chat: chat.into(), id: "OFFLINE".into() })?;
+        worker.quiet_downloads.insert("QUIET".into());
+        worker.command(Command::Download { chat: chat.into(), id: "QUIET".into() })?;
+        assert!(worker.quiet_downloads.is_empty());
+        assert!(worker.downloading.is_empty());
+
+        worker.handle_downloaded(chat.into(), "M1".into(), "obj1".into(), Some("network timeout".into()));
+        worker.handle_downloaded(chat.into(), "M2".into(), "obj2".into(), Some("phone no longer has media".into()));
+        worker.quiet_downloads.insert("PREFETCH".into());
+        worker.handle_downloaded(chat.into(), "PREFETCH".into(), "obj3".into(), Some("network timeout".into()));
+
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.len(), 9);
+        for (pair, (expected, expired)) in events[..8].chunks_exact(2).zip([
+            ("MISSING", false), ("OFFLINE", false), ("M1", false), ("M2", true),
+        ]) {
+            assert!(matches!(&pair[0], Event::MediaProgress { chat: c, id, done: -1, .. } if c == chat && id == expected));
+            assert!(matches!(&pair[1], Event::MediaFailed { chat: c, id, permanent } if c == chat && id == expected && *permanent == expired));
+        }
+        assert!(matches!(&events[8], Event::MediaProgress { id, done: -1, .. } if id == "PREFETCH"));
+        Ok(())
+    }
+
+    #[test]
+    fn phone_sync_is_single_flight_and_ignores_stale_results() -> Result<()> {
+        let (runtime, _dir, mut worker, sink) = feedback_worker()?;
+        worker.command(Command::SyncWithPhone)?;
+        assert!(matches!(
+            sink.0.lock().unwrap().as_slice(),
+            [Event::SyncStatus { kind, active: false, ok: false, .. }] if kind == "phone_sync"
+        ));
+        sink.0.lock().unwrap().clear();
+
+        worker.phone_sync_generation = 2;
+        let task = runtime.spawn(std::future::pending::<()>());
+        worker.phone_sync_task = Some(task.abort_handle());
+        worker.command(Command::SyncWithPhone)?;
+        worker.finish_phone_sync(1, true);
+        assert!(worker.phone_sync_task.is_some());
+        assert!(sink.0.lock().unwrap().is_empty());
+
+        worker.cancel_phone_sync();
+        worker.finish_phone_sync(2, true);
+        assert!(sink.0.lock().unwrap().is_empty());
+
+        worker.phone_sync_generation = 3;
+        let task = runtime.spawn(async {});
+        worker.phone_sync_task = Some(task.abort_handle());
+        worker.finish_phone_sync(3, true);
+        worker.finish_phone_sync(3, true);
+        assert!(worker.phone_sync_task.is_none());
+        assert!(matches!(
+            sink.0.lock().unwrap().as_slice(),
+            [Event::SyncStatus { kind, active: false, ok: true, .. }, Event::ChatsChanged] if kind == "phone_sync"
+        ));
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct FeedbackLog(Mutex<Vec<Event>>);
+
+    impl EventSink for FeedbackLog {
+        fn emit(&self, _: u32, event: Event) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    fn feedback_worker() -> Result<(tokio::runtime::Runtime, tempfile::TempDir, Worker, Arc<FeedbackLog>)> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let dir = tempfile::tempdir()?;
+        let dirs = AccountDirs { root: dir.path().into() };
+        let key = StoreKey::from_bytes([8; 32]);
+        let store = Store::open(&dirs.archive_db(), &key)?;
+        let media = Arc::new(MediaCache::new(dirs.media_dir(), &key));
+        let config = AccountConfig { id: 1, dirs, device_name: "test".into(), offline: true };
+
+        let sink = Arc::new(FeedbackLog::default());
+        let worker = Worker::new(config, store, runtime.handle().clone(), sink.clone(), mpsc::channel().0, media);
+        Ok((runtime, dir, worker, sink))
+    }
+}
+
 #[cfg(test)]
 mod mute_tests {
     use super::*;
@@ -1294,17 +1736,24 @@ impl Worker {
             in_flight: HashSet::new(),
             attempts: HashMap::new(),
             action_in_flight: None,
+            album_ack: None,
             download_tasks: HashMap::new(),
             upload_tasks: HashMap::new(),
             action_backoff_until: None,
             pending_reads: BTreeSet::new(),
+            arrival_downloads: 0,
             groups_synced: None,
+            business_refresh_running: false,
+            business_refresh_at: None,
+            phone_sync_generation: 0,
+            phone_sync_task: None,
             call: None,
             presence: HashMap::new(),
             quiet_downloads: HashSet::new(),
             connected: false,
             active: false,
             watched: None,
+            watched_presences: HashSet::new(),
             stop: Arc::new(AtomicBool::new(false)),
             media,
             video: Arc::new(crate::video::VideoShared::default()),
@@ -1346,6 +1795,15 @@ impl Worker {
                 Err(e) => log::warn!("reclassifying business messages failed: {e:#}"),
             }
         }
+        // Older builds stamped business_checks before alternate/level lookups resolved.
+        if self.store.meta("business_check_v2").ok().flatten().is_none() {
+            if let Err(e) = self.store.batch(|b| {
+                b.reset_unverified_business_checks()?;
+                b.set_meta("business_check_v2", "1")
+            }) {
+                log::warn!("resetting unverified business checks failed: {e:#}");
+            }
+        }
         if !self.config.offline {
             self.start_bot();
             self.start_watchdog();
@@ -1354,6 +1812,10 @@ impl Worker {
             match input {
                 Input::Cmd(Command::Shutdown) => break,
                 Input::Cmd(cmd) => {
+                    if let Command::Download { id, .. } = &cmd {
+                        // A visible request can join a download started by background prefetch.
+                        self.quiet_downloads.remove(id.strip_suffix("#audio").unwrap_or(id));
+                    }
                     if let Err(e) = self.command(cmd) {
                         log::warn!("command failed: {e:#}");
                         self.emit(Event::Error(format!("{e:#}")));
@@ -1362,6 +1824,19 @@ impl Worker {
                 Input::Wa(event) => {
                     if let Err(e) = self.protocol_event(&event) {
                         log::warn!("event handling failed: {e:#}");
+                    }
+                }
+                Input::StatusPublished { id, message } => {
+                    if let Err(e) = self.store_published_status(&id, &message) {
+                        self.emit(Event::Error(format!("Could not store the published status: {e:#}")));
+                    }
+                }
+                Input::StatusRevoked { id } => {
+                    let _ = self.apply(Applied::Revoke { chat: store::STATUS_CHAT.to_owned(), id, author: self.me(), any_author: false });
+                }
+                Input::StatusMuteApplied { sender, muted } => {
+                    if self.store.batch(|b| b.set_status_mute(&sender, muted)).is_ok() {
+                        self.emit(Event::ChatsChanged);
                     }
                 }
                 Input::SendDone { chat, id, error } => self.send_done(chat, id, error),
@@ -1373,6 +1848,9 @@ impl Worker {
                 Input::Uploaded { chat, id, message } => {
                     self.uploading.remove(&id);
                     self.upload_tasks.remove(&id);
+                    if !self.store.is_unsent_media(&chat, &id).unwrap_or(false) {
+                        continue;
+                    }
                     use whatsapp_rust::waproto::buffa::Message as _;
                     if let Err(e) = self.store.batch(|b| b.set_raw(&chat, &id, &message.encode_to_vec())) {
                         log::warn!("saving uploaded media failed: {e:#}");
@@ -1381,6 +1859,7 @@ impl Worker {
                 }
                 Input::UploadFailed { chat, id, error } => {
                     self.uploading.remove(&id);
+                    self.upload_tasks.remove(&id);
                     log::warn!("media upload failed: {error}");
                     if self.store.batch(|b| b.advance_status(&chat, &id, status::FAILED)).unwrap_or(false) {
                         self.emit(Event::MessagesChanged { chat, ids: vec![id] });
@@ -1389,20 +1868,14 @@ impl Worker {
                     self.emit(Event::Error("Could not send the file.".into()));
                 }
                 Input::BusinessNames(names) => {
-                    let names: Vec<_> = names.into_iter()
-                        .map(|(jid, name, verified)| (self.canonical_str(&jid), name, verified))
-                        .collect();
-                    let changed = self.store.batch(|b| {
-                        let mut changed = false;
-                        for (jid, name, verified) in &names {
-                            changed |= b.set_business_name(jid, name.as_deref(), *verified)?;
-                        }
-                        Ok(changed)
-                    });
-                    match changed {
-                        Ok(true) => self.emit(Event::ChatsChanged),
-                        Ok(false) => {}
-                        Err(e) => log::warn!("saving business names failed: {e:#}"),
+                    self.save_business_names(names, Vec::new());
+                }
+                Input::BusinessRefreshDone { names, checked, more } => {
+                    self.business_refresh_running = false;
+                    self.save_business_names(names, checked);
+                    if more {
+                        self.business_refresh_at = None;
+                        self.fetch_business_names();
                     }
                 }
                 Input::GroupsSynced(groups) => {
@@ -1459,7 +1932,10 @@ impl Worker {
                     self.end_call_state("failed", &reason);
                 }
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
-                Input::ScheduledTick => self.send_due_scheduled(),
+                Input::ScheduledTick => {
+                    self.send_due_scheduled();
+                    self.fetch_business_names();
+                }
                 Input::PeerVideo { id, on, token, ended } => {
                     if let Some(call) = self.call.as_mut().filter(|c| c.id == id) {
                         if token.is_some() {
@@ -1527,7 +2003,17 @@ impl Worker {
                     }
                     self.emit(Event::ChatInfo { chat, about, members, my_role, settings, me });
                 }
-                Input::Emit(event) => self.emit(event),
+                Input::Emit(event) => {
+                    if let Event::Privacy(values) = &event
+                        && let Some((_, value)) = values.iter().find(|(category, _)| category == "readreceipts")
+                        && let Err(e) = self.store.batch(|b| b.set_meta("read_receipts", value)) {
+                        log::warn!("saving read-receipt preference: {e:#}");
+                    }
+                    self.emit(event);
+                }
+                Input::PhoneSyncFinished { generation, ok } => {
+                    self.finish_phone_sync(generation, ok);
+                }
                 Input::PictureFetched { jid, pic_id, cache_name } => {
                     self.pictures_in_flight = self.pictures_in_flight.saturating_sub(1);
                     self.picture_pending.remove(&jid);
@@ -1540,42 +2026,21 @@ impl Worker {
                     }
                     self.pump_pictures();
                 }
+                Input::FullPictureFetched { jid, pic_id, cache_name, unchanged } => {
+                    if let Err(e) = self.store.batch(|b| b.set_full_picture(&jid, &pic_id, &cache_name, now_secs())) {
+                        log::warn!("saving full picture failed: {e:#}");
+                    }
+                    if !unchanged {
+                        self.emit(Event::FullPicture { jid, name: cache_name });
+                    }
+                }
                 Input::MediaRefreshed { chat, id, raw } => {
                     if let Err(e) = self.store.batch(|b| b.set_raw(&chat, &id, &raw)) {
                         log::warn!("saving refreshed media path failed: {e:#}");
                     }
                 }
                 Input::Downloaded { chat, id, name, error } => {
-                    self.downloading.remove(&name);
-                    self.download_tasks.remove(&id);
-                    // A sticker's sound changes its sticker message.
-                    let id = id.strip_suffix("#audio").map(str::to_owned).unwrap_or(id);
-                    if self.quiet_downloads.remove(&id) {
-                        // A sticker fetched ahead of time.
-                        match error {
-                            None => {
-                                self.emit(Event::StickersChanged);
-                                self.emit(Event::MessagesChanged { chat, ids: vec![id] });
-                            }
-                            Some(e) => log::warn!("sticker prefetch failed: {}", short_error(&e)),
-                        }
-                        continue;
-                    }
-                    if error.is_some() {
-                        self.emit(Event::MediaProgress { chat: chat.clone(), id: id.clone(), done: -1, total: 0 });
-                    }
-                    match error {
-                        None => self.emit(Event::MessagesChanged { chat, ids: vec![id] }),
-                        Some(e) => {
-                            log::warn!("media download failed: {e}");
-                            let text = if e.contains("no longer has") {
-                                "This file is no longer available on WhatsApp or on your phone."
-                            } else {
-                                "Could not download the file. Try again later."
-                            };
-                            self.emit(Event::Error(text.into()));
-                        }
-                    }
+                    self.handle_downloaded(chat, id, name, error);
                 }
                 Input::FlushOutbox => {
                     if let Err(e) = self.flush_outbox() {
@@ -1750,10 +2215,11 @@ impl Worker {
                 preview: None,
             }
         } else {
-            let mut items: Vec<OutgoingMedia> = entry
-                .files
-                .into_iter()
-                .map(|(meta, bytes, thumbnail)| OutgoingMedia {
+            let mut visuals: Vec<OutgoingMedia> = Vec::new();
+            let mut others: Vec<OutgoingMedia> = Vec::new();
+            for (meta, bytes, thumbnail) in entry.files {
+                let (caption, _, mentions) = self.format_mentions(&chat, &meta.caption, &entry.mentions);
+                let item = OutgoingMedia {
                     chat: chat.clone(),
                     kind: meta.kind,
                     bytes,
@@ -1765,16 +2231,34 @@ impl Worker {
                     duration_secs: meta.duration_secs,
                     waveform: Vec::new(),
                     album: None,
-                    caption: meta.caption,
+                    caption,
+                    mentions,
                     reply_to: None,
-                })
-                .collect();
-            if items.len() == 1 {
-                let mut one = items.remove(0);
-                one.reply_to = entry.reply_to;
-                Command::SendMedia(Box::new(one))
+                };
+                if item.kind == content::kind::IMAGE || item.kind == content::kind::VIDEO {
+                    visuals.push(item);
+                } else {
+                    others.push(item);
+                }
+            }
+            if visuals.len() > 1 && others.is_empty() {
+                Command::SendAlbum { chat: chat.clone(), items: visuals, reply_to: entry.reply_to }
             } else {
-                Command::SendAlbum { chat: chat.clone(), items, reply_to: entry.reply_to }
+                let mut reply = entry.reply_to;
+                if visuals.len() > 1 {
+                    let _ = self.command(Command::SendAlbum {
+                        chat: chat.clone(),
+                        items: std::mem::take(&mut visuals),
+                        reply_to: reply.take(),
+                    });
+                } else {
+                    others.splice(0..0, visuals);
+                }
+                for mut one in others {
+                    one.reply_to = reply.take();
+                    let _ = self.command(Command::SendMedia(Box::new(one)));
+                }
+                return;
             }
         };
         if let Err(e) = self.command(command) {
@@ -2570,41 +3054,132 @@ impl Worker {
         Ok(())
     }
 
+    /// Fetches user info for `jids`, splitting into smaller batches if a chunk errors.
+    async fn fetch_user_info_resilient(
+        client: &Client,
+        jids: &[Jid],
+    ) -> HashMap<Jid, UserInfo> {
+        if jids.is_empty() {
+            return HashMap::new();
+        }
+        if let Ok(map) = client.contacts().get_user_info(jids).await {
+            return map;
+        }
+        let mut combined = HashMap::new();
+        if jids.len() > 1 {
+            let sub_size = if jids.len() > 10 { 10 } else { 1 };
+            for sub in jids.chunks(sub_size) {
+                if let Ok(map) = client.contacts().get_user_info(sub).await {
+                    combined.extend(map);
+                } else if sub.len() > 1 {
+                    for single in sub {
+                        if let Ok(map) = client.contacts().get_user_info(std::slice::from_ref(single)).await {
+                            combined.extend(map);
+                        }
+                    }
+                }
+            }
+        }
+        combined
+    }
+
     /// Looks up business identities for recent one-to-one chats.
     fn fetch_business_names(&mut self) {
+        if !self.connected || self.business_refresh_running
+            || self.business_refresh_at.is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
         let Some(client) = self.client.clone() else { return };
+        self.business_refresh_at = Some(Instant::now());
         let Ok(chats) = self.store.business_lookup_chats(300) else { return };
         if chats.is_empty() {
             return;
         }
+        let more = chats.len() >= 300;
+        self.business_refresh_running = true;
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
             let jids: Vec<Jid> = chats.iter().filter_map(|c| c.parse().ok()).collect();
-            let mut out = Vec::new();
+            let mut names = Vec::new();
+            let mut checked = Vec::new();
             for chunk in jids.chunks(50) {
-                match client.contacts().get_user_info(chunk).await {
-                    Ok(info) => {
-                        let candidates = info.values()
-                            .filter(|i| i.is_business && business_identity(i.verified_name.as_ref(), None).1.is_none())
-                            .map(|i| i.jid.clone())
-                            .collect();
-                        let levels = lookup_business_levels(&client, candidates).await;
-                        for jid in chunk {
-                            let found = info.get(jid).or_else(|| info.values().find(|i| {
-                                i.pn_jid.as_ref() == Some(jid) || i.lid.as_ref() == Some(jid)
-                            }));
-                            if let Some(found) = found.filter(|i| i.business_error.is_none()) {
-                                let (name, verified) = business_identity(found.verified_name.as_ref(), None);
-                                let verified = levels.get(&found.jid.to_non_ad()).copied().or(verified);
-                                out.push((jid.to_non_ad_string(), name, verified));
-                            }
+                let primary = Self::fetch_user_info_resilient(&client, chunk).await;
+                if primary.is_empty() {
+                    continue;
+                }
+                let unresolved: Vec<_> = chunk.iter().filter(|jid| {
+                    business_info(&primary, jid).is_none_or(|info| {
+                        business_identity(info.verified_name.as_ref(), None).1 != Some(true)
+                    })
+                }).collect();
+                let alternates: HashSet<_> = unresolved.iter().filter_map(|jid| {
+                    business_info(&primary, jid).and_then(|info| business_alternate(info, jid)).cloned()
+                }).collect();
+                let alternate_info = if alternates.is_empty() {
+                    Some(HashMap::new())
+                } else {
+                    let addresses: Vec<_> = alternates.iter().cloned().collect();
+                    Some(Self::fetch_user_info_resilient(&client, &addresses).await)
+                };
+                let level_addresses = unresolved.into_iter().cloned().chain(alternates).collect::<HashSet<_>>();
+                let levels = lookup_business_levels(&client, level_addresses.into_iter().collect()).await;
+                for jid in chunk {
+                    let info = business_info(&primary, jid);
+                    let alternate = info.and_then(|info| business_alternate(info, jid));
+                    let other = alternate_info.as_ref().and_then(|map| business_info(map, alternate?));
+                    let (mut name, mut verified) = (None, None);
+                    // Inspect primary even when business_error is set (matches profile lookup).
+                    if let Some(info) = info {
+                        let (candidate, badge) = business_identity(info.verified_name.as_ref(), None);
+                        if info.business_error.is_none() || candidate.is_some() || badge.is_some() {
+                            name = name.or(candidate);
+                            verified = merge_verification(verified, badge);
                         }
                     }
-                    Err(e) => log::debug!("business names lookup failed: {e:?}"),
+                    if let Some(peer) = other.filter(|peer| peer.business_error.is_none()) {
+                        let (candidate, badge) = business_identity(peer.verified_name.as_ref(), None);
+                        name = name.or(candidate);
+                        verified = merge_verification(verified, badge);
+                    }
+                    if let Some(levels) = &levels {
+                        for address in std::iter::once(jid).chain(alternate) {
+                            verified = merge_verification(verified, levels.get(&address.to_non_ad()).copied());
+                        }
+                    }
+                    if name.is_some() || verified.is_some() {
+                        names.push((jid.to_non_ad_string(), name, verified));
+                    }
+                    if verified == Some(true) || (info.is_some() && levels.is_some()) {
+                        checked.push(jid.to_non_ad_string());
+                    }
                 }
             }
-            let _ = tx.send(Input::BusinessNames(out));
+            let has_more = more && !checked.is_empty();
+            let _ = tx.send(Input::BusinessRefreshDone { names, checked, more: has_more });
         });
+    }
+
+    fn save_business_names(&mut self, names: Vec<(String, Option<String>, Option<bool>)>, checked: Vec<String>) {
+        let names: Vec<_> = names.into_iter()
+            .map(|(jid, name, verified)| (self.canonical_str(&jid), name, verified))
+            .collect();
+        let checked: Vec<_> = checked.iter().map(|jid| self.canonical_str(jid)).collect();
+        let changed = self.store.batch(|b| {
+            let mut changed = false;
+            for (jid, name, verified) in &names {
+                changed |= b.set_business_name(jid, name.as_deref(), *verified)?;
+            }
+            for jid in &checked {
+                b.set_business_checked(jid)?;
+            }
+            Ok(changed)
+        });
+        match changed {
+            Ok(true) => self.emit(Event::ChatsChanged),
+            Ok(false) => {}
+            Err(e) => log::warn!("saving business names failed: {e:#}"),
+        }
     }
 
     /// Fetches every group's details in one batch (members for "groups in
@@ -2714,6 +3289,93 @@ impl Worker {
         Ok(())
     }
 
+    fn handle_server_ack(&mut self, id: &str, class: Option<&str>, failed: bool) -> Result<()> {
+        if !class.is_none_or(|c| c == "message") {
+            return Ok(());
+        }
+        if let Some(chat) = self.awaiting_ack.remove(id) {
+            let st = if failed { status::FAILED } else { status::SENT };
+            if self.store.batch(|b| b.advance_status(&chat, id, st))? {
+                if st == status::SENT {
+                    let is_voice = self
+                        .store
+                        .message_info(&chat, id)?
+                        .is_some_and(|info| info.kind == content::kind::VOICE);
+                    self.emit(Event::OutgoingAck {
+                        chat: chat.clone(),
+                        id: id.to_owned(),
+                        is_voice,
+                    });
+                }
+                self.emit(Event::MessagesChanged { chat, ids: vec![id.to_owned()] });
+                self.emit(Event::ChatsChanged);
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_downloaded(
+        &mut self,
+        chat: String,
+        id: String,
+        name: String,
+        error: Option<String>,
+    ) {
+        self.downloading.remove(&name);
+        self.download_tasks.remove(&id);
+        // A sticker's sound changes its sticker message.
+        let id = id.strip_suffix("#audio").map(str::to_owned).unwrap_or(id);
+        if self.quiet_downloads.remove(&id) {
+            // A download started in the background. End any visible progress
+            // without asking the feedback controller to show a warning.
+            match error {
+                None => {
+                    self.emit(Event::StickersChanged);
+                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                }
+                Some(e) => {
+                    log::debug!("background media download failed: {}", short_error(&e));
+                    self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
+                }
+            }
+            return;
+        }
+        match error {
+            None => self.emit(Event::MessagesChanged { chat, ids: vec![id] }),
+            Some(e) => self.report_download_failure(chat, id, &e),
+        }
+    }
+
+    fn report_download_failure(&mut self, chat: String, id: String, error: &str) {
+        let id = id.strip_suffix("#audio").map(str::to_owned).unwrap_or(id);
+        if self.quiet_downloads.remove(&id) {
+            log::debug!("background media download failed: {}", short_error(error));
+            return;
+        }
+        log::warn!("media download failed: {}", short_error(error));
+        self.emit(Event::MediaProgress { chat: chat.clone(), id: id.clone(), done: -1, total: 0 });
+        self.emit(Event::MediaFailed { chat, id, permanent: error.contains("no longer has") });
+    }
+
+    fn cancel_phone_sync(&mut self) {
+        if let Some(task) = self.phone_sync_task.take() {
+            task.abort();
+        }
+    }
+
+    fn finish_phone_sync(&mut self, generation: u64, ok: bool) {
+        if generation != self.phone_sync_generation || self.phone_sync_task.take().is_none() {
+            return;
+        }
+        let text = if ok {
+            "Synced with your phone."
+        } else {
+            "Some settings could not be synced. Keep WhatsApp open on your phone and try again."
+        };
+        self.emit(Event::SyncStatus { kind: "phone_sync".into(), active: false, ok, text: text.into() });
+        self.emit(Event::ChatsChanged);
+    }
+
     // ---- protocol events
 
     fn protocol_event(&mut self, event: &whatsapp_rust::types::events::Event) -> Result<()> {
@@ -2741,6 +3403,9 @@ impl Worker {
             E::Connected(_) => {
                 self.connected = true;
                 self.remember_identity()?;
+                if let Some(audience) = self.client.as_ref().and_then(|c| c.status().audience()) {
+                    self.remember_status_privacy(&audience)?;
+                }
                 self.emit(Event::Link(LinkState::Connected));
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
@@ -2748,6 +3413,7 @@ impl Worker {
                 if let Some(chat) = self.watched.clone() {
                     self.watch_presence(chat);
                 }
+                self.watch_recent_presences();
                 for chat in std::mem::take(&mut self.pending_reads) {
                     self.command(Command::MarkRead { chat })?;
                 }
@@ -2757,6 +3423,7 @@ impl Worker {
                 self.pump_pictures();
                 self.sync_groups();
                 self.fetch_business_names();
+                self.account_command(Command::FetchPrivacy)?;
                 self.replay_sticker_sync();
                 self.prefetch_stickers();
                 // The blocklist has no change events here: read it per connection.
@@ -2774,9 +3441,12 @@ impl Worker {
             }
             E::Disconnected(_) => {
                 self.connected = false;
+                self.cancel_phone_sync();
+                self.watched_presences.clear();
                 // Sends in flight will fail or never be acked; they stay in
                 // the outbox and go out again on the next connection.
                 self.awaiting_ack.clear();
+                self.album_ack = None;
                 // Nobody is known to be online while we cannot see it.
                 let now = now_secs();
                 let mut gone = Vec::new();
@@ -2795,6 +3465,7 @@ impl Worker {
             }
             E::LoggedOut(_) => {
                 self.connected = false;
+                self.cancel_phone_sync();
                 self.emit(Event::Link(LinkState::LoggedOut));
             }
             E::StreamReplaced(_) => self.emit(Event::Link(LinkState::Failed(
@@ -2805,17 +3476,21 @@ impl Worker {
             E::HistorySync(lazy) => self.history_sync(lazy)?,
             E::Messages(batch) => self.messages(batch)?,
             E::Receipt(r) => self.receipt(r)?,
+            E::StatusPrivacyUpdate(update) => self.remember_status_privacy(&update.action)?,
+            E::UserStatusMuteUpdate(update) => {
+                let jid = self.canonical(&update.jid);
+                self.store.batch(|b| b.set_status_mute(&jid, update.muted))?;
+                self.emit(Event::ChatsChanged);
+            }
             E::ServerAck(ack) => {
-                if ack.class.as_deref().is_none_or(|c| c == "message") {
-                    if let Some(chat) = self.awaiting_ack.remove(&ack.id) {
-                        let st = if ack.error.is_some() { status::FAILED } else { status::SENT };
-                        let id = ack.id.clone();
-                        if self.store.batch(|b| b.advance_status(&chat, &id, st))? {
-                            self.emit(Event::MessagesChanged { chat, ids: vec![id] });
-                            self.emit(Event::ChatsChanged);
-                        }
+                if self.album_ack.as_ref().is_some_and(|(id, _)| id == &ack.id)
+                    && ack.class.as_deref().is_none_or(|c| c == "message")
+                {
+                    if let Some((_, waiter)) = self.album_ack.take() {
+                        let _ = waiter.send(ack.error.as_ref().map(|e| format!("server rejected the album header ({e:?})")));
                     }
                 }
+                self.handle_server_ack(&ack.id, ack.class.as_deref(), ack.error.is_some())?;
             }
             E::Presence(p) => {
                 let chat = self.canonical(&p.from);
@@ -3019,7 +3694,7 @@ impl Worker {
         while let Some(c) = stream.next_conversation().map_err(|e| anyhow!("history parse: {e}"))? {
             conversations.push(c);
         }
-        let rest = stream.remainder().map_err(|e| anyhow!("history parse: {e}"))?;
+        let mut rest = stream.remainder().map_err(|e| anyhow!("history parse: {e}"))?;
         // Mappings first, so conversations in this chunk land under canonical ids.
         let mappings: Vec<(String, String)> = rest
             .phone_number_to_lid_mappings
@@ -3036,6 +3711,19 @@ impl Worker {
             .collect();
         for (l, p) in &new_mappings {
             self.lids.insert(l.clone(), p.clone());
+        }
+        if !rest.status_v3_messages.is_empty() {
+            let mut status = wa::Conversation::default();
+            status.id = store::STATUS_CHAT.to_owned();
+            status.messages = std::mem::take(&mut rest.status_v3_messages)
+                .into_iter()
+                .map(|info| {
+                    let mut history = wa::HistorySyncMsg::default();
+                    history.message = info.into();
+                    history
+                })
+                .collect();
+            conversations.push(status);
         }
         let on_demand = matches!(lazy.sync_type(), SYNC_ON_DEMAND | SYNC_RECENT_ON_DEMAND);
         let me = self.me();
@@ -3062,6 +3750,7 @@ impl Worker {
             push_name: Option<String>,
             raw: Vec<u8>,
             is_group: bool,
+            unplayed: bool,
             context: OwnedContext,
             /// Reactions carried on the history record: (reactor, emoji, ts ms).
             reactions: Vec<(String, String, i64)>,
@@ -3072,7 +3761,8 @@ impl Worker {
         for c in &conversations {
             let Ok(jid) = c.id.parse::<Jid>() else { continue };
             let chat = self.canonical(&jid);
-            if let Some(secs) = c.ephemeral_expiration {
+            let is_status = jid.is_status_broadcast();
+            if let Some(secs) = c.ephemeral_expiration.filter(|_| !is_status) {
                 timers.push((chat.clone(), i64::from(secs)));
             }
             let synced_until = c.mute_end_time.map(|until| mute_until_secs(until as i64));
@@ -3112,6 +3802,10 @@ impl Worker {
                         Some((reactor, r.text.clone().unwrap_or_default(), r.sender_timestamp_ms.unwrap_or(0)))
                     })
                     .collect();
+                let classified = content::classify(message);
+                let unplayed = !from_me
+                    && matches!(classified, Classified::Show { kind: content::kind::VOICE, .. })
+                    && info.status != Some(wa::web_message_info::Status::PLAYED);
                 rows.push(Row {
                     context: self.owned_context(message),
                     reactions,
@@ -3120,8 +3814,8 @@ impl Worker {
                     sender,
                     from_me,
                     ts: info.message_timestamp.unwrap_or(0) as i64,
-                    classified: content::classify(message),
-                    expiration: content::expiration(message),
+                    classified,
+                    expiration: if is_status { 86_400 } else { content::expiration(message) },
                     album: content::album_parent(message),
                     starred: info.starred.unwrap_or(false),
                     poll_votes: info
@@ -3143,6 +3837,7 @@ impl Worker {
                     push_name: info.push_name.clone().filter(|n| !n.is_empty() && !from_me),
                     raw: message.encode_to_vec(),
                     is_group: jid.server == Server::Group,
+                    unplayed,
                 });
             }
             touched.insert(chat);
@@ -3159,7 +3854,7 @@ impl Worker {
                 merged |= b.merge_lid(l, p)?;
             }
             for (chat, synced_until) in &chats {
-                if on_demand {
+                if on_demand || chat.id == store::STATUS_CHAT {
                     // Only older messages are new here; the chat's state is not.
                     b.ensure_chat(&chat.id, chat.kind)?;
                 } else {
@@ -3180,6 +3875,7 @@ impl Worker {
                 }
                 match &r.classified {
                     Classified::Show { kind, text } => {
+                        let mark_unplayed = r.unplayed && !b.message_exists(&r.chat, &r.id)?;
                         b.upsert_message(&r.context.apply(NewMessage {
                             chat: &r.chat,
                             id: &r.id,
@@ -3203,6 +3899,9 @@ impl Worker {
                         }
                         if r.starred {
                             b.set_starred(&r.chat, &r.id, true)?;
+                        }
+                        if mark_unplayed {
+                            b.set_played(&r.chat, &r.id, false)?;
                         }
                         for (voter, options, ts_ms) in &r.poll_votes {
                             b.set_poll_vote(&r.chat, &r.id, voter, options, *ts_ms)?;
@@ -3253,6 +3952,10 @@ impl Worker {
         for chat in touched {
             self.emit(Event::MessagesChanged { chat, ids: Vec::new() });
         }
+        if !chats.is_empty() && !self.business_refresh_running {
+            self.business_refresh_at = None;
+            self.fetch_business_names();
+        }
         Ok(())
     }
 
@@ -3291,6 +3994,7 @@ impl Worker {
             use whatsapp_rust::waproto::buffa::Message as _;
             let raw = m.message.encode_to_vec();
             let mut notify = false;
+            let mut download = false;
             let changed_id = self.store.batch(|b| {
                 b.ensure_chat(&chat, kind)?;
                 if let Some(name) = &push_name {
@@ -3318,6 +4022,8 @@ impl Worker {
                         } else if inserted && !from_me {
                             b.add_unread(&chat, 1)?;
                             notify = true;
+                            download = arrival_download_allowed(self.arrival_downloads, kind, src.chat.server == Server::Group);
+
                             if kind == content::kind::VOICE {
                                 b.set_played(&chat, &id, false)?;
                             }
@@ -3362,6 +4068,13 @@ impl Worker {
                     Classified::Ignore => None,
                 })
             })?;
+            if download && !self.download_tasks.contains_key(&id) && let Some(meta) = media::meta(&raw, &chat, &id)
+                && meta.size <= MAX_MEDIA_BYTES && !self.media.contains(&meta.cache_name) {
+                self.quiet_downloads.insert(id.clone());
+                if let Err(e) = self.command(Command::Download { chat: chat.clone(), id: id.clone() }) {
+                    log::debug!("automatic media download: {e:#}");
+                }
+            }
             // Not for a backlog delivered after a long time offline.
             if notify && now_secs() - ts < NOTIFY_MAX_AGE_SECS && !self.chat_muted(&chat) {
                 self.emit(Event::Incoming { chat: chat.clone(), id: id.clone() });
@@ -3437,7 +4150,9 @@ impl Worker {
             }
             Ok(out)
         })?;
-        if !changed.is_empty() {
+        if chat == store::STATUS_CHAT && st == status::READ {
+            self.emit(Event::MessagesChanged { chat, ids });
+        } else if !changed.is_empty() {
             self.emit(Event::MessagesChanged { chat, ids: changed });
             self.emit(Event::ChatsChanged);
         }
@@ -3448,35 +4163,60 @@ impl Worker {
 
     fn command(&mut self, cmd: Command) -> Result<()> {
         match cmd {
+            Command::PublishStatus { text, color, font, media } => self.publish_status(text, color, font, media)?,
+            Command::RevokeStatus { id } => self.revoke_status(id)?,
+            Command::MuteStatus { sender, muted } => {
+                let client = self.client.clone().filter(|_| self.connected).ok_or_else(|| anyhow!("Go online to change status mutes."))?;
+                let jid = status_user_jid(&sender)?;
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let input = match client.chat_actions().set_user_status_mute(&jid, muted).await {
+                        Ok(()) => Input::StatusMuteApplied { sender, muted },
+                        Err(e) => Input::Emit(Event::Error(format!("Could not change status mute: {e}"))),
+                    };
+                    let _ = tx.send(input);
+                });
+            }
+            Command::ReadStatus { id } => {
+                let Some(client) = self.client.clone().filter(|_| self.connected) else { return Ok(()) };
+                let info = self.status_info(&id, false)?;
+                let sender = status_user_jid(&info.sender)?;
+                self.runtime.spawn(async move {
+                    if let Err(e) = client.mark_as_read(&Jid::status_broadcast(), Some(&sender), &[&id]).await {
+                        log::warn!("sending status view receipt: {e}");
+                    }
+                });
+            }
+            Command::ReactStatus { id, emoji } => {
+                let client = self.client.clone().filter(|_| self.connected).ok_or_else(|| anyhow!("Go online to react to a status."))?;
+                let info = self.status_info(&id, false)?;
+                let sender = status_user_jid(&info.sender)?;
+                let chat = Jid::status_broadcast();
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let result = async {
+                        let reference = MessageRef::new(&chat, id.parse::<MessageId>()?, Some(&sender), false)?;
+                        client.send_reaction(&reference, &emoji).await?;
+                        Ok::<_, anyhow::Error>(())
+                    }.await;
+                    if let Err(e) = result {
+                        let _ = tx.send(Input::Emit(Event::Error(format!("Could not react to status: {e}"))));
+                    }
+                });
+            }
+            Command::ReplyStatus { id, text } => {
+                let info = self.status_info(&id, false)?;
+                self.command(Command::SendText {
+                    chat: info.sender, text, reply_to: Some(format!("{}|{id}", store::STATUS_CHAT)),
+                    mentions: Vec::new(), preview: None,
+                })?;
+            }
             Command::SendText { chat, text, reply_to, mentions, preview } => {
                 let text = text.trim().to_owned();
                 if text.is_empty() {
                     return Ok(());
                 }
-                // Mentions: WhatsApp's text says "@" and the number (the
-                // privacy id in groups that use them) and lists the JIDs.
-                // What we store shows the phone number (shown as a name).
-                let group = chat.ends_with("@g.us");
-                let mut wire_text = text.clone();
-                let mut local_text = text.clone();
-                let mut mentioned = Vec::new();
-                for (typed, jid) in &mentions {
-                    let Some(pn) = jid.strip_suffix("@s.whatsapp.net") else { continue };
-                    if !text.contains(typed.as_str()) {
-                        continue;
-                    }
-                    let lid = group
-                        .then(|| self.lids.iter().find(|(_, p)| p.as_str() == pn).map(|(l, _)| l.clone()))
-                        .flatten();
-                    let (wire_user, wire_jid) = match &lid {
-                        Some(l) => (l.clone(), format!("{l}@lid")),
-                        None => (pn.to_owned(), jid.clone()),
-                    };
-                    wire_text = wire_text.replacen(typed.as_str(), &format!("@{wire_user}"), 1);
-                    local_text = local_text.replacen(typed.as_str(), &format!("@{pn}"), 1);
-                    mentioned.push(wire_jid);
-                }
-                let text = local_text;
+                let (wire_text, text, mentioned) = self.format_mentions(&chat, &text, &mentions);
                 // Ids come from the protocol client; before it exists (the
                 // first seconds after start) there is nothing to queue under.
                 let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
@@ -3498,35 +4238,13 @@ impl Worker {
                         .map(|info| (target.clone(), info)),
                     None => None,
                 };
-                let message = if quoted.is_none() && mentioned.is_empty() && preview.is_none() {
-                    let mut message = wa::Message::default();
-                    message.conversation = Some(wire_text.clone());
-                    message
-                } else {
-                    use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
-                    let mut context = wa::ContextInfo::default();
-                    if let Some((target, info)) = &quoted {
-                        context.stanza_id = Some(target.clone());
-                        context.participant = Some(info.sender.clone());
-                        context.quoted_message = quoted_message(info).into();
-                        // Quoted from another chat (WhatsApp's "reply privately").
-                        context.remote_jid = reply_chat.clone();
-                    }
-                    context.mentioned_jid = mentioned;
-                    let mut message = wa::Message::text_with_context(wire_text.clone(), context);
-                    if let (Some(p), Some(text)) = (&preview, message.extended_text_message.as_option_mut()) {
-                        // The preview rides inline (no upload), as WhatsApp
-                        // does for small images.
-                        text.matched_text = Some(p.url.clone());
-                        text.title = Some(p.title.clone());
-                        text.description = Some(p.description.clone());
-                        if !p.thumbnail.is_empty() {
-                            text.jpeg_thumbnail = Some(p.thumbnail.clone());
-                        }
-                        text.preview_type = Some(wa::message::extended_text_message::PreviewType::NONE);
-                    }
-                    message
-                };
+                let message = build_text_message(
+                    &wire_text,
+                    quoted.as_ref().map(|(target, info)| (target.as_str(), info)),
+                    reply_chat.as_deref(),
+                    mentioned,
+                    preview.as_ref(),
+                );
                 use whatsapp_rust::waproto::buffa::Message as _;
                 let raw = message.encode_to_vec();
                 self.store.batch(|b| {
@@ -3688,12 +4406,28 @@ impl Worker {
                 self.emit(Event::ChatsChanged);
             }
             Command::SyncWithPhone => {
+                if self.phone_sync_task.is_some() {
+                    return Ok(());
+                }
                 let Some(client) = self.client.clone().filter(|_| self.connected) else {
-                    self.emit(Event::Error("You are offline. Try again when connected.".into()));
+                    self.emit(Event::SyncStatus {
+                        kind: "phone_sync".into(),
+                        active: false,
+                        ok: false,
+                        text: "You are offline. Try again when connected.".into(),
+                    });
                     return Ok(());
                 };
+                self.emit(Event::SyncStatus {
+                    kind: "phone_sync".into(),
+                    active: true,
+                    ok: true,
+                    text: "Syncing phone settings…".into(),
+                });
+                self.phone_sync_generation += 1;
+                let generation = self.phone_sync_generation;
                 let tx = self.tx.clone();
-                self.runtime.spawn(async move {
+                let task = self.runtime.spawn(async move {
                     use whatsapp_rust::WAPatchName as P;
                     let mut failed = 0;
                     for name in [P::RegularHigh, P::Regular, P::RegularLow, P::CriticalBlock, P::CriticalUnblockLow] {
@@ -3702,21 +4436,35 @@ impl Worker {
                             failed += 1;
                         }
                     }
-                    let text = if failed == 0 {
-                        "Synced with your phone.".to_owned()
-                    } else {
-                        "Some settings could not be synced. Keep WhatsApp open on your phone and try again.".to_owned()
-                    };
-                    let _ = tx.send(Input::Emit(Event::Error(text)));
-                    let _ = tx.send(Input::Emit(Event::ChatsChanged));
+                    let _ = tx.send(Input::PhoneSyncFinished { generation, ok: failed == 0 });
                 });
+                self.phone_sync_task = Some(task.abort_handle());
             }
             Command::FetchFullPicture { jid: jid_text } => {
+                let stored = self.store.full_picture(&jid_text)?;
+                let mut cached_usable = None;
+                if let Some((pic_id, name, checked)) = stored
+                    && !name.is_empty()
+                    && self.media.open(&name).ok().flatten().is_some()
+                {
+                    self.emit(Event::FullPicture { jid: jid_text.clone(), name: name.clone() });
+                    cached_usable = Some((pic_id, name, checked));
+                }
+                if let Some((_, _, checked)) = &cached_usable
+                    && now_secs() - checked < PICTURE_TTL_SECS
+                {
+                    return Ok(());
+                }
                 let Some(client) = self.client.clone().filter(|_| self.connected) else {
-                    self.emit(Event::FullPicture { jid: jid_text, name: String::new() });
+                    if cached_usable.is_none() {
+                        self.emit(Event::FullPicture { jid: jid_text, name: String::new() });
+                    }
                     return Ok(());
                 };
                 let jid: Jid = jid_text.parse().map_err(|e| anyhow!("bad id {jid_text}: {e:?}"))?;
+                let known_id = cached_usable.as_ref().map(|(id, _, _)| id.clone()).filter(|s| !s.is_empty());
+                let known_name = cached_usable.as_ref().map(|(_, n, _)| n.clone()).unwrap_or_default();
+                let had_cached = cached_usable.is_some();
                 let cache = self.media.clone();
                 let tx = self.tx.clone();
                 self.runtime.spawn(async move {
@@ -3726,24 +4474,51 @@ impl Worker {
                     } else {
                         ProfilePictureTarget::Contact(&jid)
                     };
-                    let request = ProfilePictureRequest::new(target, ProfilePictureType::Full);
-                    let mut name = String::new();
-                    if let Ok(L::Found(picture)) = client.pictures().lookup(request).await {
-                        let bytes = client
-                            .http_client()
-                            .execute(whatsapp_rust::wacore::net::HttpRequest::get(picture.url.clone()))
-                            .await
-                            .ok()
-                            .filter(|r| r.status_code == 200 && !r.body.is_empty())
-                            .map(|r| r.body);
-                        if let Some(bytes) = bytes {
-                            let (_, content) = media::content_name(&bytes);
-                            if cache.put(&content, &bytes).is_ok() {
-                                name = content;
+                    let request = ProfilePictureRequest::new(target, ProfilePictureType::Full)
+                        .existing_id(known_id.as_deref());
+                    match client.pictures().lookup(request).await {
+                        Ok(L::Unchanged) if had_cached => {
+                            let _ = tx.send(Input::FullPictureFetched {
+                                jid: jid_text,
+                                pic_id: known_id.unwrap_or_default(),
+                                cache_name: known_name,
+                                unchanged: true,
+                            });
+                        }
+                        Ok(L::Found(picture)) => {
+                            let bytes = client
+                                .http_client()
+                                .execute(whatsapp_rust::wacore::net::HttpRequest::get(picture.url.clone()))
+                                .await
+                                .ok()
+                                .filter(|r| r.status_code == 200 && !r.body.is_empty())
+                                .map(|r| r.body);
+                            let mut name = String::new();
+                            if let Some(bytes) = bytes {
+                                let (_, content) = media::content_name(&bytes);
+                                if cache.put(&content, &bytes).is_ok() {
+                                    name = content;
+                                }
+                            }
+                            let unchanged = had_cached && !name.is_empty() && name == known_name;
+                            let _ = tx.send(Input::FullPictureFetched {
+                                jid: jid_text,
+                                pic_id: picture.id,
+                                cache_name: name,
+                                unchanged,
+                            });
+                        }
+                        _ => {
+                            if !had_cached {
+                                let _ = tx.send(Input::FullPictureFetched {
+                                    jid: jid_text,
+                                    pic_id: String::new(),
+                                    cache_name: String::new(),
+                                    unchanged: false,
+                                });
                             }
                         }
                     }
-                    let _ = tx.send(Input::Emit(Event::FullPicture { jid: jid_text, name }));
                 });
             }
             Command::SendContact { chat, jid, name } => {
@@ -3783,11 +4558,43 @@ impl Worker {
             }
             Command::Edit { chat, id, text } => {
                 let text = text.trim().to_owned();
-                let info = self.own_text(&chat, &id)?;
-                if text.is_empty() || info.text.as_deref() == Some(text.as_str()) {
+                if text.is_empty() {
                     return Ok(());
                 }
-                self.queue_action(chat, id, Action::Edit { text, old: info.text })?;
+                let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
+                if !info.from_me || info.revoked {
+                    return Err(anyhow!("only your own messages can be edited"));
+                }
+                if info.text.as_deref() == Some(text.as_str()) {
+                    return Ok(());
+                }
+                let raw_edit = match info.kind {
+                    content::kind::TEXT => None,
+                    content::kind::IMAGE | content::kind::VIDEO | content::kind::DOCUMENT => {
+                        let raw = info.raw.as_deref().ok_or_else(|| anyhow!("message has no body"))?;
+                        use whatsapp_rust::waproto::buffa::Message as _;
+                        let mut msg = wa::Message::decode_from_slice(raw)
+                            .map_err(|_| anyhow!("this message cannot be edited"))?;
+                        if let Some(mut m) = msg.image_message.as_option().cloned() {
+                            m.caption = Some(text.clone());
+                            msg.image_message = m.into();
+                        } else if let Some(mut m) = msg.video_message.as_option().cloned() {
+                            m.caption = Some(text.clone());
+                            msg.video_message = m.into();
+                        } else if let Some(mut m) = msg.ptv_message.as_option().cloned() {
+                            m.caption = Some(text.clone());
+                            msg.ptv_message = m.into();
+                        } else if let Some(mut m) = msg.document_message.as_option().cloned() {
+                            m.caption = Some(text.clone());
+                            msg.document_message = m.into();
+                        } else {
+                            return Err(anyhow!("this message caption cannot be edited"));
+                        }
+                        Some(msg.encode_to_vec())
+                    }
+                    _ => return Err(anyhow!("only text and captioned media can be edited")),
+                };
+                self.queue_action(chat, id, Action::Edit { text, old: info.text, raw_edit })?;
             }
             Command::Revoke { chat, id } => {
                 let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
@@ -3797,7 +4604,7 @@ impl Worker {
                 let sender = (!info.from_me).then(|| info.sender.clone());
                 self.queue_action(chat, id, Action::Revoke {
                     any_author: !info.from_me,
-                    author: info.sender,
+                    author: self.me(),
                     sender,
                     from_me: info.from_me,
                 })?;
@@ -3837,30 +4644,46 @@ impl Worker {
                 self.queue_action(chat, String::new(), Action::DeleteChat { newest })?;
             }
             Command::MarkRead { chat } => {
+                let is_group = chat.ends_with("@g.us");
+                let receipts = self.store.meta("read_receipts")?;
+                let sync_when_off = self.store.meta("sync_group_reads_without_receipts")?.as_deref() == Some("1");
+                let private_read = is_group && local_group_reads(
+                    self.store.meta("private_group_reads")?.as_deref() == Some("1"),
+                    receipts.as_deref(),
+                    sync_when_off,
+                );
                 // Opening a chat the user marked unread clears the mark.
-                if self.store.marked_unread(&chat)? {
+                let was_marked_unread = self.store.marked_unread(&chat)?;
+                if was_marked_unread {
                     let newest = self.store.newest_message(&chat)?;
-                    self.queue_action(chat.clone(), String::new(), Action::MarkUnread { unread: false, was: true, newest })?;
+                    if private_read {
+                        self.store.batch(|b| b.set_marked_unread(&chat, false))?;
+                        self.emit(Event::ChatsChanged);
+                    } else {
+                        self.queue_action(chat.clone(), String::new(), Action::MarkUnread { unread: false, was: true, newest })?;
+                    }
                 }
                 let pending = self.store.unread_incoming(&chat, 200)?;
                 if pending.is_empty() {
                     return Ok(());
                 }
-                let private_read = chat.ends_with("@g.us")
-                    && self.store.meta("private_group_reads")?.is_some_and(|v| v == "1");
-                let Some(client) = self.client.clone().filter(|_| self.connected || private_read) else {
+                if private_read {
+                    self.store.batch(|b| b.set_unread(&chat, 0))?;
+                    self.emit(Event::ChatsChanged);
+                    return Ok(());
+                }
+                let Some(client) = self.client.clone().filter(|_| self.connected) else {
                     // Keep the unread count until the receipts can actually go out.
                     self.pending_reads.insert(chat);
                     return Ok(());
                 };
+                if is_group && receipts.as_deref() == Some("none") && sync_when_off && !was_marked_unread {
+                    let newest = self.store.newest_message(&chat)?;
+                    self.queue_action(chat.clone(), String::new(), Action::MarkUnread { unread: false, was: false, newest })?;
+                }
                 self.store.batch(|b| b.set_unread(&chat, 0))?;
                 self.emit(Event::ChatsChanged);
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-                let is_group = jid.server == Server::Group;
-                if is_group && self.store.meta("private_group_reads")?.is_some_and(|v| v == "1") {
-                    // Read here only: no receipts to the group.
-                    return Ok(());
-                }
                 // Group read receipts name the sender of each message.
                 let mut by_sender: HashMap<Option<String>, Vec<String>> = HashMap::new();
                 for (id, sender) in pending {
@@ -3913,29 +4736,20 @@ impl Worker {
                 });
             }
             Command::SendMedia(media) => self.send_media(*media)?,
-            Command::SendAlbum { chat, mut items, reply_to } => {
-                // WhatsApp's album: a header saying how many photos and
-                // videos follow, then each one naming the header. Offline
-                // (the header is not queued) they go as separate messages.
-                let client = self.client.clone().filter(|_| self.connected && items.len() > 1);
-                let parent = client.map(|c| c.generate_message_id().to_string());
-                if let Some(parent) = &parent {
-                    let images = items.iter().filter(|m| m.kind == content::kind::IMAGE).count() as u32;
-                    let videos = items.iter().filter(|m| m.kind == content::kind::VIDEO).count() as u32;
-                    let mut album = wa::message::AlbumMessage::default();
-                    album.expected_image_count = Some(images);
-                    album.expected_video_count = Some(videos);
-                    let mut header = wa::Message::default();
-                    header.album_message = album.into();
-                    self.dispatch(chat.clone(), parent.clone(), header);
+            Command::SendAlbum { chat, items, reply_to } => {
+                const ALBUM_MAX: usize = 10;
+                let (visuals, others): (Vec<_>, Vec<_>) = items.into_iter()
+                    .partition(|m| matches!(m.kind, content::kind::IMAGE | content::kind::VIDEO));
+                let mut reply = reply_to;
+                let mut visuals = visuals.into_iter().peekable();
+                while visuals.peek().is_some() {
+                    let mut chunk = visuals.by_ref().take(ALBUM_MAX).collect::<Vec<_>>();
+                    chunk[0].reply_to = reply.take();
+                    self.queue_media(&chat, chunk)?;
                 }
-                for (index, item) in items.iter_mut().enumerate() {
-                    item.chat = chat.clone();
-                    item.album = parent.clone();
-                    item.reply_to = if index == 0 { reply_to.clone() } else { None };
-                }
-                for item in items {
-                    self.send_media(item)?;
+                for mut item in others {
+                    item.reply_to = reply.take();
+                    self.queue_media(&chat, vec![item])?;
                 }
             }
             Command::PollVote { chat, id, options } => {
@@ -4007,6 +4821,7 @@ impl Worker {
                 if let Some((name, task)) = self.download_tasks.remove(&id) {
                     task.abort();
                     self.downloading.remove(&name);
+                    self.quiet_downloads.remove(id.strip_suffix("#audio").unwrap_or(&id));
                     self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
                 } else if let Some(task) = self.upload_tasks.remove(&id) {
                     task.abort();
@@ -4017,18 +4832,34 @@ impl Worker {
                         self.emit(Event::ChatsChanged);
                     }
                     self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
+                } else if self.store.is_unsent_media(&chat, &id)? {
+                    // Queued offline or failed upload: allow cancelling cleanly.
+                    if self.store.batch(|b| b.delete_for_me(&chat, &id))? {
+                        self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
+                        self.emit(Event::ChatsChanged);
+                    }
+                    self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
                 }
             }
             Command::Retry { chat, id } => {
-                if self.store.batch(|b| b.requeue_failed(&chat, &id))? {
+                if self.store.batch(|b| {
+                    if !b.requeue_failed(&chat, &id)? {
+                        return Ok(false);
+                    }
+                    b.retry_album_header(&chat, &id, now_secs())?;
+                    Ok(true)
+                })? {
+                    self.pump_actions();
                     self.attempts.remove(&id);
                     self.emit(Event::MessagesChanged { chat, ids: vec![id] });
                     self.emit(Event::ChatsChanged);
                     self.flush_outbox()?;
                 }
             }
-            Command::SetDraft { chat, text, reply_to } => {
-                let changed = self.store.batch(|b| b.set_draft(&chat, &text, reply_to.as_deref(), now_secs()))?;
+            Command::SetDraft { chat, text, reply_to, suppressed_preview } => {
+                let changed = self.store.batch(|b| {
+                    b.set_draft(&chat, &text, reply_to.as_deref(), suppressed_preview.as_deref(), now_secs())
+                })?;
                 if changed {
                     self.emit(Event::ChatsChanged);
                 }
@@ -4116,35 +4947,34 @@ impl Worker {
                     } else {
                         let about = match client.contacts().get_user_info(std::slice::from_ref(&jid)).await {
                             Ok(map) => {
-                                if let Some(info) = map.get(&jid).or_else(|| map.values().next()) {
+                                if let Some(info) = business_info(&map, &jid) {
                                     let (mut name, mut verified) = business_identity(info.verified_name.as_ref(), None);
                                     let mut has_certificate = info.verified_name.is_some();
                                     let mut is_business = info.is_business;
                                     // The contact's alternate address may expose business
                                     // identity data missing from the primary lookup.
-                                    let alternate = info.lid.as_ref().filter(|alt| *alt != &jid)
-                                        .or_else(|| info.pn_jid.as_ref().filter(|alt| *alt != &jid));
+                                    let alternate = business_alternate(info, &jid);
                                     if verified != Some(true)
                                         && let Some(alternate) = alternate
                                         && let Ok(other) = client.contacts().get_user_info(std::slice::from_ref(alternate)).await
-                                        && let Some(peer) = other.get(alternate).or_else(|| other.values().next())
+                                        && let Some(peer) = business_info(&other, alternate)
                                         && peer.business_error.is_none()
                                     {
                                         let (alt_name, alt_verified) = business_identity(peer.verified_name.as_ref(), None);
                                         name = name.or(alt_name);
-                                        verified = verified.or(alt_verified);
+                                        verified = merge_verification(verified, alt_verified);
                                         has_certificate |= peer.verified_name.is_some();
                                         is_business |= peer.is_business;
                                     }
                                     let mut level_found = false;
                                     if verified != Some(true) {
                                         let addresses = std::iter::once(jid.clone()).chain(alternate.cloned()).collect();
-                                        let levels = lookup_business_levels(&client, addresses).await;
-                                        let level = levels.get(&jid.to_non_ad()).or_else(|| {
-                                            alternate.and_then(|alt| levels.get(&alt.to_non_ad()))
-                                        });
-                                        level_found = level.is_some();
-                                        verified = level.copied().or(verified);
+                                        if let Some(levels) = lookup_business_levels(&client, addresses).await {
+                                            let level = merge_verification(levels.get(&jid.to_non_ad()).copied(),
+                                                alternate.and_then(|alt| levels.get(&alt.to_non_ad()).copied()));
+                                            level_found = level.is_some();
+                                            verified = merge_verification(verified, level);
+                                        }
                                     }
                                     log::info!(
                                         "profile verification lookup: business={is_business}, certificate={has_certificate}, verification_level={level_found}, positive_badge={}, lookup_error={}",
@@ -4230,35 +5060,53 @@ impl Worker {
                     Some(base) => (base.to_owned(), true),
                     None => (id.clone(), false),
                 };
-                let Some(info) = self.store.message_info(&chat, &base_id)? else { return Ok(()) };
-                let Some(raw) = info.raw else { return Ok(()) };
-                let raw = if audio {
-                    let Some(audio_raw) = content::sticker_audio_raw(&raw) else { return Ok(()) };
-                    audio_raw
-                } else {
-                    raw
+                let prepared = (|| {
+                    let info = self.store.message_info(&chat, &base_id)?
+                        .ok_or_else(|| anyhow!("message unavailable in the archive"))?;
+                    let raw = info.raw.ok_or_else(|| anyhow!("message media unavailable in the archive"))?;
+                    let raw = if audio {
+                        content::sticker_audio_raw(&raw).ok_or_else(|| anyhow!("sticker audio unavailable"))?
+                    } else {
+                        raw
+                    };
+                    let meta = media::meta(&raw, &chat, &id).ok_or_else(|| anyhow!("media metadata unavailable"))?;
+                    Ok::<_, anyhow::Error>((raw, meta, info.from_me, info.sender))
+                })();
+                let (raw, meta, from_me, sender) = match prepared {
+                    Ok(value) => value,
+                    Err(e) => {
+                        self.report_download_failure(chat, id, &e.to_string());
+                        return Ok(());
+                    }
                 };
-                let Some(meta) = media::meta(&raw, &chat, &id) else { return Ok(()) };
                 if self.media.contains(&meta.cache_name) {
+                    if self.quiet_downloads.remove(&base_id) {
+                        self.emit(Event::StickersChanged);
+                    }
                     self.emit(Event::MessagesChanged { chat, ids: vec![base_id] });
                     return Ok(());
                 }
-                if !self.downloading.insert(meta.cache_name.clone()) {
+                if self.downloading.contains(&meta.cache_name) {
                     return Ok(());
                 }
                 let Some(client) = self.client.clone().filter(|_| self.connected) else {
-                    self.downloading.remove(&meta.cache_name);
+                    self.report_download_failure(chat, id, "offline");
                     return Ok(());
                 };
                 use whatsapp_rust::waproto::buffa::Message as _;
-                let mut message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
+                let (Ok(mut message), Ok(jid), Ok(message_id)) = (
+                    wa::Message::decode_from_slice(&raw),
+                    chat.parse::<Jid>(),
+                    base_id.parse::<MessageId>(),
+                ) else {
+                    self.report_download_failure(chat, id, "invalid archived media reference");
+                    return Ok(());
+                };
+                let sender: Option<Jid> = (!from_me).then(|| sender.parse().ok()).flatten();
                 let cache = self.media.clone();
                 let tx = self.tx.clone();
                 let name = meta.cache_name;
-                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-                let message_id = base_id.parse::<MessageId>().map_err(|e| anyhow!("bad message id: {e:?}"))?;
-                let sender: Option<Jid> = (!info.from_me).then(|| info.sender.parse().ok()).flatten();
-                let from_me = info.from_me;
+                self.downloading.insert(name.clone());
                 let (refresh_chat, refresh_id) = (chat.clone(), id.clone());
                 let total = meta.size as i64;
                 let progress = {
@@ -4358,6 +5206,74 @@ impl Worker {
                 }
                 self.emit(Event::ChatsChanged);
             }
+            Command::ForwardAlbum { chat, ids, to } => {
+                let mut visuals = Vec::new();
+                let mut others = Vec::new();
+                for id in ids {
+                    let Some(info) = self.store.message_info(&chat, &id)? else { continue };
+                    if info.revoked {
+                        continue;
+                    }
+                    if matches!(info.kind, content::kind::IMAGE | content::kind::VIDEO) {
+                        visuals.push((id, info));
+                    } else {
+                        others.push(id);
+                    }
+                }
+                for id in others {
+                    let _ = self.command(Command::Forward { chat: chat.clone(), id, to: to.clone() });
+                }
+                if visuals.len() <= 1 {
+                    for (id, _) in visuals {
+                        let _ = self.command(Command::Forward { chat: chat.clone(), id, to: to.clone() });
+                    }
+                    return Ok(());
+                }
+                let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
+                let me = self.me();
+                const ALBUM_MAX: usize = 10;
+                for target in to {
+                    let Ok(jid) = target.parse::<Jid>() else { continue };
+                    for chunk in visuals.chunks(ALBUM_MAX) {
+                        if chunk.len() == 1 {
+                            let _ = self.command(Command::Forward {
+                                chat: chat.clone(),
+                                id: chunk[0].0.clone(),
+                                to: vec![target.clone()],
+                            });
+                            continue;
+                        }
+                        let parent = client.generate_message_id().to_string();
+                        let images = chunk.iter().filter(|(_, i)| i.kind == content::kind::IMAGE).count() as u32;
+                        let videos = chunk.iter().filter(|(_, i)| i.kind == content::kind::VIDEO).count() as u32;
+                        use whatsapp_rust::waproto::buffa::Message as _;
+                        let prepared: Vec<_> = chunk.iter().map(|(_, info)| {
+                            let mut message = forwarded_copy(info);
+                            attach_album_association(&mut message, &target, &parent);
+                            (client.generate_message_id().to_string(), info, message.encode_to_vec())
+                        }).collect();
+                        let now = now_secs();
+                        let payload = Action::SendAlbumHeader { images, videos }.encode();
+                        self.store.batch(|b| {
+                            b.ensure_chat(&target, chat_kind_of(&jid))?;
+                            b.enqueue_album_header(&target, &parent, &payload, now)?;
+                            for (id, info, raw) in &prepared {
+                                b.upsert_message(&NewMessage {
+                                    chat: &target, id, sender: &me, from_me: true, ts: now, kind: info.kind,
+                                    text: info.text.as_deref(), status: status::PENDING, raw: Some(raw),
+                                    forwarded: true, ..Default::default()
+                                })?;
+                                b.set_album(&target, id, &parent)?;
+                            }
+                            Ok(())
+                        })?;
+                        let changed_ids = prepared.into_iter().map(|(id, _, _)| id).collect();
+                        self.emit(Event::MessagesChanged { chat: target.clone(), ids: changed_ids });
+                        self.pump_actions();
+                    }
+                }
+                self.emit(Event::ChatsChanged);
+            }
             Command::Pin { chat, pinned } => {
                 let (was, _, _) = self.store.chat_state(&chat)?.unwrap_or_default();
                 self.queue_action(chat, String::new(), Action::Pin { pinned, was })?;
@@ -4375,6 +5291,32 @@ impl Worker {
             Command::Archive { chat, archived } => {
                 let (_, _, was) = self.store.chat_state(&chat)?.unwrap_or_default();
                 self.queue_action(chat, String::new(), Action::Archive { archived, was })?;
+            }
+            Command::SetSyncGroupReads(on) => {
+                self.store.batch(|b| b.set_meta("sync_group_reads_without_receipts", if on { "1" } else { "0" }))?;
+            }
+            Command::SetArrivalDownloads(mask) => self.arrival_downloads = mask,
+            Command::CleanOldMedia => {
+                let now = now_secs();
+                let last = self.store.meta("last_automatic_media_cleanup")?.and_then(|value| value.parse::<i64>().ok());
+                if cleanup_due(last, now) {
+                    let mut keep = self.store.media_to_keep()?;
+                    keep.extend(self.downloading.iter().cloned());
+                    let before = std::time::SystemTime::now() - Duration::from_secs(90 * 86_400);
+                    let (files, _) = self.media.sweep(Some(before), &keep);
+                    self.store.batch(|b| b.set_meta("last_automatic_media_cleanup", &now.to_string()))?;
+                    log::info!("automatic media cleanup: {files} files");
+                }
+            }
+            Command::QuerySendActivity => self.emit(Event::SendActivity(
+                !self.in_flight.is_empty() || !self.awaiting_ack.is_empty()
+                    || !self.uploading.is_empty() || self.album_ack.is_some(),
+            )),
+            Command::CancelFailed { chat, id } => {
+                if self.store.batch(|b| b.cancel_failed(&chat, &id))? {
+                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                    self.emit(Event::ChatsChanged);
+                }
             }
             Command::SetPrivateGroupReads(on) => {
                 self.store.batch(|b| b.set_meta("private_group_reads", if on { "1" } else { "0" }))?;
@@ -4551,6 +5493,195 @@ impl Worker {
 
     /// Sends the oldest queued action when connected (one at a time, so
     /// e.g. a reaction and its removal reach the server in order).
+    fn format_mentions(&self, chat: &str, text: &str, mentions: &[(String, String)]) -> (String, String, Vec<String>) {
+        // Mentions: WhatsApp's text says "@" and the number (the
+        // privacy id in groups that use them) and lists the JIDs.
+        // What we store shows the phone number (shown as a name).
+        let group = chat.ends_with("@g.us");
+        let mut wire_text = text.to_owned();
+        let mut local_text = text.to_owned();
+        let mut mentioned = Vec::new();
+        for (typed, jid) in mentions {
+            let Some(pn) = jid.strip_suffix("@s.whatsapp.net") else { continue };
+            if !text.contains(typed.as_str()) {
+                continue;
+            }
+            let lid = group
+                .then(|| self.lids.iter().find(|(_, p)| p.as_str() == pn).map(|(l, _)| l.clone()))
+                .flatten();
+            let (wire_user, wire_jid) = match &lid {
+                Some(l) => (l.clone(), format!("{l}@lid")),
+                None => (pn.to_owned(), jid.clone()),
+            };
+            wire_text = wire_text.replacen(typed.as_str(), &format!("@{wire_user}"), 1);
+            local_text = local_text.replacen(typed.as_str(), &format!("@{pn}"), 1);
+            mentioned.push(wire_jid);
+        }
+        (wire_text, local_text, mentioned)
+    }
+
+    fn status_info(&self, id: &str, from_me: bool) -> Result<store::MessageInfo> {
+        self.store.message_info(store::STATUS_CHAT, id)?
+            .filter(|info| info.from_me == from_me && !info.revoked && info.ts + 86_400 > now_secs())
+            .ok_or_else(|| anyhow!("This status is no longer available."))
+    }
+
+    fn remember_status_privacy(&mut self, audience: &wa::sync_action_value::StatusPrivacyAction) -> Result<()> {
+        let label = status_audience_mode(audience).map_or("".into(), |(_, label)| label.to_owned());
+        self.store.batch(|b| b.set_meta("status_privacy", &label))?;
+        self.emit(Event::ChatsChanged);
+        Ok(())
+    }
+
+    fn publish_status(&mut self, text: String, color: u32, font: i32, attachment: Option<Box<OutgoingMedia>>) -> Result<()> {
+        let client = self.client.clone().filter(|_| self.connected).ok_or_else(|| anyhow!("Go online to publish a status."))?;
+        let audience = client.status().audience().ok_or_else(|| anyhow!("Open Status privacy on your phone and wait for it to sync."))?;
+        let (mode, _) = status_audience_mode(&audience).ok_or_else(|| anyhow!("This status audience could not be resolved."))?;
+        use whatsapp_rust::StatusPrivacySetting as Privacy;
+        let normalize = |s: &str| -> Result<String> { Ok(self.canonical(&status_user_jid(s)?)) };
+        let included = match mode {
+            Privacy::AllowList if audience.mode == Some(wa::sync_action_value::status_privacy_action::StatusDistributionMode::CUSTOM_LIST.into()) => audience.custom_lists.iter()
+                .filter(|list| list.is_selected == Some(true)).flat_map(|list| list.user_jid.iter()).collect::<Vec<_>>(),
+            _ => audience.user_jid.iter().collect::<Vec<_>>(),
+        };
+        let named = included.into_iter().map(|jid| normalize(jid)).collect::<Result<BTreeSet<_>>>()?;
+        if mode == Privacy::DenyList && named.iter().any(|jid| !jid.ends_with("@s.whatsapp.net")) {
+            anyhow::bail!("An excluded contact could not be matched. Wait for your contacts to sync.");
+        }
+        let mut recipients = match mode {
+            Privacy::AllowList => named,
+            Privacy::Contacts | Privacy::DenyList => self.store.saved_contact_jids()?.into_iter()
+                .map(|jid| normalize(&jid)).collect::<Result<BTreeSet<_>>>()?
+                .into_iter().filter(|jid| mode == Privacy::Contacts
+                    || (jid.ends_with("@s.whatsapp.net") && !named.contains(jid))).collect(),
+            _ => anyhow::bail!("This status audience could not be resolved."),
+        };
+        recipients.remove(&self.me());
+        if let Some(lid) = &self.me_lid {
+            recipients.remove(lid);
+        }
+        if recipients.is_empty() {
+            anyhow::bail!("No recipients are available for this status audience.");
+        }
+        let id = client.generate_message_id().to_string();
+        let message_id = id.parse::<MessageId>()?;
+        let mut message = wa::Message::default();
+        let bytes = if let Some(m) = attachment {
+            let caption = (!text.trim().is_empty()).then_some(text);
+            match m.kind {
+                content::kind::IMAGE => {
+                    let mut image = wa::message::ImageMessage::default();
+                    image.mimetype = Some(m.mime);
+                    image.width = Some(m.width);
+                    image.height = Some(m.height);
+                    image.caption = caption;
+                    image.jpeg_thumbnail = Some(m.thumbnail);
+                    message.image_message = image.into();
+                }
+                content::kind::VIDEO => {
+                    let mut video = wa::message::VideoMessage::default();
+                    video.mimetype = Some(m.mime);
+                    video.width = Some(m.width);
+                    video.height = Some(m.height);
+                    video.seconds = Some(m.duration_secs);
+                    video.caption = caption;
+                    video.jpeg_thumbnail = Some(m.thumbnail);
+                    message.video_message = video.into();
+                }
+                content::kind::AUDIO | content::kind::VOICE => {
+                    let mut audio = wa::message::AudioMessage::default();
+                    audio.mimetype = Some(m.mime);
+                    audio.seconds = Some(m.duration_secs);
+                    audio.ptt = Some(m.kind == content::kind::VOICE);
+                    audio.waveform = (!m.waveform.is_empty()).then_some(m.waveform);
+                    audio.background_argb = Some(color);
+                    message.audio_message = audio.into();
+                }
+                _ => anyhow::bail!("Choose a photo, video, or audio file for your status."),
+            }
+            let (_, name) = media::content_name(&m.bytes);
+            self.media.put(&name, &m.bytes)?;
+            Some(m.bytes)
+        } else {
+            let text = text.trim();
+            if text.is_empty() {
+                anyhow::bail!("Enter some text for your status.");
+            }
+            use wa::message::extended_text_message::FontType;
+            let mut extended = wa::message::ExtendedTextMessage::default();
+            extended.text = Some(text.to_owned());
+            extended.background_argb = Some(color);
+            extended.text_argb = Some(0xFFFFFFFF);
+            extended.font = Some(match font {
+                2 => FontType::FB_SCRIPT, 6 => FontType::SYSTEM_BOLD, 10 => FontType::COURIERPRIME_BOLD,
+                _ => FontType::SYSTEM,
+            });
+            message.extended_text_message = extended.into();
+            None
+        };
+        let recipients = recipients.into_iter().map(|s| status_user_jid(&s)).collect::<Result<Vec<_>>>()?;
+        let saved = (mode == Privacy::AllowList, mode == Privacy::DenyList, recipients.iter().map(Jid::to_string).collect::<Vec<_>>());
+        self.store.batch(|b| b.set_status_audience(&id, &serde_json::to_string(&saved)?, now_secs() + 86_400))?;
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                if let Some(bytes) = bytes {
+                    let kind = media::upload_type(&message).ok_or_else(|| anyhow!("Unsupported status attachment."))?;
+                    let uploaded = client.upload(bytes, kind, Default::default()).await?;
+                    media::apply_upload(&mut message, &uploaded)?;
+                }
+                let options = whatsapp_rust::StatusSendOptions::default().with_privacy(mode).with_message_id(message_id);
+                client.status().send_raw(message.clone(), &recipients, options).await?;
+                Ok::<_, anyhow::Error>(())
+            }.await;
+            let _ = tx.send(match result {
+                Ok(()) => Input::StatusPublished { id, message: Box::new(message) },
+                Err(e) => Input::Emit(Event::Error(format!("Could not publish status: {e:#}"))),
+            });
+        });
+        Ok(())
+    }
+
+    fn store_published_status(&mut self, id: &str, message: &wa::Message) -> Result<()> {
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let Classified::Show { kind, text } = content::classify(message) else { return Ok(()) };
+        let chat = store::STATUS_CHAT;
+        let me = self.me();
+        let now = now_secs();
+        self.store.batch(|b| {
+            b.ensure_chat(chat, chat_kind::STATUS)?;
+            b.upsert_message(&NewMessage {
+                chat, id, sender: &me, from_me: true, ts: now, kind, text: text.as_deref(),
+                status: status::SENT, raw: Some(&message.encode_to_vec()), ..Default::default()
+            })?;
+            b.set_expiry(chat, id, now + 86_400)
+        })?;
+        self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: vec![id.to_owned()] });
+        Ok(())
+    }
+
+    fn revoke_status(&mut self, id: String) -> Result<()> {
+        self.status_info(&id, true)?;
+        let client = self.client.clone().filter(|_| self.connected).ok_or_else(|| anyhow!("Go online to delete a status."))?;
+        let saved = self.store.status_audience(&id, now_secs())?
+            .ok_or_else(|| anyhow!("Delete this status on your phone. Its original audience is unavailable here."))?;
+        let (allow, deny, recipients): (bool, bool, Vec<String>) = serde_json::from_str(&saved)?;
+        let recipients = recipients.into_iter().map(|s| status_user_jid(&s)).collect::<Result<Vec<_>>>()?;
+        let target = id.parse::<MessageId>()?;
+        use whatsapp_rust::StatusPrivacySetting as Privacy;
+        let mode = if allow { Privacy::AllowList } else if deny { Privacy::DenyList } else { Privacy::Contacts };
+        let options = whatsapp_rust::StatusSendOptions::default().with_privacy(mode);
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let input = match client.status().revoke(target, &recipients, options).await {
+                Ok(_) => Input::StatusRevoked { id },
+                Err(e) => Input::Emit(Event::Error(format!("Could not delete status: {e}"))),
+            };
+            let _ = tx.send(input);
+        });
+        Ok(())
+    }
+
     fn pump_actions(&mut self) {
         if self.action_in_flight.is_some() || self.action_backoff_until.is_some_and(|t| Instant::now() < t) {
             return;
@@ -4570,10 +5701,22 @@ impl Worker {
             return self.pump_actions();
         };
         self.action_in_flight = Some(row.seq);
+        let album_ack = matches!(action, Action::SendAlbumHeader { .. }).then(|| {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            self.album_ack = Some((row.target.clone(), sender));
+            receiver
+        });
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
             let edit_id = std::sync::Mutex::new(None);
-            let error = run_action(&client, &row.chat, &row.target, &action, &edit_id).await.err();
+            let mut error = run_action(&client, &row.chat, &row.target, &action, &edit_id).await.err();
+            if let Some(ack) = album_ack.filter(|_| error.is_none()) {
+                error = match tokio::time::timeout(Duration::from_secs(15), ack).await {
+                    Ok(Ok(error)) => error,
+                    Ok(Err(_)) => Some("disconnected before the album header was acknowledged".into()),
+                    Err(_) => Some("the album header was not acknowledged".into()),
+                };
+            }
             if let Some(edit_id) = edit_id.into_inner().unwrap() {
                 let _ = tx.send(Input::EditSent { chat: row.chat.clone(), edit_id, target: row.target.clone() });
             }
@@ -4583,8 +5726,18 @@ impl Worker {
 
     fn action_done(&mut self, seq: i64, chat: String, target: String, action: Action, error: Option<String>) {
         self.action_in_flight = None;
+        self.album_ack = None;
         let Some(error) = error else {
-            let _ = self.store.batch(|b| b.finish_action(seq));
+            let album = matches!(action, Action::SendAlbumHeader { .. });
+            let result = self.store.batch(|b| {
+                if album {
+                    b.finish_album_header(&chat, &target, true)?;
+                }
+                b.finish_action(seq)
+            });
+            if let Err(e) = result.and_then(|_| if album { self.flush_outbox() } else { Ok(()) }) {
+                log::warn!("finishing queued action: {e:#}");
+            }
             if let Action::Revoke { author, any_author, .. } = action
                 && let Err(e) = self.apply(Applied::Revoke { chat, id: target, author, any_author })
             {
@@ -4596,7 +5749,21 @@ impl Worker {
         log::warn!("queued action failed (attempt {attempts}): {error}");
         if attempts >= actions::MAX_ATTEMPTS {
             // The server keeps refusing: give up and undo the local change.
-            let _ = self.store.batch(|b| b.finish_action(seq));
+            let failed = self.store.batch(|b| {
+                let ids = if matches!(action, Action::SendAlbumHeader { .. }) {
+                    b.finish_album_header(&chat, &target, false)?
+                } else {
+                    Vec::new()
+                };
+                b.finish_action(seq)?;
+                Ok(ids)
+            });
+            if let Ok(ids) = failed {
+                if !ids.is_empty() {
+                    self.emit(Event::MessagesChanged { chat: chat.clone(), ids });
+                    self.emit(Event::ChatsChanged);
+                }
+            }
             if let Err(e) = self.apply_action(&chat, &target, &action, true) {
                 log::warn!("undoing a refused action failed: {e:#}");
             }
@@ -4614,15 +5781,6 @@ impl Worker {
 
     fn chat_muted(&self, chat: &str) -> bool {
         self.store.chat_mutes(chat).is_ok_and(|mutes| mutes.is_muted(now_secs()))
-    }
-
-    /// A connected client and the typed address of a message to act on.
-    fn own_text(&self, chat: &str, id: &str) -> Result<store::MessageInfo> {
-        let info = self.store.message_info(chat, id)?.ok_or_else(|| anyhow!("message not found"))?;
-        if !info.from_me || info.revoked || info.kind != content::kind::TEXT {
-            return Err(anyhow!("only your own text messages can be edited"));
-        }
-        Ok(info)
     }
 
     fn apply(&mut self, applied: Applied) -> Result<()> {
@@ -4690,6 +5848,39 @@ impl Worker {
         });
     }
 
+    /// Subscribes to presence for the top recent 1:1 chats so the chat list
+    /// shows online dots even before a conversation is opened.
+    fn watch_recent_presences(&mut self) {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let Ok(chats) = self.store.recent_user_chats(30) else { return };
+        let mut targets = Vec::new();
+        for id in chats {
+            if !self.watched_presences.insert(id.clone()) {
+                continue;
+            }
+            if let Ok(jid) = id.parse::<Jid>()
+                && (jid.server == Server::Pn || jid.server == Server::Lid)
+            {
+                targets.push(jid);
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let stop = self.stop.clone();
+        self.runtime.spawn(async move {
+            for jid in targets {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Err(e) = client.presence().subscribe(jid).await {
+                    log::debug!("chat-list presence subscribe failed: {e:?}");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+    }
+
     /// Sends one outbox message under its stored id, unless offline or
     /// already in flight. Re-sending an id is safe: recipients dedupe by id.
     /// Stores a message we built (pending), then sends it.
@@ -4728,14 +5919,34 @@ impl Worker {
 
     fn dispatch(&mut self, chat: String, id: String, mut message: wa::Message) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
-        // Disappearing messages: every message carries the chat's timer.
-        let ephemeral = self.store.chat_ephemeral(&chat).unwrap_or(0);
-        if ephemeral > 0 {
-            message = with_expiration(message, ephemeral as u32);
-            let expires_at = now_secs() + ephemeral;
-            if let Err(e) = self.store.batch(|b| b.set_expiry(&chat, &id, expires_at)) {
-                log::warn!("set expiry: {e:#}");
+        match self.store.album_header_pending(&chat, &id) {
+            Ok(false) => {}
+            Ok(true) => return,
+            Err(e) => {
+                log::warn!("could not check album header: {e:#}");
+                return;
             }
+        }
+        if self.in_flight.contains(&id) || self.awaiting_ack.contains_key(&id) {
+            return;
+        }
+        let ttl = match self.store.send_ttl(&chat, &id) {
+            Ok(Some(ttl)) => ttl,
+            Ok(None) => {
+                let ttl = self.store.chat_ephemeral(&chat).unwrap_or(0);
+                if let Err(e) = self.store.batch(|b| b.record_send_ttl(&chat, &id, ttl, now_secs())) {
+                    log::warn!("saving outgoing timer: {e:#}");
+                    return;
+                }
+                ttl
+            }
+            Err(e) => {
+                log::warn!("reading outgoing timer: {e:#}");
+                return;
+            }
+        };
+        if ttl > 0 {
+            message = with_expiration(message, ttl as u32);
         }
         let Ok(jid) = chat.parse::<Jid>() else { return };
         let Ok(message_id) = id.parse::<MessageId>() else { return };
@@ -4758,7 +5969,7 @@ impl Worker {
             return Ok(());
         }
         for row in self.store.outbox()? {
-            if self.in_flight.contains(&row.id) {
+            if self.in_flight.contains(&row.id) || self.store.album_header_pending(&row.chat, &row.id)? {
                 continue;
             }
             let message = match row.raw.as_deref().map(<wa::Message as whatsapp_rust::waproto::buffa::Message>::decode_from_slice) {
@@ -4842,14 +6053,63 @@ impl Worker {
         }
     }
 
-    fn send_media(&mut self, m: OutgoingMedia) -> Result<()> {
+    fn send_media(&mut self, media: OutgoingMedia) -> Result<()> {
+        let chat = media.chat.clone();
+        self.queue_media(&chat, vec![media])
+    }
+
+    fn queue_media(&mut self, chat: &str, items: Vec<OutgoingMedia>) -> Result<()> {
+        let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+        let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
+        let parent = (items.len() > 1).then(|| client.generate_message_id().to_string());
+        let prepared = items.into_iter().map(|mut item| {
+            item.chat = chat.to_owned();
+            item.album = parent.clone();
+            self.prepare_media(item, client.generate_message_id().to_string())
+        }).collect::<Result<Vec<_>>>()?;
+        let now = now_secs();
+        let me = self.me();
+        self.store.batch(|b| {
+            b.ensure_chat(chat, chat_kind_of(&jid))?;
+            if let Some(parent) = &parent {
+                let images = prepared.iter().filter(|item| item.kind == content::kind::IMAGE).count() as u32;
+                let videos = prepared.len() as u32 - images;
+                let payload = Action::SendAlbumHeader { images, videos }.encode();
+                b.enqueue_album_header(chat, parent, &payload, now)?;
+            }
+            for item in &prepared {
+                b.upsert_message(&NewMessage {
+                    chat, id: &item.id, sender: &me, from_me: true, ts: now, kind: item.kind,
+                    text: item.text.as_deref(), status: status::PENDING, raw: Some(&item.raw),
+                    reply_id: item.quoted.as_ref().map(|(id, _)| id.as_str()),
+                    reply_sender: item.quoted.as_ref().map(|(_, info)| info.sender.as_str()),
+                    reply_kind: item.quoted.as_ref().map_or(0, |(_, info)| info.kind),
+                    reply_text: item.quoted.as_ref().and_then(|(_, info)| info.text.as_deref()),
+                    forwarded: false,
+                })?;
+                if let Some(album) = &item.album {
+                    b.set_album(chat, &item.id, album)?;
+                }
+            }
+            b.set_unread(chat, 0)
+        })?;
+        let ids = prepared.into_iter().map(|item| item.id).collect::<Vec<_>>();
+        self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: ids.clone() });
+        self.emit(Event::ChatsChanged);
+        if parent.is_some() {
+            self.pump_actions();
+        } else {
+            for id in ids {
+                self.start_upload(chat.to_owned(), id);
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare_media(&self, m: OutgoingMedia, id: String) -> Result<QueuedMedia> {
         if m.bytes.is_empty() || m.bytes.len() as u64 > MAX_MEDIA_BYTES {
             return Err(anyhow!("Files up to {} MB can be sent.", MAX_MEDIA_BYTES / (1024 * 1024)));
         }
-        let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
-        let jid: Jid = m.chat.parse().map_err(|e| anyhow!("bad chat id {}: {e:?}", m.chat))?;
-        let id = client.generate_message_id().to_string();
-        let me = self.me();
         let (hash, name) = media::content_name(&m.bytes);
         // Shown from the cache at once; the upload reads it from there too
         // (also after a restart).
@@ -4859,18 +6119,23 @@ impl Worker {
             Some(target) => self.store.message_info(&m.chat, target)?.map(|info| (target.clone(), info)),
             None => None,
         };
-        let context = quoted.as_ref().map(|(target, info)| {
+        let context = if quoted.is_some() || !m.mentions.is_empty() {
             let mut context = wa::ContextInfo::default();
-            context.stanza_id = Some(target.clone());
-            context.participant = Some(info.sender.clone());
-            context.quoted_message = quoted_message(info).into();
-            context
-        });
+            if let Some((target, info)) = &quoted {
+                context.stanza_id = Some(target.clone());
+                context.participant = Some(info.sender.clone());
+                context.quoted_message = quoted_message(info).into();
+            }
+            context.mentioned_jid = m.mentions;
+            Some(context)
+        } else {
+            None
+        };
         let caption = (!m.caption.trim().is_empty()).then(|| m.caption.trim().to_owned());
         let mut message = wa::Message::default();
         let mut text = caption.clone();
         let stored_kind = match m.kind {
-            content::kind::IMAGE | content::kind::VIDEO | content::kind::VOICE => m.kind,
+            content::kind::IMAGE | content::kind::VIDEO | content::kind::VOICE | content::kind::AUDIO => m.kind,
             _ => content::kind::DOCUMENT,
         };
         if m.kind == content::kind::VIDEO {
@@ -4887,10 +6152,10 @@ impl Worker {
                 video.context_info = context.into();
             }
             message.video_message = video.into();
-        } else if m.kind == content::kind::VOICE {
-            // A voice note: WhatsApp plays Opus-in-Ogg push-to-talk audio.
+        } else if m.kind == content::kind::VOICE || m.kind == content::kind::AUDIO {
+            // Voice notes (ptt=true) vs standalone playable audio files (ptt=false).
             let mut audio = wa::message::AudioMessage::default();
-            audio.ptt = Some(true);
+            audio.ptt = Some(m.kind == content::kind::VOICE);
             audio.seconds = Some(m.duration_secs);
             audio.waveform = (!m.waveform.is_empty()).then(|| m.waveform.clone());
             audio.mimetype = Some(if m.mime.is_empty() { "audio/ogg; codecs=opus".into() } else { m.mime.clone() });
@@ -4900,7 +6165,7 @@ impl Worker {
                 audio.context_info = context.into();
             }
             message.audio_message = audio.into();
-            text = None;
+            text = (m.kind == content::kind::AUDIO && !m.file_name.is_empty()).then_some(m.file_name);
         } else if m.kind == content::kind::IMAGE {
             let mut image = wa::message::ImageMessage::default();
             image.width = Some(m.width);
@@ -4931,49 +6196,10 @@ impl Worker {
             text = text.or_else(|| Some(m.file_name.clone()));
         }
         if let Some(parent) = &m.album {
-            use wa::message_association::AssociationType;
-            let mut key = wa::MessageKey::default();
-            key.remote_jid = Some(m.chat.clone());
-            key.from_me = Some(true);
-            key.id = Some(parent.clone());
-            let mut association = wa::MessageAssociation::default();
-            association.association_type = Some(AssociationType::MEDIA_ALBUM);
-            association.parent_message_key = key.into();
-            let mut context = message.message_context_info.as_option().cloned().unwrap_or_default();
-            context.message_association = association.into();
-            message.message_context_info = context.into();
+            attach_album_association(&mut message, &m.chat, parent);
         }
         use whatsapp_rust::waproto::buffa::Message as _;
-        let raw = message.encode_to_vec();
-        let chat = m.chat.clone();
-        let album = m.album.clone();
-        self.store.batch(|b| {
-            b.ensure_chat(&chat, chat_kind_of(&jid))?;
-            b.upsert_message(&NewMessage {
-                chat: &chat,
-                id: &id,
-                sender: &me,
-                from_me: true,
-                ts: now_secs(),
-                kind: stored_kind,
-                text: text.as_deref(),
-                status: status::PENDING,
-                raw: Some(&raw),
-                reply_id: quoted.as_ref().map(|(t, _)| t.as_str()),
-                reply_sender: quoted.as_ref().map(|(_, i)| i.sender.as_str()),
-                reply_kind: quoted.as_ref().map_or(0, |(_, i)| i.kind),
-                reply_text: quoted.as_ref().and_then(|(_, i)| i.text.as_deref()),
-                forwarded: false,
-            })?;
-            if let Some(album) = &album {
-                b.set_album(&chat, &id, album)?;
-            }
-            b.set_unread(&chat, 0)
-        })?;
-        self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
-        self.emit(Event::ChatsChanged);
-        self.start_upload(chat, id);
-        Ok(())
+        Ok(QueuedMedia { id, kind: stored_kind, text, raw: message.encode_to_vec(), quoted, album: m.album })
     }
 
     fn send_sticker(&mut self, chat: String, from_chat: String, from_id: String, reply_to: Option<String>) -> Result<()> {

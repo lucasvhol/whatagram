@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/group_boxes.h"
 
+#include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "window/confirm_box.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "styles/style_layers.h"
-#include "ui/toast/toast.h"
+#include "window/feedback.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
@@ -53,7 +54,7 @@ QByteArray ChooseSquarePhoto(QWidget *parent) {
 	reader.setAutoTransform(true);
 	auto image = reader.read();
 	if (image.isNull()) {
-		Ui::Toast::Show(parent, u"Could not open that image."_q);
+		ShowFeedbackToast(parent, u"Could not open that image."_q, FeedbackCategory::Storage, FeedbackSeverity::Warning);
 		return QByteArray();
 	}
 	const auto side = std::min(image.width(), image.height());
@@ -73,14 +74,25 @@ LayerPanel::LayerPanel(QWidget *parent, const QString &title)
 	setGeometry(parent->rect());
 }
 
+int LayerPanel::preferredWidth() const {
+	return st::forwardWidth;
+}
+
+void LayerPanel::setTitle(const QString &title) {
+	if (_title != title) {
+		_title = title;
+		update();
+	}
+}
+
 int LayerPanel::innerWidth() const {
-	return std::min(st::forwardWidth, width() - 2 * st::forwardMargin)
+	return std::min(preferredWidth(), width() - 2 * st::forwardMargin)
 		- st::forwardPadding.left()
 		- st::forwardPadding.right();
 }
 
 QRect LayerPanel::panelRect() const {
-	const auto w = std::min(st::forwardWidth, width() - 2 * st::forwardMargin);
+	const auto w = std::min(preferredWidth(), width() - 2 * st::forwardMargin);
 	const auto h = std::min(st::forwardTitleHeight + _contentHeight, height() - 2 * st::forwardMargin);
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
@@ -103,14 +115,8 @@ void LayerPanel::resizeEvent(QResizeEvent *e) {
 
 void LayerPanel::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(rect(), st::layerBg);
 	const auto panel = panelRect();
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::boxBg);
-		p.drawRoundedRect(panel, st::forwardRadius, st::forwardRadius);
-	}
+	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(
@@ -318,7 +324,7 @@ InviteLinkBox::InviteLinkBox(
 	_copy->setClickedCallback([=] {
 		if (!_link.isEmpty()) {
 			QGuiApplication::clipboard()->setText(_link);
-			Ui::Toast::Show(parentWidget(), u"Link copied to clipboard."_q);
+			ShowFeedbackToast(parentWidget(), u"Link copied to clipboard."_q, FeedbackCategory::Clipboard);
 			close();
 		}
 	});

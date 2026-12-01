@@ -38,12 +38,20 @@ fn report(label: &str, mut samples: Vec<f64>) {
 }
 
 fn main() -> anyhow::Result<()> {
-    let dir = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let mut args = std::env::args().skip(1);
+    let first = args.next();
+    let shared_only = first.as_deref() == Some("--shared-only");
+    let dir = (if shared_only { args.next() } else { first })
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let key = StoreKey::from_bytes(rand::rng().random());
+    if shared_only {
+        return bench_shared(&dir, &key);
+    }
     let path = dir.join("tz_store_bench.db");
     for ext in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
     }
-    let key = StoreKey::from_bytes(rand::rng().random());
     let text = "A typical message body of moderate length, around eighty characters or so. ";
 
     // ---- populate
@@ -161,5 +169,73 @@ fn main() -> anyhow::Result<()> {
     report("50 before random anchor (scroll up)", b);
     report("50+1+50 around random anchor (jump)", c);
     report("writer commit (100 rows)", commits);
+    bench_shared(&dir, &key)
+}
+
+fn bench_shared(dir: &std::path::Path, key: &StoreKey) -> anyhow::Result<()> {
+    use tz_core::store::shared_category::{FILES, MEDIA};
+    // ---- shared media index benchmarks across 100 / 1k / 10k / 25k items
+    for scale in [100i64, 1_000, 10_000, 25_000] {
+        let bench_path = dir.join(format!("tz_shared_bench_{scale}.db"));
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", bench_path.display()));
+        }
+        let mut s = Store::open(&bench_path, key)?;
+        let chat = "shared@s.whatsapp.net";
+        let t_ins = Instant::now();
+        for base in (0..scale).step_by(2_000) {
+            let end = (base + 2_000).min(scale);
+            s.batch(|b| {
+                b.ensure_chat(chat, 0)?;
+                for i in base..end {
+                    let id = format!("SH{i:06}");
+                    let (kind, body, raw): (i64, Option<&str>, Option<&[u8]>) = match i % 8 {
+                        0 => (1, Some("caption https://example.com"), Some(&[0x0a, 0x00])),
+                        1 => (5, Some("report.pdf"), None),
+                        2 => (4, Some("track.mp3"), None),
+                        3 => (3, None, None),
+                        4 => (0, Some("check https://github.com/lucasvhol"), None),
+                        5 => (2, None, Some(&[0x0a, 0x00])),
+                        6 => (9, Some("Where next?"), None),
+                        _ => (1, None, Some(&[0x0a, 0x00])),
+                    };
+                    b.upsert_message(&NewMessage {
+                        chat, id: &id, sender: "peer", from_me: i % 2 == 0,
+                        ts: 1_700_000_000 + i * 5, kind, text: body, status: 3, raw, ..Default::default()
+                    })?;
+                }
+                Ok(())
+            })?;
+        }
+        let r = Reader::open(&bench_path, key)?;
+        println!("-- shared index, {scale} messages, build {:.1}ms", t_ins.elapsed().as_secs_f64() * 1e3);
+        let deep_anchor = Anchor { ts: 1_700_000_000 + (scale / 10) * 5, seq: scale / 10 };
+        let mid_anchor = Anchor { ts: 1_700_000_000 + (scale / 2) * 5, seq: scale / 2 };
+        let measure = |label: &str, query: &mut dyn FnMut() -> anyhow::Result<()>| -> anyhow::Result<()> {
+            query()?;
+            let mut times = Vec::new();
+            for _ in 0..120 {
+                let start = Instant::now();
+                query()?;
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            report(label, times);
+            Ok(())
+        };
+        measure("shared category counts", &mut || { r.shared_category_counts(chat)?; Ok(()) })?;
+        measure("newest 60 media", &mut || { r.shared_media_page(chat, MEDIA, None, 60, true, None)?; Ok(()) })?;
+        measure("deep page of 60", &mut || { r.shared_media_page(chat, MEDIA, Some(deep_anchor), 60, true, None)?; Ok(()) })?;
+        measure("date jump", &mut || {
+            r.shared_media_page(chat, MEDIA, Some(Anchor { ts: mid_anchor.ts, seq: 0 }), 60, true, None)?;
+            Ok(())
+        })?;
+        measure("files matching report.pdf", &mut || { r.shared_media_page(chat, FILES, None, 60, true, Some("report.pdf"))?; Ok(()) })?;
+        measure("viewer 24+1+24 items", &mut || { r.chat_media_window(chat, 0, Some(mid_anchor), 24, 24)?; Ok(()) })?;
+        drop(r);
+        drop(s);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", bench_path.display()));
+        }
+    }
     Ok(())
 }

@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "media/waveform.h"
 
-#include <QtCore/QBuffer>
+#include <QtCore/QIODevice>
 #include <QtCore/QHash>
-#include <QtCore/QPointer>
 #include <QtCore/QSet>
-#include <QtCore/QUrl>
 #include <QtMultimedia/QAudioDecoder>
 
 #include <cmath>
@@ -44,18 +42,16 @@ QByteArray Normalize(const std::vector<double> &levels) {
 // Decodes in the background, collecting the RMS of every decoded buffer.
 class Job final : public QObject {
 public:
-	Job(QString key, QByteArray bytes, std::function<void()> ready)
+	Job(QString key, std::unique_ptr<QIODevice> stream, std::function<void()> ready)
 	: _key(std::move(key))
-	, _bytes(std::move(bytes))
+	, _stream(std::move(stream))
 	, _ready(std::move(ready)) {
-		_buffer.setData(_bytes);
-		_buffer.open(QIODevice::ReadOnly);
 		auto format = QAudioFormat();
 		format.setSampleFormat(QAudioFormat::Int16);
 		format.setChannelCount(1);
 		format.setSampleRate(16000);
 		_decoder.setAudioFormat(format);
-		_decoder.setSourceDevice(&_buffer);
+		_decoder.setSourceDevice(_stream.get());
 		connect(&_decoder, &QAudioDecoder::bufferReady, this, [=] { read(); });
 		connect(&_decoder, &QAudioDecoder::finished, this, [=] { done(true); });
 		connect(&_decoder, qOverload<QAudioDecoder::Error>(&QAudioDecoder::error), this, [=] { done(false); });
@@ -110,9 +106,8 @@ private:
 	}
 
 	const QString _key;
-	const QByteArray _bytes;
+	const std::unique_ptr<QIODevice> _stream;
 	const std::function<void()> _ready;
-	QBuffer _buffer;
 	QAudioDecoder _decoder;
 	std::vector<double> _levels;
 	bool _finished = false;
@@ -123,7 +118,7 @@ private:
 QByteArray Get(
 		const QString &key,
 		const QByteArray &sent,
-		std::function<QByteArray()> load,
+		std::function<std::unique_ptr<QIODevice>()> load,
 		std::function<void()> ready) {
 	if (!sent.isEmpty()) {
 		return sent;
@@ -132,12 +127,12 @@ QByteArray Get(
 	} else if (Failed.contains(key) || Running.contains(key) || !load) {
 		return {};
 	}
-	auto bytes = load();
-	if (bytes.isEmpty()) {
+	auto stream = load();
+	if (!stream) {
 		return {};
 	}
 	Running.insert(key);
-	new Job(key, std::move(bytes), std::move(ready));
+	new Job(key, std::move(stream), std::move(ready));
 	return {};
 }
 

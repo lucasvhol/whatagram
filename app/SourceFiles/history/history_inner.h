@@ -7,9 +7,12 @@
 
 #include "ui/wa_markup.h"
 #include "ui/click_handler.h"
+#include "ui/helpers.h"
 #include "bridge/bridge.h"
+#include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
+#include "ui/effects/radial_animation.h"
 #include "ui/text/text.h"
 #include "ui/emoji_config.h"
 
@@ -45,6 +48,9 @@ public:
 	[[nodiscard]] rpl::producer<ContextRequest> contextRequests() const;
 	// Click on a reaction pill (toggles ours).
 	[[nodiscard]] rpl::producer<ReactionClick> reactionClicks() const;
+	// Floating hover quick-action pill (reply or heart react).
+	[[nodiscard]] rpl::producer<QString> replyRequests() const;
+	[[nodiscard]] rpl::producer<QString> reactRequests() const;
 	// Click on a quote: the quoted message id.
 	[[nodiscard]] rpl::producer<QString> quoteClicks() const;
 	// Click on a poll option: (message id, option index).
@@ -57,8 +63,13 @@ public:
 	[[nodiscard]] rpl::producer<std::pair<QString, int>> buttonClicks() const;
 	// Click on an @mention: the mentioned JID.
 	[[nodiscard]] rpl::producer<QString> chatClicks() const;
+	// Click on a sender's avatar picture (Telegram layout or groups): the sender JID.
+	[[nodiscard]] rpl::producer<QString> avatarClicks() const;
 	// Click on a phone number in a message: its digits.
 	[[nodiscard]] rpl::producer<QString> phoneClicks() const;
+	// Missing incoming hyperlink preview URLs for loaded messages.
+	[[nodiscard]] QStringList missingPreviewUrls() const;
+	void hydrateLinkPreview(const QString &url, const Bridge::WebPage &page);
 	// A message double-clicked outside its text (Settings' quick action).
 	[[nodiscard]] rpl::producer<QString> quickActions() const;
 	// While a selection is dragged near an edge: scroll by this much.
@@ -77,7 +88,8 @@ public:
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
 	void setPhotoStreamLoader(Fn<std::unique_ptr<QIODevice>(const QString &id)> loader);
 	// The voice/audio message being played and how far (0..1).
-	void setPlayback(const QString &id, double progress, bool playing);
+	void setPlayback(const QString &id, double progress, bool playing, int durationSecs = 0);
+	void setAudioMeta(const QString &id, const Ui::Telezap::AudioMetadata &meta);
 	// Multi-select (tdesktop's selection mode): clicks toggle messages.
 	void toggleSelected(const QString &id);
 	void clearSelection();
@@ -101,11 +113,15 @@ public:
 	void setUnreadBar(const QString &id);
 	// Download progress of a message's media (done < 0: no longer).
 	void setProgress(const QString &id, int64_t done, int64_t total);
+	void mediaCached(const QString &id);
+	void setMediaFailed(const QString &id, bool permanent);
 	[[nodiscard]] bool downloading(const QString &id) const;
 	// Click on a voice note's waveform: (message id, fraction 0..1).
 	[[nodiscard]] rpl::producer<std::pair<QString, double>> seekRequests() const;
 
 	[[nodiscard]] const Bridge::Message *find(const QString &id) const;
+	// All member message IDs in album order when `id` belongs to a grouped album.
+	[[nodiscard]] std::vector<QString> albumIds(const QString &id) const;
 	// Top of the message's bubble, if it is loaded.
 	[[nodiscard]] std::optional<int> bubbleTop(const QString &id) const;
 	[[nodiscard]] const Bridge::Message *messageAtViewportTop(int y) const;
@@ -154,6 +170,7 @@ private:
 		QString count;
 		bool mine = false;
 		QRect rect; // relative to the bubble
+		int member = -1;
 	};
 	struct Item {
 		// tdesktop: photos and videos fill the bubble to its edges; the
@@ -184,6 +201,7 @@ private:
 		// Business buttons, at the bubble's bottom (WhatsApp's).
 		int buttonsHeight = 0;
 		// A link preview under the text (tdesktop's web page block).
+		QString autoPreviewUrl; // normalized/first URL when message arrived without preview metadata
 		QRect webPageRect; // relative to the bubble
 		QImage webPageThumb;
 		QImage thumbnail;
@@ -211,8 +229,15 @@ private:
 		bool albumHidden = false;
 		bool unreadBar = false; // "Unread messages" above this one
 		int albumLeader = -1;
+		int albumQuote = -1;
+		bool albumPills = false;
+		int64_t albumStatus = Bridge::Status::None;
+		bool albumFailed = false;
+		bool albumDeleted = false;
+		bool albumInheritedText = false;
 	};
 
+	[[nodiscard]] static std::vector<Pill> makePills(const Bridge::Message &message);
 	[[nodiscard]] Item makeItem(Bridge::Message &&message) const;
 	void refreshNeighbours();
 	void layoutItem(Item &item, int width) const;
@@ -236,6 +261,7 @@ private:
 	// The sender's photo beside the run's last bubble: others' in groups,
 	// everyone's in Telegram's layout.
 	[[nodiscard]] bool hasPhoto(const Item &item) const;
+	[[nodiscard]] QRect avatarRect(const Item &item) const;
 	Fn<QString(const QString &jid)> _nameResolver;
 	Fn<std::vector<std::pair<int64_t, QString>>(const QString &id)> _editHistory;
 	// The kept deleted message being pointed at (uncovered).
@@ -257,6 +283,8 @@ private:
 	struct Target {
 		int item = -1;
 		int pill = -1; // reaction pill index
+		int hoverAction = -1; // floating hover pill: 0 reply, 1 react
+		bool avatar = false;
 		bool quote = false;
 		bool media = false;
 		bool text = false;
@@ -269,19 +297,26 @@ private:
 		friend bool operator==(const Target &, const Target &) = default;
 	};
 	[[nodiscard]] Target targetAt(QPoint point) const;
+	[[nodiscard]] double seekFractionAt(int itemIndex, int x) const;
+	[[nodiscard]] QRect hoverPillRect(const Item &item) const;
+	void paintHoverPill(QPainter &p, const Item &item, double shown) const;
 	[[nodiscard]] int itemIndexAt(int y) const;
 
 	const bool _group;
 	int _minHeight = 0;
 	std::vector<Item> _items;
 	Target _pressed;
+	Target _overTarget;
 	QString _highlighted;
 	Ui::Animations::Simple _highlightAnimation;
 	QTimer _highlightTimer;
 	rpl::event_stream<ContextRequest> _contextRequests;
 	rpl::event_stream<ReactionClick> _reactionClicks;
+	rpl::event_stream<QString> _replyRequests;
+	rpl::event_stream<QString> _reactRequests;
 	rpl::event_stream<QString> _quoteClicks;
 	rpl::event_stream<QString> _chatClicks;
+	rpl::event_stream<QString> _avatarClicks;
 	rpl::event_stream<std::pair<QString, int>> _pollClicks;
 	rpl::event_stream<std::pair<QString, int>> _buttonClicks;
 	rpl::event_stream<QString> _soundClicks;
@@ -290,6 +325,18 @@ private:
 	[[nodiscard]] QRect soundBadgeRect(const Item &item) const; // relative to the bubble
 	// The business button under the mouse: (message id, index).
 	std::pair<QString, int> _overButton = { QString(), -1 };
+	Ui::Telezap::HoverAnimator<std::pair<QString, int>> _buttonHover;
+	mutable Ui::Telezap::RowRipple<std::pair<QString, int>> _buttonRipple;
+	// Floating hover quick-action pill beside the hovered bubble.
+	QString _hoverRowId;
+	QString _pendingHoverId;
+	QTimer _hoverPillTimer;
+	Ui::Animations::Simple _hoverPillAnim;
+	int _hoverPillButton = -1;
+	// Reaction pill click pop animation.
+	QString _pillPopId;
+	QString _pillPopEmoji;
+	Ui::Animations::Simple _pillPopAnim;
 	rpl::event_stream<std::pair<QString, double>> _seekRequests;
 	// Where a voice note's waveform is drawn, relative to the bubble.
 	[[nodiscard]] QRect waveformRect(const Item &item) const;
@@ -298,6 +345,7 @@ private:
 	rpl::event_stream<QString> _mediaClicks;
 	mutable rpl::event_stream<QString> _downloadRequests;
 	mutable std::set<QString> _requested;
+	mutable std::map<QString, bool> _failedMedia;
 	QString _unreadBarId;
 	std::set<QString> _selected;
 	// The symbol under a point in an item's text (nullopt: not on text).
@@ -345,15 +393,19 @@ private:
 	[[nodiscard]] double appearProgress(const QString &id) const;
 	// Running downloads: message id -> fraction 0..1 (0 until known).
 	std::map<QString, double> _progress;
+	mutable std::map<QString, std::unique_ptr<Ui::RadialAnimation>> _downloadRadials;
 	// tdesktop's round download control over media: an arrow to start,
 	// a progress ring with a cross to cancel.
 	void paintDownloadControl(QPainter &p, QRect circle, const QString &id, bool overMedia) const;
 	Fn<QByteArray(const QString &id)> _mediaLoader;
 	Fn<std::unique_ptr<QIODevice>(const QString &id)> _photoStreamLoader;
-	bool _photoPreviewPending = false;
+	mutable std::set<QString> _decodingPreviews;
+	mutable std::map<QString, Ui::Telezap::AudioMetadata> _audioMeta;
+	mutable std::set<QString> _audioMetaChecked;
 	QString _playingId;
 	double _playProgress = 0.;
 	bool _playing = false;
+	int _playDuration = 0;
 };
 
 } // namespace History
