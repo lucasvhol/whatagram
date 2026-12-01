@@ -108,7 +108,8 @@ For version-specific changes, see the [release history](https://github.com/lucas
 - **Read groups privately:** suppress group read receipts from Whatagram.
 - **Keep deleted messages:** optionally retain locally received messages that are deleted for everyone.
 - **Edit history:** view previous versions of edited messages.
-- Additional controls under Settings → Extras, inspired by [ZapFastX](docs/zapfastx-parity.md).
+- Additional controls under **Settings → Extras**, inspired by [ZapFastX](https://github.com/Goodly58/zapfastX): manual update checks, automatic media downloads and cache cleanup, live formatting and privacy shortcuts.
+- Retry or cancel failed messages, review scheduled messages and view common groups from contact profiles.
 
 These controls apply to Whatagram; activity on another linked device is not necessarily affected.
 
@@ -206,7 +207,7 @@ Whatagram builds on the work of several open-source projects:
 - [whatSnap](https://github.com/aryanchoudharypro/whatSnap) — ringback and call-tone implementation references.
 - [Pidgin](https://pidgin.im/) — additional notification sounds.
 
-See [THIRD_PARTY.md](THIRD_PARTY.md) and [resource provenance](third_party/Resources/PROVENANCE.md) for component licensing and attribution details.
+See [THIRD_PARTY.md](THIRD_PARTY.md) for the consolidated third-party licenses, component attribution and resource provenance.
 
 ## License
 
