@@ -207,7 +207,7 @@ Whatagram builds on the work of several open-source projects:
 - [whatSnap](https://github.com/aryanchoudharypro/whatSnap) — ringback and call-tone implementation references.
 - [Pidgin](https://pidgin.im/) — additional notification sounds.
 
-See [THIRD_PARTY.md](THIRD_PARTY.md) for the consolidated third-party licenses, component attribution and resource provenance.
+See [third-party licenses and attribution](docs/THIRD_PARTY.md) for the consolidated third-party licenses, component attribution and resource provenance.
 
 ## License
 

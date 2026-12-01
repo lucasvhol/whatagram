@@ -43,7 +43,7 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 Get-ChildItem $Build | Where-Object { $_.Extension -notin ".pdb", ".ilk", ".exp", ".lib" } |
     ForEach-Object { Copy-Item $_.FullName -Destination $dist -Recurse }
 Copy-Item LICENSE (Join-Path $dist "LICENSE.txt")
-Copy-Item THIRD_PARTY.md (Join-Path $dist "THIRD_PARTY.md")
+Copy-Item docs\THIRD_PARTY.md (Join-Path $dist "THIRD_PARTY.md")
 
 $zip = Join-Path $root "dist\Whatagram-$Version-x64.zip"
 if (Test-Path $zip) { Remove-Item $zip }
