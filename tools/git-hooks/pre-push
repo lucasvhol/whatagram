@@ -1,6 +1,6 @@
 #!/bin/sh
 case "$2" in
-    https://github.com/lucasvhol/whatagram|https://github.com/lucasvhol/whatagram.git|+    git@github.com:lucasvhol/whatagram|git@github.com:lucasvhol/whatagram.git)
+    https://github.com/lucasvhol/whatagram|https://github.com/lucasvhol/whatagram.git|git@github.com:lucasvhol/whatagram|git@github.com:lucasvhol/whatagram.git)
         ;;
     *)
         exit 0
