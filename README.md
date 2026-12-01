@@ -1,140 +1,213 @@
 <p align="center">
-  <img src="app/Resources/whatagram.png" width="96" alt="Whatagram">
+  <img src="app/Resources/whatagram.png" width="128" alt="Whatagram logo">
 </p>
 
 <h1 align="center">Whatagram</h1>
 
 <p align="center">
-  WhatsApp on the desktop, with Telegram Desktop's look and feel.<br>
-  Native C++ and Rust: no Electron, no embedded browser.
+  <strong>WhatsApp, with the desktop experience of Telegram.</strong><br>
+  A native, open-source WhatsApp client for Windows, built with C++ and Rust.
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/chat.png" width="760" alt="A chat in Whatagram">
+  <a href="https://github.com/lucasvhol/whatagram/releases/latest"><img src="https://img.shields.io/github/v/release/lucasvhol/whatagram?label=Latest%20release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4" alt="Windows 10 and 11 x64">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later"></a>
 </p>
 
-> **Unofficial client.** Whatagram is not affiliated with, endorsed by or
-> connected to WhatsApp, Meta or Telegram. Using an unofficial client may
-> break WhatsApp's Terms of Service and can get an account restricted. Use it
-> at your own risk, ideally with a secondary number first.
+<p align="center">
+  <a href="https://github.com/lucasvhol/whatagram/releases/latest"><strong>Download Whatagram</strong></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="https://github.com/lucasvhol/whatagram/issues">Report an issue</a>
+</p>
 
-## Install
+<p align="center">
+  <img src="docs/screenshots/chat.png" width="850" alt="Whatagram desktop chat interface">
+</p>
 
-Download **`Whatagram-1.2.0-x64.msi`** from the
-[latest release](https://github.com/lucasvhol/whatagram/releases/latest) and
-run it. It installs for the current user (no administrator rights needed),
-with Start menu and desktop shortcuts. A portable `.zip` is there too.
+## About
 
-Then open Whatagram, and on your phone go to **WhatsApp → Settings → Linked
-devices → Link a device** and scan the QR code. Whatagram links as a
-companion device, like WhatsApp Web: your phone keeps working as usual.
+Whatagram is an independent WhatsApp desktop client that combines WhatsApp's messaging network with the familiar interface, animations and customization of Telegram Desktop.
 
-Requirements: Windows 10 or 11, 64-bit. If Whatagram does not start, install
-the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+It connects directly to WhatsApp as a linked companion device. Your existing account, contacts and conversations remain on WhatsApp; a Telegram account is not required.
+
+The application uses a native Qt interface and a Rust protocol core instead of Electron or an embedded web browser.
+
+## Download and installation
+
+Whatagram supports **64-bit Windows 10 and Windows 11**.
+
+Visit the [latest release](https://github.com/lucasvhol/whatagram/releases/latest) and choose one of the following:
+
+| Package | Description |
+| --- | --- |
+| `Whatagram-<version>-x64-Setup.exe` | Recommended installer. Choose a current-user installation without administrator rights or an all-users installation with administrator rights. |
+| `Whatagram-<version>-x64.zip` | Portable distribution. Extract the archive and launch `Whatagram.exe`. |
+
+### Connect your account
+
+1. Open Whatagram.
+2. Open WhatsApp on your phone and navigate to **Linked devices → Link a device**.
+3. Scan the QR code displayed by Whatagram, or use phone-number linking.
+4. Allow your conversations to synchronize.
+
+Your phone continues working normally after linking.
+
+If the application fails to start, install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+> [!IMPORTANT]
+> Whatagram is an unofficial client and is not affiliated with, endorsed by or supported by WhatsApp, Meta or Telegram. Using an unofficial client may violate WhatsApp's terms and could result in account restrictions. Consider using a secondary number when trying the application.
+
+## What's new in v1.3.0
+
+- Redesigned profile editor and an updated settings experience.
+- Improved shared media browsing and synchronization with the media viewer.
+- Telegram, WhatsApp and Custom sound pack presets.
+- Emerald Night and Emerald Day themes.
+- New Windows setup experience with current-user and administrator installation modes.
+
+For version-specific changes, see the [release history](https://github.com/lucasvhol/whatagram/releases).
 
 ## Features
 
-**Messaging**
-- Text with WhatsApp formatting (bold, italic, strikethrough, monospace,
-  quotes) shown as you type; links, phone numbers and @mentions.
-- Replies, forwarding, editing, deleting, reactions, starred and pinned
-  messages, polls, locations and contact cards, link previews.
-- Photos, videos, albums, files, voice messages with waveform and speed,
-  stickers (your favorites and recents, synced from the phone).
-- Message info with per-person delivery and read times.
-- **Scheduled messages:** right-click Send to send later.
-- Disappearing messages, view-once placeholders, business messages with
-  their buttons (open link, call, copy code, quick replies, lists).
-- Group invitations, events, shared contacts and locations, products,
-  orders and payments shown in the chat; send contacts and locations.
-- **Status:** see your contacts' statuses (no view receipt is sent).
+### Messaging and media
 
-**Calls**
-- Voice and video calls, one to one, with call history in the chat.
+- Text formatting, links, mentions, replies, forwarding, editing, deletion and reactions.
+- Starred and pinned messages, polls, link previews, contact cards and locations.
+- Photos, videos, albums, files, stickers and voice messages with waveforms and adjustable playback speed.
+- Synced favorite and recent stickers, shared media browsing and a dedicated media viewer.
+- Message information with individual delivery and read timestamps.
+- Scheduled messages: right-click the Send button to choose a time.
+- Disappearing messages, view-once placeholders, business message buttons, invitations and event cards.
+- Display of product, order and payment messages, and viewing contacts' statuses without sending a view receipt.
 
-**Chats**
-- Chat list with folders (All, Unread, Personal, Groups), pinning, muting,
-  archive, mark as read/unread, in-chat search and global search.
-- Resizable chat list, down to a photos-only column.
-- Online dots, typing indicators, last seen.
-- Jump to unread @mentions; reply privately in groups; export a chat as text.
-- Groups: create, edit, invite links, members, admins, settings, pending
-  join requests.
-- Link with the QR code or with your phone number.
+### Chats, groups and calls
 
-**Privacy**
-- Your WhatsApp privacy settings (last seen, online, photo, about, groups,
-  calls, read receipts), blocked contacts, default disappearing timer.
-- **Ghost mode:** never appear online.
-- **Screen privacy:** chats and messages covered until you point at them
-  (Ctrl+Shift+H).
-- **Read groups privately:** no read receipts sent to groups.
-- **Keep deleted messages** (optional): what others delete for everyone
-  stays, marked deleted. **Edit history:** point at "edited" to see earlier
-  versions.
-- **Settings → Extras** brings the ZapFastX-inspired controls together.
-  [ZapFastX patch inventory](docs/zapfastx-parity.md)
-- Everything stored on your computer is encrypted (SQLCipher archive,
-  encrypted media cache), with the key kept in Windows' credential store.
+- Chat folders for All, Unread, Personal and Groups.
+- Pin, archive, mute and mark conversations as read or unread; resize the chat list to an avatar-only column.
+- Global and in-chat search, unread mention navigation, private group replies and chat export.
+- Online status, typing indicators and last-seen information.
+- Group creation, editing, member management, admin controls, invitation links and join requests.
+- One-to-one voice and video calls with call history.
 
-**Interface**
-- Telegram Desktop's interface, animations and settings, built with its own
-  UI toolkit.
-- Themes: **WhatsApp Dark** (default), WhatsApp Light, Night Green, Night
-  and Day; chat backgrounds;
-  interface scale; an optional Modern look.
-- WhatsApp's layout (yours on the right) or Telegram's (all on the left,
-  with photos).
-- Telegram-style notification popups or Windows notifications, custom
-  message and mention sounds, tray icon with an unread badge.
+### Personalization and notifications
+
+- Telegram Desktop-inspired interface, animations, settings and profile editor.
+- Emerald Night, Emerald Day, Night Green, Night and Day themes, plus an optional Modern look.
+- Custom chat backgrounds, interface scaling and WhatsApp-style or Telegram-style message layouts.
+- Telegram-style notification popups or native Windows notifications.
+- Telegram, WhatsApp and Custom sound packs, including configurable message, mention and call sounds and local audio files.
+- System tray integration with an unread badge.
+
+### Privacy and extras
+
+- Manage WhatsApp privacy settings, read receipts, blocked contacts and the default disappearing-message timer.
+- **Ghost mode:** suppress your online presence in Whatagram.
+- **Screen privacy:** obscure chats and messages until hovered over (`Ctrl+Shift+H`).
+- **Read groups privately:** suppress group read receipts from Whatagram.
+- **Keep deleted messages:** optionally retain locally received messages that are deleted for everyone.
+- **Edit history:** view previous versions of edited messages.
+- Additional controls under Settings → Extras, inspired by [ZapFastX](docs/zapfastx-parity.md).
+
+These controls apply to Whatagram; activity on another linked device is not necessarily affected.
+
+## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/settings.png" width="370" alt="Settings">
-  <img src="docs/screenshots/chat-settings.png" width="370" alt="Chat Settings">
+  <img src="docs/screenshots/settings.png" width="420" alt="Settings interface">
+  <img src="docs/screenshots/chat-settings.png" width="420" alt="Chat appearance settings">
 </p>
+
 <p align="center">
-  <img src="docs/screenshots/schedule.png" width="370" alt="Scheduling a message">
-  <img src="docs/screenshots/video-call.png" width="200" alt="A video call">
+  <img src="docs/screenshots/modern-look.png" width="420" alt="Modern interface appearance">
+  <img src="docs/screenshots/schedule.png" width="420" alt="Message scheduling">
 </p>
 
-## Where your data lives
+<p align="center">
+  <img src="docs/screenshots/video-call.png" width="240" alt="Video call interface">
+</p>
 
-Whatagram keeps its data in `%LOCALAPPDATA%\Telezap` (the project's former
-name). Uninstalling Whatagram leaves it there; delete that folder to remove
-your messages and keys from the computer. Log out from **Settings → ⋮ → Log
-Out**, or remove the device from your phone's **Linked devices**.
+*Screenshots are illustrative; some interface details may differ in newer releases.*
 
-## Build from source (Windows)
+## Local data and privacy
 
-- **UI:** C++20, Qt 6 and Telegram Desktop's `lib_ui`.
-- **Core:** Rust, on [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust):
-  the protocol, an SQLCipher-encrypted archive, sync and calls.
-- **Bridge:** [cxx](https://cxx.rs) between the two.
+Whatagram uses an SQLCipher-encrypted message archive and an encrypted media cache, with the encryption key stored in Windows Credential Manager.
+
+Application data is kept in `%LOCALAPPDATA%\Telezap` (the project's former name). The portable distribution also uses the application's local data location.
+
+- To unlink your account, use the logout option in Settings or remove Whatagram from **Linked devices** on your phone.
+- Uninstalling the application leaves local data in place.
+- After logging out and closing the application, delete the data directory if you want to remove its remaining local files.
+
+## Architecture
+
+| Component | Technology |
+| --- | --- |
+| Desktop interface | C++20, Qt 6 and Telegram Desktop's `lib_ui` |
+| WhatsApp protocol and application core | Rust, [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) |
+| Native interoperability | [cxx](https://cxx.rs) |
+| Local message storage | SQLCipher |
+| Build system | CMake, Cargo and vcpkg |
+
+## Build from source
+
+### Prerequisites
+
+- Git and PowerShell 7
+- Python 3.10 or newer
+- CMake 3.25 or newer
+- Rust via rustup
+- Visual Studio 2022 Build Tools with C++ desktop development support
+
+The bootstrap script prepares Qt 6.12.1 and the required vcpkg dependencies and configures the Windows x64 build.
 
 ```powershell
-git clone --recursive https://github.com/lucasvhol/whatagram
+git clone --recursive https://github.com/lucasvhol/whatagram.git
 cd whatagram
-pwsh tools/bootstrap-win.ps1                 # Qt 6.12 and vcpkg dependencies, configure
+
+pwsh tools/bootstrap-win.ps1
 cmake --build out\build --config RelWithDebInfo
-cd core; cargo test                          # Rust tests
 ```
 
-The app is `out\build\app\RelWithDebInfo\Whatagram.exe`. To make the
-installer, install the [WiX Toolset v3](https://wixtoolset.org) and run
-`pwsh installer/build-installer.ps1`.
+The executable is available at `out\build\app\RelWithDebInfo\Whatagram.exe`.
+
+Run the Rust tests:
+
+```powershell
+Push-Location core
+cargo test
+Pop-Location
+```
+
+To package a build, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run the installer script with the deployed build directory:
+
+```powershell
+pwsh installer/build-installer.ps1 -Build out\build\app\RelWithDebInfo
+```
+
+The packaging script also supports [WiX Toolset v3](https://wixtoolset.org) as an MSI fallback.
+
+## Feedback and contributions
+
+Bug reports, feature requests and contributions are welcome.
+
+- [Open an issue](https://github.com/lucasvhol/whatagram/issues/new) for bugs or feature requests.
+- Include your Whatagram version, Windows version and reproduction steps when reporting a bug.
+- Avoid attaching private messages, authentication data or other sensitive account information.
 
 ## Credits
 
-- [Telegram Desktop](https://github.com/telegramdesktop/tdesktop): `lib_ui`,
-  icons, the night theme and the notification sound (GPL-3.0).
-- [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) (MIT).
-- [ZapFast](https://github.com/crmne/zapfast) and
-  [zapfastX](https://github.com/Goodly58/zapfastX) (MIT): several features
-  follow their designs.
-- Pidgin's message sounds (GPL).
+Whatagram builds on the work of several open-source projects:
 
-See [THIRD_PARTY.md](THIRD_PARTY.md) for every component and its license.
+- [Telegram Desktop](https://github.com/telegramdesktop/tdesktop) — desktop UI toolkit, icons, themes and notification sounds.
+- [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) — WhatsApp protocol implementation.
+- [ZapFast](https://github.com/crmne/zapfast) and [ZapFastX](https://github.com/Goodly58/zapfastX) — feature and design references.
+- [whatSnap](https://github.com/aryanchoudharypro/whatSnap) — ringback and call-tone implementation references.
+- [Pidgin](https://pidgin.im/) — additional notification sounds.
+
+See [THIRD_PARTY.md](THIRD_PARTY.md) and [resource provenance](third_party/Resources/PROVENANCE.md) for component licensing and attribution details.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+Whatagram is licensed under the **GNU General Public License v3.0 or later**. See [LICENSE](LICENSE).
