@@ -38,7 +38,9 @@ The application uses a native Qt interface and a Rust protocol core instead of E
 
 Whatagram supports **64-bit Windows 10 and Windows 11**.
 
-Visit the [latest release](https://github.com/lucasvhol/whatagram/releases/latest) and choose one of the following:
+Visit the [latest release](https://github.com/lucasvhol/whatagram/releases/latest) to download Whatagram, or browse the [release notes and changelog](https://github.com/lucasvhol/whatagram/releases).
+
+Choose one of the following packages:
 
 | Package | Description |
 | --- | --- |
@@ -58,16 +60,6 @@ If the application fails to start, install the [Microsoft Visual C++ Redistribut
 
 > [!IMPORTANT]
 > Whatagram is an unofficial client and is not affiliated with, endorsed by or supported by WhatsApp, Meta or Telegram. Using an unofficial client may violate WhatsApp's terms and could result in account restrictions. Consider using a secondary number when trying the application.
-
-## What's new in v1.3.0
-
-- Redesigned profile editor and an updated settings experience.
-- Improved shared media browsing and synchronization with the media viewer.
-- Telegram, WhatsApp and Custom sound pack presets.
-- Emerald Night and Emerald Day themes.
-- New Windows setup experience with current-user and administrator installation modes.
-
-For version-specific changes, see the [release history](https://github.com/lucasvhol/whatagram/releases).
 
 ## Features
 
