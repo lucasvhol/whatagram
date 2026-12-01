@@ -7,10 +7,13 @@
 #include <map>
 
 #include "ui/painter.h"
+#include "ui/effects/animations.h"
 #include "styles/style_basic.h"
 #include "styles/palette.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
+#include <QtGui/QDesktopServices>
 #include <QtCore/QtEndian>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -27,6 +30,7 @@
 #include <QtMultimedia/QMediaPlayer>
 #include <QtMultimedia/QVideoFrame>
 #include <QtMultimedia/QVideoSink>
+#include <QtWidgets/QApplication>
 #include <crl/crl_async.h>
 #include <crl/crl_on_main.h>
 
@@ -810,6 +814,356 @@ QString DayTitle(int64_t ts) {
 
 int64_t DayKey(int64_t ts) {
 	return QDateTime::fromSecsSinceEpoch(ts).toLocalTime().date().toJulianDay();
+}
+
+QString AppReleasesUrl() {
+	return u"https://github.com/lucasvhol/whatagram/releases"_q;
+}
+
+QString AppAuthorUrl() {
+	return u"https://github.com/lucasvhol"_q;
+}
+
+QString AppRepoUrl() {
+	return u"https://github.com/lucasvhol/whatagram"_q;
+}
+
+int AppFooterHeight() {
+	const auto rowH = st::normalFont->height + 4;
+	return 3 * rowH + 4;
+}
+
+namespace {
+
+QRect FooterRowRect(const QRect &bounds, int index) {
+	const auto rowH = st::normalFont->height + 4;
+	const auto y = bounds.y() + index * (rowH + 2);
+	return QRect(bounds.x(), y, bounds.width(), rowH);
+}
+
+} // namespace
+
+FooterLink AppFooterHitTest(const QRect &bounds, QPoint pos) {
+	for (int i = 0; i < 3; ++i) {
+		if (FooterRowRect(bounds, i).contains(pos)) {
+			return FooterLink(i);
+		}
+	}
+	return FooterLink::None;
+}
+
+void PaintAppFooter(
+		QPainter &p,
+		const QRect &bounds,
+		const QColor &bg,
+		FooterLink hovered,
+		qreal hoverProgress) {
+	const auto versionText = u"Whatagram Desktop \u00B7 v"_q + QCoreApplication::applicationVersion();
+	const auto authorText = u"Developed by @lucasvhol"_q;
+	const auto githubText = u"GitHub"_q;
+
+	const auto versionRect = FooterRowRect(bounds, 0);
+	const auto authorRect = FooterRowRect(bounds, 1);
+	const auto githubRect = FooterRowRect(bounds, 2);
+
+	const auto drawLink = [&](const QRect &rect, const QString &text, bool semibold, FooterLink id) {
+		const auto over = (hovered == id) ? hoverProgress : 0.;
+		auto font = semibold ? st::semiboldFont->f : st::normalFont->f;
+		font.setUnderline(over > 0.2);
+		p.setFont(font);
+		p.setPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, (id == FooterLink::Version) ? over : std::max(0.4, over)));
+		if (id == FooterLink::Version) {
+			constexpr auto iconSize = 16;
+			constexpr auto gap = 6;
+			const auto textWidth = QFontMetrics(font).horizontalAdvance(text);
+			const auto left = rect.x() + (rect.width() - iconSize - gap - textWidth) / 2;
+			const auto top = rect.y() + (rect.height() - iconSize) / 2;
+			QApplication::windowIcon().paint(&p, QRect(left, top, iconSize, iconSize));
+			p.drawText(rect.adjusted(iconSize + gap, 0, 0, 0), Qt::AlignCenter, text);
+		} else {
+			p.drawText(rect, Qt::AlignCenter, text);
+		}
+	};
+
+	drawLink(versionRect, versionText, false, FooterLink::Version);
+	drawLink(authorRect, authorText, false, FooterLink::Author);
+
+	const auto githubOver = (hovered == FooterLink::GitHub) ? hoverProgress : 0.;
+	auto githubFont = st::semiboldFont->f;
+	githubFont.setUnderline(githubOver > 0.2);
+	p.setFont(githubFont);
+	const auto githubColor = anim::color(st::windowSubTextFg, st::windowActiveTextFg, std::max(0.5, githubOver));
+	p.setPen(githubColor);
+	const auto iconSize = 14;
+	const auto textW = QFontMetrics(githubFont).horizontalAdvance(githubText);
+	const auto totalW = iconSize + 6 + textW;
+	const auto startX = githubRect.x() + (githubRect.width() - totalW) / 2;
+	const auto iconY = githubRect.y() + (githubRect.height() - iconSize) / 2;
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		auto path = QPainterPath();
+		const auto sx = iconSize / 16.0;
+		const auto sy = iconSize / 16.0;
+		path.addEllipse(QRectF(startX + 1 * sx, iconY + 1 * sy, 14 * sx, 14 * sy));
+		p.setPen(Qt::NoPen);
+		p.setBrush(githubColor);
+		p.drawPath(path);
+		p.setBrush(bg);
+		auto inner = QPainterPath();
+		inner.moveTo(startX + 6.2 * sx, iconY + 13.8 * sy);
+		inner.lineTo(startX + 6.2 * sx, iconY + 11.7 * sy);
+		inner.cubicTo(startX + 4.3 * sx, iconY + 12.1 * sy, startX + 3.9 * sx, iconY + 10.8 * sy, startX + 3.9 * sx, iconY + 10.8 * sy);
+		inner.cubicTo(startX + 3.6 * sx, iconY + 10.0 * sy, startX + 3.1 * sx, iconY + 9.8 * sy, startX + 3.1 * sx, iconY + 9.8 * sy);
+		inner.cubicTo(startX + 2.5 * sx, iconY + 9.4 * sy, startX + 3.2 * sx, iconY + 9.4 * sy, startX + 3.2 * sx, iconY + 9.4 * sy);
+		inner.cubicTo(startX + 3.9 * sx, iconY + 9.5 * sy, startX + 4.3 * sx, iconY + 10.1 * sy, startX + 4.3 * sx, iconY + 10.1 * sy);
+		inner.cubicTo(startX + 4.9 * sx, iconY + 11.2 * sy, startX + 5.9 * sx, iconY + 10.9 * sy, startX + 6.3 * sx, iconY + 10.7 * sy);
+		inner.cubicTo(startX + 6.4 * sx, iconY + 10.2 * sy, startX + 6.6 * sx, iconY + 9.9 * sy, startX + 6.8 * sx, iconY + 9.7 * sy);
+		inner.cubicTo(startX + 5.2 * sx, iconY + 9.5 * sy, startX + 3.5 * sx, iconY + 8.9 * sy, startX + 3.5 * sx, iconY + 6.2 * sy);
+		inner.cubicTo(startX + 3.5 * sx, iconY + 5.4 * sy, startX + 3.8 * sx, iconY + 4.8 * sy, startX + 4.3 * sx, iconY + 4.3 * sy);
+		inner.cubicTo(startX + 4.2 * sx, iconY + 4.1 * sy, startX + 4.0 * sx, iconY + 3.3 * sy, startX + 4.4 * sx, iconY + 2.3 * sy);
+		inner.cubicTo(startX + 4.4 * sx, iconY + 2.3 * sy, startX + 5.0 * sx, iconY + 2.1 * sy, startX + 6.4 * sx, iconY + 3.0 * sy);
+		inner.cubicTo(startX + 7.0 * sx, iconY + 2.8 * sy, startX + 7.6 * sx, iconY + 2.7 * sy, startX + 8.2 * sx, iconY + 2.7 * sy);
+		inner.cubicTo(startX + 8.8 * sx, iconY + 2.7 * sy, startX + 9.4 * sx, iconY + 2.8 * sy, startX + 10.0 * sx, iconY + 3.0 * sy);
+		inner.cubicTo(startX + 11.4 * sx, iconY + 2.1 * sy, startX + 12.0 * sx, iconY + 2.3 * sy, startX + 12.0 * sx, iconY + 2.3 * sy);
+		inner.cubicTo(startX + 12.4 * sx, iconY + 3.3 * sy, startX + 12.2 * sx, iconY + 4.1 * sy, startX + 12.1 * sx, iconY + 4.3 * sy);
+		inner.cubicTo(startX + 12.6 * sx, iconY + 4.8 * sy, startX + 12.9 * sx, iconY + 5.4 * sy, startX + 12.9 * sx, iconY + 6.2 * sy);
+		inner.cubicTo(startX + 12.9 * sx, iconY + 8.9 * sy, startX + 11.2 * sx, iconY + 9.5 * sy, startX + 9.6 * sx, iconY + 9.7 * sy);
+		inner.cubicTo(startX + 9.9 * sx, iconY + 10.0 * sy, startX + 10.1 * sx, iconY + 10.5 * sy, startX + 10.1 * sx, iconY + 11.3 * sy);
+		inner.lineTo(startX + 10.1 * sx, iconY + 13.8 * sy);
+		inner.closeSubpath();
+		p.drawPath(inner);
+	}
+	p.setPen(githubColor);
+	p.drawText(
+		QRect(startX + iconSize + 6, githubRect.y(), textW + 2, githubRect.height()),
+		Qt::AlignVCenter | Qt::AlignLeft,
+		githubText);
+}
+
+void OpenAppFooterLink(FooterLink link) {
+	switch (link) {
+	case FooterLink::Version:
+		QDesktopServices::openUrl(QUrl(AppReleasesUrl()));
+		break;
+	case FooterLink::Author:
+		QDesktopServices::openUrl(QUrl(AppAuthorUrl()));
+		break;
+	case FooterLink::GitHub:
+		QDesktopServices::openUrl(QUrl(AppRepoUrl()));
+		break;
+	case FooterLink::None:
+		break;
+	}
+}
+
+MessageLayoutCards::MessageLayoutCards(
+	QWidget *parent,
+	Fn<bool()> isAllLeft,
+	Fn<void(bool)> setAllLeft,
+	rpl::producer<> updates)
+: RpWidget(parent)
+, _isAllLeft(std::move(isAllLeft))
+, _setAllLeft(std::move(setAllLeft))
+, _waPreview(u":/images/message-layout-whatsapp.png"_q)
+, _tgPreview(u":/images/message-layout-telegram.png"_q) {
+	setMouseTracking(true);
+	setFocusPolicy(Qt::StrongFocus);
+	resize(360, computeHeight(360));
+	std::move(updates) | rpl::on_next([=] { update(); }, lifetime());
+}
+
+void MessageLayoutCards::resizeEvent(QResizeEvent *e) {
+	RpWidget::resizeEvent(e);
+	const auto h = computeHeight(width());
+	if (height() != h) {
+		resize(width(), h);
+	}
+}
+
+void MessageLayoutCards::paintEvent(QPaintEvent *) {
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
+	const auto allLeft = _isAllLeft ? _isAllLeft() : false;
+	const auto rects = cardRects();
+	const struct CardInfo {
+		const QImage &img;
+		const QString title;
+		const QString desc;
+		bool selected;
+	} cards[2] = {
+		{ _waPreview, u"WhatsApp"_q, u"Sent messages on the right, received messages on the left."_q, !allLeft },
+		{ _tgPreview, u"Telegram"_q, u"All messages aligned left, with sender avatars."_q, allLeft },
+	};
+	for (int i = 0; i < 2; ++i) {
+		const auto &card = cards[i];
+		const auto r = rects[i];
+		const auto hovered = (_hover == i);
+		const auto pressed = (_pressed == i);
+		const auto bg = pressed
+			? st::windowBgRipple->c
+			: hovered
+			? st::windowBgOver->c
+			: st::boxBg->c;
+		const auto border = card.selected
+			? st::windowActiveTextFg->c
+			: (hasFocus() && hovered)
+			? st::windowActiveTextFg->c
+			: st::shadowFg->c;
+		const auto penW = card.selected ? 2. : 1.;
+
+		p.setPen(QPen(border, penW));
+		p.setBrush(bg);
+		p.drawRoundedRect(QRectF(r).adjusted(1., 1., -1., -1.), 10., 10.);
+
+		const auto pad = 8;
+		const auto imgW = r.width() - 2 * pad;
+		const auto imgH = int(std::round(imgW * 0.62));
+		const auto imgRect = QRect(r.x() + pad, r.y() + pad, imgW, imgH);
+		{
+			auto clip = QPainterPath();
+			clip.addRoundedRect(QRectF(imgRect), 6., 6.);
+			p.save();
+			p.setClipPath(clip);
+			p.fillRect(imgRect, st::windowBgOver);
+			p.setPen(Qt::NoPen);
+
+			const auto px = imgRect.x();
+			const auto py = imgRect.y();
+			const auto pw = imgRect.width();
+			const auto ph = imgRect.height();
+			auto lineMuted = st::windowSubTextFg->c;
+			lineMuted.setAlphaF(0.45);
+			auto lineAccent = st::windowActiveTextFg->c;
+			lineAccent.setAlphaF(0.75);
+
+			if (i == 0) {
+				// WhatsApp: incoming left, outgoing right, incoming left.
+				const auto bw = pw * 0.58;
+				const auto bh = ph * 0.22;
+				p.setBrush(st::msgInBg);
+				p.drawRoundedRect(QRectF(px + pw * 0.07, py + ph * 0.12, bw, bh), 6, 6);
+				p.setBrush(lineMuted);
+				p.drawRoundedRect(QRectF(px + pw * 0.12, py + ph * 0.19, bw * 0.65, ph * 0.055), 2, 2);
+
+				p.setBrush(st::msgOutBg);
+				p.drawRoundedRect(QRectF(px + pw * 0.35, py + ph * 0.40, bw, bh), 6, 6);
+				p.setBrush(lineAccent);
+				p.drawRoundedRect(QRectF(px + pw * 0.40, py + ph * 0.47, bw * 0.58, ph * 0.055), 2, 2);
+
+				p.setBrush(st::msgInBg);
+				p.drawRoundedRect(QRectF(px + pw * 0.07, py + ph * 0.68, bw * 0.85, bh), 6, 6);
+				p.setBrush(lineMuted);
+				p.drawRoundedRect(QRectF(px + pw * 0.12, py + ph * 0.75, bw * 0.48, ph * 0.055), 2, 2);
+			} else {
+				// Telegram: all messages left-aligned with sender avatars.
+				const auto av = ph * 0.19;
+				const auto bx = px + pw * 0.07 + av + pw * 0.05;
+				const auto bw = pw * 0.58;
+				const auto bh = ph * 0.22;
+				const auto paintRow = [&](double yFrac, const QColor &avColor, const QColor &bubColor, const QColor &txtColor, double wScale) {
+					const auto ry = py + ph * yFrac;
+					p.setBrush(avColor);
+					p.drawEllipse(QRectF(px + pw * 0.07, ry + (bh - av) * 0.5, av, av));
+					p.setBrush(bubColor);
+					p.drawRoundedRect(QRectF(bx, ry, bw * wScale, bh), 6, 6);
+					p.setBrush(txtColor);
+					p.drawRoundedRect(QRectF(bx + pw * 0.05, ry + ph * 0.07, bw * wScale * 0.62, ph * 0.055), 2, 2);
+				};
+				paintRow(0.12, lineMuted, st::msgInBg->c, lineMuted, 0.96);
+				paintRow(0.40, st::windowActiveTextFg->c, st::msgOutBg->c, lineAccent, 0.90);
+				paintRow(0.68, lineMuted, st::msgInBg->c, lineMuted, 0.80);
+			}
+			p.restore();
+		}
+
+		auto y = imgRect.bottom() + 8;
+		p.setFont(st::semiboldFont);
+		p.setPen(card.selected ? st::windowActiveTextFg : st::windowBoldFg);
+		p.drawText(QRect(r.x() + pad, y, imgW, st::semiboldFont->height), Qt::AlignLeft | Qt::AlignVCenter, card.title);
+		y += st::semiboldFont->height + 3;
+
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(
+			QRect(r.x() + pad, y, imgW, r.bottom() - pad - y),
+			Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+			card.desc);
+	}
+}
+
+void MessageLayoutCards::mouseMoveEvent(QMouseEvent *e) {
+	const auto over = cardAt(e->pos());
+	if (_hover != over) {
+		_hover = over;
+		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+		update();
+	}
+}
+
+void MessageLayoutCards::leaveEventHook(QEvent *) {
+	if (_hover != -1) {
+		_hover = -1;
+		update();
+	}
+}
+
+void MessageLayoutCards::mousePressEvent(QMouseEvent *e) {
+	if (e->button() == Qt::LeftButton) {
+		_pressed = cardAt(e->pos());
+		update();
+	}
+}
+
+void MessageLayoutCards::mouseReleaseEvent(QMouseEvent *e) {
+	const auto pressed = std::exchange(_pressed, -1);
+	if (e->button() == Qt::LeftButton && pressed >= 0 && pressed == cardAt(e->pos())) {
+		selectCard(pressed);
+	} else {
+		update();
+	}
+}
+
+void MessageLayoutCards::keyPressEvent(QKeyEvent *e) {
+	if (e->key() == Qt::Key_Left) {
+		selectCard(0);
+	} else if (e->key() == Qt::Key_Right) {
+		selectCard(1);
+	} else if (e->key() == Qt::Key_Space || e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+		selectCard((_isAllLeft && _isAllLeft()) ? 0 : 1);
+	} else {
+		RpWidget::keyPressEvent(e);
+	}
+}
+
+int MessageLayoutCards::computeHeight(int totalW) const {
+	const auto cardW = std::max((totalW - kGap) / 2, 100);
+	const auto imgH = int(std::round((cardW - 16) * 0.62));
+	return 8 + imgH + 8 + st::semiboldFont->height + 3 + 3 * st::normalFont->height + 10;
+}
+
+std::array<QRect, 2> MessageLayoutCards::cardRects() const {
+	const auto cardW = std::max((width() - kGap) / 2, 80);
+	return {
+		QRect(0, 0, cardW, height()),
+		QRect(cardW + kGap, 0, width() - (cardW + kGap), height()),
+	};
+}
+
+int MessageLayoutCards::cardAt(QPoint pos) const {
+	const auto rects = cardRects();
+	for (int i = 0; i < 2; ++i) {
+		if (rects[i].contains(pos)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+void MessageLayoutCards::selectCard(int index) {
+	if (_setAllLeft) {
+		_setAllLeft(index == 1);
+	}
+	update();
 }
 
 } // namespace Ui::Telezap

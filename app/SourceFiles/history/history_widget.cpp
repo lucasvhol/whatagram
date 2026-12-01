@@ -4504,7 +4504,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 			p.setBrush(QColor(0, 0, 0, 22));
 			p.drawRoundedRect(QRectF(pill).translated(0, 2), pillRadius, pillRadius);
 			p.setPen(QPen(st::shadowFg, 1.));
-			auto glass = st::historyComposeAreaBg->c;
+			auto glass = st::historyComposeButtonBg->c;
 			glass.setAlphaF(.86);
 			p.setBrush(glass);
 			p.drawRoundedRect(QRectF(pill).adjusted(0.5, 0.5, -0.5, -0.5), pillRadius, pillRadius);
@@ -4512,6 +4512,15 @@ void Widget::paintEvent(QPaintEvent *e) {
 	} else {
 		p.fillRect(0, composeTop, width(), _composeHeight, st::historyComposeAreaBg);
 		p.fillRect(0, composeTop, width(), st::lineWidth, st::shadowFg);
+		if (st::historyComposeButtonBg->c != st::historyComposeAreaBg->c
+				&& _restrictBar->isHidden()
+				&& !_recording) {
+			const auto fieldRect = QRectF(_field->geometry()).adjusted(-8., -2., 8., 2.);
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(QPen(st::menuSeparatorFg, 1.));
+			p.setBrush(st::historyComposeButtonBg);
+			p.drawRoundedRect(fieldRect, 16., 16.);
+		}
 	}
 	const auto sideInset = _modern ? 14 : 0;
 	const auto rightInset = _modern ? 14 : 0;

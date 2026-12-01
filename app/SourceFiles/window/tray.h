@@ -16,8 +16,7 @@ class QMenu;
 
 namespace Window {
 
-// Telezap's own icon (no Telegram or WhatsApp branding): a chat bubble on
-// a blue circle, optionally with an unread badge.
+// The Whatagram icon, optionally with an unread badge.
 [[nodiscard]] QIcon AppIcon(int unread = 0, bool muted = false);
 
 class Tray final : public QObject {

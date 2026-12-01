@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.0"
+  #define MyAppVersion "1.4.0"
 #endif
 #ifndef MySourceDir
   #define MySourceDir "..\dist\Whatagram-" + MyAppVersion
@@ -11,6 +11,8 @@ AppId={{6B1F3C52-8E0D-4C4B-9A43-2F2D6E7A9C11}
 AppName=Whatagram
 AppVersion={#MyAppVersion}
 AppVerName=Whatagram {#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoProductName=Whatagram
 AppPublisher=Whatagram
 AppPublisherURL=https://github.com/lucasvhol/whatagram
 AppSupportURL=https://github.com/lucasvhol/whatagram

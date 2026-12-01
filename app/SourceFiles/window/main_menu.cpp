@@ -3,6 +3,7 @@
 #include "window/status_box.h"
 
 #include "window/theme.h"
+#include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "styles/style_telezap.h"
@@ -47,6 +48,7 @@ MainMenu::MainMenu(
 	refreshStatus();
 	setMouseTracking(true);
 	setGeometry(parent->rect());
+	Ui::Telezap::BindOverlayGeometry(this);
 	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
 		_profile = profile;
 		update();
@@ -73,10 +75,12 @@ QRect MainMenu::footerRect(int index) const {
 	const auto w = panelWidth();
 	const auto padding = st::mainMenuCoverPadding;
 	const auto rowH = st::normalFont->height + 4;
-	const auto y = (index == 0)
-		? (height() - padding.bottom() - 2 * rowH - 2)
-		: (height() - padding.bottom() - rowH);
-	return QRect(left + padding.left(), y, std::max(w - padding.left() - padding.right(), 0), rowH);
+	const auto footerH = Ui::Telezap::AppFooterHeight();
+	const auto top = height() - padding.bottom() - footerH;
+	if (index < 0) {
+		return QRect(left + padding.left(), top, std::max(w - padding.left() - padding.right(), 0), footerH);
+	}
+	return QRect(left + padding.left(), top + index * (rowH + 2), std::max(w - padding.left() - padding.right(), 0), rowH);
 }
 
 QRect MainMenu::rowRect(int row) const {
@@ -92,7 +96,7 @@ QRect MainMenu::rowRect(int row) const {
 }
 
 int MainMenu::rowAt(QPoint point) const {
-	for (auto row = -1; row <= int(_actions.size()) + 2; ++row) {
+	for (auto row = -1; row <= int(_actions.size()) + 3; ++row) {
 		if (rowRect(row).contains(point)) {
 			return row;
 		}
@@ -184,77 +188,23 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 			p.drawEllipse(QRectF(x, tr.center().y() - knob / 2., knob, knob));
 		}
 	}
-	// Centered version & attribution at the bottom.
-	const auto versionText = u"Whatagram Desktop \u00B7 v"_q + QCoreApplication::applicationVersion();
-	const auto authorText = u"Made by @lucasvhol"_q;
-	const auto githubText = u"GitHub"_q;
-	const auto rowH = st::normalFont->height + 4;
-	const auto githubRect = footerRect(1);
-	const auto authorRect = footerRect(0);
-	const auto versionRect = QRect(left + padding.left(), authorRect.y() - rowH - 2, w - padding.left() - padding.right(), rowH);
-	p.setFont(st::normalFont);
-	p.setPen(st::windowSubTextFg);
-	p.drawText(versionRect, Qt::AlignCenter, versionText);
-
-	const auto authorOver = _hover.value(int(_actions.size()) + 1);
-	auto authorFont = st::normalFont->f;
-	authorFont.setUnderline(authorOver > 0.2);
-	p.setFont(authorFont);
-	p.setPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, std::max(0.4, authorOver)));
-	p.drawText(authorRect, Qt::AlignCenter, authorText);
-
-	const auto githubOver = _hover.value(int(_actions.size()) + 2);
-	auto githubFont = st::semiboldFont->f;
-	githubFont.setUnderline(githubOver > 0.2);
-	p.setFont(githubFont);
-	const auto githubColor = anim::color(st::windowSubTextFg, st::windowActiveTextFg, std::max(0.5, githubOver));
-	p.setPen(githubColor);
-	const auto iconSize = 14;
-	const auto textW = QFontMetrics(githubFont).horizontalAdvance(githubText);
-	const auto totalW = iconSize + 6 + textW;
-	const auto startX = githubRect.x() + (githubRect.width() - totalW) / 2;
-	const auto iconY = githubRect.y() + (githubRect.height() - iconSize) / 2;
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		auto path = QPainterPath();
-		// Compact GitHub octocat silhouette scaled to 14x14.
-		const auto sx = iconSize / 16.0;
-		const auto sy = iconSize / 16.0;
-		path.addEllipse(QRectF(startX + 1 * sx, iconY + 1 * sy, 14 * sx, 14 * sy));
-		p.setPen(Qt::NoPen);
-		p.setBrush(githubColor);
-		p.drawPath(path);
-		// Cutout inner mark for crisp octocat look.
-		p.setBrush(st::windowBg);
-		auto inner = QPainterPath();
-		inner.moveTo(startX + 6.2 * sx, iconY + 13.8 * sy);
-		inner.lineTo(startX + 6.2 * sx, iconY + 11.7 * sy);
-		inner.cubicTo(startX + 4.3 * sx, iconY + 12.1 * sy, startX + 3.9 * sx, iconY + 10.8 * sy, startX + 3.9 * sx, iconY + 10.8 * sy);
-		inner.cubicTo(startX + 3.6 * sx, iconY + 10.0 * sy, startX + 3.1 * sx, iconY + 9.8 * sy, startX + 3.1 * sx, iconY + 9.8 * sy);
-		inner.cubicTo(startX + 2.5 * sx, iconY + 9.4 * sy, startX + 3.2 * sx, iconY + 9.4 * sy, startX + 3.2 * sx, iconY + 9.4 * sy);
-		inner.cubicTo(startX + 3.9 * sx, iconY + 9.5 * sy, startX + 4.3 * sx, iconY + 10.1 * sy, startX + 4.3 * sx, iconY + 10.1 * sy);
-		inner.cubicTo(startX + 4.9 * sx, iconY + 11.2 * sy, startX + 5.9 * sx, iconY + 10.9 * sy, startX + 6.3 * sx, iconY + 10.7 * sy);
-		inner.cubicTo(startX + 6.4 * sx, iconY + 10.2 * sy, startX + 6.6 * sx, iconY + 9.9 * sy, startX + 6.8 * sx, iconY + 9.7 * sy);
-		inner.cubicTo(startX + 5.2 * sx, iconY + 9.5 * sy, startX + 3.5 * sx, iconY + 8.9 * sy, startX + 3.5 * sx, iconY + 6.2 * sy);
-		inner.cubicTo(startX + 3.5 * sx, iconY + 5.4 * sy, startX + 3.8 * sx, iconY + 4.8 * sy, startX + 4.3 * sx, iconY + 4.3 * sy);
-		inner.cubicTo(startX + 4.2 * sx, iconY + 4.1 * sy, startX + 4.0 * sx, iconY + 3.3 * sy, startX + 4.4 * sx, iconY + 2.3 * sy);
-		inner.cubicTo(startX + 4.4 * sx, iconY + 2.3 * sy, startX + 5.0 * sx, iconY + 2.1 * sy, startX + 6.4 * sx, iconY + 3.0 * sy);
-		inner.cubicTo(startX + 7.0 * sx, iconY + 2.8 * sy, startX + 7.6 * sx, iconY + 2.7 * sy, startX + 8.2 * sx, iconY + 2.7 * sy);
-		inner.cubicTo(startX + 8.8 * sx, iconY + 2.7 * sy, startX + 9.4 * sx, iconY + 2.8 * sy, startX + 10.0 * sx, iconY + 3.0 * sy);
-		inner.cubicTo(startX + 11.4 * sx, iconY + 2.1 * sy, startX + 12.0 * sx, iconY + 2.3 * sy, startX + 12.0 * sx, iconY + 2.3 * sy);
-		inner.cubicTo(startX + 12.4 * sx, iconY + 3.3 * sy, startX + 12.2 * sx, iconY + 4.1 * sy, startX + 12.1 * sx, iconY + 4.3 * sy);
-		inner.cubicTo(startX + 12.6 * sx, iconY + 4.8 * sy, startX + 12.9 * sx, iconY + 5.4 * sy, startX + 12.9 * sx, iconY + 6.2 * sy);
-		inner.cubicTo(startX + 12.9 * sx, iconY + 8.9 * sy, startX + 11.2 * sx, iconY + 9.5 * sy, startX + 9.6 * sx, iconY + 9.7 * sy);
-		inner.cubicTo(startX + 9.9 * sx, iconY + 10.0 * sy, startX + 10.1 * sx, iconY + 10.4 * sy, startX + 10.1 * sx, iconY + 11.1 * sy);
-		inner.lineTo(startX + 10.1 * sx, iconY + 13.8 * sy);
-		inner.closeSubpath();
-		p.drawPath(inner);
-	}
-	p.setPen(githubColor);
-	p.drawText(
-		startX + iconSize + 6,
-		githubRect.y() + (githubRect.height() - QFontMetrics(githubFont).height()) / 2 + QFontMetrics(githubFont).ascent(),
-		githubText);
+	// Shared version & attribution footer at the bottom.
+	const auto footerBounds = footerRect(-1);
+	const auto hoveredFooter = [&] {
+		const auto base = int(_actions.size()) + 1;
+		for (int i = 0; i < 3; ++i) {
+			if (_hover.value(base + i) > 0.) {
+				return std::pair{ Ui::Telezap::FooterLink(i), _hover.value(base + i) };
+			}
+		}
+		return std::pair{ Ui::Telezap::FooterLink::None, 0. };
+	}();
+	Ui::Telezap::PaintAppFooter(
+		p,
+		footerBounds,
+		st::windowBg->c,
+		hoveredFooter.first,
+		hoveredFooter.second);
 }
 
 void MainMenu::mouseMoveEvent(QMouseEvent *e) {
@@ -302,14 +252,9 @@ void MainMenu::activate(int row) {
 		QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
 		return;
 	}
-	if (row == int(_actions.size()) + 1) {
+	if (row >= int(_actions.size()) + 1 && row <= int(_actions.size()) + 3) {
 		hideAnimated();
-		QDesktopServices::openUrl(QUrl(u"https://github.com/lucasvhol"_q));
-		return;
-	}
-	if (row == int(_actions.size()) + 2) {
-		hideAnimated();
-		QDesktopServices::openUrl(QUrl(u"https://github.com/lucasvhol/whatagram"_q));
+		Ui::Telezap::OpenAppFooterLink(Ui::Telezap::FooterLink(row - int(_actions.size()) - 1));
 		return;
 	}
 	const auto callback = (row == -1) ? _showProfile : _actions[row].callback;

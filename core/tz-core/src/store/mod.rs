@@ -181,7 +181,14 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 28;
+
+pub mod app_state_flag {
+    pub const PIN: i64 = 1 << 0;
+    pub const ARCHIVE: i64 = 1 << 1;
+    pub const MUTE: i64 = 1 << 2;
+    pub const READ: i64 = 1 << 3;
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -200,7 +207,8 @@ CREATE TABLE IF NOT EXISTS chats (
     local_muted_until INTEGER NOT NULL DEFAULT 0,
     archived    INTEGER NOT NULL DEFAULT 0,
     ephemeral   INTEGER NOT NULL DEFAULT 0,   -- disappearing messages timer, seconds (0 = off)
-    marked_unread INTEGER NOT NULL DEFAULT 0  -- the user marked it unread
+    marked_unread INTEGER NOT NULL DEFAULT 0, -- the user marked it unread
+    app_state_flags INTEGER NOT NULL DEFAULT 0 -- bitmask of fields set by authoritative AppState
 );
 CREATE INDEX IF NOT EXISTS chats_order ON chats(archived, pinned DESC, last_ts DESC);
 CREATE INDEX IF NOT EXISTS chats_mute_expiry ON chats(muted_until) WHERE muted_until > 0;
@@ -996,6 +1004,14 @@ impl Store {
                     )?;
                 }
             }
+            if version < 28 {
+                let has_flags: bool = conn
+                    .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'app_state_flags'")?
+                    .exists([])?;
+                if !has_flags {
+                    conn.execute_batch("ALTER TABLE chats ADD COLUMN app_state_flags INTEGER NOT NULL DEFAULT 0;")?;
+                }
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
             // messages outside the synced history) are not kept forever.
@@ -1357,29 +1373,58 @@ impl Batch<'_> {
 
     /// History can omit the mute field even when app state has a current value.
     pub fn upsert_chat_with_mute(&self, chat: &ChatRow, synced_until: Option<i64>) -> Result<()> {
+        self.upsert_chat_from_history(
+            chat,
+            Some(chat.pinned),
+            synced_until,
+            Some(chat.archived),
+            Some(chat.unread),
+        )
+    }
+
+    /// Upsert chat metadata from a HistorySync chunk without clobbering fields
+    /// already set by authoritative AppState updates or omitted in this chunk.
+    pub fn upsert_chat_from_history(
+        &self,
+        chat: &ChatRow,
+        pinned: Option<i64>,
+        synced_until: Option<i64>,
+        archived: Option<bool>,
+        unread: Option<i64>,
+    ) -> Result<()> {
         self.tx
             .prepare_cached(
                 "INSERT INTO chats (id, name, kind, last_ts, unread, pinned, muted_until, archived)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, 0), ?8)
+                 VALUES (?1, ?2, ?3, ?4, coalesce(?5, 0), coalesce(?6, 0), coalesce(?7, 0), coalesce(?8, 0))
                  ON CONFLICT(id) DO UPDATE SET
                     name = coalesce(excluded.name, chats.name),
                     kind = excluded.kind,
                     last_ts = max(chats.last_ts, excluded.last_ts),
-                    unread = excluded.unread,
-                    pinned = excluded.pinned,
-                    muted_until = coalesce(?7, chats.muted_until),
-                    archived = excluded.archived",
+                    unread = CASE WHEN (chats.app_state_flags & 8) != 0 THEN chats.unread ELSE coalesce(?5, chats.unread) END,
+                    pinned = CASE WHEN (chats.app_state_flags & 1) != 0 THEN chats.pinned ELSE coalesce(?6, chats.pinned) END,
+                    muted_until = CASE WHEN (chats.app_state_flags & 4) != 0 THEN chats.muted_until ELSE coalesce(?7, chats.muted_until) END,
+                    archived = CASE WHEN (chats.app_state_flags & 2) != 0 THEN chats.archived ELSE coalesce(?8, chats.archived) END",
             )?
             .execute(params![
                 chat.id,
                 chat.name,
                 chat.kind,
                 chat.last_ts,
-                chat.unread,
-                chat.pinned,
+                unread,
+                pinned,
                 synced_until,
-                chat.archived
+                archived
             ])?;
+        Ok(())
+    }
+
+    /// Records that `flag` (from `app_state_flag::*`) was set by an
+    /// authoritative AppState update so subsequent HistorySync chunks won't
+    /// overwrite it.
+    pub fn mark_app_state(&self, id: &str, flag: i64) -> Result<()> {
+        self.tx
+            .prepare_cached("UPDATE chats SET app_state_flags = app_state_flags | ?2 WHERE id = ?1")?
+            .execute(params![id, flag])?;
         Ok(())
     }
 
@@ -2422,19 +2467,29 @@ impl Batch<'_> {
         if had_chat {
             self.tx
                 .prepare_cached(
-                    "INSERT INTO chats (id, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until)
-                     SELECT ?2, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until FROM chats WHERE id = ?1
+                    "INSERT INTO chats (id, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until, app_state_flags)
+                     SELECT ?2, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until, app_state_flags FROM chats WHERE id = ?1
                      ON CONFLICT(id) DO UPDATE SET
                         name = coalesce(chats.name, excluded.name),
                         last_ts = max(chats.last_ts, excluded.last_ts),
                         unread = max(chats.unread, excluded.unread),
-                        pinned = max(chats.pinned, excluded.pinned),
+                        pinned = CASE WHEN (chats.app_state_flags & 1) != 0 THEN chats.pinned
+                                      WHEN (excluded.app_state_flags & 1) != 0 THEN excluded.pinned
+                                      ELSE max(chats.pinned, excluded.pinned) END,
+                        archived = CASE WHEN (chats.app_state_flags & 2) != 0 THEN chats.archived
+                                        WHEN (excluded.app_state_flags & 2) != 0 THEN excluded.archived
+                                        ELSE max(chats.archived, excluded.archived) END,
                         muted_until = CASE WHEN chats.muted_until < 0 OR excluded.muted_until < 0 THEN -1
                                            ELSE max(chats.muted_until, excluded.muted_until) END,
                         local_muted_until = CASE WHEN chats.local_muted_until < 0 OR excluded.local_muted_until < 0 THEN -1
-                                                 ELSE max(chats.local_muted_until, excluded.local_muted_until) END",
+                                                 ELSE max(chats.local_muted_until, excluded.local_muted_until) END,
+                        app_state_flags = chats.app_state_flags | excluded.app_state_flags",
                 )?
                 .execute(params![from, to])?;
+            self.tx
+                .prepare_cached("UPDATE OR IGNORE local_pins SET chat = ?2 WHERE chat = ?1")?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached("DELETE FROM local_pins WHERE chat = ?1")?.execute([&from])?;
             self.tx
                 .prepare_cached("UPDATE OR IGNORE messages SET chat = ?2 WHERE chat = ?1")?
                 .execute(params![from, to])?;
@@ -5327,6 +5382,215 @@ mod tests {
         assert_eq!(reader.shared_counts("999@lid").unwrap(), [0; 4]);
         assert_eq!(reader.shared_counts("15550001234@s.whatsapp.net").unwrap(), [0, 1, 0, 0]);
         assert_eq!(reader.integrity().unwrap().violations(), 0);
+    }
+
+    #[test]
+    fn app_state_pin_archive_survive_late_history_sync_and_preserve_local_pins() {
+        let (_d, path, mut store) = open_tmp(44);
+
+        // 1. Authoritative AppState updates arrive BEFORE HistorySync.
+        store
+            .batch(|b| {
+                b.ensure_chat("pinned@s.whatsapp.net", chat_kind::USER)?;
+                b.mark_app_state("pinned@s.whatsapp.net", app_state_flag::PIN)?;
+                b.set_pinned("pinned@s.whatsapp.net", 1700000100)?;
+
+                b.ensure_chat("archived@s.whatsapp.net", chat_kind::USER)?;
+                b.mark_app_state("archived@s.whatsapp.net", app_state_flag::ARCHIVE)?;
+                b.set_archived("archived@s.whatsapp.net", true)?;
+
+                // Local pin on a separate chat.
+                b.ensure_chat("local@s.whatsapp.net", chat_kind::USER)?;
+                b.set_local_pin("local@s.whatsapp.net", true)?;
+                Ok(())
+            })
+            .unwrap();
+
+        // 2. Late HistorySync arrives with stale/default pinned=0, archived=false.
+        store
+            .batch(|b| {
+                b.upsert_chat_from_history(
+                    &ChatRow {
+                        id: "pinned@s.whatsapp.net".into(),
+                        name: Some("Pinned".into()),
+                        kind: chat_kind::USER,
+                        last_ts: 500,
+                        unread: 2,
+                        pinned: 0,
+                        muted_until: 0,
+                        archived: false,
+                    },
+                    Some(0),
+                    None,
+                    Some(false),
+                    Some(2),
+                )?;
+                b.upsert_chat_from_history(
+                    &ChatRow {
+                        id: "archived@s.whatsapp.net".into(),
+                        name: Some("Archived".into()),
+                        kind: chat_kind::USER,
+                        last_ts: 400,
+                        unread: 0,
+                        pinned: 0,
+                        muted_until: 0,
+                        archived: false,
+                    },
+                    Some(0),
+                    None,
+                    Some(false),
+                    Some(0),
+                )?;
+                b.upsert_chat_from_history(
+                    &ChatRow {
+                        id: "local@s.whatsapp.net".into(),
+                        name: Some("Local".into()),
+                        kind: chat_kind::USER,
+                        last_ts: 300,
+                        unread: 0,
+                        pinned: 0,
+                        muted_until: 0,
+                        archived: false,
+                    },
+                    None,
+                    None,
+                    None,
+                    None,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let reader = Reader::open(&path, &key(44)).unwrap();
+        let main = reader.chat_list(false, 0, 50).unwrap();
+        assert_eq!(main.len(), 2);
+        // Remote pin comes first, then local pin.
+        assert_eq!(main[0].chat.id, "pinned@s.whatsapp.net");
+        assert_eq!(main[0].chat.pinned, 1700000100);
+        assert_eq!(main[1].chat.id, "local@s.whatsapp.net");
+        assert!(main[1].local_pinned);
+        assert_eq!(main[1].chat.pinned, 0);
+
+        let arch = reader.chat_list(true, 0, 50).unwrap();
+        assert_eq!(arch.len(), 1);
+        assert_eq!(arch[0].chat.id, "archived@s.whatsapp.net");
+        assert!(arch[0].chat.archived);
+    }
+
+    #[test]
+    fn explicit_remote_unpin_and_unarchive_override_previous_state() {
+        let (_d, path, mut store) = open_tmp(45);
+        store
+            .batch(|b| {
+                b.ensure_chat("c@s.whatsapp.net", chat_kind::USER)?;
+                b.mark_app_state("c@s.whatsapp.net", app_state_flag::PIN | app_state_flag::ARCHIVE)?;
+                b.set_pinned("c@s.whatsapp.net", 1700000200)?;
+                b.set_archived("c@s.whatsapp.net", true)?;
+                Ok(())
+            })
+            .unwrap();
+
+        // Explicit remote unpin and unarchive.
+        store
+            .batch(|b| {
+                b.mark_app_state("c@s.whatsapp.net", app_state_flag::PIN | app_state_flag::ARCHIVE)?;
+                assert!(b.set_pinned("c@s.whatsapp.net", 0)?);
+                assert!(b.set_archived("c@s.whatsapp.net", false)?);
+                Ok(())
+            })
+            .unwrap();
+
+        // Subsequent stale HistorySync with pinned=1700000200, archived=true must NOT restore them.
+        store
+            .batch(|b| {
+                b.upsert_chat_from_history(
+                    &ChatRow {
+                        id: "c@s.whatsapp.net".into(),
+                        name: Some("C".into()),
+                        kind: chat_kind::USER,
+                        last_ts: 900,
+                        unread: 0,
+                        pinned: 1700000200,
+                        muted_until: 0,
+                        archived: true,
+                    },
+                    Some(1700000200),
+                    None,
+                    Some(true),
+                    Some(0),
+                )
+            })
+            .unwrap();
+
+        let reader = Reader::open(&path, &key(45)).unwrap();
+        let main = reader.chat_list(false, 0, 50).unwrap();
+        assert_eq!(main.len(), 1);
+        assert_eq!(main[0].chat.pinned, 0);
+        assert!(!main[0].chat.archived);
+    }
+
+    #[test]
+    fn merge_lid_preserves_archived_and_local_pins() {
+        let (_d, path, mut store) = open_tmp(46);
+        store
+            .batch(|b| {
+                b.ensure_chat("777@lid", chat_kind::USER)?;
+                b.mark_app_state("777@lid", app_state_flag::ARCHIVE)?;
+                b.set_archived("777@lid", true)?;
+                b.set_local_pin("777@lid", true)?;
+                b.ensure_chat("15551112222@s.whatsapp.net", chat_kind::USER)?;
+                assert!(b.merge_lid("777", "15551112222")?);
+                Ok(())
+            })
+            .unwrap();
+
+        let reader = Reader::open(&path, &key(46)).unwrap();
+        let arch = reader.chat_list(true, 0, 50).unwrap();
+        assert_eq!(arch.len(), 1);
+        assert_eq!(arch[0].chat.id, "15551112222@s.whatsapp.net");
+        assert!(arch[0].chat.archived);
+        assert!(arch[0].local_pinned);
+        assert_eq!(reader.integrity().unwrap().violations(), 0);
+    }
+
+    #[test]
+    fn migrates_v27_to_v28_preserving_pins_archives_and_local_pins() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v27.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&key(47).pragma()).unwrap();
+            // Minimal v27 schema without app_state_flags on chats.
+            conn.execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE chats (
+                    id TEXT PRIMARY KEY, name TEXT, kind INTEGER NOT NULL DEFAULT 0,
+                    last_ts INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0,
+                    pinned INTEGER NOT NULL DEFAULT 0, muted_until INTEGER NOT NULL DEFAULT 0,
+                    local_muted_until INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+                    ephemeral INTEGER NOT NULL DEFAULT 0, marked_unread INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE local_pins (chat TEXT PRIMARY KEY, ts INTEGER NOT NULL);
+                 INSERT INTO chats (id, name, last_ts, pinned, archived) VALUES
+                    ('p@s.whatsapp.net', 'Pinned', 100, 1700000001, 0),
+                    ('a@s.whatsapp.net', 'Archived', 90, 0, 1),
+                    ('l@s.whatsapp.net', 'Local', 80, 0, 0);
+                 INSERT INTO local_pins (chat, ts) VALUES ('l@s.whatsapp.net', 1700000002);
+                 PRAGMA user_version = 27;"
+            ).unwrap();
+        }
+        let store = Store::open(&path, &key(47)).unwrap();
+        drop(store);
+        let reader = Reader::open(&path, &key(47)).unwrap();
+        let main = reader.chat_list(false, 0, 50).unwrap();
+        assert_eq!(main.len(), 2);
+        assert_eq!(main[0].chat.id, "p@s.whatsapp.net");
+        assert_eq!(main[0].chat.pinned, 1700000001);
+        assert_eq!(main[1].chat.id, "l@s.whatsapp.net");
+        assert!(main[1].local_pinned);
+        let arch = reader.chat_list(true, 0, 50).unwrap();
+        assert_eq!(arch.len(), 1);
+        assert_eq!(arch[0].chat.id, "a@s.whatsapp.net");
     }
 
 }

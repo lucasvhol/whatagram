@@ -132,15 +132,27 @@ int UiIntegration::touchCounterNow() {
 }
 
 QString DataDir() {
-	// %LOCALAPPDATA%/Telezap: shared with tz-cli (same account folders).
-	// TELEZAP_DATA_DIR overrides it (tests, demo archives).
-	const auto custom = qEnvironmentVariable("TELEZAP_DATA_DIR");
-	const auto path = !custom.isEmpty()
-		? custom
-		: (QStandardPaths::writableLocation(
-			QStandardPaths::GenericDataLocation) + "/Telezap");
-	QDir().mkpath(path);
-	return path;
+	// %LOCALAPPDATA%/Whatagram (migrated from legacy %LOCALAPPDATA%/Telezap).
+	// WHATAGRAM_DATA_DIR (or legacy TELEZAP_DATA_DIR) overrides it.
+	auto custom = qEnvironmentVariable("WHATAGRAM_DATA_DIR");
+	if (custom.isEmpty()) {
+		custom = qEnvironmentVariable("TELEZAP_DATA_DIR");
+	}
+	if (!custom.isEmpty()) {
+		QDir().mkpath(custom);
+		return custom;
+	}
+	const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+	const auto target = base + u"/Whatagram"_q;
+	const auto legacy = base + u"/Telezap"_q;
+	if (!QDir(target).exists() && QDir(legacy).exists()) {
+		if (!QDir().rename(legacy, target)) {
+			// If rename failed (e.g. file lock), keep using legacy path rather than losing data.
+			return legacy;
+		}
+	}
+	QDir().mkpath(target);
+	return target;
 }
 
 QString CacheDir() {

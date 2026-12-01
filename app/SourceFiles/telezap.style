@@ -57,6 +57,8 @@ dialogsSentIcon: icon {{ "dialogs/dialogs_sent", dialogsSentIconFg, point(10px, 
 dialogsSentIconActive: icon {{ "dialogs/dialogs_sent", dialogsSentIconFgActive, point(10px, 4px) }};
 dialogsReceivedIcon: icon {{ "dialogs/dialogs_received", dialogsSentIconFg, point(5px, 4px) }};
 dialogsReceivedIconActive: icon {{ "dialogs/dialogs_received", dialogsSentIconFgActive, point(5px, 4px) }};
+dialogsReadIcon: icon {{ "dialogs/dialogs_received", historyOutIconFgSelected, point(5px, 4px) }};
+dialogsReadIconActive: icon {{ "dialogs/dialogs_received", historyOutIconFgSelected, point(5px, 4px) }};
 dialogsSendingIcon: icon {{ "dialogs/dialogs_sending", dialogsSendingIconFg, point(8px, 4px) }};
 dialogsSendingIconActive: icon {{ "dialogs/dialogs_sending", dialogsSendingIconFgActive, point(8px, 4px) }};
 dialogsPinnedIcon: icon {{ "dialogs/dialogs_pinned", dialogsUnreadBgMuted }};
@@ -388,7 +390,7 @@ historyComposeField: InputField(defaultInputField) {
 	textMargins: margins(0px, 2px, 0px, 2px);
 	textAlign: align(left);
 	textFg: historyComposeAreaFg;
-	textBg: historyComposeAreaBg;
+	textBg: historyComposeButtonBg;
 	heightMin: 36px;
 	heightMax: 160px;
 	placeholderFg: placeholderFg;
@@ -448,7 +450,9 @@ mainMenuRowHeight: 44px;
 mainMenuIconLeft: 22px;
 mainMenuTextLeft: 70px;
 mainMenuFont: font(14px semibold);
-menuIconShortcuts: icon {{ "menu/info", menuIconFg }};
+menuIconShortcuts: icon {{ "menu/shortcut", menuIconFg }};
+menuIconShowInFolder: icon {{ "menu/show_in_folder", menuIconFg }};
+menuIconStorage: icon {{ "menu/storage", menuIconFg }};
 menuIconBlockAttention: icon {{ "menu/block", menuIconAttentionColor }};
 menuIconUnblock: icon {{ "menu/block", menuIconFg }};
 menuIconPhotoSet: icon {{ "menu/photo_set", menuIconFg }};

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/sound.h"
 
+#include <QtCore/QDateTime>
+#include <QtCore/QFile>
 #include <QtCore/QSettings>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
@@ -51,152 +53,164 @@ private Q_SLOTS:
 		Window::SetSoundBackendForTesting(&_backend);
 		_backend.reset();
 		Window::ResetSoundDeduplicationForTesting();
+		QFile::remove(_tempDir->path() + u"/settings.ini"_q);
 	}
 
 	void cleanup() {
 		Window::SetSoundBackendForTesting(nullptr);
 	}
 
-	void soundPackBehavioralFidelityMatrix() {
-		Window::SoundPreferences tg;
-		tg.pack = Window::SoundPack::Telegram;
-		tg.telegramSound = u"telegram"_q;
+	void unifiedPolicyAcrossPredefinedPacks() {
+		for (const auto pack : {
+			Window::SoundPack::Telegram,
+			Window::SoundPack::WhatagramDay,
+			Window::SoundPack::WhatagramNight,
+		}) {
+			Window::SoundPreferences prefs;
+			prefs.pack = pack;
 
-		Window::SoundPreferences wa;
-		wa.pack = Window::SoundPack::WhatsApp;
-		wa.waBackgroundSound = u"synth-bg"_q;
-		wa.waCurrentSound = u"synth-current"_q;
-		wa.waInChatSounds = true;
-		wa.waOutgoingSound = true;
-		wa.waVoiceSendSound = true;
-		wa.waVoiceSeqSounds = true;
+			// 1. Background incoming message plays the pack's incoming message asset.
+			{
+				Window::SoundEventContext ctx{
+					.event = Window::SoundEvent::MsgIncomingBackground,
+					.activeConversation = false,
+				};
+				const auto r = Window::ResolveSoundEvent(ctx, prefs);
+				QVERIFY(r.play);
+				QCOMPARE(r.choice, Window::PackSoundChoice(pack, Window::SoundCategory::IncomingMessage));
+			}
 
-		// 1. Eligible background incoming message
-		{
-			Window::SoundEventContext ctx{
-				.event = Window::SoundEvent::MsgIncomingBackground,
-				.activeConversation = false,
-			};
-			const auto rt = Window::ResolveSoundEvent(ctx, tg);
-			QVERIFY(rt.play);
-			QCOMPARE(rt.choice, u"telegram"_q);
+			// 2. Active & focused conversation suppresses incoming message sound by default.
+			{
+				Window::SoundEventContext ctx{
+					.event = Window::SoundEvent::MsgIncomingCurrent,
+					.activeConversation = true,
+					.appFocused = true,
+				};
+				QVERIFY(!Window::ResolveSoundEvent(ctx, prefs).play);
 
-			const auto rw = Window::ResolveSoundEvent(ctx, wa);
-			QVERIFY(rw.play);
-			QCOMPARE(rw.choice, u"synth-bg"_q);
-		}
+				auto withInChat = prefs;
+				withInChat.inChatSounds = true;
+				QVERIFY(Window::ResolveSoundEvent(ctx, withInChat).play);
+			}
 
-		// 2. Incoming message in active focused conversation
-		{
-			Window::SoundEventContext ctx{
-				.event = Window::SoundEvent::MsgIncomingCurrent,
-				.activeConversation = true,
-				.appFocused = true,
-			};
-			QVERIFY(!Window::ResolveSoundEvent(ctx, tg).play); // Telegram suppresses active read chat
+			// 3. Outgoing, voice send, and voice sequence sounds are off by default across all packs.
+			for (const auto ev : {
+				Window::SoundEvent::MsgOutgoing,
+				Window::SoundEvent::VoiceMsgOutgoing,
+				Window::SoundEvent::VoiceSeqNext,
+				Window::SoundEvent::VoiceSeqEnd,
+			}) {
+				QVERIFY(!Window::ResolveSoundEvent({ .event = ev }, prefs).play);
+			}
 
-			const auto rw = Window::ResolveSoundEvent(ctx, wa);
-			QVERIFY(rw.play);
-			QCOMPARE(rw.choice, u"synth-current"_q);
-
-			auto waOff = wa;
-			waOff.waInChatSounds = false;
-			QVERIFY(!Window::ResolveSoundEvent(ctx, waOff).play); // Intentional silence, no fallback
-		}
-
-		// 3. Outgoing message & voice message acks
-		{
-			Window::SoundEventContext msgOut{ .event = Window::SoundEvent::MsgOutgoing };
-			Window::SoundEventContext voiceOut{ .event = Window::SoundEvent::VoiceMsgOutgoing };
-			QVERIFY(!Window::ResolveSoundEvent(msgOut, tg).play);
-			QVERIFY(!Window::ResolveSoundEvent(voiceOut, tg).play);
-
-			const auto rwMsg = Window::ResolveSoundEvent(msgOut, wa);
-			const auto rwVoice = Window::ResolveSoundEvent(voiceOut, wa);
-			QVERIFY(rwMsg.play && rwMsg.choice == u"synth-sent"_q);
-			QVERIFY(rwVoice.play && rwVoice.choice == u"synth-voice-send"_q);
-		}
-
-		// 4. Voice sequence transition & natural end
-		{
-			Window::SoundEventContext next{ .event = Window::SoundEvent::VoiceSeqNext };
-			Window::SoundEventContext end{ .event = Window::SoundEvent::VoiceSeqEnd };
-			QVERIFY(!Window::ResolveSoundEvent(next, tg).play);
-			QVERIFY(!Window::ResolveSoundEvent(end, tg).play);
-
-			const auto rn = Window::ResolveSoundEvent(next, wa);
-			const auto re = Window::ResolveSoundEvent(end, wa);
-			QVERIFY(rn.play && rn.choice == u"synth-voice-next"_q);
-			QVERIFY(re.play && re.choice == u"synth-voice-end"_q);
-		}
-
-		// 5. Historical sync -> silence in both packs
-		{
-			Window::SoundEventContext syncCtx{
+			// 4. Historical sync, muted chats, paused notifications -> silence in all packs.
+			QVERIFY(!Window::ResolveSoundEvent({
 				.event = Window::SoundEvent::MsgIncomingBackground,
 				.historySync = true,
-			};
-			QVERIFY(!Window::ResolveSoundEvent(syncCtx, tg).play);
-			QVERIFY(!Window::ResolveSoundEvent(syncCtx, wa).play);
-		}
-
-		// 6. Muted conversation -> silence in both packs
-		{
-			Window::SoundEventContext mutedCtx{
+			}, prefs).play);
+			QVERIFY(!Window::ResolveSoundEvent({
 				.event = Window::SoundEvent::MsgIncomingBackground,
 				.chatMuted = true,
-			};
-			QVERIFY(!Window::ResolveSoundEvent(mutedCtx, tg).play);
-			QVERIFY(!Window::ResolveSoundEvent(mutedCtx, wa).play);
-		}
+			}, prefs).play);
 
-		// 7. Duplicate backend event prevention
-		{
-			Window::SoundEventContext dupCtx{
-				.event = Window::SoundEvent::MsgOutgoing,
-				.eventKey = u"out:chat1:id1"_q,
-			};
-			QVERIFY(Window::TriggerSoundEvent(dupCtx, &wa));
-			QVERIFY(!Window::TriggerSoundEvent(dupCtx, &wa));
-			QCOMPARE(_backend.onceCalls.size(), size_t(1));
-		}
-
-		// 8. Intentional silence choice ("none") never triggers fallback
-		{
-			_backend.reset();
-			auto tgNone = tg;
-			tgNone.telegramSound = u"none"_q;
-			Window::SoundEventContext ctx{ .event = Window::SoundEvent::MsgIncomingBackground };
-			QVERIFY(!Window::TriggerSoundEvent(ctx, &tgNone));
-			QCOMPARE(_backend.onceCalls.size(), size_t(0));
+			auto paused = prefs;
+			paused.notificationsPaused = true;
+			QVERIFY(!Window::ResolveSoundEvent({
+				.event = Window::SoundEvent::MsgIncomingBackground,
+			}, paused).play);
 		}
 	}
 
-	void packSwitchingPreservesIndependentPreferences() {
+	void allEighteenPrimaryAssetsResolveAndExist() {
+		for (const auto pack : {
+			Window::SoundPack::Telegram,
+			Window::SoundPack::WhatagramDay,
+			Window::SoundPack::WhatagramNight,
+		}) {
+			for (const auto cat : {
+				Window::SoundCategory::IncomingMessage,
+				Window::SoundCategory::IncomingCall,
+				Window::SoundCategory::CallRingback,
+				Window::SoundCategory::CallBusy,
+				Window::SoundCategory::CallConnected,
+				Window::SoundCategory::CallEnded,
+			}) {
+				const auto choice = Window::PackSoundChoice(pack, cat);
+				const auto url = Window::ResolveSoundUrl(choice);
+				QVERIFY2(url.isValid() && !url.isEmpty(), qPrintable(choice));
+				QVERIFY2(url.scheme() == u"qrc"_q, qPrintable(url.toString()));
+				const auto qrcPath = u":"_q + url.path();
+				QVERIFY2(QFile::exists(qrcPath), qPrintable(qrcPath));
+			}
+		}
+	}
+
+	void duplicateSuppressionAndIntentionalSilence() {
+		Window::SoundPreferences prefs;
+		prefs.pack = Window::SoundPack::WhatagramDay;
+
+		Window::SoundEventContext dupCtx{
+			.event = Window::SoundEvent::MsgIncomingBackground,
+			.eventKey = u"msg:chat1:id1"_q,
+		};
+		QVERIFY(Window::TriggerSoundEvent(dupCtx, &prefs));
+		QVERIFY(!Window::TriggerSoundEvent(dupCtx, &prefs));
+		QCOMPARE(_backend.onceCalls.size(), size_t(1));
+
+		_backend.reset();
+		Window::SoundPreferences customNone;
+		customNone.pack = Window::SoundPack::Custom;
+		customNone.customMessageSound = u"none"_q;
+		Window::SoundEventContext ctx{ .event = Window::SoundEvent::MsgIncomingBackground };
+		QVERIFY(!Window::TriggerSoundEvent(ctx, &customNone));
+		QCOMPARE(_backend.onceCalls.size(), size_t(0));
+	}
+
+	void packSwitchingAndLegacyMigration() {
 		QSettings s(_tempDir->path() + u"/settings.ini"_q, QSettings::IniFormat);
-		s.setValue(u"notifications/message_sound"_q, u"pidgin"_q);
-		s.setValue(u"notifications/wa_message_sound"_q, u"synth-alert-04"_q);
+		s.setValue(u"notifications/sound_pack"_q, u"whatsapp"_q);
+		s.setValue(u"notifications/wa_message_sound"_q, u"pidgin"_q);
 		s.sync();
 
-		Window::SetCurrentSoundPack(Window::SoundPack::WhatsApp);
-		auto pWa = Window::LoadSoundPreferences();
-		QCOMPARE(pWa.pack, Window::SoundPack::WhatsApp);
-		QCOMPARE(pWa.waBackgroundSound, u"wa-msg-incoming"_q);
-		QCOMPARE(pWa.waCallRingtoneChoice, u"wa-call-incoming"_q);
+		// Removed WhatsApp / legacy Whatagram packs deterministically migrate to Whatagram Day.
+		QCOMPARE(Window::CurrentSoundPack(), Window::SoundPack::WhatagramDay);
 
-		Window::SetCurrentSoundPack(Window::SoundPack::Telegram);
-		auto pTg = Window::LoadSoundPreferences();
-		QCOMPARE(pTg.pack, Window::SoundPack::Telegram);
-		QCOMPARE(pTg.telegramSound, u"pidgin"_q);
+		s.setValue(u"notifications/sound_pack"_q, u"whatagram"_q);
+		s.sync();
+		QCOMPARE(Window::CurrentSoundPack(), Window::SoundPack::WhatagramDay);
+
+		// Legacy WhatsApp custom choices migrate to Whatagram Day equivalents.
+		QCOMPARE(Window::ResolveSoundUrl(u"wa-message"_q), Window::ResolveSoundUrl(u"wg-day-message"_q));
+		QCOMPARE(Window::ResolveSoundUrl(u"wa-call-incoming"_q), Window::ResolveSoundUrl(u"wg-day-call-incoming"_q));
+
+		// Legacy Pidgin sound still resolves for backward compatibility.
+		const auto pidginUrl = Window::ResolveSoundUrl(u"pidgin"_q);
+		QVERIFY(pidginUrl.isValid());
+		QVERIFY(QFile::exists(u":"_q + pidginUrl.path()));
+
+		Window::SetCurrentSoundPack(Window::SoundPack::WhatagramNight);
+		auto pNight = Window::LoadSoundPreferences();
+		QCOMPARE(pNight.pack, Window::SoundPack::WhatagramNight);
+		QCOMPARE(pNight.customMessageSound, u"pidgin"_q);
 
 		Window::SetCurrentSoundPack(Window::SoundPack::Custom);
 		auto pCustom = Window::LoadSoundPreferences();
 		QCOMPARE(pCustom.pack, Window::SoundPack::Custom);
-		QCOMPARE(pCustom.waBackgroundSound, u"synth-alert-04"_q);
-		QCOMPARE(pCustom.telegramSound, u"pidgin"_q);
+		QCOMPARE(pCustom.customMessageSound, u"pidgin"_q);
 	}
 
-	void generatedCallTonesAndCountryRingback() {
+	void pauseExpirationClearsAutomatically() {
+		QSettings s(_tempDir->path() + u"/settings.ini"_q, QSettings::IniFormat);
+		s.setValue(u"notifications/paused"_q, true);
+		s.setValue(u"notifications/paused_until"_q, QDateTime::currentSecsSinceEpoch() - 10);
+		s.sync();
+
+		const auto prefs = Window::LoadSoundPreferences();
+		QVERIFY(!prefs.notificationsPaused);
+	}
+
+	void callTonesCountryRingbackAndBusyLifecycle() {
 		QCOMPARE(Window::MatchRingbackCountryCode(u"919876543210@s.whatsapp.net"_q), u"91"_q);
 		QCOMPARE(Window::MatchRingbackCountryCode(u"971501234567@s.whatsapp.net"_q), u"971"_q);
 		QCOMPARE(Window::MatchRingbackCountryCode(u"447700900123@s.whatsapp.net"_q), u"44"_q);
@@ -216,17 +230,14 @@ private Q_SLOTS:
 			QCOMPARE(wav.mid(8, 4), QByteArray("WAVE"));
 		}
 
-		for (int i = 1; i <= 10; ++i) {
-			const auto id = u"synth-alert-%1"_q.arg(i, 2, 10, QChar('0'));
-			const auto wav = Window::GeneratePresetNotificationWav(id);
-			QVERIFY(wav.size() > 44);
-			QCOMPARE(wav.left(4), QByteArray("RIFF"));
-		}
-
+		// Incoming call loops; Busy plays once (non-looping) and stops any active loop.
 		Window::PlayCallTone(Window::CallToneKind::Incoming);
 		QCOMPARE(_backend.loopCalls.size(), size_t(1));
-		Window::StopCallTone();
+		Window::PlayCallTone(Window::CallToneKind::Busy);
+		QCOMPARE(_backend.onceCalls.size(), size_t(1));
 		QVERIFY(_backend.stopCalls >= 1);
+		Window::StopCallTone();
+		QVERIFY(_backend.stopCalls >= 2);
 	}
 
 private:

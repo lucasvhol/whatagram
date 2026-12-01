@@ -5,25 +5,34 @@
 // lib_ui's palette the way tdesktop's Window::Theme applies a theme file.
 #pragma once
 
+#include "ui/rp_widget.h"
+
+#include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtGui/QColor>
 
+#include <array>
 #include <optional>
+
+class QPainter;
 
 namespace Window::Theme {
 
 enum class Kind {
-	Day,
-	Night, // tdesktop's night theme
-	Green, // tdesktop's night theme in WhatsApp's green
-	WhatsAppDark, // WhatsApp's own dark colors (the default)
-	WhatsAppLight, // WhatsApp's own light colors
+	Day,          // Ocean Day
+	Night,        // Ocean Night (tdesktop's night theme)
+	Green,        // Forest Night (WhatsApp Web dark palette)
+	WhatsAppDark, // Forest Dusk (Whatagram dark green variation, default)
+	WhatsAppLight,// Forest Day (WhatsApp Web light palette)
+	OceanDusk,    // Ocean Dusk (slate-blue dusk)
 };
 
 [[nodiscard]] Kind Current();
 // Applies and remembers the choice; repaints every window.
 void SetCurrent(Kind kind);
 
+// True for Forest Day, Forest Dusk, and Forest Night.
+[[nodiscard]] bool IsForest();
 // Night or Green.
 [[nodiscard]] bool NightMode();
 // Day, or back to the last dark theme.
@@ -37,5 +46,39 @@ void RefreshAppearance();
 [[nodiscard]] std::optional<QColor> ChatBackground();
 // WCAG 2.1 contrast ratio between two opaque colors (1.0..21.0).
 [[nodiscard]] double ContrastRatio(QColor a, QColor b);
+
+// Miniature Telegram-style chat preview for theme selection tiles.
+void PaintThemePreview(QPainter &p, QRect r, Kind kind);
+[[nodiscard]] QString ThemeName(Kind kind);
+
+// Interactive 2-family (Forest / Ocean) miniature theme selector.
+class ThemeFamilyCards final : public Ui::RpWidget {
+public:
+	struct Item {
+		Kind kind;
+		QString family;
+		QString label;
+	};
+
+	explicit ThemeFamilyCards(QWidget *parent);
+
+protected:
+	void resizeEvent(QResizeEvent *e) override;
+	void paintEvent(QPaintEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
+
+private:
+	[[nodiscard]] int computeHeight(int totalW) const;
+	[[nodiscard]] std::array<QRect, 6> tileRects() const;
+	[[nodiscard]] int tileAt(QPoint pos) const;
+	void selectTile(int index);
+
+	int _hover = -1;
+	int _pressed = -1;
+};
 
 } // namespace Window::Theme

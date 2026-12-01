@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Centralized sound pack behavioral resolver, distributable synthesized
-// presets, custom local file resolution, and ITU/country call-tone synthesis.
+// Centralized notification & call sound architecture:
+//   1. Event eligibility and unified playback policy (pack-independent).
+//   2. Sound pack definitions and asset mappings (Telegram, WhatsApp, Whatagram, Custom).
+//   3. User preferences, custom overrides, and legacy migration.
+//   4. Audio resource resolution (Qt resources, ITU/country ringback synthesis, local files).
+//   5. Audio playback and looping lifecycle.
 #pragma once
 
 #include <QtCore/QByteArray>
@@ -13,7 +17,8 @@ namespace Window {
 
 enum class SoundPack {
 	Telegram,
-	WhatsApp,
+	WhatagramDay,
+	WhatagramNight,
 	Custom,
 };
 
@@ -49,6 +54,15 @@ enum class CallToneKind {
 	PoorConnection,
 };
 
+enum class SoundCategory {
+	IncomingMessage,
+	IncomingCall,
+	CallRingback,
+	CallBusy,
+	CallConnected,
+	CallEnded,
+};
+
 struct SoundEventContext {
 	SoundEvent event = SoundEvent::MsgIncomingBackground;
 	MessageAudioKind messageKind = MessageAudioKind::Plain;
@@ -66,28 +80,19 @@ struct SoundPreferences {
 	bool globalSoundEnabled = true;
 	bool groupSounds = true;
 
-	// Telegram pack preferences (preserved independently of WhatsApp pack).
-	QString telegramSound = u"telegram"_q;
-	QString telegramMentionSound = u"pidgin-alert"_q;
-	QString telegramAudioSound = u"telegram"_q;
-	QString telegramVideoSound = u"telegram"_q;
+	// Pack-independent optional interaction preferences (off by default).
+	bool inChatSounds = false;
+	bool outgoingSound = false;
+	bool voiceSendSound = false;
+	bool voiceSeqSounds = false;
 
-	// WhatsApp / Custom pack preferences.
-	QString waBackgroundSound = u"wa-msg-incoming"_q;
-	QString waCurrentSound = u"synth-current"_q;
-	QString waMentionSound = u"wa-msg-incoming"_q;
-	QString waAudioSound = u"wa-msg-incoming"_q;
-	QString waVideoSound = u"wa-msg-incoming"_q;
-	bool waInChatSounds = true;
-	bool waOutgoingSound = true;
-	bool waVoiceSendSound = true;
-	bool waVoiceSeqSounds = true;
-	QString waOutgoingChoice = u"synth-sent"_q;
-	QString waVoiceSendChoice = u"synth-voice-send"_q;
-	QString waVoiceSeqNextChoice = u"synth-voice-next"_q;
-	QString waVoiceSeqEndChoice = u"synth-voice-end"_q;
-	QString waCallRingtoneChoice = u"wa-call-incoming"_q;
-	QString waCallHangupChoice = u"tg-call-end"_q;
+	// Custom pack selections (preserved across pack switches).
+	QString customMessageSound = u"tg-message"_q;
+	QString customCallIncoming = u"tg-call-incoming"_q;
+	QString customCallRingback = u"tg-call-ringback"_q;
+	QString customCallBusy = u"tg-call-busy"_q;
+	QString customCallConnected = u"tg-call-connected"_q;
+	QString customCallEnded = u"tg-call-ended"_q;
 };
 
 struct SoundResolution {
@@ -108,6 +113,9 @@ public:
 	const SoundEventContext &ctx,
 	const SoundPreferences &prefs);
 
+// Pack asset mapping for the 6 primary sound events.
+[[nodiscard]] QString PackSoundChoice(SoundPack pack, SoundCategory category);
+
 [[nodiscard]] SoundPreferences LoadSoundPreferences();
 [[nodiscard]] SoundPack CurrentSoundPack();
 void SetCurrentSoundPack(SoundPack pack);
@@ -125,13 +133,13 @@ bool TriggerSoundEvent(
 // Plays a specific choice directly (used for settings previews).
 void PlaySound(const QString &choice, bool preview = false);
 
-// Human-readable name for settings lists.
+// Human-readable name and context-aware presets for settings lists.
 [[nodiscard]] QString SoundName(const QString &choice);
-[[nodiscard]] QStringList AvailableSoundPresets(SoundPack pack);
+[[nodiscard]] QStringList AvailableSoundPresets(SoundCategory category);
+[[nodiscard]] QStringList AllBuiltInSoundPresets();
 [[nodiscard]] QUrl ResolveSoundUrl(const QString &choice);
 
 // Synthesized WAV generators (exposed for deterministic verification).
-[[nodiscard]] QByteArray GeneratePresetNotificationWav(const QString &choice);
 [[nodiscard]] QByteArray GenerateCallToneWav(
 	CallToneKind kind,
 	const QString &selfPhoneDigits = {});

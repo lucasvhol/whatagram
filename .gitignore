@@ -7,13 +7,32 @@
 .tzdata/
 /dist/
 
-# Internal development documents (maintain in the private workspace)
-/IMPLEMENTATION_PLAN.md
-/IMPLEMENTATION_PROGRESS.md
-/WHATAGRAM_ROADMAP.md*
-/docs/feasibility-m1.md
-/docs/poc-m2.md
-/docs/sync-m3.md
-/docs/zapfastx-parity.md
-/docs/internal/
-/docs/private/
+# Public documentation consists of the README, attribution and screenshots.
+*.md
+!/README.md
+/docs/*
+!/docs/THIRD_PARTY.md
+!/docs/screenshots/
+
+# Internal research and working files belong in the private checkout.
+/experiments/
+/implement/
+/internal/
+/private/
+/research/
+/audit/
+/audits/
+/whatsapp-web-theme-colors.json
+/whatsapp-web-theming-report.html
+/whatagram_new_icon.ico
+/.agents/
+/.codex/
+/.codex-tools/
+/.aws/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.log
+__pycache__/

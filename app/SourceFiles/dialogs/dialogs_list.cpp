@@ -6,6 +6,7 @@
 #include "ui/wa_markup.h"
 #include "ui/painter.h"
 #include "window/settings_box.h"
+#include "window/theme.h"
 #include "styles/style_telezap.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -710,6 +711,8 @@ void List::paintRow(
 			icon = active ? &st::dialogsSendingIconActive : &st::dialogsSendingIcon;
 		} else if (chat.lastStatus == Bridge::Status::Sent) {
 			icon = active ? &st::dialogsSentIconActive : &st::dialogsSentIcon;
+		} else if (chat.lastStatus == Bridge::Status::Read && Window::Theme::IsForest()) {
+			icon = active ? &st::dialogsReadIconActive : &st::dialogsReadIcon;
 		} else {
 			icon = active ? &st::dialogsReceivedIconActive : &st::dialogsReceivedIcon;
 		}

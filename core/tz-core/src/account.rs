@@ -42,9 +42,10 @@ const PICTURES_IN_FLIGHT: usize = 3;
 const NOTIFY_MAX_AGE_SECS: i64 = 10 * 60;
 /// Largest media file downloaded into the cache (memory-held for now).
 const MAX_MEDIA_BYTES: u64 = 200 * 1024 * 1024;
-/// History sync types (`HistorySync.HistorySyncType`) that answer a request
-/// for older messages. They carry stale chat metadata (unread, pin, mute),
-/// which must not overwrite what is stored.
+/// History sync types (`HistorySync.HistorySyncType`) that do not carry
+/// authoritative chat list metadata (pin, archive, mute, unread).
+const SYNC_PUSH_NAME: i32 = 4;
+const SYNC_NON_BLOCKING_DATA: i32 = 5;
 const SYNC_ON_DEMAND: i32 = 6;
 const SYNC_RECENT_ON_DEMAND: i32 = 9;
 /// A failed send is retried this many times (on reconnect, or after a delay
@@ -3530,23 +3531,29 @@ impl Worker {
             }
             E::PinUpdate(u) => {
                 let chat = self.canonical(&u.jid);
+                let kind = chat_kind_of(&u.jid);
                 let at = u.action_timestamp.unwrap_or(u.timestamp).as_secs();
                 let pinned_at = if u.action.pinned.unwrap_or(false) { at.max(1) } else { 0 };
-                if self.store.batch(|b| b.set_pinned(&chat, pinned_at))? {
+                let changed = self.store.batch(|b| {
+                    b.ensure_chat(&chat, kind)?;
+                    b.mark_app_state(&chat, store::app_state_flag::PIN)?;
+                    b.set_pinned(&chat, pinned_at)
+                })?;
+                if changed {
                     self.emit(Event::ChatsChanged);
                 }
             }
             E::MuteUpdate(u) => {
                 let chat = self.canonical(&u.jid);
+                let kind = chat_kind_of(&u.jid);
                 let until = if u.action.muted.unwrap_or(false) {
                     mute_until_secs(u.action.mute_end_timestamp.unwrap_or(-1))
                 } else {
                     0
                 };
                 if self.store.batch(|b| {
-                    if until < 0 || until > now_secs() {
-                        b.ensure_chat(&chat, chat_kind_of(&u.jid))?;
-                    }
+                    b.ensure_chat(&chat, kind)?;
+                    b.mark_app_state(&chat, store::app_state_flag::MUTE)?;
                     b.set_muted(&chat, until)
                 })? {
                     self.emit(Event::ChatsChanged);
@@ -3562,8 +3569,14 @@ impl Worker {
             }
             E::ArchiveUpdate(u) => {
                 let chat = self.canonical(&u.jid);
+                let kind = chat_kind_of(&u.jid);
                 let archived = u.action.archived.unwrap_or(false);
-                if self.store.batch(|b| b.set_archived(&chat, archived))? {
+                let changed = self.store.batch(|b| {
+                    b.ensure_chat(&chat, kind)?;
+                    b.mark_app_state(&chat, store::app_state_flag::ARCHIVE)?;
+                    b.set_archived(&chat, archived)
+                })?;
+                if changed {
                     self.emit(Event::ChatsChanged);
                 }
             }
@@ -3584,13 +3597,20 @@ impl Worker {
             }
             E::MarkChatAsReadUpdate(u) => {
                 let chat = self.canonical(&u.jid);
+                let kind = chat_kind_of(&u.jid);
                 if u.action.read.unwrap_or(false) {
                     self.store.batch(|b| {
+                        b.ensure_chat(&chat, kind)?;
+                        b.mark_app_state(&chat, store::app_state_flag::READ)?;
                         b.set_unread(&chat, 0)?;
                         b.set_marked_unread(&chat, false)
                     })?;
                 } else {
-                    self.store.batch(|b| b.set_marked_unread(&chat, true))?;
+                    self.store.batch(|b| {
+                        b.ensure_chat(&chat, kind)?;
+                        b.mark_app_state(&chat, store::app_state_flag::READ)?;
+                        b.set_marked_unread(&chat, true)
+                    })?;
                 }
                 self.emit(Event::ChatsChanged);
             }
@@ -3725,7 +3745,10 @@ impl Worker {
                 .collect();
             conversations.push(status);
         }
-        let on_demand = matches!(lazy.sync_type(), SYNC_ON_DEMAND | SYNC_RECENT_ON_DEMAND);
+        let on_demand = matches!(
+            lazy.sync_type(),
+            SYNC_PUSH_NAME | SYNC_NON_BLOCKING_DATA | SYNC_ON_DEMAND | SYNC_RECENT_ON_DEMAND
+        );
         let me = self.me();
         let mut touched = BTreeSet::new();
         let mut message_count = 0usize;
@@ -3755,6 +3778,13 @@ impl Worker {
             /// Reactions carried on the history record: (reactor, emoji, ts ms).
             reactions: Vec<(String, String, i64)>,
         }
+        struct HistoryChat {
+            row: store::ChatRow,
+            pinned: Option<i64>,
+            synced_until: Option<i64>,
+            archived: Option<bool>,
+            unread: Option<i64>,
+        }
         let mut chats = Vec::new();
         let mut rows = Vec::new();
         let mut timers = Vec::new();
@@ -3766,16 +3796,25 @@ impl Worker {
                 timers.push((chat.clone(), i64::from(secs)));
             }
             let synced_until = c.mute_end_time.map(|until| mute_until_secs(until as i64));
-            chats.push((store::ChatRow {
-                id: chat.clone(),
-                name: c.name.clone().filter(|n| !n.is_empty()),
-                kind: chat_kind_of(&jid),
-                last_ts: c.conversation_timestamp.or(c.last_msg_timestamp).unwrap_or(0) as i64,
-                unread: c.unread_count.unwrap_or(0) as i64,
-                pinned: c.pinned.unwrap_or(0) as i64,
-                muted_until: synced_until.unwrap_or_default(),
-                archived: c.archived.unwrap_or(false),
-            }, synced_until));
+            let pinned = c.pinned.map(i64::from);
+            let archived = c.archived;
+            let unread = c.unread_count.map(i64::from);
+            chats.push(HistoryChat {
+                row: store::ChatRow {
+                    id: chat.clone(),
+                    name: c.name.clone().filter(|n| !n.is_empty()),
+                    kind: chat_kind_of(&jid),
+                    last_ts: c.conversation_timestamp.or(c.last_msg_timestamp).unwrap_or(0) as i64,
+                    unread: unread.unwrap_or(0),
+                    pinned: pinned.unwrap_or(0),
+                    muted_until: synced_until.unwrap_or_default(),
+                    archived: archived.unwrap_or(false),
+                },
+                pinned,
+                synced_until,
+                archived,
+                unread,
+            });
             for hm in &c.messages {
                 let Some(info) = hm.message.as_option() else { continue };
                 let Some(key) = info.key.as_option() else { continue };
@@ -3853,12 +3892,12 @@ impl Worker {
                 b.set_lid(l, p)?;
                 merged |= b.merge_lid(l, p)?;
             }
-            for (chat, synced_until) in &chats {
-                if on_demand || chat.id == store::STATUS_CHAT {
+            for hc in &chats {
+                if on_demand || hc.row.id == store::STATUS_CHAT {
                     // Only older messages are new here; the chat's state is not.
-                    b.ensure_chat(&chat.id, chat.kind)?;
+                    b.ensure_chat(&hc.row.id, hc.row.kind)?;
                 } else {
-                    b.upsert_chat_with_mute(chat, *synced_until)?;
+                    b.upsert_chat_from_history(&hc.row, hc.pinned, hc.synced_until, hc.archived, hc.unread)?;
                 }
             }
             for (jid, name) in &push_names {

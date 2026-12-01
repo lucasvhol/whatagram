@@ -157,6 +157,10 @@ rpl::producer<> SettingsChanges() {
 	return Changes().events();
 }
 
+void NotifySettingsChanged() {
+	Changes().fire({});
+}
+
 ArchivePlace ArchiveDisplay() {
 	const auto value = Settings().value(u"dialogs/archive"_q, 0).toInt();
 	return (value == 1) ? ArchivePlace::Collapsed
@@ -208,13 +212,51 @@ bool ScreenPrivacy() { return Flag(u"privacy/screen"_q, false); }
 bool CleanOldMedia() { return Flag(u"data/clean_old"_q, false); }
 bool PrivateGroupReads() { return Flag(u"privacy/private_group_reads"_q, false); }
 bool ModernLook() { return Flag(u"appearance/modern"_q, false); }
+bool NativeWindowFrame() { return Flag(u"advanced/native_window_frame"_q, false); }
 bool StatusTabShown() { return Flag(u"dialogs/status_tab"_q, true); }
 bool StickerSounds() { return Flag(u"stickers/sounds"_q, true); }
 bool MainMenuItemShown(const QString &key) { return Flag(u"menu/show_"_q + key, true); }
-bool NotificationsPaused() { return Flag(u"notifications/paused"_q, false); }
+bool NotificationsPaused() {
+	const auto s = Settings();
+	const auto paused = s.value(u"notifications/paused"_q, false).toBool();
+	if (!paused) {
+		return false;
+	}
+	const auto until = s.value(u"notifications/paused_until"_q, 0).toLongLong();
+	if (until > 0 && QDateTime::currentSecsSinceEpoch() >= until) {
+		auto mutableSettings = Settings();
+		mutableSettings.setValue(u"notifications/paused"_q, false);
+		mutableSettings.remove(u"notifications/paused_until"_q);
+		Changes().fire({});
+		return false;
+	}
+	return true;
+}
+
+int64_t NotificationsPausedUntil() {
+	return NotificationsPaused()
+		? Settings().value(u"notifications/paused_until"_q, 0).toLongLong()
+		: 0;
+}
 
 void SetNotificationsPaused(bool paused) {
-	SetBool(u"notifications/paused"_q, paused);
+	auto s = Settings();
+	s.setValue(u"notifications/paused"_q, paused);
+	if (!paused) {
+		s.remove(u"notifications/paused_until"_q);
+	}
+	Changes().fire({});
+}
+
+void SetNotificationsPausedUntil(int64_t untilSecs) {
+	auto s = Settings();
+	s.setValue(u"notifications/paused"_q, true);
+	if (untilSecs > 0) {
+		s.setValue(u"notifications/paused_until"_q, qlonglong(untilSecs));
+	} else {
+		s.remove(u"notifications/paused_until"_q);
+	}
+	Changes().fire({});
 }
 
 void SetScreenPrivacy(bool on) {
@@ -494,46 +536,29 @@ public:
 	explicit SettingsFooterWidget(QWidget *parent)
 	: RpWidget(parent) {
 		setMouseTracking(true);
-		const auto rowH = st::normalFont->height + 4;
-		resize(340, 4 + 3 * rowH + 12);
+		resize(340, 8 + Ui::Telezap::AppFooterHeight() + 8);
 	}
 
 protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = QPainter(this);
-		const auto rowH = st::normalFont->height + 4;
-		const auto verRect = QRect(0, 4, width(), rowH);
-		const auto authorRect = linkRect(0);
-		const auto githubRect = linkRect(1);
-		p.setFont(st::normalFont);
-		p.setPen(st::windowSubTextFg);
-		p.drawText(verRect, Qt::AlignCenter, u"Whatagram Desktop \u00B7 v"_q + QCoreApplication::applicationVersion());
-
-		auto f1 = st::normalFont->f;
-		f1.setUnderline(_hover == 0);
-		p.setFont(f1);
-		p.setPen(_hover == 0 ? st::windowActiveTextFg->c : st::windowSubTextFg->c);
-		p.drawText(authorRect, Qt::AlignCenter, u"Made by @lucasvhol"_q);
-
-		auto f2 = st::semiboldFont->f;
-		f2.setUnderline(_hover == 1);
-		p.setFont(f2);
-		p.setPen(_hover == 1 ? st::windowActiveTextFg->c : st::windowSubTextFg->c);
-		p.drawText(githubRect, Qt::AlignCenter, u"GitHub"_q);
+		const auto bounds = QRect(0, 8, width(), Ui::Telezap::AppFooterHeight());
+		Ui::Telezap::PaintAppFooter(p, bounds, st::boxBg->c, _hover, 1.);
 	}
 
 	void mouseMoveEvent(QMouseEvent *e) override {
-		const auto over = linkAt(e->pos());
+		const auto bounds = QRect(0, 8, width(), Ui::Telezap::AppFooterHeight());
+		const auto over = Ui::Telezap::AppFooterHitTest(bounds, e->pos());
 		if (_hover != over) {
 			_hover = over;
-			setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+			setCursor(over != Ui::Telezap::FooterLink::None ? style::cur_pointer : style::cur_default);
 			update();
 		}
 	}
 
 	void leaveEventHook(QEvent *) override {
-		if (_hover != -1) {
-			_hover = -1;
+		if (_hover != Ui::Telezap::FooterLink::None) {
+			_hover = Ui::Telezap::FooterLink::None;
 			update();
 		}
 	}
@@ -542,31 +567,13 @@ protected:
 		if (e->button() != Qt::LeftButton) {
 			return;
 		}
-		const auto hit = linkAt(e->pos());
-		if (hit == 0) {
-			QDesktopServices::openUrl(QUrl(u"https://github.com/lucasvhol"_q));
-		} else if (hit == 1) {
-			QDesktopServices::openUrl(QUrl(u"https://github.com/lucasvhol/whatagram"_q));
-		}
+		const auto bounds = QRect(0, 8, width(), Ui::Telezap::AppFooterHeight());
+		const auto hit = Ui::Telezap::AppFooterHitTest(bounds, e->pos());
+		Ui::Telezap::OpenAppFooterLink(hit);
 	}
 
 private:
-	[[nodiscard]] QRect linkRect(int index) const {
-		const auto rowH = st::normalFont->height + 4;
-		const auto y = 4 + rowH + index * rowH;
-		return QRect(0, y, width(), rowH);
-	}
-
-	[[nodiscard]] int linkAt(QPoint p) const {
-		for (auto i : { 0, 1 }) {
-			if (linkRect(i).contains(p)) {
-				return i;
-			}
-		}
-		return -1;
-	}
-
-	int _hover = -1;
+	Ui::Telezap::FooterLink _hover = Ui::Telezap::FooterLink::None;
 };
 
 } // namespace
@@ -817,7 +824,12 @@ protected:
 					st::settingsRowFont->elided(entry.text, width() - left - padding.right() - valueWidth - 12));
 			} break;
 			case Type::Divider:
-				p.fillRect(0, entry.top + 6, width(), st::infoDividerHeight, st::boxDividerBg);
+				p.fillRect(
+					padding.left(),
+					entry.top + entry.height / 2,
+					std::max(width() - padding.left() - padding.right(), 0),
+					st::lineWidth,
+					st::menuSeparatorFg);
 				break;
 			case Type::Toggle: {
 				const auto on = entry.animation->value(entry.checked() ? 1. : 0.);
@@ -1411,7 +1423,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				{ u"Data and Storage"_q, u"auto download cache media storage download folder path"_q, &st::menuIconDownload, [=] { showPage(Page::Data, true); } },
 				{ u"Speakers and Camera"_q, u"microphone audio input output speaker video webcam call device"_q, &st::menuIconVideoCall, [=] { showPage(Page::SpeakersAndCamera, true); } },
 				{ u"Battery and Animations"_q, u"performance power saver stickers gifs chat effects animations"_q, &st::menuIconPowerUsage, [=] { showPage(Page::BatteryAndAnimations, true); } },
-				{ u"Advanced"_q, u"sync phone tray autostart minimized updates"_q, &st::menuIconManage, [=] { showPage(Page::Advanced, true); } },
+				{ u"Advanced"_q, u"sync phone tray autostart minimized updates window title bar frame"_q, &st::menuIconManage, [=] { showPage(Page::Advanced, true); } },
 				{ u"Keyboard Shortcuts"_q, u"hotkeys keys shortcuts"_q, &st::menuIconShortcut, [=] { closeAnd(_callbacks.showShortcuts); } },
 			};
 			auto matches = 0;
@@ -1504,91 +1516,106 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		});
 		if (NotificationSound()) {
 			raw->addHeader(u"Sound pack"_q);
-			raw->addRadio(u"Telegram (classic chimes, quiet in active chat)"_q, [] {
+			raw->addRadio(u"Telegram (classic Telegram sounds)"_q, [] {
 				return CurrentSoundPack() == SoundPack::Telegram;
 			}, [=] {
 				SetCurrentSoundPack(SoundPack::Telegram);
-				Changes().fire({});
+				NotifySettingsChanged();
 				rebuild();
 			});
-			raw->addRadio(u"WhatsApp (exclusive WhatsApp chimes & cues)"_q, [] {
-				return CurrentSoundPack() == SoundPack::WhatsApp;
+			raw->addRadio(u"Whatagram Day (bright, melodic day sounds)"_q, [] {
+				return CurrentSoundPack() == SoundPack::WhatagramDay;
 			}, [=] {
-				SetCurrentSoundPack(SoundPack::WhatsApp);
-				Changes().fire({});
+				SetCurrentSoundPack(SoundPack::WhatagramDay);
+				NotifySettingsChanged();
 				rebuild();
 			});
-			raw->addRadio(u"Custom (mix Telegram, WhatsApp, or local files)"_q, [] {
+			raw->addRadio(u"Whatagram Night (soft, calm night sounds)"_q, [] {
+				return CurrentSoundPack() == SoundPack::WhatagramNight;
+			}, [=] {
+				SetCurrentSoundPack(SoundPack::WhatagramNight);
+				NotifySettingsChanged();
+				rebuild();
+			});
+			raw->addRadio(u"Custom (mix packs or use local files)"_q, [] {
 				return CurrentSoundPack() == SoundPack::Custom;
 			}, [=] {
 				SetCurrentSoundPack(SoundPack::Custom);
-				Changes().fire({});
+				NotifySettingsChanged();
 				rebuild();
 			});
 			const auto prefs = LoadSoundPreferences();
 			if (prefs.pack == SoundPack::Custom) {
-				raw->addRow(nullptr, u"Background message sound"_q, [=] {
-					return SoundName(LoadSoundPreferences().waBackgroundSound);
+				raw->addHeader(u"Notification sounds"_q);
+				raw->addRow(nullptr, u"Incoming message"_q, [=] {
+					return SoundName(LoadSoundPreferences().customMessageSound);
 				}, [=] {
-					_soundTarget = SoundTarget::Message;
+					_soundTarget = SoundTarget::IncomingMessage;
+					_allSoundsExpanded = false;
 					showPage(Page::SoundChoice, true);
 				});
-				raw->addToggle(nullptr, u"In-chat message sounds"_q, [] {
-					return Flag(u"notifications/wa_in_chat"_q, true);
-				}, [=](bool on) {
-					SetBool(u"notifications/wa_in_chat"_q, on);
+				raw->addRow(nullptr, u"Incoming call"_q, [=] {
+					return SoundName(LoadSoundPreferences().customCallIncoming);
+				}, [=] {
+					_soundTarget = SoundTarget::IncomingCall;
+					_allSoundsExpanded = false;
+					showPage(Page::SoundChoice, true);
+				});
+				raw->addRow(nullptr, _callSoundsExpanded ? u"Hide call lifecycle sounds"_q : u"Call lifecycle sounds"_q, nullptr, [=] {
+					_callSoundsExpanded = !_callSoundsExpanded;
 					rebuild();
 				});
-				if (Flag(u"notifications/wa_in_chat"_q, true)) {
-					raw->addRow(nullptr, u"In-chat sound"_q, [=] {
-						return SoundName(LoadSoundPreferences().waCurrentSound);
+				if (_callSoundsExpanded) {
+					raw->addRow(nullptr, u"Call ringback"_q, [=] {
+						return SoundName(LoadSoundPreferences().customCallRingback);
 					}, [=] {
-						_soundTarget = SoundTarget::CurrentChat;
+						_soundTarget = SoundTarget::CallRingback;
+						_allSoundsExpanded = false;
+						showPage(Page::SoundChoice, true);
+					});
+					raw->addRow(nullptr, u"Call busy"_q, [=] {
+						return SoundName(LoadSoundPreferences().customCallBusy);
+					}, [=] {
+						_soundTarget = SoundTarget::CallBusy;
+						_allSoundsExpanded = false;
+						showPage(Page::SoundChoice, true);
+					});
+					raw->addRow(nullptr, u"Call connected"_q, [=] {
+						return SoundName(LoadSoundPreferences().customCallConnected);
+					}, [=] {
+						_soundTarget = SoundTarget::CallConnected;
+						_allSoundsExpanded = false;
+						showPage(Page::SoundChoice, true);
+					});
+					raw->addRow(nullptr, u"Call ended"_q, [=] {
+						return SoundName(LoadSoundPreferences().customCallEnded);
+					}, [=] {
+						_soundTarget = SoundTarget::CallEnded;
+						_allSoundsExpanded = false;
 						showPage(Page::SoundChoice, true);
 					});
 				}
-				raw->addRow(nullptr, u"Mention sound"_q, [=] {
-					return SoundName(LoadSoundPreferences().waMentionSound);
-				}, [=] {
-					_soundTarget = SoundTarget::Mention;
-					showPage(Page::SoundChoice, true);
-				});
-				raw->addRow(nullptr, u"Audio & voice sound"_q, [=] {
-					return SoundName(LoadSoundPreferences().waAudioSound);
-				}, [=] {
-					_soundTarget = SoundTarget::Audio;
-					showPage(Page::SoundChoice, true);
-				});
-				raw->addRow(nullptr, u"Video sound"_q, [=] {
-					return SoundName(LoadSoundPreferences().waVideoSound);
-				}, [=] {
-					_soundTarget = SoundTarget::Video;
-					showPage(Page::SoundChoice, true);
-				});
-				raw->addRow(nullptr, u"Call ringtone"_q, [=] {
-					return SoundName(LoadSoundPreferences().waCallRingtoneChoice);
-				}, [=] {
-					_soundTarget = SoundTarget::CallRingtone;
-					showPage(Page::SoundChoice, true);
-				});
-				raw->addToggle(nullptr, u"Outgoing message sound"_q, [] {
-					return Flag(u"notifications/wa_outgoing"_q, true);
-				}, [](bool on) {
-					SetBool(u"notifications/wa_outgoing"_q, on);
-				});
-				raw->addToggle(nullptr, u"Voice message send sound"_q, [] {
-					return Flag(u"notifications/wa_voice_send"_q, true);
-				}, [](bool on) {
-					SetBool(u"notifications/wa_voice_send"_q, on);
-				});
-				raw->addToggle(nullptr, u"Voice playback transition sounds"_q, [] {
-					return Flag(u"notifications/wa_voice_seq"_q, true);
-				}, [](bool on) {
-					SetBool(u"notifications/wa_voice_seq"_q, on);
-				});
 			}
+			raw->addHeader(u"Sound preferences"_q);
 			raw->addToggle(nullptr, u"Sounds for group messages"_q, [] { return GroupSounds(); }, [](bool on) {
 				SetBool(u"notifications/group_sounds"_q, on);
+			});
+			raw->addToggle(nullptr, u"Sounds in active conversations"_q, [] {
+				return LoadSoundPreferences().inChatSounds;
+			}, [](bool on) {
+				SetBool(u"notifications/in_chat_sounds"_q, on);
+			});
+			raw->addToggle(nullptr, u"Outgoing message sounds"_q, [] {
+				return LoadSoundPreferences().outgoingSound;
+			}, [](bool on) {
+				SetBool(u"notifications/outgoing_sound"_q, on);
+			});
+			raw->addToggle(nullptr, u"Voice interaction sounds"_q, [] {
+				const auto p = LoadSoundPreferences();
+				return p.voiceSendSound || p.voiceSeqSounds;
+			}, [](bool on) {
+				SetBool(u"notifications/voice_send_sound"_q, on);
+				SetBool(u"notifications/voice_seq_sounds"_q, on);
 			});
 			raw->addHeader(u"Sound volume"_q);
 			raw->addSlider({ 25, 50, 75, 100 }, [] { return NotificationVolume(); }, [](int vol) {
@@ -1648,42 +1675,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 	} break;
 	case Page::Chats: {
 		raw->addHeader(u"Themes"_q);
-		const auto themeTile = [=](Theme::Kind kind, const QString &label) {
-			// A mini Telegram-style chat preview in the theme's colors.
-			const auto colors = [kind] {
-				struct Colors { QColor bg, bg2, bar, in, out, line; };
-				switch (kind) {
-				case Theme::Kind::Day: return Colors{ QColor(0xd8, 0xe7, 0xd0), QColor(0xc4, 0xdc, 0xcf), QColor(0xff, 0xff, 0xff), QColor(0xff, 0xff, 0xff), QColor(0xef, 0xfd, 0xde), QColor(0x3a, 0x89, 0xd8) };
-				case Theme::Kind::Night: return Colors{ QColor(0x0f, 0x1b, 0x27), QColor(0x16, 0x29, 0x3a), QColor(0x17, 0x21, 0x2b), QColor(0x18, 0x25, 0x33), QColor(0x2b, 0x52, 0x78), QColor(0x6a, 0xb3, 0xf3) };
-				case Theme::Kind::WhatsAppDark: return Colors{ QColor(0x0b, 0x14, 0x1a), QColor(0x11, 0x1e, 0x26), QColor(0x20, 0x2c, 0x33), QColor(0x20, 0x2c, 0x33), QColor(0x00, 0x5c, 0x4b), QColor(0x06, 0xcf, 0x9c) };
-				case Theme::Kind::WhatsAppLight: return Colors{ QColor(0xef, 0xea, 0xe2), QColor(0xe3, 0xdc, 0xd2), QColor(0xf0, 0xf2, 0xf5), QColor(0xff, 0xff, 0xff), QColor(0xd9, 0xfd, 0xd3), QColor(0x00, 0xa8, 0x84) };
-				case Theme::Kind::Green: break;
-				}
-				return Colors{ QColor(0x0b, 0x19, 0x17), QColor(0x12, 0x28, 0x24), QColor(0x14, 0x22, 0x20), QColor(0x18, 0x28, 0x25), QColor(0x22, 0x6b, 0x5a), QColor(0x5f, 0xe3, 0xc0) };
-			}();
+		const auto themeTile = [=](Theme::Kind kind) {
 			return SettingsPage::Tile{
-				.label = label,
-				.paint = [=](QPainter &p, QRect r) {
-					auto grad = QLinearGradient(r.topLeft(), r.bottomRight());
-					grad.setColorAt(0., colors.bg);
-					grad.setColorAt(1., colors.bg2);
-					p.fillRect(r, grad);
-					auto hq = PainterHighQualityEnabler(p);
-					p.setPen(Qt::NoPen);
-					const auto w = r.width(), h = r.height();
-					p.fillRect(QRect(r.x(), r.y(), w, int(h * 0.17)), colors.bar);
-					p.setBrush(colors.in);
-					p.drawRoundedRect(QRectF(r.x() + w * 0.08, r.y() + h * 0.25, w * 0.64, h * 0.24), 7, 7);
-					p.setBrush(colors.out);
-					p.drawRoundedRect(QRectF(r.x() + w * 0.28, r.y() + h * 0.56, w * 0.64, h * 0.26), 7, 7);
-					p.setBrush(colors.line);
-					p.drawRoundedRect(QRectF(r.x() + w * 0.14, r.y() + h * 0.31, w * 0.34, h * 0.05), 2, 2);
-					auto bar = colors.line;
-					bar.setAlphaF(0.45);
-					p.setBrush(bar);
-					p.drawRoundedRect(QRectF(r.x() + w * 0.14, r.y() + h * 0.40, w * 0.46, h * 0.04), 2, 2);
-					p.drawRoundedRect(QRectF(r.x() + w * 0.35, r.y() + h * 0.63, w * 0.44, h * 0.045), 2, 2);
-					p.drawRoundedRect(QRectF(r.x() + w * 0.47, r.y() + h * 0.72, w * 0.32, h * 0.04), 2, 2);
+				.label = Theme::ThemeName(kind),
+				.paint = [kind](QPainter &p, QRect r) {
+					Theme::PaintThemePreview(p, r, kind);
 				},
 				.selected = [kind] { return Theme::Current() == kind; },
 				.choose = [=] {
@@ -1692,11 +1688,12 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			};
 		};
 		raw->addTiles({
-			themeTile(Theme::Kind::WhatsAppDark, u"Emerald Night"_q),
-			themeTile(Theme::Kind::WhatsAppLight, u"Emerald Day"_q),
-			themeTile(Theme::Kind::Green, u"Night Green"_q),
-			themeTile(Theme::Kind::Night, u"Night"_q),
-			themeTile(Theme::Kind::Day, u"Day"_q),
+			themeTile(Theme::Kind::WhatsAppLight),
+			themeTile(Theme::Kind::WhatsAppDark),
+			themeTile(Theme::Kind::Green),
+			themeTile(Theme::Kind::Day),
+			themeTile(Theme::Kind::OceanDusk),
+			themeTile(Theme::Kind::Night),
 		});
 		raw->addToggle(&st::menuIconNightMode, u"Night mode"_q, [] { return Theme::NightMode(); }, [=](bool night) {
 			QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
@@ -1705,27 +1702,30 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			SetBool(u"appearance/modern"_q, on);
 			Theme::RefreshAppearance();
 		});
+		raw->addDescription(u"Flat, rounder bubbles with a fine edge, and the chat floating in a rounded card."_q);
 		raw->addToggle(&st::menuIconSoundOn, u"Sticker sounds"_q, [] { return StickerSounds(); }, [](bool on) {
 			SetBool(u"stickers/sounds"_q, on);
 		});
 		raw->addDivider();
-		raw->addHeader(u"Chat list and main menu"_q);
-		raw->addToggle(&st::menuIconStatus, u"Status tab"_q, [] { return StatusTabShown(); }, [](bool on) {
+		raw->addHeader(u"Chat list"_q);
+		raw->addToggle(&st::menuIconStatus, u"Show Status tab"_q, [] { return StatusTabShown(); }, [](bool on) {
 			SetBool(u"dialogs/status_tab"_q, on);
 		});
+		raw->addDivider();
+		raw->addHeader(u"Main menu shortcuts"_q);
+		raw->addDescription(u"Choose which shortcuts appear in the main menu."_q);
 		for (const auto &[key, label, icon] : {
-			std::tuple{ u"new_group"_q, u"New Group in the menu"_q, &st::menuIconGroups },
-			std::tuple{ u"new_chat"_q, u"New Chat in the menu"_q, &st::menuIconNewChat },
-			std::tuple{ u"status"_q, u"Status in the menu"_q, &st::menuIconStatus },
-			std::tuple{ u"join"_q, u"Join Group by Link in the menu"_q, &st::menuIconLink },
-			std::tuple{ u"starred"_q, u"Starred Messages in the menu"_q, &st::menuIconStar },
-			std::tuple{ u"shortcuts"_q, u"Keyboard Shortcuts in the menu"_q, &st::menuIconShortcuts },
+			std::tuple{ u"new_chat"_q, u"New Chat"_q, &st::menuIconNewChat },
+			std::tuple{ u"new_group"_q, u"New Group"_q, &st::menuIconGroups },
+			std::tuple{ u"join"_q, u"Join Group by Link"_q, &st::menuIconLink },
+			std::tuple{ u"status"_q, u"Status"_q, &st::menuIconStatus },
+			std::tuple{ u"starred"_q, u"Starred Messages"_q, &st::menuIconStar },
+			std::tuple{ u"shortcuts"_q, u"Keyboard Shortcuts"_q, &st::menuIconShortcuts },
 		}) {
 			raw->addToggle(icon, label, [key] { return MainMenuItemShown(key); }, [key](bool on) {
 				SetBool(u"menu/show_"_q + key, on);
 			});
 		}
-		raw->addDescription(u"Flat, rounder bubbles with a fine edge, and the chat floating in a rounded card (from zapfastX)."_q);
 		raw->addDivider();
 		raw->addHeader(u"Chat background"_q);
 		const auto tile = [=](Background::Mode mode, const QString &label) {
@@ -1760,12 +1760,14 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		});
 		raw->addDivider();
 		raw->addHeader(u"Message layout"_q);
-		raw->addRadio(u"WhatsApp: yours on the right"_q, [] { return !MessagesOnLeft(); }, [] {
-			SetBool(u"chats/all_left"_q, false);
-		});
-		raw->addRadio(u"Telegram: all on the left, with photos"_q, [] { return MessagesOnLeft(); }, [] {
-			SetBool(u"chats/all_left"_q, true);
-		});
+		raw->addDescription(u"Choose how messages are arranged in chats."_q);
+		raw->addWidgets({
+			new Ui::Telezap::MessageLayoutCards(
+				raw,
+				[] { return MessagesOnLeft(); },
+				[](bool allLeft) { SetBool(u"chats/all_left"_q, allLeft); },
+				SettingsChanges()),
+		}, 396, st::settingsPadding.left());
 		raw->addDivider();
 		raw->addHeader(u"Messages"_q);
 		raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
@@ -1857,10 +1859,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				? u"%1 GB"_q.arg(bytes / double(int64_t(1) << 30), 0, 'f', 1)
 				: u"%1 MB"_q.arg(bytes / double(1 << 20), 0, 'f', 1);
 		};
-		raw->addRow(&st::menuIconDownload, u"Media on this computer"_q, [=] {
-			return size(_core->mediaUsage().second);
+		const auto cachedBytes = std::make_shared<int64_t>(_core->mediaUsage().second);
+		raw->addRow(&st::menuIconStorage, u"Media on this computer"_q, [cachedBytes, size] {
+			return size(*cachedBytes);
 		}, [] {});
-		raw->addRow(nullptr, u"Download folder"_q, [] {
+		raw->addRow(&st::menuIconShowInFolder, u"Download folder"_q, [] {
 			const auto dir = QDir::toNativeSeparators(DownloadPath());
 			const auto name = QFileInfo(dir).fileName();
 			return name.isEmpty() ? dir : name;
@@ -1881,6 +1884,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		});
 		raw->addButton(&st::menuIconDeleteAttention, u"Clear media cache"_q, [=] {
 			const auto [files, bytes] = _core->cleanMedia(0);
+			*cachedBytes = _core->mediaUsage().second;
 			ShowFeedbackToast(
 				this,
 				u"Removed %1 files (%2). They download again when opened."_q.arg(files).arg(size(bytes)),
@@ -1973,71 +1977,75 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 
 	} break;
 	case Page::SoundChoice: {
-		const auto pack = CurrentSoundPack();
-		const auto key = [&] {
-			if (pack != SoundPack::Telegram) {
-				switch (_soundTarget) {
-				case SoundTarget::CurrentChat: return u"notifications/wa_current_sound"_q;
-				case SoundTarget::Mention: return u"notifications/wa_mention_sound"_q;
-				case SoundTarget::Audio: return u"notifications/wa_audio_sound"_q;
-				case SoundTarget::Video: return u"notifications/wa_video_sound"_q;
-				case SoundTarget::CallRingtone: return u"notifications/wa_call_ringtone"_q;
-				default: return u"notifications/wa_message_sound"_q;
-				}
-			}
+		const auto category = [&] {
 			switch (_soundTarget) {
-			case SoundTarget::Mention: return u"notifications/mention_sound"_q;
-			case SoundTarget::Audio: return u"notifications/audio_sound"_q;
-			case SoundTarget::Video: return u"notifications/video_sound"_q;
-			default: return u"notifications/message_sound"_q;
+			case SoundTarget::IncomingCall: return SoundCategory::IncomingCall;
+			case SoundTarget::CallRingback: return SoundCategory::CallRingback;
+			case SoundTarget::CallBusy: return SoundCategory::CallBusy;
+			case SoundTarget::CallConnected: return SoundCategory::CallConnected;
+			case SoundTarget::CallEnded: return SoundCategory::CallEnded;
+			default: return SoundCategory::IncomingMessage;
+			}
+		}();
+		const auto key = [&] {
+			switch (_soundTarget) {
+			case SoundTarget::IncomingCall: return u"notifications/custom_call_incoming"_q;
+			case SoundTarget::CallRingback: return u"notifications/custom_call_ringback"_q;
+			case SoundTarget::CallBusy: return u"notifications/custom_call_busy"_q;
+			case SoundTarget::CallConnected: return u"notifications/custom_call_connected"_q;
+			case SoundTarget::CallEnded: return u"notifications/custom_call_ended"_q;
+			default: return u"notifications/custom_message_sound"_q;
 			}
 		}();
 		const auto current = [=] {
 			const auto prefs = LoadSoundPreferences();
-			if (prefs.pack != SoundPack::Telegram) {
-				switch (_soundTarget) {
-				case SoundTarget::CurrentChat: return prefs.waCurrentSound;
-				case SoundTarget::Mention: return prefs.waMentionSound;
-				case SoundTarget::Audio: return prefs.waAudioSound;
-				case SoundTarget::Video: return prefs.waVideoSound;
-				case SoundTarget::CallRingtone: return prefs.waCallRingtoneChoice;
-				default: return prefs.waBackgroundSound;
-				}
-			}
 			switch (_soundTarget) {
-			case SoundTarget::Mention: return prefs.telegramMentionSound;
-			case SoundTarget::Audio: return prefs.telegramAudioSound;
-			case SoundTarget::Video: return prefs.telegramVideoSound;
-			default: return prefs.telegramSound;
+			case SoundTarget::IncomingCall: return prefs.customCallIncoming;
+			case SoundTarget::CallRingback: return prefs.customCallRingback;
+			case SoundTarget::CallBusy: return prefs.customCallBusy;
+			case SoundTarget::CallConnected: return prefs.customCallConnected;
+			case SoundTarget::CallEnded: return prefs.customCallEnded;
+			default: return prefs.customMessageSound;
 			}
 		};
 		const auto choose = [=](const QString &value) {
 			auto settings = Settings();
 			settings.setValue(key, value);
-			// Heard at once, as in ZapFast.
+			Changes().fire({});
 			PlaySound(value, true);
 		};
 		const auto header = [&] {
 			switch (_soundTarget) {
-			case SoundTarget::CurrentChat: return u"For messages in the active conversation"_q;
-			case SoundTarget::Mention: return u"For mentions and replies to you"_q;
-			case SoundTarget::Audio: return u"For audio and voice messages"_q;
-			case SoundTarget::Video: return u"For video messages"_q;
-			case SoundTarget::CallRingtone: return u"For incoming calls"_q;
-			default: return u"For new messages"_q;
+			case SoundTarget::IncomingCall: return u"For incoming calls"_q;
+			case SoundTarget::CallRingback: return u"For outgoing ringback"_q;
+			case SoundTarget::CallBusy: return u"For busy tone"_q;
+			case SoundTarget::CallConnected: return u"For call connected"_q;
+			case SoundTarget::CallEnded: return u"For call ended"_q;
+			default: return u"For incoming messages"_q;
 			}
 		}();
 		raw->addHeader(header);
-		const auto presets = AvailableSoundPresets(pack);
+		const auto presets = AvailableSoundPresets(category);
 		for (const auto &value : presets) {
 			raw->addRadio(SoundName(value), [=] { return current() == value; }, [=] { choose(value); });
 		}
 		const auto custom = [=] {
 			const auto value = current();
-			return !presets.contains(value);
+			return !presets.contains(value) && (!_allSoundsExpanded || !AllBuiltInSoundPresets().contains(value));
 		};
 		if (custom()) {
 			raw->addRadio(SoundName(current()), custom, [=] { PlaySound(current(), true); });
+		}
+		raw->addRow(nullptr, _allSoundsExpanded ? u"Hide all sounds"_q : u"All sounds"_q, nullptr, [=] {
+			_allSoundsExpanded = !_allSoundsExpanded;
+			rebuild();
+		});
+		if (_allSoundsExpanded) {
+			for (const auto &value : AllBuiltInSoundPresets()) {
+				if (!presets.contains(value)) {
+					raw->addRadio(SoundName(value), [=] { return current() == value; }, [=] { choose(value); });
+				}
+			}
 		}
 		raw->addButton(&st::settingsIconChooseSound, u"Choose from File"_q, [=] {
 			const auto path = QFileDialog::getOpenFileName(
@@ -2149,6 +2157,17 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			});
 			raw->addDescription(u"Off: closing the window quits Whatagram."_q);
 		}
+		raw->addDivider();
+		raw->addHeader(u"Window appearance"_q);
+		raw->addRadio(u"Integrated title bar"_q, [] { return !NativeWindowFrame(); }, [=] {
+			SetBool(u"advanced/native_window_frame"_q, false);
+			rebuild();
+		});
+		raw->addRadio(u"Native Windows title bar"_q, [] { return NativeWindowFrame(); }, [=] {
+			SetBool(u"advanced/native_window_frame"_q, true);
+			rebuild();
+		});
+		raw->addDescription(u"Integrated mode blends the title bar with your theme while preserving Windows Snap and resize controls."_q);
 		raw->addDivider();
 		raw->addHeader(u"Performance"_q);
 		raw->addRow(&st::menuIconPowerUsage, u"Battery and animations"_q, nullptr, [=] {
@@ -2267,11 +2286,13 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 int SettingsBox::panelHeight() const {
 	const auto searchH = (_page == Page::Main) ? kSearchBarHeight : 0;
 	const auto content = _content ? _content->height() : 0;
-	return std::min(st::forwardTitleHeight + searchH + content + st::forwardRadius, height() - 2 * st::forwardMargin);
+	return std::max(
+		std::min(st::forwardTitleHeight + searchH + content + st::forwardRadius, height() - 2 * st::forwardMargin),
+		st::forwardTitleHeight);
 }
 
 QRect SettingsBox::panelRect() const {
-	const auto w = std::min(st::settingsWidth, width() - 2 * st::forwardMargin);
+	const auto w = std::max(std::min(st::settingsWidth, width() - 2 * st::forwardMargin), 0);
 	const auto h = _slide.animating()
 		? int(std::round(_heightFrom + (_heightTo - _heightFrom) * _slide.value(1.)))
 		: panelHeight();
@@ -2401,12 +2422,12 @@ SettingsBox::Page SettingsBox::parentPage() const {
 QString SettingsBox::pageTitle() const {
 	if (_page == Page::SoundChoice) {
 		switch (_soundTarget) {
-		case SoundTarget::CurrentChat: return u"In-Chat Sound"_q;
-		case SoundTarget::Mention: return u"Mention Sound"_q;
-		case SoundTarget::Audio: return u"Audio & Voice Sound"_q;
-		case SoundTarget::Video: return u"Video Sound"_q;
-		case SoundTarget::CallRingtone: return u"Call Ringtone"_q;
-		default: return u"Message Sound"_q;
+		case SoundTarget::IncomingCall: return u"Incoming Call"_q;
+		case SoundTarget::CallRingback: return u"Call Ringback"_q;
+		case SoundTarget::CallBusy: return u"Call Busy"_q;
+		case SoundTarget::CallConnected: return u"Call Connected"_q;
+		case SoundTarget::CallEnded: return u"Call Ended"_q;
+		default: return u"Incoming Message"_q;
 		}
 	} else if (_page != Page::PrivacyChoice) {
 		return PageTitle(_page);

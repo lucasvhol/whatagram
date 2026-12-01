@@ -4,11 +4,11 @@
 # it needs), a portable zip, and the Windows installer (Inno Setup 6 with
 # per-user / admin selection, or WiX Toolset v3 MSI fallback).
 #
-#   pwsh installer/build-installer.ps1 [-Version 1.3.0]
+#   pwsh installer/build-installer.ps1 [-Build out\build\app\RelWithDebInfo]
 
 param(
-    [string]$Version = "1.3.0",
-    [string]$Build = "out\extras-build"
+    [string]$Version,
+    [string]$Build = "out\build\app\RelWithDebInfo"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -36,18 +36,58 @@ function Find-Wix([string]$tool) {
     throw "Neither Inno Setup 6 (ISCC.exe) nor WiX Toolset v3 ($tool.exe) was found."
 }
 
-# The release folder: everything the build deployed, without debug files.
-$dist = Join-Path $root "dist\Whatagram-$Version"
-if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+$buildDir = (Resolve-Path -LiteralPath $Build).Path
+$exe = Get-Item -LiteralPath (Join-Path $buildDir "Whatagram.exe")
+$versionInfo = $exe.VersionInfo
+$builtVersion = "$($versionInfo.ProductMajorPart).$($versionInfo.ProductMinorPart).$($versionInfo.ProductBuildPart)"
+if ($versionInfo.ProductName -ne "Whatagram" -or $builtVersion -eq "0.0.0") {
+    throw "Whatagram.exe is missing its product metadata."
+}
+if ($Version -and $Version -ne $builtVersion) {
+    throw "Requested version $Version does not match Whatagram.exe ($builtVersion)."
+}
+$Version = $builtVersion
+$plugins = @("generic", "iconengines", "imageformats", "multimedia",
+    "networkinformation", "platforms", "styles", "tls")
+foreach ($file in @("Qt6Core.dll", "platforms\qwindows.dll", "imageformats\qico.dll")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $buildDir $file) -PathType Leaf)) {
+        throw "Missing deployed runtime file: $file"
+    }
+}
+
+# Copy the deployed runtime and the public notices. Build and test artifacts
+# can share the build directory but are outside this package's file list.
+$distRoot = (New-Item -ItemType Directory -Force (Join-Path $root "dist")).FullName
+if ($distRoot -ne (Join-Path $root "dist") -or
+    (Get-Item -LiteralPath $distRoot).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+    throw "The distribution directory must be local to the checkout."
+}
+$dist = Join-Path $distRoot "Whatagram-$Version"
+if (Test-Path -LiteralPath $dist) {
+    $existing = Get-Item -LiteralPath $dist -Force
+    if ($existing.FullName -ne $dist -or $existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected distribution path: $dist"
+    }
+    Remove-Item -LiteralPath $dist -Recurse -Force
+}
 New-Item -ItemType Directory -Force $dist | Out-Null
-Get-ChildItem $Build | Where-Object { $_.Extension -notin ".pdb", ".ilk", ".exp", ".lib" } |
-    ForEach-Object { Copy-Item $_.FullName -Destination $dist -Recurse }
+Copy-Item -LiteralPath $exe.FullName -Destination $dist
+Get-ChildItem -LiteralPath $buildDir -File -Filter "*.dll" |
+    Where-Object { $_.Name -ne "Qt6Test.dll" } |
+    ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $dist }
+foreach ($plugin in $plugins) {
+    $from = Join-Path $buildDir $plugin
+    if (Test-Path -LiteralPath $from -PathType Container) {
+        $to = (New-Item -ItemType Directory (Join-Path $dist $plugin)).FullName
+        Get-ChildItem -LiteralPath $from -File -Filter "*.dll" |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $to }
+    }
+}
 Copy-Item LICENSE (Join-Path $dist "LICENSE.txt")
 Copy-Item docs\THIRD_PARTY.md (Join-Path $dist "THIRD_PARTY.md")
 
 $zip = Join-Path $root "dist\Whatagram-$Version-x64.zip"
-if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path $dist -DestinationPath $zip -CompressionLevel Optimal
+Compress-Archive -LiteralPath $dist -DestinationPath $zip -CompressionLevel Optimal -Force
 
 $iscc = Find-Iscc
 if ($iscc) {

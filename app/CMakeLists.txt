@@ -3,8 +3,10 @@ add_executable(Telezap WIN32)
 init_target(Telezap)
 # The product is Whatagram (the target keeps its old name in the build).
 set_target_properties(Telezap PROPERTIES OUTPUT_NAME Whatagram)
+target_compile_definitions(Telezap PRIVATE WHATAGRAM_VERSION="${PROJECT_VERSION}")
 if (WIN32)
-    target_sources(Telezap PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/whatagram.rc")
+    configure_file(Resources/whatagram.rc.in whatagram.rc @ONLY)
+    target_sources(Telezap PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/whatagram.rc")
 endif()
 
 get_filename_component(src_loc SourceFiles REALPATH)
@@ -151,7 +153,6 @@ PRIVATE
     Qt6::CorePrivate
 )
 
-# tdesktop's night theme colors (vendored, see Resources/PROVENANCE.md).
 qt_add_resources(Telezap "telezap_app_icon"
     PREFIX "/app"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
@@ -164,31 +165,48 @@ qt_add_resources(Telezap "telezap_themes"
     FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
 )
 
-# tdesktop's new-message sound (vendored, see Resources/PROVENANCE.md).
+qt_add_resources(Telezap "telezap_images"
+    PREFIX "/images"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/images"
+    FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/images/message-layout-telegram.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/images/message-layout-whatsapp.png"
+)
+
+# Legacy sounds retained for backward compatibility (Pidgin migration).
 qt_add_resources(Telezap "telezap_sounds"
     PREFIX "/sounds"
     BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds"
-    FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/msg_incoming.mp3"
+    FILES
         "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_receive.wav"
         "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_alert.wav"
 )
 
+set(_telezap_pack_sounds
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/telegram/message_incoming.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/telegram/call_incoming.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/telegram/call_ringback.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/telegram/call_busy.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/telegram/call_connected.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/telegram/call_ended.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-day/message_incoming.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-day/call_incoming.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-day/call_ringback.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-day/call_busy.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-day/call_connected.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-day/call_ended.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-night/message_incoming.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-night/call_incoming.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-night/call_ringback.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-night/call_busy.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-night/call_connected.wav"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-night/call_ended.wav"
+)
+
 qt_add_resources(Telezap "telezap_user_sounds"
     PREFIX "/sounds"
-    BASE "${CMAKE_SOURCE_DIR}/sounds"
-    FILES "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_busy.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_connect.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_end.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_incoming.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_call_outgoing.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_allowed.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_connect.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_end.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_recording_start.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_group_call_start.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/telegram/Telegram_Resources_sounds_msg_incoming.mp3"
-        "${CMAKE_SOURCE_DIR}/sounds/whatsapp/Whatsapp_Resources_sounds_call_incoming.ogg"
-        "${CMAKE_SOURCE_DIR}/sounds/whatsapp/Whatsapp_Resources_sounds_msg_incoming.ogg"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds"
+    FILES ${_telezap_pack_sounds}
 )
 
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)
@@ -239,6 +257,18 @@ add_executable(TelezapSoundTests
     SourceFiles/window/sound.cpp
     SourceFiles/window/sound.h
     Tests/sound_tests.cpp
+)
+qt_add_resources(TelezapSoundTests "telezap_test_sounds"
+    PREFIX "/sounds"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds"
+    FILES ${_telezap_pack_sounds}
+)
+qt_add_resources(TelezapSoundTests "telezap_test_legacy_sounds"
+    PREFIX "/sounds"
+    BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds"
+    FILES
+        "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_receive.wav"
+        "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_alert.wav"
 )
 init_target(TelezapSoundTests)
 set_target_properties(TelezapSoundTests PROPERTIES AUTOMOC ON)

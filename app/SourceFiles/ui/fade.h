@@ -10,6 +10,10 @@ class QWidget;
 
 namespace Ui::Telezap {
 
+// Keeps an overlay widget locked to its parent's rect across resize, maximize,
+// restore, and DPI changes. Called automatically by FadeInLayer().
+void BindOverlayGeometry(not_null<QWidget*> layer);
+
 // Call right after showing a box (an overlay over the main window).
 void FadeInLayer(not_null<QWidget*> layer);
 

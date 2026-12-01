@@ -42,14 +42,29 @@ QString ValueName(const QString &value) {
 
 } // namespace
 
+void ConfirmLogout(QWidget *parent, not_null<Bridge::Core*> core) {
+	Ui::CreateChild<ConfirmBox>(
+		parent,
+		u"Log out"_q,
+		u"Log out of WhatsApp on this computer? Your chats stay on your phone; everything Whatagram stored here is deleted and you will need to link it again."_q,
+		u"Log out"_q,
+		[=] {
+			core->logout();
+			ShowFeedbackToast(parent, u"Logging out…"_q, FeedbackCategory::Connection);
+			QTimer::singleShot(2500, qApp, [] {
+				QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q });
+				QCoreApplication::quit();
+			});
+		});
+}
+
 // ---- ProfileBox
 
 ProfileBox::ProfileBox(QWidget *parent, not_null<Bridge::Core*> core)
 : LayerPanel(parent, u"My Profile"_q)
 , _core(core)
-, _nameField(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Your name"_q))
-, _aboutField(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"About"_q))
-, _logout(this, rpl::single(u"Log out"_q), st::attentionBoxButton)
+, _nameField(this, st::defaultInputField, Ui::InputField::Mode::SingleLine, rpl::single(u"Your name"_q))
+, _aboutField(this, st::defaultInputField, Ui::InputField::Mode::SingleLine, rpl::single(u"Bio"_q))
 , _save(this, rpl::single(u"Save"_q), st::defaultBoxButton)
 , _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
 	setMouseTracking(true);
@@ -59,7 +74,6 @@ ProfileBox::ProfileBox(QWidget *parent, not_null<Bridge::Core*> core)
 		const auto first = !_loaded;
 		_loaded = true;
 		_jid = profile.jid;
-		// Keep what is being typed; fill what is untouched.
 		if (first || _nameField->getLastText() == _name) {
 			_nameField->setText(profile.name);
 		}
@@ -80,8 +94,19 @@ ProfileBox::ProfileBox(QWidget *parent, not_null<Bridge::Core*> core)
 	_nameField->changes() | rpl::on_next([=] { update(); }, lifetime());
 	_aboutField->changes() | rpl::on_next([=] { update(); }, lifetime());
 	_save->setClickedCallback([=] { save(); });
-	_cancel->setClickedCallback([=] { close(); });
-	_logout->setClickedCallback([=] { confirmLogout(); });
+	_cancel->setClickedCallback([=] {
+		if (hasUnsavedChanges()) {
+			const auto parent = parentWidget();
+			Ui::CreateChild<ConfirmBox>(
+				parent,
+				u"Discard changes?"_q,
+				u"You have unsaved changes to your profile. Discard them?"_q,
+				u"Discard"_q,
+				[=] { close(); });
+			return;
+		}
+		close();
+	});
 	_core->fetchProfile();
 	relayout();
 	show();
@@ -104,21 +129,20 @@ int ProfileBox::layoutContent(int left, int top, int width) {
 	_photoTop = y;
 	y += kPhotoSize + 10 + st::infoNameFont->height + 4 + st::normalFont->height + 16;
 	_dividerTop = y;
-	y += st::infoDividerHeight + 14;
+	y += st::infoDividerHeight + 16;
 	_nameLabelTop = y;
-	y += st::semiboldFont->height + 6;
+	y += st::semiboldFont->height + 4;
 	_nameField->resizeToWidth(width);
 	_nameField->moveToLeft(left, y);
-	y += _nameField->height() + 14;
+	y += _nameField->height() + 6 + st::normalFont->height + 14;
 	_aboutLabelTop = y;
-	y += st::semiboldFont->height + 6;
+	y += st::semiboldFont->height + 4;
 	_aboutField->resizeToWidth(width);
 	_aboutField->moveToLeft(left, y);
-	y += _aboutField->height() + 8 + st::normalFont->height + 18;
+	y += _aboutField->height() + 6 + st::normalFont->height + 18;
 	const auto right = left + width + st::forwardPadding.right();
 	_save->moveToLeft(right - 10 - _save->width(), y);
 	_cancel->moveToLeft(_save->x() - _cancel->width(), y);
-	_logout->moveToLeft(left - st::forwardPadding.left() + 10, y);
 	y += _save->height() + 10;
 	return y - top;
 }
@@ -179,7 +203,12 @@ void ProfileBox::paintContent(QPainter &p, QRect panel) {
 		QRect(panel.x(), photo.bottom() + 10 + st::infoNameFont->height + 4, panel.width(), st::normalFont->height),
 		Qt::AlignHCenter | Qt::AlignTop,
 		phone);
-	p.fillRect(panel.x(), _dividerTop, panel.width(), st::infoDividerHeight, st::boxDividerBg);
+	p.fillRect(
+		panel.x() + st::forwardPadding.left(),
+		_dividerTop + st::infoDividerHeight / 2,
+		std::max(panel.width() - st::forwardPadding.left() - st::forwardPadding.right(), 0),
+		st::lineWidth,
+		st::menuSeparatorFg);
 
 	const auto fieldLeft = panel.x() + st::forwardPadding.left();
 	const auto fieldRight = panel.right() + 1 - st::forwardPadding.right();
@@ -196,8 +225,12 @@ void ProfileBox::paintContent(QPainter &p, QRect panel) {
 	p.drawText(fieldRight - st::normalFont->width(aboutCount), _aboutLabelTop + st::normalFont->ascent, aboutCount);
 	p.drawText(
 		fieldLeft,
-		_aboutField->y() + _aboutField->height() + 8 + st::normalFont->ascent,
-		u"Any details such as age, occupation or city."_q);
+		_nameField->y() + _nameField->height() + 6 + st::normalFont->ascent,
+		u"Your display name on WhatsApp."_q);
+	p.drawText(
+		fieldLeft,
+		_aboutField->y() + _aboutField->height() + 6 + st::normalFont->ascent,
+		u"Write a few words about yourself."_q);
 }
 
 void ProfileBox::mouseMoveEvent(QMouseEvent *e) {
@@ -245,6 +278,14 @@ void ProfileBox::mousePressEvent(QMouseEvent *e) {
 	_menu->popup(QCursor::pos());
 }
 
+bool ProfileBox::hasUnsavedChanges() const {
+	if (!_loaded) {
+		return false;
+	}
+	return _nameField->getLastText().trimmed() != _name
+		|| _aboutField->getLastText().trimmed() != _about;
+}
+
 void ProfileBox::save() {
 	const auto name = _nameField->getLastText().trimmed();
 	const auto about = _aboutField->getLastText().trimmed();
@@ -258,27 +299,6 @@ void ProfileBox::save() {
 	if (_loaded && about != _about) {
 		_core->setAbout(about);
 	}
-	close();
-}
-
-void ProfileBox::confirmLogout() {
-	const auto parent = parentWidget();
-	const auto core = _core;
-	Ui::CreateChild<ConfirmBox>(
-		parent,
-		u"Log out"_q,
-		u"Log out of WhatsApp on this computer? Your chats stay on your phone; everything Whatagram stored here is deleted and you will need to link it again."_q,
-		u"Log out"_q,
-		[=] {
-			core->logout();
-			// The data is wiped by the next start, which then shows a new
-			// QR code. Give the unlink request a moment to go out.
-			ShowFeedbackToast(parent, u"Logging out…"_q, FeedbackCategory::Connection);
-			QTimer::singleShot(2500, qApp, [] {
-				QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q });
-				QCoreApplication::quit();
-			});
-		});
 	close();
 }
 

@@ -13,6 +13,8 @@ class PopupMenu;
 
 namespace Window {
 
+void ConfirmLogout(QWidget *parent, not_null<Bridge::Core*> core);
+
 class ProfileBox final : public LayerPanel {
 public:
 	ProfileBox(QWidget *parent, not_null<Bridge::Core*> core);
@@ -27,8 +29,8 @@ private:
 	int layoutContent(int left, int top, int width) override;
 	void paintContent(QPainter &p, QRect panel) override;
 	[[nodiscard]] QRect photoRect() const;
+	[[nodiscard]] bool hasUnsavedChanges() const;
 	void save();
-	void confirmLogout();
 
 	const not_null<Bridge::Core*> _core;
 	QString _jid;
@@ -38,7 +40,6 @@ private:
 	bool _photoOver = false;
 	object_ptr<Ui::InputField> _nameField;
 	object_ptr<Ui::InputField> _aboutField;
-	object_ptr<Ui::RoundButton> _logout;
 	object_ptr<Ui::RoundButton> _save;
 	object_ptr<Ui::RoundButton> _cancel;
 	base::unique_qptr<Ui::PopupMenu> _menu;

@@ -12,14 +12,18 @@
 namespace Window {
 namespace {
 
+const QIcon &BaseIcon() {
+	static const auto icon = QIcon(u":/app/whatagram.ico"_q);
+	return icon;
+}
+
 QPixmap Paint(int size, int unread, bool muted = false) {
 	auto pixmap = QPixmap(size, size);
 	pixmap.fill(Qt::transparent);
 	auto p = QPainter(&pixmap);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
-	static const auto baseIcon = QIcon(u":/app/whatagram.ico"_q);
-	const auto base = baseIcon.pixmap(size, size);
+	const auto base = BaseIcon().pixmap(size, size);
 	if (!base.isNull()) {
 		p.drawPixmap(0, 0, size, size, base);
 	} else {
@@ -52,6 +56,9 @@ QPixmap Paint(int size, int unread, bool muted = false) {
 } // namespace
 
 QIcon AppIcon(int unread, bool muted) {
+	if (unread <= 0 && !BaseIcon().availableSizes().isEmpty()) {
+		return BaseIcon();
+	}
 	auto icon = QIcon();
 	for (const auto size : { 16, 20, 24, 32, 48, 64, 256 }) {
 		icon.addPixmap(Paint(size, unread, muted));

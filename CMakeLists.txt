@@ -15,7 +15,7 @@ set(VCPKG_TARGET_TRIPLET "x64-windows-static-md" CACHE STRING "")
 
 project(Telezap
     LANGUAGES C CXX
-    VERSION 0.0.1
+    VERSION 1.4.0
     DESCRIPTION "Native WhatsApp desktop client"
 )
 
@@ -74,6 +74,25 @@ foreach (tool codegen_emoji codegen_lang codegen_style)
     add_dependencies(${tool} ${tool}_qt_runtime)
 endforeach()
 add_subdirectory(third_party/lib_ui)
+
+# Build the composer line-height fix against the pinned lib_ui revision
+# without modifying the submodule checkout.
+find_package(Git REQUIRED)
+set(_lib_ui_input_field "${submodules_loc}/lib_ui/ui/widgets/fields/input_field.cpp")
+set(_input_field_patch "${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/lib_ui-input-field-line-height.patch")
+set(_patched_lib_ui "${CMAKE_CURRENT_BINARY_DIR}/patched_lib_ui")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_input_field_patch}")
+configure_file("${_lib_ui_input_field}" "${_patched_lib_ui}/input_field.cpp" COPYONLY)
+execute_process(
+    COMMAND "${GIT_EXECUTABLE}" apply --no-index -p4 "${_input_field_patch}"
+    WORKING_DIRECTORY "${_patched_lib_ui}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+get_target_property(_lib_ui_sources lib_ui SOURCES)
+list(REMOVE_ITEM _lib_ui_sources "${_lib_ui_input_field}")
+set_property(TARGET lib_ui PROPERTY SOURCES "${_lib_ui_sources}")
+target_sources(lib_ui PRIVATE "${_patched_lib_ui}/input_field.cpp")
+
 add_subdirectory(third_party/lib_qr)
 
 # ---- Rust core (tz-ffi static library) via Corrosion.
@@ -102,5 +121,3 @@ endif()
 
 enable_testing()
 add_subdirectory(app)
-add_subdirectory(experiments/e1_lib_ui)
-add_subdirectory(experiments/e3_bridge)

@@ -163,7 +163,11 @@ bool HasImage() {
 
 void PaintPreview(QPainter &p, QRect rect, Mode mode) {
 	if (mode == Mode::Plain) {
-		p.fillRect(rect, st::historyBg);
+		if (const auto plain = Theme::ChatBackground()) {
+			p.fillRect(rect, *plain);
+		} else {
+			p.fillRect(rect, st::historyBg);
+		}
 		return;
 	}
 	if (mode == Mode::Image) {
@@ -212,7 +216,11 @@ void PaintPreview(QPainter &p, QRect rect, Mode mode) {
 void Paint(QPainter &p, QRect viewport, QRect clip) {
 	const auto mode = CurrentMode();
 	if (mode == Mode::Plain) {
-		p.fillRect(clip, st::historyBg);
+		if (const auto plain = Theme::ChatBackground()) {
+			p.fillRect(clip, *plain);
+		} else {
+			p.fillRect(clip, st::historyBg);
+		}
 		return;
 	}
 	const auto ratio = p.device() ? p.device()->devicePixelRatioF() : 1.;

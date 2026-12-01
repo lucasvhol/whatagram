@@ -2,9 +2,7 @@
 //
 // Country-specific ringback table and busy/call-waiting/reconnect/poor-connection
 // tone synthesis adapted from whatSnap (MIT, commit 2b2d3bc3f78c66a9e0b4a0bb3bc433816bde436e,
-// src/audio/ringback.rs). Clean-room synthesized presets are used for WhatsApp-style
-// pack defaults because redistribution rights for proprietary WhatsApp .ogg assets
-// in whatSnap/sounds could not be established (see third_party/Resources/PROVENANCE.md).
+// src/audio/ringback.rs). See docs/THIRD_PARTY.md for sound attribution.
 #include "window/sound.h"
 
 #include "core/application.h"
@@ -456,68 +454,138 @@ bool IsSilentChoice(const QString &choice) {
 
 SoundPack CurrentSoundPack() {
 	const auto raw = Settings().value(u"notifications/sound_pack"_q, u"telegram"_q).toString().toLower();
-	if (raw == u"whatsapp"_q) return SoundPack::WhatsApp;
+	// Deterministic migration: legacy "whatsapp" or "whatagram" packs migrate to Whatagram Day.
+	if (raw == u"whatagram-day"_q || raw == u"whatsapp"_q || raw == u"whatagram"_q) {
+		return SoundPack::WhatagramDay;
+	}
+	if (raw == u"whatagram-night"_q) return SoundPack::WhatagramNight;
 	if (raw == u"custom"_q) return SoundPack::Custom;
 	return SoundPack::Telegram;
 }
 
 void SetCurrentSoundPack(SoundPack pack) {
 	auto settings = Settings();
-	const auto value = (pack == SoundPack::WhatsApp)
-		? u"whatsapp"_q
+	const auto value = (pack == SoundPack::WhatagramDay)
+		? u"whatagram-day"_q
+		: (pack == SoundPack::WhatagramNight)
+		? u"whatagram-night"_q
 		: (pack == SoundPack::Custom)
 		? u"custom"_q
 		: u"telegram"_q;
 	settings.setValue(u"notifications/sound_pack"_q, value);
 }
 
+QString PackSoundChoice(SoundPack pack, SoundCategory category) {
+	const auto prefix = [&] {
+		switch (pack) {
+		case SoundPack::Telegram: return u"tg-"_q;
+		case SoundPack::WhatagramDay: return u"wg-day-"_q;
+		case SoundPack::WhatagramNight: return u"wg-night-"_q;
+		case SoundPack::Custom: return u"tg-"_q;
+		}
+		return u"tg-"_q;
+	}();
+	switch (category) {
+	case SoundCategory::IncomingMessage: return prefix + u"message"_q;
+	case SoundCategory::IncomingCall: return prefix + u"call-incoming"_q;
+	case SoundCategory::CallRingback: return prefix + u"call-ringback"_q;
+	case SoundCategory::CallBusy: return prefix + u"call-busy"_q;
+	case SoundCategory::CallConnected: return prefix + u"call-connected"_q;
+	case SoundCategory::CallEnded: return prefix + u"call-ended"_q;
+	}
+	return {};
+}
+
+namespace {
+
+QString MigrateLegacyChoice(const QString &choice) {
+	if (choice == u"telegram"_q) return u"tg-message"_q;
+	if (choice == u"wa-msg-incoming"_q || choice == u"whatsapp"_q || choice == u"synth-bg"_q
+		|| choice == u"wa-message"_q || choice == u"wg-message"_q) {
+		return u"wg-day-message"_q;
+	}
+	if (choice == u"tg-call-outgoing"_q) return u"tg-call-ringback"_q;
+	if (choice == u"tg-call-connect"_q) return u"tg-call-connected"_q;
+	if (choice == u"tg-call-end"_q) return u"tg-call-ended"_q;
+	if (choice == u"synth-ringtone"_q || choice == u"call-ringtone-tg"_q
+		|| choice == u"wa-call-incoming"_q || choice == u"wg-call-incoming"_q) {
+		return u"wg-day-call-incoming"_q;
+	}
+	if (choice == u"wa-call-ringback"_q || choice == u"wg-call-ringback"_q) return u"wg-day-call-ringback"_q;
+	if (choice == u"wa-call-busy"_q || choice == u"wg-call-busy"_q) return u"wg-day-call-busy"_q;
+	if (choice == u"wa-call-connected"_q || choice == u"wg-call-connected"_q) return u"wg-day-call-connected"_q;
+	if (choice == u"synth-hangup"_q || choice == u"wa-call-ended"_q || choice == u"wg-call-ended"_q) {
+		return u"wg-day-call-ended"_q;
+	}
+	return choice;
+}
+
+bool OptionalPref(const QSettings &s, const QString &newKey, const QString &legacyKey) {
+	if (s.contains(newKey)) {
+		return s.value(newKey, false).toBool();
+	}
+	if (s.contains(legacyKey)) {
+		return s.value(legacyKey, false).toBool();
+	}
+	return false;
+}
+
+QString CustomChoice(
+		const QSettings &s,
+		const QString &newKey,
+		const QString &legacyKey,
+		const QString &fallback) {
+	if (s.contains(newKey)) {
+		return MigrateLegacyChoice(s.value(newKey, fallback).toString());
+	}
+	if (s.contains(legacyKey)) {
+		return MigrateLegacyChoice(s.value(legacyKey, fallback).toString());
+	}
+	return fallback;
+}
+
+} // namespace
+
 SoundPreferences LoadSoundPreferences() {
 	const auto s = Settings();
 	SoundPreferences prefs;
 	prefs.pack = CurrentSoundPack();
-	prefs.notificationsPaused = s.value(u"notifications/paused"_q, false).toBool();
+
+	// Check timed pause expiration.
+	const auto paused = s.value(u"notifications/paused"_q, false).toBool();
+	const auto pauseUntil = s.value(u"notifications/paused_until"_q, 0).toLongLong();
+	if (paused && pauseUntil > 0 && QDateTime::currentSecsSinceEpoch() >= pauseUntil) {
+		auto mutableSettings = Settings();
+		mutableSettings.setValue(u"notifications/paused"_q, false);
+		mutableSettings.remove(u"notifications/paused_until"_q);
+		prefs.notificationsPaused = false;
+	} else {
+		prefs.notificationsPaused = paused;
+	}
+
 	prefs.globalSoundEnabled = s.value(u"notifications/sound"_q, true).toBool();
 	prefs.groupSounds = s.value(u"notifications/group_sounds"_q, true).toBool();
 
-	prefs.telegramSound = s.value(u"notifications/message_sound"_q, u"telegram"_q).toString();
-	prefs.telegramMentionSound = s.value(u"notifications/mention_sound"_q, u"pidgin-alert"_q).toString();
-	prefs.telegramAudioSound = s.value(u"notifications/audio_sound"_q, u"telegram"_q).toString();
-	prefs.telegramVideoSound = s.value(u"notifications/video_sound"_q, u"telegram"_q).toString();
+	// Pack-independent optional interaction preferences (off by default).
+	prefs.inChatSounds = OptionalPref(s, u"notifications/in_chat_sounds"_q, u"notifications/wa_in_chat"_q);
+	prefs.outgoingSound = OptionalPref(s, u"notifications/outgoing_sound"_q, u"notifications/wa_outgoing"_q);
+	prefs.voiceSendSound = OptionalPref(s, u"notifications/voice_send_sound"_q, u"notifications/wa_voice_send"_q);
+	prefs.voiceSeqSounds = OptionalPref(s, u"notifications/voice_seq_sounds"_q, u"notifications/wa_voice_seq"_q);
 
-	if (prefs.pack == SoundPack::WhatsApp) {
-		// Fixed WhatsApp pack: exclusive WhatsApp sounds where unique, Telegram/synth for the rest.
-		prefs.waBackgroundSound = u"wa-msg-incoming"_q;
-		prefs.waCurrentSound = u"synth-current"_q;
-		prefs.waMentionSound = u"wa-msg-incoming"_q;
-		prefs.waAudioSound = u"wa-msg-incoming"_q;
-		prefs.waVideoSound = u"wa-msg-incoming"_q;
-		prefs.waInChatSounds = true;
-		prefs.waOutgoingSound = true;
-		prefs.waVoiceSendSound = true;
-		prefs.waVoiceSeqSounds = true;
-		prefs.waOutgoingChoice = u"synth-sent"_q;
-		prefs.waVoiceSendChoice = u"synth-voice-send"_q;
-		prefs.waVoiceSeqNextChoice = u"synth-voice-next"_q;
-		prefs.waVoiceSeqEndChoice = u"synth-voice-end"_q;
-		prefs.waCallRingtoneChoice = u"wa-call-incoming"_q;
-		prefs.waCallHangupChoice = u"tg-call-end"_q;
-	} else {
-		prefs.waBackgroundSound = s.value(u"notifications/wa_message_sound"_q, u"wa-msg-incoming"_q).toString();
-		prefs.waCurrentSound = s.value(u"notifications/wa_current_sound"_q, u"synth-current"_q).toString();
-		prefs.waMentionSound = s.value(u"notifications/wa_mention_sound"_q, u"wa-msg-incoming"_q).toString();
-		prefs.waAudioSound = s.value(u"notifications/wa_audio_sound"_q, u"wa-msg-incoming"_q).toString();
-		prefs.waVideoSound = s.value(u"notifications/wa_video_sound"_q, u"wa-msg-incoming"_q).toString();
-		prefs.waInChatSounds = s.value(u"notifications/wa_in_chat"_q, true).toBool();
-		prefs.waOutgoingSound = s.value(u"notifications/wa_outgoing"_q, true).toBool();
-		prefs.waVoiceSendSound = s.value(u"notifications/wa_voice_send"_q, true).toBool();
-		prefs.waVoiceSeqSounds = s.value(u"notifications/wa_voice_seq"_q, true).toBool();
-		prefs.waOutgoingChoice = s.value(u"notifications/wa_outgoing_sound"_q, u"synth-sent"_q).toString();
-		prefs.waVoiceSendChoice = s.value(u"notifications/wa_voice_send_sound"_q, u"synth-voice-send"_q).toString();
-		prefs.waVoiceSeqNextChoice = s.value(u"notifications/wa_voice_next_sound"_q, u"synth-voice-next"_q).toString();
-		prefs.waVoiceSeqEndChoice = s.value(u"notifications/wa_voice_end_sound"_q, u"synth-voice-end"_q).toString();
-		prefs.waCallRingtoneChoice = s.value(u"notifications/wa_call_ringtone"_q, u"wa-call-incoming"_q).toString();
-		prefs.waCallHangupChoice = s.value(u"notifications/wa_call_hangup"_q, u"tg-call-end"_q).toString();
-	}
+	// Custom pack overrides (always loaded so pack switches never overwrite them).
+	prefs.customMessageSound = CustomChoice(
+		s, u"notifications/custom_message_sound"_q, u"notifications/wa_message_sound"_q, u"tg-message"_q);
+	prefs.customCallIncoming = CustomChoice(
+		s, u"notifications/custom_call_incoming"_q, u"notifications/wa_call_ringtone"_q, u"tg-call-incoming"_q);
+	prefs.customCallRingback = CustomChoice(
+		s, u"notifications/custom_call_ringback"_q, {}, u"tg-call-ringback"_q);
+	prefs.customCallBusy = CustomChoice(
+		s, u"notifications/custom_call_busy"_q, {}, u"tg-call-busy"_q);
+	prefs.customCallConnected = CustomChoice(
+		s, u"notifications/custom_call_connected"_q, {}, u"tg-call-connected"_q);
+	prefs.customCallEnded = CustomChoice(
+		s, u"notifications/custom_call_ended"_q, u"notifications/wa_call_hangup"_q, u"tg-call-ended"_q);
+
 	return prefs;
 }
 
@@ -535,6 +603,22 @@ SoundResolution ResolveSoundEvent(
 		return { true, choice };
 	};
 
+	const auto activeChoice = [&](SoundCategory category) -> QString {
+		if (prefs.pack == SoundPack::Custom) {
+			switch (category) {
+			case SoundCategory::IncomingMessage: return prefs.customMessageSound;
+			case SoundCategory::IncomingCall: return prefs.customCallIncoming;
+			case SoundCategory::CallRingback: return prefs.customCallRingback;
+			case SoundCategory::CallBusy: return prefs.customCallBusy;
+			case SoundCategory::CallConnected: return prefs.customCallConnected;
+			case SoundCategory::CallEnded: return prefs.customCallEnded;
+			}
+		}
+		return PackSoundChoice(prefs.pack, category);
+	};
+
+	// Unified playback policy across all predefined packs and Custom:
+	// packs determine *which* audio assets play, not *when* they play.
 	switch (ctx.event) {
 	case SoundEvent::MsgIncomingBackground:
 	case SoundEvent::MsgIncomingCurrent: {
@@ -544,89 +628,49 @@ SoundResolution ResolveSoundEvent(
 		if (ctx.isGroup && ctx.messageKind != MessageAudioKind::Mention && !prefs.groupSounds) {
 			return { false, {} };
 		}
-		const auto inActive = ctx.activeConversation && ctx.appFocused;
-		if (prefs.pack == SoundPack::Telegram) {
-			// Telegram suppresses sound & notifications for the actively focused chat.
-			if (inActive || ctx.event == SoundEvent::MsgIncomingCurrent) {
-				return { false, {} };
-			}
-			switch (ctx.messageKind) {
-			case MessageAudioKind::Mention: return allowChoice(prefs.telegramMentionSound);
-			case MessageAudioKind::Video: return allowChoice(prefs.telegramVideoSound);
-			case MessageAudioKind::AudioOrVoice: return allowChoice(prefs.telegramAudioSound);
-			case MessageAudioKind::Plain: return allowChoice(prefs.telegramSound);
-			}
+		const auto inActive = (ctx.activeConversation && ctx.appFocused)
+			|| (ctx.event == SoundEvent::MsgIncomingCurrent);
+		if (inActive && !prefs.inChatSounds) {
 			return { false, {} };
 		}
-		// WhatsApp pack: distinguish active-chat messages vs background messages.
-		if (inActive || ctx.event == SoundEvent::MsgIncomingCurrent) {
-			if (!prefs.waInChatSounds) {
-				return { false, {} };
-			}
-			return allowChoice(prefs.waCurrentSound);
-		}
-		switch (ctx.messageKind) {
-		case MessageAudioKind::Mention: return allowChoice(prefs.waMentionSound);
-		case MessageAudioKind::Video: return allowChoice(prefs.waVideoSound);
-		case MessageAudioKind::AudioOrVoice: return allowChoice(prefs.waAudioSound);
-		case MessageAudioKind::Plain: return allowChoice(prefs.waBackgroundSound);
-		}
-		return { false, {} };
+		return allowChoice(activeChoice(SoundCategory::IncomingMessage));
 	}
 
 	case SoundEvent::MsgOutgoing:
-		if (prefs.pack == SoundPack::Telegram
-			|| !prefs.globalSoundEnabled
-			|| prefs.notificationsPaused
-			|| !prefs.waOutgoingSound) {
+		if (!prefs.globalSoundEnabled || prefs.notificationsPaused || !prefs.outgoingSound) {
 			return { false, {} };
 		}
-		return allowChoice(prefs.waOutgoingChoice);
+		return { true, u"synth-sent"_q };
 
 	case SoundEvent::VoiceMsgOutgoing:
-		if (prefs.pack == SoundPack::Telegram
-			|| !prefs.globalSoundEnabled
-			|| prefs.notificationsPaused
-			|| !prefs.waVoiceSendSound) {
+		if (!prefs.globalSoundEnabled || prefs.notificationsPaused || !prefs.voiceSendSound) {
 			return { false, {} };
 		}
-		return allowChoice(prefs.waVoiceSendChoice);
+		return { true, u"synth-voice-send"_q };
 
 	case SoundEvent::VoiceSeqNext:
-		if (prefs.pack == SoundPack::Telegram
-			|| !prefs.globalSoundEnabled
-			|| prefs.notificationsPaused
-			|| !prefs.waVoiceSeqSounds) {
+		if (!prefs.globalSoundEnabled || prefs.notificationsPaused || !prefs.voiceSeqSounds) {
 			return { false, {} };
 		}
-		return allowChoice(prefs.waVoiceSeqNextChoice);
+		return { true, u"synth-voice-next"_q };
 
 	case SoundEvent::VoiceSeqEnd:
-		if (prefs.pack == SoundPack::Telegram
-			|| !prefs.globalSoundEnabled
-			|| prefs.notificationsPaused
-			|| !prefs.waVoiceSeqSounds) {
+		if (!prefs.globalSoundEnabled || prefs.notificationsPaused || !prefs.voiceSeqSounds) {
 			return { false, {} };
 		}
-		return allowChoice(prefs.waVoiceSeqEndChoice);
+		return { true, u"synth-voice-end"_q };
 
 	case SoundEvent::CallIncoming:
-		if (prefs.pack == SoundPack::Telegram) {
-			return { true, u"tg-call-incoming"_q };
+		if (!prefs.globalSoundEnabled || prefs.notificationsPaused) {
+			return { false, {} };
 		}
-		return allowChoice(prefs.waCallRingtoneChoice);
+		return allowChoice(activeChoice(SoundCategory::IncomingCall));
 
 	case SoundEvent::CallOutgoingRingback:
-		if (prefs.pack == SoundPack::Telegram) {
-			return { true, u"tg-call-outgoing"_q };
-		}
-		return { true, u"call-ringback"_q };
+		return allowChoice(activeChoice(SoundCategory::CallRingback));
 
 	case SoundEvent::CallBusy:
-		if (prefs.pack == SoundPack::Telegram) {
-			return { true, u"tg-call-busy"_q };
-		}
-		return SoundResolution{ true, u"call-busy"_q };
+		return allowChoice(activeChoice(SoundCategory::CallBusy));
 
 	case SoundEvent::CallWaiting:
 		return SoundResolution{ true, u"call-waiting"_q };
@@ -635,16 +679,16 @@ SoundResolution ResolveSoundEvent(
 		return SoundResolution{ true, u"call-reconnect"_q };
 
 	case SoundEvent::CallConnect:
-		return SoundResolution{ true, u"tg-call-connect"_q };
+		if (!prefs.globalSoundEnabled) {
+			return { false, {} };
+		}
+		return allowChoice(activeChoice(SoundCategory::CallConnected));
 
 	case SoundEvent::CallEnd:
 		if (!prefs.globalSoundEnabled) {
 			return { false, {} };
 		}
-		if (prefs.pack == SoundPack::Telegram) {
-			return { true, u"tg-call-end"_q };
-		}
-		return allowChoice(prefs.waCallHangupChoice);
+		return allowChoice(activeChoice(SoundCategory::CallEnded));
 	}
 	return { false, {} };
 }
@@ -745,15 +789,10 @@ QByteArray GenerateCallToneWav(CallToneKind kind, const QString &selfPhoneDigits
 	return {};
 }
 
-QByteArray GeneratePresetNotificationWav(const QString &choice) {
-	if (choice == u"whatsapp"_q || choice == u"synth-bg"_q) {
-		std::vector<int16_t> samples(int(kRate * 0.48), 0);
-		AddChimeNote(samples, 0.00, 1174.66, 0.34, 15.0, 0.24, 0.08);
-		AddChimeNote(samples, 0.085, 1567.98, 0.38, 9.5, 0.24, 0.08);
-		return Wav(samples);
-	}
+namespace {
+
+QByteArray GenerateInteractionCueWav(const QString &choice) {
 	if (choice == u"synth-current"_q) {
-		// Shorter, gentler soft-pop for focused active chat.
 		const auto len = int(kRate * 0.14);
 		std::vector<int16_t> samples(len, 0);
 		double phase = 0.;
@@ -767,7 +806,6 @@ QByteArray GeneratePresetNotificationWav(const QString &choice) {
 		return Wav(samples);
 	}
 	if (choice == u"synth-sent"_q) {
-		// Crisp single outgoing ack tick (~80ms).
 		const auto len = int(kRate * 0.085);
 		std::vector<int16_t> samples(len, 0);
 		double phase = 0.;
@@ -797,207 +835,136 @@ QByteArray GeneratePresetNotificationWav(const QString &choice) {
 		AddChimeNote(samples, 0.07, 783.99, 0.22, 16.0, 0.10, 0.0);
 		return Wav(samples);
 	}
-	if (choice == u"synth-hangup"_q) {
-		std::vector<int16_t> samples(int(kRate * 0.26), 0);
-		AddChimeNote(samples, 0.00, 622.25, 0.26, 16.0, 0.10, 0.0);
-		AddChimeNote(samples, 0.08, 415.30, 0.26, 14.0, 0.10, 0.0);
-		return Wav(samples);
-	}
-	if (choice == u"synth-ringtone"_q) {
-		return GenerateCallToneWav(CallToneKind::Incoming);
-	}
-	if (choice == u"whatsapp-whistle"_q) {
-		const auto len = int(kRate * 0.36);
-		std::vector<int16_t> samples(len, 0);
-		double phase = 0.;
-		for (auto i = 0; i < len; ++i) {
-			const auto t = double(i) / kRate;
-			const auto glide = std::clamp((t - 0.055) / 0.065, 0., 1.);
-			const auto smooth = glide * glide * (3. - 2. * glide);
-			const auto freq = 1046.50 + (1479.98 - 1046.50) * smooth;
-			phase += 2. * M_PI * freq / kRate;
-			const auto env = std::min(t / 0.008, 1.) * std::exp(-std::max(t - 0.08, 0.) * 11.5);
-			const auto val = env * 0.36 * (std::sin(phase) + 0.14 * std::sin(phase * 2.));
-			samples[i] = int16_t(std::clamp(val * 32767., -32767., 32767.));
-		}
-		return Wav(samples);
-	}
-	if (choice == u"whatsapp-pop"_q) {
-		const auto len = int(kRate * 0.10);
-		std::vector<int16_t> samples(len, 0);
-		double phase = 0.;
-		for (auto i = 0; i < len; ++i) {
-			const auto t = double(i) / kRate;
-			const auto prog = std::clamp(t / 0.065, 0., 1.);
-			const auto freq = 520. + 720. * prog * prog;
-			phase += 2. * M_PI * freq / kRate;
-			const auto env = std::min(t / 0.003, 1.) * std::exp(-t * 42.);
-			samples[i] = int16_t(std::clamp(env * 0.42 * std::sin(phase) * 32767., -32767., 32767.));
-		}
-		return Wav(samples);
-	}
-	if (choice == u"whatsapp-audio"_q) {
-		std::vector<int16_t> samples(int(kRate * 0.40), 0);
-		AddChimeNote(samples, 0.00, 1318.51, 0.30, 18.0, 0.18, 0.0);
-		AddChimeNote(samples, 0.075, 1760.00, 0.34, 12.0, 0.18, 0.0);
-		return Wav(samples);
-	}
-	if (choice == u"whatsapp-video"_q) {
-		std::vector<int16_t> samples(int(kRate * 0.52), 0);
-		AddChimeNote(samples, 0.00, 880.00, 0.26, 15.0, 0.20, 0.0);
-		AddChimeNote(samples, 0.07, 1108.73, 0.28, 13.0, 0.20, 0.0);
-		AddChimeNote(samples, 0.14, 1318.51, 0.34, 8.5, 0.20, 0.0);
-		return Wav(samples);
-	}
-	if (choice.startsWith(u"synth-alert-"_q)) {
-		const auto num = std::clamp(choice.mid(12).toInt(), 1, 10);
-		static constexpr double kAlertBaseFreqs[10] = {
-			880.0, 987.77, 1046.50, 1174.66, 1318.51,
-			783.99, 932.33, 1108.73, 1244.51, 1396.91,
-		};
-		const auto f1 = kAlertBaseFreqs[num - 1];
-		const auto f2 = (num % 2 == 0) ? (f1 * 1.25) : (f1 * 1.5);
-		std::vector<int16_t> samples(int(kRate * 0.42), 0);
-		AddChimeNote(samples, 0.00, f1, 0.28, 14.0 + num * 0.4);
-		if (num != 5 && num != 9) {
-			AddChimeNote(samples, 0.09, f2, 0.32, 10.0 + num * 0.3);
-		}
-		return Wav(samples);
-	}
 	return {};
 }
 
+} // namespace
+
 QUrl ResolveSoundUrl(const QString &choice) {
-	if (IsSilentChoice(choice)) {
+	const auto normalized = MigrateLegacyChoice(choice);
+	if (IsSilentChoice(normalized)) {
 		return QUrl();
 	}
-	if (choice == u"telegram"_q) {
-		return QUrl(u"qrc:/sounds/msg_incoming.mp3"_q);
+
+	struct PackResource {
+		const char *id;
+		const char *qrc;
+	};
+	static constexpr PackResource kPackResources[] = {
+		{ "tg-message",             "qrc:/sounds/telegram/message_incoming.wav" },
+		{ "tg-call-incoming",       "qrc:/sounds/telegram/call_incoming.wav" },
+		{ "tg-call-ringback",       "qrc:/sounds/telegram/call_ringback.wav" },
+		{ "tg-call-busy",           "qrc:/sounds/telegram/call_busy.wav" },
+		{ "tg-call-connected",      "qrc:/sounds/telegram/call_connected.wav" },
+		{ "tg-call-ended",          "qrc:/sounds/telegram/call_ended.wav" },
+		{ "wg-day-message",         "qrc:/sounds/whatagram-day/message_incoming.wav" },
+		{ "wg-day-call-incoming",   "qrc:/sounds/whatagram-day/call_incoming.wav" },
+		{ "wg-day-call-ringback",   "qrc:/sounds/whatagram-day/call_ringback.wav" },
+		{ "wg-day-call-busy",       "qrc:/sounds/whatagram-day/call_busy.wav" },
+		{ "wg-day-call-connected",  "qrc:/sounds/whatagram-day/call_connected.wav" },
+		{ "wg-day-call-ended",      "qrc:/sounds/whatagram-day/call_ended.wav" },
+		{ "wg-night-message",       "qrc:/sounds/whatagram-night/message_incoming.wav" },
+		{ "wg-night-call-incoming", "qrc:/sounds/whatagram-night/call_incoming.wav" },
+		{ "wg-night-call-ringback", "qrc:/sounds/whatagram-night/call_ringback.wav" },
+		{ "wg-night-call-busy",     "qrc:/sounds/whatagram-night/call_busy.wav" },
+		{ "wg-night-call-connected","qrc:/sounds/whatagram-night/call_connected.wav" },
+		{ "wg-night-call-ended",    "qrc:/sounds/whatagram-night/call_ended.wav" },
+		// Legacy Pidgin choices preserved for existing installations.
+		{ "pidgin",                 "qrc:/sounds/pidgin_receive.wav" },
+		{ "pidgin-alert",           "qrc:/sounds/pidgin_alert.wav" },
+	};
+	for (const auto &entry : kPackResources) {
+		if (normalized == QLatin1String(entry.id)) {
+			return QUrl(QLatin1String(entry.qrc));
+		}
 	}
-	if (choice == u"tg-call-incoming"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_call_incoming.mp3"_q);
-	}
-	if (choice == u"tg-call-outgoing"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_call_outgoing.mp3"_q);
-	}
-	if (choice == u"tg-call-connect"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_call_connect.mp3"_q);
-	}
-	if (choice == u"tg-call-end"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_call_end.mp3"_q);
-	}
-	if (choice == u"tg-call-busy"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_call_busy.mp3"_q);
-	}
-	if (choice == u"tg-group-call-start"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_group_call_start.mp3"_q);
-	}
-	if (choice == u"tg-group-call-connect"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_group_call_connect.mp3"_q);
-	}
-	if (choice == u"tg-group-call-end"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_group_call_end.mp3"_q);
-	}
-	if (choice == u"tg-group-call-allowed"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_group_call_allowed.mp3"_q);
-	}
-	if (choice == u"tg-group-call-rec"_q) {
-		return QUrl(u"qrc:/sounds/telegram/Telegram_Resources_sounds_group_call_recording_start.mp3"_q);
-	}
-	if (choice == u"wa-msg-incoming"_q) {
-		return QUrl(u"qrc:/sounds/whatsapp/Whatsapp_Resources_sounds_msg_incoming.ogg"_q);
-	}
-	if (choice == u"wa-call-incoming"_q) {
-		return QUrl(u"qrc:/sounds/whatsapp/Whatsapp_Resources_sounds_call_incoming.ogg"_q);
-	}
-	if (choice == u"pidgin"_q) {
-		return QUrl(u"qrc:/sounds/pidgin_receive.wav"_q);
-	}
-	if (choice == u"pidgin-alert"_q) {
-		return QUrl(u"qrc:/sounds/pidgin_alert.wav"_q);
-	}
-	if (choice == u"call-ringtone-tg"_q || choice == u"synth-ringtone"_q) {
-		return MaterializeWavUrl(u"call_ringtone"_q, GenerateCallToneWav(CallToneKind::Incoming));
-	}
-	if (choice == u"call-busy"_q) {
+
+	if (normalized == u"call-busy"_q) {
 		return MaterializeWavUrl(u"call_busy"_q, GenerateCallToneWav(CallToneKind::Busy));
 	}
-	if (choice == u"call-waiting"_q) {
+	if (normalized == u"call-waiting"_q) {
 		return MaterializeWavUrl(u"call_waiting"_q, GenerateCallToneWav(CallToneKind::CallWaiting));
 	}
-	if (choice == u"call-reconnect"_q) {
+	if (normalized == u"call-reconnect"_q) {
 		return MaterializeWavUrl(u"call_reconnect"_q, GenerateCallToneWav(CallToneKind::Reconnecting));
 	}
-	const auto wav = GeneratePresetNotificationWav(choice);
+	const auto wav = GenerateInteractionCueWav(normalized);
 	if (!wav.isEmpty()) {
-		return MaterializeWavUrl(choice, wav);
+		return MaterializeWavUrl(normalized, wav);
 	}
 	return QUrl::fromLocalFile(choice);
 }
 
 QString SoundName(const QString &choice) {
-	if (choice == u"telegram"_q) return u"Telegram"_q;
-	if (choice == u"wa-msg-incoming"_q) return u"WhatsApp Message"_q;
-	if (choice == u"wa-call-incoming"_q) return u"WhatsApp Ringtone"_q;
-	if (choice == u"tg-call-incoming"_q) return u"Telegram Ringtone"_q;
-	if (choice == u"tg-call-outgoing"_q) return u"Telegram Ringback"_q;
-	if (choice == u"tg-call-connect"_q) return u"Telegram Call Connect"_q;
-	if (choice == u"tg-call-end"_q) return u"Telegram Call End"_q;
-	if (choice == u"tg-call-busy"_q) return u"Telegram Call Busy"_q;
-	if (choice == u"tg-group-call-start"_q) return u"Telegram Group Call Start"_q;
-	if (choice == u"tg-group-call-connect"_q) return u"Telegram Group Call Connect"_q;
-	if (choice == u"tg-group-call-end"_q) return u"Telegram Group Call End"_q;
-	if (choice == u"tg-group-call-allowed"_q) return u"Telegram Group Call Allowed"_q;
-	if (choice == u"tg-group-call-rec"_q) return u"Telegram Recording Start"_q;
-	if (choice == u"whatsapp"_q || choice == u"synth-bg"_q) return u"Whatagram Chime"_q;
-	if (choice == u"synth-current"_q) return u"Whatagram Soft Chime (In-Chat)"_q;
-	if (choice == u"synth-sent"_q) return u"Whatagram Send Tick"_q;
-	if (choice == u"synth-voice-send"_q) return u"Whatagram Voice Send"_q;
-	if (choice == u"synth-voice-next"_q) return u"Whatagram Voice Next"_q;
-	if (choice == u"synth-voice-end"_q) return u"Whatagram Voice End"_q;
-	if (choice == u"synth-ringtone"_q) return u"Whatagram Ringtone"_q;
-	if (choice == u"synth-hangup"_q) return u"Whatagram Hangup"_q;
-	if (choice == u"whatsapp-whistle"_q) return u"Whatagram Whistle"_q;
-	if (choice == u"whatsapp-pop"_q) return u"Whatagram Bubble"_q;
-	if (choice == u"whatsapp-audio"_q) return u"Whatagram Audio Note"_q;
-	if (choice == u"whatsapp-video"_q) return u"Whatagram Video Note"_q;
-	if (choice == u"pidgin"_q) return u"Pidgin"_q;
-	if (choice == u"pidgin-alert"_q) return u"Pidgin alert"_q;
-	if (choice.startsWith(u"synth-alert-"_q)) {
-		const auto n = std::clamp(choice.mid(12).toInt(), 1, 10);
-		return u"Synthesized Alert %1"_q.arg(n);
+	const auto normalized = MigrateLegacyChoice(choice);
+	if (IsSilentChoice(normalized)) return u"None"_q;
+
+	struct NameEntry {
+		const char *id;
+		const char *label;
+	};
+	static constexpr NameEntry kNames[] = {
+		{ "tg-message",             "Telegram Message" },
+		{ "tg-call-incoming",       "Telegram Ringtone" },
+		{ "tg-call-ringback",       "Telegram Ringback" },
+		{ "tg-call-busy",           "Telegram Call Busy" },
+		{ "tg-call-connected",      "Telegram Call Connected" },
+		{ "tg-call-ended",          "Telegram Call Ended" },
+		{ "wg-day-message",         "Whatagram Day Message" },
+		{ "wg-day-call-incoming",   "Whatagram Day Ringtone" },
+		{ "wg-day-call-ringback",   "Whatagram Day Ringback" },
+		{ "wg-day-call-busy",       "Whatagram Day Call Busy" },
+		{ "wg-day-call-connected",  "Whatagram Day Call Connected" },
+		{ "wg-day-call-ended",      "Whatagram Day Call Ended" },
+		{ "wg-night-message",       "Whatagram Night Message" },
+		{ "wg-night-call-incoming", "Whatagram Night Ringtone" },
+		{ "wg-night-call-ringback", "Whatagram Night Ringback" },
+		{ "wg-night-call-busy",     "Whatagram Night Call Busy" },
+		{ "wg-night-call-connected","Whatagram Night Call Connected" },
+		{ "wg-night-call-ended",    "Whatagram Night Call Ended" },
+		{ "pidgin",                 "Pidgin" },
+		{ "pidgin-alert",           "Pidgin Alert" },
+		{ "synth-current",          "Soft Pop (In-Chat)" },
+		{ "synth-sent",             "Send Tick" },
+		{ "synth-voice-send",       "Voice Send" },
+		{ "synth-voice-next",       "Voice Next" },
+		{ "synth-voice-end",        "Voice End" },
+	};
+	for (const auto &entry : kNames) {
+		if (normalized == QLatin1String(entry.id)) {
+			return QString::fromLatin1(entry.label);
+		}
 	}
-	if (IsSilentChoice(choice)) return u"None"_q;
 	const auto slash = std::max(choice.lastIndexOf(u'/'), choice.lastIndexOf(u'\\'));
 	return choice.mid(slash + 1);
 }
 
-QStringList AvailableSoundPresets(SoundPack pack) {
-	if (pack == SoundPack::Telegram) {
-		return {
-			u"telegram"_q,
-			u"pidgin"_q,
-			u"pidgin-alert"_q,
-			u"none"_q,
-		};
+QStringList AvailableSoundPresets(SoundCategory category) {
+	switch (category) {
+	case SoundCategory::IncomingMessage:
+		return { u"tg-message"_q, u"wg-day-message"_q, u"wg-night-message"_q, u"none"_q };
+	case SoundCategory::IncomingCall:
+		return { u"tg-call-incoming"_q, u"wg-day-call-incoming"_q, u"wg-night-call-incoming"_q, u"none"_q };
+	case SoundCategory::CallRingback:
+		return { u"tg-call-ringback"_q, u"wg-day-call-ringback"_q, u"wg-night-call-ringback"_q, u"none"_q };
+	case SoundCategory::CallBusy:
+		return { u"tg-call-busy"_q, u"wg-day-call-busy"_q, u"wg-night-call-busy"_q, u"none"_q };
+	case SoundCategory::CallConnected:
+		return { u"tg-call-connected"_q, u"wg-day-call-connected"_q, u"wg-night-call-connected"_q, u"none"_q };
+	case SoundCategory::CallEnded:
+		return { u"tg-call-ended"_q, u"wg-day-call-ended"_q, u"wg-night-call-ended"_q, u"none"_q };
 	}
+	return {};
+}
+
+QStringList AllBuiltInSoundPresets() {
 	return {
-		u"wa-msg-incoming"_q,
-		u"wa-call-incoming"_q,
-		u"telegram"_q,
-		u"tg-call-incoming"_q,
-		u"tg-call-outgoing"_q,
-		u"tg-call-connect"_q,
-		u"tg-call-end"_q,
-		u"tg-call-busy"_q,
-		u"tg-group-call-start"_q,
-		u"tg-group-call-connect"_q,
-		u"tg-group-call-end"_q,
-		u"tg-group-call-allowed"_q,
-		u"tg-group-call-rec"_q,
-		u"pidgin"_q,
-		u"pidgin-alert"_q,
-		u"none"_q,
+		u"tg-message"_q, u"wg-day-message"_q, u"wg-night-message"_q,
+		u"tg-call-incoming"_q, u"wg-day-call-incoming"_q, u"wg-night-call-incoming"_q,
+		u"tg-call-ringback"_q, u"wg-day-call-ringback"_q, u"wg-night-call-ringback"_q,
+		u"tg-call-busy"_q, u"wg-day-call-busy"_q, u"wg-night-call-busy"_q,
+		u"tg-call-connected"_q, u"wg-day-call-connected"_q, u"wg-night-call-connected"_q,
+		u"tg-call-ended"_q, u"wg-day-call-ended"_q, u"wg-night-call-ended"_q,
 	};
 }
 
@@ -1017,21 +984,31 @@ void PlayCallTone(CallToneKind kind, const QString &selfPhoneDigits) {
 			const auto url = ResolveSoundUrl(res.choice);
 			if (!url.isEmpty()) {
 				Backend().playLoop(url, 0.8);
-				return;
 			}
 		}
-	} else if (kind == CallToneKind::OutgoingRingback && prefs.pack == SoundPack::Telegram) {
-		const auto url = ResolveSoundUrl(u"tg-call-outgoing"_q);
-		if (!url.isEmpty()) {
-			Backend().playLoop(url, 0.5);
-			return;
+		return;
+	}
+	if (kind == CallToneKind::OutgoingRingback) {
+		const auto res = ResolveSoundEvent({ .event = SoundEvent::CallOutgoingRingback }, prefs);
+		if (res.play) {
+			const auto url = ResolveSoundUrl(res.choice);
+			if (!url.isEmpty()) {
+				Backend().playLoop(url, 0.5);
+			}
 		}
-	} else if (kind == CallToneKind::Busy && prefs.pack == SoundPack::Telegram) {
-		const auto url = ResolveSoundUrl(u"tg-call-busy"_q);
-		if (!url.isEmpty()) {
-			Backend().playLoop(url, 0.5);
-			return;
+		return;
+	}
+	if (kind == CallToneKind::Busy) {
+		const auto res = ResolveSoundEvent({ .event = SoundEvent::CallBusy }, prefs);
+		if (res.play) {
+			const auto url = ResolveSoundUrl(res.choice);
+			if (!url.isEmpty()) {
+				// Busy tones follow a bounded lifecycle and do not loop indefinitely.
+				Backend().stopLoop();
+				Backend().playOnce(url, false);
+			}
 		}
+		return;
 	}
 	const auto wav = GenerateCallToneWav(kind, selfPhoneDigits);
 	if (wav.isEmpty()) {
@@ -1040,17 +1017,12 @@ void PlayCallTone(CallToneKind kind, const QString &selfPhoneDigits) {
 	}
 	const auto key = [&] {
 		switch (kind) {
-		case CallToneKind::Incoming: return u"call_incoming"_q;
-		case CallToneKind::OutgoingRingback:
-			return u"call_ringback_"_q + MatchRingbackCountryCode(selfPhoneDigits);
-		case CallToneKind::Busy: return u"call_busy"_q;
 		case CallToneKind::CallWaiting: return u"call_waiting"_q;
 		case CallToneKind::Reconnecting: return u"call_reconnect"_q;
 		case CallToneKind::PoorConnection: return u"call_poor"_q;
+		default: return u"call"_q;
 		}
-		return u"call"_q;
 	}();
-	// Write fresh tone data so changes in self dialing code take effect immediately.
 	const auto path = CachedWavPath(key);
 	{
 		QFile file(path);
@@ -1058,11 +1030,10 @@ void PlayCallTone(CallToneKind kind, const QString &selfPhoneDigits) {
 			file.write(wav);
 		}
 	}
-	const auto volume = (kind == CallToneKind::Incoming) ? 0.8 : 0.5;
 	if (kind == CallToneKind::PoorConnection) {
 		Backend().playOnce(QUrl::fromLocalFile(path), false);
 	} else {
-		Backend().playLoop(QUrl::fromLocalFile(path), volume);
+		Backend().playLoop(QUrl::fromLocalFile(path), 0.5);
 	}
 }
 

@@ -3,13 +3,19 @@
 #include "window/settings_box.h"
 
 #include "core/application.h"
+#include "ui/painter.h"
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_palette.h"
 
 #include <QtCore/QFile>
 #include <set>
 #include <QtCore/QSettings>
+#include <QtCore/QTimer>
 #include <QtGui/QColor>
+#include <QtGui/QLinearGradient>
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
+#include <QtGui/QtEvents>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QWidget>
 
@@ -40,319 +46,574 @@ QColor Greener(QByteArrayView key, QColor color) {
 	return QColor::fromHslF(168.f / 360.f, std::min(s * 1.1f, 1.f), outL, a);
 }
 
-// WhatsApp's own colors (WhatsApp Web's dark and light palettes): dark
-// slate panels, the teal sent bubble, the green accent, blue read ticks.
+// Forest Dusk: Whatagram-exclusive dark green variation derived from the
+// WhatsApp Web dark foundation (Forest Night), preserving deep slate-green
+// surfaces and teal-green outgoing bubbles.
 constexpr auto kWhatsAppDark = R"(
 windowBg: #111b21;
-windowFg: #e9edef;
-windowBgOver: #202c33;
+windowFg: #fafafa;
+windowBgOver: #1f2b31;
 windowBgRipple: #2a3942;
-windowFgOver: #e9edef;
-windowSubTextFg: #8696a0;
-windowSubTextFgOver: #8696a0;
-windowBoldFg: #e9edef;
-windowBoldFgOver: #e9edef;
+windowFgOver: #fafafa;
+windowSubTextFg: #ffffff99;
+windowSubTextFgOver: #ffffff99;
+windowBoldFg: #fafafa;
+windowBoldFgOver: #fafafa;
 windowBgActive: #00a884;
-windowFgActive: #111b21;
-windowActiveTextFg: #00a884;
+windowFgActive: #0a0a0a;
+windowActiveTextFg: #06cf9c;
 windowShadowFg: #00000080;
-shadowFg: #00000040;
+shadowFg: #ffffff1a;
 activeButtonBg: #00a884;
 activeButtonBgOver: #06cf9c;
 activeButtonBgRipple: #008069;
-activeButtonFg: #111b21;
-activeButtonFgOver: #111b21;
+activeButtonFg: #0a0a0a;
+activeButtonFgOver: #0a0a0a;
 activeLineFg: #00a884;
-lightButtonBg: #111b21;
-lightButtonBgOver: #202c33;
+lightButtonBg: #18242b;
+lightButtonBgOver: #1f2b31;
 lightButtonBgRipple: #2a3942;
-lightButtonFg: #00a884;
-lightButtonFgOver: #00a884;
-menuBg: #233138;
-menuBgOver: #182229;
-menuBgRipple: #111b21;
-menuIconFg: #aebac1;
-menuIconFgOver: #e9edef;
-menuSeparatorFg: #3b4a54;
-boxBg: #233138;
-boxTextFg: #e9edef;
-boxTitleFg: #e9edef;
-boxDividerBg: #111b21;
-layerBg: #0b141acc;
-tooltipBg: #233138;
-tooltipFg: #e9edef;
-placeholderFg: #8696a0;
-placeholderFgActive: #667781;
-inputBorderFg: #3b4a54;
-filterInputActiveBg: #202c33;
-filterInputInactiveBg: #202c33;
-checkboxFg: #8696a0;
-titleBg: #202c33;
-titleBgActive: #202c33;
-titleFg: #8696a0;
-titleFgActive: #e9edef;
-titleButtonFg: #8696a0;
-titleButtonFgActive: #aebac1;
-titleButtonBgOver: #2a3942;
-titleButtonBgActiveOver: #2a3942;
+lightButtonFg: #06cf9c;
+lightButtonFgOver: #06cf9c;
+attentionButtonFg: #fa99a4;
+attentionButtonFgOver: #ffb3bc;
+attentionButtonBgOver: #321622;
+attentionButtonBgRipple: #471c2d;
+menuBg: #18242b;
+menuBgOver: #223038;
+menuBgRipple: #2a3942;
+menuIconFg: #ffffff99;
+menuIconFgOver: #fafafa;
+menuSeparatorFg: #ffffff1a;
+boxBg: #18242b;
+boxTextFg: #fafafa;
+boxTitleFg: #fafafa;
+boxDividerBg: #202e36;
+layerBg: #00000052;
+tooltipBg: #1e2b32;
+tooltipFg: #fafafa;
+placeholderFg: #ffffff99;
+placeholderFgActive: #757778;
+inputBorderFg: #ffffff1a;
+filterInputActiveBg: #18242b;
+filterInputInactiveBg: #18242b;
+filterInputBorderFg: #00a884;
+checkboxFg: #ffffff99;
+titleBg: #111b21;
+titleBgActive: #111b21;
+titleShadow: shadowFg;
+titleFg: #ffffff99;
+titleFgActive: #fafafa;
+titleButtonBg: titleBg;
+titleButtonBgActive: titleBgActive;
+titleButtonFg: #ffffff99;
+titleButtonFgOver: #fafafa;
+titleButtonFgActive: #fafafa;
+titleButtonFgActiveOver: #fafafa;
+titleButtonBgOver: #1f2b31;
+titleButtonBgActiveOver: #1f2b31;
+titleButtonCloseBg: titleButtonBg;
+titleButtonCloseBgActive: titleButtonBgActive;
+titleButtonCloseFg: titleButtonFg;
+titleButtonCloseFgActive: titleButtonFgActive;
+titleButtonCloseBgOver: #e81123;
+titleButtonCloseBgActiveOver: #e81123;
+titleButtonCloseFgOver: #ffffff;
+titleButtonCloseFgActiveOver: #ffffff;
 dialogsBg: #111b21;
-dialogsVerifiedIconBg: #00a884;
+dialogsVerifiedIconBg: #0085f4;
 dialogsVerifiedIconFg: #ffffff;
-dialogsVerifiedIconBgActive: #00a884;
+dialogsVerifiedIconBgActive: #0085f4;
 dialogsVerifiedIconFgActive: #ffffff;
-dialogsVerifiedIconBgOver: #00a884;
+dialogsVerifiedIconBgOver: #0085f4;
 dialogsVerifiedIconFgOver: #ffffff;
-dialogsNameFg: #e9edef;
-dialogsTextFg: #8696a0;
-dialogsTextFgService: #e9edef;
-dialogsDateFg: #8696a0;
-dialogsDraftFg: #00a884;
-dialogsSentIconFg: #8696a0;
+dialogsNameFg: #fafafa;
+dialogsNameFgOver: #fafafa;
+dialogsTextFg: #ffffff99;
+dialogsTextFgOver: #ffffff99;
+dialogsTextFgService: #fafafa;
+dialogsDateFg: #ffffff99;
+dialogsDateFgOver: #ffffff99;
+dialogsDraftFg: #06cf9c;
+dialogsDraftFgOver: #06cf9c;
+dialogsSendingIconFg: #ffffff99;
+dialogsSentIconFg: #ffffff99;
+dialogsSentIconFgOver: #ffffff99;
 dialogsUnreadBg: #00a884;
-dialogsUnreadBgMuted: #3b4a54;
-dialogsUnreadFg: #111b21;
-dialogsOnlineBadgeFg: #00a884;
-dialogsBgOver: #202c33;
-dialogsNameFgOver: #e9edef;
-dialogsTextFgOver: #8696a0;
-dialogsDateFgOver: #8696a0;
 dialogsUnreadBgOver: #00a884;
-dialogsUnreadBgMutedOver: #3b4a54;
-dialogsUnreadFgOver: #111b21;
-dialogsBgActive: #2a3942;
-dialogsNameFgActive: #e9edef;
-dialogsChatIconFgActive: #e9edef;
-dialogsDateFgActive: #aebac1;
-dialogsTextFgActive: #aebac1;
-dialogsTextFgServiceActive: #e9edef;
-dialogsDraftFgActive: #00a884;
-dialogsSendingIconFgActive: #aebac1;
-dialogsSentIconFgActive: #53bdeb;
+dialogsUnreadBgMuted: #3b4a54;
+dialogsUnreadBgMutedOver: #465762;
+dialogsUnreadFg: #0a0a0a;
+dialogsUnreadFgOver: #0a0a0a;
+dialogsOnlineBadgeFg: #25d366;
+dialogsOnlineBadgeFgOver: #25d366;
+dialogsBgOver: #1f2b31;
+dialogsBgActive: #26353d;
+dialogsNameFgActive: #fafafa;
+dialogsChatIconFgActive: #fafafa;
+dialogsDateFgActive: #ffffff99;
+dialogsTextFgActive: #ffffff99;
+dialogsTextFgServiceActive: #fafafa;
+dialogsDraftFgActive: #06cf9c;
+dialogsSendingIconFgActive: #ffffff99;
+dialogsSentIconFgActive: #ffffff99;
 dialogsUnreadBgActive: #00a884;
 dialogsUnreadBgMutedActive: #3b4a54;
-dialogsUnreadFgActive: #111b21;
-dialogsOnlineBadgeFgActive: #00a884;
+dialogsUnreadFgActive: #0a0a0a;
+dialogsOnlineBadgeFgActive: #25d366;
 dialogsRippleBg: #2a3942;
-dialogsRippleBgActive: #374248;
-topBarBg: #202c33;
-emojiPanBg: #233138;
-emojiPanCategories: #1d282f;
-emojiPanHeaderFg: #8696a0;
-emojiPanHeaderBg: #233138;
-historyTextInFg: #e9edef;
-historyTextOutFg: #e9edef;
-historyLinkInFg: #53bdeb;
-historyLinkOutFg: #53bdeb;
+dialogsRippleBgActive: #34444e;
+topBarBg: #111b21;
+emojiPanBg: #18242b;
+emojiPanCategories: #141f25;
+emojiPanHeaderFg: #ffffff99;
+emojiPanHeaderBg: #18242b;
+historyTextInFg: #fafafa;
+historyTextOutFg: #fafafa;
+historyLinkInFg: #06cf9c;
+historyLinkOutFg: #71eb85;
+historyInMonoFg: #fafafa;
+historyOutMonoFg: #fafafa;
 historyOutIconFg: #9dc1b9;
 historyOutIconFgSelected: #53bdeb;
-historySendingOutIconFg: #8696a0;
-historyUnreadBarBg: #182229;
-historyUnreadBarBorder: #111b21;
-historyUnreadBarFg: #8696a0;
-msgInBg: #202c33;
-msgInBgSelected: #2a3942;
+historySendingOutIconFg: #ffffff99;
+historyUnreadBarBg: #18242b;
+historyUnreadBarBorder: #ffffff1a;
+historyUnreadBarFg: #ffffff99;
+msgInBg: #1e2b32;
+msgInBgSelected: #26353d;
 msgOutBg: #005c4b;
-msgOutBgSelected: #025144;
+msgOutBgSelected: #024c3e;
 msgInShadow: #00000030;
 msgOutShadow: #00000030;
-msgInDateFg: #8696a0;
+msgInDateFg: #ffffff99;
 msgOutDateFg: #9dc1b9;
+msgInDateFgSelected: #ffffffcc;
+msgOutDateFgSelected: #b7d6cf;
 msgInServiceFg: #06cf9c;
 msgOutServiceFg: #9dc1b9;
-msgServiceFg: #8696a0;
-msgServiceBg: #182229;
-msgServiceBgSelected: #202c33;
+msgInServiceFgSelected: #06cf9c;
+msgOutServiceFgSelected: #b7d6cf;
+msgServiceFg: #ffffff99;
+msgServiceBg: #18242b;
+msgServiceBgSelected: #202e36;
 msgInReplyBarColor: #06cf9c;
 msgOutReplyBarColor: #06cf9c;
+msgInReplyBarSelColor: #25d366;
+msgOutReplyBarSelColor: #25d366;
 msgFileInBg: #00a884;
-msgFileOutBg: #06cf9c;
+msgFileInBgOver: #06cf9c;
+msgFileOutBg: #00a884;
+msgFileOutBgOver: #06cf9c;
+historyFileInIconFg: #0a0a0a;
+historyFileOutIconFg: #0a0a0a;
+historyFileThumbIconFg: #ffffff;
 msgWaveformInActive: #00a884;
 msgWaveformInInactive: #3b4a54;
-msgWaveformOutActive: #06cf9c;
+msgWaveformOutActive: #71eb85;
 msgWaveformOutInactive: #2b7466;
-historyToDownBg: #202c33;
-historyToDownBgOver: #2a3942;
-historyToDownFg: #8696a0;
-historyToDownFgOver: #aebac1;
-historyComposeAreaBg: #202c33;
-historyComposeAreaFg: #e9edef;
-historyComposeAreaFgService: #8696a0;
-historyComposeIconFg: #8696a0;
-historyComposeIconFgOver: #aebac1;
-historySendIconFg: #8696a0;
-historySendIconFgOver: #00a884;
-historyPinnedBg: #202c33;
-historyReplyBg: #1d282f;
-historyReplyIconFg: #00a884;
-historyComposeButtonBg: #202c33;
-historyComposeButtonBgOver: #2a3942;
+historyToDownBg: #18242b;
+historyToDownBgOver: #223038;
+historyToDownFg: #ffffff99;
+historyToDownFgOver: #fafafa;
+historyComposeAreaBg: #111b21;
+historyComposeAreaFg: #fafafa;
+historyComposeAreaFgService: #ffffff99;
+historyComposeIconFg: #ffffff99;
+historyComposeIconFgOver: #fafafa;
+historySendIconFg: #ffffff99;
+historySendIconFgOver: #06cf9c;
+historyPinnedBg: #18242b;
+historyReplyBg: #18242b;
+historyReplyIconFg: #06cf9c;
+historyComposeButtonBg: #1e2b32;
+historyComposeButtonBgOver: #26353d;
 mainMenuBg: #111b21;
-mainMenuCoverBg: #202c33;
+mainMenuCoverBg: #18242b;
 scrollBarBg: #ffffff22;
 scrollBarBgOver: #ffffff44;
 historyScrollBarBg: #ffffff22;
 historyScrollBarBgOver: #ffffff44;
-toastBg: #233138f0;
-toastFg: #e9edef;
+toastBg: #eeeeeef2;
+toastFg: #0a0a0a;
 )";
+
+// Forest Night: WhatsApp Web dark palette (client revision 1056776232).
+constexpr auto kForestNight = R"(
+windowBg: #161717;
+windowFg: #fafafa;
+windowBgOver: #2d2e2e;
+windowBgRipple: #454646;
+windowFgOver: #fafafa;
+windowSubTextFg: #ffffff99;
+windowSubTextFgOver: #ffffff99;
+windowBoldFg: #fafafa;
+windowBoldFgOver: #fafafa;
+windowBgActive: #21c063;
+windowFgActive: #0a0a0a;
+windowActiveTextFg: #21c063;
+windowShadowFg: #00000080;
+shadowFg: #ffffff1a;
+activeButtonBg: #21c063;
+activeButtonBgOver: #25d366;
+activeButtonBgRipple: #1daa61;
+activeButtonFg: #0a0a0a;
+activeButtonFgOver: #0a0a0a;
+activeLineFg: #21c063;
+lightButtonBg: #1d1f1f;
+lightButtonBgOver: #2d2e2e;
+lightButtonBgRipple: #454646;
+lightButtonFg: #21c063;
+lightButtonFgOver: #21c063;
+attentionButtonFg: #fa99a4;
+attentionButtonFgOver: #ffb3bc;
+attentionButtonBgOver: #321622;
+attentionButtonBgRipple: #471c2d;
+menuBg: #1d1f1f;
+menuBgOver: #2d2e2e;
+menuBgRipple: #454646;
+menuIconFg: #ffffff99;
+menuIconFgOver: #fafafa;
+menuSeparatorFg: #ffffff1a;
+boxBg: #1d1f1f;
+boxTextFg: #fafafa;
+boxTitleFg: #fafafa;
+boxDividerBg: #242626;
+layerBg: #00000052;
+tooltipBg: #1d1f1f;
+tooltipFg: #fafafa;
+placeholderFg: #ffffff99;
+placeholderFgActive: #757778;
+inputBorderFg: #ffffff1a;
+filterInputActiveBg: #1d1f1f;
+filterInputInactiveBg: #1d1f1f;
+filterInputBorderFg: #21c063;
+checkboxFg: #ffffff99;
+titleBg: #161717;
+titleBgActive: #161717;
+titleShadow: shadowFg;
+titleFg: #ffffff99;
+titleFgActive: #fafafa;
+titleButtonBg: titleBg;
+titleButtonBgActive: titleBgActive;
+titleButtonFg: #ffffff99;
+titleButtonFgOver: #fafafa;
+titleButtonFgActive: #fafafa;
+titleButtonFgActiveOver: #fafafa;
+titleButtonBgOver: #2d2e2e;
+titleButtonBgActiveOver: #2d2e2e;
+titleButtonCloseBg: titleButtonBg;
+titleButtonCloseBgActive: titleButtonBgActive;
+titleButtonCloseFg: titleButtonFg;
+titleButtonCloseFgActive: titleButtonFgActive;
+titleButtonCloseBgOver: #e81123;
+titleButtonCloseBgActiveOver: #e81123;
+titleButtonCloseFgOver: #ffffff;
+titleButtonCloseFgActiveOver: #ffffff;
+dialogsBg: #161717;
+dialogsVerifiedIconBg: #0085f4;
+dialogsVerifiedIconFg: #ffffff;
+dialogsVerifiedIconBgActive: #0085f4;
+dialogsVerifiedIconFgActive: #ffffff;
+dialogsVerifiedIconBgOver: #0085f4;
+dialogsVerifiedIconFgOver: #ffffff;
+dialogsNameFg: #fafafa;
+dialogsNameFgOver: #fafafa;
+dialogsTextFg: #ffffff99;
+dialogsTextFgOver: #ffffff99;
+dialogsTextFgService: #fafafa;
+dialogsDateFg: #ffffff99;
+dialogsDateFgOver: #ffffff99;
+dialogsDraftFg: #21c063;
+dialogsDraftFgOver: #21c063;
+dialogsSendingIconFg: #ffffff99;
+dialogsSentIconFg: #ffffff99;
+dialogsSentIconFgOver: #ffffff99;
+dialogsUnreadBg: #21c063;
+dialogsUnreadBgOver: #21c063;
+dialogsUnreadBgMuted: #424445;
+dialogsUnreadBgMutedOver: #525456;
+dialogsUnreadFg: #0a0a0a;
+dialogsUnreadFgOver: #0a0a0a;
+dialogsOnlineBadgeFg: #25d366;
+dialogsOnlineBadgeFgOver: #25d366;
+dialogsBgOver: #2d2e2e;
+dialogsBgActive: #2d2e2e;
+dialogsNameFgActive: #fafafa;
+dialogsChatIconFgActive: #fafafa;
+dialogsDateFgActive: #ffffff99;
+dialogsTextFgActive: #ffffff99;
+dialogsTextFgServiceActive: #fafafa;
+dialogsDraftFgActive: #21c063;
+dialogsSendingIconFgActive: #ffffff99;
+dialogsSentIconFgActive: #ffffff99;
+dialogsUnreadBgActive: #21c063;
+dialogsUnreadBgMutedActive: #424445;
+dialogsUnreadFgActive: #0a0a0a;
+dialogsOnlineBadgeFgActive: #25d366;
+dialogsRippleBg: #454646;
+dialogsRippleBgActive: #454646;
+topBarBg: #161717;
+emojiPanBg: #1d1f1f;
+emojiPanCategories: #161717;
+emojiPanHeaderFg: #ffffff99;
+emojiPanHeaderBg: #1d1f1f;
+historyTextInFg: #fafafa;
+historyTextOutFg: #fafafa;
+historyLinkInFg: #21c063;
+historyLinkOutFg: #71eb85;
+historyInMonoFg: #fafafa;
+historyOutMonoFg: #fafafa;
+historyOutIconFg: #a1b8af;
+historyOutIconFgSelected: #53bdeb;
+historySendingOutIconFg: #ffffff99;
+historyUnreadBarBg: #1d1f1f;
+historyUnreadBarBorder: #ffffff1a;
+historyUnreadBarFg: #ffffff99;
+msgInBg: #242626;
+msgInBgSelected: #2d2e2e;
+msgOutBg: #144d37;
+msgOutBgSelected: #103d2c;
+msgInShadow: #00000030;
+msgOutShadow: #00000030;
+msgInDateFg: #ffffff99;
+msgOutDateFg: #a1b8af;
+msgInDateFgSelected: #ffffffcc;
+msgOutDateFgSelected: #bdd1c9;
+msgInServiceFg: #21c063;
+msgOutServiceFg: #a1b8af;
+msgInServiceFgSelected: #21c063;
+msgOutServiceFgSelected: #bdd1c9;
+msgServiceFg: #ffffff99;
+msgServiceBg: #1d1f1f;
+msgServiceBgSelected: #242626;
+msgInReplyBarColor: #21c063;
+msgOutReplyBarColor: #21c063;
+msgInReplyBarSelColor: #71eb85;
+msgOutReplyBarSelColor: #71eb85;
+msgFileInBg: #21c063;
+msgFileInBgOver: #25d366;
+msgFileOutBg: #21c063;
+msgFileOutBgOver: #25d366;
+historyFileInIconFg: #0a0a0a;
+historyFileOutIconFg: #0a0a0a;
+historyFileThumbIconFg: #ffffff;
+msgWaveformInActive: #21c063;
+msgWaveformInInactive: #424445;
+msgWaveformOutActive: #71eb85;
+msgWaveformOutInactive: #2a6b52;
+historyToDownBg: #1d1f1f;
+historyToDownBgOver: #2d2e2e;
+historyToDownFg: #ffffff99;
+historyToDownFgOver: #fafafa;
+historyComposeAreaBg: #161717;
+historyComposeAreaFg: #fafafa;
+historyComposeAreaFgService: #ffffff99;
+historyComposeIconFg: #ffffff99;
+historyComposeIconFgOver: #fafafa;
+historySendIconFg: #ffffff99;
+historySendIconFgOver: #21c063;
+historyPinnedBg: #1d1f1f;
+historyReplyBg: #1d1f1f;
+historyReplyIconFg: #21c063;
+historyComposeButtonBg: #242626;
+historyComposeButtonBgOver: #2d2e2e;
+mainMenuBg: #161717;
+mainMenuCoverBg: #1d1f1f;
+scrollBarBg: #ffffff22;
+scrollBarBgOver: #ffffff44;
+historyScrollBarBg: #ffffff22;
+historyScrollBarBgOver: #ffffff44;
+toastBg: #eeeeeef2;
+toastFg: #0a0a0a;
+)";
+// Forest Day: WhatsApp Web light palette (client revision 1056776232).
 constexpr auto kWhatsAppLight = R"(
 windowBg: #ffffff;
-windowFg: #111b21;
-windowBgOver: #f5f6f6;
-windowBgRipple: #e9edef;
-windowSubTextFg: #667781;
-windowSubTextFgOver: #667781;
-windowBoldFg: #111b21;
-windowBoldFgOver: #111b21;
-windowBgActive: #00a884;
+windowFg: #0a0a0a;
+windowBgOver: #f6f5f4;
+windowBgRipple: #e8e6e3;
+windowFgOver: #0a0a0a;
+windowSubTextFg: #00000099;
+windowSubTextFgOver: #00000099;
+windowBoldFg: #0a0a0a;
+windowBoldFgOver: #0a0a0a;
+windowBgActive: #1daa61;
 windowFgActive: #ffffff;
-windowActiveTextFg: #008069;
+windowActiveTextFg: #1b8755;
 windowShadowFg: #00000028;
-shadowFg: #00000018;
-activeButtonBg: #008069;
-activeButtonBgOver: #006c59;
-activeButtonBgRipple: #015c4b;
+shadowFg: #0000001a;
+activeButtonBg: #15603e;
+activeButtonBgOver: #1b7a4f;
+activeButtonBgRipple: #104b31;
 activeButtonFg: #ffffff;
 activeButtonFgOver: #ffffff;
-activeLineFg: #00a884;
+activeLineFg: #1daa61;
 lightButtonBg: #ffffff;
-lightButtonFg: #008069;
-lightButtonFgOver: #008069;
-lightButtonBgOver: #f0f2f5;
-lightButtonBgRipple: #e9edef;
-attentionButtonFg: #d92d20;
-attentionButtonFgOver: #b42318;
-attentionButtonBgOver: #fef3f2;
-attentionButtonBgRipple: #fee4e2;
+lightButtonFg: #1b8755;
+lightButtonFgOver: #1b8755;
+lightButtonBgOver: #f7f5f3;
+lightButtonBgRipple: #e8e6e3;
+attentionButtonFg: #b80531;
+attentionButtonFgOver: #990429;
+attentionButtonBgOver: #fde8eb;
+attentionButtonBgRipple: #fbd8dc;
 menuBg: #ffffff;
-menuBgOver: #f5f6f6;
-menuBgRipple: #e9edef;
-menuIconFg: #54656f;
-menuIconFgOver: #111b21;
-menuSeparatorFg: #e9edef;
+menuBgOver: #f6f5f4;
+menuBgRipple: #e8e6e3;
+menuIconFg: #00000099;
+menuIconFgOver: #0a0a0a;
+menuSeparatorFg: #0000001a;
 boxBg: #ffffff;
-boxTextFg: #111b21;
-boxTitleFg: #111b21;
-boxDividerBg: #f0f2f5;
-layerBg: #111b2166;
-tooltipBg: #233138;
+boxTextFg: #0a0a0a;
+boxTitleFg: #0a0a0a;
+boxDividerBg: #f7f5f3;
+layerBg: #00000052;
+tooltipBg: #242626;
 tooltipFg: #ffffff;
-placeholderFg: #667781;
-placeholderFgActive: #8696a0;
-inputBorderFg: #d1d7db;
-filterInputActiveBg: #f0f2f5;
-filterInputInactiveBg: #f0f2f5;
-filterInputBorderFg: #00a884;
-checkboxFg: #667781;
-titleBg: #f0f2f5;
-titleBgActive: #f0f2f5;
-titleFg: #667781;
-titleFgActive: #111b21;
-titleButtonFg: #667781;
-titleButtonFgActive: #54656f;
-titleButtonBgOver: #e9edef;
-titleButtonBgActiveOver: #e9edef;
+placeholderFg: #00000099;
+placeholderFgActive: #959393;
+inputBorderFg: #00000033;
+filterInputActiveBg: #f7f5f3;
+filterInputInactiveBg: #f7f5f3;
+filterInputBorderFg: #1b8755;
+checkboxFg: #00000099;
+titleBg: #ffffff;
+titleBgActive: #ffffff;
+titleShadow: shadowFg;
+titleFg: #00000099;
+titleFgActive: #0a0a0a;
+titleButtonBg: titleBg;
+titleButtonBgActive: titleBgActive;
+titleButtonFg: #00000099;
+titleButtonFgOver: #0a0a0a;
+titleButtonFgActive: #0a0a0a;
+titleButtonFgActiveOver: #0a0a0a;
+titleButtonBgOver: #f6f5f4;
+titleButtonBgActiveOver: #f6f5f4;
+titleButtonCloseBg: titleButtonBg;
+titleButtonCloseBgActive: titleButtonBgActive;
+titleButtonCloseFg: titleButtonFg;
+titleButtonCloseFgActive: titleButtonFgActive;
+titleButtonCloseBgOver: #e81123;
+titleButtonCloseBgActiveOver: #e81123;
+titleButtonCloseFgOver: #ffffff;
+titleButtonCloseFgActiveOver: #ffffff;
 dialogsBg: #ffffff;
-dialogsVerifiedIconBg: #00a884;
+dialogsVerifiedIconBg: #0085f4;
 dialogsVerifiedIconFg: #ffffff;
-dialogsVerifiedIconBgActive: #00a884;
+dialogsVerifiedIconBgActive: #0085f4;
 dialogsVerifiedIconFgActive: #ffffff;
-dialogsVerifiedIconBgOver: #00a884;
+dialogsVerifiedIconBgOver: #0085f4;
 dialogsVerifiedIconFgOver: #ffffff;
-dialogsNameFg: #111b21;
-dialogsNameFgOver: #111b21;
-dialogsTextFg: #667781;
-dialogsTextFgOver: #667781;
-dialogsDateFg: #667781;
-dialogsDateFgOver: #667781;
-dialogsDraftFg: #008069;
-dialogsDraftFgOver: #008069;
-dialogsSendingIconFg: #667781;
-dialogsSentIconFg: #667781;
-dialogsSentIconFgOver: #667781;
-dialogsUnreadBg: #25d366;
-dialogsUnreadBgMuted: #c4c9cc;
-dialogsUnreadBgMutedOver: #b8bec2;
+dialogsNameFg: #0a0a0a;
+dialogsNameFgOver: #0a0a0a;
+dialogsTextFg: #00000099;
+dialogsTextFgOver: #00000099;
+dialogsTextFgService: #0a0a0a;
+dialogsDateFg: #00000099;
+dialogsDateFgOver: #00000099;
+dialogsDraftFg: #1b8755;
+dialogsDraftFgOver: #1b8755;
+dialogsSendingIconFg: #00000099;
+dialogsSentIconFg: #00000099;
+dialogsSentIconFgOver: #00000099;
+dialogsUnreadBg: #1daa61;
+dialogsUnreadBgMuted: #959393;
+dialogsUnreadBgMutedOver: #757778;
 dialogsUnreadFg: #ffffff;
 dialogsUnreadFgOver: #ffffff;
 dialogsOnlineBadgeFg: #25d366;
 dialogsOnlineBadgeFgOver: #25d366;
-dialogsBgOver: #f5f6f6;
-dialogsUnreadBgOver: #25d366;
-dialogsBgActive: #f0f2f5;
-dialogsNameFgActive: #111b21;
-dialogsChatIconFgActive: #111b21;
-dialogsDateFgActive: #667781;
-dialogsTextFgActive: #667781;
-dialogsTextFgServiceActive: #111b21;
-dialogsDraftFgActive: #008069;
-dialogsSendingIconFgActive: #667781;
-dialogsSentIconFgActive: #008069;
-dialogsUnreadBgActive: #25d366;
-dialogsUnreadBgMutedActive: #c4c9cc;
+dialogsBgOver: #f6f5f4;
+dialogsUnreadBgOver: #1daa61;
+dialogsBgActive: #f6f5f4;
+dialogsNameFgActive: #0a0a0a;
+dialogsChatIconFgActive: #0a0a0a;
+dialogsDateFgActive: #00000099;
+dialogsTextFgActive: #00000099;
+dialogsTextFgServiceActive: #0a0a0a;
+dialogsDraftFgActive: #1b8755;
+dialogsSendingIconFgActive: #00000099;
+dialogsSentIconFgActive: #00000099;
+dialogsUnreadBgActive: #1daa61;
+dialogsUnreadBgMutedActive: #959393;
 dialogsUnreadFgActive: #ffffff;
 dialogsOnlineBadgeFgActive: #25d366;
-dialogsRippleBgActive: #e9edef;
-topBarBg: #f0f2f5;
-historyTextInFg: #111b21;
-historyTextOutFg: #111b21;
-historyLinkInFg: #006c59;
-historyLinkOutFg: #006c59;
-historyInMonoFg: #111b21;
-historyOutMonoFg: #111b21;
-historyOutIconFg: #667781;
-historyOutIconFgSelected: #008069;
-historySendingOutIconFg: #667781;
+dialogsRippleBg: #e8e6e3;
+dialogsRippleBgActive: #e8e6e3;
+topBarBg: #ffffff;
+emojiPanBg: #ffffff;
+emojiPanCategories: #f7f5f3;
+emojiPanHeaderFg: #00000099;
+emojiPanHeaderBg: #ffffff;
+historyTextInFg: #0a0a0a;
+historyTextOutFg: #0a0a0a;
+historyLinkInFg: #1b8755;
+historyLinkOutFg: #15603e;
+historyInMonoFg: #0a0a0a;
+historyOutMonoFg: #0a0a0a;
+historyOutIconFg: #576554;
+historyOutIconFgSelected: #007bfc;
+historySendingOutIconFg: #00000099;
+historyUnreadBarBg: #f7f5f3;
+historyUnreadBarBorder: #0000001a;
+historyUnreadBarFg: #00000099;
 msgInBg: #ffffff;
-msgInBgSelected: #f5f6f6;
+msgInBgSelected: #f6f5f4;
 msgOutBg: #d9fdd3;
-msgOutBgSelected: #c8f0c1;
-msgInDateFg: #667781;
-msgOutDateFg: #667781;
-msgInDateFgSelected: #54656f;
-msgOutDateFgSelected: #54656f;
-msgInServiceFg: #008069;
-msgOutServiceFg: #008069;
-msgInServiceFgSelected: #008069;
-msgOutServiceFgSelected: #008069;
-msgServiceFg: #54656f;
-msgServiceBg: #ffffffee;
-msgInReplyBarColor: #06cf9c;
-msgOutReplyBarColor: #06cf9c;
-msgInReplyBarSelColor: #00a884;
-msgOutReplyBarSelColor: #00a884;
-msgFileInBg: #00a884;
-msgFileInBgOver: #008069;
-msgFileOutBg: #00a884;
-msgFileOutBgOver: #008069;
+msgOutBgSelected: #c5ebc0;
+msgInShadow: #0000001a;
+msgOutShadow: #0000001a;
+msgInDateFg: #00000099;
+msgOutDateFg: #576554;
+msgInDateFgSelected: #000000cc;
+msgOutDateFgSelected: #3f4c3d;
+msgInServiceFg: #1b8755;
+msgOutServiceFg: #15603e;
+msgInServiceFgSelected: #15603e;
+msgOutServiceFgSelected: #15603e;
+msgServiceFg: #0a0a0a;
+msgServiceBg: #ffffffe6;
+msgServiceBgSelected: #f7f5f3;
+msgInReplyBarColor: #1daa61;
+msgOutReplyBarColor: #1daa61;
+msgInReplyBarSelColor: #15603e;
+msgOutReplyBarSelColor: #15603e;
+msgFileInBg: #1daa61;
+msgFileInBgOver: #15603e;
+msgFileOutBg: #1daa61;
+msgFileOutBgOver: #15603e;
 historyFileInIconFg: #ffffff;
 historyFileOutIconFg: #ffffff;
 historyFileThumbIconFg: #ffffff;
-msgWaveformInActive: #00a884;
-msgWaveformInInactive: #aebac1;
-msgWaveformOutActive: #008069;
-msgWaveformOutInactive: #8fd3a6;
+msgWaveformInActive: #1daa61;
+msgWaveformInInactive: #c2bdb8;
+msgWaveformOutActive: #15603e;
+msgWaveformOutInactive: #8fcf96;
 historyToDownBg: #ffffff;
-historyToDownBgOver: #f5f6f6;
-historyToDownFg: #54656f;
-historyToDownFgOver: #111b21;
-historyComposeAreaBg: #f0f2f5;
-historyComposeIconFg: #54656f;
-historyComposeIconFgOver: #111b21;
-historySendIconFg: #54656f;
-historySendIconFgOver: #008069;
-historyPinnedBg: #f0f2f5;
-historyReplyBg: #f0f2f5;
-historyReplyIconFg: #008069;
+historyToDownBgOver: #f6f5f4;
+historyToDownFg: #00000099;
+historyToDownFgOver: #0a0a0a;
+historyComposeAreaBg: #f7f5f3;
+historyComposeAreaFg: #0a0a0a;
+historyComposeAreaFgService: #00000099;
+historyComposeIconFg: #00000099;
+historyComposeIconFgOver: #0a0a0a;
+historySendIconFg: #00000099;
+historySendIconFgOver: #1b8755;
+historyPinnedBg: #f7f5f3;
+historyReplyBg: #f7f5f3;
+historyReplyIconFg: #1b8755;
 historyComposeButtonBg: #ffffff;
-historyComposeButtonBgOver: #f5f6f6;
+historyComposeButtonBgOver: #f6f5f4;
 mainMenuBg: #ffffff;
-mainMenuCoverBg: #008069;
+mainMenuCoverBg: #15603e;
 scrollBarBg: #00000022;
 scrollBarBgOver: #00000044;
 historyScrollBarBg: #00000022;
 historyScrollBarBgOver: #00000044;
-toastBg: #233138f0;
+toastBg: #242626f0;
 toastFg: #ffffff;
 )";
 
@@ -464,32 +725,102 @@ msgInBg: #252525;
 msgOutBg: #333333;
 historyComposeAreaBg: #252525;
 )";
-constexpr auto kModernLight = R"(
-windowBg: #fafafa;
-windowBgOver: #eeeeee;
-boxBg: #ffffff;
-dialogsBg: #fafafa;
-dialogsBgOver: #eeeeee;
-dialogsBgActive: #e1e1e1;
-msgInBg: #ffffff;
-msgOutBg: #e6e6e6;
-historyComposeAreaBg: #fafafa;
+constexpr auto kModernForestDark = R"(
+windowBg: #181818;
+windowBgOver: #232424;
+boxBg: #202020;
+boxDividerBg: #262828;
+dialogsBg: #181818;
+dialogsBgOver: #262727;
+dialogsBgActive: #2c2e2e;
+msgInBg: #242626;
+historyComposeAreaBg: #181818;
+historyComposeButtonBg: #242626;
 )";
+constexpr auto kModernForestLight = R"(
+windowBg: #fafafa;
+windowBgOver: #f2f1ef;
+boxBg: #ffffff;
+boxDividerBg: #f4f2f0;
+dialogsBg: #fafafa;
+dialogsBgOver: #f2f1ef;
+dialogsBgActive: #ebe9e6;
+msgInBg: #ffffff;
+historyComposeAreaBg: #f4f2f0;
+historyComposeButtonBg: #ffffff;
+)";
+constexpr auto kOceanDusk = R"(
+windowBg: #1a2634;
+windowFg: #e9eff5;
+windowBgOver: #233345;
+windowBgRipple: #2b3f54;
+windowFgOver: #e9eff5;
+windowSubTextFg: #8fa3b8;
+windowSubTextFgOver: #8fa3b8;
+windowBoldFg: #e9eff5;
+windowBoldFgOver: #e9eff5;
+windowBgActive: #5eb5f7;
+windowFgActive: #0d1824;
+windowActiveTextFg: #5eb5f7;
+activeButtonBg: #5eb5f7;
+activeButtonBgOver: #73c0f9;
+activeButtonBgRipple: #449fe5;
+activeButtonFg: #0d1824;
+activeButtonFgOver: #0d1824;
+activeLineFg: #5eb5f7;
+menuBg: #233345;
+menuBgOver: #2b3f54;
+boxBg: #233345;
+boxTextFg: #e9eff5;
+boxTitleFg: #e9eff5;
+boxDividerBg: #151f2b;
+dialogsBg: #1a2634;
+dialogsBgOver: #233345;
+dialogsBgActive: #2b4562;
+dialogsNameFg: #e9eff5;
+dialogsTextFg: #8fa3b8;
+dialogsDateFg: #8fa3b8;
+dialogsUnreadBg: #5eb5f7;
+dialogsUnreadFg: #0d1824;
+topBarBg: #233345;
+msgInBg: #243447;
+msgInBgSelected: #2d445d;
+msgOutBg: #2b547e;
+msgOutBgSelected: #356696;
+historyTextInFg: #e9eff5;
+historyTextOutFg: #e9eff5;
+historyComposeAreaBg: #233345;
+historyComposeButtonBg: #233345;
+historyComposeButtonBgOver: #2b3f54;
+)";
+
 bool Apply(Kind kind) {
 	if (kind == Kind::WhatsAppDark) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
 		if (!file.open(QIODevice::ReadOnly)
-			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kWhatsAppDark) + (ModernLook() ? kModernDark : "")), false)) {
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kWhatsAppDark) + (ModernLook() ? kModernForestDark : "")), false)) {
+			return false;
+		}
+	} else if (kind == Kind::Green) {
+		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
+		if (!file.open(QIODevice::ReadOnly)
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kForestNight) + (ModernLook() ? kModernForestDark : "")), false)) {
 			return false;
 		}
 	} else if (kind == Kind::WhatsAppLight) {
 		style::main_palette::reset();
-		if (!ApplyColors(QByteArray(kWhatsAppLight) + (ModernLook() ? kModernLight : ""), false)) {
+		if (!ApplyColors(QByteArray(kWhatsAppLight) + (ModernLook() ? kModernForestLight : ""), false)) {
+			return false;
+		}
+	} else if (kind == Kind::OceanDusk) {
+		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
+		if (!file.open(QIODevice::ReadOnly)
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kOceanDusk) + (ModernLook() ? kModernDark : "")), false)) {
 			return false;
 		}
 	} else if (kind != Kind::Day) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
-		if (!file.open(QIODevice::ReadOnly) || !ApplyColors(file.readAll(), kind == Kind::Green)) {
+		if (!file.open(QIODevice::ReadOnly) || !ApplyColors(file.readAll(), false)) {
 			return false;
 		}
 	} else {
@@ -510,7 +841,7 @@ Kind Saved() {
 		return Kind::WhatsAppDark;
 	}
 	const auto i = value.toInt();
-	return (i >= 0 && i <= int(Kind::WhatsAppLight)) ? Kind(i) : Kind::WhatsAppDark;
+	return (i >= 0 && i <= int(Kind::OceanDusk)) ? Kind(i) : Kind::WhatsAppDark;
 }
 
 } // namespace
@@ -537,14 +868,21 @@ void RefreshAppearance() {
 	}
 }
 
+bool IsForest() {
+	return Theme == Kind::WhatsAppLight
+		|| Theme == Kind::WhatsAppDark
+		|| Theme == Kind::Green;
+}
+
 bool NightMode() {
 	return Theme != Kind::Day && Theme != Kind::WhatsAppLight;
 }
 
 std::optional<QColor> ChatBackground() {
 	switch (Theme) {
-	case Kind::WhatsAppDark: return ModernLook() ? QColor(0x14, 0x14, 0x14) : QColor(0x0b, 0x14, 0x1a);
-	case Kind::WhatsAppLight: return ModernLook() ? QColor(0xf0, 0xf0, 0xf0) : QColor(0xef, 0xea, 0xe2);
+	case Kind::WhatsAppDark: return ModernLook() ? QColor(0x12, 0x19, 0x17) : QColor(0x0e, 0x18, 0x15);
+	case Kind::Green: return ModernLook() ? QColor(0x14, 0x15, 0x15) : QColor(0x16, 0x17, 0x17);
+	case Kind::WhatsAppLight: return ModernLook() ? QColor(0xf0, 0xef, 0xed) : QColor(0xf5, 0xf1, 0xeb);
 	default: return std::nullopt;
 	}
 }
@@ -560,7 +898,13 @@ void SetNightMode(bool night) {
 		return;
 	}
 	const auto dark = Settings().value(u"ui/dark_theme"_q, int(Kind::WhatsAppDark)).toInt();
-	SetCurrent((dark == int(Kind::Night)) ? Kind::Night : (dark == int(Kind::Green)) ? Kind::Green : Kind::WhatsAppDark);
+	SetCurrent((dark == int(Kind::Night))
+		? Kind::Night
+		: (dark == int(Kind::Green))
+		? Kind::Green
+		: (dark == int(Kind::OceanDusk))
+		? Kind::OceanDusk
+		: Kind::WhatsAppDark);
 }
 
 void ApplySaved() {
@@ -581,6 +925,248 @@ double ContrastRatio(QColor a, QColor b) {
 	const auto l1 = luminance(a);
 	const auto l2 = luminance(b);
 	return (std::max(l1, l2) + 0.05) / (std::min(l1, l2) + 0.05);
+}
+
+QString ThemeName(Kind kind) {
+	switch (kind) {
+	case Kind::WhatsAppLight: return u"Forest Day"_q;
+	case Kind::WhatsAppDark: return u"Forest Dusk"_q;
+	case Kind::Green: return u"Forest Night"_q;
+	case Kind::Day: return u"Ocean Day"_q;
+	case Kind::OceanDusk: return u"Ocean Dusk"_q;
+	case Kind::Night: return u"Ocean Night"_q;
+	}
+	return {};
+}
+
+void PaintThemePreview(QPainter &p, QRect r, Kind kind) {
+	struct Colors { QColor bg, bg2, bar, in, out, line; };
+	const auto colors = [kind] {
+		switch (kind) {
+		case Kind::Day:
+			return Colors{ QColor(0xd8, 0xe7, 0xd0), QColor(0xc4, 0xdc, 0xcf), QColor(0xff, 0xff, 0xff), QColor(0xff, 0xff, 0xff), QColor(0xef, 0xfd, 0xde), QColor(0x3a, 0x89, 0xd8) };
+		case Kind::OceanDusk:
+			return Colors{ QColor(0x18, 0x24, 0x32), QColor(0x20, 0x30, 0x42), QColor(0x23, 0x33, 0x45), QColor(0x24, 0x34, 0x47), QColor(0x2b, 0x54, 0x7e), QColor(0x5e, 0xb5, 0xf7) };
+		case Kind::Night:
+			return Colors{ QColor(0x0f, 0x1b, 0x27), QColor(0x16, 0x29, 0x3a), QColor(0x17, 0x21, 0x2b), QColor(0x18, 0x25, 0x33), QColor(0x2b, 0x52, 0x78), QColor(0x6a, 0xb3, 0xf3) };
+		case Kind::WhatsAppDark:
+			return Colors{ QColor(0x0e, 0x18, 0x15), QColor(0x13, 0x20, 0x1c), QColor(0x11, 0x1b, 0x21), QColor(0x1e, 0x2b, 0x32), QColor(0x00, 0x5c, 0x4b), QColor(0x06, 0xcf, 0x9c) };
+		case Kind::WhatsAppLight:
+			return Colors{ QColor(0xf5, 0xf1, 0xeb), QColor(0xeb, 0xe4, 0xd9), QColor(0xff, 0xff, 0xff), QColor(0xff, 0xff, 0xff), QColor(0xd9, 0xfd, 0xd3), QColor(0x1d, 0xaa, 0x61) };
+		case Kind::Green:
+			return Colors{ QColor(0x16, 0x17, 0x17), QColor(0x1d, 0x1f, 0x1f), QColor(0x16, 0x17, 0x17), QColor(0x24, 0x26, 0x26), QColor(0x14, 0x4d, 0x37), QColor(0x21, 0xc0, 0x63) };
+		}
+		return Colors{};
+	}();
+	auto grad = QLinearGradient(r.topLeft(), r.bottomRight());
+	grad.setColorAt(0., colors.bg);
+	grad.setColorAt(1., colors.bg2);
+	p.fillRect(r, grad);
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	const auto w = r.width(), h = r.height();
+	p.fillRect(QRect(r.x(), r.y(), w, int(h * 0.17)), colors.bar);
+	p.setBrush(colors.in);
+	p.drawRoundedRect(QRectF(r.x() + w * 0.08, r.y() + h * 0.25, w * 0.64, h * 0.24), 7, 7);
+	p.setBrush(colors.out);
+	p.drawRoundedRect(QRectF(r.x() + w * 0.28, r.y() + h * 0.56, w * 0.64, h * 0.26), 7, 7);
+	p.setBrush(colors.line);
+	p.drawRoundedRect(QRectF(r.x() + w * 0.14, r.y() + h * 0.31, w * 0.34, h * 0.05), 2, 2);
+	auto bar = colors.line;
+	bar.setAlphaF(0.45);
+	p.setBrush(bar);
+	p.drawRoundedRect(QRectF(r.x() + w * 0.14, r.y() + h * 0.40, w * 0.46, h * 0.04), 2, 2);
+	p.drawRoundedRect(QRectF(r.x() + w * 0.35, r.y() + h * 0.63, w * 0.44, h * 0.045), 2, 2);
+	p.drawRoundedRect(QRectF(r.x() + w * 0.47, r.y() + h * 0.72, w * 0.32, h * 0.04), 2, 2);
+}
+
+namespace {
+
+constexpr auto kTileGap = 8;
+constexpr auto kFamilyHeaderH = 22;
+constexpr auto kFamilyGap = 12;
+
+const std::array<ThemeFamilyCards::Item, 6> &ThemeItems() {
+	static const auto items = std::array<ThemeFamilyCards::Item, 6>{
+		ThemeFamilyCards::Item{ Kind::WhatsAppLight, u"Forest"_q, u"Day"_q },
+		ThemeFamilyCards::Item{ Kind::WhatsAppDark,  u"Forest"_q, u"Dusk"_q },
+		ThemeFamilyCards::Item{ Kind::Green,         u"Forest"_q, u"Night"_q },
+		ThemeFamilyCards::Item{ Kind::Day,           u"Ocean"_q,  u"Day"_q },
+		ThemeFamilyCards::Item{ Kind::OceanDusk,     u"Ocean"_q,  u"Dusk"_q },
+		ThemeFamilyCards::Item{ Kind::Night,         u"Ocean"_q,  u"Night"_q },
+	};
+	return items;
+}
+
+} // namespace
+
+ThemeFamilyCards::ThemeFamilyCards(QWidget *parent)
+: RpWidget(parent) {
+	setMouseTracking(true);
+	setFocusPolicy(Qt::StrongFocus);
+	resize(420, computeHeight(420));
+	style::PaletteChanged() | rpl::on_next([=] { update(); }, lifetime());
+}
+
+int ThemeFamilyCards::computeHeight(int totalW) const {
+	const auto tileW = std::max((totalW - 2 * kTileGap) / 3, 72);
+	const auto previewH = int(std::round(tileW * 0.62));
+	const auto rowH = previewH + 6 + st::normalFont->height + 6;
+	return 2 * (kFamilyHeaderH + rowH) + kFamilyGap;
+}
+
+std::array<QRect, 6> ThemeFamilyCards::tileRects() const {
+	const auto tileW = std::max((width() - 2 * kTileGap) / 3, 72);
+	const auto previewH = int(std::round(tileW * 0.62));
+	const auto rowH = previewH + 6 + st::normalFont->height + 6;
+	std::array<QRect, 6> rects;
+	for (int i = 0; i < 6; ++i) {
+		const auto family = i / 3;
+		const auto col = i % 3;
+		const auto y = family * (kFamilyHeaderH + rowH + kFamilyGap) + kFamilyHeaderH;
+		rects[i] = QRect(col * (tileW + kTileGap), y, tileW, rowH);
+	}
+	return rects;
+}
+
+int ThemeFamilyCards::tileAt(QPoint pos) const {
+	const auto rects = tileRects();
+	for (int i = 0; i < 6; ++i) {
+		if (rects[i].contains(pos)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+void ThemeFamilyCards::selectTile(int index) {
+	if (index < 0 || index >= 6) {
+		return;
+	}
+	const auto kind = ThemeItems()[index].kind;
+	QTimer::singleShot(16, this, [=] {
+		SetCurrent(kind);
+		update();
+	});
+}
+
+void ThemeFamilyCards::resizeEvent(QResizeEvent *e) {
+	RpWidget::resizeEvent(e);
+	const auto h = computeHeight(width());
+	if (height() != h) {
+		resize(width(), h);
+	}
+}
+
+void ThemeFamilyCards::paintEvent(QPaintEvent *) {
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
+	const auto &items = ThemeItems();
+	const auto rects = tileRects();
+	const auto current = Current();
+
+	for (int f = 0; f < 2; ++f) {
+		const auto headerY = (f == 0) ? 0 : (rects[3].y() - kFamilyHeaderH);
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(QRect(0, headerY, width(), kFamilyHeaderH), Qt::AlignLeft | Qt::AlignVCenter, items[f * 3].family);
+	}
+
+	for (int i = 0; i < 6; ++i) {
+		const auto &item = items[i];
+		const auto r = rects[i];
+		const auto selected = (item.kind == current);
+		const auto hovered = (_hover == i);
+		const auto previewH = int(std::round(r.width() * 0.62));
+		const auto previewRect = QRect(r.x() + 2, r.y() + 2, r.width() - 4, previewH - 4);
+
+		auto clip = QPainterPath();
+		clip.addRoundedRect(QRectF(previewRect), 7., 7.);
+		p.save();
+		p.setClipPath(clip);
+		PaintThemePreview(p, previewRect, item.kind);
+		p.restore();
+
+		const auto border = selected
+			? st::windowActiveTextFg->c
+			: hovered
+			? st::windowSubTextFg->c
+			: st::shadowFg->c;
+		p.setPen(QPen(border, selected ? 2. : 1.));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(QRectF(previewRect).adjusted(-0.5, -0.5, 0.5, 0.5), 7., 7.);
+
+		if (selected) {
+			const auto badge = QRect(previewRect.right() - 18, previewRect.y() + 5, 13, 13);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowActiveTextFg);
+			p.drawEllipse(badge);
+			p.setPen(QPen(st::activeButtonFg->c, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.drawLine(badge.x() + 3, badge.y() + 7, badge.x() + 5, badge.y() + 9);
+			p.drawLine(badge.x() + 5, badge.y() + 9, badge.x() + 10, badge.y() + 4);
+		}
+
+		p.setFont(selected ? st::semiboldFont : st::normalFont);
+		p.setPen(selected ? st::windowActiveTextFg : st::windowFg);
+		p.drawText(
+			QRect(r.x(), r.y() + previewH + 2, r.width(), st::normalFont->height + 4),
+			Qt::AlignHCenter | Qt::AlignVCenter,
+			item.label);
+	}
+}
+
+void ThemeFamilyCards::mouseMoveEvent(QMouseEvent *e) {
+	const auto over = tileAt(e->pos());
+	if (_hover != over) {
+		_hover = over;
+		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+		update();
+	}
+}
+
+void ThemeFamilyCards::leaveEventHook(QEvent *) {
+	if (_hover != -1) {
+		_hover = -1;
+		update();
+	}
+}
+
+void ThemeFamilyCards::mousePressEvent(QMouseEvent *e) {
+	if (e->button() == Qt::LeftButton) {
+		_pressed = tileAt(e->pos());
+		update();
+	}
+}
+
+void ThemeFamilyCards::mouseReleaseEvent(QMouseEvent *e) {
+	const auto pressed = std::exchange(_pressed, -1);
+	if (e->button() == Qt::LeftButton && pressed >= 0 && pressed == tileAt(e->pos())) {
+		selectTile(pressed);
+	} else {
+		update();
+	}
+}
+
+void ThemeFamilyCards::keyPressEvent(QKeyEvent *e) {
+	const auto &items = ThemeItems();
+	int cur = 0;
+	for (int i = 0; i < 6; ++i) {
+		if (items[i].kind == Current()) {
+			cur = i;
+			break;
+		}
+	}
+	if (e->key() == Qt::Key_Right) {
+		selectTile((cur + 1) % 6);
+	} else if (e->key() == Qt::Key_Left) {
+		selectTile((cur + 5) % 6);
+	} else if (e->key() == Qt::Key_Down) {
+		selectTile((cur + 3) % 6);
+	} else if (e->key() == Qt::Key_Up) {
+		selectTile((cur + 3) % 6);
+	} else {
+		RpWidget::keyPressEvent(e);
+	}
 }
 
 } // namespace Window::Theme

@@ -18,6 +18,7 @@ class InputField;
 class ElasticScroll;
 class IconButton;
 class PopupMenu;
+class RpWindow;
 } // namespace Ui
 
 namespace Dialogs {
@@ -56,6 +57,8 @@ class MainWindow final : public Ui::RpWidget {
 public:
 	explicit MainWindow(not_null<Bridge::Core*> core);
 	~MainWindow();
+
+	[[nodiscard]] Ui::RpWindow *shell() const { return _shell.get(); }
 
 	void openChat(const QString &chat);
 	void showNewGroup();
@@ -154,6 +157,7 @@ private:
 	void showFeedback(const ToastRequest &request);
 
 	const not_null<Bridge::Core*> _core;
+	std::unique_ptr<Ui::RpWindow> _shell;
 	object_ptr<Intro::Widget> _intro;
 	object_ptr<Dialogs::FilterTabs> _filterTabs;
 	// Dragging the chat list's edge (tdesktop): any width, or photos only.
@@ -192,6 +196,7 @@ private:
 	object_ptr<Ui::ElasticScroll> _searchScroll;
 	bool _searchingShown = false;
 	bool _statusShown = false;
+	int _syncProgress = 0;
 	QPointer<Dialogs::SearchResults> _results;
 	QPointer<QWidget> _searchReturnFocus;
 	QTimer _searchTimer;

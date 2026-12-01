@@ -22,7 +22,8 @@ Whatagram (formerly Telezap) is GPL-3.0-or-later (see `LICENSE`). Components it 
 | OpenH264 (via the openh264 crate, built from source) | Cargo | BSD-2-Clause | Statically linked (video calls) |
 | cpal, ringbuf | Cargo | Apache-2.0 / MIT | Statically linked (call audio) |
 | Opus, Ogg | vcpkg | BSD-3-Clause | Statically linked (voice messages) |
-| Telegram Desktop's new-message sound and night theme colors | `third_party/Resources` | GPL-3.0-or-later | Bundled (see [resource provenance](#resource-provenance)) |
+| Telegram Desktop's sound pack and night theme colors | `app/Resources/sounds/telegram/`, `third_party/Resources/themes/` | GPL-3.0-or-later | Bundled (see [resource provenance](#resource-provenance)) |
+| KDE Ocean sound samples and synthesized Whatagram tones | `app/Resources/sounds/whatagram-day/`, `app/Resources/sounds/whatagram-night/` | CC BY-SA 4.0 (KDE samples), GPL-3.0-or-later (Whatagram tones) | Bundled WAVs |
 | Pidgin's message and alert sounds | `third_party/Resources/sounds` | GPL (as Pidgin distributes them) | Bundled data files (see [resource provenance](#resource-provenance)) |
 
 ZapFast (https://github.com/crmne/zapfast, MIT) and zapfastX
@@ -39,7 +40,6 @@ The country-specific ringback table and synthesized call-tone generator in
 `app/SourceFiles/window/sound.cpp` are adapted from whatSnap's MIT-licensed
 frontend (`https://github.com/aryanchoudharypro/whatSnap`, commit
 `2b2d3bc3f78c66a9e0b4a0bb3bc433816bde436e`, `src/audio/ringback.rs`).
-Redistribution rights for the `.ogg` sound files audited under `whatSnap/sounds/` could not be established from its license or third-party notices. See [resource provenance](#resource-provenance) for the audit and the current source-tree qualification.
 
 ## Resource provenance
 
@@ -61,8 +61,15 @@ until their redistribution terms are verified.
 Desktop's `Telegram/Resources/night.tdesktop-theme` (a zip) at the same commit, same
 license. The theme's background image is not copied.
 
-`sounds/msg_incoming.mp3` is Telegram Desktop's default new-message sound,
-`Telegram/Resources/sounds/msg_incoming.mp3` at the same commit, same license.
+`app/Resources/sounds/telegram/` contains WAV adaptations of Telegram Desktop's
+message and call sounds from [`Telegram/Resources/sounds`](https://github.com/telegramdesktop/tdesktop/tree/1fdd0ea143accc8b5d917e95144cfc5f73e06395/Telegram/Resources/sounds),
+under the same license.
+
+The Whatagram Day and Night packs incorporate sounds from the
+[KDE Ocean sound theme](https://github.com/KDE/ocean-sound-theme), © 2023
+Guilherme Marçal Silva, adapted to WAV. The adapted KDE sounds are available
+under [Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+These packs also include synthesized Whatagram call tones under GPL-3.0-or-later.
 
 `sounds/pidgin_receive.wav` and `sounds/pidgin_alert.wav` are Pidgin's
 message and alert sounds (`share/sounds/receive.wav` and `alert.wav` in the
@@ -71,20 +78,3 @@ distributes them under the GNU General Public License (version 2, as
 ZapFast records it); they are separate data files Telezap plays.
 They were taken from ZapFast's `assets/sounds/`, which copies them from that
 release unmodified.
-
-### whatSnap sound asset audit
-
-Audited `https://github.com/aryanchoudharypro/whatSnap` at commit
-`2b2d3bc3f78c66a9e0b4a0bb3bc433816bde436e`:
-- Its `LICENSE` covers only `whatSnap.exe` (MIT) and `backend.exe` (GPLv3), and
-  `THIRD-PARTY-NOTICES.md` records no third-party license grant for the 18
-  `.ogg` files in `whatSnap/sounds/` (`alert_01.ogg`..`alert_10.ogg`,
-  `message_background.ogg`, `message_current.ogg`, `message_sent.ogg`,
-  `voicemsg_send.ogg`, `voice_seq_next.ogg`, `voice_seq_end.ogg`,
-  `ringtone_incoming_call.ogg`, `whatsapp_windows_hangup_01_705kbps.ogg`), whose
-  commit history identifies them as extracted from WhatsApp for Windows / Web.
-- The earlier audit excluded these assets from `third_party/Resources/sounds/` and documented clean-room synthesized presets and user-selected local audio (`.ogg`, `.wav`, `.mp3`, `.m4a`, `.flac`) via `window/sound.cpp`.
-- The v1.3.0 source tree additionally contains two `.ogg` files under `sounds/whatsapp/` (message and incoming call) referenced by `app/CMakeLists.txt`. Their independent origin and redistribution license are not established by this audit. Their presence is not evidence of permission to redistribute; provenance and licensing need separate verification before further distribution.
-- `src/audio/ringback.rs` (MIT) is adapted in `app/SourceFiles/window/sound.cpp`
-  for ITU/country dialing-code ringback, busy, call-waiting, reconnect, and
-  synthesized poor-connection tones.

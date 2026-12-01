@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "ui/rp_widget.h"
+
 #include <QtCore/QString>
 #include <QtCore/QByteArray>
 #include <QtCore/QRect>
 #include <QtGui/QColor>
+#include <QtGui/QImage>
 
 #include <functional>
 #include <memory>
@@ -101,5 +104,60 @@ void PaintInitialsUserpic(
 // Day separator text, e.g. "November 26" or "November 26, 2025".
 [[nodiscard]] QString DayTitle(int64_t ts);
 [[nodiscard]] int64_t DayKey(int64_t ts);
+
+// Shared application footer (Main Menu & Settings).
+enum class FooterLink {
+	None = -1,
+	Version = 0,
+	Author = 1,
+	GitHub = 2,
+};
+
+[[nodiscard]] QString AppReleasesUrl();
+[[nodiscard]] QString AppAuthorUrl();
+[[nodiscard]] QString AppRepoUrl();
+[[nodiscard]] int AppFooterHeight();
+[[nodiscard]] FooterLink AppFooterHitTest(const QRect &bounds, QPoint pos);
+void PaintAppFooter(
+	QPainter &p,
+	const QRect &bounds,
+	const QColor &bg,
+	FooterLink hovered,
+	qreal hoverProgress = 1.);
+void OpenAppFooterLink(FooterLink link);
+
+// Reusable side-by-side visual selector for WhatsApp vs Telegram message layout.
+class MessageLayoutCards final : public Ui::RpWidget {
+public:
+	MessageLayoutCards(
+		QWidget *parent,
+		Fn<bool()> isAllLeft,
+		Fn<void(bool)> setAllLeft,
+		rpl::producer<> updates);
+
+protected:
+	void resizeEvent(QResizeEvent *e) override;
+	void paintEvent(QPaintEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
+
+private:
+	static constexpr auto kGap = 10;
+
+	[[nodiscard]] int computeHeight(int totalW) const;
+	[[nodiscard]] std::array<QRect, 2> cardRects() const;
+	[[nodiscard]] int cardAt(QPoint pos) const;
+	void selectCard(int index);
+
+	Fn<bool()> _isAllLeft;
+	Fn<void(bool)> _setAllLeft;
+	QImage _waPreview;
+	QImage _tgPreview;
+	int _hover = -1;
+	int _pressed = -1;
+};
 
 } // namespace Ui::Telezap

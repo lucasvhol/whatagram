@@ -13,6 +13,7 @@
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/widgets/rp_window.h"
 #include "window/forward_box.h"
 #include "window/media_view.h"
 #include "window/photo_view.h"
@@ -191,6 +192,7 @@ private:
 MainWindow::MainWindow(not_null<Bridge::Core*> core)
 : RpWidget(nullptr)
 , _core(core)
+, _shell(std::make_unique<Ui::RpWindow>())
 , _intro(this)
 , _filterTabs(this)
 , _dialogsScroll(this, st::dialogsScrollArea)
@@ -208,6 +210,16 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_results = _searchScroll->setOwnedWidget(
 		object_ptr<Dialogs::SearchResults>(_searchScroll.data(), core));
 	_results->show(); // ElasticScroll shows only widgets it reparents.
+	setParent(_shell->body());
+	show();
+	_shell->setNativeFrame(NativeWindowFrame());
+	_shell->installEventFilter(this);
+	_shell->body()->sizeValue() | rpl::on_next([=](QSize size) {
+		setGeometry(0, 0, size.width(), size.height());
+	}, lifetime());
+	style::PaletteChanged() | rpl::on_next([=] {
+		_shell->setNativeFrame(NativeWindowFrame());
+	}, lifetime());
 	FeedbackController::Install(this, &_feedback);
 	_feedback.setToastSink([=](const ToastRequest &request) {
 		showFeedback(request);
@@ -243,7 +255,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		p.drawPath(card);
 	}, _cardCorners->lifetime());
 	_cardCorners->hide();
-	SettingsChanges() | rpl::on_next([=] { updateGeometries(); }, lifetime());
+	SettingsChanges() | rpl::on_next([=] {
+		_shell->setNativeFrame(NativeWindowFrame());
+		updateGeometries();
+	}, lifetime());
 	_core->setKeepDeleted(KeepDeleted());
 	_core->setPrivateGroupReads(PrivateGroupReads());
 	const auto syncExtraPreferences = [=] {
@@ -331,7 +346,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_back->hide();
 	_back->setClickedCallback([=] { setArchiveMode(false); });
-	setWindowIcon(AppIcon());
+	_shell->setWindowIcon(AppIcon());
 	_nativeNotifications = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat)
 		.value(u"notifications/native"_q, false).toBool();
 	_notifications = std::make_unique<Notifications>(Notifications::Callbacks{
@@ -369,9 +384,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			_notifyBatch.start(200);
 		}
 	}, lifetime());
-	setWindowTitle(u"Whatagram"_q);
-	setMinimumSize(st::windowMinWidth, st::windowMinHeight);
-	resize(st::windowDefaultWidth, st::windowDefaultHeight);
+	_shell->setTitle(u"Whatagram"_q);
+	_shell->setMinimumSize(QSize(st::windowMinWidth, st::windowMinHeight));
+	_shell->resize(st::windowDefaultWidth, st::windowDefaultHeight);
 
 	_dialogs = _dialogsScroll->setOwnedWidget(
 		object_ptr<Dialogs::List>(_dialogsScroll.data(), core));
@@ -547,11 +562,19 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_dialogs->refresh();
 		updateUnread();
 		updateArchiveButton();
-		if (!_mainShown && _dialogs->count() > 0) {
+		if (!Intro::OnboardingCompleted() && !_mainShown) {
+			_intro->setSyncProgress(_syncProgress, _dialogs->count());
+		} else if (!_mainShown && _dialogs->count() > 0) {
 			showMain();
 		}
 	});
 
+	_intro->completed() | rpl::on_next([=] {
+		showMain();
+	}, lifetime());
+	_intro->retryClicks() | rpl::on_next([=] {
+		_intro->setStatus(u"Reconnecting..."_q);
+	}, lifetime());
 	_intro->phoneLinkClicks() | rpl::on_next([=] {
 		if (_intro->pairCodeShown()) {
 			_intro->showQrMode();
@@ -580,17 +603,33 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			break;
 		case Link::PairCode:
 			showIntro();
+			_intro->setStage(Intro::Stage::Auth);
 			_intro->setPairCode(update.payload);
 			break;
 		case Link::Connecting:
-			_intro->setStatus(u"Linked. Loading your chats..."_q);
 			_feedback.setConnectionState(ConnectionKind::Connecting);
-			showMain();
+			if (!Intro::OnboardingCompleted()) {
+				if (_intro->stage() < Intro::Stage::Sync) {
+					_intro->setStage(Intro::Stage::Sync);
+				}
+				showIntro();
+			} else {
+				_intro->setStatus(u"Linked. Loading your chats..."_q);
+				showMain();
+			}
 			break;
 		case Link::Connected:
 			_feedback.setConnectionState(ConnectionKind::Connected);
 			_history->connectionRestored();
-			showMain();
+			if (!Intro::OnboardingCompleted()) {
+				if (_intro->stage() < Intro::Stage::Sync) {
+					_intro->setStage(Intro::Stage::Sync);
+				}
+				_intro->setSyncProgress(std::max(_syncProgress, 100), _dialogs->count());
+				showIntro();
+			} else {
+				showMain();
+			}
 			_core->fetchProfile();
 			if (const auto me = _core->myJid(); !me.isEmpty()) {
 				_core->fetchPicture(me);
@@ -605,13 +644,14 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		case Link::LoggedOut:
 			_feedback.setConnectionState(ConnectionKind::LoggedOut);
 			_history->connectionLost();
-			_intro->setStatus(u"This device was logged out. Restart to link again."_q);
+			_intro->setStage(Intro::Stage::Auth);
+			_intro->setAuthError(u"This device was logged out. Restart to link again."_q);
 			showIntro();
 			break;
 		case Link::Failed:
 			_feedback.setConnectionState(ConnectionKind::Failed, update.payload);
 			_history->connectionLost();
-			_intro->setStatus(update.payload);
+			_intro->setAuthError(update.payload);
 			break;
 		}
 	}, lifetime());
@@ -645,13 +685,25 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_dialogs->setOnline(update.chat, update.online);
 	}, lifetime());
 	_core->syncProgress() | rpl::on_next([=](int progress) {
+		_syncProgress = progress;
 		_feedback.setHistorySyncProgress(progress);
+		_intro->setSyncProgress(progress, _dialogs->count());
 	}, lifetime());
 
 	// Cached chats render immediately, before the network is up.
 	_dialogs->refresh();
 	updateUnread();
-	if (_dialogs->count() > 0) {
+	const auto hasSavedStep = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat)
+		.contains(u"onboarding/step"_q);
+	if (!Intro::OnboardingCompleted() && _dialogs->count() > 0 && !hasSavedStep) {
+		// Existing authenticated installation: skip onboarding automatically.
+		Intro::SetOnboardingCompleted(true);
+	}
+	if (!Intro::OnboardingCompleted()) {
+		const auto saved = Intro::SavedOnboardingStage();
+		_intro->setStage((_dialogs->count() > 0 && saved < Intro::Stage::Sync) ? Intro::Stage::Preferences : saved);
+		showIntro();
+	} else if (_dialogs->count() > 0) {
 		showMain();
 	} else {
 		_dialogsScroll->hide();
@@ -772,7 +824,19 @@ void MainWindow::updateSearchVisibility() {
 }
 
 bool MainWindow::eventFilter(QObject *object, QEvent *event) {
-	if (_search && object == _search->rawTextEdit() && event->type() == QEvent::KeyPress) {
+	if (object == _shell.get()) {
+		if (event->type() == QEvent::Close) {
+			closeEvent(static_cast<QCloseEvent*>(event));
+			return !event->isAccepted();
+		} else if (event->type() == QEvent::ActivationChange) {
+			_core->setActive(_shell->isActiveWindow() && !GhostMode());
+			if (_shell->isActiveWindow()) {
+				if (const auto chat = _history->chat(); !chat.isEmpty()) {
+					_core->markRead(chat);
+				}
+			}
+		}
+	} else if (_search && object == _search->rawTextEdit() && event->type() == QEvent::KeyPress) {
 		const auto key = static_cast<QKeyEvent*>(event);
 		if (key->modifiers() == Qt::NoModifier
 			&& (key->key() == Qt::Key_Up || key->key() == Qt::Key_Down)
@@ -870,6 +934,9 @@ void MainWindow::debugReplyToLast() {
 
 MainWindow::~MainWindow() {
 	FeedbackController::Uninstall(this);
+	if (parentWidget()) {
+		setParent(nullptr);
+	}
 }
 
 bool MainWindow::hasTray() const {
@@ -877,13 +944,13 @@ bool MainWindow::hasTray() const {
 }
 
 void MainWindow::showAndActivate() {
-	if (isMinimized()) {
-		showNormal();
+	if (_shell->isMinimized()) {
+		_shell->showNormal();
 	} else {
-		show();
+		_shell->show();
 	}
-	raise();
-	activateWindow();
+	_shell->raise();
+	_shell->activateWindow();
 }
 
 void MainWindow::quit() {
@@ -891,7 +958,7 @@ void MainWindow::quit() {
 		return;
 	}
 	_quitting = true;
-	hide();
+	_shell->hide();
 	_quitPoll.start(250);
 	_core->querySendActivity();
 	QTimer::singleShot(60000, this, [=] { finishQuit(); });
@@ -903,14 +970,14 @@ void MainWindow::finishQuit() {
 	}
 	_quitComplete = true;
 	_quitPoll.stop();
-	close();
+	_shell->close();
 	QCoreApplication::quit();
 }
 
 void MainWindow::closeEvent(QCloseEvent *e) {
 	if (!_quitComplete) {
 		if (_tray && CloseToTray() && !_quitting) {
-			hide();
+			_shell->hide();
 		} else if (!_quitting) {
 			QTimer::singleShot(0, this, [=] { quit(); });
 		}
@@ -933,7 +1000,7 @@ void MainWindow::updateUnread() {
 			}
 		}
 	}
-	setWindowTitle((count > 0 && TitleCounter()) ? u"Whatagram (%1)"_q.arg(count) : u"Whatagram"_q);
+	_shell->setTitle((count > 0 && TitleCounter()) ? u"Whatagram (%1)"_q.arg(count) : u"Whatagram"_q);
 	if (_tray) {
 		_tray->setUnread(count);
 	}
@@ -1147,21 +1214,43 @@ void MainWindow::setArchiveMode(bool archive) {
 }
 
 void MainWindow::showTrayMenu(QPoint position) {
-	// tdesktop's tray menu: show or hide the window, pause notifications,
-	// quit.
 	_trayMenu = base::make_unique_q<Ui::PopupMenu>(nullptr, st::popupMenuWithIcons);
-	const auto shown = isVisible() && !isMinimized();
-	_trayMenu->addAction(shown ? u"Minimize to tray"_q : u"Open Whatagram"_q, [=] {
-		if (shown) {
-			hide();
-		} else {
-			showAndActivate();
-		}
-	}, shown ? &st::menuIconMinimize : &st::menuIconShowWindow);
+	_trayMenu->addAction(u"Open Whatagram"_q, [=] {
+		showAndActivate();
+	}, &st::menuIconShowWindow);
+
 	const auto paused = NotificationsPaused();
-	_trayMenu->addAction(paused ? u"Enable notifications"_q : u"Disable notifications"_q, [=] {
-		SetNotificationsPaused(!paused);
-	}, paused ? &st::menuIconUnmute : &st::menuIconMute);
+	if (paused) {
+		const auto until = NotificationsPausedUntil();
+		const auto label = (until > 0)
+			? u"Resume notifications (until %1)"_q.arg(
+				QLocale().toString(QDateTime::fromSecsSinceEpoch(until), QLocale::ShortFormat))
+			: u"Resume notifications"_q;
+		_trayMenu->addAction(label, [=] {
+			SetNotificationsPaused(false);
+		}, &st::menuIconUnmute);
+	} else {
+		auto pauseMenu = std::make_unique<Ui::PopupMenu>(_trayMenu.get(), st::popupMenuWithIcons);
+		const auto now = [=] { return QDateTime::currentSecsSinceEpoch(); };
+		pauseMenu->addAction(u"For 30 minutes"_q, [=] {
+			SetNotificationsPausedUntil(now() + 30 * 60);
+		});
+		pauseMenu->addAction(u"For 1 hour"_q, [=] {
+			SetNotificationsPausedUntil(now() + 3600);
+		});
+		pauseMenu->addAction(u"For 8 hours"_q, [=] {
+			SetNotificationsPausedUntil(now() + 8 * 3600);
+		});
+		pauseMenu->addAction(u"Until manually resumed"_q, [=] {
+			SetNotificationsPausedUntil(0);
+		});
+		_trayMenu->addAction(u"Pause notifications"_q, std::move(pauseMenu), &st::menuIconMute);
+	}
+
+	_trayMenu->addAction(u"Settings"_q, [=] {
+		showAndActivate();
+		showSettings();
+	}, &st::menuIconSettings);
 	_trayMenu->addSeparator();
 	_trayMenu->addAction(u"Quit Whatagram"_q, [=] { quit(); }, &st::menuIconQuit);
 	_trayMenu->popup(position);

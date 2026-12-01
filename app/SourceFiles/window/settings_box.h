@@ -111,6 +111,7 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool PrivateGroupReads();
 // zapfastX's Modern look: flat rounder bubbles, the chat in a card.
 [[nodiscard]] bool ModernLook();
+[[nodiscard]] bool NativeWindowFrame();
 // The Status tab over the chat list (shown unless turned off).
 [[nodiscard]] bool StatusTabShown();
 // Stickers with sound show their speaker and can play (on by default).
@@ -119,7 +120,9 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool MainMenuItemShown(const QString &key);
 // The tray's "Disable notifications" (tdesktop's): no popups, no sound.
 [[nodiscard]] bool NotificationsPaused();
+[[nodiscard]] int64_t NotificationsPausedUntil(); // 0 = indefinite or not paused
 void SetNotificationsPaused(bool paused);
+void SetNotificationsPausedUntil(int64_t untilSecs);
 void SetScreenPrivacy(bool on);
 // The chat list's width as the user dragged it (0: automatic).
 [[nodiscard]] int SavedDialogsWidth();
@@ -127,6 +130,7 @@ void SaveDialogsWidth(int width);
 void SetArchiveDisplay(ArchivePlace place);
 // Fires when one of the above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();
+void NotifySettingsChanged();
 
 // tdesktop's on/off switch, drawn in `track` (`on` 0..1, animated).
 void PaintToggle(QPainter &p, QRectF track, double on);
@@ -163,14 +167,16 @@ private:
 		BatteryAndAnimations,
 	};
 	enum class SoundTarget {
-		Message,
-		CurrentChat,
-		Mention,
-		Audio,
-		Video,
-		CallRingtone,
+		IncomingMessage,
+		IncomingCall,
+		CallRingback,
+		CallBusy,
+		CallConnected,
+		CallEnded,
 	};
-	SoundTarget _soundTarget = SoundTarget::Message;
+	SoundTarget _soundTarget = SoundTarget::IncomingMessage;
+	bool _callSoundsExpanded = false;
+	bool _allSoundsExpanded = false;
 	// Rebuilds the page in place (a choice changed what it shows).
 	void rebuild();
 	void checkForUpdates();

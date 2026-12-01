@@ -3,6 +3,7 @@
 
 #include "ui/effects/animations.h"
 
+#include <QtCore/QEvent>
 #include <QtCore/QPointer>
 #include <QtWidgets/QGraphicsOpacityEffect>
 #include <QtWidgets/QWidget>
@@ -13,6 +14,41 @@ namespace {
 constexpr auto kShowDuration = crl::time(180);
 constexpr auto kHideDuration = crl::time(140);
 constexpr auto kClosingProperty = "telezapClosing";
+constexpr auto kBoundProperty = "telezapGeometryBound";
+
+class ParentGeometryFollower final : public QObject {
+public:
+	explicit ParentGeometryFollower(not_null<QWidget*> layer, not_null<QWidget*> parent)
+	: QObject(layer.get())
+	, _layer(layer.get())
+	, _parent(parent.get()) {
+		_parent->installEventFilter(this);
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override {
+		if (watched == _parent && _layer && !_layer->property(kClosingProperty).toBool()) {
+			switch (event->type()) {
+			case QEvent::Resize:
+			case QEvent::Show:
+			case QEvent::WindowStateChange:
+			case QEvent::ScreenChangeInternal: {
+				const auto target = _parent->rect();
+				if (_layer->geometry() != target) {
+					_layer->setGeometry(target);
+				}
+				_layer->update();
+			} break;
+			default: break;
+			}
+		}
+		return QObject::eventFilter(watched, event);
+	}
+
+private:
+	QPointer<QWidget> _layer;
+	QPointer<QWidget> _parent;
+};
 
 // Lives as a child of the faded widget; drops the effect when done (the
 // effect costs a render pass per frame).
@@ -57,7 +93,21 @@ private:
 
 } // namespace
 
+void BindOverlayGeometry(not_null<QWidget*> layer) {
+	if (layer->property(kBoundProperty).toBool()) {
+		return;
+	}
+	if (const auto parent = layer->parentWidget()) {
+		layer->setProperty(kBoundProperty, true);
+		if (layer->geometry() != parent->rect()) {
+			layer->setGeometry(parent->rect());
+		}
+		new ParentGeometryFollower(layer, parent);
+	}
+}
+
 void FadeInLayer(not_null<QWidget*> layer) {
+	BindOverlayGeometry(layer);
 	if (anim::Disabled()) {
 		return;
 	}

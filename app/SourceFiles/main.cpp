@@ -7,6 +7,7 @@
 #include <QtGui/QPainter>
 #include "core/application.h"
 #include "bridge/bridge.h"
+#include "ui/widgets/rp_window.h"
 #include "window/main_window.h"
 #include "ui/main_queue_processor.h"
 #include "ui/emoji_config.h"
@@ -43,8 +44,9 @@ int main(int argc, char *argv[]) {
 	base::Integration::Set(&baseIntegration);
 
 	QCoreApplication::setApplicationName(u"Whatagram"_q);
-	QCoreApplication::setApplicationVersion(u"1.3.0"_q);
+	QCoreApplication::setApplicationVersion(QString::fromLatin1(WHATAGRAM_VERSION));
 	Core::Application app(argc, argv);
+	app.setWindowIcon(Window::AppIcon());
 
 	// Diagnostics: can this build record voice notes (Opus in Ogg)?
 	if (app.arguments().contains(u"--check-media"_q)) {
@@ -162,9 +164,6 @@ int main(int argc, char *argv[]) {
 		Window::Tray::WriteIconPngs(app.arguments()[i + 1]);
 		return 0;
 	}
-	if (Window::Tray::Available()) {
-		Window::Tray::RefreshAutostart();
-	}
 	QLockFile lock(Core::DataDir() + u"/instance.lock"_q);
 	// After "Restart now" the previous process may still be exiting.
 	if (!lock.tryLock(app.arguments().contains(u"--restarted"_q) ? 5000 : 100)) {
@@ -206,9 +205,14 @@ int main(int argc, char *argv[]) {
 	const auto minimized = (args0.contains(u"--autostart"_q) || Window::StartMinimized())
 		&& !args0.contains(u"--screenshot"_q);
 	if (!(minimized && window.hasTray())) {
-		window.show();
+		window.shell()->show();
 	}
 	std::fprintf(stderr, "[startup] window shown after %.1f ms\n", clock.nsecsElapsed() / 1e6);
+	if (Window::Tray::Available()) {
+		QTimer::singleShot(1500, &window, [] {
+			Window::Tray::RefreshAutostart();
+		});
+	}
 
 	// Debug aid: --screenshot FILE [MS] grabs the window after MS (default
 	// 4000) milliseconds and quits.
@@ -301,7 +305,7 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--window-size"_q); i >= 0 && i + 1 < args.size()) {
 		const auto parts = args[i + 1].split(u'x');
 		if (parts.size() == 2) {
-			window.resize(parts[0].toInt(), parts[1].toInt());
+			window.shell()->resize(parts[0].toInt(), parts[1].toInt());
 		}
 	}
 	if (args.contains(u"--info-column"_q)) {
@@ -385,10 +389,10 @@ int main(int argc, char *argv[]) {
 			// --grab-screen: the screen area under the window, to include
 			// popups (menus are separate windows). Only that area.
 			if (QCoreApplication::arguments().contains(u"--grab-screen"_q)) {
-				const auto g = window.frameGeometry();
-				window.screen()->grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(path);
+				const auto g = window.shell()->frameGeometry();
+				window.shell()->screen()->grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(path);
 			} else {
-				window.grab().save(path);
+				window.shell()->grab().save(path);
 			}
 			window.quit();
 		});
