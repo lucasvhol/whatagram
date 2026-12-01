@@ -494,7 +494,8 @@ public:
 	explicit SettingsFooterWidget(QWidget *parent)
 	: RpWidget(parent) {
 		setMouseTracking(true);
-		resize(340, 62);
+		const auto rowH = st::normalFont->height + 4;
+		resize(340, 4 + 3 * rowH + 12);
 	}
 
 protected:
