@@ -586,9 +586,10 @@ public:
 		setMouseTracking(true);
 	}
 
-	void addCover(Fn<Bridge::Profile()> profile, Fn<void()> click) {
+	void addCover(Fn<Bridge::Profile()> profile, Fn<QByteArray()> picture, Fn<void()> click) {
 		_entries.push_back({ .type = Type::Cover, .click = std::move(click) });
 		_profile = std::move(profile);
+		_coverPicture = std::move(picture);
 	}
 	void addHeader(const QString &text) {
 		_entries.push_back({ .type = Type::Header, .text = text });
@@ -768,18 +769,34 @@ protected:
 				const auto profile = _profile ? _profile() : Bridge::Profile();
 				const auto size = st::settingsCoverPhoto;
 				const auto top = entry.top + st::settingsCoverPhotoTop;
-				Ui::Telezap::PaintInitialsUserpic(
-					p,
-					(width() - size) / 2,
-					top,
-					size,
-					profile.jid.isEmpty() ? u"me"_q : profile.jid,
-					profile.name);
+				const auto x = (width() - size) / 2;
+				const auto name = profile.name.isEmpty() ? u"My profile"_q : profile.name;
+				const auto picBytes = _coverPicture ? _coverPicture() : QByteArray();
+				auto pic = QImage();
+				if (!picBytes.isEmpty()) {
+					pic.loadFromData(picBytes);
+				}
+				if (!pic.isNull()) {
+					auto clip = QPainterPath();
+					clip.addEllipse(QRectF(x, top, size, size));
+					p.save();
+					p.setClipPath(clip);
+					auto hq = PainterHighQualityEnabler(p);
+					p.drawImage(QRect(x, top, size, size), pic);
+					p.restore();
+				} else {
+					Ui::Telezap::PaintInitialsUserpic(
+						p,
+						x,
+						top,
+						size,
+						profile.jid.isEmpty() ? u"me"_q : profile.jid,
+						name);
+				}
 				const auto available = width() - padding.left() - padding.right();
 				const auto nameTop = top + size + st::settingsCoverNameSkip;
 				p.setFont(st::settingsCoverNameFont);
 				p.setPen(st::windowBoldFg);
-				const auto name = profile.name.isEmpty() ? u"My profile"_q : profile.name;
 				p.drawText(
 					QRect(padding.left(), nameTop, available, st::settingsCoverNameFont->height),
 					Qt::AlignHCenter | Qt::AlignTop,
@@ -823,14 +840,13 @@ protected:
 					entry.top + (entry.height - st::settingsRowFont->height) / 2 + st::settingsRowFont->ascent,
 					st::settingsRowFont->elided(entry.text, width() - left - padding.right() - valueWidth - 12));
 			} break;
-			case Type::Divider:
-				p.fillRect(
-					padding.left(),
-					entry.top + entry.height / 2,
-					std::max(width() - padding.left() - padding.right(), 0),
-					st::lineWidth,
-					st::menuSeparatorFg);
-				break;
+			case Type::Divider: {
+				const auto bandTop = entry.top + 6;
+				const auto bandH = std::max(entry.height - 12, st::infoDividerHeight);
+				p.fillRect(0, bandTop, width(), bandH, st::boxDividerBg);
+				p.fillRect(0, bandTop, width(), st::lineWidth, st::shadowFg);
+				p.fillRect(0, bandTop + bandH - st::lineWidth, width(), st::lineWidth, st::shadowFg);
+			} break;
 			case Type::Toggle: {
 				const auto on = entry.animation->value(entry.checked() ? 1. : 0.);
 				auto left = padding.left();
@@ -1290,6 +1306,7 @@ private:
 
 	std::vector<Entry> _entries;
 	Fn<Bridge::Profile()> _profile;
+	Fn<QByteArray()> _coverPicture;
 	std::unique_ptr<Ui::RippleAnimation> _ripple;
 	Ui::Telezap::HoverAnimator<int> _hover;
 	Ui::Animations::Simple _sliderAnim;
@@ -1308,12 +1325,27 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 , _callbacks(std::move(callbacks))
 , _scroll(this)
 , _search(this, st::forwardSearchField, Ui::InputField::Mode::SingleLine, rpl::single(u"Search settings\u2026"_q))
+, _searchClear(this, st::dialogsSearchClear)
 , _back(this, st::settingsBack)
+, _searchToggle(this, st::settingsSearch)
 , _close(this, st::infoBoxClose)
 , _more(this, st::settingsMore)
 , _scaleGroup(std::make_shared<Ui::RadiobuttonGroup>(SavedScale() ? SavedScale() : 100))
 , _backgroundGroup(std::make_shared<Ui::RadiobuttonGroup>(int(Background::CurrentMode()))) {
+	_searchToggle->setAccessibleName(u"Search settings"_q);
+	_searchToggle->setToolTip(u"Search settings (Ctrl+F)"_q);
+	_searchToggle->setClickedCallback([=] {
+		setSearchExpanded(!_searchExpanded);
+	});
+	_searchClear->setAccessibleName(u"Clear search"_q);
+	_searchClear->setClickedCallback([=] {
+		_search->setText(QString());
+		_search->setFocus();
+	});
+	_searchClear->hide();
+	_search->hide();
 	_search->changes() | rpl::on_next([=] {
+		_searchClear->setVisible(_searchExpanded && !_search->getLastText().isEmpty());
 		if (_page == Page::Main) {
 			rebuild();
 		}
@@ -1407,30 +1439,37 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 	const auto raw = result.data();
 	switch (page) {
 	case Page::Main: {
-		const auto query = _search ? _search->getLastText().trimmed() : QString();
+		const auto query = (_searchExpanded && _search) ? _search->getLastText().trimmed() : QString();
 		if (!query.isEmpty()) {
 			struct SearchItem {
 				QString title;
+				QString section;
 				QString keywords;
 				const style::icon *icon;
 				Fn<void()> action;
 			};
 			const auto items = std::vector<SearchItem>{
-				{ u"My Account"_q, u"profile name bio photo account"_q, &st::menuIconProfile, [=] { closeAnd(_callbacks.showProfile); } },
-				{ u"Notifications and Sounds"_q, u"sound volume ringtone pack preview badge corner desktop"_q, &st::menuIconNotifications, [=] { showPage(Page::Notifications, true); } },
-				{ u"Privacy and Security"_q, u"ghost mode screen privacy read receipts blocked last seen online"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
-				{ u"Chat Settings"_q, u"theme background modern look format as you type deleted messages archive"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
-				{ u"Data and Storage"_q, u"auto download cache media storage download folder path"_q, &st::menuIconDownload, [=] { showPage(Page::Data, true); } },
-				{ u"Speakers and Camera"_q, u"microphone audio input output speaker video webcam call device"_q, &st::menuIconVideoCall, [=] { showPage(Page::SpeakersAndCamera, true); } },
-				{ u"Battery and Animations"_q, u"performance power saver stickers gifs chat effects animations"_q, &st::menuIconPowerUsage, [=] { showPage(Page::BatteryAndAnimations, true); } },
-				{ u"Advanced"_q, u"sync phone tray autostart minimized updates window title bar frame"_q, &st::menuIconManage, [=] { showPage(Page::Advanced, true); } },
-				{ u"Keyboard Shortcuts"_q, u"hotkeys keys shortcuts"_q, &st::menuIconShortcut, [=] { closeAnd(_callbacks.showShortcuts); } },
+				{ u"My Account"_q, u"Account"_q, u"profile name bio photo account number"_q, &st::menuIconProfile, _callbacks.showProfile },
+				{ u"Notifications and Sounds"_q, u"Notifications"_q, u"sound volume ringtone pack preview badge corner desktop"_q, &st::menuIconNotifications, [=] { showPage(Page::Notifications, true); } },
+				{ u"Sound Pack & Previews"_q, u"Notifications"_q, u"telegram whatsapp sound pack preview tone ringtone"_q, &st::menuIconUnmute, [=] { showPage(Page::Notifications, true); } },
+				{ u"Privacy and Security"_q, u"Privacy"_q, u"ghost mode screen privacy read receipts blocked last seen online"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
+				{ u"Ghost Mode & Screen Privacy"_q, u"Privacy"_q, u"ghost mode hide online read receipts blur screen privacy"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
+				{ u"Chat Settings"_q, u"Chats"_q, u"theme background modern look format as you type deleted messages archive"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
+				{ u"Themes & Wallpapers"_q, u"Chats"_q, u"forest ocean day dusk night theme wallpaper background"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
+				{ u"Data and Storage"_q, u"Storage"_q, u"auto download cache media storage download folder path"_q, &st::menuIconDownload, [=] { showPage(Page::Data, true); } },
+				{ u"Speakers and Camera"_q, u"Audio & Video"_q, u"microphone audio input output speaker video webcam call device"_q, &st::menuIconVideoCall, [=] { showPage(Page::SpeakersAndCamera, true); } },
+				{ u"Battery and Animations"_q, u"Performance"_q, u"performance power saver stickers gifs chat effects animations"_q, &st::menuIconPowerUsage, [=] { showPage(Page::BatteryAndAnimations, true); } },
+				{ u"Advanced"_q, u"System"_q, u"sync phone tray autostart minimized updates window title bar frame"_q, &st::menuIconManage, [=] { showPage(Page::Advanced, true); } },
+				{ u"Interface Scale"_q, u"Main"_q, u"scale dpi zoom 100% 125% 150%"_q, &st::menuIconShowInChat, [=] { setSearchExpanded(false); } },
+				{ u"Keyboard Shortcuts"_q, u"Help"_q, u"hotkeys keys shortcuts"_q, &st::menuIconShortcut, [=] { closeAnd(_callbacks.showShortcuts); } },
 			};
 			auto matches = 0;
 			for (const auto &item : items) {
 				if (item.title.contains(query, Qt::CaseInsensitive)
+					|| item.section.contains(query, Qt::CaseInsensitive)
 					|| item.keywords.contains(query, Qt::CaseInsensitive)) {
-					raw->addRow(item.icon, item.title, nullptr, item.action);
+					const auto sec = item.section;
+					raw->addRow(item.icon, item.title, [sec] { return sec; }, item.action);
 					++matches;
 				}
 			}
@@ -1441,9 +1480,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		}
 		// tdesktop's Settings: our photo, name and number, then a row per
 		// section with its icon.
-		raw->addCover([=] { return _profile; }, [=] { closeAnd(_callbacks.showProfile); });
+		raw->addCover([=] { return _profile; }, [=] {
+			return _profile.jid.isEmpty() ? QByteArray() : _core->pictureBytes(_profile.jid);
+		}, _callbacks.showProfile);
 		raw->addRow(&st::menuIconProfile, u"My Account"_q, nullptr, [=] {
-			closeAnd(_callbacks.showProfile);
+			_callbacks.showProfile();
 		});
 		raw->addRow(&st::menuIconNotifications, u"Notifications and Sounds"_q, nullptr, [=] {
 			showPage(Page::Notifications, true);
@@ -2462,31 +2503,73 @@ void SettingsBox::debugPage(int page) {
 	showPage(Page(std::clamp(page, 0, int(Page::BatteryAndAnimations))), true);
 }
 
+void SettingsBox::setSearchExpanded(bool expanded) {
+	if (_searchExpanded == expanded) {
+		if (expanded && _search) {
+			_search->setFocus();
+		}
+		return;
+	}
+	_searchExpanded = expanded;
+	if (!expanded && _search && !_search->getLastText().isEmpty()) {
+		_search->setText(QString());
+	}
+	_searchAnim.start(
+		[=] { layout(); },
+		expanded ? 0. : 1.,
+		expanded ? 1. : 0.,
+		st::fadeWrapDuration,
+		anim::easeOutCirc);
+	if (expanded && _search && _page == Page::Main) {
+		_search->show();
+		_search->setFocus();
+	}
+	layout();
+	if (_page == Page::Main) {
+		rebuild();
+	}
+}
+
 void SettingsBox::layout() {
+	if (_content) {
+		_content->resizeToWidth(std::max(0, std::min(st::settingsWidth, width() - 2 * st::forwardMargin)));
+	}
 	const auto panel = panelRect();
 	auto top = panel.y() + st::forwardTitleHeight;
+	const auto searchProgress = (_page == Page::Main)
+		? _searchAnim.value(_searchExpanded ? 1. : 0.)
+		: 0.;
+	const auto searchHeight = int(std::round(kSearchBarHeight * searchProgress));
 	if (_search) {
-		if (_page == Page::Main && !_slide.animating()) {
+		if (_page == Page::Main && searchHeight > 0) {
 			const auto pad = st::settingsPadding.left();
-			_search->resizeToWidth(std::max(panel.width() - 2 * pad, 60));
-			_search->moveToLeft(panel.x() + pad, top + (kSearchBarHeight - _search->height()) / 2);
+			const auto searchW = std::max(panel.width() - 2 * pad, 60);
+			_search->resizeToWidth(searchW);
+			_search->moveToLeft(panel.x() + pad, top + (searchHeight - _search->height()) / 2);
 			_search->show();
-			top += kSearchBarHeight;
+			if (_searchClear) {
+				_searchClear->moveToLeft(
+					_search->x() + searchW - _searchClear->width(),
+					_search->y() + (_search->height() - _searchClear->height()) / 2);
+				_searchClear->setVisible(_searchExpanded && !_search->getLastText().isEmpty());
+				_searchClear->raise();
+			}
+			top += searchHeight;
 		} else {
 			_search->hide();
+			if (_searchClear) {
+				_searchClear->hide();
+			}
 		}
 	}
 	_scroll->setGeometry(panel.x(), top, panel.width(), std::max(panel.bottom() + 1 - st::forwardRadius - top, 0));
-	if (_content) {
-		_content->resizeToWidth(panel.width());
-	}
 	_close->moveToLeft(panel.right() + 1 - _close->width(), panel.y());
 	_more->moveToLeft(panel.right() + 1 - _close->width() - _more->width() + 6, panel.y() + (st::forwardTitleHeight - _more->height()) / 2);
-	_more->setVisible(_page == Page::Main && !_slide.animating());
+	_more->setVisible(_page == Page::Main);
+	_searchToggle->moveToLeft(_more->x() - _searchToggle->width() + 4, panel.y() + (st::forwardTitleHeight - _searchToggle->height()) / 2);
+	_searchToggle->setVisible(_page == Page::Main);
 	_back->moveToLeft(panel.x(), panel.y() + (st::forwardTitleHeight - _back->height()) / 2);
-	if (!_slide.animating()) {
-		_back->setVisible(_page != Page::Main);
-	}
+	_back->setVisible(_page != Page::Main);
 }
 
 void SettingsBox::resizeEvent(QResizeEvent *e) {
@@ -2589,8 +2672,12 @@ void SettingsBox::mousePressEvent(QMouseEvent *e) {
 }
 
 void SettingsBox::keyPressEvent(QKeyEvent *e) {
-	if (e->key() == Qt::Key_Escape) {
-		if (_page != Page::Main) {
+	if ((e->modifiers() & Qt::ControlModifier) && e->key() == Qt::Key_F && _page == Page::Main) {
+		setSearchExpanded(true);
+	} else if (e->key() == Qt::Key_Escape) {
+		if (_page == Page::Main && _searchExpanded) {
+			setSearchExpanded(false);
+		} else if (_page != Page::Main) {
 			showPage(parentPage(), false);
 		} else {
 			close();

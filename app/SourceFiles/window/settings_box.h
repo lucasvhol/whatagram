@@ -192,6 +192,7 @@ private:
 	void showPage(Page page, bool forward);
 	[[nodiscard]] object_ptr<SettingsPage> buildPage(Page page);
 	void layout();
+	void setSearchExpanded(bool expanded);
 	void restart();
 	void close();
 	void closeAnd(Fn<void()> callback);
@@ -201,10 +202,14 @@ private:
 	Page _page = Page::Main;
 	object_ptr<Ui::ElasticScroll> _scroll;
 	object_ptr<Ui::InputField> _search;
+	object_ptr<Ui::IconButton> _searchClear;
 	QPointer<SettingsPage> _content;
 	object_ptr<Ui::IconButton> _back;
+	object_ptr<Ui::IconButton> _searchToggle;
 	object_ptr<Ui::IconButton> _close;
 	object_ptr<Ui::IconButton> _more;
+	Ui::Animations::Simple _searchAnim;
+	bool _searchExpanded = false;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	std::shared_ptr<Ui::RadiobuttonGroup> _scaleGroup;
 	std::shared_ptr<Ui::RadiobuttonGroup> _backgroundGroup;

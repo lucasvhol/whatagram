@@ -892,6 +892,10 @@ settingsMore: IconButton(historyTopBarMore) {
 	rippleAreaPosition: point(2px, 2px);
 	rippleAreaSize: 36px;
 }
+settingsSearch: IconButton(settingsMore) {
+	icon: icon {{ "top_bar_search", menuIconFg }};
+	iconOver: icon {{ "top_bar_search", menuIconFgOver }};
+}
 menuIconNotifications: icon {{ "menu/info_notifications", menuIconFg }};
 menuIconLock: icon {{ "menu/lock", menuIconFg }};
 menuIconChatBubble: icon {{ "menu/chat_bubble", menuIconFg }};
