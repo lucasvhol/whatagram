@@ -6,6 +6,7 @@
 #pragma once
 
 #include "window/group_boxes.h"
+#include "base/unique_qptr.h"
 
 #include <QtCore/QDate>
 #include <QtCore/QTimer>
@@ -18,6 +19,7 @@
 namespace Ui {
 class InputField;
 class PillTabs;
+class PopupMenu;
 } // namespace Ui
 
 namespace Window {
@@ -96,10 +98,13 @@ private:
 	[[nodiscard]] std::pair<QString, int> scrollAnchor() const;
 	void restoreScrollAnchor(const std::pair<QString, int> &anchor);
 	void updateCalendarDays();
-	void refreshItems();
+	void refreshItems(bool resetToNewest = false);
 	void rebuildSections();
+	void scheduleVisiblePreviews();
 	void requestPreview(Item &item, int side);
 	void requestAudioTags(Item &item);
+	void showItemContextMenu(int index, QPoint globalPos);
+	void setGridColumns(int cols);
 	void toggleCalendar();
 	void jumpToDate(const QDate &date);
 	void stepCalendarMonth(int delta);
@@ -149,6 +154,9 @@ private:
 	int _listTop = 0;
 	int _scroll = 0;
 	int _over = -1;
+	int _gridColumns = 4;
+	std::set<QString> _selectedIds;
+	base::unique_qptr<Ui::PopupMenu> _contextMenu;
 	bool _calendarOpen = false;
 	QDate _calendarMonth;
 	bool _overCalendarBtn = false;

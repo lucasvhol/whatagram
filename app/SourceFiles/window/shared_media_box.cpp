@@ -9,6 +9,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/pill_tabs.h"
+#include "ui/widgets/popup_menu.h"
 #include "styles/style_telezap.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
@@ -22,6 +23,8 @@
 #include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtCore/QIODevice>
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QtEvents>
 #include <QtWidgets/QToolTip>
 
@@ -140,12 +143,13 @@ SharedMediaBox::SharedMediaBox(
 		const auto next = _search ? _search->getLastText().trimmed() : QString();
 		if (next != _query) {
 			_query = next;
-			refreshItems();
+			refreshItems(true);
 		}
 	});
 	_scrollSettle.setSingleShot(true);
 	_scrollSettle.setInterval(120);
 	connect(&_scrollSettle, &QTimer::timeout, this, [=] {
+		scheduleVisiblePreviews();
 		update();
 	});
 	_search.create(
@@ -202,16 +206,19 @@ void SharedMediaBox::setupTabs() {
 		return;
 	}
 	const auto counts = _core->sharedCategoryCounts(_chat);
-	const auto candidates = std::array{
-		std::pair{ SharedKind::Photos, counts[0] },
-		std::pair{ SharedKind::Videos, counts[1] },
-		std::pair{ SharedKind::Gifs, counts[2] },
-		std::pair{ SharedKind::Files, counts[3] },
-		std::pair{ SharedKind::Links, counts[4] },
-		std::pair{ SharedKind::Audio, counts[5] },
-		std::pair{ SharedKind::Voice, counts[6] },
-		std::pair{ SharedKind::Polls, counts[7] },
+	auto candidates = std::vector<std::pair<SharedKind, int>>{
+		{ SharedKind::Photos, counts[0] },
+		{ SharedKind::Videos, counts[1] },
+		{ SharedKind::Gifs, counts[2] },
+		{ SharedKind::Files, counts[3] },
+		{ SharedKind::Links, counts[4] },
+		{ SharedKind::Audio, counts[5] },
+		{ SharedKind::Voice, counts[6] },
+		{ SharedKind::Polls, counts[7] },
 	};
+	if (_kind == SharedKind::Media) {
+		candidates.insert(candidates.begin(), { SharedKind::Media, counts[0] + counts[1] + counts[2] });
+	}
 	auto labels = std::vector<QString>();
 	auto active = 0;
 	for (const auto &[k, count] : candidates) {
@@ -246,11 +253,12 @@ void SharedMediaBox::switchKind(SharedKind kind) {
 	if (_search) {
 		_search->setText(QString());
 	}
+	_selectedIds.clear();
 	_requestedDownloads.clear();
 	_failedDownloads.clear();
 	_decodingPreviews.clear();
 	_audioReads.clear();
-	refreshItems();
+	refreshItems(true);
 	relayout();
 }
 
@@ -286,7 +294,20 @@ uint32_t SharedMediaBox::categoryMask() const {
 }
 
 int SharedMediaBox::perRow() const {
-	return grid() ? 4 : 1;
+	return grid() ? _gridColumns : 1;
+}
+
+void SharedMediaBox::setGridColumns(int cols) {
+	const auto clamped = std::clamp(cols, 2, 6);
+	if (!grid() || _gridColumns == clamped) {
+		return;
+	}
+	const auto anchor = scrollAnchor();
+	_gridColumns = clamped;
+	rebuildSections();
+	restoreScrollAnchor(anchor);
+	scheduleVisiblePreviews();
+	update();
 }
 
 int SharedMediaBox::rowHeight() const {
@@ -402,7 +423,11 @@ void SharedMediaBox::loadMore(bool newer) {
 	rebuildSections();
 	if (newer) {
 		restoreScrollAnchor(anchor);
+	} else if (contentHeight() < viewportHeight() && !_exhausted) {
+		loadMore(false);
+		return;
 	}
+	scheduleVisiblePreviews();
 }
 
 SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
@@ -472,17 +497,31 @@ void SharedMediaBox::restoreViewedItem(const QString &id) {
 	if (id.isEmpty() || !grid()) {
 		return;
 	}
-	const auto it = ranges::find(_items, id, &Item::id);
-	if (it != _items.end()) {
-		const auto idx = int(it - _items.begin());
-		if (idx < int(_itemRects.size())) {
+	const auto scrollToFound = [&](int idx) {
+		if (idx >= 0 && idx < int(_itemRects.size())) {
 			_scroll = std::clamp(
 				_itemRects[idx].top() - viewportHeight() / 3,
 				0,
 				std::max(contentHeight() - viewportHeight(), 0));
+			scheduleVisiblePreviews();
 			update();
 		}
+	};
+	if (const auto it = ranges::find(_items, id, &Item::id); it != _items.end()) {
+		scrollToFound(int(it - _items.begin()));
 		return;
+	}
+	while (!_exhausted) {
+		const auto prevSize = _items.size();
+		loadMore(false);
+		if (const auto it = ranges::find(_items, id, &Item::id); it != _items.end()) {
+			relayout();
+			scrollToFound(int(it - _items.begin()));
+			return;
+		}
+		if (_items.size() == prevSize || _items.size() > 512) {
+			break;
+		}
 	}
 	const auto rows = _core->messagesById(_chat, { id });
 	if (!rows.empty()) {
@@ -524,14 +563,19 @@ void SharedMediaBox::resetAround(std::optional<Bridge::Anchor> cursor) {
 	}
 }
 
-void SharedMediaBox::refreshItems() {
-	const auto anchor = scrollAnchor();
-	const auto item = ranges::find(_items, anchor.first, &Item::id);
-	const auto cursor = (_newerCursor || _scroll > viewportHeight()) && item != _items.end()
-		? std::make_optional(Bridge::Anchor{ item->anchor.ts, item->anchor.seq + 1 })
-		: _newerCursor;
-	resetAround(cursor);
-	restoreScrollAnchor(anchor);
+void SharedMediaBox::refreshItems(bool resetToNewest) {
+	if (resetToNewest) {
+		resetAround(std::nullopt);
+		relayout();
+	} else {
+		const auto anchor = scrollAnchor();
+		const auto item = ranges::find(_items, anchor.first, &Item::id);
+		const auto cursor = (_newerCursor || _scroll > viewportHeight()) && item != _items.end()
+			? std::make_optional(Bridge::Anchor{ item->anchor.ts, item->anchor.seq + 1 })
+			: _newerCursor;
+		resetAround(cursor);
+		restoreScrollAnchor(anchor);
+	}
 	if (_calendarOpen) {
 		updateCalendarDays();
 	}
@@ -680,8 +724,8 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 					if (_previewOrder.size() > kRetainedPreviews) {
 						const auto old = ranges::find(_items, _previewOrder.front(), &Item::id);
 						if (old != end(_items)) {
+							// Retain low-res `thumb` so scrolling back never flashes blank.
 							old->preview = {};
-							old->thumb = {};
 							old->previewSize = 0;
 						}
 						_previewOrder.pop_front();
@@ -723,6 +767,10 @@ int SharedMediaBox::layoutContent(int left, int top, int width) {
 	const auto bodyH = _calendarOpen
 		? viewportHeight()
 		: (_items.empty() ? 2 * st::forwardRowHeight : std::min(contentHeight(), viewportHeight()));
+	if (!_calendarOpen && contentHeight() < viewportHeight() && !_exhausted) {
+		loadMore(false);
+	}
+	scheduleVisiblePreviews();
 	y += bodyH;
 	y += 16;
 	const auto right = left + width + st::forwardPadding.right();
@@ -840,18 +888,32 @@ void SharedMediaBox::stepCalendarMonth(int delta) {
 
 void SharedMediaBox::updateCalendarDays() {
 	_activeDates.clear();
+	if (!_calendarMonth.isValid()) {
+		return;
+	}
+	const auto monthStart = QDate(_calendarMonth.year(), _calendarMonth.month(), 1).startOfDay();
+	const auto monthEnd = QDate(_calendarMonth.year(), _calendarMonth.month(), _calendarMonth.daysInMonth())
+		.addDays(1).startOfDay();
+	if (!monthStart.isValid() || !monthEnd.isValid()) {
+		return;
+	}
+	const auto startSec = monthStart.toSecsSinceEpoch();
 	const auto category = Category(_kind);
-	for (auto date = _calendarMonth; date.isValid() && date.month() == _calendarMonth.month(); date = date.addDays(1)) {
-		const auto start = date.startOfDay();
-		const auto end = date.addDays(1).startOfDay();
-		if (!start.isValid() || !end.isValid()) {
-			continue;
+	auto cursor = std::make_optional(Bridge::Anchor{ monthEnd.toSecsSinceEpoch(), 0 });
+	for (auto guard = 0; guard < 16; ++guard) {
+		const auto page = _core->sharedMediaPage(_chat, category, cursor, 128);
+		if (page.ids.isEmpty()) {
+			break;
 		}
-		const auto page = _core->sharedMediaPage(_chat, category,
-			Bridge::Anchor{ end.toSecsSinceEpoch(), 0 }, 1);
-		if (!page.ids.isEmpty() && page.nextCursor.ts >= start.toSecsSinceEpoch()) {
-			_activeDates.insert(date);
+		for (const auto &row : _core->sharedMediaItems(_chat, category, page.ids)) {
+			if (row.anchor.ts >= startSec) {
+				_activeDates.insert(QDateTime::fromSecsSinceEpoch(row.anchor.ts).toLocalTime().date());
+			}
 		}
+		if (!page.hasMore || page.nextCursor.ts < startSec) {
+			break;
+		}
+		cursor = page.nextCursor;
 	}
 }
 
@@ -950,7 +1012,7 @@ void SharedMediaBox::paintCalendar(QPainter &p, QRect area) const {
 			p.setBrush(hovered ? st::windowActiveTextFg->c : st::activeButtonBg->c);
 			p.drawEllipse(cell.rect);
 			p.setFont(st::semiboldFont);
-			p.setPen(Qt::white);
+			p.setPen(st::activeButtonFg);
 		} else if (cell.day == today) {
 			p.setPen(QPen(st::windowSubTextFg, 1.));
 			p.setBrush(Qt::NoBrush);
@@ -962,6 +1024,28 @@ void SharedMediaBox::paintCalendar(QPainter &p, QRect area) const {
 			p.setPen(QColor(st::windowSubTextFg->c.red(), st::windowSubTextFg->c.green(), st::windowSubTextFg->c.blue(), 110));
 		}
 		p.drawText(cell.rect, Qt::AlignCenter, QString::number(cell.day.day()));
+	}
+}
+
+void SharedMediaBox::scheduleVisiblePreviews() {
+	if (_calendarOpen || _items.empty()) {
+		return;
+	}
+	const auto viewTop = _listTop;
+	const auto viewBottom = _listTop + viewportHeight();
+	const auto pad = rowHeight();
+	const auto dpr = devicePixelRatioF();
+	for (auto i = 0; i < int(_items.size()); ++i) {
+		const auto rect = itemRect(i);
+		if (rect.bottom() < viewTop - pad || rect.top() > viewBottom + pad) {
+			continue;
+		}
+		auto &item = _items[i];
+		if (grid()) {
+			requestPreview(item, qRound(rect.width() * dpr));
+		} else {
+			requestAudioTags(item);
+		}
 	}
 }
 
@@ -1022,7 +1106,6 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 		}
 		auto &item = _items[i];
 		if (grid()) {
-			requestPreview(item, qRound(rect.width() * devicePixelRatioF()));
 			const auto uncached = item.message && item.message->media && !item.message->media->cached;
 			const auto failed = uncached && _failedDownloads.contains(item.id);
 			const auto &image = item.preview.isNull() ? item.thumb : item.preview;
@@ -1040,14 +1123,16 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 				const auto r = 18;
 				const auto c = rect.center();
 				p.setPen(Qt::NoPen);
-				p.setBrush(QColor(0, 0, 0, 120));
+				auto badgeBg = st::mediaviewControlBg->c;
+				badgeBg.setAlpha(std::max(badgeBg.alpha(), 130));
+				p.setBrush(badgeBg);
 				p.drawEllipse(c, r, r);
 				if (failed) {
 					p.setFont(st::semiboldFont);
-					p.setPen(Qt::white);
+					p.setPen(st::mediaviewControlFg);
 					p.drawText(QRect(c.x() - r, c.y() - r, 2 * r, 2 * r), Qt::AlignCenter, u"!"_q);
 				} else {
-					p.setBrush(Qt::white);
+					p.setBrush(st::mediaviewControlFg);
 					p.drawPolygon(QPolygonF({ QPointF(c.x() - 5, c.y() - 8), QPointF(c.x() - 5, c.y() + 8), QPointF(c.x() + 9, c.y()) }));
 				}
 				if (item.video && item.message && item.message->media && item.message->media->duration > 0) {
@@ -1057,10 +1142,12 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 					const auto h = st::msgDateFont->height + 4;
 					const auto badge = QRect(rect.right() - w - 5, rect.bottom() - h - 5, w, h);
 					p.setPen(Qt::NoPen);
-					p.setBrush(QColor(0, 0, 0, 145));
+					auto durBg = st::mediaviewCaptionBg->c;
+					durBg.setAlpha(std::max(durBg.alpha(), 150));
+					p.setBrush(durBg);
 					p.drawRoundedRect(badge, h / 2., h / 2.);
 					p.setFont(st::msgDateFont);
-					p.setPen(Qt::white);
+					p.setPen(st::mediaviewControlFg);
 					p.drawText(badge, Qt::AlignCenter, dur);
 				}
 			}
@@ -1070,20 +1157,31 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 				const auto h = st::msgDateFont->height + 4;
 				const auto badge = QRect(rect.left() + 5, rect.bottom() - h - 5, w, h);
 				p.setPen(Qt::NoPen);
-				p.setBrush(QColor(0, 0, 0, 145));
+				auto gifBg = st::mediaviewCaptionBg->c;
+				gifBg.setAlpha(std::max(gifBg.alpha(), 150));
+				p.setBrush(gifBg);
 				p.drawRoundedRect(badge, h / 2., h / 2.);
 				p.setFont(st::msgDateFont);
-				p.setPen(Qt::white);
+				p.setPen(st::mediaviewControlFg);
 				p.drawText(badge, Qt::AlignCenter, gifLabel);
 			}
 			if (i == _over) {
-				p.fillRect(rect, QColor(0, 0, 0, 40));
+				p.fillRect(rect, st::mediaviewControlBg);
+			}
+			if (_selectedIds.contains(item.id)) {
+				auto hq = PainterHighQualityEnabler(p);
+				const auto check = QRect(rect.right() - 24, rect.top() + 6, 18, 18);
+				p.setPen(QPen(st::mediaviewControlFg->c, 1.5));
+				p.setBrush(st::activeButtonBg);
+				p.drawEllipse(check);
+				p.setFont(st::semiboldFont);
+				p.setPen(st::activeButtonFg);
+				p.drawText(check, Qt::AlignCenter, u"\u2713"_q);
 			}
 			continue;
 		}
 		const auto h = rect.height();
-		requestAudioTags(item);
-		if (i == _over) {
+		if (i == _over || _selectedIds.contains(item.id)) {
 			p.fillRect(rect, st::windowBgOver);
 		}
 		const auto size = st::forwardPhotoSize;
@@ -1103,7 +1201,7 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 					p.setClipPath(path);
 					p.setRenderHint(QPainter::SmoothPixmapTransform);
 					p.drawImage(shape, item.thumb, Ui::Telezap::CoverSourceRect(item.thumb.size(), shape.size()));
-					p.fillRect(shape, QColor(0, 0, 0, 75));
+					p.fillRect(shape, st::mediaviewControlBg);
 					p.restore();
 				}
 			} else {
@@ -1236,9 +1334,75 @@ void SharedMediaBox::leaveEventHook(QEvent *e) {
 	update();
 }
 
+void SharedMediaBox::showItemContextMenu(int index, QPoint globalPos) {
+	if (index < 0 || index >= int(_items.size()) || _kind == SharedKind::CommonGroups) {
+		return;
+	}
+	const auto &item = _items[index];
+	const auto id = item.id;
+	_contextMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto menu = _contextMenu.get();
+	if (grid()) {
+		menu->addAction(u"View"_q, [=] {
+			const auto rows = _core->messagesById(_chat, { id });
+			if (!rows.empty() && rows.front().media && !rows.front().deleted) {
+				_viewRequests.fire({ rows.front(), categoryMask() });
+			}
+		});
+	}
+	menu->addAction(u"Show in chat"_q, [=] {
+		close();
+		_showRequests.fire_copy(id);
+	}, &st::menuIconShowInChat);
+	if (_kind == SharedKind::Links && !item.subtitle.isEmpty()) {
+		const auto url = item.subtitle;
+		menu->addAction(u"Copy link"_q, [=] {
+			QGuiApplication::clipboard()->setText(url);
+			ShowFeedbackToast(parentWidget(), u"Link copied."_q, FeedbackCategory::Clipboard);
+		}, &st::menuIconCopy);
+	}
+	const auto selected = _selectedIds.contains(id);
+	menu->addAction(selected ? u"Deselect"_q : u"Select"_q, [=] {
+		if (selected) {
+			_selectedIds.erase(id);
+		} else {
+			_selectedIds.insert(id);
+		}
+		update();
+	});
+	if (!_selectedIds.empty()) {
+		const auto count = int(_selectedIds.size());
+		menu->addAction(u"Delete selected (%1)"_q.arg(count), [=] {
+			const auto ids = std::vector<QString>(_selectedIds.begin(), _selectedIds.end());
+			_selectedIds.clear();
+			for (const auto &delId : ids) {
+				_core->deleteForMe(_chat, delId);
+			}
+			ShowFeedbackToast(parentWidget(), u"Deleted %1 items."_q.arg(count));
+		}, &st::menuIconDelete);
+		menu->addAction(u"Clear selection"_q, [=] {
+			_selectedIds.clear();
+			update();
+		});
+	} else {
+		menu->addAction(u"Delete"_q, [=] {
+			_core->deleteForMe(_chat, id);
+			ShowFeedbackToast(parentWidget(), u"Message deleted."_q);
+		}, &st::menuIconDelete);
+	}
+	menu->popup(globalPos);
+}
+
 void SharedMediaBox::mousePressEvent(QMouseEvent *e) {
 	const auto pos = e->pos();
 	const auto panel = panelRect();
+	if (e->button() == Qt::RightButton && !_calendarOpen) {
+		const auto index = itemAt(pos);
+		if (index >= 0) {
+			showItemContextMenu(index, e->globalPosition().toPoint());
+		}
+		return;
+	}
 	if (calendarButtonRect(panel).contains(pos)) {
 		toggleCalendar();
 		return;
@@ -1284,11 +1448,25 @@ void SharedMediaBox::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto &item = _items[index];
+	if ((e->modifiers() & Qt::ControlModifier) || (!_selectedIds.empty() && _kind != SharedKind::CommonGroups)) {
+		if (!_selectedIds.insert(item.id).second) {
+			_selectedIds.erase(item.id);
+		}
+		update();
+		return;
+	}
 	if (_kind == SharedKind::CommonGroups) {
 		const auto id = item.id;
 		close();
 		_openChatRequests.fire_copy(id);
 	} else if (grid() && item.message && item.message->media) {
+		if (!item.message->media->cached && _failedDownloads.contains(item.id)) {
+			_failedDownloads.erase(item.id);
+			_requestedDownloads.insert(item.id);
+			_core->downloadMedia(_chat, item.id);
+			update();
+			return;
+		}
 		const auto rows = _core->messagesById(_chat, { item.id });
 		if (!rows.empty() && rows.front().media && !rows.front().deleted) {
 			_viewRequests.fire({ rows.front(), categoryMask() });
@@ -1314,6 +1492,7 @@ void SharedMediaBox::scrollBy(int delta) {
 	if (_scroll != scroll) {
 		_scroll = scroll;
 		_scrollSettle.start();
+		scheduleVisiblePreviews();
 		update();
 	}
 	if (delta > 0 && _scroll >= max - rowHeight() * 2 && !_exhausted) {
@@ -1323,6 +1502,13 @@ void SharedMediaBox::scrollBy(int delta) {
 }
 
 void SharedMediaBox::wheelEvent(QWheelEvent *e) {
+	if ((e->modifiers() & Qt::ControlModifier) && grid() && !_calendarOpen) {
+		const auto d = e->angleDelta().y();
+		if (d != 0) {
+			setGridColumns(_gridColumns + (d > 0 ? -1 : 1));
+		}
+		return;
+	}
 	if (_calendarOpen) {
 		const auto d = e->angleDelta().y();
 		if (d != 0) {
@@ -1334,8 +1520,21 @@ void SharedMediaBox::wheelEvent(QWheelEvent *e) {
 }
 
 void SharedMediaBox::keyPressEvent(QKeyEvent *e) {
+	if (e->key() == Qt::Key_Escape && !_selectedIds.empty()) {
+		_selectedIds.clear();
+		update();
+		return;
+	}
 	if (e->key() == Qt::Key_Escape && _calendarOpen) {
 		toggleCalendar();
+		return;
+	}
+	if ((e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal) && grid() && !_calendarOpen) {
+		setGridColumns(_gridColumns - 1);
+		return;
+	}
+	if (e->key() == Qt::Key_Minus && grid() && !_calendarOpen) {
+		setGridColumns(_gridColumns + 1);
 		return;
 	}
 	LayerPanel::keyPressEvent(e);
