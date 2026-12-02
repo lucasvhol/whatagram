@@ -12,6 +12,10 @@
 
 #include <vector>
 
+class QAudioOutput;
+class QMediaPlayer;
+class QVideoSink;
+
 namespace Ui {
 class InputField;
 class Checkbox;
@@ -29,6 +33,7 @@ struct SendFilesResult {
 class SendFilesBox final : public Ui::RpWidget {
 public:
 	SendFilesBox(QWidget *parent, std::vector<PendingFile> files, const QString &caption);
+	~SendFilesBox() override;
 
 	[[nodiscard]] const std::vector<PendingFile> &files() const;
 	[[nodiscard]] rpl::producer<SendFilesResult> confirmed() const;
@@ -70,6 +75,15 @@ private:
 	void confirm();
 	void confirmAt(int64_t at);
 	void close();
+	[[nodiscard]] bool isSingleVideoPreview() const;
+	[[nodiscard]] QRect singleVideoDestRect() const;
+	[[nodiscard]] QRect videoPlayButtonRect() const;
+	[[nodiscard]] QRect videoMuteButtonRect() const;
+	[[nodiscard]] QRect videoSeekBarRect() const;
+	void toggleVideoPlayback();
+	void toggleVideoMute();
+	void seekVideoAt(int x);
+	void stopVideoPreview();
 	[[nodiscard]] QRect actionRect(int row, RowAction action) const;
 
 	std::vector<PendingFile> _files;
@@ -79,6 +93,18 @@ private:
 	RowAction _overAction = RowAction::None;
 	int _pressedRow = -1;
 	RowAction _pressedAction = RowAction::None;
+	bool _overVideoPlay = false;
+	bool _overVideoMute = false;
+	bool _overVideoSeek = false;
+	bool _seekingVideo = false;
+	QMediaPlayer *_videoPlayer = nullptr;
+	QVideoSink *_videoSink = nullptr;
+	QAudioOutput *_videoAudio = nullptr;
+	QImage _videoFrame;
+	bool _videoPlaying = false;
+	bool _videoMuted = false;
+	qint64 _videoPositionMs = 0;
+	qint64 _videoDurationMs = 0;
 	Ui::Telezap::HoverAnimator<int> _hover;
 	Ui::Telezap::RowRipple<int> _ripple;
 	object_ptr<Ui::Checkbox> _compress = { nullptr };

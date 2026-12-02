@@ -781,7 +781,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	setAcceptDrops(true);
 	// Ctrl+V of an image or of copied files opens the send box (tdesktop).
 	_field->setMimeDataHook([=](not_null<const QMimeData*> data, Ui::InputField::MimeAction action) {
-		auto files = filesFromMime(data.get());
+		auto files = PendingFromMime(data.get());
 		if (files.empty()) {
 			return false;
 		}
@@ -2980,35 +2980,33 @@ void Widget::chooseFiles() {
 	showSendFiles(PendingFromPaths(paths));
 }
 
-std::vector<PendingFile> Widget::filesFromMime(const QMimeData *data) const {
-	auto paths = QStringList();
-	if (data->hasUrls()) {
-		for (const auto &url : data->urls()) {
-			if (url.isLocalFile()) {
-				paths.push_back(url.toLocalFile());
-			}
-		}
+void Widget::setDropActive(bool active) {
+	if (_dropActive == active) {
+		return;
 	}
-	if (!paths.isEmpty()) {
-		return PendingFromPaths(paths);
-	}
-	if (data->hasImage()) {
-		const auto image = qvariant_cast<QImage>(data->imageData());
-		if (!image.isNull()) {
-			return { PendingFile{ .image = image } };
-		}
-	}
-	return {};
+	_dropActive = active;
+	_dropAnimation.start(
+		[=] { update(); },
+		active ? 0. : 1.,
+		active ? 1. : 0.,
+		st::fadeWrapDuration);
+	update();
 }
 
 void Widget::dragEnterEvent(QDragEnterEvent *e) {
-	if (!_chat.isEmpty() && !filesFromMime(e->mimeData()).empty()) {
+	if (!_chat.isEmpty() && !PendingFromMime(e->mimeData()).empty()) {
 		e->acceptProposedAction();
+		setDropActive(true);
 	}
 }
 
+void Widget::dragLeaveEvent(QDragLeaveEvent *e) {
+	setDropActive(false);
+}
+
 void Widget::dropEvent(QDropEvent *e) {
-	auto files = filesFromMime(e->mimeData());
+	setDropActive(false);
+	auto files = PendingFromMime(e->mimeData());
 	if (!files.empty()) {
 		e->acceptProposedAction();
 		showSendFiles(std::move(files));
@@ -4654,6 +4652,34 @@ void Widget::paintEvent(QPaintEvent *e) {
 		p.drawText(left, replyTop + bar - 6 - st::historyReplyTextFont->descent,
 			st::historyReplyTextFont->elided(_barText, available));
 		p.restore();
+	}
+	const auto dropAlpha = _dropAnimation.value(_dropActive ? 1. : 0.);
+	if (dropAlpha > 0. && !_chat.isEmpty()) {
+		const auto area = QRect(12, st::historyTopBarHeight + 12, std::max(width() - 24, 40), std::max(height() - st::historyTopBarHeight - 24, 40));
+		auto hq = PainterHighQualityEnabler(p);
+		auto bg = st::boxBg->c;
+		bg.setAlphaF(0.92 * dropAlpha);
+		auto border = st::windowActiveTextFg->c;
+		border.setAlphaF(0.85 * dropAlpha);
+		p.setBrush(bg);
+		p.setPen(QPen(border, 2., Qt::DashLine));
+		p.drawRoundedRect(area, st::forwardRadius, st::forwardRadius);
+		auto titleFg = st::windowActiveTextFg->c;
+		titleFg.setAlphaF(dropAlpha);
+		auto subFg = st::windowSubTextFg->c;
+		subFg.setAlphaF(dropAlpha);
+		p.setFont(st::forwardTitleFont);
+		p.setPen(titleFg);
+		p.drawText(
+			area.adjusted(16, 0, -16, -24),
+			Qt::AlignCenter,
+			u"Drop files here to send"_q);
+		p.setFont(st::msgDateFont);
+		p.setPen(subFg);
+		p.drawText(
+			area.adjusted(16, 26, -16, 0),
+			Qt::AlignCenter,
+			u"Photos, videos, audio or documents"_q);
 	}
 }
 

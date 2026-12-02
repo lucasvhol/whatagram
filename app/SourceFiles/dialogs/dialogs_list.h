@@ -8,6 +8,7 @@
 #include <map>
 
 #include "dialogs/filter_tabs.h"
+#include "history/send_files.h"
 
 #include "bridge/bridge.h"
 #include "ui/box_chrome.h"
@@ -43,6 +44,7 @@ public:
 	[[nodiscard]] rpl::producer<ChatContextRequest> contextRequests() const;
 	// Right click on the archive folder row (global position).
 	[[nodiscard]] rpl::producer<QPoint> archiveMenuRequests() const;
+	[[nodiscard]] rpl::producer<std::pair<QString, std::vector<History::PendingFile>>> fileDrops() const;
 	[[nodiscard]] int count() const;
 	// Someone typing in a chat: shown instead of its last message.
 	void typing(const Bridge::Typing &update);
@@ -67,6 +69,10 @@ protected:
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void contextMenuEvent(QContextMenuEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
+	void dragEnterEvent(QDragEnterEvent *e) override;
+	void dragMoveEvent(QDragMoveEvent *e) override;
+	void dragLeaveEvent(QDragLeaveEvent *e) override;
+	void dropEvent(QDropEvent *e) override;
 
 private:
 	void paintRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, double hover);
@@ -114,6 +120,8 @@ private:
 	rpl::event_stream<> _archiveChosen;
 	rpl::event_stream<ChatContextRequest> _contextRequests;
 	rpl::event_stream<QPoint> _archiveMenuRequests;
+	rpl::event_stream<std::pair<QString, std::vector<History::PendingFile>>> _fileDrops;
+	std::optional<QString> _dropTarget;
 	bool _archiveCollapsed = false;
 	bool _archiveInMenu = false; // in the main menu or the top button
 	bool _narrow = false;

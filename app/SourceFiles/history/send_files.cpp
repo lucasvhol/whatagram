@@ -5,6 +5,7 @@
 #include <QtCore/QBuffer>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QMimeData>
 #include <QtCore/QMimeDatabase>
 #include <QtCore/QPointer>
 #include <QtCore/QThreadPool>
@@ -40,36 +41,6 @@ QByteArray Jpeg(const QImage &image, int quality) {
 		p.drawImage(0, 0, image);
 	}
 	flat.save(&buffer, "JPG", quality);
-	return result;
-}
-
-struct VideoProbe {
-	QImage frame;
-	int duration = 0; // seconds
-};
-
-// First frame and duration, via Qt Multimedia (muted, waits up to 4 s).
-VideoProbe ProbeVideo(const QString &path) {
-	auto result = VideoProbe();
-	auto player = QMediaPlayer();
-	auto sink = QVideoSink();
-	auto loop = QEventLoop();
-	player.setVideoSink(&sink);
-	QObject::connect(&sink, &QVideoSink::videoFrameChanged, &loop, [&](const QVideoFrame &frame) {
-		if (result.frame.isNull() && frame.isValid()) {
-			result.frame = frame.toImage();
-			if (!result.frame.isNull()) {
-				loop.quit();
-			}
-		}
-	});
-	QObject::connect(&player, &QMediaPlayer::errorOccurred, &loop, [&] { loop.quit(); });
-	QTimer::singleShot(4000, &loop, [&] { loop.quit(); });
-	player.setSource(QUrl::fromLocalFile(path));
-	player.play();
-	loop.exec();
-	result.duration = int(player.duration() / 1000);
-	player.stop();
 	return result;
 }
 
@@ -195,6 +166,30 @@ std::vector<PendingFile> PendingFromPaths(const QStringList &paths) {
 	return result;
 }
 
+std::vector<PendingFile> PendingFromMime(const QMimeData *data) {
+	if (!data) {
+		return {};
+	}
+	auto paths = QStringList();
+	if (data->hasUrls()) {
+		for (const auto &url : data->urls()) {
+			if (url.isLocalFile()) {
+				paths.push_back(url.toLocalFile());
+			}
+		}
+	}
+	if (!paths.isEmpty()) {
+		return PendingFromPaths(paths);
+	}
+	if (data->hasImage()) {
+		const auto image = qvariant_cast<QImage>(data->imageData());
+		if (!image.isNull()) {
+			return { PendingFile{ .image = image } };
+		}
+	}
+	return {};
+}
+
 Bridge::Core::OutgoingMedia Prepare(
 		const PendingFile &file,
 		bool compress,
@@ -230,20 +225,11 @@ Bridge::Core::OutgoingMedia Prepare(
 			*error = u"Could not read "_q + file.displayName();
 			return result;
 		}
-		const auto probe = ProbeVideo(file.path);
 		result.kind = Bridge::Kind::Video;
 		result.bytes = f.readAll();
 		const auto mime = QMimeDatabase().mimeTypeForFile(file.path).name();
 		result.mime = (mime == u"video/webm"_q || mime == u"video/quicktime"_q) ? mime : u"video/mp4"_q;
 		result.fileName = file.displayName();
-		result.duration = probe.duration;
-		if (!probe.frame.isNull()) {
-			result.width = probe.frame.width();
-			result.height = probe.frame.height();
-			result.thumbnail = Jpeg(
-				probe.frame.scaled(kThumbnailSide, kThumbnailSide, Qt::KeepAspectRatio, Qt::SmoothTransformation),
-				kThumbnailQuality);
-		}
 		return result;
 	}
 	if (compress && file.isAudio()) {

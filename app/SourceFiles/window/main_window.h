@@ -130,6 +130,9 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void changeEvent(QEvent *e) override;
 	void closeEvent(QCloseEvent *e) override;
+	void dragEnterEvent(QDragEnterEvent *e) override;
+	void dragLeaveEvent(QDragLeaveEvent *e) override;
+	void dropEvent(QDropEvent *e) override;
 	bool eventFilter(QObject *object, QEvent *event) override;
 
 private:

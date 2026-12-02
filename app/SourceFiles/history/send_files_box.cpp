@@ -14,9 +14,14 @@
 #include "styles/palette.h"
 
 #include <QtCore/QFileInfo>
+#include <QtCore/QUrl>
 #include <crl/crl.h>
 #include <QtGui/QImageReader>
 #include <QtGui/QtEvents>
+#include <QtMultimedia/QAudioOutput>
+#include <QtMultimedia/QMediaPlayer>
+#include <QtMultimedia/QVideoFrame>
+#include <QtMultimedia/QVideoSink>
 #include <QtWidgets/QFileDialog>
 
 namespace History {
@@ -98,6 +103,10 @@ SendFilesBox::SendFilesBox(
 	_caption->setTextCursor(cursor);
 }
 
+SendFilesBox::~SendFilesBox() {
+	stopVideoPreview();
+}
+
 void SendFilesBox::loadPreviewsFrom(int startIndex) {
 	const auto singleVisual = (_files.size() == 1)
 		&& (_files.front().isImage() || _files.front().isVideo());
@@ -110,23 +119,22 @@ void SendFilesBox::loadPreviewsFrom(int startIndex) {
 			continue;
 		}
 		_previews[i].loading = true;
-		const auto done = [=, path = file.path, key = file.image.cacheKey()](QImage frame, int duration) {
-			if ((_files.size() == 1) != singleVisual && singleVisual) {
-				return;
-			}
+		const auto done = crl::guard(this, [=, path = file.path, key = file.image.cacheKey()](QImage frame, int duration) {
 			for (auto index = 0; index != int(_files.size()); ++index) {
 				if (_files[index].path == path && _files[index].image.cacheKey() == key) {
 					auto &preview = _previews[index];
 					if (!frame.isNull() && (preview.thumb.isNull() || frame.width() >= preview.thumb.width())) {
 						preview.thumb = frame;
 					}
-					preview.durationSecs = duration;
+					if (duration > 0) {
+						preview.durationSecs = duration;
+					}
 					preview.loading = false;
 				}
 			}
 			resizeEvent(nullptr);
 			update();
-		};
+		});
 		if (file.isImage()) {
 			const auto guard = QPointer<SendFilesBox>(this);
 			crl::async([=, file = file] {
@@ -176,6 +184,7 @@ void SendFilesBox::addMoreFiles() {
 	if (extra.empty()) {
 		return;
 	}
+	stopVideoPreview();
 	const auto wasSingle = (_files.size() == 1);
 	const auto start = int(_files.size());
 	_files.insert(_files.end(), std::make_move_iterator(extra.begin()), std::make_move_iterator(extra.end()));
@@ -189,6 +198,7 @@ void SendFilesBox::removeAt(int index) {
 	if (index < 0 || index >= int(_files.size())) {
 		return;
 	}
+	stopVideoPreview();
 	_files.erase(_files.begin() + index);
 	if (_files.empty()) {
 		close();
@@ -369,39 +379,123 @@ void SendFilesBox::paintEvent(QPaintEvent *e) {
 	const auto area = listRect();
 	if (_files.size() == 1 && !_previews.empty() && !_previews.front().thumb.isNull()
 		&& (_files.front().isImage() || _files.front().isVideo())) {
-		const auto &thumb = _previews.front().thumb;
-		const auto size = thumb.size().scaled(area.size(), Qt::KeepAspectRatio);
-		const auto dest = QRect(
-			area.x() + (area.width() - size.width()) / 2,
-			area.y(),
-			size.width(),
-			size.height());
+		const auto dest = singleVideoDestRect();
+		const auto &frame = (_files.front().isVideo() && !_videoFrame.isNull())
+			? _videoFrame
+			: _previews.front().thumb;
 		auto hq = PainterHighQualityEnabler(p);
 		auto path = QPainterPath();
 		path.addRoundedRect(dest, st::msgMediaRadius, st::msgMediaRadius);
 		p.setClipPath(path);
-		p.drawImage(dest, thumb);
+		p.drawImage(dest, frame);
 		if (_files.front().isVideo()) {
-			const auto c = dest.center();
-			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(0, 0, 0, 130));
-			p.drawEllipse(c, 22, 22);
-			p.setBrush(Qt::white);
-			p.drawPolygon(QPolygon({
-				QPoint(c.x() - 6, c.y() - 10),
-				QPoint(c.x() + 10, c.y()),
-				QPoint(c.x() - 6, c.y() + 10),
-			}));
-			const auto dur = FormatDuration(_previews.front().durationSecs);
-			const auto info = dur.isEmpty() ? FormatSize(_files.front().byteSize()) : (dur + u" · "_q + FormatSize(_files.front().byteSize()));
+			const auto ctrlBg = st::mediaviewControlBg->c;
+			const auto ctrlFg = st::mediaviewControlFg->c;
+			if (!_videoPlaying) {
+				const auto c = dest.center();
+				p.setPen(Qt::NoPen);
+				p.setBrush(ctrlBg);
+				p.drawEllipse(c, 22, 22);
+				p.setBrush(ctrlFg);
+				p.drawPolygon(QPolygon({
+					QPoint(c.x() - 6, c.y() - 10),
+					QPoint(c.x() + 10, c.y()),
+					QPoint(c.x() - 6, c.y() + 10),
+				}));
+			}
+			const auto durSecs = (_videoDurationMs > 0)
+				? int(_videoDurationMs / 1000)
+				: _previews.front().durationSecs;
+			const auto dur = FormatDuration(durSecs);
+			const auto info = dur.isEmpty()
+				? FormatSize(_files.front().byteSize())
+				: (dur + u" · "_q + FormatSize(_files.front().byteSize()));
 			const auto w = st::msgDateFont->width(info) + 14;
 			const auto h = st::msgDateFont->height + 6;
 			const auto pill = QRect(dest.x() + 8, dest.y() + 8, w, h);
-			p.setBrush(QColor(0, 0, 0, 130));
+			p.setPen(Qt::NoPen);
+			p.setBrush(ctrlBg);
 			p.drawRoundedRect(pill, h / 2., h / 2.);
 			p.setFont(st::msgDateFont);
-			p.setPen(Qt::white);
+			p.setPen(ctrlFg);
 			p.drawText(pill, Qt::AlignCenter, info);
+
+			if (dest.height() >= 76 && dest.width() >= 180) {
+				const auto barH = 34;
+				const auto bar = QRect(dest.x(), dest.bottom() + 1 - barH, dest.width(), barH);
+				p.setPen(Qt::NoPen);
+				p.setBrush(ctrlBg);
+				p.drawRect(bar);
+
+				const auto playRc = videoPlayButtonRect();
+				p.setPen(Qt::NoPen);
+				if (_overVideoPlay) {
+					auto hoverBg = ctrlFg;
+					hoverBg.setAlpha(45);
+					p.setBrush(hoverBg);
+					p.drawEllipse(playRc);
+				}
+				p.setBrush(ctrlFg);
+				if (_videoPlaying) {
+					const auto cx = playRc.center().x();
+					const auto cy = playRc.center().y();
+					p.drawRoundedRect(QRect(cx - 5, cy - 6, 3, 12), 1, 1);
+					p.drawRoundedRect(QRect(cx + 2, cy - 6, 3, 12), 1, 1);
+				} else {
+					const auto c = playRc.center();
+					p.drawPolygon(QPolygon({
+						QPoint(c.x() - 4, c.y() - 6),
+						QPoint(c.x() + 6, c.y()),
+						QPoint(c.x() - 4, c.y() + 6),
+					}));
+				}
+
+				const auto muteRc = videoMuteButtonRect();
+				if (_overVideoMute) {
+					auto hoverBg = ctrlFg;
+					hoverBg.setAlpha(45);
+					p.setBrush(hoverBg);
+					p.drawEllipse(muteRc);
+				}
+				p.setPen(QPen(ctrlFg, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+				p.setBrush(ctrlFg);
+				const auto mc = muteRc.center();
+				p.drawPolygon(QPolygon({
+					QPoint(mc.x() - 6, mc.y() - 2),
+					QPoint(mc.x() - 3, mc.y() - 2),
+					QPoint(mc.x() + 1, mc.y() - 5),
+					QPoint(mc.x() + 1, mc.y() + 5),
+					QPoint(mc.x() - 3, mc.y() + 2),
+					QPoint(mc.x() - 6, mc.y() + 2),
+				}));
+				p.setBrush(Qt::NoBrush);
+				if (_videoMuted) {
+					p.drawLine(mc.x() + 3, mc.y() - 3, mc.x() + 7, mc.y() + 3);
+					p.drawLine(mc.x() + 7, mc.y() - 3, mc.x() + 3, mc.y() + 3);
+				} else {
+					p.drawArc(mc.x() + 1, mc.y() - 4, 5, 8, -50 * 16, 100 * 16);
+				}
+
+				const auto seekRc = videoSeekBarRect();
+				const auto trackY = seekRc.center().y();
+				auto trackBg = ctrlFg;
+				trackBg.setAlpha(85);
+				p.setPen(Qt::NoPen);
+				p.setBrush(trackBg);
+				p.drawRoundedRect(QRect(seekRc.x(), trackY - 2, seekRc.width(), 4), 2, 2);
+				const auto totalMs = (_videoDurationMs > 0)
+					? _videoDurationMs
+					: qint64(_previews.front().durationSecs) * 1000;
+				const auto ratio = (totalMs > 0)
+					? std::clamp(double(_videoPositionMs) / double(totalMs), 0.0, 1.0)
+					: 0.0;
+				const auto fillW = int(std::round(seekRc.width() * ratio));
+				p.setBrush(ctrlFg);
+				if (fillW > 0) {
+					p.drawRoundedRect(QRect(seekRc.x(), trackY - 2, fillW, 4), 2, 2);
+				}
+				p.drawEllipse(QPoint(seekRc.x() + fillW, trackY), _overVideoSeek || _seekingVideo ? 5 : 4, _overVideoSeek || _seekingVideo ? 5 : 4);
+			}
 		}
 		p.setClipping(false);
 		return;
@@ -497,6 +591,25 @@ void SendFilesBox::paintEvent(QPaintEvent *e) {
 }
 
 void SendFilesBox::mouseMoveEvent(QMouseEvent *e) {
+	if (_seekingVideo) {
+		seekVideoAt(e->pos().x());
+		return;
+	}
+	if (isSingleVideoPreview()) {
+		const auto dest = singleVideoDestRect();
+		const auto overPlay = videoPlayButtonRect().contains(e->pos())
+			|| (dest.contains(e->pos()) && !_videoPlaying && !videoMuteButtonRect().contains(e->pos()) && !videoSeekBarRect().contains(e->pos()));
+		const auto overMute = videoMuteButtonRect().contains(e->pos());
+		const auto overSeek = videoSeekBarRect().contains(e->pos());
+		if (_overVideoPlay != overPlay || _overVideoMute != overMute || _overVideoSeek != overSeek) {
+			_overVideoPlay = overPlay;
+			_overVideoMute = overMute;
+			_overVideoSeek = overSeek;
+			setCursor((overPlay || overMute || overSeek) ? style::cur_pointer : style::cur_default);
+			update();
+		}
+		return;
+	}
 	const auto area = listRect();
 	auto row = -1;
 	auto action = RowAction::None;
@@ -530,6 +643,9 @@ void SendFilesBox::mouseMoveEvent(QMouseEvent *e) {
 void SendFilesBox::leaveEventHook(QEvent *e) {
 	_overRow = -1;
 	_overAction = RowAction::None;
+	_overVideoPlay = false;
+	_overVideoMute = false;
+	_overVideoSeek = false;
 	_hover.clear([=] { update(); });
 	setCursor(style::cur_default);
 }
@@ -538,6 +654,21 @@ void SendFilesBox::mousePressEvent(QMouseEvent *e) {
 	if (!panelRect().contains(e->pos())) {
 		close();
 		return;
+	}
+	if (e->button() == Qt::LeftButton && isSingleVideoPreview()) {
+		if (videoMuteButtonRect().contains(e->pos())) {
+			toggleVideoMute();
+			return;
+		}
+		if (videoSeekBarRect().contains(e->pos())) {
+			_seekingVideo = true;
+			seekVideoAt(e->pos().x());
+			return;
+		}
+		if (singleVideoDestRect().contains(e->pos())) {
+			toggleVideoPlayback();
+			return;
+		}
 	}
 	if (e->button() == Qt::LeftButton && _overRow >= 0) {
 		_pressedRow = _overRow;
@@ -549,6 +680,11 @@ void SendFilesBox::mousePressEvent(QMouseEvent *e) {
 }
 
 void SendFilesBox::mouseReleaseEvent(QMouseEvent *e) {
+	if (_seekingVideo) {
+		_seekingVideo = false;
+		update();
+		return;
+	}
 	_ripple.stop();
 	const auto row = std::exchange(_pressedRow, -1);
 	const auto action = std::exchange(_pressedAction, RowAction::None);
@@ -598,8 +734,142 @@ void SendFilesBox::confirmAt(int64_t at) {
 }
 
 void SendFilesBox::close() {
+	stopVideoPreview();
 	hide();
 	deleteLater();
+}
+
+bool SendFilesBox::isSingleVideoPreview() const {
+	return _files.size() == 1
+		&& !_previews.empty()
+		&& !_previews.front().thumb.isNull()
+		&& _files.front().isVideo();
+}
+
+QRect SendFilesBox::singleVideoDestRect() const {
+	const auto area = listRect();
+	if (_previews.empty() || _previews.front().thumb.isNull()) {
+		return area;
+	}
+	const auto size = _previews.front().thumb.size().scaled(area.size(), Qt::KeepAspectRatio);
+	return QRect(
+		area.x() + (area.width() - size.width()) / 2,
+		area.y(),
+		size.width(),
+		size.height());
+}
+
+QRect SendFilesBox::videoPlayButtonRect() const {
+	const auto dest = singleVideoDestRect();
+	return QRect(dest.x() + 8, dest.bottom() + 1 - 30, 26, 26);
+}
+
+QRect SendFilesBox::videoMuteButtonRect() const {
+	const auto dest = singleVideoDestRect();
+	return QRect(dest.right() + 1 - 34, dest.bottom() + 1 - 30, 26, 26);
+}
+
+QRect SendFilesBox::videoSeekBarRect() const {
+	const auto playRc = videoPlayButtonRect();
+	const auto muteRc = videoMuteButtonRect();
+	const auto left = playRc.right() + 9;
+	const auto right = muteRc.left() - 8;
+	return QRect(left, playRc.y(), std::max(right - left, 0), playRc.height());
+}
+
+void SendFilesBox::toggleVideoPlayback() {
+	if (!isSingleVideoPreview() || _files.front().path.isEmpty()) {
+		return;
+	}
+	if (!_videoPlayer) {
+		_videoSink = new QVideoSink(this);
+		_videoAudio = new QAudioOutput(this);
+		_videoAudio->setMuted(_videoMuted);
+		_videoPlayer = new QMediaPlayer(this);
+		_videoPlayer->setAudioOutput(_videoAudio);
+		_videoPlayer->setVideoSink(_videoSink);
+		connect(_videoSink, &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame &frame) {
+			if (!frame.isValid()) {
+				return;
+			}
+			const auto img = frame.toImage();
+			if (!img.isNull()) {
+				_videoFrame = img;
+				update();
+			}
+		});
+		connect(_videoPlayer, &QMediaPlayer::positionChanged, this, [this](qint64 pos) {
+			_videoPositionMs = pos;
+			update();
+		});
+		connect(_videoPlayer, &QMediaPlayer::durationChanged, this, [this](qint64 dur) {
+			_videoDurationMs = dur;
+			update();
+		});
+		connect(_videoPlayer, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState state) {
+			_videoPlaying = (state == QMediaPlayer::PlayingState);
+			update();
+		});
+		_videoPlayer->setSource(QUrl::fromLocalFile(_files.front().path));
+		_videoPlayer->play();
+		return;
+	}
+	if (_videoPlaying) {
+		_videoPlayer->pause();
+	} else {
+		_videoPlayer->play();
+	}
+}
+
+void SendFilesBox::toggleVideoMute() {
+	_videoMuted = !_videoMuted;
+	if (_videoAudio) {
+		_videoAudio->setMuted(_videoMuted);
+	}
+	update();
+}
+
+void SendFilesBox::seekVideoAt(int x) {
+	if (!_videoPlayer) {
+		toggleVideoPlayback();
+		if (!_videoPlayer) {
+			return;
+		}
+	}
+	const auto seekRc = videoSeekBarRect();
+	if (seekRc.width() <= 0) {
+		return;
+	}
+	const auto ratio = std::clamp(double(x - seekRc.x()) / double(seekRc.width()), 0.0, 1.0);
+	const auto totalMs = (_videoDurationMs > 0)
+		? _videoDurationMs
+		: qint64(_previews.front().durationSecs) * 1000;
+	if (totalMs > 0) {
+		_videoPlayer->setPosition(qint64(ratio * double(totalMs)));
+	}
+}
+
+void SendFilesBox::stopVideoPreview() {
+	if (_videoPlayer) {
+		_videoPlayer->stop();
+		_videoPlayer->setVideoSink(nullptr);
+		_videoPlayer->setAudioOutput(nullptr);
+		_videoPlayer->deleteLater();
+		_videoPlayer = nullptr;
+	}
+	if (_videoSink) {
+		_videoSink->deleteLater();
+		_videoSink = nullptr;
+	}
+	if (_videoAudio) {
+		_videoAudio->deleteLater();
+		_videoAudio = nullptr;
+	}
+	_videoFrame = QImage();
+	_videoPlaying = false;
+	_videoPositionMs = 0;
+	_videoDurationMs = 0;
+	_seekingVideo = false;
 }
 
 } // namespace History

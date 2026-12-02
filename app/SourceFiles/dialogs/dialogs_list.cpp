@@ -26,6 +26,7 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 : RpWidget(parent)
 , _core(core) {
 	setMouseTracking(true);
+	setAcceptDrops(true);
 	const auto refreshStatus = [=] {
 		_statusRings = Window::StatusRings(_core);
 		update();
@@ -111,6 +112,10 @@ int List::rowOffset(int row) const {
 
 rpl::producer<QPoint> List::archiveMenuRequests() const {
 	return _archiveMenuRequests.events();
+}
+
+rpl::producer<std::pair<QString, std::vector<History::PendingFile>>> List::fileDrops() const {
+	return _fileDrops.events();
 }
 
 void List::refresh() {
@@ -393,6 +398,48 @@ void List::leaveEventHook(QEvent *e) {
 	updateHover();
 }
 
+void List::dragEnterEvent(QDragEnterEvent *e) {
+	if (!History::PendingFromMime(e->mimeData()).empty()) {
+		e->acceptProposedAction();
+		const auto row = rowAt(e->position().toPoint());
+		const auto id = (row >= 0) ? rowId(row) : QString();
+		_dropTarget = id.isEmpty() ? std::nullopt : std::optional(id);
+		update();
+	}
+}
+
+void List::dragMoveEvent(QDragMoveEvent *e) {
+	if (!History::PendingFromMime(e->mimeData()).empty()) {
+		e->acceptProposedAction();
+		const auto row = rowAt(e->position().toPoint());
+		const auto id = (row >= 0) ? rowId(row) : QString();
+		const auto next = id.isEmpty() ? std::nullopt : std::optional(id);
+		if (_dropTarget != next) {
+			_dropTarget = next;
+			update();
+		}
+	}
+}
+
+void List::dragLeaveEvent(QDragLeaveEvent *e) {
+	if (_dropTarget) {
+		_dropTarget.reset();
+		update();
+	}
+}
+
+void List::dropEvent(QDropEvent *e) {
+	const auto row = rowAt(e->position().toPoint());
+	const auto id = (row >= 0) ? rowId(row) : _dropTarget.value_or(QString());
+	_dropTarget.reset();
+	update();
+	auto files = History::PendingFromMime(e->mimeData());
+	if (!id.isEmpty() && !files.empty()) {
+		e->acceptProposedAction();
+		_fileDrops.fire({ id, std::move(files) });
+	}
+}
+
 void List::mousePressEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) {
 		return;
@@ -651,8 +698,20 @@ void List::paintRow(
 	}
 	const auto w = width();
 	const auto &padding = st::dialogsPadding;
-	const auto rowBg = active ? st::dialogsBgActive->c : anim::color(st::dialogsBg, st::dialogsBgOver, hover);
+	const auto dropTarget = (_dropTarget && *_dropTarget == chat.id);
+	const auto rowBg = (active || dropTarget)
+		? st::dialogsBgActive->c
+		: anim::color(st::dialogsBg, st::dialogsBgOver, hover);
 	p.fillRect(0, top, w, st::dialogsRowHeight, rowBg);
+	if (dropTarget) {
+		auto border = st::windowActiveTextFg->c;
+		border.setAlphaF(0.85);
+		p.save();
+		p.setPen(QPen(border, 2., Qt::DashLine));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(QRectF(2., top + 2., std::max(w - 4., 1.), st::dialogsRowHeight - 4.), 6., 6.);
+		p.restore();
+	}
 
 	const auto title = chat.title.isEmpty() ? FallbackTitle(chat.id) : chat.title;
 	const auto hide = [&](Window::PrivacyPart part) {

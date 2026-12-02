@@ -13,8 +13,13 @@
 #include <ogg/ogg.h>
 #include <opus/opus.h>
 
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <mutex>
 #include <random>
+#include <thread>
 #include <vector>
 
 namespace History {
@@ -47,7 +52,7 @@ struct VoiceRecorder::Encoder {
 	int64_t packetNo = 0;
 	QByteArray out;
 	std::vector<int16_t> pcm; // 48 kHz mono, waiting for a full frame
-	int64_t samples = 0; // recorded so far (duration)
+	std::atomic<int64_t> samples = 0; // recorded so far (duration)
 	// RMS of every 20 ms, for the waveform sent with the note.
 	std::vector<double> levels;
 	double levelSum = 0.;
@@ -55,13 +60,78 @@ struct VoiceRecorder::Encoder {
 	// Input conversion: device format → 48 kHz mono.
 	QAudioFormat format;
 	double resamplePos = 0.;
+	std::mutex mutex;
+	std::condition_variable cv;
+	std::deque<QByteArray> queue;
+	bool stopRequested = false;
+	bool finishing = false;
+	std::thread worker;
 
 	~Encoder() {
+		stopAndFlush(true);
 		if (opus) {
 			opus_encoder_destroy(opus);
 		}
 		if (streamReady) {
 			ogg_stream_clear(&stream);
+		}
+	}
+
+	void startWorker() {
+		worker = std::thread([this] {
+			while (true) {
+				auto chunk = QByteArray();
+				auto shouldFinish = false;
+				{
+					auto lock = std::unique_lock(mutex);
+					cv.wait(lock, [this] {
+						return !queue.empty() || stopRequested || finishing;
+					});
+					if (stopRequested) {
+						return;
+					}
+					if (!queue.empty()) {
+						chunk = std::move(queue.front());
+						queue.pop_front();
+					} else if (finishing) {
+						shouldFinish = true;
+					}
+				}
+				if (!chunk.isEmpty()) {
+					push(chunk.constData(), chunk.size());
+					encodeFrames(false);
+				} else if (shouldFinish) {
+					encodeFrames(true);
+					return;
+				}
+			}
+		});
+	}
+
+	void enqueue(QByteArray chunk) {
+		if (chunk.isEmpty()) {
+			return;
+		}
+		{
+			auto lock = std::lock_guard(mutex);
+			queue.push_back(std::move(chunk));
+		}
+		cv.notify_one();
+	}
+
+	void stopAndFlush(bool discard) {
+		{
+			auto lock = std::lock_guard(mutex);
+			if (discard) {
+				stopRequested = true;
+				queue.clear();
+			} else {
+				finishing = true;
+			}
+		}
+		cv.notify_one();
+		if (worker.joinable()) {
+			worker.join();
 		}
 	}
 
@@ -232,6 +302,7 @@ bool VoiceRecorder::start(QString *error) {
 		_encoder = nullptr;
 		return false;
 	}
+	_encoder->startWorker();
 	_source = std::make_unique<QAudioSource>(device, format);
 	_input = _source->start();
 	if (!_input) {
@@ -248,9 +319,7 @@ void VoiceRecorder::readAvailable() {
 	if (!_input || !_encoder) {
 		return;
 	}
-	const auto data = _input->readAll();
-	_encoder->push(data.constData(), data.size());
-	_encoder->encodeFrames(false);
+	_encoder->enqueue(_input->readAll());
 }
 
 VoiceRecorder::Result VoiceRecorder::finish() {
@@ -262,8 +331,8 @@ VoiceRecorder::Result VoiceRecorder::finish() {
 	if (_source) {
 		_source->stop();
 	}
-	_encoder->encodeFrames(true);
-	result.durationMs = int(_encoder->samples * 1000 / kRate);
+	_encoder->stopAndFlush(false);
+	result.durationMs = int(_encoder->samples.load() * 1000 / kRate);
 	result.waveform = Media::Waveform::FromLevels(_encoder->levels);
 	result.ogg = std::move(_encoder->out);
 	_input = nullptr;
@@ -276,6 +345,9 @@ void VoiceRecorder::cancel() {
 	if (_source) {
 		_source->stop();
 	}
+	if (_encoder) {
+		_encoder->stopAndFlush(true);
+	}
 	_input = nullptr;
 	_source = nullptr;
 	_encoder = nullptr;
@@ -286,7 +358,7 @@ bool VoiceRecorder::recording() const {
 }
 
 int VoiceRecorder::elapsedMs() const {
-	return _encoder ? int(_encoder->samples * 1000 / kRate) : 0;
+	return _encoder ? int(_encoder->samples.load() * 1000 / kRate) : 0;
 }
 
 } // namespace History

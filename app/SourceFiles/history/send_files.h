@@ -13,6 +13,8 @@
 
 #include <vector>
 
+class QMimeData;
+
 namespace History {
 
 // One thing to send: a file on disk, or an image from the clipboard.
@@ -31,6 +33,7 @@ struct PendingFile {
 };
 
 [[nodiscard]] std::vector<PendingFile> PendingFromPaths(const QStringList &paths);
+[[nodiscard]] std::vector<PendingFile> PendingFromMime(const QMimeData *data);
 
 // Non-blocking video/audio metadata & first-frame probe on Qt Multimedia.
 void ProbeMediaAsync(

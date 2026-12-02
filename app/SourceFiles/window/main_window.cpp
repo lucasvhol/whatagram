@@ -419,6 +419,11 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_dialogs->chosen() | rpl::on_next([=](QString chat) {
 		openChat(chat);
 	}, lifetime());
+	_dialogs->fileDrops() | rpl::on_next([=](std::pair<QString, std::vector<History::PendingFile>> drop) {
+		openChat(drop.first);
+		_history->showSendFiles(std::move(drop.second));
+	}, lifetime());
+	setAcceptDrops(true);
 	_dialogs->archiveChosen() | rpl::on_next([=] {
 		setArchiveMode(true);
 	}, lifetime());
@@ -1913,6 +1918,36 @@ void MainWindow::changeEvent(QEvent *e) {
 		}
 	}
 	RpWidget::changeEvent(e);
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent *e) {
+	if (_mainShown
+			&& _history
+			&& !_history->chat().isEmpty()
+			&& !History::PendingFromMime(e->mimeData()).empty()) {
+		e->acceptProposedAction();
+		_history->setDropActive(true);
+	}
+}
+
+void MainWindow::dragLeaveEvent(QDragLeaveEvent *e) {
+	if (_history) {
+		_history->setDropActive(false);
+	}
+}
+
+void MainWindow::dropEvent(QDropEvent *e) {
+	if (_history) {
+		_history->setDropActive(false);
+	}
+	if (!_mainShown || !_history || _history->chat().isEmpty()) {
+		return;
+	}
+	auto files = History::PendingFromMime(e->mimeData());
+	if (!files.empty()) {
+		e->acceptProposedAction();
+		_history->showSendFiles(std::move(files));
+	}
 }
 
 void MainWindow::updateArchiveButton() {

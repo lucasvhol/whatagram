@@ -108,11 +108,14 @@ public:
 	// Starts a locked recording; with `preview`, stops into the preview.
 	void debugRecord(bool preview);
 	void debugSendFiles(const QStringList &paths);
+	void showSendFiles(std::vector<PendingFile> files);
+	void setDropActive(bool active);
 	void debugShowStickers();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
 	void dragEnterEvent(QDragEnterEvent *e) override;
+	void dragLeaveEvent(QDragLeaveEvent *e) override;
 	void dropEvent(QDropEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
@@ -198,11 +201,10 @@ private:
 	void finishRecording(bool send);
 	void updateSendButton();
 	[[nodiscard]] bool recordMode() const;
-	void showSendFiles(std::vector<PendingFile> files);
 	int _preparingAttachments = 0;
 	void sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress);
-	// Files or an image in dragged/pasted data, if any.
-	[[nodiscard]] std::vector<PendingFile> filesFromMime(const QMimeData *data) const;
+	Ui::Animations::Simple _dropAnimation;
+	bool _dropActive = false;
 	void toggleVoice(const QString &id);
 	void stopVoice();
 	void updatePlayback();
