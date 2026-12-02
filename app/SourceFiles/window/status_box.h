@@ -128,10 +128,14 @@ private:
 	void toggleAudioMute();
 	void setAudioVolumeAt(int x);
 	void updateAudioControls();
+	void updateSendState();
+	void toggleEmojiPicker();
+	void closeEmojiPicker();
 	[[nodiscard]] bool hasAudio() const;
 	[[nodiscard]] std::vector<QString> playableAuthors() const;
 	[[nodiscard]] double progress() const;
 	[[nodiscard]] QRect contentRect() const;
+	[[nodiscard]] QRect composerRect() const;
 	[[nodiscard]] QRect volumeSliderRect() const;
 	[[nodiscard]] QRect retryRect() const;
 	[[nodiscard]] QRect viewersRect() const;
@@ -164,6 +168,7 @@ private:
 	QLabel *_text = nullptr;
 	QString _hoveredLink;
 	base::unique_qptr<Ui::PopupMenu> _popupMenu;
+	base::unique_qptr<Ui::RpWidget> _emojiPopup;
 	double _downloadProgress = 0.;
 	bool _loading = false;
 	bool _failed = false;

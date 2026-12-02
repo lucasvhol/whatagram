@@ -5,6 +5,7 @@
 #include "window/confirm_box.h"
 #include "window/forward_box.h"
 #include "window/settings_box.h"
+#include "history/emoji_panel.h"
 #include "history/send_files.h"
 #include "window/feedback.h"
 #include "ui/fade.h"
@@ -44,6 +45,39 @@
 
 namespace Window {
 namespace {
+
+class StatusEmojiButton final : public Ui::IconButton {
+public:
+	using IconButton::IconButton;
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		if (isOver() || isDown()) {
+			auto p = QPainter(this);
+			auto hq = PainterHighQualityEnabler(p);
+			auto bg = st::mediaviewControlFg->c;
+			bg.setAlpha(isDown() ? 45 : 28);
+			p.setPen(Qt::NoPen);
+			p.setBrush(bg);
+			p.drawEllipse(rect().adjusted(2, 2, -2, -2));
+		}
+		IconButton::paintEvent(e);
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		auto pen = QPen((isOver() || isDown())
+			? st::mediaviewControlFg->c
+			: st::mediaviewPlaybackProgressFg->c);
+		pen.setWidthF(st::historyEmojiCircleLine);
+		p.setPen(pen);
+		p.setBrush(Qt::NoBrush);
+		const auto size = st::historyEmojiCircle;
+		const auto center = QPointF(width() / 2., height() / 2.);
+		p.drawEllipse(
+			center,
+			(size - st::historyEmojiCircleLine) / 2.,
+			(size - st::historyEmojiCircleLine) / 2.);
+	}
+};
 
 constexpr auto kStatusChat = "status@broadcast";
 constexpr auto kShowTime = crl::time(5000); // a photo or a short text
@@ -866,7 +900,7 @@ StatusViewer::StatusViewer(QWidget *parent, not_null<Bridge::Core*> core, const 
 , _close(this, st::mediaViewClose)
 , _menu(this, st::statusMore)
 , _mute(this, st::statusVolume)
-, _react(this, st::statusReact)
+, _react(object_ptr<StatusEmojiButton>(this, st::statusReact))
 , _send(this, st::statusSend)
 , _reply(this, st::statusReplyField, rpl::single(u"Reply to status\u2026"_q)) {
 	setMouseTracking(true);
@@ -881,35 +915,25 @@ StatusViewer::StatusViewer(QWidget *parent, not_null<Bridge::Core*> core, const 
 	_menu->setClickedCallback([=] { showMenu(); });
 	_mute->setAccessibleName(u"Mute or unmute status audio"_q);
 	_mute->setClickedCallback([=] { toggleAudioMute(); });
-	_react->setAccessibleName(u"React to status"_q);
-	_react->setToolTip(u"React to status"_q);
+	_react->setAccessibleName(u"Emoji and reactions"_q);
+	_react->setToolTip(u"Emoji & reactions"_q);
 	_send->setAccessibleName(u"Send reply"_q);
 	_send->setToolTip(u"Send reply"_q);
 
 	_reply->installEventFilter(this);
+	_reply->changes() | rpl::on_next([=] { updateSendState(); }, lifetime());
+	updateSendState();
 	const auto send = [=] {
 		if (_index < int(_items.size()) && !_reply->getLastText().trimmed().isEmpty()) {
 			_core->replyStatus(_items[_index].id, _reply->getLastText());
 			_reply->setText(QString());
+			closeEmojiPicker();
 			setFocus();
 		}
 	};
 	_send->setClickedCallback(send);
 	_reply->submits() | rpl::on_next(send, lifetime());
-	_react->setClickedCallback([=] {
-		if (_index >= int(_items.size())) {
-			return;
-		}
-		_popupMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-		const auto id = _items[_index].id;
-		for (const auto &emoji : { u"\U0001F44D"_q, u"\u2764\uFE0F"_q, u"\U0001F602"_q, u"\U0001F62E"_q, u"\U0001F622"_q, u"\U0001F64F"_q }) {
-			_popupMenu->addAction(emoji, [=] { _core->reactStatus(id, emoji); });
-		}
-		_popup = true;
-		updatePause();
-		_popupMenu->setDestroyedCallback(crl::guard(this, [=] { _popup = false; updatePause(); }));
-		_popupMenu->popup(_react->mapToGlobal(QPoint(0, -10)));
-	});
+	_react->setClickedCallback([=] { toggleEmojiPicker(); });
 
 	_text = new QLabel(this);
 	_text->setAlignment(Qt::AlignCenter);
@@ -961,6 +985,7 @@ StatusViewer::~StatusViewer() {
 	_timer.stop();
 	_tick.stop();
 	_popupMenu.reset();
+	closeEmojiPicker();
 	stopPlayback();
 }
 
@@ -1023,7 +1048,10 @@ void StatusViewer::setAudioVolumeAt(int x) {
 
 bool StatusViewer::eventFilter(QObject *watched, QEvent *e) {
 	if (watched == _reply && (e->type() == QEvent::FocusIn || e->type() == QEvent::FocusOut)) {
-		QTimer::singleShot(0, this, [=] { updatePause(); });
+		QTimer::singleShot(0, this, [=] {
+			updatePause();
+			update();
+		});
 	} else if (watched == _text
 		&& (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonRelease)) {
 		const auto me = static_cast<QMouseEvent*>(e);
@@ -1083,8 +1111,122 @@ QRect StatusViewer::viewersRect() const {
 	return QRect(r.center().x() - 68, r.bottom() + 8, 136, 36);
 }
 
+QRect StatusViewer::composerRect() const {
+	if (_index >= int(_items.size()) || _items[_index].fromMe) {
+		return QRect();
+	}
+	const auto r = contentRect();
+	return QRect(r.left(), r.bottom() + 8, r.width(), 40);
+}
+
 int StatusViewer::feedbackBottomInset() const {
 	return height() - (contentRect().bottom() + 8);
+}
+
+void StatusViewer::updateSendState() {
+	if (!_send || !_reply) {
+		return;
+	}
+	const auto hasText = !_reply->getLastText().trimmed().isEmpty();
+	_send->setDisabled(!hasText);
+	_send->setIconOverride(
+		hasText ? nullptr : &st::statusSendDisabled,
+		hasText ? nullptr : &st::statusSendDisabled);
+	_send->setCursor(hasText ? style::cur_pointer : style::cur_default);
+}
+
+void StatusViewer::closeEmojiPicker() {
+	if (!_emojiPopup) {
+		return;
+	}
+	_emojiPopup.reset();
+	_popup = false;
+	updatePause();
+}
+
+void StatusViewer::toggleEmojiPicker() {
+	if (_emojiPopup) {
+		closeEmojiPicker();
+		return;
+	}
+	if (_index >= int(_items.size()) || _items[_index].fromMe) {
+		return;
+	}
+	const auto id = _items[_index].id;
+	const auto panelW = std::min(History::EmojiPanel::NaturalWidth() + 16, std::max(width() - 24, 240));
+	const auto reactBarH = 44;
+	const auto panelH = std::min(300, std::max(height() - 160, 180));
+	const auto totalH = reactBarH + panelH;
+
+	_emojiPopup = base::make_unique_q<Ui::RpWidget>(this);
+	auto *popup = _emojiPopup.get();
+	popup->resize(panelW, totalH);
+	popup->paintRequest() | rpl::on_next([popup, reactBarH] {
+		auto p = QPainter(popup);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setBrush(st::boxBg);
+		p.setPen(QPen(st::shadowFg, 1.));
+		p.drawRoundedRect(popup->rect().adjusted(0, 0, -1, -1), st::forwardRadius, st::forwardRadius);
+		p.fillRect(10, reactBarH - 1, popup->width() - 20, 1, st::menuSeparatorFg);
+	}, popup->lifetime());
+
+	const auto reactions = std::array{
+		u"\U0001F44D"_q,
+		u"\u2764\uFE0F"_q,
+		u"\U0001F602"_q,
+		u"\U0001F62E"_q,
+		u"\U0001F622"_q,
+		u"\U0001F64F"_q,
+	};
+	const auto btnW = (panelW - 16) / int(reactions.size());
+	for (auto i = 0; i != int(reactions.size()); ++i) {
+		const auto emoji = reactions[i];
+		auto *btn = Ui::CreateChild<Ui::AbstractButton>(popup);
+		btn->setGeometry(8 + i * btnW, 4, btnW, reactBarH - 8);
+		btn->setCursor(style::cur_pointer);
+		btn->setToolTip(u"Quick reaction"_q);
+		btn->paintRequest() | rpl::on_next([btn, emoji] {
+			auto p = QPainter(btn);
+			if (btn->isOver() || btn->isDown()) {
+				auto hq = PainterHighQualityEnabler(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(st::windowBgOver);
+				p.drawRoundedRect(btn->rect(), 8, 8);
+			}
+			auto f = p.font();
+			f.setPixelSize(20);
+			p.setFont(f);
+			p.setPen(st::boxTextFg);
+			p.drawText(btn->rect(), Qt::AlignCenter, emoji);
+		}, btn->lifetime());
+		btn->setClickedCallback([=] {
+			_core->reactStatus(id, emoji);
+			closeEmojiPicker();
+		});
+		btn->show();
+	}
+
+	auto *panel = Ui::CreateChild<History::EmojiPanel>(popup);
+	panel->refreshRecent();
+	panel->setGeometry(8, reactBarH + 4, panelW - 16, panelH - 12);
+	panel->chosen() | rpl::on_next([=](EmojiPtr emoji) {
+		if (!emoji || !_reply) {
+			return;
+		}
+		History::RememberEmoji(emoji);
+		_reply->textCursor().insertText(emoji->text());
+		_reply->setFocus();
+	}, popup->lifetime());
+	panel->show();
+
+	const auto cr = composerRect();
+	const auto x = std::clamp(cr.right() + 1 - panelW, 8, std::max(width() - panelW - 8, 8));
+	const auto y = std::max(8, cr.top() - totalH - 8);
+	popup->move(x, y);
+	popup->show();
+	popup->raise();
+	_popup = true;
+	updatePause();
 }
 
 void StatusViewer::layoutControls() {
@@ -1096,11 +1238,17 @@ void StatusViewer::layoutControls() {
 	_menu->move(r.right() - _menu->width() - 6, r.top() + 20);
 	_mute->move(_menu->x() - _mute->width() - 4, r.top() + 20);
 	_text->setGeometry(r.adjusted(24, 68, -24, -20));
-	const auto bottom = r.bottom() + 8;
-	const auto replyW = std::max(1, r.width() - _react->width() - _send->width() - 12);
-	_reply->setGeometry(r.left(), bottom, replyW, 36);
-	_react->move(r.right() - _react->width() - _send->width() - 4, bottom);
-	_send->move(r.right() - _send->width(), bottom);
+	const auto cr = QRect(r.left(), r.bottom() + 8, r.width(), 40);
+	_send->move(cr.right() + 1 - 4 - _send->width(), cr.y() + (cr.height() - _send->height()) / 2);
+	_react->move(_send->x() - 2 - _react->width(), cr.y() + (cr.height() - _react->height()) / 2);
+	const auto replyW = std::max(1, _react->x() - cr.x() - 4);
+	_reply->setGeometry(cr.x() + 2, cr.y() + (cr.height() - 36) / 2, replyW, 36);
+	if (_emojiPopup && _emojiPopup->isVisible()) {
+		const auto x = std::clamp(cr.right() + 1 - _emojiPopup->width(), 8, std::max(width() - _emojiPopup->width() - 8, 8));
+		const auto y = std::max(8, cr.top() - _emojiPopup->height() - 8);
+		_emojiPopup->move(x, y);
+		_emojiPopup->raise();
+	}
 }
 
 std::vector<QString> StatusViewer::playableAuthors() const {
@@ -1162,6 +1310,7 @@ void StatusViewer::showAt(int index) {
 	stopPlayback();
 	_ready = false;
 	_popupMenu.reset();
+	closeEmojiPicker();
 	_popup = false;
 	_adjustingVolume = false;
 	_index = index;
@@ -1455,6 +1604,7 @@ void StatusViewer::close() {
 	_timer.stop();
 	_tick.stop();
 	_popupMenu.reset();
+	closeEmojiPicker();
 	stopPlayback();
 	Ui::Telezap::FadeOutLayer(this);
 }
@@ -1658,6 +1808,17 @@ void StatusViewer::paintEvent(QPaintEvent *) {
 		p.setPen(st::mediaviewControlFg);
 		p.drawText(vr, Qt::AlignCenter, u"Seen by %1"_q.arg(_viewerCount));
 	}
+	if (const auto cr = composerRect(); !cr.isEmpty()) {
+		p.setPen(QPen(
+			(_reply && _reply->hasFocus())
+				? st::mediaviewTextLinkFg->c
+				: st::mediaviewPlaybackInactiveOver->c,
+			(_reply && _reply->hasFocus()) ? 1.5 : 1.0));
+		auto pillBg = st::mediaviewMenuBg->c;
+		pillBg.setAlpha(std::max(pillBg.alpha(), 230));
+		p.setBrush(pillBg);
+		p.drawRoundedRect(QRectF(cr).adjusted(0.5, 0.5, -0.5, -0.5), cr.height() / 2., cr.height() / 2.);
+	}
 }
 
 void StatusViewer::mousePressEvent(QMouseEvent *e) {
@@ -1665,6 +1826,18 @@ void StatusViewer::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto pos = e->pos();
+	if (_emojiPopup && _emojiPopup->isVisible()) {
+		if (!_emojiPopup->geometry().contains(pos)) {
+			closeEmojiPicker();
+		}
+		return;
+	}
+	if (const auto cr = composerRect(); !cr.isEmpty() && cr.contains(pos)) {
+		if (_reply) {
+			_reply->setFocus();
+		}
+		return;
+	}
 	if (const auto vRect = volumeSliderRect(); !vRect.isEmpty() && vRect.contains(pos)) {
 		_adjustingVolume = true;
 		setAudioVolumeAt(pos.x());
@@ -1724,7 +1897,13 @@ void StatusViewer::mouseReleaseEvent(QMouseEvent *e) {
 
 void StatusViewer::keyPressEvent(QKeyEvent *e) {
 	switch (e->key()) {
-	case Qt::Key_Escape: close(); break;
+	case Qt::Key_Escape:
+		if (_emojiPopup && _emojiPopup->isVisible()) {
+			closeEmojiPicker();
+		} else {
+			close();
+		}
+		break;
 	case Qt::Key_Left: previous(); break;
 	case Qt::Key_Right: next(); break;
 	case Qt::Key_Space: _paused = !_paused; updatePause(); break;

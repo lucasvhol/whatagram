@@ -698,16 +698,26 @@ statusVolume: IconButton(statusMore) {
 	iconOver: icon {{ "player/player_volume_on", mediaViewFg }};
 }
 statusReact: IconButton(statusMore) {
-	icon: icon {{ "chat/input_smile_face", mediaViewFg }};
-	iconOver: icon {{ "chat/input_smile_face", mediaViewFg }};
+	width: 34px;
+	height: 34px;
+	icon: icon {{ "chat/input_smile_face", mediaviewPlaybackProgressFg }};
+	iconOver: icon {{ "chat/input_smile_face", mediaviewControlFg }};
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 34px;
 }
 statusSend: IconButton(statusMore) {
+	width: 34px;
+	height: 34px;
 	icon: icon {{ "chat/input_send", mediaviewTextLinkFg }};
-	iconOver: icon {{ "chat/input_send", mediaViewFg }};
+	iconOver: icon {{ "chat/input_send", mediaviewControlFg }};
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 34px;
 }
+statusSendDisabled: icon {{ "chat/input_send", windowSubTextFg }};
 statusReplyField: InputField(defaultInputField) {
-	textBg: mediaviewMenuBg;
-	textBgActive: mediaviewMenuBg;
+	style: boxTextStyle;
+	textBg: transparent;
+	textBgActive: transparent;
 	textFg: mediaviewControlFg;
 	placeholderFg: mediaviewPlaybackProgressFg;
 	placeholderFgActive: mediaviewPlaybackProgressFg;
@@ -716,8 +726,8 @@ statusReplyField: InputField(defaultInputField) {
 	borderActive: 0px;
 	heightMin: 36px;
 	heightMax: 36px;
-	textMargins: margins(14px, 8px, 14px, 6px);
-	placeholderMargins: margins(14px, 8px, 14px, 6px);
+	textMargins: margins(14px, 7px, 6px, 7px);
+	placeholderMargins: margins(14px, 7px, 6px, 7px);
 }
 
 // ---- forward box

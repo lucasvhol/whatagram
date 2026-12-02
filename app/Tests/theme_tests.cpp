@@ -2,6 +2,7 @@
 #include "window/settings_box.h"
 #include "core/application.h"
 #include "styles/palette.h"
+#include "ui/box_chrome.h"
 #include "ui/effects/animations.h"
 #include "ui/main_queue_processor.h"
 #include "ui/style/style_core.h"
@@ -27,10 +28,12 @@ class ThemeTests final : public QObject {
 private Q_SLOTS:
 	void roundTripsAllThemesAndEmitsPaletteChanged();
 	void enforcesWcagContrastAcrossAllThemes();
+	void enforcesSemanticDialogServiceAndComposerContrast();
 	void resolvesModernAliasesAfterOverlay();
 	void verifiesForestWdsAlignmentAndAlphaContracts();
 	void preservesOceanThemeInvariance();
 	void verifiesMediaViewContrastAcrossAllThemes();
+	void hoverResetCancelsAnimation();
 };
 
 void ThemeTests::roundTripsAllThemesAndEmitsPaletteChanged() {
@@ -84,6 +87,73 @@ void ThemeTests::enforcesWcagContrastAcrossAllThemes() {
 			: 2.5;
 		QVERIFY2(Theme::ContrastRatio(st::activeButtonFg->c, st::activeButtonBg->c) >= btnMin, qPrintable(QString::number(int(kind))));
 	}
+}
+
+void ThemeTests::enforcesSemanticDialogServiceAndComposerContrast() {
+	const auto composite = [](QColor fg, QColor bg) {
+		const auto a = fg.alphaF();
+		return QColor::fromRgbF(
+			fg.redF() * a + bg.redF() * (1.0 - a),
+			fg.greenF() * a + bg.greenF() * (1.0 - a),
+			fg.blueF() * a + bg.blueF() * (1.0 - a));
+	};
+	for (const auto modern : { false, true }) {
+		gModernLook = modern;
+		for (const auto kind : {
+			Theme::Kind::Day,
+			Theme::Kind::Night,
+			Theme::Kind::Green,
+			Theme::Kind::WhatsAppDark,
+			Theme::Kind::WhatsAppLight,
+			Theme::Kind::OceanDusk,
+		}) {
+			Theme::SetCurrent(kind);
+			const auto tag = QString("kind=%1 modern=%2").arg(int(kind)).arg(modern ? 1 : 0);
+			const auto check = [&](const char *name, QColor fg, QColor bg, double minRatio) {
+				const auto opaqueBg = composite(bg, st::windowBg->c);
+				const auto opaqueFg = composite(fg, opaqueBg);
+				const auto ratio = Theme::ContrastRatio(opaqueFg, opaqueBg);
+				QVERIFY2(ratio >= minRatio, qPrintable(QString("%1 (%2) ratio=%3 < %4")
+					.arg(name, tag).arg(ratio, 0, 'f', 2).arg(minRatio)));
+			};
+			const auto activeMin = (kind == Theme::Kind::Day) ? 2.8 : 4.5;
+			const auto subMin = (kind == Theme::Kind::Day) ? 2.7 : 3.0;
+			const auto unreadMin = (kind == Theme::Kind::Day) ? 2.6 : 3.0;
+			const auto serviceMin = (kind == Theme::Kind::Day) ? 1.9 : 3.5;
+
+			// Conversation list: normal, hovered, active/selected, unread badges, and receipts.
+			check("dialogsName", st::dialogsNameFg->c, st::dialogsBg->c, 4.5);
+			check("dialogsNameOver", st::dialogsNameFgOver->c, st::dialogsBgOver->c, 4.5);
+			check("dialogsNameActive", st::dialogsNameFgActive->c, st::dialogsBgActive->c, activeMin);
+			check("dialogsText", st::dialogsTextFg->c, st::dialogsBg->c, subMin);
+			check("dialogsTextOver", st::dialogsTextFgOver->c, st::dialogsBgOver->c, subMin);
+			check("dialogsTextActive", st::dialogsTextFgActive->c, st::dialogsBgActive->c, activeMin);
+			check("dialogsDate", st::dialogsDateFg->c, st::dialogsBg->c, subMin);
+			check("dialogsDateOver", st::dialogsDateFgOver->c, st::dialogsBgOver->c, subMin);
+			check("dialogsDateActive", st::dialogsDateFgActive->c, st::dialogsBgActive->c, activeMin);
+			check("dialogsSentIconActive", st::dialogsSentIconFgActive->c, st::dialogsBgActive->c, activeMin);
+			check("dialogsUnread", st::dialogsUnreadFg->c, st::dialogsUnreadBg->c, unreadMin);
+			check("dialogsUnreadActive", st::dialogsUnreadFgActive->c, st::dialogsUnreadBgActive->c, unreadMin);
+
+			// Date separators & service messages.
+			check("msgService", st::msgServiceFg->c, st::msgServiceBg->c, serviceMin);
+
+			// Subtext, composer placeholders, and disabled controls.
+			check("windowSubText", st::windowSubTextFg->c, st::windowBg->c, subMin);
+			check("composePlaceholder", st::placeholderFg->c, st::historyComposeButtonBg->c, 2.5);
+			check("menuDisabled", st::menuFgDisabled->c, st::menuBg->c, 1.4);
+
+			// Status composer controls.
+			check("statusReplyText", st::mediaviewControlFg->c, st::mediaviewMenuBg->c, 4.5);
+			check("statusReplyPlaceholder", st::mediaviewPlaybackProgressFg->c, st::mediaviewMenuBg->c, 3.0);
+		}
+		// Ocean Dusk must retain its blue-toned identity even when ModernLook is enabled.
+		Theme::SetCurrent(Theme::Kind::OceanDusk);
+		QVERIFY(st::dialogsBgActive->c.blue() > st::dialogsBgActive->c.red());
+		QVERIFY(st::windowBg->c.blue() > st::windowBg->c.red());
+	}
+	gModernLook = false;
+	Theme::RefreshAppearance();
 }
 
 void ThemeTests::resolvesModernAliasesAfterOverlay() {
@@ -183,6 +253,27 @@ void ThemeTests::verifiesMediaViewContrastAcrossAllThemes() {
 		QVERIFY2(Theme::ContrastRatio(st::mediaviewMenuFg->c, st::mediaviewMenuBg->c) >= 4.5, qPrintable(QString::number(int(kind))));
 		QVERIFY2(Theme::ContrastRatio(st::mediaviewTextLinkFg->c, opaqueBg) >= 4.5, qPrintable(QString::number(int(kind))));
 	}
+}
+
+void ThemeTests::hoverResetCancelsAnimation() {
+	auto hover = Ui::Telezap::HoverAnimator<int>();
+	auto repaints = 0;
+	const auto repaint = [&] { ++repaints; };
+	for (auto i = 0; i != 4; ++i) {
+		hover.setOver(3, repaint);
+		hover.reset();
+		const auto before = repaints;
+		QTest::qWait(150);
+		QCOMPARE(repaints, before);
+		QVERIFY(!hover.current().has_value());
+		QCOMPARE(hover.value(3), 0.);
+	}
+	hover.setOver(4, repaint);
+	QTest::qWait(150);
+	QCOMPARE(hover.value(4), 1.);
+	hover.clear(repaint);
+	QTest::qWait(150);
+	QCOMPARE(hover.value(4), 0.);
 }
 
 int main(int argc, char **argv) {

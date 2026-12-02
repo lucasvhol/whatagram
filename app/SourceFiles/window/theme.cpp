@@ -760,7 +760,7 @@ windowSubTextFgOver: #8fa3b8;
 windowBoldFg: #e9eff5;
 windowBoldFgOver: #e9eff5;
 windowBgActive: #5eb5f7;
-windowFgActive: #0d1824;
+windowFgActive: #ffffff;
 windowActiveTextFg: #5eb5f7;
 activeButtonBg: #5eb5f7;
 activeButtonBgOver: #73c0f9;
@@ -778,15 +778,32 @@ dialogsBg: #1a2634;
 dialogsBgOver: #233345;
 dialogsBgActive: #2b4562;
 dialogsNameFg: #e9eff5;
+dialogsNameFgOver: #e9eff5;
+dialogsNameFgActive: #ffffff;
 dialogsTextFg: #8fa3b8;
+dialogsTextFgOver: #b4c4d4;
+dialogsTextFgActive: #e9eff5;
 dialogsDateFg: #8fa3b8;
+dialogsDateFgOver: #b4c4d4;
+dialogsDateFgActive: #e9eff5;
+dialogsSentIconFg: #5eb5f7;
+dialogsSentIconFgOver: #5eb5f7;
+dialogsSentIconFgActive: #ffffff;
 dialogsUnreadBg: #5eb5f7;
 dialogsUnreadFg: #0d1824;
+dialogsUnreadBgActive: #ffffff;
+dialogsUnreadFgActive: #1a2634;
+dialogsUnreadBgMutedActive: #5a7d9f;
 topBarBg: #233345;
 msgInBg: #243447;
 msgInBgSelected: #2d445d;
 msgOutBg: #2b547e;
 msgOutBgSelected: #356696;
+msgServiceFg: #e9eff5;
+msgServiceBg: #15212dd8;
+msgServiceBgSelected: #2b4562;
+historyOutIconFg: #7ec4f8;
+historyOutIconFgSelected: #ffffff;
 historyTextInFg: #e9eff5;
 historyTextOutFg: #e9eff5;
 historyComposeAreaBg: #233345;
@@ -843,7 +860,7 @@ bool Apply(Kind kind) {
 	} else if (kind == Kind::OceanDusk) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
 		if (!file.open(QIODevice::ReadOnly)
-			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kOceanDusk) + (ModernLook() ? kModernDark : "") + kMediaViewTokens), false)) {
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kOceanDusk) + kMediaViewTokens), false)) {
 			return false;
 		}
 	} else if (kind != Kind::Day) {
