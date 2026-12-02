@@ -794,33 +794,61 @@ historyComposeButtonBg: #233345;
 historyComposeButtonBgOver: #2b3f54;
 )";
 
+constexpr auto kMediaViewTokens = R"(
+mediaviewMenuBg: #383838;
+mediaviewMenuBgOver: #505050;
+mediaviewMenuBgRipple: #676767;
+mediaviewMenuFg: #ffffff;
+mediaviewBg: #222222eb;
+mediaviewVideoBg: imageBg;
+mediaviewControlBg: #0000003c;
+mediaviewControlFg: #ffffff;
+mediaviewCaptionBg: #11111180;
+mediaviewCaptionFg: mediaviewControlFg;
+mediaviewTextLinkFg: #70baf5;
+mediaviewSaveMsgBg: toastBg;
+mediaviewSaveMsgFg: toastFg;
+mediaviewPlaybackActive: #c7c7c7;
+mediaviewPlaybackInactive: #252525;
+mediaviewPlaybackActiveOver: #ffffff;
+mediaviewPlaybackInactiveOver: #474747;
+mediaviewPlaybackProgressFg: #ffffffc7;
+mediaviewPlaybackIconFg: mediaviewPlaybackActive;
+mediaviewPlaybackIconFgOver: mediaviewPlaybackActiveOver;
+mediaviewPlaybackIconRipple: #ffffff14;
+mediaviewPipControlsFg: #ffffffd9;
+mediaviewPipControlsFgOver: #ffffff;
+mediaviewPipPlaybackActive: #ffffffda;
+mediaviewPipPlaybackInactive: #ffffff26;
+)";
+
 bool Apply(Kind kind) {
 	if (kind == Kind::WhatsAppDark) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
 		if (!file.open(QIODevice::ReadOnly)
-			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kWhatsAppDark) + (ModernLook() ? kModernForestDark : "")), false)) {
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kWhatsAppDark) + (ModernLook() ? kModernForestDark : "") + kMediaViewTokens), false)) {
 			return false;
 		}
 	} else if (kind == Kind::Green) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
 		if (!file.open(QIODevice::ReadOnly)
-			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kForestNight) + (ModernLook() ? kModernForestDark : "")), false)) {
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kForestNight) + (ModernLook() ? kModernForestDark : "") + kMediaViewTokens), false)) {
 			return false;
 		}
 	} else if (kind == Kind::WhatsAppLight) {
 		style::main_palette::reset();
-		if (!ApplyColors(QByteArray(kWhatsAppLight) + (ModernLook() ? kModernForestLight : ""), false)) {
+		if (!ApplyColors(QByteArray(kWhatsAppLight) + (ModernLook() ? kModernForestLight : "") + kMediaViewTokens, false)) {
 			return false;
 		}
 	} else if (kind == Kind::OceanDusk) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
 		if (!file.open(QIODevice::ReadOnly)
-			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kOceanDusk) + (ModernLook() ? kModernDark : "")), false)) {
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kOceanDusk) + (ModernLook() ? kModernDark : "") + kMediaViewTokens), false)) {
 			return false;
 		}
 	} else if (kind != Kind::Day) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
-		if (!file.open(QIODevice::ReadOnly) || !ApplyColors(file.readAll(), false)) {
+		if (!file.open(QIODevice::ReadOnly) || !ApplyColors(Overlay(file.readAll(), kMediaViewTokens), false)) {
 			return false;
 		}
 	} else {

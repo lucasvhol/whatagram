@@ -83,6 +83,7 @@ private:
 	void clearMedia();
 	[[nodiscard]] QRect fitRect() const; // photo or video fitted to the view
 	[[nodiscard]] QRect imageRect() const; // the photo with zoom and pan
+	[[nodiscard]] QRect metadataRect() const;
 	[[nodiscard]] QRect barRect() const;
 	[[nodiscard]] QRect stripRect() const;
 	[[nodiscard]] QRect captionRect() const;
@@ -91,8 +92,11 @@ private:
 	[[nodiscard]] QRect volumeSliderRect() const;
 	[[nodiscard]] QRect speedRect() const;
 	[[nodiscard]] QRect navRect(Nav nav) const;
+	[[nodiscard]] QRect navPillRect(Nav nav) const;
 	[[nodiscard]] Nav navAt(QPoint point) const;
+	[[nodiscard]] int bottomFooterHeight() const;
 	[[nodiscard]] int bottomChromeHeight() const;
+	void applyControlsOpacity(qreal opacity);
 	[[nodiscard]] std::pair<int, int> stripRange() const;
 	[[nodiscard]] QRect stripCellRect(int stripPos) const;
 	[[nodiscard]] int stripIndexAt(QPoint point) const;
@@ -130,6 +134,7 @@ private:
 	const uint32_t _categoryMask = 0;
 	QStringList _ids; // bounded window around the current item, oldest first
 	int _index = 0;
+	int _totalCount = 0;
 	bool _moreOlder = false;
 	bool _moreNewer = false;
 	bool _windowDirty = false;
@@ -153,7 +158,10 @@ private:
 	QPoint _panStart;
 	QPointF _panFrom;
 	Nav _overNav = Nav::None;
+	Nav _pressedNav = Nav::None;
 	Ui::Telezap::HoverAnimator<int> _navHover;
+	QTimer _loadingTimer;
+	int _bottomActionsLeft = 0;
 	int _wheelAccumulated = 0; // plain wheel: one item per notch
 	std::unique_ptr<QIODevice> _stream; // video, decrypted as played
 	std::unique_ptr<QMediaPlayer> _player;

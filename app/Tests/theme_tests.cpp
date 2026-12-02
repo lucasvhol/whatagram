@@ -30,6 +30,7 @@ private Q_SLOTS:
 	void resolvesModernAliasesAfterOverlay();
 	void verifiesForestWdsAlignmentAndAlphaContracts();
 	void preservesOceanThemeInvariance();
+	void verifiesMediaViewContrastAcrossAllThemes();
 };
 
 void ThemeTests::roundTripsAllThemesAndEmitsPaletteChanged() {
@@ -161,6 +162,27 @@ void ThemeTests::preservesOceanThemeInvariance() {
 	QCOMPARE(st::windowBg->c, QColor(0x1a, 0x26, 0x34));
 	QCOMPARE(st::windowBgActive->c, QColor(0x5e, 0xb5, 0xf7));
 	QCOMPARE(st::msgOutBg->c, QColor(0x2b, 0x54, 0x7e));
+}
+
+void ThemeTests::verifiesMediaViewContrastAcrossAllThemes() {
+	for (const auto kind : {
+		Theme::Kind::Day,
+		Theme::Kind::Night,
+		Theme::Kind::Green,
+		Theme::Kind::WhatsAppDark,
+		Theme::Kind::WhatsAppLight,
+		Theme::Kind::OceanDusk,
+	}) {
+		Theme::SetCurrent(kind);
+		const auto opaqueBg = QColor(
+			st::mediaviewBg->c.red(),
+			st::mediaviewBg->c.green(),
+			st::mediaviewBg->c.blue());
+		QVERIFY2(Theme::ContrastRatio(st::mediaviewControlFg->c, opaqueBg) >= 4.5, qPrintable(QString::number(int(kind))));
+		QVERIFY2(Theme::ContrastRatio(st::mediaviewCaptionFg->c, opaqueBg) >= 4.5, qPrintable(QString::number(int(kind))));
+		QVERIFY2(Theme::ContrastRatio(st::mediaviewMenuFg->c, st::mediaviewMenuBg->c) >= 4.5, qPrintable(QString::number(int(kind))));
+		QVERIFY2(Theme::ContrastRatio(st::mediaviewTextLinkFg->c, opaqueBg) >= 4.5, qPrintable(QString::number(int(kind))));
+	}
 }
 
 int main(int argc, char **argv) {

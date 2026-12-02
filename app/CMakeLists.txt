@@ -121,6 +121,8 @@ PRIVATE
     window/feedback.h
     window/media_view.cpp
     window/media_view.h
+    window/viewer_helpers.cpp
+    window/viewer_helpers.h
     window/forward_box.h
     window/main_window.cpp
     window/main_window.h
