@@ -339,10 +339,7 @@ QUrl MaterializeWavUrl(const QString &cacheKey, const QByteArray &wavData) {
 
 class QtSoundBackend final : public SoundBackend {
 public:
-	void playOnce(const QUrl &url, bool preview) override {
-		if (url.isEmpty()) {
-			return;
-		}
+	static QPointer<QMediaPlayer> &PreviewPlayer() {
 		static auto player = [] {
 			const auto result = new QMediaPlayer(qApp);
 			const auto output = new QAudioOutput(result);
@@ -353,9 +350,38 @@ public:
 			});
 			return QPointer<QMediaPlayer>(result);
 		}();
+		return player;
+	}
+
+	static std::function<void()> &PreviewStoppedCallback() {
+		static auto cb = std::function<void()>();
+		return cb;
+	}
+
+	static void EnsurePreviewStateConnected(QMediaPlayer *player) {
+		static auto connected = false;
+		if (connected || !player) {
+			return;
+		}
+		connected = true;
+		QObject::connect(player, &QMediaPlayer::playbackStateChanged, player, [](QMediaPlayer::PlaybackState state) {
+			if (state == QMediaPlayer::StoppedState) {
+				if (const auto cb = std::exchange(PreviewStoppedCallback(), {})) {
+					cb();
+				}
+			}
+		});
+	}
+
+	void playOnce(const QUrl &url, bool preview) override {
+		if (url.isEmpty()) {
+			return;
+		}
+		const auto player = PreviewPlayer();
 		if (!player) {
 			return;
 		}
+		EnsurePreviewStateConnected(player);
 		if (const auto out = player->audioOutput()) {
 			const auto pct = std::clamp(Settings().value(u"notifications/volume"_q, 100).toInt(), 0, 100);
 			out->setVolume(0.55f * (pct / 100.f));
@@ -371,6 +397,16 @@ public:
 		}
 		player->setPosition(0);
 		player->play();
+	}
+
+	void stopOnce() {
+		if (const auto player = PreviewPlayer()) {
+			if (player->playbackState() != QMediaPlayer::StoppedState) {
+				player->stop();
+			} else if (const auto cb = std::exchange(PreviewStoppedCallback(), {})) {
+				cb();
+			}
+		}
 	}
 
 	void playLoop(const QUrl &url, double volume) override {
@@ -974,6 +1010,27 @@ void PlaySound(const QString &choice, bool preview) {
 		return;
 	}
 	Backend().playOnce(url, preview);
+}
+
+void PreviewSound(const QString &choice, std::function<void()> onStopped) {
+	StopSoundPreview();
+	const auto url = ResolveSoundUrl(choice);
+	if (url.isEmpty()) {
+		if (onStopped) {
+			onStopped();
+		}
+		return;
+	}
+	QtSoundBackend::PreviewStoppedCallback() = std::move(onStopped);
+	Backend().playOnce(url, true);
+}
+
+void StopSoundPreview() {
+	if (auto *qt = dynamic_cast<QtSoundBackend*>(&Backend())) {
+		qt->stopOnce();
+	} else if (const auto cb = std::exchange(QtSoundBackend::PreviewStoppedCallback(), {})) {
+		cb();
+	}
 }
 
 void PlayCallTone(CallToneKind kind, const QString &selfPhoneDigits) {

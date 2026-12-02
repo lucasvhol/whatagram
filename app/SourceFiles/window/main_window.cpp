@@ -368,6 +368,18 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}
 	_notifyBatch.setSingleShot(true);
 	connect(&_notifyBatch, &QTimer::timeout, [=] { flushNotifications(); });
+	_notifyRetry.setSingleShot(true);
+	connect(&_notifyRetry, &QTimer::timeout, [=] { flushNotifications(); });
+	_core->chatsChanged() | rpl::on_next([=] {
+		if (!_deferredNotify.empty()) {
+			flushNotifications();
+		}
+	}, lifetime());
+	_core->messagesChanged() | rpl::on_next([=] {
+		if (!_deferredNotify.empty()) {
+			flushNotifications();
+		}
+	}, lifetime());
 	Ui::Telezap::SetUserpicSource({
 		.bytes = [=](const QString &jid) { return _core->pictureBytes(jid); },
 		.request = [=](const QString &jid) { _core->fetchPicture(jid); },
@@ -1025,18 +1037,72 @@ void MainWindow::updateUnread() {
 	}
 }
 
+bool MainWindow::isNotificationReady(const Bridge::Incoming &one) const {
+	const auto needName = NotifyShowName();
+	const auto needPreview = NotificationPreview();
+	if (!needName && !needPreview) {
+		return true;
+	}
+	const auto info = _core->chat(one.chat);
+	if (needName && (!info || info->title.isEmpty())) {
+		return false;
+	}
+	const auto rows = _core->messagesById(one.chat, { one.id });
+	if (rows.empty()) {
+		return false;
+	}
+	const auto &m = rows.front();
+	if (needPreview && m.kind == Bridge::Kind::Text && m.text.isEmpty()) {
+		return false;
+	}
+	if (needName && info && info->kind == 1 && m.senderName.isEmpty() && !m.sender.isEmpty()) {
+		return false;
+	}
+	return true;
+}
+
 void MainWindow::flushNotifications() {
-	auto pending = std::exchange(_pendingNotify, {});
+	const auto now = crl::now();
+	auto combined = std::exchange(_deferredNotify, {});
+	for (auto &one : std::exchange(_pendingNotify, {})) {
+		const auto key = one.chat + u':' + one.id;
+		const auto already = ranges::any_of(combined, [&](const DeferredNotify &d) {
+			return d.item.chat == one.chat && d.item.id == one.id;
+		});
+		if (!already && !_dispatchedNotifyKeys.contains(key)) {
+			combined.push_back({ std::move(one), now });
+		}
+	}
 	const auto reading = isActiveWindow() && isVisible() && !isMinimized();
 	if (NotificationsPaused()) {
 		// The tray's "Disable notifications": no popups and no sound.
 		return;
 	}
 	// Chats of a kind turned off in Settings or muted stay quiet.
-	std::erase_if(pending, [&](const Bridge::Incoming &one) {
-		const auto group = one.chat.endsWith(u"@g.us"_q);
-		return (group ? !NotifyGroups() : !NotifyPrivateChats()) || _core->chatMuted(one.chat);
+	std::erase_if(combined, [&](const DeferredNotify &d) {
+		const auto group = d.item.chat.endsWith(u"@g.us"_q);
+		return (group ? !NotifyGroups() : !NotifyPrivateChats()) || _core->chatMuted(d.item.chat);
 	});
+	if (combined.empty()) {
+		return;
+	}
+	constexpr auto kMaxNotifyDeferMs = int64_t(800);
+	auto pending = std::vector<Bridge::Incoming>();
+	for (auto &d : combined) {
+		if (isNotificationReady(d.item) || (now - d.firstSeen >= kMaxNotifyDeferMs)) {
+			const auto key = d.item.chat + u':' + d.item.id;
+			if (_dispatchedNotifyKeys.size() >= 512) {
+				_dispatchedNotifyKeys.clear();
+			}
+			_dispatchedNotifyKeys.insert(key);
+			pending.push_back(std::move(d.item));
+		} else {
+			_deferredNotify.push_back(std::move(d));
+		}
+	}
+	if (!_deferredNotify.empty() && !_notifyRetry.isActive()) {
+		_notifyRetry.start(120);
+	}
 	if (pending.empty()) {
 		return;
 	}

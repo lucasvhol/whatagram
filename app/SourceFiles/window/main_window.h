@@ -184,8 +184,16 @@ private:
 	QTimer _quitPoll;
 	void finishQuit();
 	// New messages are batched briefly, so a burst is one notification.
+	struct DeferredNotify {
+		Bridge::Incoming item;
+		int64_t firstSeen = 0;
+	};
+	[[nodiscard]] bool isNotificationReady(const Bridge::Incoming &one) const;
 	QTimer _notifyBatch;
+	QTimer _notifyRetry;
 	std::vector<Bridge::Incoming> _pendingNotify;
+	std::vector<DeferredNotify> _deferredNotify;
+	std::set<QString> _dispatchedNotifyKeys;
 	object_ptr<History::Widget> _history;
 	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::IconButton> _menuButton;

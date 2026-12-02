@@ -5,6 +5,7 @@
 #pragma once
 
 #include "bridge/bridge.h"
+#include "window/sound.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
 #include "base/object_ptr.h"
@@ -26,6 +27,44 @@ class RadiobuttonGroup;
 } // namespace Ui
 
 namespace Window {
+
+class SoundPackSelector final : public Ui::RpWidget {
+public:
+	SoundPackSelector(
+		QWidget *parent,
+		bool includeCustom = true,
+		Fn<void()> onChanged = {});
+	~SoundPackSelector() override;
+
+	[[nodiscard]] int naturalHeight() const;
+
+protected:
+	int resizeGetHeight(int newWidth) override;
+	void paintEvent(QPaintEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
+
+private:
+	struct Item {
+		SoundPack pack;
+		QString title;
+		bool previewable = true;
+	};
+	[[nodiscard]] QRect rowRect(int index) const;
+	[[nodiscard]] QRect previewRect(int index) const;
+	[[nodiscard]] int rowAt(QPoint pos) const;
+	[[nodiscard]] bool overPreviewAt(int index, QPoint pos) const;
+
+	std::vector<Item> _items;
+	Fn<void()> _onChanged;
+	std::optional<SoundPack> _previewing;
+	int _overRow = -1;
+	bool _overPreview = false;
+	int _pressedRow = -1;
+	bool _pressedPreview = false;
+};
 
 struct SettingsCallbacks {
 	std::function<bool()> nativeNotifications;

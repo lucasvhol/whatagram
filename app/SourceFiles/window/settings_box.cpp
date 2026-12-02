@@ -31,6 +31,7 @@
 #include <QtCore/QProcess>
 #include <QtCore/QStandardPaths>
 #include <QtGui/QDesktopServices>
+#include <QtWidgets/QToolTip>
 #include <QtMultimedia/QAudioDevice>
 #include <QtMultimedia/QAudioFormat>
 #include <QtMultimedia/QAudioSource>
@@ -728,9 +729,17 @@ protected:
 			case Type::Widgets: {
 				auto x = padding.left() + entry.indent;
 				auto height = 0;
+				auto fullWidthEntry = false;
 				for (const auto &widget : entry.widgets) {
 					if (!widget || widget->isHidden()) {
 						continue;
+					}
+					if (const auto packs = dynamic_cast<SoundPackSelector*>(widget.data())) {
+						packs->resizeToWidth(newWidth);
+						packs->moveToLeft(0, y, newWidth);
+						entry.height = packs->height();
+						fullWidthEntry = true;
+						break;
 					}
 					const auto rp = static_cast<Ui::RpWidget*>(widget.data());
 					if (const auto checkbox = dynamic_cast<Ui::Checkbox*>(widget.data()); checkbox && !entry.columnWidth) {
@@ -741,7 +750,9 @@ protected:
 					height = std::max(height, rp->heightNoMargins());
 					x += entry.columnWidth ? entry.columnWidth : (rp->width() - margins.left() - margins.right() + 16);
 				}
-				entry.height = height ? (height + 14) : 0;
+				if (!fullWidthEntry) {
+					entry.height = height ? (height + 14) : 0;
+				}
 			} break;
 			}
 			y += entry.height;
@@ -1332,6 +1343,199 @@ private:
 	std::pair<int, int> _pressedTile = { -1, -1 };
 };
 
+SoundPackSelector::SoundPackSelector(
+	QWidget *parent,
+	bool includeCustom,
+	Fn<void()> onChanged)
+: RpWidget(parent)
+, _onChanged(std::move(onChanged)) {
+	setMouseTracking(true);
+	_items = {
+		{ SoundPack::WhatagramDay, u"Ocean"_q, true },
+		{ SoundPack::WhatagramNight, u"Ethereal"_q, true },
+		{ SoundPack::Telegram, u"Telegram"_q, true },
+	};
+	if (includeCustom) {
+		_items.push_back({ SoundPack::Custom, u"Custom"_q, false });
+	}
+	resize(width(), naturalHeight());
+}
+
+SoundPackSelector::~SoundPackSelector() {
+	StopSoundPreview();
+}
+
+int SoundPackSelector::naturalHeight() const {
+	return int(_items.size()) * st::settingsRowHeight;
+}
+
+int SoundPackSelector::resizeGetHeight(int newWidth) {
+	return naturalHeight();
+}
+
+QRect SoundPackSelector::rowRect(int index) const {
+	return QRect(0, index * st::settingsRowHeight, width(), st::settingsRowHeight);
+}
+
+QRect SoundPackSelector::previewRect(int index) const {
+	if (index < 0 || index >= int(_items.size()) || !_items[index].previewable) {
+		return {};
+	}
+	const auto r = rowRect(index);
+	const auto side = 34;
+	return QRect(
+		r.right() + 1 - st::settingsPadding.right() - side,
+		r.y() + (r.height() - side) / 2,
+		side,
+		side);
+}
+
+int SoundPackSelector::rowAt(QPoint pos) const {
+	for (auto i = 0; i != int(_items.size()); ++i) {
+		if (rowRect(i).contains(pos)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+bool SoundPackSelector::overPreviewAt(int index, QPoint pos) const {
+	const auto pr = previewRect(index);
+	return !pr.isEmpty() && pr.contains(pos);
+}
+
+void SoundPackSelector::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	const auto &padding = st::settingsPadding;
+	const auto activePack = CurrentSoundPack();
+	for (auto i = 0; i != int(_items.size()); ++i) {
+		const auto &item = _items[i];
+		const auto rr = rowRect(i);
+		const auto rowHovered = (_overRow == i && !_overPreview);
+		if (rowHovered) {
+			p.fillRect(rr, st::windowBgOver);
+		}
+		const auto selected = (item.pack == activePack);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto r = 9.;
+		const auto c = QPointF(padding.left() + r, rr.y() + rr.height() / 2.);
+		p.setPen(QPen(selected ? st::windowActiveTextFg->c : st::windowSubTextFg->c, 2.));
+		p.setBrush(Qt::NoBrush);
+		p.drawEllipse(c, r, r);
+		if (selected) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowActiveTextFg);
+			p.drawEllipse(c, 5., 5.);
+		}
+		const auto pr = previewRect(i);
+		const auto textLeft = padding.left() + 2 * int(r) + 16;
+		const auto textRight = pr.isEmpty() ? (width() - padding.right()) : (pr.left() - 8);
+		p.setFont(st::settingsRowFont);
+		p.setPen(st::windowBoldFg);
+		p.drawText(
+			QRect(textLeft, rr.y(), std::max(textRight - textLeft, 0), rr.height()),
+			Qt::AlignVCenter | Qt::AlignLeft,
+			st::settingsRowFont->elided(item.title, std::max(textRight - textLeft, 0)));
+		if (!pr.isEmpty()) {
+			const auto isPreviewing = (_previewing && *_previewing == item.pack);
+			const auto overBtn = (_overRow == i && _overPreview);
+			const auto downBtn = (_pressedRow == i && _pressedPreview && overBtn);
+			if (overBtn || downBtn || isPreviewing) {
+				p.setPen(Qt::NoPen);
+				auto bg = st::windowBgOver->c;
+				if (downBtn) {
+					bg = st::windowBgRipple->c;
+				}
+				p.setBrush(bg);
+				p.drawEllipse(pr.adjusted(2, 2, -2, -2));
+			}
+			const auto fg = (isPreviewing || overBtn)
+				? st::windowActiveTextFg->c
+				: st::menuIconFg->c;
+			p.setPen(Qt::NoPen);
+			p.setBrush(fg);
+			const auto pc = pr.center();
+			if (isPreviewing) {
+				p.drawRoundedRect(QRect(pc.x() - 5, pc.y() - 5, 10, 10), 1.5, 1.5);
+			} else {
+				p.drawPolygon(QPolygon({
+					QPoint(pc.x() - 4, pc.y() - 6),
+					QPoint(pc.x() + 6, pc.y()),
+					QPoint(pc.x() - 4, pc.y() + 6),
+				}));
+			}
+		}
+	}
+}
+
+void SoundPackSelector::mouseMoveEvent(QMouseEvent *e) {
+	const auto idx = rowAt(e->pos());
+	const auto overBtn = (idx >= 0) && overPreviewAt(idx, e->pos());
+	if (_overRow != idx || _overPreview != overBtn) {
+		_overRow = idx;
+		_overPreview = overBtn;
+		setCursor((idx >= 0) ? style::cur_pointer : style::cur_default);
+		if (overBtn) {
+			QToolTip::showText(e->globalPosition().toPoint(), u"Preview sound"_q, this);
+		} else {
+			QToolTip::hideText();
+		}
+		update();
+	}
+}
+
+void SoundPackSelector::leaveEventHook(QEvent *e) {
+	_overRow = -1;
+	_overPreview = false;
+	setCursor(style::cur_default);
+	QToolTip::hideText();
+	update();
+}
+
+void SoundPackSelector::mousePressEvent(QMouseEvent *e) {
+	if (e->button() != Qt::LeftButton) {
+		return;
+	}
+	_pressedRow = rowAt(e->pos());
+	_pressedPreview = (_pressedRow >= 0) && overPreviewAt(_pressedRow, e->pos());
+	update();
+}
+
+void SoundPackSelector::mouseReleaseEvent(QMouseEvent *e) {
+	const auto row = std::exchange(_pressedRow, -1);
+	const auto btn = std::exchange(_pressedPreview, false);
+	if (e->button() != Qt::LeftButton || row < 0 || row >= int(_items.size()) || row != _overRow || btn != _overPreview) {
+		update();
+		return;
+	}
+	const auto pack = _items[row].pack;
+	if (btn && _items[row].previewable) {
+		if (_previewing && *_previewing == pack) {
+			_previewing.reset();
+			StopSoundPreview();
+		} else {
+			_previewing = pack;
+			const auto guard = QPointer<SoundPackSelector>(this);
+			PreviewSound(PackSoundChoice(pack, SoundCategory::IncomingMessage), [guard, pack] {
+				if (guard && guard->_previewing && *guard->_previewing == pack) {
+					guard->_previewing.reset();
+					guard->update();
+				}
+			});
+		}
+		update();
+		return;
+	}
+	if (CurrentSoundPack() != pack) {
+		SetCurrentSoundPack(pack);
+		NotifySettingsChanged();
+		if (_onChanged) {
+			_onChanged();
+		}
+	}
+	update();
+}
+
 SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, SettingsCallbacks callbacks)
 : RpWidget(parent)
 , _core(core)
@@ -1464,7 +1668,8 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			const auto items = std::vector<SearchItem>{
 				{ u"My Account"_q, u"Account"_q, u"profile name bio photo account number"_q, &st::menuIconProfile, _callbacks.showProfile },
 				{ u"Notifications and Sounds"_q, u"Notifications"_q, u"sound volume ringtone pack preview badge corner desktop"_q, &st::menuIconNotifications, [=] { showPage(Page::Notifications, true); } },
-				{ u"Sound Pack & Previews"_q, u"Notifications"_q, u"telegram whatsapp sound pack preview tone ringtone"_q, &st::menuIconUnmute, [=] { showPage(Page::Notifications, true); } },
+				{ u"Sound Pack & Previews"_q, u"Notifications"_q, u"ocean ethereal telegram custom sound pack preview tone ringtone"_q, &st::menuIconUnmute, [=] { showPage(Page::Notifications, true); } },
+				{ u"Sticker Sounds"_q, u"Notifications"_q, u"sticker sounds audio mute"_q, &st::menuIconSoundOn, [=] { showPage(Page::Notifications, true); } },
 				{ u"Privacy and Security"_q, u"Privacy"_q, u"ghost mode screen privacy read receipts blocked last seen online"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
 				{ u"Ghost Mode & Screen Privacy"_q, u"Privacy"_q, u"ghost mode hide online read receipts blur screen privacy"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
 				{ u"Chat Settings"_q, u"Chats"_q, u"theme background modern look format as you type deleted messages archive"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
@@ -1571,34 +1776,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		});
 		if (NotificationSound()) {
 			raw->addHeader(u"Sound pack"_q);
-			raw->addRadio(u"Telegram (classic Telegram sounds)"_q, [] {
-				return CurrentSoundPack() == SoundPack::Telegram;
-			}, [=] {
-				SetCurrentSoundPack(SoundPack::Telegram);
-				NotifySettingsChanged();
-				rebuild();
-			});
-			raw->addRadio(u"Whatagram Day (bright, melodic day sounds)"_q, [] {
-				return CurrentSoundPack() == SoundPack::WhatagramDay;
-			}, [=] {
-				SetCurrentSoundPack(SoundPack::WhatagramDay);
-				NotifySettingsChanged();
-				rebuild();
-			});
-			raw->addRadio(u"Whatagram Night (soft, calm night sounds)"_q, [] {
-				return CurrentSoundPack() == SoundPack::WhatagramNight;
-			}, [=] {
-				SetCurrentSoundPack(SoundPack::WhatagramNight);
-				NotifySettingsChanged();
-				rebuild();
-			});
-			raw->addRadio(u"Custom (mix packs or use local files)"_q, [] {
-				return CurrentSoundPack() == SoundPack::Custom;
-			}, [=] {
-				SetCurrentSoundPack(SoundPack::Custom);
-				NotifySettingsChanged();
-				rebuild();
-			});
+			raw->addWidgets({ new SoundPackSelector(raw, true, [=] { rebuild(); }) }, 0, 0);
 			const auto prefs = LoadSoundPreferences();
 			if (prefs.pack == SoundPack::Custom) {
 				raw->addHeader(u"Notification sounds"_q);
@@ -1679,6 +1857,9 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				Changes().fire({});
 			});
 		}
+		raw->addToggle(&st::menuIconSoundOn, u"Sticker sounds"_q, [] { return StickerSounds(); }, [](bool on) {
+			SetBool(u"stickers/sounds"_q, on);
+		});
 		raw->addDivider();
 		raw->addHeader(u"Notification preview"_q);
 		raw->addToggle(nullptr, u"Show sender name"_q, [] { return NotifyShowName(); }, [](bool on) {
@@ -1758,9 +1939,6 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			Theme::RefreshAppearance();
 		});
 		raw->addDescription(u"Flat, rounder bubbles with a fine edge, and the chat floating in a rounded card."_q);
-		raw->addToggle(&st::menuIconSoundOn, u"Sticker sounds"_q, [] { return StickerSounds(); }, [](bool on) {
-			SetBool(u"stickers/sounds"_q, on);
-		});
 		raw->addDivider();
 		raw->addHeader(u"Chat list & categories"_q);
 		raw->addToggle(&st::menuIconChatBubble, u"Show category bar"_q, [] { return CategoryBarShown(); }, [=](bool on) {
@@ -2723,6 +2901,7 @@ void SettingsBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void SettingsBox::close() {
+	StopSoundPreview();
 	Ui::Telezap::FadeOutLayer(this);
 }
 

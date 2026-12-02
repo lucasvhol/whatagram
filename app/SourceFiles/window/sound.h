@@ -12,6 +12,7 @@
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QUrl>
+#include <functional>
 
 namespace Window {
 
@@ -132,6 +133,8 @@ bool TriggerSoundEvent(
 
 // Plays a specific choice directly (used for settings previews).
 void PlaySound(const QString &choice, bool preview = false);
+void PreviewSound(const QString &choice, std::function<void()> onStopped = {});
+void StopSoundPreview();
 
 // Human-readable name and context-aware presets for settings lists.
 [[nodiscard]] QString SoundName(const QString &choice);
