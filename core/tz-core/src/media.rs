@@ -269,13 +269,14 @@ impl MediaCache {
     }
 
     /// Removes files last written before `before` (all with `None`),
-    /// except the names in `keep`. Returns (files, bytes) removed.
+    /// except the names in `keep` (and their active `.part`/`.dlpart` temp files). Returns (files, bytes) removed.
     pub fn sweep(&self, before: Option<std::time::SystemTime>, keep: &std::collections::HashSet<String>) -> (u64, u64) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return (0, 0) };
         let mut removed = (0, 0);
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if keep.contains(&name) || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let stem = name.split('.').next().unwrap_or("");
+            if keep.contains(&name) || keep.contains(stem) || !stem.bytes().all(|b| b.is_ascii_hexdigit()) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -291,6 +292,13 @@ impl MediaCache {
         removed
     }
 
+    /// Path for a temporary plaintext download file before encryption.
+    pub fn download_temp_path(&self, name: &str) -> Result<PathBuf> {
+        let path = self.path(name)?;
+        std::fs::create_dir_all(&self.dir).with_context(|| format!("create {}", self.dir.display()))?;
+        Ok(path.with_extension("dlpart"))
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.path(name).is_ok_and(|p| p.exists())
     }
@@ -301,6 +309,19 @@ impl MediaCache {
 
     /// Stores `plaintext` (chunked format, v2).
     pub fn put(&self, name: &str, plaintext: &[u8]) -> Result<()> {
+        let mut cursor = std::io::Cursor::new(plaintext);
+        self.put_from_reader(name, &mut cursor, plaintext.len() as u64)
+    }
+
+    /// Encrypts a downloaded plaintext temp file into `MediaCache` without buffering the whole file in RAM.
+    pub fn put_from_file(&self, name: &str, src_path: &std::path::Path) -> Result<()> {
+        let mut file = std::fs::File::open(src_path).with_context(|| format!("open {}", src_path.display()))?;
+        let len = file.metadata()?.len();
+        self.put_from_reader(name, &mut file, len)
+    }
+
+    /// Streams `plaintext_len` bytes from `reader` into the chunked v2 cache format using a fixed 64 KiB buffer.
+    pub fn put_from_reader(&self, name: &str, reader: &mut impl std::io::Read, plaintext_len: u64) -> Result<()> {
         use std::io::Write as _;
         let path = self.path(name)?;
         std::fs::create_dir_all(&self.dir).with_context(|| format!("create {}", self.dir.display()))?;
@@ -310,18 +331,38 @@ impl MediaCache {
         let mut header = [0u8; HEADER_V2];
         header[..4].copy_from_slice(MAGIC_V2);
         header[4..12].copy_from_slice(&prefix);
-        header[12..].copy_from_slice(&(plaintext.len() as u64).to_le_bytes());
+        header[12..].copy_from_slice(&plaintext_len.to_le_bytes());
         // Write then rename: a crash never leaves a truncated file behind.
         let tmp = path.with_extension("part");
         let mut out = std::io::BufWriter::new(
             std::fs::File::create(&tmp).with_context(|| format!("write {}", tmp.display()))?,
         );
         out.write_all(&header)?;
-        for (index, chunk) in plaintext.chunks(CHUNK).enumerate() {
+        let mut buf = vec![0u8; CHUNK];
+        let mut index = 0usize;
+        let mut total_read = 0u64;
+        loop {
+            let mut filled = 0;
+            while filled < CHUNK {
+                let n = reader.read(&mut buf[filled..])?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 {
+                break;
+            }
+            total_read += filled as u64;
             let sealed = cipher
-                .encrypt(&chunk_nonce(&prefix, index), aes_gcm::aead::Payload { msg: chunk, aad: &header })
+                .encrypt(&chunk_nonce(&prefix, index), aes_gcm::aead::Payload { msg: &buf[..filled], aad: &header })
                 .map_err(|_| anyhow!("encrypt media"))?;
             out.write_all(&sealed)?;
+            index += 1;
+        }
+        if total_read != plaintext_len {
+            let _ = std::fs::remove_file(&tmp);
+            bail!("short read while encrypting media ({total_read} != {plaintext_len})");
         }
         out.into_inner().map_err(|e| anyhow!("write media: {e}"))?.sync_all().ok();
         std::fs::rename(&tmp, &path)?;
@@ -525,5 +566,22 @@ mod tests {
         let meta = super::meta(&doc.encode_to_vec(), "c", "1").unwrap();
         assert_eq!(meta.file_name, "report.pdf");
         assert!(meta.cache_name.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn streaming_put_from_file_and_sweep_protects_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(dir.path().to_owned(), &StoreKey::from_bytes([9; 32]));
+        let data: Vec<u8> = (0..(CHUNK * 2 + 513)).map(|i| (i % 239) as u8).collect();
+        let dlpart = cache.download_temp_path("ab12").unwrap();
+        std::fs::write(&dlpart, &data).unwrap();
+        // Active download name in keep must protect .dlpart during sweep.
+        let keep = std::collections::HashSet::from(["ab12".to_owned()]);
+        let (removed, _) = cache.sweep(None, &keep);
+        assert_eq!(removed, 0);
+        assert!(dlpart.exists());
+        cache.put_from_file("ab12", &dlpart).unwrap();
+        std::fs::remove_file(&dlpart).unwrap();
+        assert_eq!(cache.get("ab12").unwrap().unwrap(), data);
     }
 }

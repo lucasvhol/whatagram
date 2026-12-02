@@ -1872,6 +1872,9 @@ void Widget::setupInner() {
 	_inner->downloadRequests() | rpl::on_next([=](QString id) {
 		_core->downloadMedia(_chat, id);
 	}, _inner->lifetime());
+	_inner->prefetchRequests() | rpl::on_next([=](QStringList ids) {
+		_core->prefetchMedia(_chat, ids);
+	}, _inner->lifetime());
 	_inner->mediaClicks() | rpl::on_next([=](QString id) {
 		openMedia(id);
 	}, _inner->lifetime());

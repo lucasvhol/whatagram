@@ -539,6 +539,7 @@ mod ffi {
         fn send_sticker(self: &Core, chat: &str, from_chat: &str, from_id: &str, reply_to: &str);
         /// Fetch a message's media; MessagesChanged follows when cached.
         fn download_media(self: &Core, chat: &str, id: &str);
+        fn prefetch_media(self: &Core, chat: &str, ids: Vec<String>);
         /// The cached media, decrypted in memory (empty if not cached).
         fn media_bytes(self: &Core, chat: &str, id: &str) -> Result<Vec<u8>>;
         /// A stream over the cached media (error if not cached).
@@ -670,16 +671,23 @@ fn monotonic_ns() -> u64 {
 struct Waker {
     func: WakeFn,
     ctx: usize,
+    alive: AtomicBool,
     pending: AtomicBool,
     sent: AtomicU64,
 }
 
 impl Waker {
     fn wake(&self) {
+        if !self.alive.load(Ordering::Acquire) {
+            return;
+        }
         if !self.pending.swap(true, Ordering::AcqRel) {
+            if !self.alive.load(Ordering::Acquire) {
+                return;
+            }
             self.sent.fetch_add(1, Ordering::Relaxed);
-            // SAFETY: the C++ side guarantees `func(ctx)` stays valid until
-            // `shutdown()` returns, and the callback is thread-safe.
+            // SAFETY: `alive` is cleared in `Core::shutdown()` before `ctx` is
+            // destroyed, and the callback is thread-safe.
             unsafe { (self.func)(self.ctx as *mut c_void) }
         }
     }
@@ -919,7 +927,13 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
     Box::new(Core {
         shared: Arc::new(Shared {
             queue: SegQueue::new(),
-            waker: Waker { func, ctx: wake_ctx, pending: AtomicBool::new(false), sent: AtomicU64::new(0) },
+            waker: Waker {
+                func,
+                ctx: wake_ctx,
+                alive: AtomicBool::new(true),
+                pending: AtomicBool::new(false),
+                sent: AtomicU64::new(0),
+            },
             emitted: AtomicU64::new(0),
         }),
         runtime: Some(runtime),
@@ -1556,7 +1570,8 @@ impl Core {
 
     fn clean_media(&self, days: u32) -> Vec<i64> {
         let Some(account) = &self.account else { return vec![0, 0] };
-        let Ok(keep) = self.with_reader(|r| r.media_to_keep()) else { return vec![0, 0] };
+        let Ok(mut keep) = self.with_reader(|r| r.media_to_keep()) else { return vec![0, 0] };
+        keep.extend(account.active_download_names());
         let before = (days > 0).then(|| {
             std::time::SystemTime::now() - std::time::Duration::from_secs(u64::from(days) * 86_400)
         });
@@ -1877,6 +1892,12 @@ impl Core {
         }
     }
 
+    fn prefetch_media(&self, chat: &str, ids: Vec<String>) {
+        if !ids.is_empty() && chat != account::FAVORITE_STICKERS {
+            self.command(Command::PrefetchMedia { chat: chat.to_owned(), ids });
+        }
+    }
+
     fn cached_media(&self, chat: &str, id: &str) -> anyhow::Result<Option<(tz_core::media::MediaMeta, Vec<u8>)>> {
         let Some(cache) = self.media.as_deref() else { return Ok(None) };
         if chat == account::FAVORITE_STICKERS {
@@ -2144,5 +2165,34 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    extern "C" fn count_wake(ctx: *mut c_void) {
+        let count = unsafe { &*(ctx as *const AtomicUsize) };
+        count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn waker_skips_callback_after_shutdown() {
+        let count = AtomicUsize::new(0);
+        let waker = Waker {
+            func: count_wake,
+            ctx: (&count as *const AtomicUsize) as usize,
+            alive: AtomicBool::new(true),
+            pending: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+        };
+        waker.wake();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        waker.pending.store(false, Ordering::Release);
+        waker.alive.store(false, Ordering::Release);
+        waker.wake();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 }

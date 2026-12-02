@@ -459,6 +459,10 @@ rpl::producer<QString> Inner::downloadRequests() const {
 	return _downloadRequests.events();
 }
 
+rpl::producer<QStringList> Inner::prefetchRequests() const {
+	return _prefetchRequests.events();
+}
+
 void Inner::setMediaLoader(Fn<QByteArray(const QString &id)> loader) {
 	_mediaLoader = std::move(loader);
 }
@@ -679,6 +683,7 @@ void Inner::setMessages(std::vector<Bridge::Message> messages) {
 	}
 	refreshNeighbours();
 	resizeToWidth(width());
+	schedulePrefetch();
 	update();
 }
 
@@ -697,7 +702,29 @@ void Inner::prepend(std::vector<Bridge::Message> messages) {
 	_items = std::move(items);
 	refreshNeighbours();
 	resizeToWidth(width());
+	schedulePrefetch();
 	update();
+}
+
+void Inner::schedulePrefetch() {
+	QTimer::singleShot(80, this, [=] {
+		auto ids = QStringList();
+		ids.reserve(8);
+		// Prioritize items closest to the newest end (bottom of chat).
+		for (auto it = _items.rbegin(); it != _items.rend() && ids.size() < 8; ++it) {
+			const auto &m = it->message;
+			if (!m.media || m.media->cached || _failedMedia.contains(m.id) || _requested.contains(m.id)) {
+				continue;
+			}
+			if (Window::AutoDownload::Allowed(m.media->kind, m.media->size, _group)) {
+				_requested.insert(m.id);
+				ids.push_back(m.id);
+			}
+		}
+		if (!ids.isEmpty()) {
+			_prefetchRequests.fire(std::move(ids));
+		}
+	});
 }
 
 void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {

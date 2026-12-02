@@ -643,6 +643,7 @@ public:
 	// Media: fetch into the encrypted cache (messagesChanged follows), read
 	// it decrypted, or get a plaintext copy's path for the system app.
 	void downloadMedia(const QString &chat, const QString &id);
+	void prefetchMedia(const QString &chat, const QStringList &ids);
 	[[nodiscard]] std::vector<Sticker> recentStickers() const;
 	[[nodiscard]] std::vector<SearchHit> searchMessages(const QString &query, int limit) const;
 	[[nodiscard]] std::vector<QString> searchInChat(const QString &chat, const QString &query, int limit) const;

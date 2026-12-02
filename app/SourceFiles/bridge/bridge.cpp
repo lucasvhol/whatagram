@@ -1605,6 +1605,20 @@ void Core::downloadMedia(const QString &chat, const QString &id) {
 	(*_private->core)->download_media(R(c), R(i));
 }
 
+void Core::prefetchMedia(const QString &chat, const QStringList &ids) {
+	if (ids.isEmpty()) {
+		return;
+	}
+	const auto c = chat.toUtf8();
+	auto list = rust::Vec<rust::String>();
+	list.reserve(size_t(ids.size()));
+	for (const auto &id : ids) {
+		const auto bytes = id.toUtf8();
+		list.push_back(rust::String(bytes.constData(), size_t(bytes.size())));
+	}
+	(*_private->core)->prefetch_media(R(c), std::move(list));
+}
+
 QByteArray Core::mediaBytes(const QString &chat, const QString &id) const {
 	try {
 		const auto c = chat.toUtf8();

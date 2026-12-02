@@ -84,6 +84,7 @@ public:
 	[[nodiscard]] rpl::producer<QString> mediaClicks() const;
 	// A photo or sticker came into view and is not cached yet.
 	[[nodiscard]] rpl::producer<QString> downloadRequests() const;
+	[[nodiscard]] rpl::producer<QStringList> prefetchRequests() const;
 	// Reads a message's cached media (decrypted bytes).
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
 	void setPhotoStreamLoader(Fn<std::unique_ptr<QIODevice>(const QString &id)> loader);
@@ -277,6 +278,7 @@ private:
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;
 	[[nodiscard]] int webPageHeight(const Item &item, int width) const;
 	void paintInfoOver(QPainter &p, const Item &item, QRect media) const;
+	void schedulePrefetch();
 	void requestDownload(const Item &item) const;
 
 	// What is under the mouse.
@@ -344,6 +346,7 @@ private:
 	Ui::Telezap::MentionResolver _mentions;
 	rpl::event_stream<QString> _mediaClicks;
 	mutable rpl::event_stream<QString> _downloadRequests;
+	mutable rpl::event_stream<QStringList> _prefetchRequests;
 	mutable std::set<QString> _requested;
 	mutable std::map<QString, bool> _failedMedia;
 	QString _unreadBarId;

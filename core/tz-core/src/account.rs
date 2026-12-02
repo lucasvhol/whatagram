@@ -42,6 +42,9 @@ const PICTURES_IN_FLIGHT: usize = 3;
 const NOTIFY_MAX_AGE_SECS: i64 = 10 * 60;
 /// Largest media file downloaded into the cache (memory-held for now).
 const MAX_MEDIA_BYTES: u64 = 200 * 1024 * 1024;
+const MAX_CONCURRENT_DOWNLOADS: usize = 4;
+const MAX_DOWNLOAD_RETRIES: usize = 3;
+const DOWNLOAD_RETRY_BACKOFF_MS: [u64; MAX_DOWNLOAD_RETRIES] = [500, 1500, 3500];
 /// History sync types (`HistorySync.HistorySyncType`) that do not carry
 /// authoritative chat list metadata (pin, archive, mute, unread).
 const SYNC_PUSH_NAME: i32 = 4;
@@ -419,6 +422,7 @@ pub enum Command {
     SetPrivateGroupReads(bool),
     SetSyncGroupReads(bool),
     SetArrivalDownloads(u32),
+    PrefetchMedia { chat: String, ids: Vec<String> },
     CleanOldMedia,
     QuerySendActivity,
     CancelFailed { chat: String, id: String },
@@ -560,6 +564,10 @@ enum Input {
     BlockDone { jid: String, blocked: bool, error: Option<String> },
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
+    /// Throttled download progress for all consumers of `name`.
+    DownloadProgress { name: String, done: i64, total: i64 },
+    /// A media download finished (or failed).
+    Downloaded { name: String, error: Option<String> },
     /// An event produced off the worker thread, emitted in order.
     Emit(Event),
     /// Time to delete disappearing messages whose time is up.
@@ -740,6 +748,7 @@ pub struct Account {
     archive: PathBuf,
     key: StoreKey,
     media: Arc<MediaCache>,
+    active_downloads: Arc<Mutex<HashSet<String>>>,
     video: Arc<crate::video::VideoShared>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -762,6 +771,8 @@ impl Account {
         let worker_tx = tx.clone();
         let media = Arc::new(MediaCache::new(config.dirs.media_dir(), &key));
         let worker_media = media.clone();
+        let active_downloads = Arc::new(Mutex::new(HashSet::new()));
+        let worker_active_downloads = active_downloads.clone();
         let video = Arc::new(crate::video::VideoShared::default());
         let worker_video = video.clone();
         let thread = std::thread::Builder::new()
@@ -769,9 +780,14 @@ impl Account {
             .spawn(move || {
                 let mut worker = Worker::new(config, store, runtime, sink, worker_tx, worker_media);
                 worker.video = worker_video;
+                worker.active_download_names = worker_active_downloads;
                 worker.run(rx);
             })?;
-        Ok(Self { id, tx, archive, key, media, video, thread: Some(thread) })
+        Ok(Self { id, tx, archive, key, media, active_downloads, video, thread: Some(thread) })
+    }
+
+    pub fn active_download_names(&self) -> HashSet<String> {
+        self.active_downloads.lock().unwrap().clone()
     }
 
     pub fn id(&self) -> u32 {
@@ -829,8 +845,12 @@ struct Worker {
     in_flight: HashSet<String>,
     /// Failed send attempts per message id (this run only).
     attempts: HashMap<String, u32>,
-    /// Running media downloads by message id: (cache name, task).
-    download_tasks: HashMap<String, (String, tokio::task::AbortHandle)>,
+    /// Running media downloads keyed by cache_name.
+    active_downloads: HashMap<String, ActiveDownload>,
+    /// Bounded-concurrency queue of pending media downloads.
+    download_queue: std::collections::VecDeque<QueuedDownload>,
+    /// Shared active cache names protected from media cleanup.
+    active_download_names: Arc<Mutex<HashSet<String>>>,
     /// Running media uploads by message id.
     upload_tasks: HashMap<String, tokio::task::AbortHandle>,
     /// The queued user action being sent (its sequence number).
@@ -1047,69 +1067,123 @@ fn attach_album_association(message: &mut wa::Message, chat: &str, parent_id: &s
     message.message_context_info = context.into();
 }
 
-/// Collects a download in memory and reports how far it got, at most
-/// every 100 ms (the UI draws tdesktop's progress ring from it).
-struct ProgressWriter {
-    data: std::io::Cursor<Vec<u8>>,
+struct TempDownloadGuard {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Drop for TempDownloadGuard {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Streams a download to a temp file (`.dlpart`) with a fixed 64 KiB buffer
+/// and reports progress at most every 100 ms.
+struct StreamingProgressWriter {
+    file: std::io::BufWriter<std::fs::File>,
+    len: u64,
+    pos: u64,
     tx: mpsc::Sender<Input>,
-    chat: String,
-    id: String,
+    name: String,
     total: i64,
     last: Instant,
 }
 
-impl ProgressWriter {
-    fn new(tx: mpsc::Sender<Input>, chat: String, id: String, total: i64) -> Self {
-        let capacity = usize::try_from(total).unwrap_or(0).min(64 << 20);
-        Self {
-            data: std::io::Cursor::new(Vec::with_capacity(capacity)),
+impl StreamingProgressWriter {
+    fn new(path: &std::path::Path, tx: mpsc::Sender<Input>, name: String, total: i64) -> std::io::Result<Self> {
+        let file = std::fs::File::options()
+            .create(true)
+            .write(true)
+            .read(true)
+            .truncate(true)
+            .open(path)?;
+        Ok(Self {
+            file: std::io::BufWriter::with_capacity(64 * 1024, file),
+            len: 0,
+            pos: 0,
             tx,
-            chat,
-            id,
+            name,
             total,
             last: Instant::now(),
-        }
+        })
     }
 
-    fn into_bytes(self) -> Vec<u8> {
-        self.data.into_inner()
+    fn finish(mut self) -> std::io::Result<()> {
+        use std::io::Write as _;
+        self.file.flush()?;
+        Ok(())
     }
 }
 
-impl std::io::Write for ProgressWriter {
+impl std::io::Write for StreamingProgressWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.data.write(buf)?;
+        let n = self.file.write(buf)?;
+        self.pos += n as u64;
+        if self.pos > self.len {
+            self.len = self.pos;
+        }
         if self.last.elapsed() >= Duration::from_millis(100) {
             self.last = Instant::now();
-            let _ = self.tx.send(Input::Emit(Event::MediaProgress {
-                chat: self.chat.clone(),
-                id: self.id.clone(),
-                done: self.data.get_ref().len() as i64,
+            let _ = self.tx.send(Input::DownloadProgress {
+                name: self.name.clone(),
+                done: self.len as i64,
                 total: self.total,
-            }));
+            });
         }
         Ok(n)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        self.file.flush()
     }
 }
 
-impl std::io::Seek for ProgressWriter {
+impl std::io::Seek for StreamingProgressWriter {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.data.seek(pos)
+        let new_pos = self.file.seek(pos)?;
+        self.pos = new_pos;
+        Ok(new_pos)
     }
 }
 
-impl whatsapp_rust::download::DownloadWriter for ProgressWriter {
+impl whatsapp_rust::download::DownloadWriter for StreamingProgressWriter {
     fn truncate(&mut self, len: u64) -> std::io::Result<()> {
-        self.data.get_mut().truncate(len as usize);
-        if self.data.position() > len {
-            self.data.set_position(len);
+        use std::io::{Seek as _, Write as _};
+        self.file.flush()?;
+        self.file.get_ref().set_len(len)?;
+        self.len = len;
+        if self.pos > len {
+            self.pos = self.file.seek(std::io::SeekFrom::Start(len))?;
         }
         Ok(())
     }
+}
+
+struct ActiveDownload {
+    consumers: Vec<(String, String)>,
+    abort: tokio::task::AbortHandle,
+    last_done: i64,
+    last_total: i64,
+}
+
+struct QueuedDownload {
+    cache_name: String,
+    chat: String,
+    id: String,
+    raw: Vec<u8>,
+    audio: bool,
+    from_me: bool,
+    sender: String,
+    total: i64,
+    consumers: Vec<(String, String)>,
+    priority: bool,
+}
+
+fn is_transient_download_error(err: &whatsapp_rust::download::ClientDownloadError) -> bool {
+    !matches!(err, whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_))
 }
 
 /// Throttled progress reports for one transfer (at most every 100 ms).
@@ -1548,12 +1622,24 @@ mod text_preview_tests {
         worker.quiet_downloads.insert("QUIET".into());
         worker.command(Command::Download { chat: chat.into(), id: "QUIET".into() })?;
         assert!(worker.quiet_downloads.is_empty());
-        assert!(worker.downloading.is_empty());
+        assert!(worker.active_downloads.is_empty());
 
-        worker.handle_downloaded(chat.into(), "M1".into(), "obj1".into(), Some("network timeout".into()));
-        worker.handle_downloaded(chat.into(), "M2".into(), "obj2".into(), Some("phone no longer has media".into()));
+        let seed = |w: &mut Worker, name: &str, id: &str| {
+            let t = runtime.spawn(std::future::pending::<()>());
+            w.active_downloads.insert(name.into(), ActiveDownload {
+                consumers: vec![(chat.into(), id.into())],
+                abort: t.abort_handle(),
+                last_done: 0,
+                last_total: 0,
+            });
+        };
+        seed(&mut worker, "obj1", "M1");
+        worker.handle_downloaded("obj1".into(), Some("network timeout".into()));
+        seed(&mut worker, "obj2", "M2");
+        worker.handle_downloaded("obj2".into(), Some("phone no longer has media".into()));
         worker.quiet_downloads.insert("PREFETCH".into());
-        worker.handle_downloaded(chat.into(), "PREFETCH".into(), "obj3".into(), Some("network timeout".into()));
+        seed(&mut worker, "obj3", "PREFETCH");
+        worker.handle_downloaded("obj3".into(), Some("network timeout".into()));
 
         let events = sink.0.lock().unwrap();
         assert_eq!(events.len(), 9);
@@ -1623,6 +1709,58 @@ mod text_preview_tests {
         let sink = Arc::new(FeedbackLog::default());
         let worker = Worker::new(config, store, runtime.handle().clone(), sink.clone(), mpsc::channel().0, media);
         Ok((runtime, dir, worker, sink))
+    }
+
+    #[test]
+    fn media_download_coalescing_cancellation_and_cleanup_protection() -> Result<()> {
+        let (runtime, _dir, mut worker, sink) = feedback_worker()?;
+        let task = runtime.spawn(std::future::pending::<()>());
+        let name = "deadbeef".to_owned();
+        worker.active_download_names.lock().unwrap().insert(name.clone());
+        worker.active_downloads.insert(
+            name.clone(),
+            ActiveDownload {
+                consumers: vec![
+                    ("c1@s.whatsapp.net".to_owned(), "M1".to_owned()),
+                    ("c2@s.whatsapp.net".to_owned(), "M2".to_owned()),
+                ],
+                abort: task.abort_handle(),
+                last_done: 50,
+                last_total: 100,
+            },
+        );
+        // Write a .dlpart file and ensure CleanOldMedia / sweep protects active downloads.
+        let dlpart = worker.media.download_temp_path(&name)?;
+        std::fs::write(&dlpart, b"partial")?;
+        let mut keep = worker.store.media_to_keep()?;
+        keep.extend(worker.active_download_names.lock().unwrap().iter().cloned());
+        let (removed, _) = worker.media.sweep(None, &keep);
+        assert_eq!(removed, 0);
+        assert!(dlpart.exists());
+
+        // Cancelling one consumer keeps the download active for the other consumer.
+        worker.command(Command::CancelTransfer {
+            chat: "c1@s.whatsapp.net".to_owned(),
+            id: "M1".to_owned(),
+        })?;
+        assert!(worker.active_downloads.contains_key(&name));
+        assert!(worker.active_download_names.lock().unwrap().contains(&name));
+
+        // Cancelling the last consumer aborts and removes the active download.
+        worker.command(Command::CancelTransfer {
+            chat: "c2@s.whatsapp.net".to_owned(),
+            id: "M2".to_owned(),
+        })?;
+        assert!(!worker.active_downloads.contains_key(&name));
+        assert!(!worker.active_download_names.lock().unwrap().contains(&name));
+        assert!(!sink.0.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn download_backoff_schedule_is_exponential() {
+        assert_eq!(MAX_CONCURRENT_DOWNLOADS, 4);
+        assert_eq!(DOWNLOAD_RETRY_BACKOFF_MS, [500, 1500, 3500]);
     }
 }
 
@@ -1738,7 +1876,9 @@ impl Worker {
             attempts: HashMap::new(),
             action_in_flight: None,
             album_ack: None,
-            download_tasks: HashMap::new(),
+            active_downloads: HashMap::new(),
+            download_queue: std::collections::VecDeque::new(),
+            active_download_names: Arc::new(Mutex::new(HashSet::new())),
             upload_tasks: HashMap::new(),
             action_backoff_until: None,
             pending_reads: BTreeSet::new(),
@@ -1961,19 +2101,41 @@ impl Worker {
                     }
                 }
                 Input::FavoriteDownloaded { name, gone } => {
-                    self.downloading.remove(&name);
+                    self.active_downloads.remove(&name);
+                    self.active_download_names.lock().unwrap().remove(&name);
                     if gone {
                         if let Err(e) = self.store.batch(|b| b.set_sticker_unavailable(&name)) {
                             log::warn!("saving sticker state failed: {e:#}");
                         }
                     }
                     self.emit(Event::StickersChanged);
+                    self.pump_downloads();
                 }
-                Input::PictureStale { jid } => {
-                    if self.picture_pending.insert(jid.clone()) {
-                        self.picture_queue.push_back(jid);
-                        self.pump_pictures();
+                Input::ProfilePhotoSaved { jid, pic_id, jpeg } => {
+                    self.profile_photo_revision += 1;
+                    let cache_result = (|| -> Result<()> {
+                        let name = if jpeg.is_empty() {
+                            String::new()
+                        } else {
+                            let (_, name) = media::content_name(&jpeg);
+                            self.media.put(&name, &jpeg)?;
+                            name
+                        };
+                        self.store.batch(|b| {
+                            b.set_picture(&jid, &pic_id, &name, now_secs())?;
+                            b.set_full_picture(&jid, &pic_id, &name, now_secs())
+                        })
+                    })();
+                    if let Err(e) = cache_result {
+                        log::warn!("caching own profile photo failed: {e:#}");
+                        let _ = self.store.batch(|b| b.expire_picture(&jid));
                     }
+                    self.emit(Event::PictureChanged { jid });
+                    self.emit(Event::ProfileUpdated {
+                        field: ProfileField::Photo,
+                        value: String::new(),
+                        error: None,
+                    });
                 }
                 Input::GroupDone { chat, outcome } => {
                     if let Err(e) = self.group_done(chat, outcome) {
@@ -2040,8 +2202,18 @@ impl Worker {
                         log::warn!("saving refreshed media path failed: {e:#}");
                     }
                 }
-                Input::Downloaded { chat, id, name, error } => {
-                    self.handle_downloaded(chat, id, name, error);
+                Input::DownloadProgress { name, done, total } => {
+                    if let Some(active) = self.active_downloads.get_mut(&name) {
+                        active.last_done = done;
+                        active.last_total = total;
+                        let consumers = active.consumers.clone();
+                        for (chat, id) in consumers {
+                            self.emit(Event::MediaProgress { chat, id, done, total });
+                        }
+                    }
+                }
+                Input::Downloaded { name, error } => {
+                    self.handle_downloaded(name, error);
                 }
                 Input::FlushOutbox => {
                     if let Err(e) = self.flush_outbox() {
@@ -2427,9 +2599,24 @@ impl Worker {
         }
     }
 
+    fn has_download_consumer(&self, chat: &str, id: &str) -> bool {
+        self.active_downloads
+            .values()
+            .any(|a| a.consumers.iter().any(|(c, i)| c == chat && i == id))
+            || self
+                .download_queue
+                .iter()
+                .any(|q| q.consumers.iter().any(|(c, i)| c == chat && i == id))
+    }
+
+    fn is_download_name_active(&self, name: &str) -> bool {
+        self.active_downloads.contains_key(name)
+            || self.download_queue.iter().any(|q| q.cache_name == name)
+    }
+
     fn download_favorite(&mut self, hash: String) -> Result<()> {
         let Some(raw) = self.store.favorite_sticker(&hash)? else { return Ok(()) };
-        if !self.media.contains(&hash) && !self.downloading.contains(&hash) {
+        if !self.media.contains(&hash) && !self.is_download_name_active(&hash) {
             let wanted = HashSet::from([hash.clone()]);
             if let Some((chat, id)) = self.store.sticker_messages_for(&wanted)?.remove(&hash) {
                 self.quiet_downloads.insert(id.clone());
@@ -2453,12 +2640,20 @@ impl Worker {
         let cache = self.media.clone();
         let tx = self.tx.clone();
         let name = meta.cache_name;
-        self.runtime.spawn(async move {
+        self.active_download_names.lock().unwrap().insert(name.clone());
+        let task_name = name.clone();
+        let task = self.runtime.spawn(async move {
             let result = async {
                 let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
                 let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
-                let bytes = client.download(source, limits).await.map_err(|e| anyhow!("{e:?}"))?;
-                cache.put(&name, &bytes)
+                let dlpart = cache.download_temp_path(&name)?;
+                let mut guard = TempDownloadGuard { path: dlpart.clone(), keep: false };
+                let writer = StreamingProgressWriter::new(&dlpart, tx.clone(), name.clone(), 0)?;
+                let writer = client.download_to_writer(source, writer, limits).await.map_err(|e| anyhow!("{e:?}"))?;
+                writer.finish()?;
+                cache.put_from_file(&name, &dlpart)?;
+                guard.keep = false;
+                Ok::<_, anyhow::Error>(())
             }
             .await;
             let gone = match &result {
@@ -2471,6 +2666,15 @@ impl Worker {
             };
             let _ = tx.send(Input::FavoriteDownloaded { name, gone });
         });
+        self.active_downloads.insert(
+            task_name,
+            ActiveDownload {
+                consumers: Vec::new(),
+                abort: task.abort_handle(),
+                last_done: 0,
+                last_total: 0,
+            },
+        );
         Ok(())
     }
 
@@ -3315,36 +3519,236 @@ impl Worker {
         Ok(())
     }
 
-    fn handle_downloaded(
-        &mut self,
-        chat: String,
-        id: String,
-        name: String,
-        error: Option<String>,
-    ) {
-        self.downloading.remove(&name);
-        self.download_tasks.remove(&id);
-        // A sticker's sound changes its sticker message.
-        let id = id.strip_suffix("#audio").map(str::to_owned).unwrap_or(id);
-        if self.quiet_downloads.remove(&id) {
-            // A download started in the background. End any visible progress
-            // without asking the feedback controller to show a warning.
-            match error {
-                None => {
-                    self.emit(Event::StickersChanged);
-                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+    fn enqueue_download(&mut self, chat: String, id: String, priority: bool) -> Result<()> {
+        let (base_id, audio) = match id.strip_suffix("#audio") {
+            Some(base) => (base.to_owned(), true),
+            None => (id.clone(), false),
+        };
+        let prepared = (|| {
+            let info = self.store.message_info(&chat, &base_id)?
+                .ok_or_else(|| anyhow!("message unavailable in the archive"))?;
+            let raw = info.raw.ok_or_else(|| anyhow!("message media unavailable in the archive"))?;
+            let raw = if audio {
+                content::sticker_audio_raw(&raw).ok_or_else(|| anyhow!("sticker audio unavailable"))?
+            } else {
+                raw
+            };
+            let meta = media::meta(&raw, &chat, &id).ok_or_else(|| anyhow!("media metadata unavailable"))?;
+            Ok::<_, anyhow::Error>((raw, meta, info.from_me, info.sender))
+        })();
+        let (raw, meta, from_me, sender) = match prepared {
+            Ok(value) => value,
+            Err(e) => {
+                self.report_download_failure(chat, id, &e.to_string());
+                return Ok(());
+            }
+        };
+        if self.media.contains(&meta.cache_name) {
+            if self.quiet_downloads.remove(&base_id) {
+                self.emit(Event::StickersChanged);
+            }
+            self.emit(Event::MessagesChanged { chat, ids: vec![base_id] });
+            return Ok(());
+        }
+        let consumer = (chat.clone(), id.clone());
+        if let Some(active) = self.active_downloads.get_mut(&meta.cache_name) {
+            if !active.consumers.contains(&consumer) {
+                active.consumers.push(consumer.clone());
+            }
+            let (done, total) = (active.last_done, active.last_total);
+            if total > 0 {
+                self.emit(Event::MediaProgress {
+                    chat,
+                    id,
+                    done,
+                    total,
+                });
+            }
+            return Ok(());
+        }
+        if let Some(pos) = self.download_queue.iter().position(|q| q.cache_name == meta.cache_name) {
+            let mut promoted = false;
+            if let Some(q) = self.download_queue.get_mut(pos) {
+                if !q.consumers.contains(&consumer) {
+                    q.consumers.push(consumer);
                 }
-                Some(e) => {
-                    log::debug!("background media download failed: {}", short_error(&e));
-                    self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
+                if priority && !q.priority {
+                    q.priority = true;
+                    promoted = true;
                 }
             }
-            return;
+            if promoted && pos > 0 {
+                if let Some(q) = self.download_queue.remove(pos) {
+                    self.download_queue.push_front(q);
+                }
+            }
+            return Ok(());
         }
-        match error {
-            None => self.emit(Event::MessagesChanged { chat, ids: vec![id] }),
-            Some(e) => self.report_download_failure(chat, id, &e),
+        if self.client.is_none() || !self.connected {
+            self.report_download_failure(chat, id, "offline");
+            return Ok(());
         }
+        self.active_download_names.lock().unwrap().insert(meta.cache_name.clone());
+        let queued = QueuedDownload {
+            cache_name: meta.cache_name,
+            chat,
+            id,
+            raw,
+            audio,
+            from_me,
+            sender,
+            total: meta.size as i64,
+            consumers: vec![consumer],
+            priority,
+        };
+        if priority {
+            self.download_queue.push_front(queued);
+        } else {
+            self.download_queue.push_back(queued);
+        }
+        self.pump_downloads();
+        Ok(())
+    }
+
+    fn pump_downloads(&mut self) {
+        while self.active_downloads.len() < MAX_CONCURRENT_DOWNLOADS {
+            let Some(item) = self.download_queue.pop_front() else {
+                break;
+            };
+            let Some(client) = self.client.clone().filter(|_| self.connected) else {
+                for (c, i) in item.consumers {
+                    self.report_download_failure(c, i, "offline");
+                }
+                self.active_download_names.lock().unwrap().remove(&item.cache_name);
+                continue;
+            };
+            use whatsapp_rust::waproto::buffa::Message as _;
+            let base_id = item.id.strip_suffix("#audio").unwrap_or(&item.id);
+            let (Ok(mut message), Ok(jid), Ok(message_id)) = (
+                wa::Message::decode_from_slice(&item.raw),
+                item.chat.parse::<Jid>(),
+                base_id.parse::<MessageId>(),
+            ) else {
+                self.active_download_names.lock().unwrap().remove(&item.cache_name);
+                for (c, i) in item.consumers {
+                    self.report_download_failure(c, i, "invalid archived media reference");
+                }
+                continue;
+            };
+            let sender: Option<Jid> = (!item.from_me).then(|| item.sender.parse().ok()).flatten();
+            let cache = self.media.clone();
+            let tx = self.tx.clone();
+            let name = item.cache_name.clone();
+            let (refresh_chat, refresh_id, audio) = (item.chat, item.id, item.audio);
+            let total = item.total;
+            let consumers = item.consumers;
+            let task_name = name.clone();
+            let task = self.runtime.spawn(async move {
+                let result = async {
+                    let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
+                    let dlpart = cache.download_temp_path(&name)?;
+                    let mut guard = TempDownloadGuard { path: dlpart.clone(), keep: false };
+                    let mut attempt = 0usize;
+                    loop {
+                        let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
+                        let writer = StreamingProgressWriter::new(&dlpart, tx.clone(), name.clone(), total)?;
+                        match client.download_to_writer(source, writer, limits).await {
+                            Ok(w) => {
+                                w.finish()?;
+                                break;
+                            }
+                            Err(whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_)) => {
+                                let media_key: [u8; 32] = media::downloadable(&message)
+                                    .and_then(|d| d.media_key())
+                                    .and_then(|k| k.try_into().ok())
+                                    .ok_or_else(|| anyhow!("no media key"))?;
+                                let target = MessageRef::new(&jid, message_id, sender.as_ref(), item.from_me)
+                                    .map_err(|e| anyhow!("{e:?}"))?;
+                                let request = whatsapp_rust::features::MediaReuploadRequest {
+                                    target,
+                                    media_key: &media_key,
+                                };
+                                let retry = client
+                                    .media_reupload()
+                                    .request(&request)
+                                    .await
+                                    .map_err(|e| anyhow!("phone re-upload failed: {e:?}"))?;
+                                let whatsapp_rust::features::MediaRetryResult::Success { direct_path } = retry else {
+                                    bail!("the phone no longer has this file ({retry:?})");
+                                };
+                                media::set_direct_path(&mut message, direct_path)?;
+                                if !audio {
+                                    let _ = tx.send(Input::MediaRefreshed {
+                                        chat: refresh_chat.clone(),
+                                        id: refresh_id.clone(),
+                                        raw: message.encode_to_vec(),
+                                    });
+                                }
+                                let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
+                                let writer = StreamingProgressWriter::new(&dlpart, tx.clone(), name.clone(), total)?;
+                                let w = client
+                                    .download_to_writer(source, writer, limits)
+                                    .await
+                                    .map_err(|e| anyhow!("after re-upload: {e:?}"))?;
+                                w.finish()?;
+                                break;
+                            }
+                            Err(e) if is_transient_download_error(&e) && attempt < MAX_DOWNLOAD_RETRIES => {
+                                let delay = Duration::from_millis(DOWNLOAD_RETRY_BACKOFF_MS[attempt]);
+                                attempt += 1;
+                                tokio::time::sleep(delay).await;
+                            }
+                            Err(e) => return Err(anyhow!("{e:?}")),
+                        }
+                    }
+                    cache.put_from_file(&name, &dlpart)?;
+                    guard.keep = false;
+                    Ok::<_, anyhow::Error>(())
+                }
+                .await;
+                let _ = tx.send(Input::Downloaded { name, error: result.err().map(|e| format!("{e:#}")) });
+            });
+            self.active_downloads.insert(
+                task_name,
+                ActiveDownload {
+                    consumers,
+                    abort: task.abort_handle(),
+                    last_done: 0,
+                    last_total: total,
+                },
+            );
+        }
+    }
+
+    fn handle_downloaded(&mut self, name: String, error: Option<String>) {
+        self.active_download_names.lock().unwrap().remove(&name);
+        let consumers = self
+            .active_downloads
+            .remove(&name)
+            .map(|a| a.consumers)
+            .unwrap_or_default();
+        for (chat, id) in consumers {
+            // A sticker's sound changes its sticker message.
+            let msg_id = id.strip_suffix("#audio").map(str::to_owned).unwrap_or(id);
+            if self.quiet_downloads.remove(&msg_id) {
+                match &error {
+                    None => {
+                        self.emit(Event::StickersChanged);
+                        self.emit(Event::MessagesChanged { chat, ids: vec![msg_id] });
+                    }
+                    Some(e) => {
+                        log::debug!("background media download failed: {}", short_error(e));
+                        self.emit(Event::MediaProgress { chat, id: msg_id, done: -1, total: 0 });
+                    }
+                }
+                continue;
+            }
+            match &error {
+                None => self.emit(Event::MessagesChanged { chat, ids: vec![msg_id] }),
+                Some(e) => self.report_download_failure(chat, msg_id, e),
+            }
+        }
+        self.pump_downloads();
     }
 
     fn report_download_failure(&mut self, chat: String, id: String, error: &str) {
@@ -4107,10 +4511,10 @@ impl Worker {
                     Classified::Ignore => None,
                 })
             })?;
-            if download && !self.download_tasks.contains_key(&id) && let Some(meta) = media::meta(&raw, &chat, &id)
+            if download && !self.has_download_consumer(&chat, &id) && let Some(meta) = media::meta(&raw, &chat, &id)
                 && meta.size <= MAX_MEDIA_BYTES && !self.media.contains(&meta.cache_name) {
                 self.quiet_downloads.insert(id.clone());
-                if let Err(e) = self.command(Command::Download { chat: chat.clone(), id: id.clone() }) {
+                if let Err(e) = self.enqueue_download(chat.clone(), id.clone(), false) {
                     log::debug!("automatic media download: {e:#}");
                 }
             }
@@ -4857,11 +5261,48 @@ impl Worker {
                 }
             }
             Command::CancelTransfer { chat, id } => {
-                if let Some((name, task)) = self.download_tasks.remove(&id) {
-                    task.abort();
-                    self.downloading.remove(&name);
+                let mut cancelled = false;
+                let mut empty_active = None;
+                for (name, active) in &mut self.active_downloads {
+                    let before = active.consumers.len();
+                    active.consumers.retain(|(c, i)| !(c == &chat && i == &id));
+                    if active.consumers.len() != before {
+                        cancelled = true;
+                        if active.consumers.is_empty() {
+                            empty_active = Some(name.clone());
+                        }
+                        break;
+                    }
+                }
+                if let Some(name) = empty_active {
+                    if let Some(active) = self.active_downloads.remove(&name) {
+                        active.abort.abort();
+                    }
+                    self.active_download_names.lock().unwrap().remove(&name);
+                }
+                if !cancelled {
+                    let mut remove_idx = None;
+                    for (idx, queued) in self.download_queue.iter_mut().enumerate() {
+                        let before = queued.consumers.len();
+                        queued.consumers.retain(|(c, i)| !(c == &chat && i == &id));
+                        if queued.consumers.len() != before {
+                            cancelled = true;
+                            if queued.consumers.is_empty() {
+                                remove_idx = Some(idx);
+                            }
+                            break;
+                        }
+                    }
+                    if let Some(idx) = remove_idx {
+                        if let Some(removed) = self.download_queue.remove(idx) {
+                            self.active_download_names.lock().unwrap().remove(&removed.cache_name);
+                        }
+                    }
+                }
+                if cancelled {
                     self.quiet_downloads.remove(id.strip_suffix("#audio").unwrap_or(&id));
                     self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
+                    self.pump_downloads();
                 } else if let Some(task) = self.upload_tasks.remove(&id) {
                     task.abort();
                     self.uploading.remove(&id);
@@ -5094,121 +5535,19 @@ impl Worker {
                 self.send_sticker(chat, from_chat, from_id, reply_to)?
             }
             Command::Download { chat, id } => {
-                // "id#audio": the sound of a sticker with sound.
-                let (base_id, audio) = match id.strip_suffix("#audio") {
-                    Some(base) => (base.to_owned(), true),
-                    None => (id.clone(), false),
-                };
-                let prepared = (|| {
-                    let info = self.store.message_info(&chat, &base_id)?
-                        .ok_or_else(|| anyhow!("message unavailable in the archive"))?;
-                    let raw = info.raw.ok_or_else(|| anyhow!("message media unavailable in the archive"))?;
-                    let raw = if audio {
-                        content::sticker_audio_raw(&raw).ok_or_else(|| anyhow!("sticker audio unavailable"))?
-                    } else {
-                        raw
-                    };
-                    let meta = media::meta(&raw, &chat, &id).ok_or_else(|| anyhow!("media metadata unavailable"))?;
-                    Ok::<_, anyhow::Error>((raw, meta, info.from_me, info.sender))
-                })();
-                let (raw, meta, from_me, sender) = match prepared {
-                    Ok(value) => value,
-                    Err(e) => {
-                        self.report_download_failure(chat, id, &e.to_string());
-                        return Ok(());
+                self.enqueue_download(chat, id, true)?;
+            }
+            Command::PrefetchMedia { chat, ids } => {
+                for id in ids.into_iter().take(8) {
+                    if self.has_download_consumer(&chat, &id) {
+                        continue;
                     }
-                };
-                if self.media.contains(&meta.cache_name) {
-                    if self.quiet_downloads.remove(&base_id) {
-                        self.emit(Event::StickersChanged);
+                    let base_id = id.strip_suffix("#audio").unwrap_or(&id).to_owned();
+                    self.quiet_downloads.insert(base_id);
+                    if let Err(e) = self.enqueue_download(chat.clone(), id, false) {
+                        log::debug!("prefetch media: {e:#}");
                     }
-                    self.emit(Event::MessagesChanged { chat, ids: vec![base_id] });
-                    return Ok(());
                 }
-                if self.downloading.contains(&meta.cache_name) {
-                    return Ok(());
-                }
-                let Some(client) = self.client.clone().filter(|_| self.connected) else {
-                    self.report_download_failure(chat, id, "offline");
-                    return Ok(());
-                };
-                use whatsapp_rust::waproto::buffa::Message as _;
-                let (Ok(mut message), Ok(jid), Ok(message_id)) = (
-                    wa::Message::decode_from_slice(&raw),
-                    chat.parse::<Jid>(),
-                    base_id.parse::<MessageId>(),
-                ) else {
-                    self.report_download_failure(chat, id, "invalid archived media reference");
-                    return Ok(());
-                };
-                let sender: Option<Jid> = (!from_me).then(|| sender.parse().ok()).flatten();
-                let cache = self.media.clone();
-                let tx = self.tx.clone();
-                let name = meta.cache_name;
-                self.downloading.insert(name.clone());
-                let (refresh_chat, refresh_id) = (chat.clone(), id.clone());
-                let total = meta.size as i64;
-                let progress = {
-                    let (tx, chat, id) = (self.tx.clone(), chat.clone(), id.clone());
-                    move || ProgressWriter::new(tx.clone(), chat.clone(), id.clone(), total)
-                };
-                let task_name = name.clone();
-                let task_id = id.clone();
-                let task = self.runtime.spawn(async move {
-                    let result = async {
-                        let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
-                        let first = {
-                            let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
-                            client.download_to_writer(source, progress(), limits).await.map(ProgressWriter::into_bytes)
-                        };
-                        let bytes = match first {
-                            Ok(bytes) => bytes,
-                            Err(whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_)) => {
-                                // The server dropped the file (WhatsApp expires
-                                // media after a few weeks). Ask the phone, which
-                                // still has it, to upload it again.
-                                let media_key: [u8; 32] = media::downloadable(&message)
-                                    .and_then(|d| d.media_key())
-                                    .and_then(|k| k.try_into().ok())
-                                    .ok_or_else(|| anyhow!("no media key"))?;
-                                let target = MessageRef::new(&jid, message_id, sender.as_ref(), from_me)
-                                    .map_err(|e| anyhow!("{e:?}"))?;
-                                let request = whatsapp_rust::features::MediaReuploadRequest {
-                                    target,
-                                    media_key: &media_key,
-                                };
-                                let retry = client
-                                    .media_reupload()
-                                    .request(&request)
-                                    .await
-                                    .map_err(|e| anyhow!("phone re-upload failed: {e:?}"))?;
-                                let whatsapp_rust::features::MediaRetryResult::Success { direct_path } = retry else {
-                                    bail!("the phone no longer has this file ({retry:?})");
-                                };
-                                media::set_direct_path(&mut message, direct_path)?;
-                                // (A sticker's sound is not the stored message.)
-                                if !audio {
-                                    let _ = tx.send(Input::MediaRefreshed {
-                                        chat: refresh_chat,
-                                        id: refresh_id,
-                                        raw: message.encode_to_vec(),
-                                    });
-                                }
-                                let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
-                                client
-                                    .download_to_writer(source, progress(), limits)
-                                    .await
-                                    .map(ProgressWriter::into_bytes)
-                                    .map_err(|e| anyhow!("after re-upload: {e:?}"))?
-                            }
-                            Err(e) => return Err(anyhow!("{e:?}")),
-                        };
-                        cache.put(&name, &bytes)
-                    }
-                    .await;
-                    let _ = tx.send(Input::Downloaded { chat, id, name, error: result.err().map(|e| format!("{e:#}")) });
-                });
-                self.download_tasks.insert(task_id, (task_name, task.abort_handle()));
             }
             Command::Forward { chat, id, to } => {
                 let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
@@ -5340,7 +5679,7 @@ impl Worker {
                 let last = self.store.meta("last_automatic_media_cleanup")?.and_then(|value| value.parse::<i64>().ok());
                 if cleanup_due(last, now) {
                     let mut keep = self.store.media_to_keep()?;
-                    keep.extend(self.downloading.iter().cloned());
+                    keep.extend(self.active_download_names.lock().unwrap().iter().cloned());
                     let before = std::time::SystemTime::now() - Duration::from_secs(90 * 86_400);
                     let (files, _) = self.media.sweep(Some(before), &keep);
                     self.store.batch(|b| b.set_meta("last_automatic_media_cleanup", &now.to_string()))?;
