@@ -685,6 +685,41 @@ mediaViewPrevIcon: icon {{ "mediaview/next-flip_horizontal", mediaViewFg }};
 mediaViewNavWidth: 90px;
 mediaViewTitleFont: font(14px semibold);
 
+statusMore: IconButton(mediaViewClose) {
+	width: 36px;
+	height: 36px;
+	icon: icon {{ "mediaview/more", mediaViewFg }};
+	iconOver: icon {{ "mediaview/more", mediaViewFg }};
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 36px;
+}
+statusVolume: IconButton(statusMore) {
+	icon: icon {{ "player/player_volume_on", mediaViewFg }};
+	iconOver: icon {{ "player/player_volume_on", mediaViewFg }};
+}
+statusReact: IconButton(statusMore) {
+	icon: icon {{ "chat/input_smile_face", mediaViewFg }};
+	iconOver: icon {{ "chat/input_smile_face", mediaViewFg }};
+}
+statusSend: IconButton(statusMore) {
+	icon: icon {{ "chat/input_send", mediaviewTextLinkFg }};
+	iconOver: icon {{ "chat/input_send", mediaViewFg }};
+}
+statusReplyField: InputField(defaultInputField) {
+	textBg: mediaviewMenuBg;
+	textBgActive: mediaviewMenuBg;
+	textFg: mediaviewControlFg;
+	placeholderFg: mediaviewPlaybackProgressFg;
+	placeholderFgActive: mediaviewPlaybackProgressFg;
+	placeholderFont: normalFont;
+	border: 0px;
+	borderActive: 0px;
+	heightMin: 36px;
+	heightMax: 36px;
+	textMargins: margins(14px, 8px, 14px, 6px);
+	placeholderMargins: margins(14px, 8px, 14px, 6px);
+}
+
 // ---- forward box
 
 forwardWidth: 380px;

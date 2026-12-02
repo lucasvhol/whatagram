@@ -5,22 +5,26 @@
 #include "ui/box_chrome.h"
 #include "base/unique_qptr.h"
 
+#include <QtCore/QCache>
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <map>
 
 class QAudioOutput;
 class QIODevice;
 class QLabel;
-class QLineEdit;
 class QMediaPlayer;
-class QPushButton;
 
 namespace Ui {
 class ElasticScroll;
+class IconButton;
+class InputField;
 class PopupMenu;
 } // namespace Ui
 
 namespace Window {
+
+enum class StatusSection { Mine, Recent, Viewed, Muted, Empty };
 
 struct StatusAuthor {
 	QString sender;
@@ -28,9 +32,8 @@ struct StatusAuthor {
 	int count = 0;
 	int unseen = 0;
 	int64_t newest = 0;
-	bool mine = false;
-	bool add = false;
-	bool mutedHeader = false;
+	StatusSection section = StatusSection::Mine;
+	bool heading = false;
 	std::vector<bool> segments;
 };
 
@@ -38,85 +41,72 @@ struct StatusAuthor {
 [[nodiscard]] std::map<QString, std::vector<bool>> StatusRings(not_null<Bridge::Core*> core);
 void PaintStatusRing(QPainter &p, QRectF rect, const std::vector<bool> &unseen);
 
-class StatusBox final : public LayerPanel {
+class StatusList final : public Ui::RpWidget {
 public:
-	StatusBox(QWidget *parent, not_null<Bridge::Core*> core);
+	StatusList(Ui::ElasticScroll *scroll, QWidget *overlayParent, not_null<Bridge::Core*> core);
+	void refresh();
 
 protected:
+	void paintEvent(QPaintEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
-	void wheelEvent(QWheelEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
 private:
-	int layoutContent(int left, int top, int width) override;
-	void paintContent(QPainter &p, QRect panel) override;
-	void refresh();
+	int resizeGetHeight(int newWidth) override;
 	void activate(int row);
-	[[nodiscard]] int visibleRows() const;
+	void updateHover(QPoint point);
 	[[nodiscard]] int rowAt(QPoint point) const;
+	[[nodiscard]] bool selectable(int row) const;
 
+	const not_null<Ui::ElasticScroll*> _scroll;
+	const not_null<QWidget*> _overlayParent;
 	const not_null<Bridge::Core*> _core;
+	object_ptr<Ui::IconButton> _add;
 	std::vector<StatusAuthor> _rows;
-	object_ptr<Ui::RoundButton> _done;
-	int _listTop = 0;
-	int _scroll = 0;
+	std::vector<int> _tops;
+	QCache<QString, QImage> _avatars{128};
 	int _selected = -1;
 	bool _showMuted = false;
+	Ui::Animations::Simple _disclosure;
 	Ui::Telezap::HoverAnimator<int> _hover;
 	Ui::Telezap::RowRipple<int> _ripple;
 	int _pressed = -1;
 };
 
-class StatusList final : public Ui::RpWidget {
+class StatusLayer final : public LayerPanel {
 public:
-	StatusList(QWidget *parent, not_null<Bridge::Core*> core);
-	void refresh();
-
-protected:
-	void paintEvent(QPaintEvent *e) override;
-	void resizeEvent(QResizeEvent *e) override;
-	void mouseMoveEvent(QMouseEvent *e) override;
-	void mousePressEvent(QMouseEvent *e) override;
-	void mouseReleaseEvent(QMouseEvent *e) override;
-	void wheelEvent(QWheelEvent *e) override;
-	void keyPressEvent(QKeyEvent *e) override;
-	void leaveEventHook(QEvent *e) override;
+	StatusLayer(QWidget *parent, not_null<Bridge::Core*> core);
+	void focusList();
+	void dismiss();
 
 private:
-	void activate(int row);
-	[[nodiscard]] int maxScroll() const;
-	[[nodiscard]] int rowAt(QPoint point) const;
+	int layoutContent(int left, int top, int width) override;
 
-	const not_null<Bridge::Core*> _core;
-	std::vector<StatusAuthor> _rows;
-	int _scroll = 0;
-	int _selected = -1;
-	bool _showMuted = false;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
-	int _pressed = -1;
+	object_ptr<Ui::ElasticScroll> _scroll;
+	object_ptr<Ui::IconButton> _close;
+	QPointer<StatusList> _list;
 };
 
 class StatusViewer final : public Ui::RpWidget {
 public:
 	StatusViewer(QWidget *parent, not_null<Bridge::Core*> core, const QString &sender);
 	~StatusViewer() override;
-	[[nodiscard]] static bool Seen(const QString &id);
 	[[nodiscard]] int feedbackBottomInset() const;
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
 	bool eventFilter(QObject *watched, QEvent *e) override;
 
 private:
-	void setAuthor(const QString &sender);
+	void setAuthor(const QString &sender, bool startAtEnd = false);
 	void showAt(int index);
 	void next();
 	void previous();
@@ -126,19 +116,33 @@ private:
 	void failed();
 	void stopPlayback();
 	void updatePause();
+	void updateTickTimer();
 	void layoutControls();
 	void showMenu();
 	void showViewers();
 	void save();
-	void refreshCurrent();
+	void reconcile();
+	void refreshViewers();
+	void loadAudioSettings();
+	void saveAudioSettings() const;
+	void toggleAudioMute();
+	void setAudioVolumeAt(int x);
+	void updateAudioControls();
+	[[nodiscard]] bool hasAudio() const;
+	[[nodiscard]] std::vector<QString> playableAuthors() const;
 	[[nodiscard]] double progress() const;
 	[[nodiscard]] QRect contentRect() const;
+	[[nodiscard]] QRect volumeSliderRect() const;
+	[[nodiscard]] QRect retryRect() const;
+	[[nodiscard]] QRect viewersRect() const;
 
 	const not_null<Bridge::Core*> _core;
 	QString _sender;
+	QString _owner;
 	std::vector<Bridge::Message> _items;
 	int _index = 0;
 	int _generation = 0;
+	int _viewerCount = 0;
 	QImage _image;
 	QTimer _timer;
 	QTimer _tick;
@@ -148,14 +152,17 @@ private:
 	std::unique_ptr<QIODevice> _stream;
 	QMediaPlayer *_player = nullptr;
 	QAudioOutput *_audio = nullptr;
-	QPushButton *_menu = nullptr;
-	QPushButton *_mute = nullptr;
-	QPushButton *_retry = nullptr;
-	QPushButton *_react = nullptr;
-	QPushButton *_send = nullptr;
-	QPushButton *_viewers = nullptr;
-	QLineEdit *_reply = nullptr;
+	double _volume = 1.;
+	bool _muted = false;
+	bool _adjustingVolume = false;
+	object_ptr<Ui::IconButton> _close;
+	object_ptr<Ui::IconButton> _menu;
+	object_ptr<Ui::IconButton> _mute;
+	object_ptr<Ui::IconButton> _react;
+	object_ptr<Ui::IconButton> _send;
+	object_ptr<Ui::InputField> _reply;
 	QLabel *_text = nullptr;
+	QString _hoveredLink;
 	base::unique_qptr<Ui::PopupMenu> _popupMenu;
 	double _downloadProgress = 0.;
 	bool _loading = false;
