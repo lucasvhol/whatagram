@@ -130,10 +130,11 @@ MediaView::MediaView(
 	connect(&_controlsHideTimer, &QTimer::timeout, this, [=] {
 		updateControlsVisibility();
 	});
-	_loadingTimer.setInterval(16);
+	_loadingTimer.setInterval(33);
 	connect(&_loadingTimer, &QTimer::timeout, this, [=] {
 		if (_loading && _downloadProgress <= 0.) {
-			update();
+			const auto c = fitRect().center();
+			update(QRect(c.x() - 34, c.y() - 34, 68, 68));
 		} else {
 			_loadingTimer.stop();
 		}
@@ -267,11 +268,12 @@ void MediaView::clearMedia() {
 	_pressedNav = Nav::None;
 	_overSeek = false;
 	_stream.reset();
-	_videoFrame = QImage();
+	_videoFrame = QVideoFrame();
 	_bytes.clear();
 	_image = QImage();
 	_thumbnail = QImage();
 	_downloadFailed = false;
+	_videoBuffering = false;
 	_downloadProgress = -1.;
 	_stickerTimer.stop();
 	_sticker.reset();
@@ -388,10 +390,8 @@ void MediaView::loadCurrent() {
 			_player->setVideoSink(_videoSink);
 			connect(_videoSink, &QVideoSink::videoFrameChanged, this, [=](const QVideoFrame &frame) {
 				if (!_closing && frame.isValid()) {
-					if (auto image = frame.toImage(); !image.isNull()) {
-						_videoFrame = std::move(image);
-						update(fitRect());
-					}
+					_videoFrame = frame;
+					update(fitRect());
 				}
 			});
 			connect(_player.get(), &QMediaPlayer::positionChanged, this, [=] { update(barRect()); });
@@ -408,7 +408,17 @@ void MediaView::loadCurrent() {
 				}
 			});
 			connect(_player.get(), &QMediaPlayer::errorOccurred, this, [=](QMediaPlayer::Error, const QString &text) {
+				_videoBuffering = false;
 				ShowFeedbackToast(parentWidget(), u"Could not play this video: "_q + text, FeedbackCategory::MediaDownload, FeedbackSeverity::Warning);
+			});
+			connect(_player.get(), &QMediaPlayer::mediaStatusChanged, this, [=](QMediaPlayer::MediaStatus status) {
+				const auto buffering = (status == QMediaPlayer::BufferingMedia
+					|| status == QMediaPlayer::StalledMedia
+					|| status == QMediaPlayer::LoadingMedia);
+				if (_videoBuffering != buffering) {
+					_videoBuffering = buffering;
+					update(fitRect());
+				}
 			});
 		}
 		if (!_message.media->thumbnail.isEmpty()) {
@@ -614,16 +624,17 @@ QRect MediaView::seekRect() const {
 QRect MediaView::fitRect() const {
 	const auto margin = st::mediaViewMargin;
 	const auto area = rect().marginsRemoved({ margin, 24, margin, bottomChromeHeight() });
-	const auto &primary = !_image.isNull() ? _image : _videoFrame;
-	const auto &shown = !primary.isNull() ? primary : _thumbnail;
-	auto size = !primary.isNull()
-		? primary.size()
+	const auto hasPrimary = !_image.isNull() || _videoFrame.isValid();
+	auto size = !_image.isNull()
+		? _image.size()
+		: _videoFrame.isValid()
+		? _videoFrame.size()
 		: (_message.media && _message.media->width > 0)
 		? QSize(_message.media->width, _message.media->height)
-		: !shown.isNull()
-		? shown.size()
+		: !_thumbnail.isNull()
+		? _thumbnail.size()
 		: QSize(16, 9);
-	if (primary.isNull() && (_rotation % 180)) {
+	if (!hasPrimary && (_rotation % 180)) {
 		size.transpose();
 	}
 	return Viewer::FitRect(area, size, false);
@@ -796,10 +807,13 @@ void MediaView::paintEvent(QPaintEvent *e) {
 	const auto shown = _shownAnimation.value(_closing ? 0. : 1.);
 	p.setOpacity(shown);
 	p.fillRect(rect(), (isVideo() && _madeFullscreen) ? st::mediaviewVideoBg : st::mediaviewBg);
-	const auto &visual = !_image.isNull() ? _image : (!_videoFrame.isNull() ? _videoFrame : QImage());
-	if (!visual.isNull() || (isVideo() && !_loading && !_downloadFailed && !_thumbnail.isNull())) {
-		auto hq = PainterHighQualityEnabler(p);
-		const auto &frame = !visual.isNull() ? visual : _thumbnail;
+	const auto hasVideoFrame = _image.isNull() && _videoFrame.isValid();
+	const auto &staticVisual = !_image.isNull()
+		? _image
+		: ((isVideo() && !_loading && !_downloadFailed && !hasVideoFrame && !_thumbnail.isNull())
+			? _thumbnail
+			: QImage());
+	if (hasVideoFrame || !staticVisual.isNull()) {
 		const auto target = !_image.isNull() ? imageRect() : fitRect();
 		const auto rotProgress = _rotateAnimation.animating() ? _rotateAnimation.value(1.) : 1.;
 		const auto rotAngle = (rotProgress < 1.) ? (_rotateStartAngle * (1. - rotProgress)) : 0.;
@@ -807,6 +821,14 @@ void MediaView::paintEvent(QPaintEvent *e) {
 			? (_rotateStartScale + (1. - _rotateStartScale) * rotProgress)
 			: 1.;
 		const auto showScale = (shown < 1.) ? (0.9 + 0.1 * shown) : 1.;
+		const auto drawVisual = [&] {
+			if (hasVideoFrame) {
+				_videoFrame.paint(&p, target, {});
+			} else {
+				auto hq = PainterHighQualityEnabler(p);
+				p.drawImage(target, staticVisual);
+			}
+		};
 		if (showScale != 1. || rotAngle != 0. || rotScale != 1.) {
 			const auto center = QRectF(target).center();
 			p.save();
@@ -816,10 +838,25 @@ void MediaView::paintEvent(QPaintEvent *e) {
 				p.rotate(rotAngle);
 			}
 			p.translate(-center);
-			p.drawImage(target, frame);
+			drawVisual();
 			p.restore();
 		} else {
-			p.drawImage(target, frame);
+			drawVisual();
+		}
+		if (isVideo() && _videoBuffering) {
+			const auto label = u"Buffering\u2026"_q;
+			const auto w = st::semiboldFont->width(label) + 28;
+			const auto h = st::semiboldFont->height + 12;
+			const auto pill = QRect(target.center().x() - w / 2, target.center().y() - h / 2, w, h);
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			auto bg = st::mediaviewControlBg->c;
+			bg.setAlpha(std::max(bg.alpha(), 165));
+			p.setBrush(bg);
+			p.drawRoundedRect(pill, h / 2., h / 2.);
+			p.setFont(st::semiboldFont);
+			p.setPen(st::mediaviewControlFg);
+			p.drawText(pill, Qt::AlignCenter, label);
 		}
 	} else if (_downloadFailed) {
 		if (!_thumbnail.isNull()) {

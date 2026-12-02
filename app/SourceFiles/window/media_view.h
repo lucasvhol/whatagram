@@ -22,6 +22,7 @@
 
 #include <QtCore/QBuffer>
 #include <QtCore/QPointer>
+#include <QtMultimedia/QVideoFrame>
 #include <map>
 #include <set>
 
@@ -142,12 +143,13 @@ private:
 	Bridge::Message _message;
 	QByteArray _bytes;
 	QImage _image;
-	QImage _videoFrame;
+	QVideoFrame _videoFrame;
 	QImage _thumbnail; // shown blurred while the full media downloads
 	// Animated stickers (WebP or Lottie) play here too.
 	std::unique_ptr<Ui::Telezap::StickerPlayer> _sticker;
 	QTimer _stickerTimer;
 	bool _loading = false;
+	bool _videoBuffering = false;
 	bool _downloadFailed = false;
 	std::set<QString> _failedDownloads;
 	double _downloadProgress = -1.;

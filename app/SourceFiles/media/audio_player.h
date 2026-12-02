@@ -64,6 +64,7 @@ public:
 
 	[[nodiscard]] const std::optional<Track> &track() const;
 	[[nodiscard]] bool playing() const;
+	[[nodiscard]] bool buffering() const;
 	[[nodiscard]] double progress() const; // 0..1
 	[[nodiscard]] qint64 positionMs() const;
 	[[nodiscard]] qint64 durationMs() const;

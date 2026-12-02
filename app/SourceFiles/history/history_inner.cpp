@@ -22,6 +22,7 @@
 #include <QtGui/QTextLayout>
 #include <QtGui/QtEvents>
 #include <QtCore/QFileInfo>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
 
@@ -1994,21 +1995,16 @@ bool Inner::paintStickerFrame(QPainter &p, const Item &item, QRect rect) const {
 	} else if (_staticStickers.contains(id)) {
 		return false;
 	}
-	const auto ratio = devicePixelRatioF();
-	const auto size = QSize(int(rect.width() * ratio), int(rect.height() * ratio));
 	auto i = _stickerPlayers.find(id);
 	if (i != _stickerPlayers.end() && i->second.rect.size() != rect.size()) {
 		_stickerPlayers.erase(i); // resized: render again at the new size
 		i = _stickerPlayers.end();
 	}
 	if (i == _stickerPlayers.end()) {
-		auto player = std::make_unique<Ui::Telezap::StickerPlayer>(_mediaLoader(id), size);
-		if (!player->animated() && !player->lottie()) {
-			_staticStickers.insert(id); // a still WebP: item.full shows it
-			return false;
-		}
-		i = _stickerPlayers.emplace(id, StickerSlot{ std::move(player) }).first;
+		requestStickerPlayer(id, rect);
+		return false;
 	}
+	const auto ratio = devicePixelRatioF();
 	auto &slot = i->second;
 	slot.painted = crl::now();
 	slot.rect = rect;
@@ -2024,10 +2020,42 @@ bool Inner::paintStickerFrame(QPainter &p, const Item &item, QRect rect) const {
 			shown.width(),
 			shown.height()),
 		frame);
-	if (slot.player->animated() && !_stickerTimer.isActive()) {
+	if ((slot.player->animated() || slot.player->lottie()) && !_stickerTimer.isActive()) {
 		const_cast<QTimer&>(_stickerTimer).start();
 	}
 	return true;
+}
+
+void Inner::requestStickerPlayer(const QString &id, QRect rect) const {
+	if (!_mediaLoader || _stickerPending.contains(id) || _staticStickers.contains(id)) {
+		return;
+	}
+	_stickerPending.insert(id);
+	const auto ratio = devicePixelRatioF();
+	const auto size = QSize(int(rect.width() * ratio), int(rect.height() * ratio));
+	const auto loader = _mediaLoader;
+	const auto guard = QPointer<Inner>(const_cast<Inner*>(this));
+	QThreadPool::globalInstance()->start([=] {
+		auto player = std::make_shared<Ui::Telezap::StickerPlayer>(loader(id), size);
+		if (!guard) {
+			return;
+		}
+		QMetaObject::invokeMethod(guard, [guard, id, rect, player = std::move(player)]() mutable {
+			if (!guard) {
+				return;
+			}
+			guard->_stickerPending.erase(id);
+			if (!player->animated() && !player->lottie()) {
+				guard->_staticStickers.insert(id);
+				return;
+			}
+			guard->_stickerPlayers.insert_or_assign(id, StickerSlot{ std::move(player), crl::now(), rect });
+			if (!guard->_stickerTimer.isActive()) {
+				guard->_stickerTimer.start();
+			}
+			guard->update(rect);
+		}, Qt::QueuedConnection);
+	});
 }
 
 void Inner::stickerTick() {
@@ -2047,6 +2075,31 @@ void Inner::stickerTick() {
 	if (_stickerPlayers.empty()) {
 		_stickerTimer.stop();
 	}
+}
+
+void Inner::requestAudioMetadata(const QString &id, const QString &mime) const {
+	if (!_photoStreamLoader || _audioMetaChecked.contains(id)) {
+		return;
+	}
+	_audioMetaChecked.insert(id);
+	const auto loader = _photoStreamLoader;
+	const auto guard = QPointer<Inner>(const_cast<Inner*>(this));
+	QThreadPool::globalInstance()->start([=] {
+		auto parsed = Ui::Telezap::AudioMetadata();
+		if (const auto stream = loader(id)) {
+			parsed = Ui::Telezap::ReadAudioMetadata(*stream, mime);
+		}
+		if (!guard || parsed.empty()) {
+			return;
+		}
+		QMetaObject::invokeMethod(guard, [guard, id, parsed = std::move(parsed)]() mutable {
+			if (!guard) {
+				return;
+			}
+			guard->_audioMeta.insert_or_assign(id, std::move(parsed));
+			guard->update();
+		}, Qt::QueuedConnection);
+	});
 }
 
 void Inner::requestPhotoPreview(const Item &item, QSize target, qreal dpr) {
@@ -2190,13 +2243,7 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	auto meta = Ui::Telezap::AudioMetadata();
 	if (music) {
 		if (media.cached && !_audioMetaChecked.contains(item.message.id) && _photoStreamLoader) {
-			_audioMetaChecked.insert(item.message.id);
-			if (const auto stream = _photoStreamLoader(item.message.id)) {
-				auto parsed = Ui::Telezap::ReadAudioMetadata(*stream, media.mime);
-				if (!parsed.empty()) {
-					_audioMeta.insert_or_assign(item.message.id, std::move(parsed));
-				}
-			}
+			requestAudioMetadata(item.message.id, media.mime);
 		}
 		if (const auto it = _audioMeta.find(item.message.id); it != _audioMeta.end()) {
 			meta = it->second;

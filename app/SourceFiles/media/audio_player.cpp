@@ -89,6 +89,8 @@ AudioPlayer::AudioPlayer() {
 			} else {
 				_errors.fire_copy(u"Unsupported or unreadable audio stream."_q);
 			}
+		} else if (_track) {
+			_updates.fire({});
 		}
 	});
 	connect(&_player, &QMediaPlayer::errorOccurred, this, [=](QMediaPlayer::Error, const QString &text) {
@@ -257,6 +259,14 @@ const std::optional<Track> &AudioPlayer::track() const {
 
 bool AudioPlayer::playing() const {
 	return _track && (_player.playbackState() == QMediaPlayer::PlayingState);
+}
+
+bool AudioPlayer::buffering() const {
+	const auto status = _player.mediaStatus();
+	return _track.has_value()
+		&& (status == QMediaPlayer::BufferingMedia
+			|| status == QMediaPlayer::StalledMedia
+			|| status == QMediaPlayer::LoadingMedia);
 }
 
 double AudioPlayer::progress() const {

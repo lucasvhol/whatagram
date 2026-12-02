@@ -1315,6 +1315,7 @@ void StatusViewer::showAt(int index) {
 	_adjustingVolume = false;
 	_index = index;
 	_image = {};
+	_videoFrame = QVideoFrame();
 	_ready = _failed = _loading = _held = false;
 	_downloadProgress = 0.;
 	_reply->setText(QString());
@@ -1459,12 +1460,9 @@ void StatusViewer::load() {
 		_player->setVideoSink(sink);
 		connect(sink, &QVideoSink::videoFrameChanged, this, [=](const QVideoFrame &frame) {
 			if (_generation == generation && !_closing && frame.isValid()) {
-				auto image = frame.toImage();
-				if (!image.isNull()) {
-					_image = std::move(image);
-					ready();
-					update();
-				}
+				_videoFrame = frame;
+				ready();
+				update(contentRect());
 			}
 		});
 	} else {
@@ -1712,7 +1710,10 @@ void StatusViewer::paintEvent(QPaintEvent *) {
 	p.fillRect(content, item.kind == Bridge::Kind::Text
 		? (item.statusBackground ? QColor::fromRgba(item.statusBackground) : TextBackground(item.id))
 		: st::mediaviewVideoBg->c);
-	if (!_image.isNull()) {
+	if (_videoFrame.isValid()) {
+		const auto size = _videoFrame.size().scaled(content.size(), Qt::KeepAspectRatio);
+		_videoFrame.paint(&p, QRectF(content.center() - QPoint(size.width() / 2, size.height() / 2), size), {});
+	} else if (!_image.isNull()) {
 		const auto size = _image.size().scaled(content.size(), Qt::KeepAspectRatio);
 		p.drawImage(QRect(content.center() - QPoint(size.width() / 2, size.height() / 2), size), _image);
 	}

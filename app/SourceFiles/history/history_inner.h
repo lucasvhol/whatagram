@@ -369,14 +369,16 @@ private:
 	// Animated stickers on screen (WebP and Lottie), by message id; ones
 	// not painted for a while stop and are dropped.
 	struct StickerSlot {
-		std::unique_ptr<Ui::Telezap::StickerPlayer> player;
+		std::shared_ptr<Ui::Telezap::StickerPlayer> player;
 		int64_t painted = 0;
 		QRect rect;
 	};
 	mutable std::map<QString, StickerSlot> _stickerPlayers;
 	mutable std::set<QString> _staticStickers; // tried: one frame only
+	mutable std::set<QString> _stickerPending;
 	QTimer _stickerTimer;
 	void stickerTick();
+	void requestStickerPlayer(const QString &id, QRect rect) const;
 	// Paints a sticker's animation frame into `rect`; false if it has none.
 	bool paintStickerFrame(QPainter &p, const Item &item, QRect rect) const;
 	rpl::event_stream<int> _autoScrollRequests;
@@ -405,6 +407,7 @@ private:
 	mutable std::set<QString> _decodingPreviews;
 	mutable std::map<QString, Ui::Telezap::AudioMetadata> _audioMeta;
 	mutable std::set<QString> _audioMetaChecked;
+	void requestAudioMetadata(const QString &id, const QString &mime) const;
 	QString _playingId;
 	double _playProgress = 0.;
 	bool _playing = false;

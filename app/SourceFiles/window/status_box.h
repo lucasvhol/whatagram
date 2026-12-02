@@ -8,6 +8,7 @@
 #include <QtCore/QCache>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtMultimedia/QVideoFrame>
 #include <map>
 
 class QAudioOutput;
@@ -148,6 +149,7 @@ private:
 	int _generation = 0;
 	int _viewerCount = 0;
 	QImage _image;
+	QVideoFrame _videoFrame;
 	QTimer _timer;
 	QTimer _tick;
 	int _remaining = 0;

@@ -54,17 +54,22 @@ private:
 // effect costs a render pass per frame).
 class Fader final : public QObject {
 public:
-	Fader(not_null<QWidget*> widget, bool show)
+	Fader(not_null<QWidget*> widget, bool show, double fromOpacity)
 	: QObject(widget.get())
 	, _widget(widget.get())
 	, _effect(new QGraphicsOpacityEffect(widget.get())) {
-		_effect->setOpacity(show ? 0. : 1.);
+		const auto toOpacity = show ? 1. : 0.;
+		const auto startOpacity = std::clamp(fromOpacity, 0., 1.);
+		_effect->setOpacity(startOpacity);
 		widget->setGraphicsEffect(_effect);
+		const auto baseDuration = show ? kShowDuration : kHideDuration;
+		const auto span = std::abs(toOpacity - startOpacity);
+		const auto duration = std::max(1, int(std::lround(baseDuration * span)));
 		_animation.start(
 			[=] { step(show); },
-			show ? 0. : 1.,
-			show ? 1. : 0.,
-			show ? kShowDuration : kHideDuration,
+			startOpacity,
+			toOpacity,
+			duration,
 			show ? anim::easeOutCirc : anim::linear);
 	}
 
@@ -111,7 +116,7 @@ void FadeInLayer(not_null<QWidget*> layer) {
 	if (anim::Disabled()) {
 		return;
 	}
-	new Fader(layer, true);
+	new Fader(layer, true, 0.);
 }
 
 void FadeOutLayer(not_null<QWidget*> layer) {
@@ -126,13 +131,17 @@ void FadeOutLayer(not_null<QWidget*> layer) {
 		layer->deleteLater();
 		return;
 	}
+	auto currentOpacity = 1.;
+	if (const auto existing = qobject_cast<QGraphicsOpacityEffect*>(layer->graphicsEffect())) {
+		currentOpacity = existing->opacity();
+	}
 	// A fade-in still running would fight over the effect.
 	for (const auto child : layer->children()) {
 		if (const auto fader = dynamic_cast<Fader*>(child)) {
 			delete fader;
 		}
 	}
-	new Fader(layer, false);
+	new Fader(layer, false, currentOpacity);
 }
 
 } // namespace Ui::Telezap

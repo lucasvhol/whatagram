@@ -155,7 +155,9 @@ void PlayerBar::paintEvent(QPaintEvent *e) {
 		textLeft += artSize + 8;
 	}
 	const auto primaryTitle = !track->trackTitle.isEmpty() ? track->trackTitle : track->title;
-	const auto time = FormatTime(_player->positionMs()) + u" / "_q + FormatTime(_player->durationMs());
+	const auto time = _player->buffering()
+		? u"Buffering\u2026"_q
+		: (FormatTime(_player->positionMs()) + u" / "_q + FormatTime(_player->durationMs()));
 	const auto timeW = st::normalFont->width(time) + 10;
 	const auto textAvail = std::max(title.right() + 1 - textLeft - timeW, 0);
 	const auto top = (title.height() - st::semiboldFont->height - st::normalFont->height) / 2;

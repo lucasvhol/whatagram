@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "media/waveform.h"
 
+#include <QtCore/QCache>
 #include <QtCore/QIODevice>
-#include <QtCore/QHash>
 #include <QtCore/QSet>
 #include <QtMultimedia/QAudioDecoder>
 
@@ -12,7 +12,10 @@
 namespace Media::Waveform {
 namespace {
 
-QHash<QString, QByteArray> Cache;
+constexpr auto kMaxCachedWaveforms = 512;
+constexpr auto kMaxFailedWaveforms = 256;
+
+QCache<QString, QByteArray> Cache(kMaxCachedWaveforms);
 QSet<QString> Failed;
 QSet<QString> Running;
 
@@ -95,8 +98,11 @@ private:
 		_decoder.stop();
 		Running.remove(_key);
 		if (ok && !_levels.empty()) {
-			Cache.insert(_key, Normalize(_levels));
+			Cache.insert(_key, new QByteArray(Normalize(_levels)));
 		} else {
+			if (Failed.size() >= kMaxFailedWaveforms) {
+				Failed.clear();
+			}
 			Failed.insert(_key);
 		}
 		if (_ready) {
@@ -122,8 +128,8 @@ QByteArray Get(
 		std::function<void()> ready) {
 	if (!sent.isEmpty()) {
 		return sent;
-	} else if (const auto i = Cache.constFind(key); i != Cache.cend()) {
-		return *i;
+	} else if (const auto cached = Cache.object(key)) {
+		return *cached;
 	} else if (Failed.contains(key) || Running.contains(key) || !load) {
 		return {};
 	}
