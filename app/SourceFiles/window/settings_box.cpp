@@ -213,7 +213,20 @@ bool CleanOldMedia() { return Flag(u"data/clean_old"_q, false); }
 bool PrivateGroupReads() { return Flag(u"privacy/private_group_reads"_q, false); }
 bool ModernLook() { return Flag(u"appearance/modern"_q, false); }
 bool NativeWindowFrame() { return Flag(u"advanced/native_window_frame"_q, false); }
-bool StatusTabShown() { return Flag(u"dialogs/status_tab"_q, true); }
+bool CategoryBarShown() { return Flag(u"dialogs/category_bar"_q, true); }
+bool CategoryUnreadShown() { return Flag(u"dialogs/category_unread"_q, true); }
+bool CategoryPersonalShown() { return Flag(u"dialogs/category_personal"_q, true); }
+bool CategoryGroupsShown() { return Flag(u"dialogs/category_groups"_q, true); }
+bool StatusTabShown() {
+	auto s = Settings();
+	if (!s.contains(u"dialogs/category_status"_q) && s.contains(u"dialogs/status_tab"_q)) {
+		const auto migrated = s.value(u"dialogs/status_tab"_q, true).toBool();
+		s.setValue(u"dialogs/category_status"_q, migrated);
+		return migrated;
+	}
+	return s.value(u"dialogs/category_status"_q, true).toBool();
+}
+bool AutoSidebarResize() { return Flag(u"dialogs/auto_sidebar_resize"_q, true); }
 bool StickerSounds() { return Flag(u"stickers/sounds"_q, true); }
 bool MainMenuItemShown(const QString &key) { return Flag(u"menu/show_"_q + key, true); }
 bool NotificationsPaused() {
@@ -1455,6 +1468,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				{ u"Privacy and Security"_q, u"Privacy"_q, u"ghost mode screen privacy read receipts blocked last seen online"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
 				{ u"Ghost Mode & Screen Privacy"_q, u"Privacy"_q, u"ghost mode hide online read receipts blur screen privacy"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
 				{ u"Chat Settings"_q, u"Chats"_q, u"theme background modern look format as you type deleted messages archive"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
+				{ u"Chat List & Categories"_q, u"Chats"_q, u"category bar unread personal groups status sidebar auto resize"_q, &st::menuIconStatus, [=] { showPage(Page::Chats, true); } },
 				{ u"Themes & Wallpapers"_q, u"Chats"_q, u"forest ocean day dusk night theme wallpaper background"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
 				{ u"Data and Storage"_q, u"Storage"_q, u"auto download cache media storage download folder path"_q, &st::menuIconDownload, [=] { showPage(Page::Data, true); } },
 				{ u"Speakers and Camera"_q, u"Audio & Video"_q, u"microphone audio input output speaker video webcam call device"_q, &st::menuIconVideoCall, [=] { showPage(Page::SpeakersAndCamera, true); } },
@@ -1748,10 +1762,31 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			SetBool(u"stickers/sounds"_q, on);
 		});
 		raw->addDivider();
-		raw->addHeader(u"Chat list"_q);
-		raw->addToggle(&st::menuIconStatus, u"Show Status tab"_q, [] { return StatusTabShown(); }, [](bool on) {
-			SetBool(u"dialogs/status_tab"_q, on);
+		raw->addHeader(u"Chat list & categories"_q);
+		raw->addToggle(&st::menuIconChatBubble, u"Show category bar"_q, [] { return CategoryBarShown(); }, [=](bool on) {
+			SetBool(u"dialogs/category_bar"_q, on);
+			rebuild();
 		});
+		if (CategoryBarShown()) {
+			raw->addToggle(&st::menuIconNotifications, u"Unread"_q, [] { return CategoryUnreadShown(); }, [](bool on) {
+				SetBool(u"dialogs/category_unread"_q, on);
+			});
+			raw->addToggle(&st::menuIconProfile, u"Personal"_q, [] { return CategoryPersonalShown(); }, [](bool on) {
+				SetBool(u"dialogs/category_personal"_q, on);
+			});
+			raw->addToggle(&st::menuIconGroups, u"Groups"_q, [] { return CategoryGroupsShown(); }, [](bool on) {
+				SetBool(u"dialogs/category_groups"_q, on);
+			});
+			raw->addToggle(&st::menuIconStatus, u"Status"_q, [] { return StatusTabShown(); }, [](bool on) {
+				SetBool(u"dialogs/category_status"_q, on);
+			});
+			raw->addToggle(&st::menuIconShowInChat, u"Auto-resize sidebar for categories"_q, [] { return AutoSidebarResize(); }, [](bool on) {
+				SetBool(u"dialogs/auto_sidebar_resize"_q, on);
+			});
+			raw->addDescription(u"All chats always stays visible when the category bar is shown."_q);
+		} else {
+			raw->addDescription(u"Category tabs are hidden; All chats is shown."_q);
+		}
 		raw->addDivider();
 		raw->addHeader(u"Main menu shortcuts"_q);
 		raw->addDescription(u"Choose which shortcuts appear in the main menu."_q);

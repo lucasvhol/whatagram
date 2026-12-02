@@ -390,27 +390,32 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 
 	_dialogs = _dialogsScroll->setOwnedWidget(
 		object_ptr<Dialogs::List>(_dialogsScroll.data(), core));
-	_filterTabs->setStatusTab(StatusTabShown());
-	_statusList = Ui::CreateChild<StatusList>(this, core);
-	_statusList->hide();
-	const auto refreshStatusDot = [=] { _filterTabs->setStatusUnseen(HasUnseenStatuses(_core)); };
-	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &changed) {
-		if (changed.chat == u"status@broadcast"_q) {
-			refreshStatusDot();
+	const auto applyCategories = [=] {
+		_filterTabs->setCategories({
+			.unread = CategoryUnreadShown(),
+			.personal = CategoryPersonalShown(),
+			.groups = CategoryGroupsShown(),
+			.status = StatusTabShown(),
+		});
+		if (!CategoryBarShown() && _filterTabs->active() != Dialogs::Filter::All) {
+			_filterTabs->setActive(Dialogs::Filter::All);
 		}
-	}, lifetime());
-	_core->chatsChanged() | rpl::on_next(refreshStatusDot, lifetime());
-	_core->statusSeenChanged() | rpl::on_next(refreshStatusDot, lifetime());
+	};
+	applyCategories();
+	_statusList = _statusScroll->setOwnedWidget(
+		object_ptr<StatusList>(_statusScroll.data(), this, core));
+	_statusList->show();
+	_statusScroll->hide();
+	const auto refreshStatusDot = [=] { _filterTabs->setStatusUnseen(HasUnseenStatuses(_core)); };
+	_core->statusesChanged() | rpl::on_next(refreshStatusDot, lifetime());
 	refreshStatusDot();
 	Window::SettingsChanges() | rpl::on_next([=] {
-		_filterTabs->setStatusTab(StatusTabShown());
+		applyCategories();
 		updateGeometries();
 	}, lifetime());
 	_filterTabs->changes() | rpl::on_next([=](Dialogs::Filter filter) {
 		const auto status = (filter == Dialogs::Filter::Status);
-		if (status) {
-			_statusList->refresh();
-		} else {
+		if (!status) {
 			_dialogs->setFilter(filter);
 			_dialogsScroll->scrollToY(0);
 		}
@@ -867,15 +872,24 @@ void MainWindow::openChatAt(const QString &chat, const QString &messageId) {
 }
 
 int MainWindow::dialogsWidth() const {
-	const auto automatic = std::clamp(width() / 3, st::dialogsMinWidth, st::dialogsWidth);
+	// The chat keeps room for itself.
+	const auto most = std::max(width() - st::dialogsChatMinWidth, st::dialogsMinWidth);
+	const auto categoryMin = (CategoryBarShown() && AutoSidebarResize() && _filterTabs)
+		? _filterTabs->requiredWidth()
+		: 0;
+	const auto automatic = std::clamp(
+		std::max(width() / 3, categoryMin),
+		st::dialogsMinWidth,
+		std::min(std::max(st::dialogsWidth, categoryMin), most));
 	if (_dialogsWidthWanted <= 0) {
 		return automatic;
 	} else if (_dialogsWidthWanted <= st::dialogsNarrowWidth) {
 		return st::dialogsNarrowWidth;
 	}
-	// The chat keeps room for itself.
-	const auto most = std::max(width() - st::dialogsChatMinWidth, st::dialogsMinWidth);
-	return std::clamp(_dialogsWidthWanted, st::dialogsMinWidth, most);
+	const auto wanted = AutoSidebarResize()
+		? std::max(_dialogsWidthWanted, categoryMin)
+		: _dialogsWidthWanted;
+	return std::clamp(wanted, st::dialogsMinWidth, most);
 }
 
 bool MainWindow::narrowDialogs() const {
@@ -2011,14 +2025,14 @@ void MainWindow::updateGeometries() {
 	}
 	const auto narrow = narrowDialogs();
 	_dialogs->setNarrow(narrow);
-	const auto tabs = _mainShown && !_dialogs->archiveMode() && !narrow;
+	const auto tabs = _mainShown && !_dialogs->archiveMode() && !narrow && CategoryBarShown();
 	_filterTabs->setVisible(tabs);
 	_filterTabs->setGeometry(0, st::dialogsHeaderHeight, dialogsWidth, st::dialogsFiltersHeight);
 	const auto listTop = st::dialogsHeaderHeight + (tabs ? st::dialogsFiltersHeight : 0);
 	const auto contentHeight = narrow ? listHeight : height();
 	const auto listWidth = dialogsWidth;
 	_dialogsScroll->setGeometry(0, listTop, listWidth, std::max(0, listHeight - listTop));
-	_statusList->setGeometry(_dialogsScroll->geometry());
+	_statusScroll->setGeometry(_dialogsScroll->geometry());
 	_dialogs->setMinHeight(_dialogsScroll->height());
 	_dialogs->resizeToWidth(listWidth);
 	_searchScroll->setGeometry(_dialogsScroll->geometry());

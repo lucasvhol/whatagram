@@ -12,19 +12,25 @@ namespace Dialogs {
 FilterTabs::FilterTabs(QWidget *parent)
 : RpWidget(parent) {
 	setMouseTracking(true);
-	setStatusTab(false);
+	setCategories({});
 }
 
-void FilterTabs::setStatusTab(bool shown) {
+void FilterTabs::setCategories(CategoryOptions options) {
 	_tabs.clear();
 	auto left = st::dialogsFilterSkip;
 	auto list = std::vector<std::pair<Filter, QString>>{
 		{ Filter::All, u"All chats"_q },
-		{ Filter::Unread, u"Unread"_q },
-		{ Filter::Personal, u"Personal"_q },
-		{ Filter::Groups, u"Groups"_q },
 	};
-	if (shown) {
+	if (options.unread) {
+		list.push_back({ Filter::Unread, u"Unread"_q });
+	}
+	if (options.personal) {
+		list.push_back({ Filter::Personal, u"Personal"_q });
+	}
+	if (options.groups) {
+		list.push_back({ Filter::Groups, u"Groups"_q });
+	}
+	if (options.status) {
 		list.push_back({ Filter::Status, u"Status"_q });
 	}
 	for (const auto &[filter, text] : list) {
@@ -32,14 +38,28 @@ void FilterTabs::setStatusTab(bool shown) {
 		_tabs.push_back({ filter, text, left, w });
 		left += w;
 	}
-	if (!shown && _active == Filter::Status) {
+	const auto activeVisible = ranges::any_of(_tabs, [&](const Tab &tab) {
+		return tab.filter == _active;
+	});
+	if (!activeVisible) {
 		setActive(Filter::All);
 	}
-	_hover.clear();
+	_hover.reset();
 	_ripple.reset();
 	_pressed = -1;
 	_scrollOffset = std::clamp(_scrollOffset, 0, maxScroll());
 	update();
+}
+
+void FilterTabs::setStatusTab(bool shown) {
+	setCategories({ .status = shown });
+}
+
+int FilterTabs::requiredWidth() const {
+	if (_tabs.empty()) {
+		return 0;
+	}
+	return _tabs.back().left + _tabs.back().width + st::dialogsFilterSkip;
 }
 
 void FilterTabs::setStatusUnseen(bool unseen) {

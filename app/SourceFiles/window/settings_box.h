@@ -112,8 +112,13 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 // zapfastX's Modern look: flat rounder bubbles, the chat in a card.
 [[nodiscard]] bool ModernLook();
 [[nodiscard]] bool NativeWindowFrame();
-// The Status tab over the chat list (shown unless turned off).
+// Chat list & categories (All chats is permanent fallback when bar is shown).
+[[nodiscard]] bool CategoryBarShown();
+[[nodiscard]] bool CategoryUnreadShown();
+[[nodiscard]] bool CategoryPersonalShown();
+[[nodiscard]] bool CategoryGroupsShown();
 [[nodiscard]] bool StatusTabShown();
+[[nodiscard]] bool AutoSidebarResize();
 // Stickers with sound show their speaker and can play (on by default).
 [[nodiscard]] bool StickerSounds();
 // Whether a main menu entry is shown (each can be turned off).

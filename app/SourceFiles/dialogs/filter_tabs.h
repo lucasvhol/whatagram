@@ -20,12 +20,21 @@ enum class Filter {
 
 class FilterTabs final : public Ui::RpWidget {
 public:
+	struct CategoryOptions {
+		bool unread = true;
+		bool personal = true;
+		bool groups = true;
+		bool status = true;
+	};
+
 	explicit FilterTabs(QWidget *parent);
 
 	void setActive(Filter filter);
 	void setStatusUnseen(bool unseen);
+	void setCategories(CategoryOptions options);
 	// The Status tab is optional (Settings > Chat Settings).
 	void setStatusTab(bool shown);
+	[[nodiscard]] int requiredWidth() const;
 	[[nodiscard]] Filter active() const;
 	[[nodiscard]] rpl::producer<Filter> changes() const;
 
