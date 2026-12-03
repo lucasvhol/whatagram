@@ -9,6 +9,8 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/elastic_scroll.h"
+#include "ui/widgets/fields/input_field.h"
+#include "window/background.h"
 #include "window/settings_box.h"
 #include "window/sound.h"
 #include "window/theme.h"
@@ -20,17 +22,22 @@
 #include <QtCore/QSettings>
 #include <QtGui/QIcon>
 #include <QtGui/QPainterPath>
+#include <QtGui/QtEvents>
+
+#include <algorithm>
+#include <array>
 
 namespace Intro {
 namespace {
 
 constexpr auto kOnboardingCompletedKey = "onboarding/completed";
 constexpr auto kOnboardingStepKey = "onboarding/step";
-constexpr auto kPrefsMaxWidth = 480;
+constexpr auto kPrefsMaxWidth = 500;
 constexpr auto kPrefsWideMaxWidth = 820;
 constexpr auto kPrefsWideBreakpoint = 860;
-constexpr auto kPrefsHeaderHeight = 80;
+constexpr auto kPrefsHeaderHeight = 88;
 constexpr auto kFooterBarHeight = 66;
+constexpr auto kQrExpirySecs = 60;
 
 QSettings OnboardingSettings() {
 	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
@@ -43,6 +50,123 @@ void SetIniBool(const QString &key, bool value) {
 }
 
 } // namespace
+
+class WallpaperPatternCards final : public Ui::RpWidget {
+public:
+	explicit WallpaperPatternCards(QWidget *parent)
+	: RpWidget(parent) {
+		setMouseTracking(true);
+		style::PaletteChanged() | rpl::on_next([=] {
+			update();
+		}, lifetime());
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		Q_UNUSED(newWidth);
+		return 102;
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		Q_UNUSED(e);
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto current = Window::Background::CurrentPattern();
+		const auto bgMode = Window::Background::CurrentMode();
+		p.setFont(st::normalFont);
+		for (int i = 0; i != 4; ++i) {
+			const auto r = cardRect(i);
+			const auto mode = modeAt(i);
+			const auto selected = (current == mode);
+			const auto over = (_over == i);
+			const auto preview = r.adjusted(4, 4, -4, -26);
+			auto clip = QPainterPath();
+			clip.addRoundedRect(preview, 8, 8);
+			p.save();
+			p.setClipPath(clip);
+			Window::Background::PaintPatternPreview(p, preview, bgMode, mode);
+			p.restore();
+
+			p.setPen(QPen(
+				selected ? st::windowBgActive : (over ? st::windowActiveTextFg : st::menuSeparatorFg),
+				selected ? 2. : 1.));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(preview, 8, 8);
+
+			p.setPen(selected ? st::windowActiveTextFg : st::windowFg);
+			p.drawText(
+				QRect(r.x(), preview.bottom() + 4, r.width(), 20),
+				Qt::AlignCenter,
+				labelAt(i));
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto hit = indexAt(e->pos());
+		if (_over != hit) {
+			_over = hit;
+			setCursor(_over >= 0 ? style::cur_pointer : style::cur_default);
+			update();
+		}
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		Q_UNUSED(e);
+		if (_over >= 0) {
+			_over = -1;
+			setCursor(style::cur_default);
+			update();
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		const auto hit = indexAt(e->pos());
+		if (hit >= 0) {
+			Window::Background::SetPattern(modeAt(hit));
+			Window::NotifySettingsChanged();
+			update();
+		}
+	}
+
+private:
+	[[nodiscard]] static Window::Background::PatternMode modeAt(int index) {
+		switch (index) {
+		case 0: return Window::Background::PatternMode::FollowTheme;
+		case 1: return Window::Background::PatternMode::None;
+		case 2: return Window::Background::PatternMode::ForestDoodles;
+		default: return Window::Background::PatternMode::OceanDoodles;
+		}
+	}
+
+	[[nodiscard]] static QString labelAt(int index) {
+		switch (index) {
+		case 0: return u"Follow Theme"_q;
+		case 1: return u"None"_q;
+		case 2: return u"Forest"_q;
+		default: return u"Ocean"_q;
+		}
+	}
+
+	[[nodiscard]] QRect cardRect(int index) const {
+		constexpr auto kGap = 10;
+		const auto w = std::max((width() - 3 * kGap) / 4, 48);
+		return QRect(index * (w + kGap), 0, w, height());
+	}
+
+	[[nodiscard]] int indexAt(QPoint pos) const {
+		for (int i = 0; i != 4; ++i) {
+			if (cardRect(i).contains(pos)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	int _over = -1;
+};
 
 bool OnboardingCompleted() {
 	return OnboardingSettings().value(QLatin1String(kOnboardingCompletedKey), false).toBool();
@@ -69,18 +193,40 @@ void SetSavedOnboardingStage(Stage stage) {
 Widget::Widget(QWidget *parent)
 : RpWidget(parent)
 , _spinner([=] { update(); }, st::introSpinner)
+, _countryCode(this, st::dialogsSearchField, rpl::single(u"+1"_q))
+, _phoneNumber(this, st::dialogsSearchField, rpl::single(u"Phone number"_q))
 , _primaryButton(this, rpl::single(u"Start Messaging"_q), st::defaultActiveButton)
 , _backButton(this, rpl::single(u"Back"_q), st::defaultBoxButton)
 , _skipLink(this, u"Skip"_q, st::defaultLinkButton)
 , _prefsScroll(this, st::defaultScrollArea) {
 	setMouseTracking(true);
+	_countryCode->setText(u"+"_q);
+
+	_qrExpiryTimer.setInterval(1000);
+	connect(&_qrExpiryTimer, &QTimer::timeout, this, [=] {
+		if (_stage == Stage::Auth && !_qr.isNull() && !_phoneEntryMode && _pairCode.isEmpty()) {
+			if (_qrRemainingSecs > 0) {
+				--_qrRemainingSecs;
+				update();
+			} else {
+				_qrExpiryTimer.stop();
+				update();
+			}
+		} else {
+			_qrExpiryTimer.stop();
+		}
+	});
 
 	_syncAdvanceTimer.setSingleShot(true);
 	connect(&_syncAdvanceTimer, &QTimer::timeout, this, [=] {
 		if (_stage == Stage::Sync && _syncPercent >= 100 && _authError.isEmpty()) {
-			setStage(Stage::Preferences);
+			setStage(Stage::MakeItYours);
 		}
 	});
+
+	_phoneNumber->submits() | rpl::on_next([=](Qt::KeyboardModifiers) {
+		submitInlinePhone();
+	}, lifetime());
 
 	buildPreferencesScroll();
 
@@ -90,7 +236,9 @@ Widget::Widget(QWidget *parent)
 			setStage(Stage::Auth);
 			break;
 		case Stage::Auth:
-			if (!_authError.isEmpty()) {
+			if (_phoneEntryMode) {
+				submitInlinePhone();
+			} else if (!_authError.isEmpty()) {
 				_authError.clear();
 				_status = u"Reconnecting..."_q;
 				_retryClicks.fire({});
@@ -104,12 +252,20 @@ Widget::Widget(QWidget *parent)
 				_authError.clear();
 				_retryClicks.fire({});
 			}
-			setStage(Stage::Preferences);
+			setStage(Stage::MakeItYours);
 			break;
-		case Stage::Preferences:
+		case Stage::MakeItYours:
+			setStage(Stage::ChatYourWay);
+			break;
+		case Stage::ChatYourWay:
+			setStage(Stage::StayConnected);
+			break;
+		case Stage::StayConnected:
+			Window::StopSoundPreview();
 			setStage(Stage::Complete);
 			break;
 		case Stage::Complete:
+			Window::StopSoundPreview();
 			SetOnboardingCompleted(true);
 			_completed.fire({});
 			break;
@@ -118,18 +274,24 @@ Widget::Widget(QWidget *parent)
 
 	_backButton->setClickedCallback([=] {
 		_syncAdvanceTimer.stop();
+		Window::StopSoundPreview();
 		if (_stage == Stage::Auth) {
 			setStage(Stage::Welcome);
-		} else if (_stage == Stage::Preferences) {
+		} else if (_stage == Stage::MakeItYours) {
 			setStage(Stage::Sync);
+		} else if (_stage == Stage::ChatYourWay) {
+			setStage(Stage::MakeItYours);
+		} else if (_stage == Stage::StayConnected) {
+			setStage(Stage::ChatYourWay);
 		} else if (_stage == Stage::Complete) {
-			setStage(Stage::Preferences);
+			setStage(Stage::StayConnected);
 		}
 	});
 
 	_skipLink->setClickedCallback([=] {
 		_syncAdvanceTimer.stop();
-		if (_stage == Stage::Sync || _stage == Stage::Preferences) {
+		Window::StopSoundPreview();
+		if (_stage == Stage::Sync || isPersonalizationStage()) {
 			SetOnboardingCompleted(true);
 			_completed.fire({});
 		}
@@ -139,37 +301,45 @@ Widget::Widget(QWidget *parent)
 	syncSpinner();
 }
 
+Widget::~Widget() {
+	Window::StopSoundPreview();
+}
+
+bool Widget::isPersonalizationStage() const {
+	return _stage == Stage::MakeItYours
+		|| _stage == Stage::ChatYourWay
+		|| _stage == Stage::StayConnected;
+}
+
 void Widget::buildPreferencesScroll() {
 	auto inner = object_ptr<Ui::RpWidget>(_prefsScroll.data());
 	_prefsInner = inner.data();
 
+	// Step 1: Make it yours (Theme + Wallpaper Pattern).
 	_themeCards = Ui::CreateChild<Window::Theme::ThemeFamilyCards>(_prefsInner);
+	_patternCards = Ui::CreateChild<WallpaperPatternCards>(_prefsInner);
+
+	// Step 2: Chat your way (Layout + Category Bar + Enter).
 	_layoutCards = Ui::CreateChild<Ui::Telezap::MessageLayoutCards>(
 		_prefsInner,
 		[] { return Window::MessagesOnLeft(); },
 		[](bool allLeft) { SetIniBool(u"chats/all_left"_q, allLeft); },
 		Window::SettingsChanges());
+	_categoryBar = Ui::CreateChild<Ui::Checkbox>(
+		_prefsInner,
+		u"Show chat category tabs (Unread, Personal, Groups, Status)"_q,
+		Window::CategoryBarShown(),
+		st::defaultCheckbox);
+	_sendWithEnter = Ui::CreateChild<Ui::Checkbox>(
+		_prefsInner,
+		u"Send messages with Enter"_q,
+		Window::SendWithEnter(),
+		st::defaultCheckbox);
 
-	_packGroup = std::make_shared<Ui::RadiobuttonGroup>(int(Window::CurrentSoundPack()));
-	_packTg = Ui::CreateChild<Ui::Radiobutton>(_prefsInner, _packGroup, int(Window::SoundPack::Telegram), u"Telegram"_q);
-	_packDay = Ui::CreateChild<Ui::Radiobutton>(_prefsInner, _packGroup, int(Window::SoundPack::WhatagramDay), u"Whatagram Day"_q);
-	_packNight = Ui::CreateChild<Ui::Radiobutton>(_prefsInner, _packGroup, int(Window::SoundPack::WhatagramNight), u"Whatagram Night"_q);
-
-	const std::array<Window::SoundPack, 3> packs = {
-		Window::SoundPack::Telegram,
-		Window::SoundPack::WhatagramDay,
-		Window::SoundPack::WhatagramNight,
-	};
-	for (const auto pack : packs) {
-		auto btn = Ui::CreateChild<Ui::IconButton>(_prefsInner, st::historyTopBarMore);
-		btn->setIconOverride(&st::menuIconSoundOn, &st::menuIconSoundOn);
-		btn->setToolTip(u"Preview sound"_q);
-		btn->setClickedCallback([pack] {
-			Window::PlaySound(Window::PackSoundChoice(pack, Window::SoundCategory::IncomingMessage), true);
-		});
-		_packPreviews.push_back(btn);
-	}
-
+	// Step 3: Stay connected (SoundPackSelector + Alerts).
+	_soundSelector = Ui::CreateChild<Window::SoundPackSelector>(_prefsInner, false, [=] {
+		update();
+	});
 	_desktopNotify = Ui::CreateChild<Ui::Checkbox>(
 		_prefsInner,
 		u"Desktop notifications"_q,
@@ -181,19 +351,19 @@ void Widget::buildPreferencesScroll() {
 		Window::NotificationSound(),
 		st::defaultCheckbox);
 
-	_packGroup->setChangedCallback([](int val) {
-		Window::SetCurrentSoundPack(Window::SoundPack(val));
-		Window::NotifySettingsChanged();
-	});
+	_categoryBar->checkedChanges() | rpl::on_next([](bool on) {
+		SetIniBool(u"dialogs/category_bar"_q, on);
+	}, lifetime());
+	_sendWithEnter->checkedChanges() | rpl::on_next([](bool on) {
+		SetIniBool(u"chats/send_enter"_q, on);
+	}, lifetime());
 	_desktopNotify->checkedChanges() | rpl::on_next([](bool on) {
 		SetIniBool(u"notifications/desktop"_q, on);
 	}, lifetime());
 	_soundNotify->checkedChanges() | rpl::on_next([=](bool on) {
 		SetIniBool(u"notifications/sound"_q, on);
-		for (const auto &btn : _packPreviews) {
-			if (btn) {
-				btn->setVisible(on);
-			}
+		if (!on) {
+			Window::StopSoundPreview();
 		}
 	}, lifetime());
 
@@ -205,17 +375,27 @@ void Widget::buildPreferencesScroll() {
 			p.setPen(st::windowActiveTextFg);
 			p.drawText(x, y + st::semiboldFont->ascent, text);
 		};
-		if (_themeCards) {
-			drawHeader(_themeCards->x(), _themeCards->y() - 24, u"Theme"_q);
-		}
-		if (_layoutCards) {
-			drawHeader(_layoutCards->x(), _layoutCards->y() - 24, u"Message layout"_q);
-		}
-		if (_packTg) {
-			drawHeader(_packTg->x(), _packTg->y() - 24, u"Sound pack"_q);
-		}
-		if (_desktopNotify) {
-			drawHeader(_desktopNotify->x(), _desktopNotify->y() - 24, u"Notifications"_q);
+		if (_stage == Stage::MakeItYours) {
+			if (_themeCards && _themeCards->isVisible()) {
+				drawHeader(_themeCards->x(), _themeCards->y() - 24, u"Theme"_q);
+			}
+			if (_patternCards && _patternCards->isVisible()) {
+				drawHeader(_patternCards->x(), _patternCards->y() - 24, u"Wallpaper pattern"_q);
+			}
+		} else if (_stage == Stage::ChatYourWay) {
+			if (_layoutCards && _layoutCards->isVisible()) {
+				drawHeader(_layoutCards->x(), _layoutCards->y() - 24, u"Message layout"_q);
+			}
+			if (_categoryBar && _categoryBar->isVisible()) {
+				drawHeader(_categoryBar->x(), _categoryBar->y() - 24, u"Chat list & sending"_q);
+			}
+		} else if (_stage == Stage::StayConnected) {
+			if (_soundSelector && _soundSelector->isVisible()) {
+				drawHeader(_soundSelector->x(), _soundSelector->y() - 24, u"Sound pack"_q);
+			}
+			if (_desktopNotify && _desktopNotify->isVisible()) {
+				drawHeader(_desktopNotify->x(), _desktopNotify->y() - 24, u"Notifications"_q);
+			}
 		}
 	}, _prefsInner->lifetime());
 
@@ -227,12 +407,15 @@ void Widget::setStage(Stage stage) {
 	if (_stage == stage) {
 		return;
 	}
+	if (_stage == Stage::StayConnected) {
+		Window::StopSoundPreview();
+	}
 	_syncAdvanceTimer.stop();
 	_stage = stage;
 	if (!OnboardingCompleted()) {
 		SetSavedOnboardingStage(stage);
 	}
-	if (stage == Stage::Preferences) {
+	if (isPersonalizationStage()) {
 		refreshPreferencesUi();
 	}
 	updateControlsVisibility();
@@ -242,40 +425,66 @@ void Widget::setStage(Stage stage) {
 }
 
 void Widget::refreshPreferencesUi() {
-	if (_themeCards) {
-		_themeCards->update();
+	if (_themeCards) _themeCards->update();
+	if (_patternCards) _patternCards->update();
+	if (_layoutCards) _layoutCards->update();
+	if (_categoryBar) {
+		_categoryBar->setChecked(Window::CategoryBarShown(), Ui::Checkbox::NotifyAboutChange::DontNotify);
 	}
-	if (_layoutCards) {
-		_layoutCards->update();
-	}
-	if (_packGroup) {
-		_packGroup->setValue(int(Window::CurrentSoundPack()));
+	if (_sendWithEnter) {
+		_sendWithEnter->setChecked(Window::SendWithEnter(), Ui::Checkbox::NotifyAboutChange::DontNotify);
 	}
 	if (_desktopNotify) {
 		_desktopNotify->setChecked(Window::DesktopNotifications(), Ui::Checkbox::NotifyAboutChange::DontNotify);
 	}
-	const auto soundOn = Window::NotificationSound();
 	if (_soundNotify) {
-		_soundNotify->setChecked(soundOn, Ui::Checkbox::NotifyAboutChange::DontNotify);
+		_soundNotify->setChecked(Window::NotificationSound(), Ui::Checkbox::NotifyAboutChange::DontNotify);
 	}
-	for (const auto &btn : _packPreviews) {
-		if (btn) {
-			btn->setVisible(soundOn);
-		}
+}
+
+void Widget::submitInlinePhone() {
+	const auto cc = _countryCode->getLastText().trimmed();
+	const auto num = _phoneNumber->getLastText().trimmed();
+	if (num.isEmpty()) {
+		setAuthError(u"Enter your phone number to get a pairing code."_q);
+		_phoneNumber->setFocus();
+		return;
 	}
+	auto full = cc.startsWith(u'+') ? (cc + num) : (u"+"_q + cc + num);
+	full.remove(u' ');
+	_authError.clear();
+	_status = u"Requesting pairing code..."_q;
+	_phonePairingSubmits.fire_copy(full);
+	updateControlsVisibility();
+	update();
 }
 
 void Widget::updateControlsVisibility() {
 	const auto isWelcome = (_stage == Stage::Welcome);
 	const auto isAuth = (_stage == Stage::Auth);
 	const auto isSync = (_stage == Stage::Sync);
-	const auto isPrefs = (_stage == Stage::Preferences);
+	const auto isPrefs = isPersonalizationStage();
 	const auto isComplete = (_stage == Stage::Complete);
 
 	_prefsScroll->setVisible(isPrefs);
+	const auto showInlinePhone = isAuth && _phoneEntryMode && _pairCode.isEmpty();
+	_countryCode->setVisible(showInlinePhone);
+	_phoneNumber->setVisible(showInlinePhone);
+
+	if (_themeCards) _themeCards->setVisible(_stage == Stage::MakeItYours);
+	if (_patternCards) _patternCards->setVisible(_stage == Stage::MakeItYours);
+	if (_layoutCards) _layoutCards->setVisible(_stage == Stage::ChatYourWay);
+	if (_categoryBar) _categoryBar->setVisible(_stage == Stage::ChatYourWay);
+	if (_sendWithEnter) _sendWithEnter->setVisible(_stage == Stage::ChatYourWay);
+	if (_soundSelector) _soundSelector->setVisible(_stage == Stage::StayConnected);
+	if (_desktopNotify) _desktopNotify->setVisible(_stage == Stage::StayConnected);
+	if (_soundNotify) _soundNotify->setVisible(_stage == Stage::StayConnected);
 
 	if (isWelcome) {
 		_primaryButton->setText(rpl::single(u"Start Messaging"_q));
+		_primaryButton->show();
+	} else if (isAuth && showInlinePhone) {
+		_primaryButton->setText(rpl::single(u"Get Pairing Code"_q));
 		_primaryButton->show();
 	} else if (isAuth && !_authError.isEmpty()) {
 		_primaryButton->setText(rpl::single(u"Retry Connection"_q));
@@ -294,7 +503,7 @@ void Widget::updateControlsVisibility() {
 			_primaryButton->hide();
 		}
 	} else if (isPrefs) {
-		_primaryButton->setText(rpl::single(u"Continue"_q));
+		_primaryButton->setText(rpl::single((_stage == Stage::StayConnected) ? u"Finish"_q : u"Continue"_q));
 		_primaryButton->show();
 	} else if (isComplete) {
 		_primaryButton->setText(rpl::single(u"Open Whatagram"_q));
@@ -303,7 +512,6 @@ void Widget::updateControlsVisibility() {
 		_primaryButton->hide();
 	}
 
-	// Never show redundant "Skip" once sync is already complete.
 	const auto showSkip = (isSync && _syncPercent < 100) || isPrefs;
 	_skipLink->setText(isSync ? u"Skip setup"_q : u"Skip"_q);
 	_skipLink->setVisible(showSkip);
@@ -322,8 +530,18 @@ void Widget::layoutControls() {
 	} else if (_stage == Stage::Auth) {
 		_backButton->resizeToWidth(92);
 		_backButton->moveToLeft(24, height() - kFooterBarHeight + 16);
-		_primaryButton->resizeToWidth(std::min(220, columnWidth));
-		_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, height() - kFooterBarHeight - 54);
+		if (_phoneEntryMode && _pairCode.isEmpty()) {
+			const auto rowW = std::min(320, width() - 48);
+			const auto rowLeft = (width() - rowW) / 2;
+			const auto top = std::max(st::introQrTop, (height() - 460) / 2) + 46;
+			_countryCode->setGeometry(rowLeft, top, 74, 34);
+			_phoneNumber->setGeometry(rowLeft + 84, top, rowW - 84, 34);
+			_primaryButton->resizeToWidth(std::min(220, rowW));
+			_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, top + 52);
+		} else {
+			_primaryButton->resizeToWidth(std::min(220, columnWidth));
+			_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, height() - kFooterBarHeight - 54);
+		}
 	} else if (_stage == Stage::Sync) {
 		const auto centerY = std::max(height() / 2 - 114, 44);
 		_primaryButton->resizeToWidth(std::min(240, columnWidth));
@@ -332,156 +550,121 @@ void Widget::layoutControls() {
 			? (centerY + 202)
 			: (_primaryButton->y() + _primaryButton->height() + 14);
 		_skipLink->moveToLeft((width() - _skipLink->width()) / 2, skipTop);
-	} else if (_stage == Stage::Preferences) {
+	} else if (isPersonalizationStage()) {
 		const auto scrollTop = kPrefsHeaderHeight;
 		const auto scrollH = std::max(height() - scrollTop - kFooterBarHeight, 120);
 		_prefsScroll->setGeometry(0, scrollTop, width(), scrollH);
 
 		const auto innerW = std::max(width() - 12, 320);
-		const auto wide = (innerW >= kPrefsWideBreakpoint);
-		const auto compactV = (scrollH < 520);
-		const auto containerW = wide
-			? std::min(kPrefsWideMaxWidth, innerW - 64)
-			: std::min(kPrefsMaxWidth, std::max(innerW - 48, 280));
+		const auto containerW = std::min(
+			(innerW >= kPrefsWideBreakpoint) ? kPrefsWideMaxWidth : kPrefsMaxWidth,
+			std::max(innerW - 48, 280));
 		const auto cLeft = (innerW - containerW) / 2;
-		const auto topPad = compactV ? 16 : 28;
-		const auto sectionGap = compactV ? 20 : 32;
+		auto y = (scrollH < 480) ? 28 : 36;
 
-		if (wide) {
-			constexpr auto kColGap = 36;
-			const auto leftW = (containerW - kColGap) / 2;
-			const auto rightW = containerW - kColGap - leftW;
-			const auto rightLeft = cLeft + leftW + kColGap;
-			auto yLeft = topPad;
-			auto yRight = topPad;
-
-			if (_themeCards) {
-				_themeCards->resizeToWidth(leftW);
-				_themeCards->moveToLeft(cLeft, yLeft);
-				yLeft += _themeCards->height() + 24;
-			}
-			if (_layoutCards) {
-				_layoutCards->resizeToWidth(rightW);
-				_layoutCards->moveToLeft(rightLeft, yRight);
-				yRight += _layoutCards->height() + 34;
-			}
-			if (_packTg && _packDay && _packNight) {
-				const Ui::Radiobutton *radios[3] = { _packTg.data(), _packDay.data(), _packNight.data() };
-				for (int i = 0; i < 3; ++i) {
-					auto *radio = const_cast<Ui::Radiobutton*>(radios[i]);
-					const auto previewW = (i < int(_packPreviews.size()) && _packPreviews[i]) ? _packPreviews[i]->width() : 0;
-					radio->resizeToWidth(std::max(rightW - previewW - 8, 160));
-					radio->moveToLeft(rightLeft, yRight);
-					if (i < int(_packPreviews.size()) && _packPreviews[i]) {
-						auto *btn = _packPreviews[i].data();
-						btn->moveToLeft(rightLeft + rightW - btn->width(), yRight + (radio->height() - btn->height()) / 2);
-					}
-					yRight += radio->height() + 6;
-				}
-				yRight += 28;
-			}
-			if (_desktopNotify && _soundNotify) {
-				_desktopNotify->resizeToWidth(rightW);
-				_desktopNotify->moveToLeft(rightLeft, yRight);
-				yRight += _desktopNotify->height() + 8;
-				_soundNotify->resizeToWidth(rightW);
-				_soundNotify->moveToLeft(rightLeft, yRight);
-				yRight += _soundNotify->height() + 20;
-			}
-			_prefsInner->resize(innerW, std::max(yLeft, yRight));
-		} else {
-			auto y = topPad;
+		if (_stage == Stage::MakeItYours) {
 			if (_themeCards) {
 				_themeCards->resizeToWidth(containerW);
 				_themeCards->moveToLeft(cLeft, y);
-				y += _themeCards->height() + sectionGap;
+				y += _themeCards->height() + 42;
 			}
+			if (_patternCards) {
+				_patternCards->resizeToWidth(containerW);
+				_patternCards->moveToLeft(cLeft, y);
+				y += _patternCards->height() + 24;
+			}
+		} else if (_stage == Stage::ChatYourWay) {
 			if (_layoutCards) {
 				_layoutCards->resizeToWidth(containerW);
 				_layoutCards->moveToLeft(cLeft, y);
-				y += _layoutCards->height() + sectionGap;
+				y += _layoutCards->height() + 44;
 			}
-			if (_packTg && _packDay && _packNight) {
-				const Ui::Radiobutton *radios[3] = { _packTg.data(), _packDay.data(), _packNight.data() };
-				for (int i = 0; i < 3; ++i) {
-					auto *radio = const_cast<Ui::Radiobutton*>(radios[i]);
-					const auto previewW = (i < int(_packPreviews.size()) && _packPreviews[i]) ? _packPreviews[i]->width() : 0;
-					radio->resizeToWidth(std::max(containerW - previewW - 8, 160));
-					radio->moveToLeft(cLeft, y);
-					if (i < int(_packPreviews.size()) && _packPreviews[i]) {
-						auto *btn = _packPreviews[i].data();
-						btn->moveToLeft(cLeft + containerW - btn->width(), y + (radio->height() - btn->height()) / 2);
-					}
-					y += radio->height() + 8;
-				}
-				y += sectionGap - 8;
+			if (_categoryBar) {
+				_categoryBar->resizeToWidth(containerW);
+				_categoryBar->moveToLeft(cLeft, y);
+				y += _categoryBar->height() + 12;
 			}
-			if (_desktopNotify && _soundNotify) {
+			if (_sendWithEnter) {
+				_sendWithEnter->resizeToWidth(containerW);
+				_sendWithEnter->moveToLeft(cLeft, y);
+				y += _sendWithEnter->height() + 24;
+			}
+		} else if (_stage == Stage::StayConnected) {
+			if (_soundSelector) {
+				_soundSelector->resizeToWidth(containerW);
+				_soundSelector->moveToLeft(cLeft, y);
+				y += _soundSelector->height() + 36;
+			}
+			if (_desktopNotify) {
 				_desktopNotify->resizeToWidth(containerW);
 				_desktopNotify->moveToLeft(cLeft, y);
 				y += _desktopNotify->height() + 10;
+			}
+			if (_soundNotify) {
 				_soundNotify->resizeToWidth(containerW);
 				_soundNotify->moveToLeft(cLeft, y);
-				y += _soundNotify->height() + 20;
+				y += _soundNotify->height() + 24;
 			}
-			_prefsInner->resize(innerW, y);
 		}
+		_prefsInner->resize(innerW, std::max(y, scrollH));
 
-		// Pinned bottom navigation bar.
-		const auto barLeft = cLeft;
-		const auto barW = containerW;
-		const auto barY = height() - kFooterBarHeight + (kFooterBarHeight - _primaryButton->height()) / 2;
-		_backButton->resizeToWidth(96);
-		_backButton->moveToLeft(barLeft, barY);
-		_primaryButton->resizeToWidth(132);
-		_primaryButton->moveToLeft(barLeft + barW - _primaryButton->width(), barY);
-		_skipLink->moveToLeft(
-			_primaryButton->x() - _skipLink->width() - 18,
-			barY + (_primaryButton->height() - _skipLink->height()) / 2);
+		_backButton->resizeToWidth(92);
+		_backButton->moveToLeft(24, height() - kFooterBarHeight + 16);
+		_primaryButton->resizeToWidth(148);
+		_primaryButton->moveToRight(24, height() - kFooterBarHeight + 16);
+		_skipLink->moveToLeft(_primaryButton->x() - _skipLink->width() - 20, height() - kFooterBarHeight + 24);
 	} else if (_stage == Stage::Complete) {
 		const auto centerY = std::max(height() / 2 - 110, 48);
 		_primaryButton->resizeToWidth(std::min(220, columnWidth));
 		_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, centerY + 196);
-		_backButton->resizeToWidth(96);
+		_backButton->resizeToWidth(92);
 		_backButton->moveToLeft(24, height() - kFooterBarHeight + 16);
 	}
 }
 
 void Widget::resizeEvent(QResizeEvent *e) {
-	RpWidget::resizeEvent(e);
+	Q_UNUSED(e);
 	layoutControls();
 }
 
 void Widget::syncSpinner() {
-	const auto want = (_stage == Stage::Auth && _qr.isNull() && _pairCode.isEmpty() && _status.isEmpty() && _authError.isEmpty())
-		|| (_stage == Stage::Sync && _syncPercent < 100 && _authError.isEmpty());
-	if (want && !anim::Disabled()) {
+	const auto active = !anim::Disabled()
+		&& isVisible()
+		&& ((_stage == Stage::Auth && _qr.isNull() && _pairCode.isEmpty() && !_phoneEntryMode && _authError.isEmpty())
+			|| (_stage == Stage::Sync && _syncPercent < 100 && _authError.isEmpty()));
+	if (active) {
 		if (!_spinner.animating()) {
 			_spinner.start();
 		}
-	} else if (_spinner.animating()) {
-		_spinner.stop(anim::type::instant);
+	} else {
+		_spinner.stop();
 	}
 }
 
-bool Widget::pairCodeShown() const {
-	return !_pairCode.isEmpty();
-}
-
 void Widget::setQr(const QString &code) {
-	using qrcodegen::QrCode;
-	const auto qr = QrCode::encodeText(code.toUtf8().constData(), QrCode::Ecc::MEDIUM);
+	if (code.isEmpty()) {
+		_qr = QImage();
+		_qrRemainingSecs = 0;
+		_qrExpiryTimer.stop();
+		syncSpinner();
+		update();
+		return;
+	}
+	const auto qr = qrcodegen::QrCode::encodeText(
+		code.toUtf8().constData(),
+		qrcodegen::QrCode::Ecc::LOW);
+	constexpr auto kQuiet = 2;
 	const auto modules = qr.getSize();
-	constexpr auto kQuiet = 4;
-	const auto total = modules + 2 * kQuiet;
-	const auto ratio = style::DevicePixelRatio();
-	auto pixel = st::introQrPixel;
-	while (pixel > 2 && total * pixel > st::introQrMaxSize) {
+	const auto total = modules + kQuiet * 2;
+	const auto ratio = devicePixelRatioF();
+	auto pixel = std::max(1, st::introQrMaxSize / total);
+	while (pixel > 1 && total * pixel > st::introQrMaxSize) {
 		--pixel;
 	}
 	const auto side = total * pixel * ratio;
 	auto image = QImage(side, side, QImage::Format_RGB32);
-	image.fill(st::windowBg->c);
+	// High-contrast white QR backing across all 6 themes (REQ-OB-02).
+	image.fill(Qt::white);
 	{
 		auto p = QPainter(&image);
 		const auto cell = pixel * ratio;
@@ -496,9 +679,13 @@ void Widget::setQr(const QString &code) {
 	const auto hadQr = !_qr.isNull();
 	_qr = std::move(image);
 	_qr.setDevicePixelRatio(ratio);
+	_qrRemainingSecs = kQrExpirySecs;
+	_qrExpiryTimer.start();
+	_phoneEntryMode = false;
 	_status.clear();
 	_authError.clear();
 	updateControlsVisibility();
+	layoutControls();
 	syncSpinner();
 	if (!hadQr && _pairCode.isEmpty() && !anim::Disabled() && isVisible()) {
 		_fadingOutPair = false;
@@ -511,9 +698,12 @@ void Widget::setPairCode(const QString &code) {
 	const auto formatted = (code.size() == 8) ? (code.left(4) + u'-' + code.mid(4)) : code;
 	const auto changed = _pairCode.isEmpty() && !formatted.isEmpty();
 	_pairCode = formatted;
+	_phoneEntryMode = false;
+	_qrExpiryTimer.stop();
 	_status.clear();
 	_authError.clear();
 	updateControlsVisibility();
+	layoutControls();
 	syncSpinner();
 	if (changed && !anim::Disabled() && isVisible()) {
 		_fadingOutPair = false;
@@ -524,6 +714,7 @@ void Widget::setPairCode(const QString &code) {
 }
 
 void Widget::showQrMode() {
+	_phoneEntryMode = false;
 	const auto hadPair = !_pairCode.isEmpty();
 	if (hadPair && !anim::Disabled() && isVisible()) {
 		_fadePairCode = std::move(_pairCode);
@@ -541,12 +732,38 @@ void Widget::showQrMode() {
 		_fadingOutPair = false;
 		_fadePairCode.clear();
 	}
+	if (!_qr.isNull()) {
+		_qrExpiryTimer.start();
+	}
+	updateControlsVisibility();
+	layoutControls();
 	syncSpinner();
 	update();
 }
 
+void Widget::showPhoneEntryMode() {
+	_phoneEntryMode = true;
+	_pairCode.clear();
+	_authError.clear();
+	_status.clear();
+	_qrExpiryTimer.stop();
+	updateControlsVisibility();
+	layoutControls();
+	syncSpinner();
+	_phoneNumber->setFocus();
+	update();
+}
+
+bool Widget::pairCodeShown() const {
+	return !_pairCode.isEmpty();
+}
+
 rpl::producer<> Widget::phoneLinkClicks() const {
 	return _phoneLinkClicks.events();
+}
+
+rpl::producer<QString> Widget::phonePairingSubmits() const {
+	return _phonePairingSubmits.events();
 }
 
 rpl::producer<> Widget::retryClicks() const {
@@ -558,34 +775,51 @@ rpl::producer<> Widget::completed() const {
 }
 
 void Widget::mouseMoveEvent(QMouseEvent *e) {
-	const auto over = (_stage == Stage::Auth) && _linkRect.contains(e->pos());
-	setCursor(over ? style::cur_pointer : style::cur_default);
-	if (_linkOver != over) {
-		_linkOver = over;
+	const auto overLink = (_stage == Stage::Auth) && _linkRect.contains(e->pos());
+	const auto overRefresh = (_stage == Stage::Auth) && !_refreshRect.isEmpty() && _refreshRect.contains(e->pos());
+	setCursor((overLink || overRefresh) ? style::cur_pointer : style::cur_default);
+	if (_linkOver != overLink || _refreshOver != overRefresh) {
+		_linkOver = overLink;
+		_refreshOver = overRefresh;
 		if (anim::Disabled()) {
 			_linkHoverAnim.stop();
 			update();
 		} else {
-			_linkHoverAnim.start([=] { update(); }, _linkHoverAnim.value(over ? 0. : 1.), over ? 1. : 0., 120, anim::easeOutCirc);
+			_linkHoverAnim.start([=] { update(); }, _linkHoverAnim.value(overLink ? 0. : 1.), overLink ? 1. : 0., 120, anim::easeOutCirc);
 		}
 	}
 }
 
 void Widget::leaveEventHook(QEvent *e) {
-	if (_linkOver) {
+	Q_UNUSED(e);
+	if (_linkOver || _refreshOver) {
 		_linkOver = false;
-		if (anim::Disabled()) {
-			_linkHoverAnim.stop();
-			update();
-		} else {
-			_linkHoverAnim.start([=] { update(); }, _linkHoverAnim.value(1.), 0., 120, anim::easeOutCirc);
-		}
+		_refreshOver = false;
+		_linkHoverAnim.stop();
+		update();
 	}
 }
 
 void Widget::mousePressEvent(QMouseEvent *e) {
-	if (_stage == Stage::Auth && _linkRect.contains(e->pos())) {
+	if (_stage != Stage::Auth || e->button() != Qt::LeftButton) {
+		return;
+	}
+	if (_linkRect.contains(e->pos())) {
+		if (_phoneEntryMode || !_pairCode.isEmpty()) {
+			showQrMode();
+		} else {
+			showPhoneEntryMode();
+		}
 		_phoneLinkClicks.fire({});
+	} else if (!_refreshRect.isEmpty() && _refreshRect.contains(e->pos())) {
+		_qr = QImage();
+		_qrRemainingSecs = 0;
+		_qrExpiryTimer.stop();
+		_authError.clear();
+		_status = u"Refreshing QR code..."_q;
+		_retryClicks.fire({});
+		syncSpinner();
+		update();
 	}
 }
 
@@ -649,6 +883,11 @@ void Widget::paintAuthTarget(
 				_status.isEmpty() ? u"Loading..."_q : _status);
 		}
 	} else {
+		auto hq = PainterHighQualityEnabler(p);
+		const auto card = box.adjusted(-10, -10, 10, 10);
+		p.setPen(QPen(st::menuSeparatorFg, 1.));
+		p.setBrush(Qt::white);
+		p.drawRoundedRect(card, 12, 12);
 		p.drawImage(box.topLeft(), _qr);
 	}
 }
@@ -677,8 +916,35 @@ void Widget::paintWelcome(QPainter &p) {
 void Widget::paintAuth(QPainter &p) {
 	const auto columnWidth = std::min(st::introWidth, width());
 	const auto left = (width() - columnWidth) / 2;
-	auto top = std::max(st::introQrTop, (height() - 480) / 2);
+	_refreshRect = QRect();
 
+	if (_phoneEntryMode && _pairCode.isEmpty()) {
+		auto top = std::max(st::introQrTop, (height() - 460) / 2);
+		p.setFont(st::introTitleFont);
+		p.setPen(st::windowBoldFg);
+		p.drawText(QRect(left, top, columnWidth, st::introTitleFont->height), Qt::AlignHCenter, u"Enter Your Phone Number"_q);
+		top += 150;
+		p.setFont(st::introTextFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(
+			QRect(left, top, columnWidth, 44),
+			Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
+			u"Include your country code. WhatsApp will display an 8-character pairing code."_q);
+		top += 54;
+		if (!_status.isEmpty()) {
+			p.setPen(_authError.isEmpty() ? st::windowActiveTextFg : st::attentionButtonFg);
+			p.drawText(QRect(left, top, columnWidth, st::introTextFont->height), Qt::AlignHCenter, _status);
+			top += st::introTextFont->height + 12;
+		}
+		const auto text = u"Link with a QR code instead"_q;
+		const auto w = st::introTextFont->width(text);
+		_linkRect = QRect((width() - w) / 2, top, w, st::introTextFont->height);
+		p.setPen(st::windowActiveTextFg);
+		p.drawText(_linkRect.x(), top + st::introTextFont->ascent, text);
+		return;
+	}
+
+	auto top = std::max(st::introQrTop, (height() - 480) / 2);
 	const auto qrSize = _qr.isNull() ? st::introQrMaxSize : int(_qr.width() / _qr.devicePixelRatio());
 	const auto targetBox = QRect((width() - qrSize) / 2, top, qrSize, qrSize);
 	if (_modeFade.animating()) {
@@ -749,6 +1015,23 @@ void Widget::paintAuth(QPainter &p) {
 		}
 		top += st::introTextFont->height + st::introStepSkip;
 	}
+	if (!code && !_qr.isNull()) {
+		const auto expiryText = (_qrRemainingSecs > 0)
+			? u"Expires in %1s · "_q.arg(_qrRemainingSecs)
+			: u"QR expired · "_q;
+		const auto refreshText = u"Refresh QR"_q;
+		const auto totalW = st::normalFont->width(expiryText) + st::normalFont->width(refreshText);
+		const auto sx = (width() - totalW) / 2;
+		p.setFont(st::normalFont);
+		p.setPen(_qrRemainingSecs > 0 ? st::windowSubTextFg : st::attentionButtonFg);
+		p.drawText(sx, top + st::normalFont->ascent, expiryText);
+		const auto rx = sx + st::normalFont->width(expiryText);
+		const auto rw = st::normalFont->width(refreshText);
+		_refreshRect = QRect(rx, top, rw, st::normalFont->height + 4);
+		p.setPen(st::windowActiveTextFg);
+		p.drawText(rx, top + st::normalFont->ascent, refreshText);
+		top += st::normalFont->height + st::introStepSkip;
+	}
 	if (!_qr.isNull() && !_status.isEmpty()) {
 		top += st::introStepSkip;
 		p.setPen(_authError.isEmpty() ? st::windowActiveTextFg : st::attentionButtonFg);
@@ -813,7 +1096,6 @@ void Widget::paintSync(QPainter &p) {
 		: u"Restoring your conversations, pinned chats, and contacts (%1%)…"_q.arg(_syncPercent);
 	p.drawText(QRect(left, centerY + 130, columnWidth, 44), Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, sub);
 
-	// Show progress bar only while sync is actively in progress.
 	if (_authError.isEmpty() && _syncPercent < 100) {
 		const auto barW = std::min(300, columnWidth);
 		const auto barH = 7;
@@ -827,7 +1109,6 @@ void Widget::paintSync(QPainter &p) {
 			p.setBrush(st::windowBgActive);
 			p.drawRoundedRect(QRect(barRect.x(), barRect.y(), fillW, barH), barH / 2., barH / 2.);
 		} else {
-			// Indeterminate pulse bar before initial progress arrives.
 			const auto pulseW = barW / 3;
 			p.setBrush(st::windowBgActive);
 			p.drawRoundedRect(QRect(barRect.x() + (barW - pulseW) / 2, barRect.y(), pulseW, barH), barH / 2., barH / 2.);
@@ -835,20 +1116,40 @@ void Widget::paintSync(QPainter &p) {
 	}
 }
 
-void Widget::paintPreferencesChrome(QPainter &p) {
+void Widget::paintPersonalizationChrome(QPainter &p) {
 	const auto columnWidth = std::min(kPrefsMaxWidth, std::max(width() - 48, 280));
 	const auto left = (width() - columnWidth) / 2;
 
+	const auto stepIndex = (_stage == Stage::MakeItYours)
+		? 1
+		: (_stage == Stage::ChatYourWay)
+		? 2
+		: 3;
+	const auto title = (_stage == Stage::MakeItYours)
+		? u"Make it yours"_q
+		: (_stage == Stage::ChatYourWay)
+		? u"Chat your way"_q
+		: u"Stay connected"_q;
+	const auto subtitle = (_stage == Stage::MakeItYours)
+		? u"Choose a theme and chat wallpaper pattern."_q
+		: (_stage == Stage::ChatYourWay)
+		? u"Pick your message layout, chat categories, and sending style."_q
+		: u"Select your notification sound pack and alert preferences."_q;
+
+	p.setFont(st::semiboldFont);
+	p.setPen(st::windowActiveTextFg);
+	p.drawText(QRect(left, 12, columnWidth, st::semiboldFont->height), Qt::AlignCenter, u"Step %1 of 3"_q.arg(stepIndex));
+
 	p.setFont(st::introTitleFont);
 	p.setPen(st::windowBoldFg);
-	p.drawText(QRect(left, 20, columnWidth, st::introTitleFont->height), Qt::AlignCenter, u"Personalize Whatagram"_q);
+	p.drawText(QRect(left, 32, columnWidth, st::introTitleFont->height), Qt::AlignCenter, title);
 
 	p.setFont(st::normalFont);
 	p.setPen(st::windowSubTextFg);
 	p.drawText(
-		QRect(left, 20 + st::introTitleFont->height + 4, columnWidth, st::normalFont->height + 4),
+		QRect(left, 34 + st::introTitleFont->height, columnWidth, st::normalFont->height + 4),
 		Qt::AlignCenter,
-		u"Choose your theme, message layout, and notification sounds."_q);
+		subtitle);
 
 	p.fillRect(0, kPrefsHeaderHeight - 1, width(), st::lineWidth, st::shadowFg);
 	p.fillRect(0, height() - kFooterBarHeight, width(), st::lineWidth, st::shadowFg);
@@ -870,8 +1171,8 @@ void Widget::paintComplete(QPainter &p) {
 	const auto packName = [&] {
 		switch (Window::CurrentSoundPack()) {
 		case Window::SoundPack::Telegram: return u"Telegram"_q;
-		case Window::SoundPack::WhatagramDay: return u"Whatagram Day"_q;
-		case Window::SoundPack::WhatagramNight: return u"Whatagram Night"_q;
+		case Window::SoundPack::WhatagramDay: return u"Ocean"_q;
+		case Window::SoundPack::WhatagramNight: return u"Ethereal"_q;
 		case Window::SoundPack::Custom: return u"Custom"_q;
 		}
 		return u"Telegram"_q;
@@ -893,13 +1194,18 @@ void Widget::paintComplete(QPainter &p) {
 }
 
 void Widget::paintEvent(QPaintEvent *e) {
+	Q_UNUSED(e);
 	auto p = QPainter(this);
 	p.fillRect(rect(), st::windowBg);
 	switch (_stage) {
 	case Stage::Welcome: paintWelcome(p); break;
 	case Stage::Auth: paintAuth(p); break;
 	case Stage::Sync: paintSync(p); break;
-	case Stage::Preferences: paintPreferencesChrome(p); break;
+	case Stage::MakeItYours:
+	case Stage::ChatYourWay:
+	case Stage::StayConnected:
+		paintPersonalizationChrome(p);
+		break;
 	case Stage::Complete: paintComplete(p); break;
 	}
 }

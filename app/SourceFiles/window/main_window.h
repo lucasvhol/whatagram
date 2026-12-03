@@ -84,6 +84,7 @@ public:
 	void debugCall(const QString &state);
 	void debugCallShot(const QString &path);
 	void debugSettingsPage(int page);
+	void debugOnboardingStep(int step, bool withQr = false);
 	void debugSettingsClick(int y);
 	void debugSchedule(int which);
 	void debugOnline(const QString &chat);

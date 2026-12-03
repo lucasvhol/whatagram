@@ -19,15 +19,18 @@ namespace Ui {
 class Checkbox;
 class ElasticScroll;
 class IconButton;
+class InputField;
 class LinkButton;
-class Radiobutton;
-class RadiobuttonGroup;
 class RoundButton;
 
 namespace Telezap {
 class MessageLayoutCards;
 } // namespace Telezap
 } // namespace Ui
+
+namespace Window {
+class SoundPackSelector;
+} // namespace Window
 
 namespace Window::Theme {
 class ThemeFamilyCards;
@@ -39,8 +42,10 @@ enum class Stage {
 	Welcome = 0,
 	Auth = 1,
 	Sync = 2,
-	Preferences = 3,
-	Complete = 4,
+	MakeItYours = 3,
+	ChatYourWay = 4,
+	StayConnected = 5,
+	Complete = 6,
 };
 
 [[nodiscard]] bool OnboardingCompleted();
@@ -48,9 +53,12 @@ void SetOnboardingCompleted(bool completed);
 [[nodiscard]] Stage SavedOnboardingStage();
 void SetSavedOnboardingStage(Stage stage);
 
+class WallpaperPatternCards;
+
 class Widget final : public Ui::RpWidget {
 public:
 	explicit Widget(QWidget *parent);
+	~Widget() override;
 
 	void setStage(Stage stage);
 	[[nodiscard]] Stage stage() const { return _stage; }
@@ -61,13 +69,16 @@ public:
 	void setAuthError(const QString &error);
 	// "Link with phone number instead": the code to type on the phone.
 	void setPairCode(const QString &code);
-	// The link under the steps was clicked (QR mode: ask for the number;
-	// code mode: back to the QR code).
+	// Inline phone pairing or QR toggle.
+	void showQrMode();
+	void showPhoneEntryMode();
+	[[nodiscard]] bool pairCodeShown() const;
+	[[nodiscard]] bool phoneEntryShown() const { return _phoneEntryMode; }
+
 	[[nodiscard]] rpl::producer<> phoneLinkClicks() const;
+	[[nodiscard]] rpl::producer<QString> phonePairingSubmits() const;
 	[[nodiscard]] rpl::producer<> retryClicks() const;
 	[[nodiscard]] rpl::producer<> completed() const;
-	void showQrMode();
-	[[nodiscard]] bool pairCodeShown() const;
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -82,6 +93,8 @@ private:
 	void updateControlsVisibility();
 	void layoutControls();
 	void refreshPreferencesUi();
+	void submitInlinePhone();
+	[[nodiscard]] bool isPersonalizationStage() const;
 	void paintAuthTarget(
 		QPainter &p,
 		const QRect &box,
@@ -90,7 +103,7 @@ private:
 	void paintWelcome(QPainter &p);
 	void paintAuth(QPainter &p);
 	void paintSync(QPainter &p);
-	void paintPreferencesChrome(QPainter &p);
+	void paintPersonalizationChrome(QPainter &p);
 	void paintComplete(QPainter &p);
 
 	Stage _stage = Stage::Welcome;
@@ -99,35 +112,44 @@ private:
 	QString _authError;
 	QString _pairCode;
 	QString _fadePairCode;
+	int _qrRemainingSecs = 0;
+	QTimer _qrExpiryTimer;
 	int _syncPercent = 0;
 	int _syncChatCount = 0;
 	bool _syncAutoAdvanced = false;
 	QTimer _syncAdvanceTimer;
 	bool _fadingOutPair = false;
+	bool _phoneEntryMode = false;
 	bool _linkOver = false;
+	bool _refreshOver = false;
 	mutable QRect _linkRect;
+	mutable QRect _refreshRect;
 	Ui::InfiniteRadialAnimation _spinner;
 	Ui::Animations::Simple _modeFade;
 	Ui::Animations::Simple _linkHoverAnim;
 	rpl::event_stream<> _phoneLinkClicks;
+	rpl::event_stream<QString> _phonePairingSubmits;
 	rpl::event_stream<> _retryClicks;
 	rpl::event_stream<> _completed;
+
+	// Inline phone pairing inputs.
+	object_ptr<Ui::InputField> _countryCode = { nullptr };
+	object_ptr<Ui::InputField> _phoneNumber = { nullptr };
 
 	// Shared navigation controls.
 	object_ptr<Ui::RoundButton> _primaryButton = { nullptr };
 	object_ptr<Ui::RoundButton> _backButton = { nullptr };
 	object_ptr<Ui::LinkButton> _skipLink = { nullptr };
 
-	// Scrollable Preferences container & children.
+	// Scrollable Personalization container & step widgets.
 	object_ptr<Ui::ElasticScroll> _prefsScroll = { nullptr };
 	QPointer<Ui::RpWidget> _prefsInner;
 	QPointer<Window::Theme::ThemeFamilyCards> _themeCards;
+	QPointer<WallpaperPatternCards> _patternCards;
 	QPointer<Ui::Telezap::MessageLayoutCards> _layoutCards;
-	std::shared_ptr<Ui::RadiobuttonGroup> _packGroup;
-	QPointer<Ui::Radiobutton> _packTg;
-	QPointer<Ui::Radiobutton> _packDay;
-	QPointer<Ui::Radiobutton> _packNight;
-	std::vector<QPointer<Ui::IconButton>> _packPreviews;
+	QPointer<Ui::Checkbox> _categoryBar;
+	QPointer<Ui::Checkbox> _sendWithEnter;
+	QPointer<Window::SoundPackSelector> _soundSelector;
 	QPointer<Ui::Checkbox> _desktopNotify;
 	QPointer<Ui::Checkbox> _soundNotify;
 };

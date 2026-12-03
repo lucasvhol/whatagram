@@ -294,6 +294,11 @@ int main(int argc, char *argv[]) {
 		const auto page = args[i + 1].toInt();
 		QTimer::singleShot(1600, &window, [&window, page] { window.debugSettingsPage(page); });
 	}
+	if (const auto i = args.indexOf(u"--onboarding-step"_q); i >= 0 && i + 1 < args.size()) {
+		const auto step = args[i + 1].toInt();
+		const auto withQr = args.contains(u"--onboarding-qr"_q);
+		QTimer::singleShot(1200, &window, [&window, step, withQr] { window.debugOnboardingStep(step, withQr); });
+	}
 	if (const auto i = args.indexOf(u"--call-demo"_q); i >= 0 && i + 1 < args.size()) {
 		const auto state = args[i + 1];
 		QTimer::singleShot(1000, &window, [&window, state] { window.debugCall(state); });

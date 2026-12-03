@@ -596,22 +596,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_intro->retryClicks() | rpl::on_next([=] {
 		_intro->setStatus(u"Reconnecting..."_q);
+		_core->syncWithPhone();
 	}, lifetime());
-	_intro->phoneLinkClicks() | rpl::on_next([=] {
-		if (_intro->pairCodeShown()) {
-			_intro->showQrMode();
-			return;
-		}
-		Ui::CreateChild<InputBox>(
-			this,
-			u"Link with phone number"_q,
-			u"Your number with country code, e.g. +55 11 91234 5678"_q,
-			u"+"_q,
-			u"Next"_q,
-			[=](QString phone) {
-				_intro->setStatus(u"Getting a code…"_q);
-				_core->pairWithCode(phone);
-			});
+	_intro->phonePairingSubmits() | rpl::on_next([=](QString phone) {
+		_core->pairWithCode(phone);
 	}, lifetime());
 	_core->linkUpdates() | rpl::on_next([=](Bridge::LinkUpdate update) {
 		using Bridge::Link;
@@ -723,7 +711,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}
 	if (!Intro::OnboardingCompleted()) {
 		const auto saved = Intro::SavedOnboardingStage();
-		_intro->setStage((_dialogs->count() > 0 && saved < Intro::Stage::Sync) ? Intro::Stage::Preferences : saved);
+		_intro->setStage((_dialogs->count() > 0 && saved < Intro::Stage::Sync) ? Intro::Stage::MakeItYours : saved);
 		showIntro();
 	} else if (_dialogs->count() > 0) {
 		showMain();
@@ -1640,6 +1628,14 @@ void MainWindow::debugSettingsClick(int y) {
 void MainWindow::debugSettingsPage(int page) {
 	if (_debugSettings) {
 		_debugSettings->debugPage(page);
+	}
+}
+
+void MainWindow::debugOnboardingStep(int step, bool withQr) {
+	showIntro();
+	_intro->setStage(Intro::Stage(std::clamp(step, 0, int(Intro::Stage::Complete))));
+	if (withQr) {
+		_intro->setQr(u"2@whatagram-demo-qr-pairing-token-0123456789ABCDEF"_q);
 	}
 }
 
