@@ -59,7 +59,7 @@ void SearchResults::chooseSelection() {
 void SearchResults::setHits(const QString &header, std::vector<Bridge::SearchHit> hits) {
 	_query.clear();
 	_rows.clear();
-	_hover.clear();
+	_hover.reset();
 	_ripple.reset();
 	_pressed = -1;
 	_selected = -1;
@@ -81,7 +81,7 @@ void SearchResults::setMinHeight(int height) {
 
 void SearchResults::rebuild() {
 	_rows.clear();
-	_hover.clear();
+	_hover.reset();
 	_ripple.reset();
 	_pressed = -1;
 	_selected = -1;

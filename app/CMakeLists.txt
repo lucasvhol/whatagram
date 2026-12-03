@@ -214,12 +214,34 @@ qt_add_resources(Telezap "telezap_user_sounds"
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)
 
 if (WIN32)
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    set(_provenance_script "${CMAKE_SOURCE_DIR}/tools/build-provenance.py")
+    set(_provenance_inputs "${CMAKE_CURRENT_BINARY_DIR}/provenance/$<CONFIG>.json")
+    add_custom_target(whatagram_build_inputs
+        COMMAND "${Python3_EXECUTABLE}" "${_provenance_script}" snapshot
+                --root "${CMAKE_SOURCE_DIR}" --snapshot "${_provenance_inputs}"
+                --rustc "${Rust_COMPILER_CACHED}" --cargo "${Rust_CARGO_CACHED}"
+                --vcpkg "${VCPKG_INSTALLED_DIR}" --triplet "${VCPKG_TARGET_TRIPLET}"
+                --version "${PROJECT_VERSION}" --config "$<CONFIG>"
+                --tool "cmake=${CMAKE_VERSION}" --tool "c=${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}"
+                --tool "cxx=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
+                --tool "msvc_toolset=${MSVC_TOOLSET_VERSION}" --tool "windows_sdk=${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}"
+                --tool "qt=${Qt6_VERSION}" --tool "openssl=${OPENSSL_VERSION}"
+        VERBATIM
+    )
+    add_dependencies(Telezap whatagram_build_inputs)
+    if (TARGET cargo-prebuild_tz_ffi)
+        add_dependencies(cargo-prebuild_tz_ffi whatagram_build_inputs)
+    endif()
+    target_link_options(Telezap PRIVATE "/PDBALTPATH:Whatagram.pdb")
     get_target_property(_qmake Qt6::qmake IMPORTED_LOCATION)
     get_filename_component(_qt_bin "${_qmake}" DIRECTORY)
     add_custom_command(TARGET Telezap POST_BUILD
         COMMAND "${_qt_bin}/windeployqt.exe" --no-translations --no-system-d3d-compiler
                 --no-opengl-sw --no-compiler-runtime "$<TARGET_FILE:Telezap>"
-        COMMENT "windeployqt Telezap"
+        COMMAND "${Python3_EXECUTABLE}" "${_provenance_script}" finalize --root "${CMAKE_SOURCE_DIR}"
+                --snapshot "${_provenance_inputs}" --executable "$<TARGET_FILE:Telezap>"
+        COMMENT "Deploy Whatagram and record release provenance"
         VERBATIM
     )
 endif()

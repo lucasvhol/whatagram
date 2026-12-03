@@ -3246,8 +3246,11 @@ dependencies = [
  "aes-gcm",
  "anyhow",
  "async-channel",
+ "async-trait",
  "base64 0.22.1",
  "cpal",
+ "diesel",
+ "flate2",
  "getrandom 0.3.4",
  "hkdf",
  "keyring-core",
@@ -3264,6 +3267,7 @@ dependencies = [
  "tokio",
  "whatsapp-rust",
  "windows-native-keyring-store",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

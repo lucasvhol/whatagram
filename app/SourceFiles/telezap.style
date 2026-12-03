@@ -8,6 +8,7 @@ Metrics adapted from Telegram Desktop (GPL-3.0-or-later):
 */
 using "ui/basic.style";
 using "ui/widgets/widgets.style";
+using "ui/layers/layers.style";
 
 // ---- window
 
@@ -477,6 +478,9 @@ dialogsArchiveButton: IconButton(defaultIconButton) {
 }
 menuIconCollapse: icon {{ "menu/collapse", menuIconFg }};
 menuIconExpand: icon {{ "menu/expand", menuIconFg }};
+statusDisclosure: icon {{ "intro_country_dropdown", dialogsTextFg }};
+statusRingWidth: 2px;
+statusRingGap: 3px;
 dialogsArchiveCollapsedIcon: icon {{ "menu/archive", dialogsArchiveFg }};
 menuIconUnarchive: icon {{ "menu/unarchive", menuIconFg }};
 menuIconMarkRead: icon {{ "menu/read", menuIconFg }};
@@ -863,6 +867,53 @@ settingsBack: IconButton(defaultIconButton) {
 	rippleAreaSize: 40px;
 	ripple: defaultRippleAnimationBgOver;
 }
+
+profileWidth: 420px;
+profileVerticalMargin: 24px;
+profilePadding: margins(24px, 18px, 24px, 16px);
+profilePhotoSize: 96px;
+profilePhotoOffset: 4px;
+profileNameFont: font(20px semibold);
+profileNameSkip: 14px;
+profilePhoneSkip: 4px;
+profileSectionSkip: 18px;
+profileFieldSkip: 12px;
+profileFooterHeight: 56px;
+profileButtonSkip: 8px;
+profileAvatar: IconButton(defaultIconButton) {
+	width: profilePhotoSize;
+	height: profilePhotoSize;
+	rippleAreaSize: profilePhotoSize;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: activeButtonBgRipple;
+	}
+}
+profileCamera: IconButton(defaultIconButton) {
+	width: 34px;
+	height: 34px;
+	icon: icon {{ "menu/photo_set", activeButtonFg }};
+	iconOver: icon {{ "menu/photo_set", activeButtonFgOver }};
+	rippleAreaSize: 34px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: activeButtonBgRipple;
+	}
+}
+profileField: InputField(defaultInputField) {
+	textBg: boxBg;
+	textBgActive: boxBg;
+	textMargins: margins(0px, 23px, 34px, 5px);
+	placeholderShift: -17px;
+	heightMin: 50px;
+	heightMax: 50px;
+}
+profileSave: RoundButton(defaultActiveButton) {
+	width: 84px;
+	height: 36px;
+	textTop: 8px;
+	radius: 6px;
+	style: defaultBoxButtonTextStyle;
+}
+
 settingsIconNotifications: icon {{ "settings/notifications", menuIconFg }};
 settingsIconPrivacy: icon {{ "settings/lock", menuIconFg }};
 settingsIconChats: icon {{ "settings/chat", menuIconFg }};

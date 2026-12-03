@@ -17,6 +17,7 @@
 #include "ui/ui_utility.h"
 #include "ui/qt_object_factory.h"
 #include "ui/effects/ripple_animation.h"
+#include "ui/effects/slide_animation.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/elastic_scroll.h"
@@ -45,6 +46,7 @@
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 #include <QtCore/QSettings>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QTimer>
 #include <QtGui/QAccessibilityHints>
 #include <QtGui/QPainterPath>
@@ -52,6 +54,7 @@
 #include <QtGui/QtEvents>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QGraphicsEffect>
 #ifdef Q_OS_WIN
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -71,6 +74,99 @@ QSettings Settings() {
 
 constexpr auto kScales = std::array{ 100, 125, 150, 175, 200 };
 constexpr auto kSlideDuration = crl::time(240);
+QWidget *CapturingSettingsPage = nullptr;
+
+class SettingsSlide final : public Ui::RpWidget {
+public:
+	SettingsSlide(QWidget *parent, QPixmap from, QPixmap to, bool forward, Fn<void()> done)
+	: RpWidget(parent)
+	, _from(std::move(from))
+	, _to(std::move(to))
+	, _forward(forward)
+	, _done(std::move(done)) {
+		setGeometry(parent->rect());
+		setFocusPolicy(Qt::StrongFocus);
+		parent->installEventFilter(this);
+		style::PaletteChanged() | rpl::on_next([=] { finish(); }, lifetime());
+		_slide.setSnapshots(_from, _to);
+		show();
+		raise();
+		setFocus();
+		_slide.start(!forward, [=] {
+			if (_slide.animating()) {
+				update();
+			} else {
+				finish();
+			}
+		}, kSlideDuration);
+	}
+
+protected:
+	bool eventFilter(QObject *object, QEvent *event) override {
+		if (object == parentWidget()
+			&& (event->type() == QEvent::Resize
+				|| event->type() == QEvent::Hide
+				|| event->type() == QEvent::DevicePixelRatioChange
+				|| event->type() == QEvent::ScreenChangeInternal)) {
+			finish();
+		}
+		return false;
+	}
+
+	void mousePressEvent(QMouseEvent *event) override { event->accept(); }
+	void mouseReleaseEvent(QMouseEvent *event) override { event->accept(); }
+	void wheelEvent(QWheelEvent *event) override { event->accept(); }
+	void keyPressEvent(QKeyEvent *event) override { event->accept(); }
+
+	void paintEvent(QPaintEvent *) override {
+		const auto state = _slide.state();
+		const auto progress = _forward ? state.rightProgress : state.leftProgress;
+		const auto from = _from.deviceIndependentSize();
+		const auto to = _to.deviceIndependentSize();
+		const auto w = anim::interpolate(qRound(from.width()), qRound(to.width()), progress);
+		const auto h = anim::interpolate(qRound(from.height()), qRound(to.height()), progress);
+		const auto panel = QRect((width() - w) / 2, (height() - h) / 2, w, h);
+		auto p = QPainter(this);
+		Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		auto clip = QPainterPath();
+		clip.addRoundedRect(QRectF(panel), st::forwardRadius, st::forwardRadius);
+		p.setClipPath(clip);
+		const auto direction = _forward ? 1 : -1;
+		const auto entering = direction * qRound(w * (1. - progress));
+		const auto departing = -direction * qRound(w * progress / 3.);
+		const auto seam = panel.x() + (_forward ? entering : w + entering);
+		const auto left = QRect(panel.x(), panel.y(), seam - panel.x(), h);
+		const auto right = QRect(seam, panel.y(), panel.x() + w - seam, h);
+		const auto paintPage = [&](const QPixmap &frame, int offset, QRect area) {
+			p.save();
+			p.setClipRect(area, Qt::IntersectClip);
+			p.drawPixmap(
+				QRect(panel.x() + offset, panel.y(), w, qRound(frame.deviceIndependentSize().height())),
+				frame,
+				frame.rect());
+			p.restore();
+		};
+		paintPage(_from, departing, _forward ? left : right);
+		paintPage(_to, entering, _forward ? right : left);
+	}
+
+private:
+	void finish() {
+		if (auto done = std::exchange(_done, {})) {
+			parentWidget()->removeEventFilter(this);
+			hide();
+			deleteLater();
+			done();
+		}
+	}
+
+	QPixmap _from;
+	QPixmap _to;
+	bool _forward;
+	Fn<void()> _done;
+	Ui::SlideAnimation _slide;
+};
 
 rpl::event_stream<> &Changes() {
 	static auto result = rpl::event_stream<>();
@@ -2595,10 +2691,54 @@ int SettingsBox::panelHeight() const {
 
 QRect SettingsBox::panelRect() const {
 	const auto w = std::max(std::min(st::settingsWidth, width() - 2 * st::forwardMargin), 0);
-	const auto h = _slide.animating()
-		? int(std::round(_heightFrom + (_heightTo - _heightFrom) * _slide.value(1.)))
-		: panelHeight();
+	const auto h = panelHeight();
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
+}
+
+QPixmap SettingsBox::CapturePage(QWidget *page, QRect panel) {
+	if (panel.isEmpty()) {
+		return {};
+	}
+	// Capture only this page, ignoring its initial layer fade and outside dimmer.
+	const auto effect = page->graphicsEffect();
+	const auto enabled = effect && effect->isEnabled();
+	if (enabled) {
+		effect->setEnabled(false);
+	}
+	Ui::SendPendingMoveResizeEvents(page);
+	const auto ratio = page->devicePixelRatioF();
+	auto frame = QPixmap(QSize(
+		int(std::ceil(panel.width() * ratio)),
+		int(std::ceil(panel.height() * ratio))));
+	frame.setDevicePixelRatio(ratio);
+	frame.fill(st::boxBg->c);
+	{
+		auto p = QPainter(&frame);
+		auto capture = QScopedValueRollback(CapturingSettingsPage, page);
+		Ui::RenderWidget(p, page, QPoint(), panel);
+	}
+	if (enabled) {
+		effect->setEnabled(true);
+	}
+	return frame;
+}
+
+void SettingsBox::PaintPageSurface(QPainter &p, QWidget *page, QRect panel) {
+	if (page == CapturingSettingsPage) {
+		p.fillRect(panel, st::boxBg);
+		p.fillRect(panel.x(), panel.y() + st::forwardTitleHeight - st::lineWidth,
+			panel.width(), st::lineWidth, st::shadowFg);
+	} else {
+		Ui::Telezap::PaintBoxSurface(p, page->rect(), panel, st::forwardRadius, st::forwardTitleHeight);
+	}
+}
+
+void SettingsBox::SlidePages(QWidget *parent, QPixmap from, QPixmap to, bool forward, Fn<void()> done) {
+	if (anim::Disabled() || from.isNull() || to.isNull()) {
+		done();
+		return;
+	}
+	new SettingsSlide(parent, std::move(from), std::move(to), forward, std::move(done));
 }
 
 void SettingsBox::openPrivacy() {
@@ -2607,40 +2747,31 @@ void SettingsBox::openPrivacy() {
 }
 
 void SettingsBox::showPage(Page page, bool forward) {
-	const auto panelWidth = std::min(st::settingsWidth, width() - 2 * st::forwardMargin);
-	const auto animate = _content && isVisible();
-	if (animate) {
-		_slideFrom = Ui::GrabWidget(_scroll.data(), QRect(), st::boxBg->c);
-		_heightFrom = panelRect().height();
-		_titleFrom = pageTitle();
-		_backFrom = (_page != Page::Main);
+	if (_sliding) {
+		return;
 	}
+	const auto from = (_content && isVisible() && !anim::Disabled())
+		? CapturePage(this, panelRect())
+		: QPixmap();
 	_page = page;
 	_content = _scroll->setOwnedWidget(buildPage(page));
 	_content->show();
-	_content->resizeToWidth(panelWidth);
-	_scroll->scrollToY(0);
 	layout();
-	if (!animate) {
-		update();
+	_scroll->scrollToY(0);
+	update();
+	if (from.isNull()) {
 		return;
 	}
-	_heightTo = panelHeight();
-	_slideTo = Ui::GrabWidget(_scroll.data(), QRect(), st::boxBg->c);
-	_slideForward = forward;
-	_scroll->hide();
-	_back->hide();
-	_slide.stop();
-	_slide.start([=] {
-		layout();
-		update();
-		if (!_slide.animating()) {
-			_slideFrom = _slideTo = QPixmap();
-			_scroll->show();
-			_back->setVisible(_page != Page::Main);
-			layout();
+	const auto to = CapturePage(this, panelRect());
+	_sliding = true;
+	hide();
+	SlidePages(parentWidget(), from, to, forward, [guard = QPointer(this)] {
+		if (guard) {
+			guard->_sliding = false;
+			guard->show();
+			guard->setFocus();
 		}
-	}, 0., 1., kSlideDuration, anim::easeOutCirc);
+	});
 }
 
 void SettingsBox::rebuild() {
@@ -2664,7 +2795,8 @@ void SettingsBox::showMoreMenu() {
 	// tdesktop's settings menu: edit the profile, or log out.
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	_menu->addAction(u"Edit Profile"_q, [=] {
-		closeAnd(_callbacks.showProfile);
+		_menu->hideMenu(true);
+		_callbacks.showProfile();
 	}, &st::menuIconEdit);
 	_menu->addAction(u"Log Out"_q, [=] {
 		closeAnd(_callbacks.showLogout);
@@ -2840,84 +2972,15 @@ void SettingsBox::resizeEvent(QResizeEvent *e) {
 void SettingsBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
+	PaintPageSurface(p, this, panel);
 	const auto backShown = (_page != Page::Main);
 	const auto titleBaseline = panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent;
-	const auto titleLeftFor = [&](bool back) {
-		return panel.x() + (back ? _back->width() : st::settingsPadding.left());
-	};
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
-	if (_slide.animating()) {
-		// The titles cross-fade, shifting a little the way the pages go.
-		const auto progress = _slide.value(1.);
-		const auto dir = _slideForward ? 1 : -1;
-		p.setOpacity(1. - progress);
-		p.drawText(titleLeftFor(_backFrom) - int(dir * progress * 24), titleBaseline, _titleFrom);
-		p.setOpacity(progress);
-		p.drawText(titleLeftFor(backShown) + int(dir * (1. - progress) * 24), titleBaseline, pageTitle());
-		p.setOpacity(1.);
-	} else {
-		p.drawText(titleLeftFor(backShown), titleBaseline, pageTitle());
-	}
-	if (_slide.animating()) {
-		// tdesktop's section slide: the new page comes in from one side
-		// over the old one, which moves a third and darkens; the new one
-		// casts a shadow on it.
-		const auto progress = _slide.value(1.);
-		const auto w = panel.width();
-		const auto top = panel.y() + st::forwardTitleHeight;
-		const auto clip = QRect(panel.x(), top, w, panel.bottom() + 1 - st::forwardRadius - top);
-		p.save();
-		p.setClipRect(clip);
-		const auto dir = _slideForward ? 1 : -1;
-		const auto ratio = devicePixelRatioF();
-		const auto oldX = panel.x() - int(dir * progress * w / 3);
-		p.drawPixmap(oldX, top, _slideFrom);
-		auto dim = QColor(0, 0, 0);
-		dim.setAlphaF(0.3 * progress);
-		p.fillRect(QRect(oldX, top, w, int(_slideFrom.height() / ratio)), dim);
-		const auto x = panel.x() + int(dir * (1. - progress) * w);
-		const auto h = int(_slideTo.height() / ratio);
-		// The shadow on the edge that leads.
-		const auto edge = (dir > 0) ? x : (x + w);
-		auto shadow = QLinearGradient(edge, 0, edge - dir * 10, 0);
-		shadow.setColorAt(0., QColor(0, 0, 0, int(70 * (1. - progress * 0.5))));
-		shadow.setColorAt(1., QColor(0, 0, 0, 0));
-		p.fillRect(QRect(std::min(edge, edge - dir * 10), top, 10, h), shadow);
-		p.fillRect(QRect(x, top, w, h), st::boxBg);
-		p.drawPixmap(x, top, _slideTo);
-		p.restore();
-		if (backShown != _backFrom) {
-			// The back arrow cross-fades with its page.
-			p.setOpacity(backShown ? progress : (1. - progress));
-			const auto &icon = st::settingsBack.icon;
-			icon.paint(
-				p,
-				panel.x() + (_back->width() - icon.width()) / 2,
-				panel.y() + (st::forwardTitleHeight - icon.height()) / 2,
-				width());
-			p.setOpacity(1.);
-		} else if (backShown) {
-			const auto &icon = st::settingsBack.icon;
-			icon.paint(
-				p,
-				panel.x() + (_back->width() - icon.width()) / 2,
-				panel.y() + (st::forwardTitleHeight - icon.height()) / 2,
-				width());
-		}
-		if (!_backFrom || !backShown) {
-			// The "more" icon fades in/out with the Main page.
-			p.setOpacity(!backShown ? progress : (1. - progress));
-			const auto &icon = st::settingsMore.icon;
-			icon.paint(
-				p,
-				_more->x() + (_more->width() - icon.width()) / 2,
-				_more->y() + (_more->height() - icon.height()) / 2,
-				width());
-			p.setOpacity(1.);
-		}
-	}
+	p.drawText(
+		panel.x() + (backShown ? _back->width() : st::settingsPadding.left()),
+		titleBaseline,
+		pageTitle());
 }
 
 void SettingsBox::restart() {

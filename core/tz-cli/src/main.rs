@@ -262,6 +262,7 @@ fn main() -> Result<()> {
     let id = |s: &str| if opts.show { s.to_owned() } else { tag(s) };
 
     let dirs = account::account_dirs(&opts.data, 1);
+    account::wipe_if_logged_out(&dirs, 1).context("removing the logged-out account")?;
     let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;
 
     if let Cmd::Chats = opts.cmd {
@@ -428,6 +429,7 @@ fn main() -> Result<()> {
             Event::Link(state) => println!("{} link: {state:?}", t(at)),
             Event::ChatsChanged => chats_changed += 1,
             Event::OpenChat { .. } | Event::InviteLink { .. } | Event::GroupChanged { .. } | Event::BlockedChanged | Event::Profile { .. } | Event::Privacy(_) | Event::Call { .. } | Event::StickersChanged | Event::CallVideoFrame | Event::ScheduledChanged { .. } => {}
+            Event::ProfileUpdated { .. } => {}
             Event::FullPicture { .. } | Event::JoinRequests { .. } => {}
             Event::SyncProgress(p) => {
                 last_activity = at;
@@ -542,6 +544,7 @@ mod tests {
             sender_name: None,
             from_me,
             ts: 0,
+            expires_at: None,
             kind: 0,
             text: Some(text.into()),
             status,

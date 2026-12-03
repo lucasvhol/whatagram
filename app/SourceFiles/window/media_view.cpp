@@ -15,6 +15,7 @@
 #include "styles/style_telezap.h"
 #include "styles/palette.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -42,6 +43,32 @@ constexpr auto kStripPadding = 6;
 constexpr auto kStripWindow = 6;
 constexpr auto kMediaWindow = 24;
 constexpr auto kRefillThreshold = kStripWindow + 2;
+
+std::unique_ptr<QMediaPlayer> WarmVideoPlayer;
+
+[[nodiscard]] std::unique_ptr<QMediaPlayer> TakeWarmVideoPlayer() {
+	static const auto registered = [] {
+		QObject::connect(qApp, &QCoreApplication::aboutToQuit, [] {
+			WarmVideoPlayer.reset();
+		});
+		return true;
+	}();
+	Q_UNUSED(registered);
+	return std::move(WarmVideoPlayer);
+}
+
+void ReturnWarmVideoPlayer(std::unique_ptr<QMediaPlayer> player) {
+	if (!player || WarmVideoPlayer) {
+		return;
+	}
+	player->stop();
+	player->setSourceDevice(nullptr);
+	player->disconnect();
+	if (const auto sink = player->videoSink()) {
+		sink->disconnect();
+	}
+	WarmVideoPlayer = std::move(player);
+}
 
 QString FormatSpeed(double speed) {
 	if (speed == 0.5) return u"0.5x"_q;
@@ -211,6 +238,7 @@ MediaView::MediaView(
 	setGeometry(parent->rect());
 	Ui::Telezap::BindOverlayGeometry(this);
 	showIndex(_index);
+	applyControlsOpacity(1.);
 	show();
 	raise();
 	setFocus();
@@ -218,6 +246,7 @@ MediaView::MediaView(
 
 MediaView::~MediaView() {
 	clearMedia();
+	ReturnWarmVideoPlayer(std::move(_player));
 }
 
 rpl::producer<std::pair<QString, QString>> MediaView::forwardRequests() const {
@@ -352,6 +381,15 @@ void MediaView::refreshWindow() {
 }
 
 void MediaView::loadCurrent() {
+	if (_message.expiresAt > 0) {
+		const auto id = _message.id;
+		const auto remaining = (_message.expiresAt * 1000) - QDateTime::currentMSecsSinceEpoch();
+		QTimer::singleShot(std::chrono::milliseconds(std::max<qint64>(0, remaining)), this, [=] {
+			if (!_closing && id == _message.id && _message.expiresAt <= QDateTime::currentSecsSinceEpoch()) {
+				removeCurrent();
+			}
+		});
+	}
 	const auto &media = *_message.media;
 	if (!media.cached) {
 		// tdesktop: the preview, blurred, while the original downloads.
@@ -379,64 +417,10 @@ void MediaView::loadCurrent() {
 	_failedDownloads.erase(_message.id);
 	_downloadProgress = -1.;
 	if (isVideo()) {
-		if (!_player) {
-			_player = std::make_unique<QMediaPlayer>();
-			_audio = new QAudioOutput(_player.get());
-			_player->setAudioOutput(_audio);
-			_audio->setVolume(float(_volume));
-			_audio->setMuted(_muted);
-			_videoSink = new QVideoSink(_player.get());
-			_player->setVideoSink(_videoSink);
-			connect(_videoSink, &QVideoSink::videoFrameChanged, this, [=](const QVideoFrame &frame) {
-				if (!_closing && frame.isValid()) {
-					_videoFrame = frame;
-					update(fitRect());
-				}
-			});
-			connect(_player.get(), &QMediaPlayer::positionChanged, this, [=] { update(barRect()); });
-			connect(_player.get(), &QMediaPlayer::playbackStateChanged, this, [=](QMediaPlayer::PlaybackState state) {
-				const auto playing = (state == QMediaPlayer::PlayingState);
-				_playButton->setIconOverride(
-					playing ? &st::mediaViewPauseIcon : nullptr,
-					playing ? &st::mediaViewPauseIcon : nullptr);
-				if (playing) {
-					_controlsHideTimer.start();
-				} else {
-					_controlsHideTimer.stop();
-					wakeControls();
-				}
-			});
-			connect(_player.get(), &QMediaPlayer::errorOccurred, this, [=](QMediaPlayer::Error, const QString &text) {
-				_videoBuffering = false;
-				ShowFeedbackToast(parentWidget(), u"Could not play this video: "_q + text, FeedbackCategory::MediaDownload, FeedbackSeverity::Warning);
-			});
-			connect(_player.get(), &QMediaPlayer::mediaStatusChanged, this, [=](QMediaPlayer::MediaStatus status) {
-				const auto buffering = (status == QMediaPlayer::BufferingMedia
-					|| status == QMediaPlayer::StalledMedia
-					|| status == QMediaPlayer::LoadingMedia);
-				if (_videoBuffering != buffering) {
-					_videoBuffering = buffering;
-					update(fitRect());
-				}
-			});
-		}
 		if (!_message.media->thumbnail.isEmpty()) {
 			_thumbnail.loadFromData(_message.media->thumbnail);
 		}
-		_stream = _core->openMediaStream(_chat, _message.id);
-		if (!_stream) {
-			ShowFeedbackToast(parentWidget(), u"Could not open this video."_q, FeedbackCategory::MediaDownload, FeedbackSeverity::Warning);
-			return;
-		}
-		_player->setSourceDevice(_stream.get(), Ui::Telezap::MediaHintUrl(_message.media->mime));
-		if (_player->pitchCompensationAvailability()
-			!= QMediaPlayer::PitchCompensationAvailability::Unavailable) {
-			_player->setPitchCompensation(true);
-		}
-		_player->setPlaybackRate(_speed);
-		_audio->setVolume(float(_volume));
-		_audio->setMuted(_muted);
-		_player->play();
+		startVideoPlayback();
 	} else {
 		_bytes = _core->mediaBytes(_chat, _message.id);
 		_image.loadFromData(_bytes);
@@ -749,11 +733,23 @@ void MediaView::applyControlsOpacity(qreal opacity) {
 			continue;
 		}
 		auto effect = qobject_cast<QGraphicsOpacityEffect*>(button->graphicsEffect());
-		if (!effect) {
-			effect = new QGraphicsOpacityEffect(button);
-			button->setGraphicsEffect(effect);
+		if (opacity >= 0.999) {
+			if (effect && effect->isEnabled()) {
+				effect->setOpacity(1.);
+				effect->setEnabled(false);
+			}
+		} else {
+			if (!effect) {
+				effect = new QGraphicsOpacityEffect(button);
+				button->setGraphicsEffect(effect);
+			}
+			if (!effect->isEnabled()) {
+				effect->setEnabled(true);
+			}
+			if (std::abs(effect->opacity() - opacity) > 0.005) {
+				effect->setOpacity(opacity);
+			}
 		}
-		effect->setOpacity(opacity);
 		button->setAttribute(Qt::WA_TransparentForMouseEvents, !visible);
 	}
 }
@@ -1047,7 +1043,7 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.restore();
 	}
 
-	if (isVideo() && _player && !_loading && !_downloadFailed && controlsOpacity > 0.01) {
+	if (isVideo() && !_loading && !_downloadFailed && controlsOpacity > 0.01) {
 		const auto bar = barRect();
 		auto hq = PainterHighQualityEnabler(p);
 		p.save();
@@ -1061,8 +1057,12 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(bar, 12, 12);
 
 		const auto seek = seekRect();
-		const auto duration = std::max<qint64>(_player->duration(), 1);
-		const auto progress = std::clamp(double(_player->position()) / duration, 0., 1.);
+		const auto totalMs = _player
+			? _player->duration()
+			: (_message.media ? qint64(_message.media->duration) * 1000 : 0);
+		const auto posMs = _player ? _player->position() : qint64(0);
+		const auto duration = std::max<qint64>(totalMs, 1);
+		const auto progress = std::clamp(double(posMs) / duration, 0., 1.);
 		const auto thick = (_overSeek || _seeking) ? 6 : 4;
 		const auto line = QRect(seek.x(), seek.center().y() - thick / 2, seek.width(), thick);
 		p.setPen(Qt::NoPen);
@@ -1073,7 +1073,7 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.drawEllipse(QPoint(line.x() + int(line.width() * progress), line.center().y()), (_overSeek || _seeking) ? 7 : 5, (_overSeek || _seeking) ? 7 : 5);
 		p.setFont(st::normalFont);
 		p.setPen(st::mediaviewPlaybackProgressFg);
-		const auto text = FormatTime(_player->position()) + u" / "_q + FormatTime(_player->duration());
+		const auto text = FormatTime(posMs) + u" / "_q + FormatTime(totalMs);
 		p.drawText(
 			QRect(seek.right() + 10, bar.y(), 92, bar.height()),
 			Qt::AlignVCenter | Qt::AlignLeft,
@@ -1126,6 +1126,77 @@ void MediaView::step(int delta) {
 	}
 }
 
+void MediaView::startVideoPlayback() {
+	if (_closing || !isVideo() || !_message.media || !_message.media->cached) {
+		return;
+	}
+	if (!_player) {
+		_player = TakeWarmVideoPlayer();
+		if (!_player) {
+			_player = std::make_unique<QMediaPlayer>();
+			_audio = new QAudioOutput(_player.get());
+			_player->setAudioOutput(_audio);
+			_videoSink = new QVideoSink(_player.get());
+			_player->setVideoSink(_videoSink);
+		} else {
+			_audio = _player->audioOutput();
+			_videoSink = _player->videoSink();
+		}
+		if (_audio) {
+			_audio->setVolume(float(_volume));
+			_audio->setMuted(_muted);
+		}
+		connect(_videoSink, &QVideoSink::videoFrameChanged, this, [=](const QVideoFrame &frame) {
+			if (!_closing && frame.isValid()) {
+				_videoFrame = frame;
+				update(fitRect());
+			}
+		});
+		connect(_player.get(), &QMediaPlayer::positionChanged, this, [=] { update(barRect()); });
+		connect(_player.get(), &QMediaPlayer::playbackStateChanged, this, [=](QMediaPlayer::PlaybackState state) {
+			const auto playing = (state == QMediaPlayer::PlayingState);
+			_playButton->setIconOverride(
+				playing ? &st::mediaViewPauseIcon : nullptr,
+				playing ? &st::mediaViewPauseIcon : nullptr);
+			if (playing) {
+				_controlsHideTimer.start();
+			} else {
+				_controlsHideTimer.stop();
+				wakeControls();
+			}
+		});
+		connect(_player.get(), &QMediaPlayer::errorOccurred, this, [=](QMediaPlayer::Error, const QString &text) {
+			_videoBuffering = false;
+			ShowFeedbackToast(parentWidget(), u"Could not play this video: "_q + text, FeedbackCategory::MediaDownload, FeedbackSeverity::Warning);
+		});
+		connect(_player.get(), &QMediaPlayer::mediaStatusChanged, this, [=](QMediaPlayer::MediaStatus status) {
+			const auto buffering = (status == QMediaPlayer::BufferingMedia
+				|| status == QMediaPlayer::StalledMedia
+				|| status == QMediaPlayer::LoadingMedia);
+			if (_videoBuffering != buffering) {
+				_videoBuffering = buffering;
+				update(fitRect());
+			}
+		});
+	}
+	_stream = _core->openMediaStream(_chat, _message.id);
+	if (!_stream) {
+		ShowFeedbackToast(parentWidget(), u"Could not open this video."_q, FeedbackCategory::MediaDownload, FeedbackSeverity::Warning);
+		return;
+	}
+	if (_audio) {
+		_audio->setVolume(float(_volume));
+		_audio->setMuted(_muted);
+	}
+	if (_player->pitchCompensationAvailability()
+		!= QMediaPlayer::PitchCompensationAvailability::Unavailable) {
+		_player->setPitchCompensation(_speed != 1.);
+	}
+	_player->setPlaybackRate(_speed);
+	_player->setSourceDevice(_stream.get(), Ui::Telezap::MediaHintUrl(_message.media->mime));
+	_player->play();
+}
+
 void MediaView::togglePlay() {
 	if (!_player) {
 		return;
@@ -1151,6 +1222,10 @@ void MediaView::seekTo(int x) {
 void MediaView::setSpeed(double speed) {
 	_speed = speed;
 	if (_player) {
+		if (_player->pitchCompensationAvailability()
+			!= QMediaPlayer::PitchCompensationAvailability::Unavailable) {
+			_player->setPitchCompensation(_speed != 1.);
+		}
 		_player->setPlaybackRate(_speed);
 	}
 	saveSettings();
@@ -1279,6 +1354,9 @@ void MediaView::rotate() {
 }
 
 void MediaView::copy() {
+	if (_message.expiresAt > 0) {
+		return;
+	}
 	Viewer::CopyImage(parentWidget(), _image);
 }
 
@@ -1562,6 +1640,9 @@ void MediaView::removeCurrent() {
 }
 
 void MediaView::save() {
+	if (_message.expiresAt > 0) {
+		return;
+	}
 	if (_loading || _downloadFailed) {
 		ShowFeedbackToast(parentWidget(), u"The file is not downloaded yet."_q, FeedbackCategory::Storage, FeedbackSeverity::Warning);
 		return;

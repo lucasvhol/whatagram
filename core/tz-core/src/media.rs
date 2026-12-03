@@ -54,6 +54,9 @@ pub struct MediaMeta {
 /// The downloadable part of a message, if any.
 pub fn downloadable(message: &wa::Message) -> Option<&dyn whatsapp_rust::wacore::download::Downloadable> {
     use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    if crate::privacy::phone_only(message) {
+        return None;
+    }
     let m = message.get_base_message();
     if let Some(x) = m.image_message.as_option() {
         return Some(x);
@@ -171,9 +174,16 @@ fn cache_name(file_sha256: Option<&[u8]>, chat: &str, id: &str) -> String {
 
 /// Media facts of a stored message (`raw` is its protobuf).
 pub fn meta(raw: &[u8], chat: &str, id: &str) -> Option<MediaMeta> {
-    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
     use whatsapp_rust::waproto::buffa::Message as _;
     let message = wa::Message::decode_from_slice(raw).ok()?;
+    if crate::privacy::phone_only(&message) {
+        return None;
+    }
+    meta_for_message(&message, chat, id)
+}
+
+pub(crate) fn meta_for_message(message: &wa::Message, chat: &str, id: &str) -> Option<MediaMeta> {
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
     let m = message.get_base_message();
     let name = |hash: &Option<Vec<u8>>| cache_name(hash.as_deref(), chat, id);
     if let Some(x) = m.image_message.as_option() {
@@ -257,6 +267,14 @@ impl MediaCache {
             bail!("bad media cache name");
         }
         Ok(self.dir.join(name))
+    }
+
+    pub(crate) fn discard(&self, name: &str) -> Result<()> {
+        match std::fs::remove_file(self.path(name)?) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Files and bytes in the cache.

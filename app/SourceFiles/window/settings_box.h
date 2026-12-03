@@ -190,6 +190,11 @@ public:
 	// Screenshots: a real click at this height of the page.
 	void debugClick(int y);
 	void openPrivacy();
+	[[nodiscard]] bool navigationBusy() const { return _sliding; }
+	[[nodiscard]] QRect panelRect() const;
+	[[nodiscard]] static QPixmap CapturePage(QWidget *page, QRect panel);
+	static void PaintPageSurface(QPainter &p, QWidget *page, QRect panel);
+	static void SlidePages(QWidget *parent, QPixmap from, QPixmap to, bool forward, Fn<void()> done);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -230,7 +235,6 @@ private:
 	[[nodiscard]] QString pageTitle() const;
 	QString _privacyCategory;
 	std::map<QString, QString> _privacy;
-	[[nodiscard]] QRect panelRect() const;
 	[[nodiscard]] int panelHeight() const;
 	[[nodiscard]] static QString PageTitle(Page page);
 	void showPage(Page page, bool forward);
@@ -260,15 +264,7 @@ private:
 	int _scaleAtStart = 0;
 	Bridge::Profile _profile;
 
-	// The slide between pages.
-	Ui::Animations::Simple _slide;
-	QPixmap _slideFrom;
-	QPixmap _slideTo;
-	QString _titleFrom;
-	bool _backFrom = false;
-	bool _slideForward = true;
-	int _heightFrom = 0;
-	int _heightTo = 0;
+	bool _sliding = false;
 };
 
 } // namespace Window

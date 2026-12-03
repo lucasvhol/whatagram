@@ -47,10 +47,26 @@ if ($Version -and $Version -ne $builtVersion) {
     throw "Requested version $Version does not match Whatagram.exe ($builtVersion)."
 }
 $Version = $builtVersion
-$plugins = @("generic", "iconengines", "imageformats", "multimedia",
-    "networkinformation", "platforms", "styles", "tls")
+$provenancePath = Join-Path $buildDir "build-provenance.json"
+$provenance = Get-Content -LiteralPath $provenancePath -Raw | ConvertFrom-Json
+if ($provenance.schema -ne 1 -or $provenance.application.name -ne "Whatagram" -or
+    $provenance.application.version -ne $Version -or
+    -not ($provenance.runtime | Where-Object path -CEQ "Whatagram.exe")) {
+    throw "Build provenance does not match Whatagram.exe. Rebuild the application."
+}
+foreach ($entry in $provenance.runtime) {
+    if ($entry.path -cnotmatch '^(?:[a-z]+/)?[a-zA-Z0-9_.+-]+\.(?:dll|exe)$' -or
+        $entry.path -eq "Qt6Test.dll") {
+        throw "Build provenance has an invalid runtime path."
+    }
+    $source = Join-Path $buildDir $entry.path
+    $file = Get-Item -LiteralPath $source
+    if ($file.Length -ne $entry.bytes -or (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $entry.sha256) {
+        throw "Runtime file differs from build provenance: $($entry.path)"
+    }
+}
 foreach ($file in @("Qt6Core.dll", "platforms\qwindows.dll", "imageformats\qico.dll")) {
-    if (-not (Test-Path -LiteralPath (Join-Path $buildDir $file) -PathType Leaf)) {
+    if (($file.Replace('\', '/')) -notin $provenance.runtime.path) {
         throw "Missing deployed runtime file: $file"
     }
 }
@@ -71,29 +87,41 @@ if (Test-Path -LiteralPath $dist) {
     Remove-Item -LiteralPath $dist -Recurse -Force
 }
 New-Item -ItemType Directory -Force $dist | Out-Null
-Copy-Item -LiteralPath $exe.FullName -Destination $dist
-Get-ChildItem -LiteralPath $buildDir -File -Filter "*.dll" |
-    Where-Object { $_.Name -ne "Qt6Test.dll" } |
-    ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $dist }
-foreach ($plugin in $plugins) {
-    $from = Join-Path $buildDir $plugin
-    if (Test-Path -LiteralPath $from -PathType Container) {
-        $to = (New-Item -ItemType Directory (Join-Path $dist $plugin)).FullName
-        Get-ChildItem -LiteralPath $from -File -Filter "*.dll" |
-            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $to }
-    }
+foreach ($entry in $provenance.runtime) {
+    $to = Join-Path $dist $entry.path
+    New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $buildDir $entry.path) -Destination $to
 }
+Copy-Item -LiteralPath $provenancePath -Destination $dist
 Copy-Item LICENSE (Join-Path $dist "LICENSE.txt")
 Copy-Item docs\THIRD_PARTY.md (Join-Path $dist "THIRD_PARTY.md")
 
 $zip = Join-Path $root "dist\Whatagram-$Version-x64.zip"
 Compress-Archive -LiteralPath $dist -DestinationPath $zip -CompressionLevel Optimal -Force
 
+function Write-ReleaseChecksums([string]$setup) {
+    $artifacts = foreach ($path in @($zip, $setup)) {
+        $item = Get-Item -LiteralPath $path
+        [ordered]@{
+            path = $item.Name
+            bytes = $item.Length
+            sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    }
+    [ordered]@{
+        schema = 1
+        version = $Version
+        provenance_sha256 = (Get-FileHash -LiteralPath $provenancePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        artifacts = @($artifacts)
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $distRoot "Whatagram-$Version-checksums.json") -Encoding utf8
+}
+
 $iscc = Find-Iscc
 if ($iscc) {
     & $iscc "/DMyAppVersion=$Version" "/DMySourceDir=$dist" (Join-Path $PSScriptRoot "whatagram.iss")
     if ($LASTEXITCODE) { throw "ISCC failed" }
     $setup = Join-Path $root "dist\Whatagram-$Version-x64-Setup.exe"
+    Write-ReleaseChecksums $setup
     Get-Item $setup, $zip | Select-Object Name, @{ n = "MB"; e = { "{0:N1}" -f ($_.Length / 1MB) } }
     exit 0
 }
@@ -125,4 +153,5 @@ $msi = Join-Path $root "dist\Whatagram-$Version-x64.msi"
     -out $msi "$work\whatagram.wixobj" "$work\files.wixobj"
 if ($LASTEXITCODE) { throw "light failed" }
 
+Write-ReleaseChecksums $msi
 Get-Item $msi, $zip | Select-Object Name, @{ n = "MB"; e = { "{0:N1}" -f ($_.Length / 1MB) } }

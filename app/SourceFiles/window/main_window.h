@@ -42,11 +42,13 @@ class ArchiveSlide;
 
 class InfoBox;
 class StatusList;
+class StatusLayer;
 class InfoColumn;
 class SharedMediaBox;
 enum class SharedKind;
 class CallPanel;
 class SettingsBox;
+class ProfileBox;
 
 class ForwardBox;
 
@@ -63,6 +65,7 @@ public:
 	void openChat(const QString &chat);
 	void showNewGroup();
 	void showMainMenu();
+	void showStatus();
 	// WhatsApp's Export chat (as text).
 	void exportChat(const QString &chat, const QString &title);
 	void debugInfoColumn();
@@ -174,7 +177,9 @@ private:
 	void setupResizeHandle();
 	object_ptr<Ui::ElasticScroll> _dialogsScroll;
 	QPointer<Dialogs::List> _dialogs;
+	object_ptr<Ui::ElasticScroll> _statusScroll;
 	QPointer<StatusList> _statusList;
+	QPointer<StatusLayer> _statusLayer;
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;
 	base::unique_qptr<Ui::PopupMenu> _mainMenu;
 	std::unique_ptr<Tray> _tray;
@@ -223,6 +228,7 @@ private:
 	bool _infoColumnWanted = false;
 	QPointer<CallPanel> _callPanel;
 	QPointer<SettingsBox> _debugSettings;
+	QPointer<ProfileBox> _profileBox;
 };
 
 } // namespace Window

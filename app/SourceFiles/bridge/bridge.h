@@ -9,6 +9,7 @@
 #include <memory>
 
 #include <QtCore/QObject>
+#include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtGui/QImage>
@@ -265,6 +266,7 @@ struct Message {
 	QString senderName;
 	bool fromMe = false;
 	int64_t ts = 0;
+	int64_t expiresAt = 0;
 	Kind kind = Kind::Text;
 	QString text;
 	int64_t status = 0;
@@ -284,6 +286,14 @@ struct Message {
 	std::optional<Card> card;
 	bool sound = false; // a sticker with sound (download it as "id#audio")
 	bool soundCached = false;
+};
+
+struct StatusSnapshot {
+	std::vector<Message> items;
+	QSet<QString> muted;
+	QSet<QString> viewed;
+	QString audience;
+	QString owner;
 };
 
 struct MessagesChanged {
@@ -351,6 +361,14 @@ struct Profile {
 	QString jid;
 	QString name;
 	QString about;
+};
+
+enum class ProfileField { Name, About, Photo };
+
+struct ProfileUpdate {
+	ProfileField field;
+	QString value;
+	QString error;
 };
 
 // The call in progress (one at a time).
@@ -461,12 +479,13 @@ public:
 	// A group's details changed (refetch them).
 	[[nodiscard]] rpl::producer<QString> groupChanged() const;
 	// Our profile and privacy (changes online only).
-	void fetchProfile();
-	void setProfileName(const QString &name);
-	void setAbout(const QString &text);
-	void setProfilePhoto(const QByteArray &jpeg); // empty removes it
+	bool fetchProfile();
+	[[nodiscard]] bool setProfileName(const QString &name);
+	[[nodiscard]] bool setAbout(const QString &text);
+	[[nodiscard]] bool setProfilePhoto(const QByteArray &jpeg); // empty removes it
 	[[nodiscard]] Profile cachedProfile() const;
 	[[nodiscard]] rpl::producer<Profile> profile() const;
+	[[nodiscard]] rpl::producer<ProfileUpdate> profileUpdates() const;
 	void fetchPrivacy();
 	// Wire names: category "last", value "contacts".
 	void setPrivacy(const QString &category, const QString &value);
@@ -660,18 +679,15 @@ public:
 		QByteArray waveform; // voice: loudness bars 0..100
 		QString caption;
 	};
-	[[nodiscard]] std::vector<Message> activeStatuses() const;
+	[[nodiscard]] const StatusSnapshot &statuses() const;
 	[[nodiscard]] QString myJid() const;
-	[[nodiscard]] QStringList statusMuted() const;
-	[[nodiscard]] QString statusPrivacy() const;
 	void publishStatus(const QString &text, uint32_t color, int font, const OutgoingMedia *media = nullptr);
 	void revokeStatus(const QString &id);
 	void muteStatus(const QString &sender, bool muted);
-	void readStatus(const QString &id);
+	void markStatusViewed(const QString &id, bool sendReceipt);
 	void reactStatus(const QString &id, const QString &emoji);
 	void replyStatus(const QString &id, const QString &text);
-	void notifyStatusSeen();
-	[[nodiscard]] rpl::producer<> statusSeenChanged() const;
+	[[nodiscard]] rpl::producer<> statusesChanged() const;
 	void sendMedia(const QString &chat, const OutgoingMedia &media, const QString &replyTo = QString());
 	// Photos / videos sent together as one album.
 	void sendAlbum(const QString &chat, const std::vector<OutgoingMedia> &items, const QString &replyTo = QString());
@@ -718,9 +734,11 @@ private:
 	static void Wake(void *context);
 	void drain();
 	void scheduleMuteExpiry();
+	void refreshStatuses(bool reloadItems);
 
 	std::unique_ptr<Private> _private;
 	mutable Profile _cachedProfile;
+	int64_t _profileRevision = 0;
 	mutable std::map<QString, QByteArray> _fullPictureCache;
 	rpl::event_stream<LinkUpdate> _link;
 	rpl::event_stream<> _chatsChanged;
@@ -730,7 +748,7 @@ private:
 	rpl::event_stream<Incoming> _incoming;
 	rpl::event_stream<OutgoingAck> _outgoingAcks;
 	rpl::event_stream<bool> _sendActivity;
-	rpl::event_stream<> _statusSeenChanged;
+	rpl::event_stream<> _statusesChanged;
 	rpl::event_stream<QString> _pictureChanged;
 	rpl::event_stream<ChatInfo> _chatInfo;
 	rpl::event_stream<QString> _openChatRequests;
@@ -740,6 +758,7 @@ private:
 	rpl::event_stream<QString> _groupChanged;
 	rpl::event_stream<> _blockedChanged;
 	rpl::event_stream<Profile> _profile;
+	rpl::event_stream<ProfileUpdate> _profileUpdates;
 	rpl::event_stream<CallState> _calls;
 	rpl::event_stream<> _stickersChanged;
 	rpl::event_stream<> _callVideoFrames;

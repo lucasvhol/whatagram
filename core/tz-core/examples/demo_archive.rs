@@ -60,6 +60,9 @@ fn main() -> anyhow::Result<()> {
     let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;
     let mut store = Store::open(&dirs.archive_db(), &key)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+    let status_expiry_override = std::env::var("WHATAGRAM_DEMO_STATUS_TTL")
+        .ok().and_then(|ttl| ttl.parse::<i64>().ok()).map(|ttl| now + ttl.clamp(0, 86_400));
+    let status_expiry = |ts| status_expiry_override.unwrap_or(ts + 86_400);
     let me = "15550000000@s.whatsapp.net";
 
     let people = [
@@ -605,7 +608,7 @@ print(bernoulli(n))```"),
                     chat: status_chat, id, sender, ts: now - 60, kind, text: caption,
                     status: status::NONE, raw: Some(raw), ..Default::default()
                 })?;
-                b.set_expiry(status_chat, id, now - 60 + 86_400)?;
+                b.set_expiry(status_chat, id, status_expiry(now - 60))?;
             }
         }
         // Statuses (stories) from the last day.
@@ -613,6 +616,9 @@ print(bernoulli(n))```"),
             use tz_core::store::chat_kind;
             let status_chat = tz_core::store::STATUS_CHAT;
             b.ensure_chat(status_chat, chat_kind::STATUS)?;
+            if std::env::var_os("WHATAGRAM_DEMO_MUTED_STATUS").is_some() {
+                b.set_status_mute(people[0].0, true)?;
+            }
             for (i, (sender, text)) in [
                 (people[0].0, "Finished the notes on the Analytical Engine"),
                 (people[0].0, "The engine might act upon other things besides number."),
@@ -626,7 +632,7 @@ print(bernoulli(n))```"),
                     chat: status_chat, id: &id, sender, from_me: false, ts: now - 3600 * (3 - i as i64),
                     kind: kind::TEXT, text: Some(text), status: status::NONE, raw: None, ..Default::default()
                 })?;
-                b.set_expiry(status_chat, &id, now - 3600 * (3 - i as i64) + 86_400)?;
+                b.set_expiry(status_chat, &id, status_expiry(now - 3600 * (3 - i as i64)))?;
             }
         }
         // An archived chat with unread messages, and a muted one.

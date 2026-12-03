@@ -31,12 +31,7 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 		_statusRings = Window::StatusRings(_core);
 		update();
 	};
-	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &changed) {
-		if (changed.chat == u"status@broadcast"_q) {
-			refreshStatus();
-		}
-	}, lifetime());
-	_core->statusSeenChanged() | rpl::on_next(refreshStatus, lifetime());
+	_core->statusesChanged() | rpl::on_next(refreshStatus, lifetime());
 	refreshStatus();
 	const auto place = Window::ArchiveDisplay();
 	_archiveCollapsed = (place == Window::ArchivePlace::Collapsed);

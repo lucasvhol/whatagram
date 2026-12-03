@@ -7,8 +7,11 @@ pub mod calls;
 pub mod video;
 pub mod actions;
 pub mod content;
+mod inbox;
 pub mod keystore;
 pub mod media;
+mod privacy;
+mod session;
 pub mod store;
 
 pub use whatsapp_rust;

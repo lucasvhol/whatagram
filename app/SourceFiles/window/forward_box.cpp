@@ -54,7 +54,7 @@ public:
 				_shown.push_back(&chat);
 			}
 		}
-		_hover.clear();
+	_hover.reset();
 		_ripple.reset();
 		_pressed = -1;
 		resizeToWidth(width());

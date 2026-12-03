@@ -15,7 +15,7 @@ set(VCPKG_TARGET_TRIPLET "x64-windows-static-md" CACHE STRING "")
 
 project(Telezap
     LANGUAGES C CXX
-    VERSION 1.5.0
+    VERSION 1.5.1
     DESCRIPTION "Native WhatsApp desktop client"
 )
 
@@ -102,7 +102,7 @@ FetchContent_Declare(Corrosion
     GIT_TAG v0.6.1
 )
 FetchContent_MakeAvailable(Corrosion)
-corrosion_import_crate(MANIFEST_PATH core/Cargo.toml CRATES tz-ffi)
+corrosion_import_crate(MANIFEST_PATH core/Cargo.toml CRATES tz-ffi LOCKED)
 # tz-ffi's build.rs copies the generated cxx headers here.
 set(tz_cxx_include_dir "${CMAKE_BINARY_DIR}/tz_ffi_include")
 corrosion_set_env_vars(tz_ffi "TZ_CXX_INCLUDE_DIR=${tz_cxx_include_dir}")

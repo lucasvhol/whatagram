@@ -118,14 +118,14 @@ impl StoreKey {
         &self.0
     }
 
-    fn pragma(&self) -> Zeroizing<String> {
+    pub(crate) fn cipher_literal(&self) -> Zeroizing<String> {
         use std::fmt::Write;
-        let mut s = Zeroizing::new(String::with_capacity(80));
-        s.push_str("PRAGMA key = \"x'");
+        let mut s = Zeroizing::new(String::with_capacity(67));
+        s.push_str("x'");
         for b in self.0.iter() {
             write!(&mut *s, "{b:02x}").expect("write to String");
         }
-        s.push_str("'\";");
+        s.push('\'');
         s
     }
 }
@@ -181,7 +181,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 
 pub mod app_state_flag {
     pub const PIN: i64 = 1 << 0;
@@ -207,12 +207,33 @@ CREATE TABLE IF NOT EXISTS chats (
     local_muted_until INTEGER NOT NULL DEFAULT 0,
     archived    INTEGER NOT NULL DEFAULT 0,
     ephemeral   INTEGER NOT NULL DEFAULT 0,   -- disappearing messages timer, seconds (0 = off)
+    ephemeral_at INTEGER NOT NULL DEFAULT 0,
     marked_unread INTEGER NOT NULL DEFAULT 0, -- the user marked it unread
     app_state_flags INTEGER NOT NULL DEFAULT 0 -- bitmask of fields set by authoritative AppState
 );
 CREATE INDEX IF NOT EXISTS chats_order ON chats(archived, pinned DESC, last_ts DESC);
 CREATE INDEX IF NOT EXISTS chats_mute_expiry ON chats(muted_until) WHERE muted_until > 0;
 CREATE INDEX IF NOT EXISTS chats_local_mute_expiry ON chats(local_muted_until) WHERE local_muted_until > 0;
+
+CREATE TABLE IF NOT EXISTS contact_ephemeral (
+    jid TEXT PRIMARY KEY, duration INTEGER NOT NULL, changed_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_inbox (
+    seq INTEGER PRIMARY KEY,
+    kind INTEGER NOT NULL, chat TEXT NOT NULL, sender TEXT NOT NULL, id TEXT NOT NULL,
+    digest BLOB NOT NULL, payload BLOB NOT NULL, inserted INTEGER NOT NULL DEFAULT (unixepoch()),
+    retry_after INTEGER NOT NULL DEFAULT 0, applied INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(kind, chat, sender, id)
+);
+CREATE INDEX IF NOT EXISTS sync_inbox_kind ON sync_inbox(kind, seq);
+CREATE TABLE IF NOT EXISTS sync_history_done (
+    chat TEXT NOT NULL, sender TEXT NOT NULL, id TEXT NOT NULL, digest BLOB NOT NULL,
+    inserted INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY(chat, sender, id)
+);
+CREATE INDEX IF NOT EXISTS sync_history_digest ON sync_history_done(digest);
+CREATE TABLE IF NOT EXISTS protected_cache_cleanup (name TEXT PRIMARY KEY);
 
 CREATE TABLE IF NOT EXISTS messages (
     seq       INTEGER PRIMARY KEY,            -- local insertion order, keyset tiebreak
@@ -627,6 +648,7 @@ pub struct MessageRow {
     pub sender_name: Option<String>,
     pub from_me: bool,
     pub ts: i64,
+    pub expires_at: Option<i64>,
     pub kind: i64,
     pub text: Option<String>,
     pub status: i64,
@@ -688,6 +710,7 @@ pub struct MessageInfo {
     pub text: Option<String>,
     pub raw: Option<Vec<u8>>,
     pub revoked: bool,
+    pub expires_at: Option<i64>,
 }
 
 /// A message found by search.
@@ -748,13 +771,17 @@ pub struct NewMessage<'a> {
     pub forwarded: bool,
 }
 
-fn open_keyed(path: &Path, key: &StoreKey, flags: OpenFlags) -> Result<Connection> {
+pub(crate) fn open_keyed(path: &Path, key: &StoreKey, flags: OpenFlags) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, flags)
         .with_context(|| format!("open {}", path.display()))?;
-    conn.execute_batch(&key.pragma())?;
+    let cipher: String = conn.query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .context("SQLCipher is unavailable")?;
+    anyhow::ensure!(!cipher.is_empty(), "SQLCipher is unavailable");
+    conn.pragma_update(None, "key", key.cipher_literal().as_str())
+        .map_err(|_| anyhow::anyhow!("SQLCipher key initialization failed"))?;
     // Fails with "file is not a database" if the key is wrong or the file is plaintext.
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-        .context("archive key rejected")?;
+        .context("database key rejected")?;
     conn.busy_timeout(std::time::Duration::from_secs(2))?;
     Ok(conn)
 }
@@ -765,6 +792,39 @@ pub struct Store {
 }
 
 impl Store {
+    pub(crate) fn next_expiry(&self) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT min(expires_at) FROM messages WHERE expires_at IS NOT NULL", [], |r| r.get(0))?)
+    }
+
+    pub(crate) fn inbox_next(&self, notification: bool) -> Result<Option<crate::inbox::Record>> {
+        Ok(self.conn.query_row(
+            "SELECT seq, kind, chat, sender, id, payload, applied FROM sync_inbox
+             WHERE (kind = 2) = ?1 AND retry_after <= unixepoch()
+             ORDER BY seq LIMIT 1", [notification], |r| Ok(crate::inbox::Record {
+                 seq: r.get(0)?, kind: r.get(1)?,
+                 key: whatsapp_rust::HistorySyncKey::new(r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?),
+                 payload: r.get(5)?,
+                 applied: r.get(6)?,
+             }),
+        ).optional()?)
+    }
+
+    pub(crate) fn inbox_pending(&self) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_inbox)", [], |r| r.get(0))?)
+    }
+
+    pub(crate) fn protected_cache_cleanup(&self) -> Result<Vec<String>> {
+        let mut statement = self.conn.prepare_cached("SELECT name FROM protected_cache_cleanup")?;
+        Ok(statement.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn history_captured(&self, compressed: &[u8]) -> Result<bool> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(compressed);
+        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_history_done WHERE digest = ?1
+            UNION ALL SELECT 1 FROM sync_inbox WHERE kind = 1 AND digest = ?1)", [digest.as_slice()], |r| r.get(0))?)
+    }
+
     /// For each wanted sticker file (cache name), a message carrying the same
     /// file, newest first: (chat, id). Favorites have no message of their
     /// own, and their synced links expire; a message's copy can be fetched
@@ -868,15 +928,10 @@ impl Store {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = open_keyed(path, key, flags)?;
-        let cipher: Option<String> = conn
-            .query_row("PRAGMA cipher_version", [], |r| r.get(0))
-            .optional()?;
-        if cipher.is_none() {
-            bail!("SQLite was built without SQLCipher; refusing to open an unencrypted archive");
-        }
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;",
+             PRAGMA synchronous = NORMAL;
+             PRAGMA secure_delete = ON;",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
@@ -1012,6 +1067,13 @@ impl Store {
                     conn.execute_batch("ALTER TABLE chats ADD COLUMN app_state_flags INTEGER NOT NULL DEFAULT 0;")?;
                 }
             }
+            if version > 0 && version < 29 {
+                let has_timer_timestamp = conn.prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'ephemeral_at'")?.exists([])?;
+                if !has_timer_timestamp {
+                    conn.execute_batch("ALTER TABLE chats ADD COLUMN ephemeral_at INTEGER NOT NULL DEFAULT 0;")?;
+                }
+                scrub_legacy_messages(&conn)?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
             // messages outside the synced history) are not kept forever.
@@ -1024,6 +1086,9 @@ impl Store {
                 let _ = conn.execute_batch("ROLLBACK;");
                 return Err(e.context("migrate archive"));
             }
+        }
+        if version > 0 && version < 29 {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         }
         let mut store = Self { conn };
         store.backfill_albums()?;
@@ -1188,7 +1253,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT sender, from_me, ts, kind, text, raw, revoked FROM messages WHERE chat = ?1 AND id = ?2",
+                "SELECT sender, from_me, ts, kind, text, raw, revoked, expires_at FROM messages
+                 WHERE chat = ?1 AND id = ?2 AND (expires_at IS NULL OR expires_at > unixepoch())",
                 params![chat, id],
                 |r| {
                     Ok(MessageInfo {
@@ -1199,6 +1265,7 @@ impl Store {
                         text: r.get(4)?,
                         raw: r.get(5)?,
                         revoked: r.get(6)?,
+                        expires_at: r.get(7)?,
                     })
                 },
             )
@@ -1325,7 +1392,8 @@ impl Store {
 
     pub fn outbox(&self) -> Result<Vec<OutboxRow>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT chat, id, text, raw FROM messages WHERE from_me = 1 AND status = 1 ORDER BY ts, seq",
+            "SELECT chat, id, text, raw FROM messages WHERE from_me = 1 AND status = 1 AND kind != 12
+             AND (expires_at IS NULL OR expires_at > unixepoch()) ORDER BY ts, seq",
         )?;
         let rows = stmt
             .query_map([], |r| Ok(OutboxRow { chat: r.get(0)?, id: r.get(1)?, text: r.get(2)?, raw: r.get(3)? }))?
@@ -1360,6 +1428,34 @@ pub struct Batch<'a> {
 }
 
 impl Batch<'_> {
+    pub(crate) fn advance_history(&self, seq: i64, applied: i64) -> Result<()> {
+        self.tx.execute("UPDATE sync_inbox SET applied = ?2 WHERE kind = 1 AND seq = ?1 AND applied < ?2", params![seq, applied])?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_cache_cleanup(&self, name: &str) -> Result<()> {
+        self.tx.execute("DELETE FROM protected_cache_cleanup WHERE name = ?1", [name])?;
+        Ok(())
+    }
+
+    pub(crate) fn defer_inbox(&self, seq: i64) -> Result<()> {
+        self.tx.execute("UPDATE sync_inbox SET retry_after = unixepoch() + 60 WHERE seq = ?1", [seq])?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_inbound(&self, seq: i64) -> Result<()> {
+        self.tx.execute("DELETE FROM sync_inbox WHERE kind = 0 AND seq = ?1", [seq])?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_history(&self, seq: i64) -> Result<()> {
+        self.tx.execute("INSERT OR IGNORE INTO sync_history_done(chat, sender, id, digest)
+                         SELECT chat, sender, id, digest FROM sync_inbox WHERE kind = 1 AND seq = ?1", [seq])?;
+        self.tx.execute("DELETE FROM sync_inbox WHERE kind = 1 AND seq = ?1", [seq])?;
+        self.tx.execute("DELETE FROM sync_history_done WHERE inserted < unixepoch() - 604800", [])?;
+        Ok(())
+    }
+
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.tx
             .prepare_cached("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value")?
@@ -1453,7 +1549,8 @@ impl Batch<'_> {
     /// Replaces a message's protobuf (e.g. a refreshed media path).
     pub fn set_raw(&self, chat: &str, id: &str, raw: &[u8]) -> Result<()> {
         self.tx
-            .prepare_cached("UPDATE messages SET raw = ?3 WHERE chat = ?1 AND id = ?2 AND revoked = 0")?
+            .prepare_cached("UPDATE messages SET raw = ?3 WHERE chat = ?1 AND id = ?2 AND revoked = 0 AND kind != 12
+                             AND (expires_at IS NULL OR expires_at > unixepoch())")?
             .execute(params![chat, id, raw])?;
         Ok(())
     }
@@ -1883,7 +1980,8 @@ impl Batch<'_> {
                     forwarded = max(messages.forwarded, excluded.forwarded),
                     -- A stub whose author is not the real sender was a forged
                     -- edit: the original replaces it entirely.
-                    text = CASE WHEN messages.stub AND messages.sender <> excluded.sender THEN excluded.text
+                    text = CASE WHEN messages.kind = 12 OR excluded.kind = 12 THEN NULL
+                                WHEN messages.stub AND messages.sender <> excluded.sender THEN excluded.text
                                 WHEN messages.revoked OR messages.edited THEN messages.text
                                 ELSE coalesce(excluded.text, messages.text) END,
                     edited = CASE WHEN messages.stub AND messages.sender <> excluded.sender THEN 0
@@ -1891,9 +1989,11 @@ impl Batch<'_> {
                     sender = CASE WHEN messages.stub THEN excluded.sender ELSE messages.sender END,
                     from_me = CASE WHEN messages.stub THEN excluded.from_me ELSE messages.from_me END,
                     status = max(messages.status, excluded.status),
-                    raw = CASE WHEN messages.revoked THEN NULL ELSE coalesce(excluded.raw, messages.raw) END,
+                    raw = CASE WHEN messages.revoked OR messages.kind = 12 OR excluded.kind = 12 THEN NULL
+                               ELSE coalesce(excluded.raw, messages.raw) END,
                     -- A stub (built from an edit) takes the original's kind and time.
-                    kind = CASE WHEN messages.stub AND NOT messages.revoked THEN excluded.kind ELSE messages.kind END,
+                    kind = CASE WHEN excluded.kind = 12 AND NOT messages.revoked THEN excluded.kind
+                                WHEN messages.stub AND NOT messages.revoked THEN excluded.kind ELSE messages.kind END,
                     ts = CASE WHEN messages.stub THEN excluded.ts ELSE messages.ts END,
                     stub = 0
                  RETURNING seq",
@@ -1922,6 +2022,9 @@ impl Batch<'_> {
             .execute(params![m.chat, m.ts])?;
         if existing.is_none() {
             self.apply_pending(m.chat, m.id)?;
+        }
+        if m.kind == content::kind::VIEW_ONCE {
+            clear_protected_message(self.tx, m.chat, m.id)?;
         }
         sync_shared_media_row(self.tx, m.chat, m.id)?;
         Ok((seq, existing.is_none()))
@@ -2060,11 +2163,23 @@ impl Batch<'_> {
 
     /// The chat's disappearing-messages timer (seconds, 0 = off).
     pub fn set_ephemeral(&self, chat: &str, secs: i64) -> Result<bool> {
+        self.set_ephemeral_at(chat, secs, 0)
+    }
+
+    pub fn set_ephemeral_at(&self, chat: &str, secs: i64, at: i64) -> Result<bool> {
         let n = self
             .tx
-            .prepare_cached("UPDATE chats SET ephemeral = ?2 WHERE id = ?1 AND ephemeral != ?2")?
-            .execute(params![chat, secs])?;
+            .prepare_cached("UPDATE chats SET ephemeral = ?2, ephemeral_at = ?3 WHERE id = ?1
+                             AND (?3 > ephemeral_at OR (?3 = 0 AND ephemeral_at = 0 AND ephemeral != ?2))")?
+            .execute(params![chat, secs, at])?;
         Ok(n > 0)
+    }
+
+    pub fn set_contact_ephemeral(&self, jid: &str, duration: i64, at: i64) -> Result<()> {
+        self.tx.execute("INSERT INTO contact_ephemeral VALUES (?1, ?2, ?3)
+            ON CONFLICT(jid) DO UPDATE SET duration = excluded.duration, changed_at = excluded.changed_at
+            WHERE excluded.changed_at > contact_ephemeral.changed_at", params![jid, duration, at])?;
+        Ok(())
     }
 
     pub fn record_send_ttl(&self, chat: &str, id: &str, ttl: i64, now: i64) -> Result<()> {
@@ -2087,7 +2202,7 @@ impl Batch<'_> {
     /// A disappearing message: deleted locally after `expires_at`.
     pub fn set_expiry(&self, chat: &str, id: &str, expires_at: i64) -> Result<()> {
         self.tx
-            .prepare_cached("UPDATE messages SET expires_at = ?3 WHERE chat = ?1 AND id = ?2")?
+            .prepare_cached("UPDATE messages SET expires_at = min(coalesce(expires_at, ?3), ?3) WHERE chat = ?1 AND id = ?2")?
             .execute(params![chat, id, expires_at])?;
         Ok(())
     }
@@ -2102,9 +2217,21 @@ impl Batch<'_> {
             .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (chat, id) in &expired {
-            self.delete_for_me(chat, id)?;
+            self.expire_message(chat, id)?;
         }
         Ok(expired)
+    }
+
+    pub fn expire_message(&self, chat: &str, id: &str) -> Result<bool> {
+        let raw: Option<Vec<u8>> = self.tx.query_row("SELECT raw FROM messages WHERE chat = ?1 AND id = ?2",
+            params![chat, id], |r| r.get(0)).optional()?.flatten();
+        if let Some(meta) = raw.as_deref().and_then(|raw| crate::media::meta(raw, chat, id)) {
+            self.tx.execute("INSERT OR IGNORE INTO protected_cache_cleanup VALUES (?1)", [meta.cache_name])?;
+        }
+        self.tx.prepare_cached("UPDATE messages SET reply_text = NULL WHERE chat = ?1 AND reply_id = ?2 AND reply_text IS NOT NULL")?
+            .execute(params![chat, id])?;
+        self.tx.prepare_cached("DELETE FROM edit_history WHERE chat = ?1 AND id = ?2")?.execute(params![chat, id])?;
+        self.delete_for_me(chat, id)
     }
 
     pub fn delete_for_me(&self, chat: &str, id: &str) -> Result<bool> {
@@ -2383,7 +2510,7 @@ impl Batch<'_> {
             .prepare_cached(
                 "INSERT INTO edit_history (chat, id, ts, text)
                  SELECT chat, id, ?5, text FROM messages
-                 WHERE chat = ?1 AND id = ?2 AND sender = ?3 AND revoked = 0 AND edit_ts <= ?5
+                 WHERE chat = ?1 AND id = ?2 AND sender = ?3 AND revoked = 0 AND edit_ts <= ?5 AND kind != 12
                    AND text IS NOT NULL AND text <> ?4",
             )?
             .execute(params![chat, id, author, text, edit_ts])?;
@@ -2391,7 +2518,7 @@ impl Batch<'_> {
             .tx
             .prepare_cached(
                 "UPDATE messages SET text = ?4, edited = 1, edit_ts = ?5
-                 WHERE chat = ?1 AND id = ?2 AND sender = ?3 AND revoked = 0 AND edit_ts <= ?5",
+                 WHERE chat = ?1 AND id = ?2 AND sender = ?3 AND revoked = 0 AND edit_ts <= ?5 AND kind != 12",
             )?
             .execute(params![chat, id, author, text, edit_ts])?;
         if n == 0 && !self.message_exists(chat, id)? {
@@ -2485,6 +2612,10 @@ impl Batch<'_> {
                                                  ELSE max(chats.local_muted_until, excluded.local_muted_until) END,
                         app_state_flags = chats.app_state_flags | excluded.app_state_flags",
                 )?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached("UPDATE chats SET (ephemeral, ephemeral_at) = (
+                SELECT ephemeral, ephemeral_at FROM chats WHERE id = ?1)
+                WHERE id = ?2 AND ephemeral_at < (SELECT ephemeral_at FROM chats WHERE id = ?1)")?
                 .execute(params![from, to])?;
             self.tx
                 .prepare_cached("UPDATE OR IGNORE local_pins SET chat = ?2 WHERE chat = ?1")?
@@ -2619,9 +2750,10 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      m.from_me, m.ts, m.kind, m.text, m.status, m.edited, m.forwarded, m.reply_id, \
      coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
-     coalesce(q.kind, m.reply_kind), CASE WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
+     coalesce(q.kind, m.reply_kind), CASE WHEN q.expires_at <= unixepoch() OR q.kind = 12 THEN NULL \
+                                        WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
      CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2, \
-     CASE WHEN m.revoked = 2 THEN coalesce(rv.full_name, rv.push_name, m.revoked_by) END";
+     CASE WHEN m.revoked = 2 THEN coalesce(rv.full_name, rv.push_name, m.revoked_by) END, m.expires_at";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -2648,6 +2780,7 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         sender_name: r.get(4)?,
         from_me: r.get(5)?,
         ts: r.get(6)?,
+        expires_at: r.get(24)?,
         kind: r.get(7)?,
         text: r.get(8)?,
         status: r.get(9)?,
@@ -2810,7 +2943,53 @@ fn media_to_keep(conn: &Connection) -> Result<std::collections::HashSet<String>>
     Ok(keep)
 }
 
+fn clear_protected_message(conn: &Connection, chat: &str, id: &str) -> Result<()> {
+    conn.execute("UPDATE messages SET kind = ?3, text = NULL, raw = NULL, reply_text = NULL,
+                      reply_id = NULL, reply_sender = NULL, reply_kind = 0, album = NULL, starred = 0
+                  WHERE chat = ?1 AND id = ?2", params![chat, id, content::kind::VIEW_ONCE])?;
+    conn.execute("UPDATE messages SET reply_text = NULL, reply_kind = ?3
+                  WHERE chat = ?1 AND reply_id = ?2", params![chat, id, content::kind::VIEW_ONCE])?;
+    conn.execute("DELETE FROM edit_history WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+    conn.execute("DELETE FROM shared_media_index WHERE chat = ?1 AND msg_id = ?2", params![chat, id])?;
+    Ok(())
+}
+
+fn scrub_legacy_messages(conn: &Connection) -> Result<()> {
+    use whatsapp_rust::waproto::{buffa::Message as _, whatsapp as wa};
+    use std::borrow::Cow;
+
+    let mut after = i64::MIN;
+    let mut stmt = conn.prepare("SELECT seq, chat, id, kind, raw FROM messages
+                                WHERE seq > ?1 AND (raw IS NOT NULL OR kind = ?2) ORDER BY seq LIMIT 128")?;
+    loop {
+        let rows = stmt.query_map(params![after, content::kind::VIEW_ONCE], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?, r.get::<_, Option<Vec<u8>>>(4)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() { return Ok(()); }
+        for (seq, chat, id, kind, raw) in rows {
+            after = seq;
+            let message = raw.as_deref().and_then(|raw| wa::Message::decode_from_slice(raw).ok());
+            if kind == content::kind::VIEW_ONCE || message.as_ref().is_some_and(crate::privacy::phone_only) {
+                if let Some(meta) = message.as_ref().and_then(|m| crate::media::meta_for_message(m, &chat, &id)) {
+                    conn.execute("INSERT OR IGNORE INTO protected_cache_cleanup VALUES (?1)", [meta.cache_name])?;
+                }
+                clear_protected_message(conn, &chat, &id)?;
+            } else if let Some(message) = &message
+                && let Cow::Owned(safe) = crate::privacy::scrub_quote(message) {
+                conn.execute("UPDATE messages SET raw = ?2, reply_text = NULL WHERE seq = ?1",
+                    params![seq, safe.encode_to_vec()])?;
+            }
+        }
+    }
+}
+
 impl Reader {
+    pub fn can_export(&self, chat: &str, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2
+            AND kind != 12 AND expires_at IS NULL AND revoked = 0)", params![chat, id], |r| r.get(0))?)
+    }
+
     pub fn media_to_keep(&self) -> Result<std::collections::HashSet<String>> {
         media_to_keep(&self.conn)
     }
@@ -2839,7 +3018,8 @@ impl Reader {
     pub fn message_raw(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
             .conn
-            .query_row("SELECT raw FROM messages WHERE chat = ?1 AND id = ?2", params![chat, id], |r| r.get(0))
+            .query_row("SELECT raw FROM messages WHERE chat = ?1 AND id = ?2 AND kind != ?3
+                        AND (expires_at IS NULL OR expires_at > unixepoch())", params![chat, id, content::kind::VIEW_ONCE], |r| r.get(0))
             .optional()?
             .flatten())
     }
@@ -2847,7 +3027,9 @@ impl Reader {
     pub fn edit_history(&self, chat: &str, id: &str) -> Result<Vec<(i64, String)>> {
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT ts, text FROM edit_history WHERE chat = ?1 AND id = ?2 ORDER BY ts, rowid")?;
+            .prepare_cached("SELECT e.ts, e.text FROM edit_history e JOIN messages m ON m.chat = e.chat AND m.id = e.id
+                WHERE e.chat = ?1 AND e.id = ?2 AND m.kind != 12 AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
+                ORDER BY e.ts, e.rowid")?;
         let rows = stmt.query_map(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -3286,7 +3468,7 @@ impl Reader {
     fn stickers_sent(&self, mine: bool, limit: usize, scan: i64) -> Result<Vec<(String, String, String)>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT chat, id, raw, ts FROM messages
-             WHERE kind = ?1 AND from_me = ?3 AND revoked = 0 AND raw IS NOT NULL
+             WHERE kind = ?1 AND from_me = ?3 AND revoked = 0 AND raw IS NOT NULL AND expires_at IS NULL
              ORDER BY ts DESC, seq DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![content::kind::STICKER, scan, mine], |r| {
@@ -3341,7 +3523,8 @@ impl Reader {
              LEFT JOIN contacts ct ON ct.jid = ch.id
              LEFT JOIN drafts d ON d.chat = ch.id
              LEFT JOIN messages m ON m.seq = (
-                SELECT seq FROM messages WHERE chat = ch.id ORDER BY ts DESC, seq DESC LIMIT 1)
+                SELECT seq FROM messages WHERE chat = ch.id AND (expires_at IS NULL OR expires_at > unixepoch())
+                ORDER BY ts DESC, seq DESC LIMIT 1)
              LEFT JOIN contacts mc ON mc.jid = m.sender
              WHERE ch.archived = ?1 AND ch.kind != 4 AND ch.id != 'status@broadcast'
              -- A fresh draft lifts its chat, as in Telegram.
@@ -3522,7 +3705,7 @@ impl Reader {
         let (ts, seq) = anchor.map_or((i64::MAX, i64::MAX), |a| (a.ts, a.seq));
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM}
-             WHERE m.chat = ?1 AND (m.ts, m.seq) < (?2, ?3)
+             WHERE m.chat = ?1 AND (m.ts, m.seq) < (?2, ?3) AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?4"
         ))?;
         let mut rows: Vec<MessageRow> = stmt
@@ -3537,7 +3720,7 @@ impl Reader {
     pub fn messages_after(&self, chat: &str, anchor: Anchor, limit: i64) -> Result<Vec<MessageRow>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM}
-             WHERE m.chat = ?1 AND (m.ts, m.seq) > (?2, ?3)
+             WHERE m.chat = ?1 AND (m.ts, m.seq) > (?2, ?3) AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
              ORDER BY m.ts ASC, m.seq ASC LIMIT ?4"
         ))?;
         let mut rows: Vec<MessageRow> = stmt
@@ -3559,7 +3742,7 @@ impl Reader {
     pub fn messages_by_id(&self, chat: &str, ids: &[String]) -> Result<Vec<MessageRow>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM}
-             WHERE m.chat = ?1 AND m.id = ?2"
+             WHERE m.chat = ?1 AND m.id = ?2 AND (m.expires_at IS NULL OR m.expires_at > unixepoch())"
         ))?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
@@ -3646,7 +3829,8 @@ impl Reader {
              LEFT JOIN chats ch ON ch.id = m.chat
              LEFT JOIN contacts cc ON cc.jid = m.chat
              WHERE messages_fts MATCH ?1 AND m.revoked = 0 AND (?3 = '' OR m.chat = ?3)
-               AND m.chat != 'status@broadcast'
+                    AND m.chat != 'status@broadcast' AND m.kind != 12
+                    AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?2",
         )?;
         let rows = stmt
@@ -3686,7 +3870,7 @@ impl Reader {
              LEFT JOIN contacts c ON c.jid = m.sender
              LEFT JOIN chats ch ON ch.id = m.chat
              LEFT JOIN contacts cc ON cc.jid = m.chat
-             WHERE m.starred = 1 AND m.revoked = 0
+             WHERE m.starred = 1 AND m.revoked = 0 AND m.kind != 12 AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?1",
         )?;
         let rows = stmt
@@ -3828,23 +4012,24 @@ mod tests {
     #[test]
     fn failed_send_retry_keeps_identity_and_original_timer() {
         let (_dir, _, mut store) = open_tmp(15);
+        let now = now_secs();
         store.batch(|b| {
             b.ensure_chat("c", chat_kind::USER)?;
             b.upsert_message(&NewMessage {
                 from_me: true, status: status::PENDING, ..msg("c", "same-id", 10, "outgoing")
             })?;
-            b.record_send_ttl("c", "same-id", 60, 20)?;
+            b.record_send_ttl("c", "same-id", 60, now)?;
             b.advance_status("c", "same-id", status::FAILED)?;
             assert!(b.requeue_failed("c", "same-id")?);
-            b.record_send_ttl("c", "same-id", 600, 30)?;
+            b.record_send_ttl("c", "same-id", 600, now + 10)?;
             assert!(!b.cancel_failed("c", "same-id")?);
             Ok(())
         }).unwrap();
         assert_eq!(store.send_ttl("c", "same-id").unwrap(), Some(60));
         assert_eq!(store.outbox().unwrap()[0].id, "same-id");
         store.batch(|b| {
-            assert!(b.purge_expired(79)?.is_empty());
-            assert_eq!(b.purge_expired(80)?, vec![("c".into(), "same-id".into())]);
+            assert!(b.purge_expired(now + 59)?.is_empty());
+            assert_eq!(b.purge_expired(now + 60)?, vec![("c".into(), "same-id".into())]);
             Ok(())
         }).unwrap();
     }
@@ -3910,6 +4095,7 @@ mod tests {
         let active = reader.active_statuses(86_400).unwrap();
         assert_eq!(active.len(), 1000);
         assert_eq!(active.first().unwrap().id, "status-2");
+        assert_eq!(active.first().unwrap().expires_at, Some(86_402));
         assert_eq!(active.last().unwrap().id, "status-1001");
         assert!(reader.active_statuses(87_401).unwrap().is_empty());
     }
@@ -4637,6 +4823,7 @@ mod tests {
     #[test]
     fn disappearing_messages_expire() {
         let (_d, path, mut store) = open_tmp(23);
+        let now = now_secs();
         store
             .batch(|b| {
                 b.ensure_chat("c", chat_kind::USER)?;
@@ -4645,13 +4832,17 @@ mod tests {
                 b.upsert_message(&msg("c", "old", 10, "gone soon"))?;
                 b.upsert_message(&msg("c", "new", 20, "stays"))?;
                 b.upsert_message(&msg("c", "plain", 5, "not disappearing"))?;
-                b.set_expiry("c", "old", 100)?;
-                b.set_expiry("c", "new", 200)?;
+                b.set_expiry("c", "old", now - 1)?;
+                b.set_expiry("c", "new", now + 200)?;
                 Ok(())
             })
             .unwrap();
         assert_eq!(store.chat_ephemeral("c").unwrap(), 86_400);
-        let expired = store.batch(|b| b.purge_expired(150)).unwrap();
+        let before_purge = Reader::open(&path, &key(23)).unwrap();
+        assert!(before_purge.search_in_chat("c", "gone", 10).unwrap().is_empty());
+        assert!(before_purge.messages_by_id("c", &["old".into()]).unwrap().is_empty());
+        assert!(!before_purge.can_export("c", "new").unwrap());
+        let expired = store.batch(|b| b.purge_expired(now)).unwrap();
         assert_eq!(expired, vec![("c".to_owned(), "old".to_owned())]);
         let reader = Reader::open(&path, &key(23)).unwrap();
         let ids: Vec<String> = reader.messages_before("c", None, 10).unwrap().into_iter().map(|m| m.id).collect();
@@ -5558,8 +5749,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("v27.db");
         {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&key(47).pragma()).unwrap();
+            let conn = open_keyed(&path, &key(47), OpenFlags::default()).unwrap();
             // Minimal v27 schema without app_state_flags on chats.
             conn.execute_batch(
                 "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

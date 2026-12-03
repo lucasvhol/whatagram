@@ -332,7 +332,7 @@ public:
 			}
 		}
 		_over = -1;
-		_hover.clear();
+	_hover.reset();
 		resizeToWidth(width());
 		update();
 	}

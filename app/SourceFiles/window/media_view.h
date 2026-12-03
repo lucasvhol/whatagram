@@ -112,6 +112,7 @@ private:
 	void animateZoomTo(double targetZoom, QPointF targetPan);
 	void setZoom(double zoom, QPointF around);
 	void step(int delta);
+	void startVideoPlayback();
 	void togglePlay();
 	void seekTo(int x);
 	void setVolume(int x);

@@ -71,8 +71,13 @@ public:
 		}
 	}
 
-	void clear(Fn<void()> repaint = nullptr) {
+	void clear(Fn<void()> repaint) {
 		setOver(std::nullopt, std::move(repaint));
+	}
+
+	void reset() {
+		_current.reset();
+		_items.clear();
 	}
 
 	[[nodiscard]] const std::optional<Key> &current() const {

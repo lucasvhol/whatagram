@@ -84,6 +84,7 @@ mod ffi {
         status_font: i32,
         from_me: bool,
         ts: i64,
+        expires_at: i64,
         kind: i64,
         text: String,
         status: i64,
@@ -388,11 +389,11 @@ mod ffi {
         /// A square JPEG; empty removes the photo.
         fn set_group_photo(self: &Core, chat: &str, jpeg: &[u8]);
         /// Our profile (Profile follows) and changes (online only).
-        fn fetch_profile(self: &Core);
-        fn set_profile_name(self: &Core, name: &str);
-        fn set_about(self: &Core, text: &str);
+        fn fetch_profile(self: &Core, revision: i64) -> bool;
+        fn set_profile_name(self: &Core, name: &str) -> bool;
+        fn set_about(self: &Core, text: &str) -> bool;
         /// A square JPEG; empty removes the photo.
-        fn set_profile_photo(self: &Core, jpeg: &[u8]);
+        fn set_profile_photo(self: &Core, jpeg: &[u8]) -> bool;
         /// Privacy settings (Privacy follows); one change by wire names.
         fn fetch_privacy(self: &Core);
         fn set_privacy(self: &Core, category: &str, value: &str);
@@ -577,6 +578,7 @@ use ffi::{ChatDto, ContactDto, Event, MessageDto, OutgoingMediaDto, ReactionDto,
 
 pub struct MediaStream {
     reader: tz_core::media::CacheReader,
+    expires_at: Option<i64>,
 }
 
 impl MediaStream {
@@ -585,6 +587,8 @@ impl MediaStream {
     }
 
     fn read_at(&mut self, offset: u64, max: usize) -> anyhow::Result<Vec<u8>> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+        anyhow::ensure!(self.expires_at.is_none_or(|expires| expires > now), "message media expired");
         self.reader.read_at(offset, max)
     }
 }
@@ -618,6 +622,7 @@ pub mod kind {
     pub const OUTGOING_ACK: u32 = 26;
     pub const MEDIA_FAILED: u32 = 27;
     pub const SYNC_STATUS: u32 = 28;
+    pub const PROFILE_UPDATED: u32 = 29;
     pub const STRESS: u32 = 100;
 }
 
@@ -806,11 +811,21 @@ impl account::EventSink for Shared {
                 ev
             }
             A::BlockedChanged => event(kind::BLOCKED_CHANGED, account),
-            A::Profile { name, about, jid } => {
+            A::Profile { name, about, jid, revision } => {
                 let mut ev = event(kind::PROFILE, account);
                 ev.chat = jid;
                 ev.text = name;
-                ev.payload = about;
+                ev.flag = about.is_some();
+                ev.payload = about.unwrap_or_default();
+                ev.value = revision;
+                ev
+            }
+            A::ProfileUpdated { field, value, error } => {
+                let mut ev = event(kind::PROFILE_UPDATED, account);
+                ev.value = field as i64;
+                ev.flag = error.is_none();
+                ev.text = value;
+                ev.payload = error.unwrap_or_default();
                 ev
             }
             A::Call { id, peer, state, video, muted, since, reason, media } => {
@@ -961,6 +976,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         status_font: m.status_text_style.2,
         from_me: m.from_me,
         ts: m.ts,
+        expires_at: m.expires_at.unwrap_or_default(),
         kind: m.kind,
         text: m.text.unwrap_or_default(),
         status: m.status,
@@ -1088,7 +1104,7 @@ impl Core {
         init_logging(std::path::Path::new(data_dir));
         let runtime = self.runtime.as_ref().ok_or_else(|| anyhow::anyhow!("core is shut down"))?;
         let dirs = account::account_dirs(&PathBuf::from(data_dir), 1);
-        if account::wipe_if_logged_out(&dirs).context("removing the logged-out account")? {
+        if account::wipe_if_logged_out(&dirs, 1).context("removing the logged-out account")? {
             log::info!("logged-out account data removed");
         }
         let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;
@@ -1255,20 +1271,20 @@ impl Core {
         self.group(chat.to_owned(), account::GroupOp::Photo(jpeg.to_vec()));
     }
 
-    fn fetch_profile(&self) {
-        self.command(Command::FetchProfile);
+    fn fetch_profile(&self, revision: i64) -> bool {
+        self.account.as_ref().is_some_and(|a| a.try_send(Command::FetchProfile { revision }))
     }
 
-    fn set_profile_name(&self, name: &str) {
-        self.command(Command::SetProfileName(name.to_owned()));
+    fn set_profile_name(&self, name: &str) -> bool {
+        self.account.as_ref().is_some_and(|a| a.try_send(Command::SetProfileName(name.to_owned())))
     }
 
-    fn set_about(&self, text: &str) {
-        self.command(Command::SetAbout(text.to_owned()));
+    fn set_about(&self, text: &str) -> bool {
+        self.account.as_ref().is_some_and(|a| a.try_send(Command::SetAbout(text.to_owned())))
     }
 
-    fn set_profile_photo(&self, jpeg: &[u8]) {
-        self.command(Command::SetProfilePhoto(jpeg.to_vec()));
+    fn set_profile_photo(&self, jpeg: &[u8]) -> bool {
+        self.account.as_ref().is_some_and(|a| a.try_send(Command::SetProfilePhoto(jpeg.to_vec())))
     }
 
     fn fetch_privacy(&self) {
@@ -1812,6 +1828,7 @@ impl Core {
     fn sticker_sound_path(&self, chat: &str, id: &str) -> String {
         let Some(cache) = self.media.as_deref() else { return String::new() };
         let result: anyhow::Result<String> = (|| {
+            if !self.with_reader(|r| r.can_export(chat, id))? { return Ok(String::new()); }
             let Some(raw) = self.with_reader(|r| r.message_raw(chat, id))? else { return Ok(String::new()) };
             let Some(audio) = tz_core::content::sticker_audio_raw(&raw) else { return Ok(String::new()) };
             let Some(meta) = tz_core::media::meta(&audio, chat, &format!("{id}#audio")) else { return Ok(String::new()) };
@@ -1913,9 +1930,10 @@ impl Core {
     fn open_media_stream(&self, chat: &str, id: &str) -> anyhow::Result<Box<MediaStream>> {
         let cache = self.media.as_deref().ok_or_else(|| anyhow::anyhow!("no account open"))?;
         let rows = self.with_reader(|r| r.messages_by_id(chat, &[id.to_owned()]))?;
-        let meta = rows.into_iter().next().and_then(|m| m.media).ok_or_else(|| anyhow::anyhow!("no media"))?;
+        let message = rows.into_iter().next().ok_or_else(|| anyhow::anyhow!("no media"))?;
+        let meta = message.media.ok_or_else(|| anyhow::anyhow!("no media"))?;
         let reader = cache.open(&meta.cache_name)?.ok_or_else(|| anyhow::anyhow!("not downloaded"))?;
-        Ok(Box::new(MediaStream { reader }))
+        Ok(Box::new(MediaStream { reader, expires_at: message.expires_at }))
     }
 
     fn media_bytes(&self, chat: &str, id: &str) -> anyhow::Result<Vec<u8>> {
@@ -1923,6 +1941,9 @@ impl Core {
     }
 
     fn open_media(&self, chat: &str, id: &str) -> anyhow::Result<String> {
+        if chat != account::FAVORITE_STICKERS && !self.with_reader(|r| r.can_export(chat, id))? {
+            return Ok(String::new());
+        }
         let Some((meta, bytes)) = self.cached_media(chat, id)? else { return Ok(String::new()) };
         std::fs::create_dir_all(&self.open_dir)?;
         let name = open_file_name(&meta);
@@ -2152,6 +2173,7 @@ impl Core {
     }
 
     fn shutdown(&mut self) {
+        self.shared.waker.alive.store(false, Ordering::Release);
         *self.reader.lock().unwrap() = None;
         if let Some(mut account) = self.account.take() {
             account.shutdown();

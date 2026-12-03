@@ -29,10 +29,11 @@ use whatsapp_rust::wacore_binary::{JidExt, NodeRef};
 
 use crate::actions::{self, Action};
 use crate::content::{self, Classified};
+use crate::inbox::{self, Inbox, MAX_HISTORY_DECOMPRESSED};
 use crate::media::{self, MediaCache};
+use crate::privacy::{self, Retention};
 use crate::store::{self, NewMessage, Reader, Store, StoreKey, chat_kind, status};
 
-const MAX_HISTORY_DECOMPRESSED: u64 = 512 * 1024 * 1024;
 const OLDER_BATCH: i32 = 50;
 /// A profile picture is looked up again after a day (or when it changes).
 const PICTURE_TTL_SECS: i64 = 24 * 3600;
@@ -197,6 +198,13 @@ pub enum LinkState {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProfileField {
+    Name = 0,
+    About = 1,
+    Photo = 2,
+}
+
 /// What changed, for the UI to re-read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -233,7 +241,8 @@ pub enum Event {
     /// Favorite or recent stickers changed (re-read the lists).
     StickersChanged,
     /// Our profile: push name, About and JID.
-    Profile { name: String, about: String, jid: String },
+    Profile { name: String, about: Option<String>, jid: String, revision: i64 },
+    ProfileUpdated { field: ProfileField, value: String, error: Option<String> },
     /// Privacy settings as (category, value) wire names.
     Privacy(Vec<(String, String)>),
     SendActivity(bool),
@@ -349,7 +358,7 @@ pub enum Command {
     /// Block or unblock a contact (online only).
     Block { jid: String, blocked: bool },
     /// Our profile (Profile follows) and changes to it (online only).
-    FetchProfile,
+    FetchProfile { revision: i64 },
     SetProfileName(String),
     SetAbout(String),
     /// A square JPEG; empty removes the photo.
@@ -508,6 +517,8 @@ pub struct AccountConfig {
 }
 
 enum Input {
+    DrainDurable,
+    HistoryReplayFinished,
     PhoneSyncFinished { generation: u64, ok: bool },
     StatusPublished { id: String, message: Box<wa::Message> },
     StatusRevoked { id: String },
@@ -525,10 +536,9 @@ enum Input {
     BotReady(Result<(Arc<Client>, BotHandle), String>),
     /// Re-send whatever is in the outbox and not in flight.
     FlushOutbox,
-    Downloaded { chat: String, id: String, name: String, error: Option<String> },
     Uploaded { chat: String, id: String, message: Box<wa::Message> },
     UploadFailed { chat: String, id: String, error: String },
-    PictureFetched { jid: String, pic_id: String, cache_name: String },
+    PictureFetched { jid: String, pic_id: String, cache_name: String, profile_revision: u64 },
     ChatInfoFetched {
         chat: String,
         subject: Option<String>,
@@ -540,8 +550,8 @@ enum Input {
     /// A group request finished.
     GroupDone { chat: String, outcome: GroupOutcome },
     /// A picture changed: fetch it again.
-    PictureStale { jid: String },
-    FullPictureFetched { jid: String, pic_id: String, cache_name: String, unchanged: bool },
+    ProfilePhotoSaved { jid: String, pic_id: String, jpeg: Vec<u8> },
+    FullPictureFetched { jid: String, pic_id: String, cache_name: String, unchanged: bool, profile_revision: u64 },
     /// A favorite sticker's download ended (cached or not; `gone`: the
     /// server no longer has the file).
     FavoriteDownloaded { name: String, gone: bool },
@@ -575,7 +585,7 @@ enum Input {
     /// Send the next queued user action, if any.
     PumpActions,
     /// A poll vote opened: (chat, poll id, voter, option hashes, ms).
-    PollVoteDecrypted { chat: String, poll_id: String, voter: String, options: Vec<Vec<u8>>, ts_ms: i64 },
+    PollVoteDecrypted { chat: String, poll_id: String, voter: String, options: Vec<Vec<u8>>, ts_ms: i64, inbox_seq: Option<i64> },
     /// A poll we created was sent: store it as our message.
     PollCreated { chat: String, id: String, raw: Vec<u8>, name: String },
     /// The server answered a queued user action.
@@ -760,6 +770,10 @@ impl Account {
         key: StoreKey,
         sink: Arc<dyn EventSink>,
     ) -> Result<Self> {
+        let session_lock = crate::session::lock(&config.dirs.root)?;
+        anyhow::ensure!(!config.dirs.root.join(WIPE_MARKER).try_exists()?
+            && !config.dirs.root.with_extension(WIPE_MARKER).try_exists()?,
+            "logged-out account cleanup is pending");
         std::fs::create_dir_all(&config.dirs.root)
             .with_context(|| format!("create {}", config.dirs.root.display()))?;
         let archive = config.dirs.archive_db();
@@ -775,13 +789,14 @@ impl Account {
         let worker_active_downloads = active_downloads.clone();
         let video = Arc::new(crate::video::VideoShared::default());
         let worker_video = video.clone();
+        let key_for_inbox = key.clone_key();
         let thread = std::thread::Builder::new()
             .name(format!("tz-account-{id}"))
             .spawn(move || {
                 let mut worker = Worker::new(config, store, runtime, sink, worker_tx, worker_media);
                 worker.video = worker_video;
                 worker.active_download_names = worker_active_downloads;
-                worker.run(rx);
+                worker.run(rx, session_lock, key_for_inbox);
             })?;
         Ok(Self { id, tx, archive, key, media, active_downloads, video, thread: Some(thread) })
     }
@@ -795,7 +810,11 @@ impl Account {
     }
 
     pub fn send(&self, command: Command) {
-        let _ = self.tx.send(Input::Cmd(command));
+        self.try_send(command);
+    }
+
+    pub fn try_send(&self, command: Command) -> bool {
+        self.tx.send(Input::Cmd(command)).is_ok()
     }
 
     /// Call video: camera pictures in, the peer's pictures out.
@@ -835,6 +854,12 @@ struct Worker {
     tx: mpsc::Sender<Input>,
     client: Option<Arc<Client>>,
     bot: Option<BotHandle>,
+    inbox_wake: Arc<AtomicBool>,
+    replaying_history: bool,
+    offline_drained: bool,
+    app_state_failed: bool,
+    sync_report: Option<(bool, bool)>,
+    expiry_alarm: Option<(i64, tokio::task::AbortHandle)>,
     /// LID user → PN user.
     lids: HashMap<String, String>,
     me_pn: Option<String>,
@@ -886,17 +911,16 @@ struct Worker {
     stop: Arc<AtomicBool>,
     media: Arc<MediaCache>,
     video: Arc<crate::video::VideoShared>,
-    /// Cache names being downloaded.
-    downloading: HashSet<String>,
     /// Ids of our media messages being uploaded.
     uploading: HashSet<String>,
     /// Profile pictures: waiting and in-flight lookups (a few at a time).
     picture_queue: std::collections::VecDeque<String>,
     picture_pending: HashSet<String>,
     pictures_in_flight: usize,
+    profile_photo_revision: u64,
 }
 
-fn now_secs() -> i64 {
+pub(crate) fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1015,6 +1039,9 @@ impl OwnedContext {
 /// The quoted copy sent inside a reply: the original protobuf when stored,
 /// else its text.
 fn quoted_message(info: &store::MessageInfo) -> wa::Message {
+    if info.kind == content::kind::VIEW_ONCE || info.expires_at.is_some() {
+        return wa::Message::default();
+    }
     use whatsapp_rust::waproto::buffa::Message as _;
     if let Some(Ok(message)) = info.raw.as_deref().map(wa::Message::decode_from_slice) {
         return message;
@@ -1170,6 +1197,7 @@ struct ActiveDownload {
 }
 
 struct QueuedDownload {
+    expires_at: Option<i64>,
     cache_name: String,
     chat: String,
     id: String,
@@ -1596,7 +1624,7 @@ mod text_preview_tests {
     fn media_download_failures_emit_structured_events_without_error_toasts() -> Result<()> {
         use whatsapp_rust::waproto::buffa::Message as _;
 
-        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        let (runtime, _dir, mut worker, sink) = feedback_worker()?;
         let chat = "chat1@s.whatsapp.net";
         let mut image = wa::message::ImageMessage::default();
         image.file_sha256 = Some(vec![3; 32]);
@@ -1868,6 +1896,12 @@ impl Worker {
             tx,
             client: None,
             bot: None,
+            inbox_wake: Arc::new(AtomicBool::new(false)),
+            replaying_history: false,
+            offline_drained: false,
+            app_state_failed: false,
+            sync_report: None,
+            expiry_alarm: None,
             lids,
             me_pn,
             me_lid,
@@ -1898,11 +1932,11 @@ impl Worker {
             stop: Arc::new(AtomicBool::new(false)),
             media,
             video: Arc::new(crate::video::VideoShared::default()),
-            downloading: HashSet::new(),
             uploading: HashSet::new(),
             picture_queue: std::collections::VecDeque::new(),
             picture_pending: HashSet::new(),
             pictures_in_flight: 0,
+            profile_photo_revision: 0,
         }
     }
 
@@ -1910,7 +1944,7 @@ impl Worker {
         self.sink.emit(self.config.id, event);
     }
 
-    fn run(&mut self, rx: mpsc::Receiver<Input>) {
+    fn run(&mut self, rx: mpsc::Receiver<Input>, session_lock: Arc<std::fs::File>, key: StoreKey) {
         self.emit(Event::Link(LinkState::Starting));
         // What earlier builds could not show and this one can.
         match self.store.batch(|b| b.reclassify_unsupported()) {
@@ -1945,9 +1979,13 @@ impl Worker {
                 log::warn!("resetting unverified business checks failed: {e:#}");
             }
         }
+        if let Err(e) = self.purge_expired() {
+            log::warn!("purging expired messages at startup failed: {e:#}");
+        }
+        self.drain_inbox();
+        self.start_watchdog();
         if !self.config.offline {
-            self.start_bot();
-            self.start_watchdog();
+            self.start_bot(session_lock.clone(), key);
         }
         while let Ok(input) = rx.recv() {
             match input {
@@ -1966,6 +2004,14 @@ impl Worker {
                     if let Err(e) = self.protocol_event(&event) {
                         log::warn!("event handling failed: {e:#}");
                     }
+                }
+                Input::DrainDurable => {
+                    self.inbox_wake.store(false, Ordering::Release);
+                    self.drain_inbox();
+                }
+                Input::HistoryReplayFinished => {
+                    self.replaying_history = false;
+                    self.report_sync();
                 }
                 Input::StatusPublished { id, message } => {
                     if let Err(e) = self.store_published_status(&id, &message) {
@@ -2074,6 +2120,8 @@ impl Worker {
                 }
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
                 Input::ScheduledTick => {
+                    self.drain_inbox();
+                    self.replay_history();
                     self.send_due_scheduled();
                     self.fetch_business_names();
                 }
@@ -2177,9 +2225,13 @@ impl Worker {
                 Input::PhoneSyncFinished { generation, ok } => {
                     self.finish_phone_sync(generation, ok);
                 }
-                Input::PictureFetched { jid, pic_id, cache_name } => {
+                Input::PictureFetched { jid, pic_id, cache_name, profile_revision } => {
                     self.pictures_in_flight = self.pictures_in_flight.saturating_sub(1);
                     self.picture_pending.remove(&jid);
+                    if jid == self.me() && profile_revision != self.profile_photo_revision {
+                        self.pump_pictures();
+                        continue;
+                    }
                     let changed = !cache_name.is_empty();
                     if let Err(e) = self.store.batch(|b| b.set_picture(&jid, &pic_id, &cache_name, now_secs())) {
                         log::warn!("saving picture failed: {e:#}");
@@ -2189,7 +2241,10 @@ impl Worker {
                     }
                     self.pump_pictures();
                 }
-                Input::FullPictureFetched { jid, pic_id, cache_name, unchanged } => {
+                Input::FullPictureFetched { jid, pic_id, cache_name, unchanged, profile_revision } => {
+                    if jid == self.me() && profile_revision != self.profile_photo_revision {
+                        continue;
+                    }
                     if let Err(e) = self.store.batch(|b| b.set_full_picture(&jid, &pic_id, &cache_name, now_secs())) {
                         log::warn!("saving full picture failed: {e:#}");
                     }
@@ -2221,8 +2276,12 @@ impl Worker {
                     }
                 }
                 Input::PumpActions => self.pump_actions(),
-                Input::PollVoteDecrypted { chat, poll_id, voter, options, ts_ms } => {
-                    match self.store.batch(|b| b.set_poll_vote(&chat, &poll_id, &voter, &options, ts_ms)) {
+                Input::PollVoteDecrypted { chat, poll_id, voter, options, ts_ms, inbox_seq } => {
+                    match self.store.batch(|b| {
+                        let changed = b.set_poll_vote(&chat, &poll_id, &voter, &options, ts_ms)?;
+                        if let Some(seq) = inbox_seq { b.finish_inbound(seq)?; }
+                        Ok(changed)
+                    }) {
                         Ok(true) => self.emit(Event::MessagesChanged { chat, ids: vec![poll_id] }),
                         Ok(false) => {}
                         Err(e) => log::warn!("storing a poll vote failed: {e:#}"),
@@ -2276,6 +2335,7 @@ impl Worker {
             }
         }
         self.stop.store(true, Ordering::Release);
+        if let Some((_, alarm)) = self.expiry_alarm.take() { alarm.abort(); }
         if let Some(bot) = self.bot.take() {
             let _ = self.runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(3), bot.shutdown()).await
@@ -2283,17 +2343,25 @@ impl Worker {
         }
     }
 
-    fn start_bot(&self) {
+    fn start_bot(&self, session_lock: Arc<std::fs::File>, key: StoreKey) {
         let tx = self.tx.clone();
         let session = self.config.dirs.session_db();
+        let account = self.config.id;
+        let archive = self.config.dirs.archive_db();
+        let inbox_wake = self.inbox_wake.clone();
         let device = self.config.device_name.clone();
         self.runtime.spawn(async move {
             let result = async {
-                let path = session.to_str().ok_or_else(|| anyhow!("non-UTF-8 data path"))?.to_owned();
-                let store = SqliteStore::open(&path).await.map_err(|e| anyhow!("open session store: {e}"))?;
+                let store = crate::session::open(account, session, session_lock).await?;
+                let notify = tx.clone();
+                let inbox = tokio::task::spawn_blocking(move || Inbox::open(&archive, &key, move || {
+                    if !inbox_wake.swap(true, Ordering::AcqRel) { let _ = notify.send(Input::DrainDurable); }
+                })).await??;
                 let events = tx.clone();
                 let bot = Bot::builder()
                     .with_backend(store)
+                    .with_inbound_durability_hook(inbox.clone())
+                    .with_history_sync_durability_hook(inbox)
                     .with_device_props(
                         DevicePropsOverride::new()
                             .with_os(device)
@@ -2302,7 +2370,10 @@ impl Worker {
                     // We announce availability from window focus ourselves.
                     .with_presence_policy(PresencePolicy::Manual)
                     .on_event(move |event, _client| {
-                        let _ = events.send(Input::Wa(event));
+                        use whatsapp_rust::types::events::Event;
+                        if !matches!(event.as_ref(), Event::Messages(batch) if batch.hook_committed) {
+                            let _ = events.send(Input::Wa(event));
+                        }
                         async {}
                     })
                     .build()
@@ -2317,6 +2388,54 @@ impl Worker {
         });
     }
 
+    fn drain_inbox(&mut self) {
+        self.report_sync();
+        let result = (|| {
+            for _ in 0..32 {
+                let Some(record) = self.store.inbox_next(false)? else { return Ok::<_, anyhow::Error>(()); };
+                if record.kind == inbox::MESSAGE {
+                    self.project_messages(&[inbox::decode_message(&record)?], Some(record.seq))?;
+                } else {
+                    self.project_history(&record.payload, Some((record.seq, record.applied)))?;
+                }
+            }
+            if !self.inbox_wake.swap(true, Ordering::AcqRel) {
+                let _ = self.tx.send(Input::DrainDurable);
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            log::warn!("durable archive recovery could not advance; it will retry");
+        }
+        self.report_sync();
+    }
+
+    fn replay_history(&mut self) {
+        if !self.connected || self.replaying_history { return; }
+        let Some(client) = self.client.clone() else { return };
+        let Ok(Some(record)) = self.store.inbox_next(true) else { return };
+        if self.store.batch(|batch| batch.defer_inbox(record.seq)).is_err() { return; }
+        self.replaying_history = true;
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            if client.replay_history_sync_notification(&record.key, &record.payload).await.is_err() {
+                log::warn!("a history notification is still pending; it will retry");
+            }
+            let _ = tx.send(Input::HistoryReplayFinished);
+        });
+    }
+
+    fn report_sync(&mut self) {
+        let pending = self.store.inbox_pending().unwrap_or(true);
+        let active = (self.connected && !self.offline_drained) || pending;
+        let ok = self.connected && self.offline_drained && !pending && !self.app_state_failed;
+        if self.sync_report.replace((active, ok)) != Some((active, ok)) {
+            let text = if ok { "Message recovery complete" } else if active { "Synchronizing messages" }
+                else { "Message recovery incomplete" };
+            self.emit(Event::SyncStatus { kind: "message_recovery".into(), active, ok, text: text.into() });
+        }
+    }
+
     /// Detects process suspension: a wall-clock gap between ticks far longer
     /// than the tick. Ends when the worker stops.
     fn start_watchdog(&self) {
@@ -2324,9 +2443,6 @@ impl Worker {
         let stop = self.stop.clone();
         self.runtime.spawn(async move {
             let mut last = SystemTime::now();
-            // Disappearing messages are checked at start and about every
-            // half minute (WATCHDOG_TICK is shorter).
-            let _ = tx.send(Input::PurgeExpired);
             let mut since_purge = Duration::ZERO;
             while !stop.load(Ordering::Acquire) {
                 tokio::time::sleep(WATCHDOG_TICK).await;
@@ -2442,7 +2558,21 @@ impl Worker {
 
     /// Deletes disappearing messages whose time is up and tells the UI.
     fn purge_expired(&mut self) -> Result<()> {
-        let expired = self.store.batch(|b| b.purge_expired(now_secs()))?;
+        let now = now_secs();
+        if self.expiry_alarm.as_ref().is_some_and(|(at, _)| *at <= now) {
+            self.expiry_alarm.take();
+        }
+        let expired = self.store.batch(|b| b.purge_expired(now))?;
+        if let Some(at) = self.store.next_expiry()? { self.arm_expiry(at); }
+        let files = self.store.protected_cache_cleanup()?;
+        if !files.is_empty() {
+            let keep = self.store.media_to_keep()?;
+            for name in files {
+                if keep.contains(&name) || self.media.discard(&name).is_ok() {
+                    self.store.batch(|b| b.finish_cache_cleanup(&name))?;
+                }
+            }
+        }
         if expired.is_empty() {
             return Ok(());
         }
@@ -2457,6 +2587,20 @@ impl Worker {
             self.emit(Event::MessagesChanged { chat, ids });
         }
         Ok(())
+    }
+
+    fn arm_expiry(&mut self, at: i64) {
+        if self.expiry_alarm.as_ref().is_some_and(|(scheduled, alarm)| *scheduled <= at && !alarm.is_finished()) {
+            return;
+        }
+        if let Some((_, alarm)) = self.expiry_alarm.take() { alarm.abort(); }
+        let tx = self.tx.clone();
+        let delay = Duration::from_millis(at.saturating_mul(1000).saturating_sub(now_ms()).max(0) as u64);
+        let alarm = self.runtime.spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = tx.send(Input::PurgeExpired);
+        });
+        self.expiry_alarm = Some((at, alarm.abort_handle()));
     }
 
     // ---- identity
@@ -2628,11 +2772,10 @@ impl Worker {
             self.emit(Event::StickersChanged);
             return Ok(());
         }
-        if !self.downloading.insert(meta.cache_name.clone()) {
+        if self.is_download_name_active(&meta.cache_name) {
             return Ok(());
         }
         let Some(client) = self.client.clone().filter(|_| self.connected) else {
-            self.downloading.remove(&meta.cache_name);
             return Ok(());
         };
         use whatsapp_rust::waproto::buffa::Message as _;
@@ -3119,25 +3262,31 @@ impl Worker {
 
     // ---- our account
 
-    fn account_command(&mut self, cmd: Command) -> Result<()> {
+    fn account_command(&mut self, cmd: Command) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else {
-            if let Command::FetchProfile = cmd {
-                // What we know: our number and the name we last saw.
-                let jid = self.me();
-                let name = self.store.contact_name(&jid).ok().flatten().unwrap_or_default();
-                self.emit(Event::Profile { name, about: String::new(), jid });
-            } else if !matches!(cmd, Command::FetchPrivacy) {
-                self.emit(Event::Error("You are offline. Try again when connected.".into()));
+            let offline = "You are offline. Try again when connected.";
+            let update_failed = |field| Event::ProfileUpdated {
+                field,
+                value: String::new(),
+                error: Some(offline.into()),
+            };
+            match cmd {
+                Command::FetchProfile { revision } => {
+                    let jid = self.me();
+                    let name = self.store.contact_name(&jid).ok().flatten().unwrap_or_default();
+                    self.emit(Event::Profile { name, about: None, jid, revision });
+                }
+                Command::SetProfileName(_) => self.emit(update_failed(ProfileField::Name)),
+                Command::SetAbout(_) => self.emit(update_failed(ProfileField::About)),
+                Command::SetProfilePhoto(_) => self.emit(update_failed(ProfileField::Photo)),
+                Command::FetchPrivacy => {}
+                _ => self.emit(Event::Error(offline.into())),
             }
-            return Ok(());
+            return;
         };
         let tx = self.tx.clone();
         let me = self.me();
         let wipe_marker = self.config.dirs.root.join(WIPE_MARKER);
-        if let Command::SetProfilePhoto(_) = &cmd {
-            // Our new photo replaces the cached one.
-            self.store.batch(|b| b.expire_picture(&me))?;
-        }
         self.runtime.spawn(async move {
             let emit = |e: Event| {
                 let _ = tx.send(Input::Emit(e));
@@ -3145,18 +3294,12 @@ impl Worker {
             let fail = |what: &str, e: String| {
                 let _ = tx.send(Input::Emit(Event::Error(format!("Could not {what}: {e}"))));
             };
-            let profile = || async {
-                let about = match me.parse::<Jid>() {
-                    Ok(jid) => client
-                        .contacts()
-                        .get_user_info(std::slice::from_ref(&jid))
-                        .await
-                        .ok()
-                        .and_then(|m| m.values().next().and_then(|i| i.status.clone()))
-                        .unwrap_or_default(),
-                    Err(_) => String::new(),
-                };
-                Event::Profile { name: client.push_name(), about, jid: me.clone() }
+            let updated = |field, value, error: Option<String>| {
+                let error = error.map(|e| {
+                    log::warn!("profile {field:?} update failed: {e}");
+                    "Try again in a moment.".to_owned()
+                });
+                emit(Event::ProfileUpdated { field, value, error });
             };
             let privacy = || async {
                 match client.fetch_privacy_settings().await {
@@ -3174,11 +3317,35 @@ impl Worker {
                 }
             };
             match cmd {
-                Command::FetchProfile => emit(profile().await),
-                Command::SetProfileName(name) => match client.profile().set_push_name(name.trim()).await {
-                    Ok(_) => emit(profile().await),
-                    Err(e) => fail("change your name", e.to_string()),
-                },
+                Command::FetchProfile { revision } => {
+                    let about = match me.parse::<Jid>() {
+                        Ok(jid) => client
+                            .contacts()
+                            .get_user_info(std::slice::from_ref(&jid))
+                            .await
+                            .ok()
+                            .and_then(|m| m.into_values().next())
+                            .map(|i| i.status.unwrap_or_default()),
+                        Err(_) => None,
+                    };
+                    emit(Event::Profile { name: client.push_name(), about, jid: me, revision });
+                }
+                Command::SetProfileName(name) => {
+                    use whatsapp_rust::PushNameOutcome;
+                    let name = name.trim();
+                    let error = match client.profile().set_push_name(name).await {
+                        Ok(PushNameOutcome::SyncPending { source }) => {
+                            log::warn!("profile name sync pending: {source}");
+                            match client.profile().sync_push_name(name).await {
+                                Ok(()) => None,
+                                Err(e) => Some(e.to_string()),
+                            }
+                        }
+                        Ok(_) => None,
+                        Err(e) => Some(e.to_string()),
+                    };
+                    updated(ProfileField::Name, name.to_owned(), error);
+                }
                 Command::SetAbout(text) => {
                     let profile_api = client.profile();
                     let result = if text.trim().is_empty() {
@@ -3188,22 +3355,23 @@ impl Worker {
                             .set_text_status(text.trim(), None, whatsapp_rust::features::TextStatusExpiry::Never)
                             .await
                     };
-                    match result {
-                        Ok(()) => emit(profile().await),
-                        Err(e) => fail("change your About", e.to_string()),
-                    }
+                    updated(ProfileField::About, text.trim().to_owned(), result.err().map(|e| e.to_string()));
                 }
                 Command::SetProfilePhoto(jpeg) => {
                     let result = if jpeg.is_empty() {
-                        client.profile().remove_profile_picture().await.map(|_| ())
+                        client.profile().remove_profile_picture().await
                     } else {
-                        client.profile().set_profile_picture(jpeg).await.map(|_| ())
+                        client.profile().set_profile_picture(jpeg.clone()).await
                     };
                     match result {
-                        Ok(()) => {
-                            let _ = tx.send(Input::PictureStale { jid: me.clone() });
+                        Ok(response) => {
+                            let _ = tx.send(Input::ProfilePhotoSaved {
+                                jid: me.clone(),
+                                pic_id: response.id,
+                                jpeg,
+                            });
                         }
-                        Err(e) => fail("change your photo", e.to_string()),
+                        Err(e) => updated(ProfileField::Photo, String::new(), Some(e.to_string())),
                     }
                 }
                 Command::FetchPrivacy => {
@@ -3240,7 +3408,6 @@ impl Worker {
                 _ => {}
             }
         });
-        Ok(())
     }
 
     // ---- groups
@@ -3534,9 +3701,9 @@ impl Worker {
                 raw
             };
             let meta = media::meta(&raw, &chat, &id).ok_or_else(|| anyhow!("media metadata unavailable"))?;
-            Ok::<_, anyhow::Error>((raw, meta, info.from_me, info.sender))
+            Ok::<_, anyhow::Error>((raw, meta, info.from_me, info.sender, info.expires_at))
         })();
-        let (raw, meta, from_me, sender) = match prepared {
+        let (raw, meta, from_me, sender, expires_at) = match prepared {
             Ok(value) => value,
             Err(e) => {
                 self.report_download_failure(chat, id, &e.to_string());
@@ -3590,6 +3757,7 @@ impl Worker {
         }
         self.active_download_names.lock().unwrap().insert(meta.cache_name.clone());
         let queued = QueuedDownload {
+            expires_at,
             cache_name: meta.cache_name,
             chat,
             id,
@@ -3645,11 +3813,14 @@ impl Worker {
             let task_name = name.clone();
             let task = self.runtime.spawn(async move {
                 let result = async {
+                    let available = || item.expires_at.is_none_or(|at| at > now_secs());
+                    anyhow::ensure!(available(), "message media expired");
                     let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
                     let dlpart = cache.download_temp_path(&name)?;
                     let mut guard = TempDownloadGuard { path: dlpart.clone(), keep: false };
                     let mut attempt = 0usize;
                     loop {
+                        anyhow::ensure!(available(), "message media expired");
                         let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
                         let writer = StreamingProgressWriter::new(&dlpart, tx.clone(), name.clone(), total)?;
                         match client.download_to_writer(source, writer, limits).await {
@@ -3658,6 +3829,7 @@ impl Worker {
                                 break;
                             }
                             Err(whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_)) => {
+                                anyhow::ensure!(available(), "message media expired");
                                 let media_key: [u8; 32] = media::downloadable(&message)
                                     .and_then(|d| d.media_key())
                                     .and_then(|k| k.try_into().ok())
@@ -3701,7 +3873,9 @@ impl Worker {
                             Err(e) => return Err(anyhow!("{e:?}")),
                         }
                     }
+                    anyhow::ensure!(available(), "message media expired");
                     cache.put_from_file(&name, &dlpart)?;
+                    if !available() { cache.discard(&name)?; }
                     guard.keep = false;
                     Ok::<_, anyhow::Error>(())
                 }
@@ -3812,6 +3986,7 @@ impl Worker {
                     self.remember_status_privacy(&audience)?;
                 }
                 self.emit(Event::Link(LinkState::Connected));
+                self.report_sync();
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
                 self.announce_presence();
@@ -3828,7 +4003,7 @@ impl Worker {
                 self.pump_pictures();
                 self.sync_groups();
                 self.fetch_business_names();
-                self.account_command(Command::FetchPrivacy)?;
+                self.account_command(Command::FetchPrivacy);
                 self.replay_sticker_sync();
                 self.prefetch_stickers();
                 // The blocklist has no change events here: read it per connection.
@@ -3846,6 +4021,9 @@ impl Worker {
             }
             E::Disconnected(_) => {
                 self.connected = false;
+                self.offline_drained = false;
+                self.app_state_failed = false;
+                self.report_sync();
                 self.cancel_phone_sync();
                 self.watched_presences.clear();
                 // Sends in flight will fail or never be acked; they stay in
@@ -3870,6 +4048,8 @@ impl Worker {
             }
             E::LoggedOut(_) => {
                 self.connected = false;
+                self.offline_drained = false;
+                self.report_sync();
                 self.cancel_phone_sync();
                 self.emit(Event::Link(LinkState::LoggedOut));
             }
@@ -3878,8 +4058,41 @@ impl Worker {
             ))),
             E::TemporaryBan(b) => self.emit(Event::Link(LinkState::Failed(format!("Temporarily banned: {b:?}")))),
             E::ClientOutdated(_) => self.emit(Event::Link(LinkState::Failed("Client outdated".into()))),
-            E::HistorySync(lazy) => self.history_sync(lazy)?,
+            E::HistorySync(lazy) => {
+                if !self.store.history_captured(lazy.compressed_bytes())? {
+                    self.project_history(lazy.compressed_bytes(), None)?;
+                }
+            }
             E::Messages(batch) => self.messages(batch)?,
+            E::OfflineSyncPreview(_) => {
+                self.offline_drained = false;
+                self.report_sync();
+            }
+            E::OfflineSyncCompleted(_) => {
+                self.offline_drained = true;
+                self.report_sync();
+            }
+            E::OfflineSyncInterrupted(_) => {
+                self.offline_drained = false;
+                self.report_sync();
+            }
+            E::AppStateSyncFailed(_) => {
+                self.app_state_failed = true;
+                self.report_sync();
+            }
+            E::DisappearingModeChanged(update) => {
+                let chat = self.canonical(&update.from);
+                let at = update.setting_timestamp.as_secs();
+                if update.from.is_group() {
+                    let changed = self.store.batch(|b| {
+                        b.ensure_chat(&chat, chat_kind::GROUP)?;
+                        b.set_ephemeral_at(&chat, i64::from(update.duration), at)
+                    })?;
+                    if changed { self.emit(Event::ChatsChanged); }
+                } else {
+                    self.store.batch(|b| b.set_contact_ephemeral(&chat, i64::from(update.duration), at))?;
+                }
+            }
             E::Receipt(r) => self.receipt(r)?,
             E::StatusPrivacyUpdate(update) => self.remember_status_privacy(&update.action)?,
             E::UserStatusMuteUpdate(update) => {
@@ -4110,14 +4323,10 @@ impl Worker {
         Ok(())
     }
 
-    fn history_sync(&mut self, lazy: &whatsapp_rust::types::events::LazyHistorySync) -> Result<()> {
+    fn project_history(&mut self, compressed: &[u8], checkpoint: Option<(i64, i64)>) -> Result<()> {
         let started = std::time::Instant::now();
-        let compressed = lazy.compressed_bytes().clone();
-        let mut stream = HistorySyncStream::new(&compressed, MAX_HISTORY_DECOMPRESSED);
-        let mut conversations = Vec::new();
-        while let Some(c) = stream.next_conversation().map_err(|e| anyhow!("history parse: {e}"))? {
-            conversations.push(c);
-        }
+        let mut stream = HistorySyncStream::new(compressed, MAX_HISTORY_DECOMPRESSED);
+        while stream.next_conversation_bytes().map_err(|_| anyhow!("invalid history conversation"))?.is_some() {}
         let mut rest = stream.remainder().map_err(|e| anyhow!("history parse: {e}"))?;
         // Mappings first, so conversations in this chunk land under canonical ids.
         let mappings: Vec<(String, String)> = rest
@@ -4129,13 +4338,27 @@ impl Worker {
                 Some((lid.user_base().to_owned(), pn.user_base().to_owned()))
             })
             .collect();
-        let new_mappings: Vec<(String, String)> = mappings
-            .into_iter()
-            .filter(|(l, p)| self.lids.get(l) != Some(p))
-            .collect();
-        for (l, p) in &new_mappings {
-            self.lids.insert(l.clone(), p.clone());
+        for (lid, pn) in mappings {
+            if self.lids.get(&lid) != Some(&pn) {
+                self.store.batch(|b| {
+                    b.set_lid(&lid, &pn)?;
+                    b.merge_lid(&lid, &pn)?;
+                    Ok(())
+                })?;
+                self.lids.insert(lid, pn);
+            }
         }
+        let names: Vec<(String, String)> = rest.pushnames.iter()
+            .filter_map(|p| Some((self.canonical_str(p.id.as_ref()?), p.pushname.clone()?))).collect();
+        if !names.is_empty() {
+            self.store.batch(|b| {
+                for (jid, name) in &names { b.set_push_name(jid, name)?; }
+                Ok(())
+            })?;
+        }
+        let on_demand = matches!(rest.sync_type as i32, SYNC_PUSH_NAME | SYNC_NON_BLOCKING_DATA | SYNC_ON_DEMAND | SYNC_RECENT_ON_DEMAND);
+        let mut touched = BTreeSet::new();
+        let mut step = 0;
         if !rest.status_v3_messages.is_empty() {
             let mut status = wa::Conversation::default();
             status.id = store::STATUS_CHAT.to_owned();
@@ -4147,18 +4370,52 @@ impl Worker {
                     history
                 })
                 .collect();
-            conversations.push(status);
+            self.project_history_conversation(status, true, checkpoint, &mut step, &mut touched)?;
         }
-        let on_demand = matches!(
-            lazy.sync_type(),
-            SYNC_PUSH_NAME | SYNC_NON_BLOCKING_DATA | SYNC_ON_DEMAND | SYNC_RECENT_ON_DEMAND
-        );
+        let mut stream = HistorySyncStream::new(compressed, MAX_HISTORY_DECOMPRESSED);
+        while let Some(conversation) = stream.next_conversation().map_err(|_| anyhow!("invalid history conversation"))? {
+            self.project_history_conversation(conversation, on_demand, checkpoint, &mut step, &mut touched)?;
+        }
+        if let Some((seq, _)) = checkpoint {
+            self.store.batch(|b| b.finish_history(seq))?;
+        }
+        log::info!("history chunk projected for {} chats in {:?}", touched.len(), started.elapsed());
+        if let Some(progress) = rest.progress {
+            self.emit(Event::SyncProgress(progress.min(99)));
+        }
+        self.emit(Event::ChatsChanged);
+        for chat in &touched {
+            self.emit(Event::MessagesChanged { chat: chat.clone(), ids: Vec::new() });
+        }
+        if !touched.is_empty() && !self.business_refresh_running {
+            self.business_refresh_at = None;
+            self.fetch_business_names();
+        }
+        Ok(())
+    }
+
+    fn project_history_conversation(
+        &mut self, mut conversation: wa::Conversation, on_demand: bool, checkpoint: Option<(i64, i64)>,
+        step: &mut i64, touched: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let mut messages = std::mem::take(&mut conversation.messages).into_iter();
+        conversation.messages.extend(messages.by_ref().take(256));
+        let mut on_demand = on_demand;
+        loop {
+            *step += 1;
+            if checkpoint.is_none_or(|(_, applied)| *step > applied) {
+                self.project_history_rows(&conversation, on_demand, checkpoint.map(|(seq, _)| (seq, *step)), touched)?;
+            }
+            on_demand = true;
+            conversation.messages.clear();
+            conversation.messages.extend(messages.by_ref().take(256));
+            if conversation.messages.is_empty() { return Ok(()); }
+        }
+    }
+
+    fn project_history_rows(&mut self, conversation: &wa::Conversation, on_demand: bool,
+        checkpoint: Option<(i64, i64)>, touched: &mut BTreeSet<String>) -> Result<()> {
         let me = self.me();
-        let mut touched = BTreeSet::new();
-        let mut message_count = 0usize;
-        // Evidence for how history sync carries edited messages: edits whose
-        // record id equals their target, and edits that became stubs.
-        let (mut edits, mut self_keyed, mut stubs) = (0usize, 0usize, 0usize);
         // Resolve ids before entering the transaction (canonical() borrows self).
         struct Row {
             chat: String,
@@ -4168,14 +4425,15 @@ impl Worker {
             ts: i64,
             classified: Classified,
             /// Disappearing-messages timer stamped on the message (s).
-            expiration: i64,
+            expires: Option<i64>,
+            expired: bool,
             album: Option<String>,
             starred: bool,
             /// Polls: votes carried by the record (voter, option hashes, ms).
             poll_votes: Vec<(String, Vec<Vec<u8>>, i64)>,
             status: i64,
             push_name: Option<String>,
-            raw: Vec<u8>,
+            raw: Option<Vec<u8>>,
             is_group: bool,
             unplayed: bool,
             context: OwnedContext,
@@ -4192,12 +4450,12 @@ impl Worker {
         let mut chats = Vec::new();
         let mut rows = Vec::new();
         let mut timers = Vec::new();
-        for c in &conversations {
+        for c in std::iter::once(conversation) {
             let Ok(jid) = c.id.parse::<Jid>() else { continue };
             let chat = self.canonical(&jid);
             let is_status = jid.is_status_broadcast();
             if let Some(secs) = c.ephemeral_expiration.filter(|_| !is_status) {
-                timers.push((chat.clone(), i64::from(secs)));
+                timers.push((chat.clone(), i64::from(secs), c.ephemeral_setting_timestamp.unwrap_or_default()));
             }
             let synced_until = c.mute_end_time.map(|until| mute_until_secs(until as i64));
             let pinned = c.pinned.map(i64::from);
@@ -4245,22 +4503,31 @@ impl Worker {
                         Some((reactor, r.text.clone().unwrap_or_default(), r.sender_timestamp_ms.unwrap_or(0)))
                     })
                     .collect();
-                let classified = content::classify(message);
+                let ts = info.message_timestamp.unwrap_or_default() as i64;
+                let expires = privacy::history_deadline(info, message, is_status);
+                let retention = privacy::retention(message, expires, now_secs());
+                let safe = (retention == Retention::Message).then(|| privacy::scrub_quote(message));
+                let classified = match retention {
+                    Retention::Expired => Classified::Ignore,
+                    Retention::PhoneOnly => Classified::Show { kind: content::kind::VIEW_ONCE, text: None },
+                    Retention::Message => content::classify(safe.as_deref().unwrap_or(message)),
+                };
                 let unplayed = !from_me
                     && matches!(classified, Classified::Show { kind: content::kind::VOICE, .. })
                     && info.status != Some(wa::web_message_info::Status::PLAYED);
                 rows.push(Row {
-                    context: self.owned_context(message),
+                    context: safe.as_deref().map(|m| self.owned_context(m)).unwrap_or_default(),
                     reactions,
                     chat: chat.clone(),
                     id,
                     sender,
                     from_me,
-                    ts: info.message_timestamp.unwrap_or(0) as i64,
+                    ts,
                     classified,
-                    expiration: if is_status { 86_400 } else { content::expiration(message) },
-                    album: content::album_parent(message),
-                    starred: info.starred.unwrap_or(false),
+                    expires,
+                    expired: retention == Retention::Expired,
+                    album: safe.as_deref().and_then(content::album_parent),
+                    starred: retention == Retention::Message && info.starred.unwrap_or(false),
                     poll_votes: info
                         .poll_updates
                         .iter()
@@ -4278,24 +4545,14 @@ impl Worker {
                         .collect(),
                     status: if from_me { history_status(info.status) } else { status::NONE },
                     push_name: info.push_name.clone().filter(|n| !n.is_empty() && !from_me),
-                    raw: message.encode_to_vec(),
+                    raw: safe.as_deref().map(|message| message.encode_to_vec()),
                     is_group: jid.server == Server::Group,
                     unplayed,
                 });
             }
             touched.insert(chat);
         }
-        let push_names: Vec<(String, String)> = rest
-            .pushnames
-            .iter()
-            .filter_map(|p| Some((self.canonical_str(p.id.as_ref()?), p.pushname.clone()?)))
-            .collect();
-        let merged = self.store.batch(|b| {
-            let mut merged = false;
-            for (l, p) in &new_mappings {
-                b.set_lid(l, p)?;
-                merged |= b.merge_lid(l, p)?;
-            }
+        self.store.batch(|b| {
             for hc in &chats {
                 if on_demand || hc.row.id == store::STATUS_CHAT {
                     // Only older messages are new here; the chat's state is not.
@@ -4304,15 +4561,16 @@ impl Worker {
                     b.upsert_chat_from_history(&hc.row, hc.pinned, hc.synced_until, hc.archived, hc.unread)?;
                 }
             }
-            for (jid, name) in &push_names {
-                b.set_push_name(jid, name)?;
-            }
             if !on_demand {
-                for (chat, secs) in &timers {
-                    b.set_ephemeral(chat, *secs)?;
+                for (chat, secs, at) in &timers {
+                    b.set_ephemeral_at(chat, *secs, *at)?;
                 }
             }
             for r in &rows {
+                if r.expired {
+                    b.expire_message(&r.chat, &r.id)?;
+                    continue;
+                }
                 if let Some(name) = &r.push_name {
                     b.set_push_name(&r.sender, name)?;
                 }
@@ -4328,14 +4586,14 @@ impl Worker {
                             kind: *kind,
                             text: text.as_deref(),
                             status: r.status,
-                            raw: Some(&r.raw),
+                            raw: r.raw.as_deref(),
                             ..Default::default()
                         }))?;
                         for (reactor, emoji, ts_ms) in &r.reactions {
                             b.set_reaction(&r.chat, &r.id, reactor, emoji, *ts_ms)?;
                         }
-                        if r.expiration > 0 {
-                            b.set_expiry(&r.chat, &r.id, r.ts + r.expiration)?;
+                        if let Some(expires) = r.expires {
+                            b.set_expiry(&r.chat, &r.id, expires)?;
                         }
                         if let Some(album) = &r.album {
                             b.set_album(&r.chat, &r.id, album)?;
@@ -4349,7 +4607,6 @@ impl Worker {
                         for (voter, options, ts_ms) in &r.poll_votes {
                             b.set_poll_vote(&r.chat, &r.id, voter, options, *ts_ms)?;
                         }
-                        message_count += 1;
                     }
                     Classified::Ephemeral { .. } => {}
                     Classified::Pin { target_id, pinned, secs } => {
@@ -4360,11 +4617,7 @@ impl Worker {
                         b.set_reaction(&r.chat, target_id, &r.sender, emoji, reaction_ts(*ts_ms, r.ts))?;
                     }
                     Classified::Edit { target_id, text } => {
-                        edits += 1;
-                        self_keyed += usize::from(r.id == *target_id);
-                        let existed = b.message_exists(&r.chat, target_id)?;
                         b.edit_or_stub(&r.chat, target_id, &r.sender, r.from_me, text, r.ts, r.status)?;
-                        stubs += usize::from(!existed);
                     }
                     Classified::Revoke { target_id } => {
                         b.revoke_message(&r.chat, target_id, &r.sender, r.is_group)?;
@@ -4372,42 +4625,25 @@ impl Worker {
                     Classified::Ignore => {}
                 }
             }
-            Ok(merged)
+            if let Some((seq, step)) = checkpoint { b.advance_history(seq, step)?; }
+            Ok(())
         })?;
-        if merged {
-            log::info!("merged privacy-id chats into phone-number chats");
-        }
-        log::info!(
-            "history sync type={} chunk={:?}: {} chats, {} messages, {} edits ({} self-keyed, {} stubs) in {:?}",
-            lazy.sync_type(),
-            lazy.chunk_order(),
-            chats.len(),
-            message_count,
-            edits,
-            self_keyed,
-            stubs,
-            started.elapsed()
-        );
-        if let Some(p) = lazy.progress() {
-            self.emit(Event::SyncProgress(p.min(100)));
-        }
-        self.emit(Event::ChatsChanged);
-        for chat in touched {
-            self.emit(Event::MessagesChanged { chat, ids: Vec::new() });
-        }
-        if !chats.is_empty() && !self.business_refresh_running {
-            self.business_refresh_at = None;
-            self.fetch_business_names();
+        if let Some(at) = rows.iter().filter(|r| !r.expired).filter_map(|r| r.expires).min() {
+            self.arm_expiry(at);
         }
         Ok(())
     }
 
     fn messages(&mut self, batch: &whatsapp_rust::types::events::MessageBatch) -> Result<()> {
+        self.project_messages(&batch.messages, None)
+    }
+
+    fn project_messages(&mut self, batch: &[whatsapp_rust::types::events::InboundMessage], inbox_seq: Option<i64>) -> Result<()> {
         let mut changed: HashMap<String, Vec<String>> = HashMap::new();
         // Poll votes to open once stored polls are known: (chat, poll,
         // voter as sent, payload, iv, ms).
         let mut poll_votes: Vec<(String, String, Jid, Vec<u8>, Vec<u8>, i64)> = Vec::new();
-        for m in batch.messages.iter() {
+        for m in batch {
             let src = &m.info.source;
             if let Some(alt) = &src.sender_alt {
                 self.learn_pair(&src.sender, alt)?;
@@ -4420,7 +4656,7 @@ impl Worker {
             let is_status = m.info.is_status_stanza || src.chat.server == Server::Broadcast && src.chat.user == "status";
             let chat = if is_status { store::STATUS_CHAT.to_owned() } else { self.canonical(&src.chat) };
             let from_me = src.is_from_me;
-            let sender = if from_me { self.me() } else { self.canonical(&src.sender) };
+            let sender = if from_me && (self.me_pn.is_some() || self.me_lid.is_some()) { self.me() } else { self.canonical(&src.sender) };
             let id = m.info.id.to_string();
             let ts = m.info.timestamp.as_secs();
             let kind = if is_status { chat_kind::STATUS } else { chat_kind_of(&src.chat) };
@@ -4430,12 +4666,26 @@ impl Worker {
             } else {
                 (None, None)
             };
-            let classified = content::classify(&m.message);
-            let expiration = content::expiration(&m.message);
-            let album = content::album_parent(&m.message);
-            let context = self.owned_context(&m.message);
+            let expiration = m.ephemeral_expiration.map(i64::from).unwrap_or_else(|| content::expiration(&m.message));
+            let expires = privacy::deadline(ts, if is_status { 86_400 } else { expiration }, None);
+            let retention = privacy::retention(&m.message, expires, now_secs());
+            if retention == Retention::Expired {
+                if self.store.batch(|b| {
+                    let deleted = b.expire_message(&chat, &id)?;
+                    if let Some(seq) = inbox_seq { b.finish_inbound(seq)?; }
+                    Ok(deleted)
+                })? {
+                    changed.entry(chat).or_default().push(id);
+                }
+                continue;
+            }
+            let safe = (retention == Retention::Message).then(|| privacy::scrub_quote(&m.message));
+            let classified = safe.as_deref().map(content::classify)
+                .unwrap_or(Classified::Show { kind: content::kind::VIEW_ONCE, text: None });
+            let album = safe.as_deref().and_then(content::album_parent);
+            let context = safe.as_deref().map(|m| self.owned_context(m)).unwrap_or_default();
             use whatsapp_rust::waproto::buffa::Message as _;
-            let raw = m.message.encode_to_vec();
+            let raw = safe.as_deref().map(|message| message.encode_to_vec());
             let mut notify = false;
             let mut download = false;
             let changed_id = self.store.batch(|b| {
@@ -4446,7 +4696,7 @@ impl Worker {
                 if business_name.is_some() || business_verified.is_some() {
                     b.set_business_name(&sender, business_name.as_deref(), business_verified)?;
                 }
-                Ok(match classified {
+                let changed = match classified {
                     Classified::Show { kind, text } => {
                         let (_, inserted) = b.upsert_message(&context.apply(NewMessage {
                             chat: &chat,
@@ -4457,15 +4707,17 @@ impl Worker {
                             kind,
                             text: text.as_deref(),
                             status: if from_me { status::SENT } else { status::NONE },
-                            raw: Some(&raw),
+                            raw: raw.as_deref(),
                             ..Default::default()
                         }))?;
-                        if is_status {
-                            b.set_expiry(&chat, &id, ts + 86_400)?;
-                        } else if inserted && !from_me {
+                        if let Some(expires) = expires {
+                            b.set_expiry(&chat, &id, expires)?;
+                        }
+                        if !is_status && inserted && !from_me {
                             b.add_unread(&chat, 1)?;
-                            notify = true;
-                            download = arrival_download_allowed(self.arrival_downloads, kind, src.chat.server == Server::Group);
+                            notify = retention == Retention::Message && expires.is_none();
+                            download = retention == Retention::Message && expires.is_none()
+                                && arrival_download_allowed(self.arrival_downloads, kind, src.chat.server == Server::Group);
 
                             if kind == content::kind::VOICE {
                                 b.set_played(&chat, &id, false)?;
@@ -4474,16 +4726,13 @@ impl Worker {
                         if let Some(album) = &album {
                             b.set_album(&chat, &id, album)?;
                         }
-                        if expiration > 0 && !is_status {
-                            // The chat has disappearing messages on (WhatsApp
-                            // Web infers the setting the same way).
-                            b.set_expiry(&chat, &id, ts + expiration)?;
-                            b.set_ephemeral(&chat, expiration)?;
+                        if expiration > 0 && !is_status && retention == Retention::Message {
+                            b.set_ephemeral_at(&chat, expiration, privacy::timer_timestamp(&m.message).unwrap_or_default())?;
                         }
                         Some(id.clone())
                     }
                     Classified::Ephemeral { secs } => {
-                        b.set_ephemeral(&chat, secs)?;
+                        b.set_ephemeral_at(&chat, secs, privacy::timer_timestamp(&m.message).unwrap_or(ts))?;
                         None
                     }
                     Classified::Pin { target_id, pinned, secs } => {
@@ -4509,9 +4758,14 @@ impl Worker {
                             .then_some(target_id)
                     }
                     Classified::Ignore => None,
-                })
+                };
+                if let Some(seq) = inbox_seq {
+                    if poll_votes.is_empty() { b.finish_inbound(seq)?; }
+                    else { b.defer_inbox(seq)?; }
+                }
+                Ok(changed)
             })?;
-            if download && !self.has_download_consumer(&chat, &id) && let Some(meta) = media::meta(&raw, &chat, &id)
+            if download && !self.has_download_consumer(&chat, &id) && let Some(meta) = raw.as_deref().and_then(|raw| media::meta(raw, &chat, &id))
                 && meta.size <= MAX_MEDIA_BYTES && !self.media.contains(&meta.cache_name) {
                 self.quiet_downloads.insert(id.clone());
                 if let Err(e) = self.enqueue_download(chat.clone(), id.clone(), false) {
@@ -4523,11 +4777,12 @@ impl Worker {
                 self.emit(Event::Incoming { chat: chat.clone(), id: id.clone() });
             }
             if let Some(id) = changed_id {
+                if let Some(at) = expires { self.arm_expiry(at); }
                 changed.entry(chat).or_default().push(id);
             }
         }
         for (chat, poll_id, voter, enc_payload, enc_iv, ts_ms) in poll_votes {
-            self.open_poll_vote(chat, poll_id, voter, enc_payload, enc_iv, ts_ms);
+            self.open_poll_vote(chat, poll_id, voter, enc_payload, enc_iv, ts_ms, inbox_seq);
         }
         if !changed.is_empty() {
             self.emit(Event::ChatsChanged);
@@ -4789,7 +5044,7 @@ impl Worker {
                 let raw = if chat == FAVORITE_STICKERS {
                     self.store.favorite_sticker(&id)?
                 } else {
-                    self.store.message_info(&chat, &id)?.and_then(|i| i.raw)
+                    self.store.message_info(&chat, &id)?.filter(|i| i.expires_at.is_none()).and_then(|i| i.raw)
                 }
                 .ok_or_else(|| anyhow!("sticker not found"))?;
                 let message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("bad sticker: {e:?}"))?;
@@ -4908,6 +5163,7 @@ impl Worker {
                 let known_id = cached_usable.as_ref().map(|(id, _, _)| id.clone()).filter(|s| !s.is_empty());
                 let known_name = cached_usable.as_ref().map(|(_, n, _)| n.clone()).unwrap_or_default();
                 let had_cached = cached_usable.is_some();
+                let profile_revision = self.profile_photo_revision;
                 let cache = self.media.clone();
                 let tx = self.tx.clone();
                 self.runtime.spawn(async move {
@@ -4926,6 +5182,7 @@ impl Worker {
                                 pic_id: known_id.unwrap_or_default(),
                                 cache_name: known_name,
                                 unchanged: true,
+                                profile_revision,
                             });
                         }
                         Ok(L::Found(picture)) => {
@@ -4949,6 +5206,7 @@ impl Worker {
                                 pic_id: picture.id,
                                 cache_name: name,
                                 unchanged,
+                                profile_revision,
                             });
                         }
                         _ => {
@@ -4958,6 +5216,7 @@ impl Worker {
                                     pic_id: String::new(),
                                     cache_name: String::new(),
                                     unchanged: false,
+                                    profile_revision,
                                 });
                             }
                         }
@@ -5499,14 +5758,14 @@ impl Worker {
                 }
                 self.emit_call();
             }
-            Command::FetchProfile
+            Command::FetchProfile { .. }
             | Command::SetProfileName(_)
             | Command::SetAbout(_)
             | Command::SetProfilePhoto(_)
             | Command::FetchPrivacy
             | Command::SetPrivacy { .. }
             | Command::SetDefaultTimer(_)
-            | Command::Logout => self.account_command(cmd)?,
+            | Command::Logout => self.account_command(cmd),
             Command::Block { jid, blocked } => {
                 let Some(client) = self.client.clone().filter(|_| self.connected) else {
                     self.emit(Event::Error("You are offline. Try again when connected.".into()));
@@ -5551,7 +5810,7 @@ impl Worker {
             }
             Command::Forward { chat, id, to } => {
                 let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
-                if info.revoked {
+                if info.revoked || info.kind == content::kind::VIEW_ONCE || info.expires_at.is_some() {
                     return Ok(());
                 }
                 let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
@@ -5589,7 +5848,7 @@ impl Worker {
                 let mut others = Vec::new();
                 for id in ids {
                     let Some(info) = self.store.message_info(&chat, &id)? else { continue };
-                    if info.revoked {
+                    if info.revoked || info.kind == content::kind::VIEW_ONCE || info.expires_at.is_some() {
                         continue;
                     }
                     if matches!(info.kind, content::kind::IMAGE | content::kind::VIDEO) {
@@ -5763,7 +6022,7 @@ impl Worker {
     }
 
     /// Decrypts a poll vote with the poll's secret (off the worker thread).
-    fn open_poll_vote(&mut self, chat: String, poll_id: String, voter: Jid, enc_payload: Vec<u8>, enc_iv: Vec<u8>, ts_ms: i64) {
+    fn open_poll_vote(&mut self, chat: String, poll_id: String, voter: Jid, enc_payload: Vec<u8>, enc_iv: Vec<u8>, ts_ms: i64, inbox_seq: Option<i64>) {
         let Some(client) = self.client.clone() else { return };
         let Ok(Some(info)) = self.store.message_info(&chat, &poll_id) else {
             log::debug!("poll vote for a poll not stored here");
@@ -5778,7 +6037,7 @@ impl Worker {
             let ciphertext = whatsapp_rust::PollVoteCiphertext { enc_payload: &enc_payload, enc_iv: &enc_iv };
             match client.polls().decrypt_vote_raw(ciphertext, &secret, &poll_id, &creator, &voter).await {
                 Ok(options) => {
-                    let _ = tx.send(Input::PollVoteDecrypted { chat, poll_id, voter: voter_key, options, ts_ms });
+                    let _ = tx.send(Input::PollVoteDecrypted { chat, poll_id, voter: voter_key, options, ts_ms, inbox_seq });
                 }
                 Err(e) => log::debug!("poll vote did not open: {e}"),
             }
@@ -5841,7 +6100,7 @@ impl Worker {
         }
         if let Action::Ephemeral { secs, was } = action {
             let value = if undo { *was } else { i64::from(*secs) };
-            if self.store.batch(|b| b.set_ephemeral(chat, value))? {
+            if self.store.batch(|b| b.set_ephemeral_at(chat, value, now_secs()))? {
                 self.emit(Event::ChatsChanged);
             }
             return Ok(());
@@ -6034,6 +6293,7 @@ impl Worker {
             })?;
             b.set_expiry(chat, id, now + 86_400)
         })?;
+        self.arm_expiry(now + 86_400);
         self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: vec![id.to_owned()] });
         Ok(())
     }
@@ -6312,10 +6572,12 @@ impl Worker {
             Ok(Some(ttl)) => ttl,
             Ok(None) => {
                 let ttl = self.store.chat_ephemeral(&chat).unwrap_or(0);
-                if let Err(e) = self.store.batch(|b| b.record_send_ttl(&chat, &id, ttl, now_secs())) {
+                let now = now_secs();
+                if let Err(e) = self.store.batch(|b| b.record_send_ttl(&chat, &id, ttl, now)) {
                     log::warn!("saving outgoing timer: {e:#}");
                     return;
                 }
+                if ttl > 0 { self.arm_expiry(now.saturating_add(ttl)); }
                 ttl
             }
             Err(e) => {
@@ -6389,6 +6651,7 @@ impl Worker {
             let cache = self.media.clone();
             let tx = self.tx.clone();
             let client = client.clone();
+            let profile_revision = self.profile_photo_revision;
             self.runtime.spawn(async move {
                 use whatsapp_rust::{ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
                 use whatsapp_rust::ProfilePictureLookup as L;
@@ -6426,7 +6689,7 @@ impl Worker {
                         (known_id.clone().unwrap_or_default(), known_name.clone())
                     }
                 };
-                let _ = tx.send(Input::PictureFetched { jid: jid_text, pic_id, cache_name });
+                let _ = tx.send(Input::PictureFetched { jid: jid_text, pic_id, cache_name, profile_revision });
             });
         }
     }
@@ -6770,11 +7033,23 @@ fn spawn_integrity_check(archive: PathBuf, key: StoreKey) {
 pub const WIPE_MARKER: &str = "logged-out";
 
 /// Removes an account's data if it logged out. Call before opening it.
-pub fn wipe_if_logged_out(dirs: &AccountDirs) -> std::io::Result<bool> {
-    if !dirs.root.join(WIPE_MARKER).exists() {
+pub fn wipe_if_logged_out(dirs: &AccountDirs, account: u32) -> Result<bool> {
+    let _lock = crate::session::lock(&dirs.root)?;
+    let removing = dirs.root.with_extension(WIPE_MARKER);
+    if dirs.root.join(WIPE_MARKER).try_exists()? {
+        // Move the marker with the account. Retrying a partial recursive delete
+        // can still find the tombstone even if the marker was itself deleted.
+        anyhow::ensure!(!removing.try_exists()?, "account cleanup directory is already present");
+        anyhow::ensure!(!std::fs::symlink_metadata(&dirs.root)?.is_symlink(), "account directory is a symbolic link");
+        std::fs::rename(&dirs.root, &removing)?;
+    }
+    if !removing.try_exists()? {
         return Ok(false);
     }
-    std::fs::remove_dir_all(&dirs.root)?;
+    anyhow::ensure!(!dirs.root.try_exists()?, "account cleanup conflicts with an existing account directory");
+    crate::keystore::delete_session_key(account, &dirs.session_db())?;
+    crate::keystore::delete_archive_key(&account.to_string(), &dirs.archive_db())?;
+    std::fs::remove_dir_all(removing)?;
     Ok(true)
 }
 

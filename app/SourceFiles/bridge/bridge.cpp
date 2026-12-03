@@ -8,11 +8,22 @@
 #include <QtCore/QDebug>
 #include <QtCore/QMutex>
 #include <QtCore/QMutexLocker>
+#include <QtCore/QSettings>
 #include <QtCore/QTimer>
 #include <QtGui/QTransform>
 
 namespace Bridge {
 namespace {
+
+const auto kStatusChat = u"status@broadcast"_q;
+
+QString StatusSettingsGroup(const QString &owner) {
+	return u"status_viewed/"_q + QString::fromLatin1(owner.toUtf8().toHex());
+}
+
+QString StatusSettingsKey(const QString &id) {
+	return QString::fromLatin1(id.toUtf8().toHex());
+}
 
 // Matches tz_ffi::kind.
 constexpr uint32_t kEventLink = 1;
@@ -43,6 +54,7 @@ constexpr uint32_t kEventSendActivity = 25;
 constexpr uint32_t kEventOutgoingAck = 26;
 constexpr uint32_t kEventMediaFailed = 27;
 constexpr uint32_t kEventSyncStatus = 28;
+constexpr uint32_t kEventProfileUpdated = 29;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -73,6 +85,7 @@ Message Convert(const tz::MessageDto &m) {
 		.senderName = Q(m.sender_name),
 		.fromMe = m.from_me,
 		.ts = m.ts,
+		.expiresAt = m.expires_at,
 		.kind = Kind(m.kind),
 		.text = Q(m.text),
 		.status = m.status,
@@ -195,6 +208,9 @@ Link ParseLink(const QString &name) {
 struct Core::Private {
 	std::optional<rust::Box<tz::Core>> core;
 	QTimer muteExpiry;
+	QTimer statusExpiry;
+	QString statusSettingsPath;
+	StatusSnapshot statuses;
 };
 
 Core::Core() : _private(std::make_unique<Private>()) {
@@ -206,6 +222,11 @@ Core::Core() : _private(std::make_unique<Private>()) {
 	connect(&_private->muteExpiry, &QTimer::timeout, this, [=] {
 		scheduleMuteExpiry();
 		_chatsChanged.fire({});
+	});
+	_private->statusExpiry.setSingleShot(true);
+	_private->statusExpiry.setTimerType(Qt::PreciseTimer);
+	connect(&_private->statusExpiry, &QTimer::timeout, this, [=] {
+		refreshStatuses(true);
 	});
 }
 
@@ -227,7 +248,9 @@ QString Core::open(const QString &dataDir, const QString &deviceName, bool offli
 		const auto dir = dataDir.toUtf8();
 		const auto name = deviceName.toUtf8();
 		(*_private->core)->open_account(R(dir), R(name), offline);
+		_private->statusSettingsPath = dataDir + u"/settings.ini"_q;
 		scheduleMuteExpiry();
+		refreshStatuses(true);
 		return QString();
 	} catch (const rust::Error &e) {
 		return QString::fromUtf8(e.what());
@@ -251,12 +274,16 @@ void Core::scheduleMuteExpiry() {
 
 void Core::drain() {
 	const auto events = (*_private->core)->poll_events(1024);
+	auto statusMetadataChanged = false;
+	auto statusItemsChanged = false;
 	for (const auto &e : events) {
 		switch (e.kind) {
 		case kEventLink:
+			statusMetadataChanged = true;
 			_link.fire({ ParseLink(Q(e.text)), Q(e.payload) });
 			break;
 		case kEventChatsChanged:
+			statusMetadataChanged = true;
 			scheduleMuteExpiry();
 			_chatsChanged.fire({});
 			break;
@@ -266,7 +293,9 @@ void Core::drain() {
 			for (const auto &id : e.ids) {
 				ids.push_back(Q(id));
 			}
-			_messagesChanged.fire({ Q(e.chat), std::move(ids) });
+			const auto chat = Q(e.chat);
+			statusItemsChanged |= (chat == kStatusChat);
+			_messagesChanged.fire({ chat, std::move(ids) });
 		} break;
 		case kEventTyping:
 			_typing.fire({ Q(e.chat), Q(e.text), e.value != 0 });
@@ -364,10 +393,39 @@ void Core::drain() {
 				.videoRequested = (bits & 4) != 0,
 			});
 		} break;
-		case kEventProfile:
-			_cachedProfile = { .jid = Q(e.chat), .name = Q(e.text), .about = Q(e.payload) };
+		case kEventProfile: {
+			if (e.value != _profileRevision) {
+				break;
+			}
+			const auto jid = Q(e.chat);
+			const auto name = Q(e.text);
+			if (_cachedProfile.jid != jid) {
+				_cachedProfile = { .jid = jid };
+			}
+			if (!name.isEmpty() || e.flag) {
+				_cachedProfile.name = name;
+			}
+			if (e.flag) {
+				_cachedProfile.about = Q(e.payload);
+			}
 			_profile.fire_copy(_cachedProfile);
-			break;
+		} break;
+		case kEventProfileUpdated: {
+			const auto field = ProfileField(e.value);
+			const auto value = Q(e.text);
+			if (field != ProfileField::Photo) {
+				// A snapshot requested during a write may contain intermediate values.
+				++_profileRevision;
+				if (e.flag) {
+					auto &cached = (field == ProfileField::Name)
+						? _cachedProfile.name
+						: _cachedProfile.about;
+					cached = value;
+					_profile.fire_copy(_cachedProfile);
+				}
+			}
+			_profileUpdates.fire({ field, value, Q(e.payload) });
+		} break;
 		case kEventPrivacy: {
 			auto values = std::map<QString, QString>();
 			for (const auto &pair : e.ids) {
@@ -410,6 +468,9 @@ void Core::drain() {
 			_errors.fire(Q(e.text));
 			break;
 		}
+	}
+	if (statusItemsChanged || statusMetadataChanged) {
+		refreshStatuses(statusItemsChanged);
 	}
 }
 
@@ -681,27 +742,31 @@ rpl::producer<QString> Core::groupChanged() const {
 	return _groupChanged.events();
 }
 
-void Core::fetchProfile() {
-	(*_private->core)->fetch_profile();
+bool Core::fetchProfile() {
+	return (*_private->core)->fetch_profile(_profileRevision);
 }
 
-void Core::setProfileName(const QString &name) {
+bool Core::setProfileName(const QString &name) {
 	const auto n = name.toUtf8();
-	(*_private->core)->set_profile_name(R(n));
+	return (*_private->core)->set_profile_name(R(n));
 }
 
-void Core::setAbout(const QString &text) {
+bool Core::setAbout(const QString &text) {
 	const auto t = text.toUtf8();
-	(*_private->core)->set_about(R(t));
+	return (*_private->core)->set_about(R(t));
 }
 
-void Core::setProfilePhoto(const QByteArray &jpeg) {
-	(*_private->core)->set_profile_photo(
+bool Core::setProfilePhoto(const QByteArray &jpeg) {
+	return (*_private->core)->set_profile_photo(
 		rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t*>(jpeg.constData()), size_t(jpeg.size())));
 }
 
 rpl::producer<Profile> Core::profile() const {
 	return _profile.events();
+}
+
+rpl::producer<ProfileUpdate> Core::profileUpdates() const {
+	return _profileUpdates.events();
 }
 
 void Core::fetchPrivacy() {
@@ -1671,38 +1736,77 @@ QString Core::chatTitle(const QString &chat) const {
 	}
 }
 
-std::vector<Message> Core::activeStatuses() const {
+const StatusSnapshot &Core::statuses() const {
+	return _private->statuses;
+}
+
+void Core::refreshStatuses(bool reloadItems) {
+	auto &snapshot = _private->statuses;
+	const auto now = QDateTime::currentMSecsSinceEpoch();
 	try {
-		return Convert((*_private->core)->active_statuses());
+		const auto owner = Q((*_private->core)->my_jid());
+		if (owner != snapshot.owner) {
+			snapshot.viewed.clear();
+			snapshot.owner = owner;
+			reloadItems = true;
+		}
+		if (reloadItems) {
+			snapshot.items = Convert((*_private->core)->active_statuses());
+		}
+		auto muted = QSet<QString>();
+		for (const auto &jid : (*_private->core)->status_muted()) {
+			muted.insert(Q(jid));
+		}
+		snapshot.muted = std::move(muted);
+		snapshot.audience = Q((*_private->core)->status_privacy());
 	} catch (const rust::Error &e) {
-		qWarning() << "active_statuses:" << e.what();
-		return {};
+		qWarning() << "refresh statuses:" << e.what();
 	}
+
+	auto nextExpiry = int64_t(0);
+	if (reloadItems) {
+		auto settings = QSettings(_private->statusSettingsPath, QSettings::IniFormat);
+		auto viewed = QSet<QString>();
+		const auto prefix = StatusSettingsGroup(snapshot.owner) + u'/';
+		std::erase_if(snapshot.items, [&](const Message &item) {
+			return item.expiresAt <= now / 1000;
+		});
+		for (const auto &item : snapshot.items) {
+			if (!nextExpiry || item.expiresAt < nextExpiry) {
+				nextExpiry = item.expiresAt;
+			}
+			if (item.fromMe) {
+				continue;
+			}
+			const auto key = prefix + StatusSettingsKey(item.id);
+			const auto legacy = u"status_seen/"_q + item.id;
+			const auto legacyExpiry = settings.value(legacy).toLongLong();
+			const auto legacyViewed = legacyExpiry == 1 || legacyExpiry > now / 1000;
+			if (snapshot.viewed.contains(item.id)
+				|| (!snapshot.owner.isEmpty()
+					&& (settings.value(key).toLongLong() > now / 1000
+						|| legacyViewed))) {
+				viewed.insert(item.id);
+				if (!snapshot.owner.isEmpty() && legacyViewed) {
+					settings.setValue(key, item.expiresAt);
+					settings.remove(legacy);
+				}
+			}
+		}
+		snapshot.viewed = std::move(viewed);
+		if (nextExpiry) {
+			_private->statusExpiry.start(int(std::clamp<int64_t>(
+				nextExpiry * 1000 - now, 1, 86400000)));
+		} else {
+			_private->statusExpiry.stop();
+		}
+	}
+	_statusesChanged.fire({});
 }
 
 QString Core::myJid() const {
 	try {
 		return Q((*_private->core)->my_jid());
-	} catch (const rust::Error &) {
-		return {};
-	}
-}
-
-QStringList Core::statusMuted() const {
-	try {
-		auto result = QStringList();
-		for (const auto &jid : (*_private->core)->status_muted()) {
-			result.push_back(Q(jid));
-		}
-		return result;
-	} catch (const rust::Error &) {
-		return {};
-	}
-}
-
-QString Core::statusPrivacy() const {
-	try {
-		return Q((*_private->core)->status_privacy());
 	} catch (const rust::Error &) {
 		return {};
 	}
@@ -1741,8 +1845,28 @@ void Core::muteStatus(const QString &sender, bool muted) {
 	(*_private->core)->mute_status(R(sender.toUtf8()), muted);
 }
 
-void Core::readStatus(const QString &id) {
-	(*_private->core)->read_status(R(id.toUtf8()));
+void Core::markStatusViewed(const QString &id, bool sendReceipt) {
+	auto &snapshot = _private->statuses;
+	const auto item = ranges::find(snapshot.items, id, &Message::id);
+	if (item == snapshot.items.end() || item->fromMe || snapshot.viewed.contains(id)
+		|| item->expiresAt <= QDateTime::currentSecsSinceEpoch()) {
+		return;
+	}
+	snapshot.viewed.insert(id);
+	if (!snapshot.owner.isEmpty()) {
+		auto settings = QSettings(_private->statusSettingsPath, QSettings::IniFormat);
+		settings.beginGroup(StatusSettingsGroup(snapshot.owner));
+		for (const auto &key : settings.childKeys()) {
+			if (settings.value(key).toLongLong() <= QDateTime::currentSecsSinceEpoch()) {
+				settings.remove(key);
+			}
+		}
+		settings.setValue(StatusSettingsKey(id), item->expiresAt);
+	}
+	if (sendReceipt) {
+		(*_private->core)->read_status(R(id.toUtf8()));
+	}
+	_statusesChanged.fire({});
 }
 
 void Core::reactStatus(const QString &id, const QString &emoji) {
@@ -1753,12 +1877,8 @@ void Core::replyStatus(const QString &id, const QString &text) {
 	(*_private->core)->reply_status(R(id.toUtf8()), R(text.toUtf8()));
 }
 
-void Core::notifyStatusSeen() {
-	_statusSeenChanged.fire({});
-}
-
-rpl::producer<> Core::statusSeenChanged() const {
-	return _statusSeenChanged.events();
+rpl::producer<> Core::statusesChanged() const {
+	return _statusesChanged.events();
 }
 
 std::vector<Message> Core::messagesBefore(

@@ -196,6 +196,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 , _intro(this)
 , _filterTabs(this)
 , _dialogsScroll(this, st::dialogsScrollArea)
+, _statusScroll(this, st::dialogsScrollArea)
 , _history(this, core)
 , _back(this, st::dialogsBack)
 , _menuButton(this, st::dialogsMenu)
@@ -538,6 +539,11 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_core->syncStatus() | rpl::on_next([=](const Bridge::SyncStatus &status) {
 		if (status.kind == u"phone_sync"_q) {
 			_feedback.setPhoneSyncState(status.active, status.ok, status.text);
+		} else if (status.kind == u"message_recovery"_q) {
+			const auto progress = status.ok ? 100 : std::min(_syncProgress, 99);
+			_syncProgress = progress;
+			_feedback.setHistorySyncProgress(status.active ? progress : 100);
+			_intro->setSyncProgress(progress, _dialogs->count());
 		}
 	}, lifetime());
 	_core->outgoingAcks() | rpl::on_next([=](const Bridge::OutgoingAck &ack) {
@@ -635,7 +641,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 				if (_intro->stage() < Intro::Stage::Sync) {
 					_intro->setStage(Intro::Stage::Sync);
 				}
-				_intro->setSyncProgress(std::max(_syncProgress, 100), _dialogs->count());
+				_intro->setSyncProgress(_syncProgress, _dialogs->count());
 				showIntro();
 			} else {
 				showMain();
@@ -749,6 +755,17 @@ void MainWindow::showMain() {
 }
 
 void MainWindow::showSettings() {
+	if (_profileBox) {
+		return;
+	}
+	if (_debugSettings && _debugSettings->navigationBusy()) {
+		return;
+	}
+	if (_debugSettings && _debugSettings->isVisible()
+		&& !_debugSettings->testAttribute(Qt::WA_TransparentForMouseEvents)) {
+		_debugSettings->raise();
+		return;
+	}
 	_debugSettings = Ui::CreateChild<SettingsBox>(this, _core, SettingsCallbacks{
 		.nativeNotifications = [=] { return _nativeNotifications; },
 		.setNativeNotifications = [=](bool native) {
@@ -804,7 +821,7 @@ void MainWindow::updateSearchVisibility() {
 	_statusShown = status;
 	_searchScroll->setVisible(searching);
 	_dialogsScroll->setVisible(!searching && !status && _mainShown);
-	_statusList->setVisible(!searching && status);
+	_statusScroll->setVisible(!searching && status);
 	if (!from.isNull()) {
 		auto to = Ui::GrabWidget(this, area, st::dialogsBg->c);
 		// Cross-fade via an ephemeral fade overlay over the sidebar list area.
@@ -1448,8 +1465,9 @@ void MainWindow::exportChat(const QString &chat, const QString &title) {
 	}
 	const auto rows = _core->messagesBefore(chat, std::nullopt, 1000000);
 	auto out = QString();
+	auto exported = 0;
 	for (const auto &m : rows) {
-		if (m.kind == Bridge::Kind::Revoked) {
+		if (m.kind == Bridge::Kind::Revoked || m.kind == Bridge::Kind::ViewOnce || m.expiresAt > 0) {
 			continue;
 		}
 		const auto who = m.fromMe
@@ -1467,13 +1485,29 @@ void MainWindow::exportChat(const QString &chat, const QString &title) {
 		}
 		out += QDateTime::fromSecsSinceEpoch(m.ts).toString(u"dd/MM/yyyy, HH:mm"_q)
 			+ u" - "_q + who + u": "_q + text + u'\n';
+		++exported;
 	}
 	auto file = QFile(path);
 	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(out.toUtf8()) < 0) {
 		_feedback.notify(u"Could not save the file."_q, FeedbackCategory::Storage, FeedbackSeverity::Warning);
 		return;
 	}
-	_feedback.notify(u"Exported %1 messages."_q.arg(rows.size()), FeedbackCategory::Storage, FeedbackSeverity::RoutineInfo);
+	_feedback.notify(u"Exported %1 messages."_q.arg(exported), FeedbackCategory::Storage, FeedbackSeverity::RoutineInfo);
+}
+
+void MainWindow::showStatus() {
+	if (StatusTabShown() && _filterTabs->isVisibleTo(this)) {
+		if (_statusLayer) {
+			_statusLayer->dismiss();
+		}
+		clearSearch();
+		_filterTabs->setActive(Dialogs::Filter::Status);
+		_statusList->setFocus(Qt::ShortcutFocusReason);
+	} else if (_statusLayer && !_statusLayer->testAttribute(Qt::WA_TransparentForMouseEvents)) {
+		_statusLayer->focusList();
+	} else {
+		_statusLayer = Ui::CreateChild<StatusLayer>(this, _core);
+	}
 }
 
 void MainWindow::showMainMenu() {
@@ -1561,14 +1595,7 @@ void MainWindow::setupShortcuts() {
 			_filterTabs->setActive(Dialogs::Filter(i));
 		});
 	}
-	add(QKeySequence(u"Ctrl+5"_q), [=] {
-		if (StatusTabShown() && _filterTabs->isVisibleTo(this)) {
-			_filterTabs->setActive(Dialogs::Filter::Status);
-			_statusList->setFocus();
-		} else {
-			Ui::CreateChild<StatusBox>(this, _core);
-		}
-	});
+	add(QKeySequence(u"Ctrl+5"_q), [=] { showStatus(); });
 	// WhatsApp Desktop's.
 	add(QKeySequence(u"Ctrl+N"_q), [=] { showNewChat(); });
 	add(QKeySequence(u"Ctrl+Shift+N"_q), [=] { showNewGroup(); });
@@ -1712,10 +1739,56 @@ void MainWindow::showShortcuts() {
 }
 
 void MainWindow::showProfile() {
-	Ui::CreateChild<ProfileBox>(this, _core);
+	if (_profileBox || (_debugSettings && _debugSettings->navigationBusy())) {
+		return;
+	}
+	const auto animate = !anim::Disabled()
+		&& _debugSettings && _debugSettings->isVisible()
+		&& !_debugSettings->testAttribute(Qt::WA_TransparentForMouseEvents);
+	showSettings();
+	const auto settings = _debugSettings;
+	const auto focus = QPointer<QWidget>(settings->focusWidget());
+	const auto from = animate
+		? SettingsBox::CapturePage(settings.data(), settings->panelRect())
+		: QPixmap();
+	settings->hide();
+	_profileBox = Ui::CreateChild<ProfileBox>(this, _core, [=] {
+		const auto profile = _profileBox;
+		const auto animateBack = settings && !anim::Disabled();
+		const auto from = animateBack
+			? SettingsBox::CapturePage(profile.data(), profile->panelRect())
+			: QPixmap();
+		profile->hide();
+		auto to = QPixmap();
+		if (animateBack) {
+			settings->show();
+			to = SettingsBox::CapturePage(settings.data(), settings->panelRect());
+			settings->hide();
+		}
+		SettingsBox::SlidePages(this, from, to, false, [=] {
+			profile->deleteLater();
+			_profileBox = nullptr;
+			if (settings) {
+				settings->show();
+				(focus ? focus.data() : settings.data())->setFocus();
+			}
+		});
+	});
+	if (!from.isNull()) {
+		const auto profile = _profileBox;
+		const auto to = SettingsBox::CapturePage(profile.data(), profile->panelRect());
+		profile->hide();
+		SettingsBox::SlidePages(this, from, to, true, [=] {
+			profile->show();
+			profile->setFocus();
+		});
+	}
 }
 
 void MainWindow::showPrivacy() {
+	if (_profileBox || (_debugSettings && _debugSettings->navigationBusy())) {
+		return;
+	}
 	showSettings();
 	if (_debugSettings) {
 		_debugSettings->openPrivacy();
@@ -1951,7 +2024,7 @@ void MainWindow::debugPollBox() {
 
 void MainWindow::debugStatus(const QString &sender) {
 	if (sender == u"-"_q) {
-		Ui::CreateChild<StatusBox>(this, _core);
+		showStatus();
 	} else {
 		Ui::CreateChild<StatusViewer>(this, _core, sender);
 	}

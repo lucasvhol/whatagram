@@ -55,6 +55,9 @@ fn non_empty(s: &Option<String>) -> Option<String> {
 }
 
 fn edit_text(message: &wa::Message) -> Option<String> {
+    if crate::privacy::phone_only(message) {
+        return None;
+    }
     use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
     let base = message.get_base_message();
     if let Some(text) = base.text_content() {
@@ -335,18 +338,15 @@ fn is_companion(message: &wa::Message) -> bool {
 }
 
 pub fn classify(message: &wa::Message) -> Classified {
+    if crate::privacy::phone_only(message) {
+        return Classified::Show { kind: kind::VIEW_ONCE, text: None };
+    }
     if is_companion(message) {
         return Classified::Ignore;
     }
     let base = message.get_base_message();
     if base.album_message.as_option().is_some() || base.group_status_mention_message.as_option().is_some() {
         return Classified::Ignore;
-    }
-    {
-        use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
-        if message.is_view_once() {
-            return Classified::Show { kind: kind::VIEW_ONCE, text: None };
-        }
     }
 
     if let Some(protocol) = base.protocol_message.as_option() {
