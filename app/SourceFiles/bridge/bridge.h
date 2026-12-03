@@ -57,6 +57,7 @@ enum class Kind : int64_t {
 	Unsupported = 11,
 	ViewOnce = 12,
 	Call = 13, // text: title, a tab, the seconds it lasted
+	Recovering = 14,
 };
 
 // A call kept in a chat: what its text holds.

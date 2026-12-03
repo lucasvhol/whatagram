@@ -10,6 +10,7 @@ pub mod content;
 mod inbox;
 pub mod keystore;
 pub mod media;
+mod outgoing;
 mod privacy;
 mod session;
 pub mod store;

@@ -26,6 +26,7 @@ pub mod kind {
     /// A call, recorded here when it ends (WhatsApp keeps calls in the
     /// chat). Text: its title, a tab, then the seconds it lasted.
     pub const CALL: i64 = 13;
+    pub const RECOVERING: i64 = 14;
 }
 
 #[derive(Debug, Clone, PartialEq)]

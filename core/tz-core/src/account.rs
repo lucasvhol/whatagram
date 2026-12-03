@@ -31,6 +31,7 @@ use crate::actions::{self, Action};
 use crate::content::{self, Classified};
 use crate::inbox::{self, Inbox, MAX_HISTORY_DECOMPRESSED};
 use crate::media::{self, MediaCache};
+use crate::outgoing::Failure as SendFailure;
 use crate::privacy::{self, Retention};
 use crate::store::{self, NewMessage, Reader, Store, StoreKey, chat_kind, status};
 
@@ -532,10 +533,8 @@ enum Input {
     },
     Cmd(Command),
     Wa(Arc<whatsapp_rust::types::events::Event>),
-    SendDone { chat: String, id: String, error: Option<String> },
+    SendDone { chat: String, id: String, epoch: u64, result: Result<(), SendFailure> },
     BotReady(Result<(Arc<Client>, BotHandle), String>),
-    /// Re-send whatever is in the outbox and not in flight.
-    FlushOutbox,
     Uploaded { chat: String, id: String, message: Box<wa::Message> },
     UploadFailed { chat: String, id: String, error: String },
     PictureFetched { jid: String, pic_id: String, cache_name: String, profile_revision: u64 },
@@ -589,10 +588,8 @@ enum Input {
     /// A poll we created was sent: store it as our message.
     PollCreated { chat: String, id: String, raw: Vec<u8>, name: String },
     /// The server answered a queued user action.
-    ActionDone { seq: i64, chat: String, target: String, action: Action, error: Option<String> },
-    ReadPageDone { seq: i64, sender: Option<String>, through: i64, sent: bool, app_state_only: bool },
-    /// An edit of ours went out under its own message id.
-    EditSent { chat: String, edit_id: String, target: String },
+    ActionDone { seq: i64, chat: String, target: String, action: Action, epoch: u64, error: Option<ActionFailure> },
+    ReadPageDone { seq: i64, sender: Option<String>, through: i64, sent: bool, app_state_only: bool, epoch: u64 },
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
     Resumed,
 }
@@ -867,6 +864,10 @@ struct Worker {
     me_lid: Option<String>,
     /// Our sent message id → chat, until the server acks it.
     awaiting_ack: HashMap<String, String>,
+    ack_deadlines: HashMap<String, Instant>,
+    send_backoff: HashMap<String, (String, Instant)>,
+    connection_epoch: u64,
+    reachout_restricted: bool,
     /// Message ids whose `send` call has not returned yet.
     in_flight: HashSet<String>,
     /// Failed send attempts per message id (this run only).
@@ -881,7 +882,7 @@ struct Worker {
     upload_tasks: HashMap<String, tokio::task::AbortHandle>,
     /// The queued user action being sent (its sequence number).
     action_in_flight: Option<i64>,
-    album_ack: Option<(String, tokio::sync::oneshot::Sender<Option<String>>)>,
+    action_ack: Option<ActionAck>,
     /// After a failure the queue waits before trying again.
     action_backoff_until: Option<Instant>,
     /// Chats read while offline: their receipts go out once connected.
@@ -918,6 +919,17 @@ struct Worker {
     picture_pending: HashSet<String>,
     pictures_in_flight: usize,
     profile_photo_revision: u64,
+}
+
+struct ActionAck {
+    chat: String,
+    id: String,
+    result: tokio::sync::oneshot::Sender<Result<(), SendFailure>>,
+}
+
+enum ActionFailure {
+    Send(SendFailure),
+    Other(String),
 }
 
 pub(crate) fn now_secs() -> i64 {
@@ -1282,28 +1294,14 @@ impl std::io::Read for CountingReader {
 }
 
 /// Performs a queued user action on the server.
-async fn run_action(client: &Client, chat: &str, target: &str, action: &Action, edit_id: &std::sync::Mutex<Option<String>>) -> Result<(), String> {
+async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) -> Result<(), String> {
     let jid: Jid = chat.parse().map_err(|e| format!("bad chat id: {e:?}"))?;
     let id = || target.parse::<MessageId>().map_err(|e| format!("bad message id: {e:?}"));
     // MessageRef borrows the sender, so each message action parses it here.
     let sender_jid = |sender: &Option<String>| sender.as_ref().and_then(|s| s.parse::<Jid>().ok());
     let actions = client.chat_actions();
     match action {
-        Action::Edit { text, raw_edit, .. } => {
-            let content = if let Some(bytes) = raw_edit {
-                use whatsapp_rust::waproto::buffa::Message as _;
-                wa::Message::decode_from_slice(bytes).map_err(|e| format!("decode: {e:?}"))?
-            } else {
-                let mut msg = wa::Message::default();
-                msg.conversation = Some(text.clone());
-                msg
-            };
-            let target = MessageRef::new(&jid, id()?, None, true).map_err(|e| format!("{e}"))?;
-            let sent = client.edit_message(EditRequest::new(target, content)).await.map_err(|e| format!("{e}"))?;
-            // Receipts for the edit's own id count for the message.
-            *edit_id.lock().unwrap() = Some(sent.message_id.to_string());
-            Ok(())
-        }
+        Action::Edit { .. } => Err("an edit requires a tracked operation ID".into()),
         Action::SendAlbumHeader { images, videos } => {
             let mut album = wa::message::AlbumMessage::default();
             album.expected_image_count = Some(*images);
@@ -1396,6 +1394,24 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action, 
             actions.delete_chat(&jid, false, range).await.map_err(|e| format!("{e:?}"))
         }
     }
+}
+
+async fn send_edit(client: &Client, chat: &str, target: &str, id: &str, text: &str, raw: Option<&[u8]>) -> Result<(), SendFailure> {
+    use whatsapp_rust::waproto::buffa::Message as _;
+    let jid: Jid = chat.parse().map_err(|_| SendFailure::Rejected(None))?;
+    let message_id = MessageId::new(target).map_err(|_| SendFailure::Rejected(None))?;
+    let reference = MessageRef::new(&jid, message_id, None, true).map_err(|_| SendFailure::Rejected(None))?;
+    let id = whatsapp_rust::StanzaId::new(id).map_err(|_| SendFailure::Rejected(None))?;
+    let content = if let Some(raw) = raw {
+        wa::Message::decode_from_slice(raw).map_err(|_| SendFailure::Rejected(None))?
+    } else {
+        let mut message = wa::Message::default();
+        message.conversation = Some(text.to_owned());
+        message
+    };
+    client.edit_message(EditRequest::new(reference, content)
+        .with_options(whatsapp_rust::EditOptions::default().with_stanza_id(id)))
+        .await.map(|_| ()).map_err(|error| SendFailure::send(&error))
 }
 
 /// The app-state message range naming a chat's newest message (other
@@ -1612,7 +1628,16 @@ mod text_preview_tests {
         worker.awaiting_ack.insert("MSG_TEXT".into(), chat.into());
         worker.awaiting_ack.insert("MSG_VOICE".into(), chat.into());
 
-        let mut ack = |id: &str| worker.handle_server_ack(id, None, false);
+        worker.handle_server_ack(&whatsapp_rust::types::events::ServerAck::builder()
+            .id("MSG_TEXT".to_owned()).from("255500@s.whatsapp.net".parse().unwrap()).build())?;
+        assert!(worker.awaiting_ack.contains_key("MSG_TEXT"));
+        worker.send_done(chat.into(), "MSG_TEXT".into(), 99, Err(SendFailure::Rejected(Some(479))));
+        assert!(worker.awaiting_ack.contains_key("MSG_TEXT"));
+        worker.handle_server_ack(&whatsapp_rust::types::events::ServerAck::builder()
+            .id("MSG_TEXT".to_owned()).error("429".into()).build())?;
+        assert!(worker.send_backoff.contains_key("MSG_TEXT"));
+        let mut ack = |id: &str| worker.handle_server_ack(&whatsapp_rust::types::events::ServerAck::builder()
+            .id(id.to_owned()).build());
         ack("MSG_TEXT")?;
         ack("MSG_TEXT")?; // duplicate ack must not emit again
         ack("MSG_VOICE")?;
@@ -1625,6 +1650,36 @@ mod text_preview_tests {
                 (chat.to_owned(), "MSG_VOICE".to_owned(), true),
             ],
         );
+        Ok(())
+    }
+
+    #[test]
+    fn sdk_recovery_replaces_metadata_only_placeholders() -> Result<()> {
+        use whatsapp_rust::types::events::{BatchOrigin, InboundMessage, MessageBatch, UndecryptableMessage, UnavailableType};
+        use whatsapp_rust::wacore::types::{message::{MessageInfo, MessageSource}, wire_enums::DecryptFailMode};
+
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let chat = "15550000002@s.whatsapp.net";
+        let make_info = |id: &str| Arc::new(MessageInfo {
+            source: MessageSource { chat: chat.parse().unwrap(), sender: chat.parse().unwrap(), ..Default::default() },
+            id: id.into(), timestamp: whatsapp_rust::wacore::time::from_secs(now_secs()).unwrap(), ..Default::default()
+        });
+        for (id, unavailable, mode) in [("recover", UnavailableType::Unknown, DecryptFailMode::Show),
+            ("protected", UnavailableType::ViewOnce, DecryptFailMode::Show), ("hidden", UnavailableType::Unknown, DecryptFailMode::Hide)] {
+            worker.undecryptable(&UndecryptableMessage::builder().info(make_info(id)).is_unavailable(true)
+                .unavailable_type(unavailable).decrypt_fail_mode(mode).build())?;
+        }
+        let pending = worker.store.message_info(chat, "recover")?.unwrap();
+        assert_eq!(pending.kind, content::kind::RECOVERING);
+        assert!(pending.raw.is_none());
+        assert_eq!(worker.store.message_info(chat, "protected")?.unwrap().kind, content::kind::VIEW_ONCE);
+        assert!(worker.store.message_info(chat, "hidden")?.is_none());
+        let mut message = wa::Message::default();
+        message.conversation = Some("recovered".into());
+        let item = InboundMessage::builder().message(Arc::new(message)).info(make_info("recover")).build();
+        worker.messages(&MessageBatch::builder().origin(BatchOrigin::Live).messages(Arc::from([item])).build())?;
+        let recovered = worker.store.message_info(chat, "recover")?.unwrap();
+        assert_eq!((recovered.kind, recovered.text.as_deref()), (content::kind::TEXT, Some("recovered")));
         Ok(())
     }
 
@@ -1914,10 +1969,14 @@ impl Worker {
             me_pn,
             me_lid,
             awaiting_ack: HashMap::new(),
+            ack_deadlines: HashMap::new(),
+            send_backoff: HashMap::new(),
+            connection_epoch: 0,
+            reachout_restricted: false,
             in_flight: HashSet::new(),
             attempts: HashMap::new(),
             action_in_flight: None,
-            album_ack: None,
+            action_ack: None,
             active_downloads: HashMap::new(),
             download_queue: std::collections::VecDeque::new(),
             active_download_names: Arc::new(Mutex::new(HashSet::new())),
@@ -2033,7 +2092,7 @@ impl Worker {
                         self.emit(Event::ChatsChanged);
                     }
                 }
-                Input::SendDone { chat, id, error } => self.send_done(chat, id, error),
+                Input::SendDone { chat, id, epoch, result } => self.send_done(chat, id, epoch, result),
                 Input::BotReady(Ok((client, bot))) => {
                     self.client = Some(client);
                     self.bot = Some(bot);
@@ -2127,6 +2186,7 @@ impl Worker {
                 }
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
                 Input::ScheduledTick => {
+                    self.check_pending_sends();
                     self.pump_actions();
                     self.drain_inbox();
                     self.replay_history();
@@ -2278,11 +2338,6 @@ impl Worker {
                 Input::Downloaded { name, error } => {
                     self.handle_downloaded(name, error);
                 }
-                Input::FlushOutbox => {
-                    if let Err(e) = self.flush_outbox() {
-                        log::warn!("outbox flush failed: {e:#}");
-                    }
-                }
                 Input::PumpActions => self.pump_actions(),
                 Input::PollVoteDecrypted { chat, poll_id, voter, options, ts_ms, inbox_seq } => {
                     match self.store.batch(|b| {
@@ -2317,11 +2372,11 @@ impl Worker {
                     self.emit(Event::MessagesChanged { chat, ids: vec![id] });
                     self.emit(Event::ChatsChanged);
                 }
-                Input::ActionDone { seq, chat, target, action, error } => {
-                    self.action_done(seq, chat, target, action, error);
+                Input::ActionDone { seq, chat, target, action, epoch, error } => {
+                    if epoch == self.connection_epoch { self.action_done(seq, chat, target, action, error); }
                 }
-                Input::ReadPageDone { seq, sender, through, sent, app_state_only } => {
-                    if self.action_in_flight == Some(seq) {
+                Input::ReadPageDone { seq, sender, through, sent, app_state_only, epoch } => {
+                    if epoch == self.connection_epoch && self.action_in_flight == Some(seq) {
                         self.action_in_flight = None;
                         let result = self.store.batch(|b| if sent {
                             if app_state_only { b.finish_action(seq) }
@@ -2331,13 +2386,6 @@ impl Worker {
                         });
                         if result.is_ok() { self.pump_actions(); }
                         else { log::warn!("could not save read receipt progress"); }
-                    }
-                }
-                Input::EditSent { chat, edit_id, target } => {
-                    match self.store.batch(|b| b.map_edit(&chat, &edit_id, &target)) {
-                        Ok(true) => self.emit(Event::MessagesChanged { chat, ids: vec![target] }),
-                        Ok(false) => {}
-                        Err(e) => log::warn!("remembering an edit failed: {e:#}"),
                     }
                 }
                 Input::PurgeExpired => {
@@ -3682,27 +3730,64 @@ impl Worker {
         Ok(())
     }
 
-    fn handle_server_ack(&mut self, id: &str, class: Option<&str>, failed: bool) -> Result<()> {
-        if !class.is_none_or(|c| c == "message") {
+    fn handle_server_ack(&mut self, ack: &whatsapp_rust::types::events::ServerAck) -> Result<()> {
+        if !ack.class.as_deref().is_none_or(|c| c == "message") || ack.stanza_id().is_err() {
             return Ok(());
         }
-        if let Some(chat) = self.awaiting_ack.remove(id) {
-            let st = if failed { status::FAILED } else { status::SENT };
-            if self.store.batch(|b| b.advance_status(&chat, id, st))? {
-                if st == status::SENT {
-                    let is_voice = self
-                        .store
-                        .message_info(&chat, id)?
-                        .is_some_and(|info| info.kind == content::kind::VOICE);
-                    self.emit(Event::OutgoingAck {
-                        chat: chat.clone(),
-                        id: id.to_owned(),
-                        is_voice,
-                    });
-                }
-                self.emit(Event::MessagesChanged { chat, ids: vec![id.to_owned()] });
+        let id = &ack.id;
+        let pending = self.awaiting_ack.get(id).or_else(|| {
+            // A positive ACK can be in flight when we schedule a transport retry.
+            ack.error.is_none().then(|| self.send_backoff.get(id).map(|(chat, _)| chat)).flatten()
+        });
+        let Some(chat) = pending.map(|chat| self.canonical_str(chat)) else { return Ok(()) };
+        if ack.from.as_ref().is_some_and(|from| !from.user.is_empty() && self.canonical(from) != chat) {
+            return Ok(());
+        }
+        if let Some(code) = &ack.error {
+            self.fail_send(&chat, id, SendFailure::nack(code));
+        } else {
+            let changed = self.store.batch(|b| b.advance_status(&chat, id, status::SENT))?;
+            self.awaiting_ack.remove(id);
+            self.ack_deadlines.remove(id);
+            self.send_backoff.remove(id);
+            self.attempts.remove(id);
+            if changed {
+                let is_voice = self.store.message_info(&chat, id)?.is_some_and(|info| info.kind == content::kind::VOICE);
+                self.emit(Event::OutgoingAck { chat: chat.clone(), id: id.clone(), is_voice });
+                self.emit(Event::MessagesChanged { chat, ids: vec![id.clone()] });
                 self.emit(Event::ChatsChanged);
             }
+        }
+        Ok(())
+    }
+
+    fn undecryptable(&mut self, event: &whatsapp_rust::types::events::UndecryptableMessage) -> Result<()> {
+        use whatsapp_rust::types::events::UnavailableType;
+        use whatsapp_rust::wacore::types::wire_enums::DecryptFailMode;
+        let info = &event.info;
+        let source = &info.source;
+        if event.decrypt_fail_mode == DecryptFailMode::Hide || info.is_status_stanza
+            || source.chat.is_status_broadcast() || source.chat.is_newsletter()
+            || (event.unavailable_type.is_unrecoverable_fanout() && !matches!(event.unavailable_type, UnavailableType::ViewOnce)) {
+            return Ok(());
+        }
+        let chat = self.canonical(&source.chat);
+        let sender = self.canonical(&source.sender);
+        let id = info.id.as_str();
+        let ts = info.timestamp.as_secs();
+        let kind = if matches!(event.unavailable_type, UnavailableType::ViewOnce) { content::kind::VIEW_ONCE }
+            else { content::kind::RECOVERING };
+        let inserted = self.store.batch(|b| {
+            if b.message_exists(&chat, id)? { return Ok(false); }
+            b.ensure_chat(&chat, chat_kind_of(&source.chat))?;
+            let (seq, inserted) = b.upsert_message(&NewMessage { chat: &chat, id, sender: &sender,
+                from_me: source.is_from_me, ts, kind, ..Default::default() })?;
+            if inserted && !source.is_from_me { b.register_unread(&chat, id, ts, seq)?; }
+            Ok(inserted)
+        })?;
+        if inserted {
+            self.emit(Event::MessagesChanged { chat, ids: vec![id.to_owned()] });
+            self.emit(Event::ChatsChanged);
         }
         Ok(())
     }
@@ -4039,6 +4124,8 @@ impl Worker {
             }
             E::Disconnected(_) => {
                 self.connected = false;
+                self.connection_epoch = self.connection_epoch.wrapping_add(1);
+                self.in_flight.clear();
                 self.offline_drained = false;
                 self.app_state_failed = false;
                 self.report_sync();
@@ -4047,7 +4134,9 @@ impl Worker {
                 // Sends in flight will fail or never be acked; they stay in
                 // the outbox and go out again on the next connection.
                 self.awaiting_ack.clear();
-                self.album_ack = None;
+                self.ack_deadlines.clear();
+                self.action_in_flight = None;
+                self.action_ack = None;
                 // Nobody is known to be online while we cannot see it.
                 let now = now_secs();
                 let mut gone = Vec::new();
@@ -4082,6 +4171,13 @@ impl Worker {
                 }
             }
             E::Messages(batch) => self.messages(batch)?,
+            E::UndecryptableMessage(event) => self.undecryptable(event)?,
+            E::ReachoutTimelockUpdate(update) => {
+                if let Some(restricted) = update.state.is_active
+                    && std::mem::replace(&mut self.reachout_restricted, restricted) != restricted && restricted {
+                    self.emit(Event::Error("WhatsApp has temporarily restricted starting new chats.".into()));
+                }
+            }
             E::OfflineSyncPreview(_) => {
                 self.offline_drained = false;
                 self.report_sync();
@@ -4119,14 +4215,15 @@ impl Worker {
                 self.emit(Event::ChatsChanged);
             }
             E::ServerAck(ack) => {
-                if self.album_ack.as_ref().is_some_and(|(id, _)| id == &ack.id)
+                if self.action_ack.as_ref().is_some_and(|pending| pending.id == ack.id
+                    && ack.from.as_ref().is_none_or(|from| from.user.is_empty() || self.canonical(from) == self.canonical_str(&pending.chat)))
                     && ack.class.as_deref().is_none_or(|c| c == "message")
+                    && let Some(pending) = self.action_ack.take()
                 {
-                    if let Some((_, waiter)) = self.album_ack.take() {
-                        let _ = waiter.send(ack.error.as_ref().map(|e| format!("server rejected the album header ({e:?})")));
-                    }
+                    let result = ack.error.as_deref().map_or(Ok(()), |code| Err(SendFailure::nack(code)));
+                    let _ = pending.result.send(result);
                 }
-                self.handle_server_ack(&ack.id, ack.class.as_deref(), ack.error.is_some())?;
+                self.handle_server_ack(ack)?;
             }
             E::Presence(p) => {
                 let chat = self.canonical(&p.from);
@@ -5935,7 +6032,7 @@ impl Worker {
             }
             Command::QuerySendActivity => self.emit(Event::SendActivity(
                 !self.in_flight.is_empty() || !self.awaiting_ack.is_empty()
-                    || !self.uploading.is_empty() || self.album_ack.is_some(),
+                    || !self.uploading.is_empty() || self.action_ack.is_some(),
             )),
             Command::CancelFailed { chat, id } => {
                 if self.store.batch(|b| b.cancel_failed(&chat, &id))? {
@@ -6332,27 +6429,40 @@ impl Worker {
             }
             return;
         }
+        let mut wire_id = None;
+        if matches!(action, Action::Edit { .. }) {
+            let id = row.stanza_id.clone().unwrap_or_else(|| client.generate_message_id().to_string());
+            if self.store.batch(|b| b.set_edit_stanza_id(row.seq, &row.chat, &row.target, &id)).is_err() {
+                log::warn!("could not persist an edit operation ID");
+                return;
+            }
+            wire_id = Some(id);
+        } else if matches!(action, Action::SendAlbumHeader { .. }) {
+            wire_id = Some(row.target.clone());
+        }
         self.action_in_flight = Some(row.seq);
-        let album_ack = matches!(action, Action::SendAlbumHeader { .. }).then(|| {
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            self.album_ack = Some((row.target.clone(), sender));
+        let acknowledgement = wire_id.as_ref().map(|id| {
+            let (result, receiver) = tokio::sync::oneshot::channel();
+            self.action_ack = Some(ActionAck { chat: row.chat.clone(), id: id.clone(), result });
             receiver
         });
         let tx = self.tx.clone();
+        let epoch = self.connection_epoch;
         self.runtime.spawn(async move {
-            let edit_id = std::sync::Mutex::new(None);
-            let mut error = run_action(&client, &row.chat, &row.target, &action, &edit_id).await.err();
-            if let Some(ack) = album_ack.filter(|_| error.is_none()) {
+            let mut error = match (&action, wire_id.as_deref()) {
+                (Action::Edit { text, raw_edit, .. }, Some(id)) => {
+                    send_edit(&client, &row.chat, &row.target, id, text, raw_edit.as_deref()).await.err().map(ActionFailure::Send)
+                }
+                _ => run_action(&client, &row.chat, &row.target, &action).await.err().map(ActionFailure::Other),
+            };
+            if let Some(ack) = acknowledgement.filter(|_| error.is_none()) {
                 error = match tokio::time::timeout(Duration::from_secs(15), ack).await {
-                    Ok(Ok(error)) => error,
-                    Ok(Err(_)) => Some("disconnected before the album header was acknowledged".into()),
-                    Err(_) => Some("the album header was not acknowledged".into()),
+                    Ok(Ok(result)) => result.err().map(ActionFailure::Send),
+                    Ok(Err(_)) => Some(ActionFailure::Send(SendFailure::Disconnected)),
+                    Err(_) => Some(ActionFailure::Send(SendFailure::Retry { code: None, backoff_secs: 0 })),
                 };
             }
-            if let Some(edit_id) = edit_id.into_inner().unwrap() {
-                let _ = tx.send(Input::EditSent { chat: row.chat.clone(), edit_id, target: row.target.clone() });
-            }
-            let _ = tx.send(Input::ActionDone { seq: row.seq, chat: row.chat, target: row.target, action, error });
+            let _ = tx.send(Input::ActionDone { seq: row.seq, chat: row.chat, target: row.target, action, epoch, error });
         });
     }
 
@@ -6384,6 +6494,7 @@ impl Worker {
         let through = page.last().map_or(0, |(through, _, _)| *through);
         let jid: Jid = chat.parse()?;
         let participant: Option<Jid> = sender.as_deref().map(str::parse).transpose()?;
+        let epoch = self.connection_epoch;
         self.action_in_flight = Some(row.seq);
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
@@ -6396,15 +6507,15 @@ impl Worker {
                 let ids: Vec<&str> = page.iter().map(|(_, id, _)| id.as_str()).collect();
                 client.mark_as_read(&jid, participant.as_ref(), &ids).await.is_ok()
             };
-            let _ = tx.send(Input::ReadPageDone { seq: row.seq, sender, through, sent, app_state_only });
+            let _ = tx.send(Input::ReadPageDone { seq: row.seq, sender, through, sent, app_state_only, epoch });
         });
         Ok(())
     }
 
-    fn action_done(&mut self, seq: i64, chat: String, target: String, action: Action, error: Option<String>) {
+    fn action_done(&mut self, seq: i64, chat: String, target: String, action: Action, error: Option<ActionFailure>) {
         if self.action_in_flight != Some(seq) { return; }
         self.action_in_flight = None;
-        self.album_ack = None;
+        self.action_ack = None;
         let Some(error) = error else {
             let album = matches!(action, Action::SendAlbumHeader { .. });
             let result = self.store.batch(|b| {
@@ -6424,8 +6535,13 @@ impl Worker {
             return self.pump_actions();
         };
         let attempts = self.store.batch(|b| b.retry_action(seq)).unwrap_or(actions::MAX_ATTEMPTS);
+        let (permanent, server_backoff, error) = match error {
+            ActionFailure::Send(failure) => (matches!(failure, SendFailure::Rejected(_)),
+                if let SendFailure::Retry { backoff_secs, .. } = failure { u64::from(backoff_secs) } else { 0 }, failure.user_message()),
+            ActionFailure::Other(error) => (false, 0, error),
+        };
         log::warn!("queued action failed (attempt {attempts}): {error}");
-        if attempts >= actions::MAX_ATTEMPTS {
+        if permanent || attempts >= actions::MAX_ATTEMPTS {
             // The server keeps refusing: give up and undo the local change.
             let failed = self.store.batch(|b| {
                 let ids = if matches!(action, Action::SendAlbumHeader { .. }) {
@@ -6442,13 +6558,18 @@ impl Worker {
                     self.emit(Event::ChatsChanged);
                 }
             }
-            if let Err(e) = self.apply_action(&chat, &target, &action, true) {
+            let still_current = match &action {
+                Action::Edit { text, .. } => self.store.message_info(&chat, &target).ok().flatten()
+                    .is_some_and(|message| message.text.as_ref() == Some(text)),
+                _ => true,
+            };
+            if still_current && let Err(e) = self.apply_action(&chat, &target, &action, true) {
                 log::warn!("undoing a refused action failed: {e:#}");
             }
             self.emit(Event::Error(format!("Could not {}: {error}", action.what())));
             return self.pump_actions();
         }
-        let delay = Duration::from_secs(actions::backoff_secs(attempts));
+        let delay = Duration::from_secs(actions::backoff_secs(attempts).max(server_backoff));
         self.action_backoff_until = Some(Instant::now() + delay);
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
@@ -6608,6 +6729,9 @@ impl Worker {
         if self.in_flight.contains(&id) || self.awaiting_ack.contains_key(&id) {
             return;
         }
+        if self.send_backoff.get(&id).is_some_and(|(_, until)| *until > Instant::now()) {
+            return;
+        }
         let ttl = match self.store.send_ttl(&chat, &id) {
             Ok(Some(ttl)) => ttl,
             Ok(None) => {
@@ -6634,12 +6758,18 @@ impl Worker {
             return;
         }
         self.awaiting_ack.insert(id.clone(), chat.clone());
+        self.ack_deadlines.insert(id.clone(), Instant::now() + Duration::from_secs(35));
+        self.send_backoff.remove(&id);
+        let epoch = self.connection_epoch;
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
             let request = SendRequest::new(&jid, message)
                 .with_options(SendOptions::default().with_message_id(message_id));
-            let error = client.send(request).await.err().map(|e| e.to_string());
-            let _ = tx.send(Input::SendDone { chat, id, error });
+            let result = match tokio::time::timeout(Duration::from_secs(30), client.send(request)).await {
+                Ok(result) => result.map(|_| ()).map_err(|e| SendFailure::send(&e)),
+                Err(_) => Err(SendFailure::Retry { code: None, backoff_secs: 0 }),
+            };
+            let _ = tx.send(Input::SendDone { chat, id, epoch, result });
         });
     }
 
@@ -6648,7 +6778,12 @@ impl Worker {
         if !self.connected {
             return Ok(());
         }
-        for row in self.store.outbox()? {
+        let rows = self.store.outbox()?;
+        if !self.send_backoff.is_empty() {
+            let pending: HashSet<_> = rows.iter().map(|row| row.id.as_str()).collect();
+            self.send_backoff.retain(|id, _| pending.contains(id.as_str()));
+        }
+        for row in rows {
             if self.in_flight.contains(&row.id) || self.store.album_header_pending(&row.chat, &row.id)? {
                 continue;
             }
@@ -7023,32 +7158,51 @@ impl Worker {
         self.upload_tasks.insert(task_id, task.abort_handle());
     }
 
-    fn send_done(&mut self, chat: String, id: String, error: Option<String>) {
+    fn send_done(&mut self, chat: String, id: String, epoch: u64, result: Result<(), SendFailure>) {
+        if self.connection_epoch != epoch { return; }
         self.in_flight.remove(&id);
-        let Some(error) = error else { return };
-        self.awaiting_ack.remove(&id);
-        let attempts = self.attempts.entry(id.clone()).or_insert(0);
-        *attempts += 1;
-        log::warn!("send failed (attempt {attempts}): {error}");
-        if *attempts < MAX_SEND_ATTEMPTS {
-            // Stays pending. Offline: the next connection flushes it.
-            // Online: retry after a short, growing delay.
-            if self.connected {
-                let delay = Duration::from_secs(3 * u64::from(*attempts));
-                let tx = self.tx.clone();
-                self.runtime.spawn(async move {
-                    tokio::time::sleep(delay).await;
-                    let _ = tx.send(Input::FlushOutbox);
-                });
-            }
+        if let Err(failure) = result && self.awaiting_ack.contains_key(&id) {
+            self.fail_send(&self.canonical_str(&chat), &id, failure);
+        }
+    }
+
+    fn check_pending_sends(&mut self) {
+        if !self.connected { return; }
+        let now = Instant::now();
+        let expired: Vec<_> = self.ack_deadlines.iter().filter(|(_, at)| **at <= now)
+            .filter_map(|(id, _)| Some((id.clone(), self.awaiting_ack.get(id)?.clone()))).collect();
+        for (id, chat) in expired {
+            self.in_flight.remove(&id);
+            self.fail_send(&self.canonical_str(&chat), &id, SendFailure::Retry { code: None, backoff_secs: 0 });
+        }
+        if self.send_backoff.values().any(|(_, at)| *at <= now) && self.flush_outbox().is_err() {
+            log::warn!("could not retry queued messages");
+        }
+    }
+
+    fn fail_send(&mut self, chat: &str, id: &str, failure: SendFailure) {
+        self.awaiting_ack.remove(id);
+        self.ack_deadlines.remove(id);
+        if failure == SendFailure::Disconnected {
+            self.send_backoff.insert(id.to_owned(), (chat.to_owned(), Instant::now() + WATCHDOG_TICK));
             return;
         }
-        self.attempts.remove(&id);
-        if self.store.batch(|b| b.advance_status(&chat, &id, status::FAILED)).unwrap_or(false) {
-            self.emit(Event::MessagesChanged { chat, ids: vec![id] });
-            self.emit(Event::ChatsChanged);
+        if let SendFailure::Retry { backoff_secs, .. } = failure {
+            let attempts = self.attempts.entry(id.to_owned()).or_insert(0);
+            *attempts += 1;
+            if *attempts < MAX_SEND_ATTEMPTS {
+                let delay = Duration::from_secs(u64::from(backoff_secs).max(3 * u64::from(*attempts)));
+                self.send_backoff.insert(id.to_owned(), (chat.to_owned(), Instant::now() + delay));
+                return;
+            }
         }
-        self.emit(Event::Error(format!("Message not sent: {error}")));
+        self.attempts.remove(id);
+        self.send_backoff.remove(id);
+        if self.store.batch(|b| b.advance_status(chat, id, status::FAILED)).unwrap_or(false) {
+            self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: vec![id.to_owned()] });
+            self.emit(Event::ChatsChanged);
+            self.emit(Event::Error(failure.user_message()));
+        }
     }
 }
 

@@ -181,7 +181,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 30;
+const SCHEMA_VERSION: i64 = 31;
 
 pub mod app_state_flag {
     pub const PIN: i64 = 1 << 0;
@@ -390,7 +390,8 @@ CREATE TABLE IF NOT EXISTS actions (
     payload  TEXT NOT NULL,                   -- actions::Action as JSON
     attempts INTEGER NOT NULL DEFAULT 0,
     created  INTEGER NOT NULL,
-    retry_at INTEGER NOT NULL DEFAULT 0
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    stanza_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS read_receipt_items (
@@ -582,6 +583,7 @@ pub struct ActionRow {
     pub target: String,
     pub payload: String,
     pub attempts: i64,
+    pub stanza_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1099,6 +1101,10 @@ impl Store {
                 && !conn.prepare("SELECT 1 FROM pragma_table_info('actions') WHERE name = 'retry_at'")?.exists([])? {
                 conn.execute_batch("ALTER TABLE actions ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0;")?;
             }
+            if version > 0 && version < 31
+                && !conn.prepare("SELECT 1 FROM pragma_table_info('actions') WHERE name = 'stanza_id'")?.exists([])? {
+                conn.execute_batch("ALTER TABLE actions ADD COLUMN stanza_id TEXT;")?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
             // messages outside the synced history) are not kept forever.
@@ -1365,9 +1371,9 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT seq, chat, target, payload, attempts FROM actions WHERE retry_at <= unixepoch() ORDER BY seq LIMIT 1",
+                "SELECT seq, chat, target, payload, attempts, stanza_id FROM actions WHERE retry_at <= unixepoch() ORDER BY seq LIMIT 1",
                 [],
-                |r| Ok(ActionRow { seq: r.get(0)?, chat: r.get(1)?, target: r.get(2)?, payload: r.get(3)?, attempts: r.get(4)? }),
+                |r| Ok(ActionRow { seq: r.get(0)?, chat: r.get(1)?, target: r.get(2)?, payload: r.get(3)?, attempts: r.get(4)?, stanza_id: r.get(5)? }),
             )
             .optional()?)
     }
@@ -2108,7 +2114,7 @@ impl Batch<'_> {
                     raw = CASE WHEN messages.revoked OR messages.kind = 12 OR excluded.kind = 12 THEN NULL
                                ELSE coalesce(excluded.raw, messages.raw) END,
                     -- A stub (built from an edit) takes the original's kind and time.
-                    kind = CASE WHEN excluded.kind = 12 AND NOT messages.revoked THEN excluded.kind
+                    kind = CASE WHEN (excluded.kind = 12 OR messages.kind = 14) AND NOT messages.revoked THEN excluded.kind
                                 WHEN messages.stub AND NOT messages.revoked THEN excluded.kind ELSE messages.kind END,
                     ts = CASE WHEN messages.stub THEN excluded.ts ELSE messages.ts END,
                     stub = 0
@@ -2589,6 +2595,13 @@ impl Batch<'_> {
             .prepare_cached("INSERT INTO actions (chat, target, payload, created) VALUES (?1, ?2, ?3, ?4)")?
             .execute(params![chat, target, payload, now])?;
         Ok(self.tx.last_insert_rowid())
+    }
+
+    pub(crate) fn set_edit_stanza_id(&self, seq: i64, chat: &str, target: &str, id: &str) -> Result<()> {
+        self.tx.prepare_cached("UPDATE actions SET stanza_id = ?2 WHERE seq = ?1 AND stanza_id IS NULL")?
+            .execute(params![seq, id])?;
+        self.map_edit(chat, id, target)?;
+        Ok(())
     }
 
     /// The action is done (accepted, or given up).
