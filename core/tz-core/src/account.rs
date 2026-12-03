@@ -590,6 +590,7 @@ enum Input {
     PollCreated { chat: String, id: String, raw: Vec<u8>, name: String },
     /// The server answered a queued user action.
     ActionDone { seq: i64, chat: String, target: String, action: Action, error: Option<String> },
+    ReadPageDone { seq: i64, sender: Option<String>, through: i64, sent: bool, app_state_only: bool },
     /// An edit of ours went out under its own message id.
     EditSent { chat: String, edit_id: String, target: String },
     /// The process was suspended (sleep/hibernate): the socket is likely dead.
@@ -884,7 +885,6 @@ struct Worker {
     /// After a failure the queue waits before trying again.
     action_backoff_until: Option<Instant>,
     /// Chats read while offline: their receipts go out once connected.
-    pending_reads: BTreeSet<String>,
     arrival_downloads: u32,
     /// The call in progress, if any.
     call: Option<ActiveCall>,
@@ -929,6 +929,13 @@ pub(crate) fn now_secs() -> i64 {
 
 fn local_group_reads(always_private: bool, receipts: Option<&str>, sync_when_off: bool) -> bool {
     always_private || (receipts == Some("none") && !sync_when_off)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadPolicy {
+    Local,
+    AppState,
+    Receipts,
 }
 
 fn cleanup_due(last: Option<i64>, now: i64) -> bool {
@@ -1376,6 +1383,7 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action, 
             let range = message_range_of(&jid, newest)?;
             actions.mark_chat_as_read(&jid, !*unread, range).await.map_err(|e| format!("{e:?}"))
         }
+        Action::ReadReceipts { .. } => Err("read receipts require a durable page".into()),
         Action::ClearChat { newest } => {
             let range = message_range_of(&jid, newest)?;
             actions
@@ -1915,7 +1923,6 @@ impl Worker {
             active_download_names: Arc::new(Mutex::new(HashSet::new())),
             upload_tasks: HashMap::new(),
             action_backoff_until: None,
-            pending_reads: BTreeSet::new(),
             arrival_downloads: 0,
             groups_synced: None,
             business_refresh_running: false,
@@ -2120,6 +2127,7 @@ impl Worker {
                 }
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
                 Input::ScheduledTick => {
+                    self.pump_actions();
                     self.drain_inbox();
                     self.replay_history();
                     self.send_due_scheduled();
@@ -2311,6 +2319,19 @@ impl Worker {
                 }
                 Input::ActionDone { seq, chat, target, action, error } => {
                     self.action_done(seq, chat, target, action, error);
+                }
+                Input::ReadPageDone { seq, sender, through, sent, app_state_only } => {
+                    if self.action_in_flight == Some(seq) {
+                        self.action_in_flight = None;
+                        let result = self.store.batch(|b| if sent {
+                            if app_state_only { b.finish_action(seq) }
+                            else { b.finish_read_page(seq, sender.as_deref(), through) }
+                        } else {
+                            b.defer_read_action(seq, now_secs())
+                        });
+                        if result.is_ok() { self.pump_actions(); }
+                        else { log::warn!("could not save read receipt progress"); }
+                    }
                 }
                 Input::EditSent { chat, edit_id, target } => {
                     match self.store.batch(|b| b.map_edit(&chat, &edit_id, &target)) {
@@ -3994,9 +4015,6 @@ impl Worker {
                     self.watch_presence(chat);
                 }
                 self.watch_recent_presences();
-                for chat in std::mem::take(&mut self.pending_reads) {
-                    self.command(Command::MarkRead { chat })?;
-                }
                 self.flush_outbox()?;
                 self.action_backoff_until = None;
                 self.pump_actions();
@@ -4149,9 +4167,11 @@ impl Worker {
             E::PinUpdate(u) => {
                 let chat = self.canonical(&u.jid);
                 let kind = chat_kind_of(&u.jid);
+                let Some(pinned) = u.action.pinned else { return Ok(()) };
                 let at = u.action_timestamp.unwrap_or(u.timestamp).as_secs();
-                let pinned_at = if u.action.pinned.unwrap_or(false) { at.max(1) } else { 0 };
+                let pinned_at = if pinned { at.max(1) } else { 0 };
                 let changed = self.store.batch(|b| {
+                    if !b.accept_app_state(&chat, "pin", "", u.action_timestamp.map_or(0, |t| t.as_millis()))? { return Ok(false) }
                     b.ensure_chat(&chat, kind)?;
                     b.mark_app_state(&chat, store::app_state_flag::PIN)?;
                     b.set_pinned(&chat, pinned_at)
@@ -4163,12 +4183,14 @@ impl Worker {
             E::MuteUpdate(u) => {
                 let chat = self.canonical(&u.jid);
                 let kind = chat_kind_of(&u.jid);
-                let until = if u.action.muted.unwrap_or(false) {
+                let Some(muted) = u.action.muted else { return Ok(()) };
+                let until = if muted {
                     mute_until_secs(u.action.mute_end_timestamp.unwrap_or(-1))
                 } else {
                     0
                 };
                 if self.store.batch(|b| {
+                    if !b.accept_app_state(&chat, "mute", "", u.action_timestamp.map_or(0, |t| t.as_millis()))? { return Ok(false) }
                     b.ensure_chat(&chat, kind)?;
                     b.mark_app_state(&chat, store::app_state_flag::MUTE)?;
                     b.set_muted(&chat, until)
@@ -4179,16 +4201,17 @@ impl Worker {
             E::StarUpdate(u) => {
                 let chat = self.canonical(&u.chat_jid);
                 let id = u.message_id.clone();
-                let starred = u.action.starred.unwrap_or(false);
-                if self.store.batch(|b| b.set_starred(&chat, &id, starred))? {
+                let Some(starred) = u.action.starred else { return Ok(()) };
+                if self.store.batch(|b| b.apply_remote_star(&chat, &id, starred, u.action_timestamp.map_or(0, |t| t.as_millis())))? {
                     self.emit(Event::MessagesChanged { chat, ids: vec![id] });
                 }
             }
             E::ArchiveUpdate(u) => {
                 let chat = self.canonical(&u.jid);
                 let kind = chat_kind_of(&u.jid);
-                let archived = u.action.archived.unwrap_or(false);
+                let Some(archived) = u.action.archived else { return Ok(()) };
                 let changed = self.store.batch(|b| {
+                    if !b.accept_app_state(&chat, "archive", "", u.action_timestamp.map_or(0, |t| t.as_millis()))? { return Ok(false) }
                     b.ensure_chat(&chat, kind)?;
                     b.mark_app_state(&chat, store::app_state_flag::ARCHIVE)?;
                     b.set_archived(&chat, archived)
@@ -4215,21 +4238,25 @@ impl Worker {
             E::MarkChatAsReadUpdate(u) => {
                 let chat = self.canonical(&u.jid);
                 let kind = chat_kind_of(&u.jid);
-                if u.action.read.unwrap_or(false) {
-                    self.store.batch(|b| {
-                        b.ensure_chat(&chat, kind)?;
-                        b.mark_app_state(&chat, store::app_state_flag::READ)?;
-                        b.set_unread(&chat, 0)?;
-                        b.set_marked_unread(&chat, false)
-                    })?;
-                } else {
-                    self.store.batch(|b| {
-                        b.ensure_chat(&chat, kind)?;
-                        b.mark_app_state(&chat, store::app_state_flag::READ)?;
-                        b.set_marked_unread(&chat, true)
-                    })?;
-                }
-                self.emit(Event::ChatsChanged);
+                let Some(read) = u.action.read else { return Ok(()) };
+                let changed = self.store.batch(|b| {
+                    if !b.accept_app_state(&chat, "read", "", u.action_timestamp.map_or(0, |t| t.as_millis()))? { return Ok(false) }
+                    b.ensure_chat(&chat, kind)?;
+                    let mut changed = b.set_marked_unread(&chat, !read)?;
+                    if read && let Some(range) = u.action.message_range.as_option() {
+                        if let Some(at) = range.last_message_timestamp.filter(|at| *at > 0) {
+                            // Cover earlier timestamps, keeping tied messages that lack an explicit key.
+                            changed |= b.advance_read(&chat, at, 0)?;
+                        }
+                        for row in &range.messages {
+                            if let Some(id) = row.key.as_option().and_then(|key| key.id.as_deref()) {
+                                changed |= b.own_read_receipt(&chat, id, now_secs())?;
+                            }
+                        }
+                    }
+                    Ok(changed)
+                })?;
+                if changed { self.emit(Event::ChatsChanged); }
             }
             E::IncomingCall(call) => self.incoming_call(call),
             E::FavoriteStickerUpdate(u) => {
@@ -4599,7 +4626,7 @@ impl Worker {
                             b.set_album(&r.chat, &r.id, album)?;
                         }
                         if r.starred {
-                            b.set_starred(&r.chat, &r.id, true)?;
+                            b.star_from_history(&r.chat, &r.id)?;
                         }
                         if mark_unplayed {
                             b.set_played(&r.chat, &r.id, false)?;
@@ -4698,7 +4725,7 @@ impl Worker {
                 }
                 let changed = match classified {
                     Classified::Show { kind, text } => {
-                        let (_, inserted) = b.upsert_message(&context.apply(NewMessage {
+                        let (seq, inserted) = b.upsert_message(&context.apply(NewMessage {
                             chat: &chat,
                             id: &id,
                             sender: &sender,
@@ -4714,8 +4741,8 @@ impl Worker {
                             b.set_expiry(&chat, &id, expires)?;
                         }
                         if !is_status && inserted && !from_me {
-                            b.add_unread(&chat, 1)?;
-                            notify = retention == Retention::Message && expires.is_none();
+                            let unread = b.register_unread(&chat, &id, ts, seq)?;
+                            notify = unread && retention == Retention::Message && expires.is_none();
                             download = retention == Retention::Message && expires.is_none()
                                 && arrival_download_allowed(self.arrival_downloads, kind, src.chat.server == Server::Group);
 
@@ -4799,8 +4826,12 @@ impl Worker {
         if r.source.is_from_me {
             // Our own other device read this chat, or played a voice note.
             if matches!(r.r#type, ReceiptType::Read | ReceiptType::ReadSelf) {
-                self.store.batch(|b| b.set_unread(&chat, 0))?;
-                self.emit(Event::ChatsChanged);
+                let changed = self.store.batch(|b| {
+                    let mut changed = false;
+                    for id in &ids { changed |= b.own_read_receipt(&chat, id, now_secs())?; }
+                    Ok(changed)
+                })?;
+                if changed { self.emit(Event::ChatsChanged); }
             }
             if matches!(r.r#type, ReceiptType::PlayedSelf | ReceiptType::Played) {
                 let changed: Vec<String> = self.store.batch(|b| {
@@ -5346,60 +5377,17 @@ impl Worker {
                 self.queue_action(chat, String::new(), Action::DeleteChat { newest })?;
             }
             Command::MarkRead { chat } => {
-                let is_group = chat.ends_with("@g.us");
-                let receipts = self.store.meta("read_receipts")?;
-                let sync_when_off = self.store.meta("sync_group_reads_without_receipts")?.as_deref() == Some("1");
-                let private_read = is_group && local_group_reads(
-                    self.store.meta("private_group_reads")?.as_deref() == Some("1"),
-                    receipts.as_deref(),
-                    sync_when_off,
-                );
-                // Opening a chat the user marked unread clears the mark.
-                let was_marked_unread = self.store.marked_unread(&chat)?;
-                if was_marked_unread {
-                    let newest = self.store.newest_message(&chat)?;
-                    if private_read {
-                        self.store.batch(|b| b.set_marked_unread(&chat, false))?;
-                        self.emit(Event::ChatsChanged);
-                    } else {
-                        self.queue_action(chat.clone(), String::new(), Action::MarkUnread { unread: false, was: true, newest })?;
-                    }
-                }
-                let pending = self.store.unread_incoming(&chat, 200)?;
-                if pending.is_empty() {
-                    return Ok(());
-                }
-                if private_read {
-                    self.store.batch(|b| b.set_unread(&chat, 0))?;
-                    self.emit(Event::ChatsChanged);
-                    return Ok(());
-                }
-                let Some(client) = self.client.clone().filter(|_| self.connected) else {
-                    // Keep the unread count until the receipts can actually go out.
-                    self.pending_reads.insert(chat);
-                    return Ok(());
+                let chat = self.canonical_str(&chat);
+                let newest = self.store.newest_message(&chat)?;
+                let action = match self.read_policy(&chat)? {
+                    ReadPolicy::Local => None,
+                    ReadPolicy::AppState => Some(Action::ReadReceipts { newest, app_state_only: true }),
+                    ReadPolicy::Receipts => Some(Action::ReadReceipts { newest, app_state_only: false }),
                 };
-                if is_group && receipts.as_deref() == Some("none") && sync_when_off && !was_marked_unread {
-                    let newest = self.store.newest_message(&chat)?;
-                    self.queue_action(chat.clone(), String::new(), Action::MarkUnread { unread: false, was: false, newest })?;
+                if self.store.batch(|b| b.mark_dialog_read(&chat, action.as_ref(), now_secs()))? {
+                    self.emit(Event::ChatsChanged);
                 }
-                self.store.batch(|b| b.set_unread(&chat, 0))?;
-                self.emit(Event::ChatsChanged);
-                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-                // Group read receipts name the sender of each message.
-                let mut by_sender: HashMap<Option<String>, Vec<String>> = HashMap::new();
-                for (id, sender) in pending {
-                    by_sender.entry(is_group.then_some(sender)).or_default().push(id);
-                }
-                self.runtime.spawn(async move {
-                    for (sender, ids) in by_sender {
-                        let sender = sender.and_then(|s| s.parse::<Jid>().ok());
-                        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-                        if let Err(e) = client.mark_as_read(&jid, sender.as_ref(), &refs).await {
-                            log::warn!("mark_as_read failed: {e}");
-                        }
-                    }
-                });
+                self.pump_actions();
             }
             Command::SetRecording { chat, recording } => {
                 let Some(client) = self.client.clone().filter(|_| self.connected) else { return Ok(()) };
@@ -6338,6 +6326,12 @@ impl Worker {
             let _ = self.store.batch(|b| b.finish_action(row.seq));
             return self.pump_actions();
         };
+        if let Action::ReadReceipts { newest, app_state_only } = action {
+            if self.pump_read_receipts(client, row, newest, app_state_only).is_err() {
+                log::warn!("could not prepare the next read receipt page");
+            }
+            return;
+        }
         self.action_in_flight = Some(row.seq);
         let album_ack = matches!(action, Action::SendAlbumHeader { .. }).then(|| {
             let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -6362,7 +6356,53 @@ impl Worker {
         });
     }
 
+    fn read_policy(&self, chat: &str) -> Result<ReadPolicy> {
+        let receipts = self.store.meta("read_receipts")?;
+        if chat.ends_with("@g.us") && local_group_reads(
+            self.store.meta("private_group_reads")?.as_deref() == Some("1"),
+            receipts.as_deref(),
+            self.store.meta("sync_group_reads_without_receipts")?.as_deref() == Some("1"),
+        ) {
+            return Ok(ReadPolicy::Local);
+        }
+        Ok(if receipts.as_deref() == Some("none") { ReadPolicy::AppState } else { ReadPolicy::Receipts })
+    }
+
+    fn pump_read_receipts(&mut self, client: Arc<Client>, row: store::ActionRow,
+        newest: Option<(String, String, bool, i64)>, app_state_only: bool) -> Result<()> {
+        let chat = self.canonical_str(&row.chat);
+        let policy = self.read_policy(&chat)?;
+        let app_state_only = app_state_only || policy == ReadPolicy::AppState;
+        let group = chat.ends_with("@g.us");
+        let page = if app_state_only { Vec::new() } else { self.store.read_receipt_page(row.seq, group)? };
+        if policy == ReadPolicy::Local || (page.is_empty() && !app_state_only) {
+            self.store.batch(|b| b.finish_action(row.seq))?;
+            let _ = self.tx.send(Input::PumpActions);
+            return Ok(());
+        }
+        let sender = page.last().filter(|_| group).map(|(_, _, author)| author.clone());
+        let through = page.last().map_or(0, |(through, _, _)| *through);
+        let jid: Jid = chat.parse()?;
+        let participant: Option<Jid> = sender.as_deref().map(str::parse).transpose()?;
+        self.action_in_flight = Some(row.seq);
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let sent = if app_state_only {
+                match message_range_of(&jid, &newest) {
+                    Ok(range) => client.chat_actions().mark_chat_as_read(&jid, true, range).await.is_ok(),
+                    Err(_) => false,
+                }
+            } else {
+                let ids: Vec<&str> = page.iter().map(|(_, id, _)| id.as_str()).collect();
+                client.mark_as_read(&jid, participant.as_ref(), &ids).await.is_ok()
+            };
+            let _ = tx.send(Input::ReadPageDone { seq: row.seq, sender, through, sent, app_state_only });
+        });
+        Ok(())
+    }
+
     fn action_done(&mut self, seq: i64, chat: String, target: String, action: Action, error: Option<String>) {
+        if self.action_in_flight != Some(seq) { return; }
         self.action_in_flight = None;
         self.album_ack = None;
         let Some(error) = error else {

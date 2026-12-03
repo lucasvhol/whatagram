@@ -181,7 +181,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 29;
+const SCHEMA_VERSION: i64 = 30;
 
 pub mod app_state_flag {
     pub const PIN: i64 = 1 << 0;
@@ -389,7 +389,28 @@ CREATE TABLE IF NOT EXISTS actions (
     target   TEXT NOT NULL DEFAULT '',        -- message id, or '' for chat actions
     payload  TEXT NOT NULL,                   -- actions::Action as JSON
     attempts INTEGER NOT NULL DEFAULT 0,
-    created  INTEGER NOT NULL
+    created  INTEGER NOT NULL,
+    retry_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS read_receipt_items (
+    action INTEGER NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL,
+    PRIMARY KEY(action, position)
+);
+CREATE INDEX IF NOT EXISTS read_receipt_sender ON read_receipt_items(action, sender, position);
+CREATE TABLE IF NOT EXISTS read_watermarks (
+    chat TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, position INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deferred_own_reads (
+    chat TEXT NOT NULL, id TEXT NOT NULL, observed INTEGER NOT NULL,
+    PRIMARY KEY(chat, id)
+);
+CREATE TABLE IF NOT EXISTS app_state_versions (
+    chat TEXT NOT NULL, field TEXT NOT NULL, target TEXT NOT NULL, timestamp INTEGER NOT NULL,
+    PRIMARY KEY(chat, field, target)
+);
+CREATE TABLE IF NOT EXISTS synced_stars (
+    chat TEXT NOT NULL, id TEXT NOT NULL, starred INTEGER NOT NULL, PRIMARY KEY(chat, id)
 );
 
 -- Favorite stickers (v18), synced from the phone: the sticker as a
@@ -1074,10 +1095,15 @@ impl Store {
                 }
                 scrub_legacy_messages(&conn)?;
             }
+            if version > 0 && version < 30
+                && !conn.prepare("SELECT 1 FROM pragma_table_info('actions') WHERE name = 'retry_at'")?.exists([])? {
+                conn.execute_batch("ALTER TABLE actions ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0;")?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
             // messages outside the synced history) are not kept forever.
             conn.execute("DELETE FROM pending_ops WHERE created < ?1", [now_secs() - PENDING_OP_TTL_SECS])?;
+            conn.execute("DELETE FROM deferred_own_reads WHERE observed < ?1", [now_secs() - PENDING_OP_TTL_SECS])?;
             Ok(())
         })();
         match migrated {
@@ -1339,11 +1365,21 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT seq, chat, target, payload, attempts FROM actions ORDER BY seq LIMIT 1",
+                "SELECT seq, chat, target, payload, attempts FROM actions WHERE retry_at <= unixepoch() ORDER BY seq LIMIT 1",
                 [],
                 |r| Ok(ActionRow { seq: r.get(0)?, chat: r.get(1)?, target: r.get(2)?, payload: r.get(3)?, attempts: r.get(4)? }),
             )
             .optional()?)
+    }
+
+    /// One aggregate receipt. A group stanza can name only one participant.
+    pub(crate) fn read_receipt_page(&self, action: i64, group: bool) -> Result<Vec<(i64, String, String)>> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT position, id, sender FROM read_receipt_items WHERE action = ?1
+             AND (?2 = 0 OR sender = (SELECT sender FROM read_receipt_items WHERE action = ?1 ORDER BY position LIMIT 1))
+             ORDER BY position LIMIT 128")?;
+        Ok(query.query_map(params![action, group], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// `sender`'s current reaction to a message ("" if none).
@@ -1428,6 +1464,86 @@ pub struct Batch<'a> {
 }
 
 impl Batch<'_> {
+    pub(crate) fn accept_app_state(&self, chat: &str, field: &str, target: &str, at: i64) -> Result<bool> {
+        Ok(self.tx.execute("INSERT INTO app_state_versions VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(chat, field, target) DO UPDATE SET timestamp = excluded.timestamp
+            WHERE excluded.timestamp > app_state_versions.timestamp
+               OR (excluded.timestamp = 0 AND app_state_versions.timestamp = 0)", params![chat, field, target, at])? > 0)
+    }
+
+    /// Freeze recipient IDs and clear the badge in the same durable transaction.
+    pub(crate) fn mark_dialog_read(&self, chat: &str, action: Option<&crate::actions::Action>, now: i64) -> Result<bool> {
+        let Some((unread, marked)): Option<(i64, bool)> = self.tx.query_row(
+            "SELECT unread, marked_unread FROM chats WHERE id = ?1", [chat], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
+            else { return Ok(false) };
+        if unread <= 0 && !marked { return Ok(false); }
+        if let Some(action) = action {
+            if marked && let crate::actions::Action::ReadReceipts { newest, app_state_only: false } = action {
+                let clear = crate::actions::Action::ReadReceipts { newest: newest.clone(), app_state_only: true };
+                self.enqueue_action(chat, "", &clear.encode(), now)?;
+            }
+            let seq = self.enqueue_action(chat, "", &action.encode(), now)?;
+            if matches!(action, crate::actions::Action::ReadReceipts { app_state_only: false, .. }) {
+                let rows = self.tx.execute("INSERT INTO read_receipt_items
+                    SELECT ?1, seq, id, sender FROM messages WHERE chat = ?2 AND from_me = 0
+                        AND revoked = 0 AND (expires_at IS NULL OR expires_at > ?3)
+                    ORDER BY ts DESC, seq DESC LIMIT ?4", params![seq, chat, now, unread])?;
+                if rows == 0 { self.finish_action(seq)?; }
+            }
+        }
+        let point = self.tx.query_row("SELECT ts, seq FROM messages WHERE chat = ?1 ORDER BY ts DESC, seq DESC LIMIT 1",
+            [chat], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        if let Some((ts, seq)) = point { self.advance_read(chat, ts, seq)?; }
+        let changed = self.tx.execute("UPDATE chats SET unread = 0, marked_unread = 0, app_state_flags = app_state_flags | 8
+            WHERE id = ?1 AND (unread != 0 OR marked_unread != 0)", [chat])?;
+        Ok(changed > 0 || unread > 0)
+    }
+
+    pub(crate) fn advance_read(&self, chat: &str, ts: i64, position: i64) -> Result<bool> {
+        let advanced = self.tx.execute("INSERT INTO read_watermarks VALUES (?1, ?2, ?3)
+            ON CONFLICT(chat) DO UPDATE SET timestamp = excluded.timestamp, position = excluded.position
+            WHERE (excluded.timestamp, excluded.position) > (read_watermarks.timestamp, read_watermarks.position)",
+            params![chat, ts, position])?;
+        if advanced == 0 { return Ok(false); }
+        self.mark_app_state(chat, app_state_flag::READ)?;
+        let changed = self.tx.execute("UPDATE chats SET unread = min(unread, (
+            SELECT count(*) FROM messages WHERE chat = ?1 AND from_me = 0 AND (ts, seq) > (?2, ?3))),
+            app_state_flags = app_state_flags | 8 WHERE id = ?1 AND unread > 0", params![chat, ts, position])?;
+        Ok(changed > 0)
+    }
+
+    pub(crate) fn own_read_receipt(&self, chat: &str, id: &str, now: i64) -> Result<bool> {
+        let point = self.tx.query_row("SELECT ts, seq FROM messages WHERE chat = ?1 AND id = ?2", params![chat, id],
+            |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        if let Some((ts, seq)) = point { return self.advance_read(chat, ts, seq); }
+        self.tx.execute("INSERT INTO deferred_own_reads VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING", params![chat, id, now])?;
+        Ok(false)
+    }
+
+    pub(crate) fn register_unread(&self, chat: &str, id: &str, ts: i64, seq: i64) -> Result<bool> {
+        let deferred = self.tx.execute("DELETE FROM deferred_own_reads WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+        if deferred != 0 {
+            self.advance_read(chat, ts, seq)?;
+            return Ok(false);
+        }
+        Ok(self.tx.execute("UPDATE chats SET unread = unread + 1 WHERE id = ?1 AND NOT EXISTS (
+            SELECT 1 FROM read_watermarks WHERE chat = ?1 AND timestamp > ?2)", params![chat, ts])? != 0)
+    }
+
+    pub(crate) fn finish_read_page(&self, action: i64, sender: Option<&str>, through: i64) -> Result<()> {
+        self.tx.execute("DELETE FROM read_receipt_items WHERE action = ?1 AND position <= ?3
+            AND (?2 IS NULL OR sender = ?2)", params![action, sender, through])?;
+        self.tx.execute("UPDATE actions SET attempts = 0, retry_at = 0 WHERE seq = ?1", [action])?;
+        Ok(())
+    }
+
+    pub(crate) fn defer_read_action(&self, seq: i64, now: i64) -> Result<()> {
+        let attempts = self.retry_action(seq)?;
+        self.tx.execute("UPDATE actions SET retry_at = ?2 WHERE seq = ?1",
+            params![seq, now + crate::actions::backoff_secs(attempts) as i64])?;
+        Ok(())
+    }
+
     pub(crate) fn advance_history(&self, seq: i64, applied: i64) -> Result<()> {
         self.tx.execute("UPDATE sync_inbox SET applied = ?2 WHERE kind = 1 AND seq = ?1 AND applied < ?2", params![seq, applied])?;
         Ok(())
@@ -2022,6 +2138,8 @@ impl Batch<'_> {
             .execute(params![m.chat, m.ts])?;
         if existing.is_none() {
             self.apply_pending(m.chat, m.id)?;
+            self.tx.prepare_cached("UPDATE messages SET starred = 1 WHERE chat = ?1 AND id = ?2 AND EXISTS(
+                SELECT 1 FROM synced_stars WHERE chat = ?1 AND id = ?2 AND starred = 1)")?.execute(params![m.chat, m.id])?;
         }
         if m.kind == content::kind::VIEW_ONCE {
             clear_protected_message(self.tx, m.chat, m.id)?;
@@ -2390,6 +2508,19 @@ impl Batch<'_> {
         Ok(n > 0)
     }
 
+    pub(crate) fn apply_remote_star(&self, chat: &str, id: &str, starred: bool, at: i64) -> Result<bool> {
+        if !self.accept_app_state(chat, "star", id, at)? { return Ok(false); }
+        self.tx.prepare_cached("INSERT INTO synced_stars VALUES (?1, ?2, ?3)
+            ON CONFLICT(chat, id) DO UPDATE SET starred = excluded.starred")?.execute(params![chat, id, starred])?;
+        self.set_starred(chat, id, starred)
+    }
+
+    pub(crate) fn star_from_history(&self, chat: &str, id: &str) -> Result<()> {
+        self.tx.prepare_cached("UPDATE messages SET starred = 1 WHERE chat = ?1 AND id = ?2 AND kind != 12
+            AND NOT EXISTS (SELECT 1 FROM synced_stars WHERE chat = ?1 AND id = ?2)")?.execute(params![chat, id])?;
+        Ok(())
+    }
+
     /// Records the album a photo or video belongs to.
     pub fn set_album(&self, chat: &str, id: &str, album: &str) -> Result<()> {
         self.tx
@@ -2462,6 +2593,7 @@ impl Batch<'_> {
 
     /// The action is done (accepted, or given up).
     pub fn finish_action(&self, seq: i64) -> Result<()> {
+        self.tx.prepare_cached("DELETE FROM read_receipt_items WHERE action = ?1")?.execute([seq])?;
         self.tx.prepare_cached("DELETE FROM actions WHERE seq = ?1")?.execute([seq])?;
         Ok(())
     }
@@ -4007,6 +4139,73 @@ mod tests {
         assert!(rows[0].deleted);
         assert_eq!(rows[0].revoked_by.as_deref(), Some("An Admin"));
         assert_eq!(rows[0].text.as_deref(), Some("content"));
+    }
+
+    #[test]
+    fn read_receipts_keep_the_original_range_across_restart_and_retry() -> Result<()> {
+        use crate::actions::Action;
+
+        let (_dir, path, mut store) = open_tmp(75);
+        let now = now_secs();
+        store.batch(|b| {
+            b.ensure_chat("group", chat_kind::GROUP)?;
+            for index in 0..321 {
+                let id = index.to_string();
+                let sender = if index < 240 { "first" } else { "second" };
+                b.upsert_message(&NewMessage { sender, ..msg("group", &id, now, "backlog") })?;
+            }
+            b.add_unread("group", 321)?;
+            assert!(b.mark_dialog_read("group", Some(&Action::ReadReceipts { newest: None, app_state_only: false }), now)?);
+            let (seq, _) = b.upsert_message(&msg("group", "later", now, "late arrival"))?;
+            assert!(b.register_unread("group", "later", now, seq)?);
+            Ok(())
+        })?;
+        let seq = store.next_action()?.unwrap().seq;
+        let page = store.read_receipt_page(seq, true)?;
+        assert_eq!(page.len(), 128);
+        assert!(page.iter().all(|(_, _, sender)| sender == "first"));
+        store.batch(|b| b.defer_read_action(seq, now))?;
+        assert!(store.next_action()?.is_none());
+        drop(store);
+        let mut store = Store::open(&path, &key(75))?;
+        assert_eq!(store.read_receipt_page(seq, true)?, page);
+        let mut received = 0;
+        loop {
+            let page = store.read_receipt_page(seq, true)?;
+            let Some((through, _, sender)) = page.last() else { break };
+            assert!(page.iter().all(|(_, id, author)| id != "later" && author == sender));
+            store.batch(|b| b.finish_read_page(seq, Some(sender), *through))?;
+            received += page.len();
+        }
+        assert_eq!(received, 321);
+        let view = Reader::open(&path, &key(75))?;
+        assert_eq!(view.chat_list(false, 0, 10)?[0].chat.unread, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn read_watermarks_and_app_state_ignore_stale_updates() -> Result<()> {
+        let (_dir, path, mut store) = open_tmp(76);
+        store.batch(|b| {
+            b.ensure_chat("chat", chat_kind::USER)?;
+            b.own_read_receipt("chat", "before-message", 30)?;
+            let (seq, _) = b.upsert_message(&msg("chat", "before-message", 10, "older"))?;
+            assert!(!b.register_unread("chat", "before-message", 10, seq)?);
+            let (seq, _) = b.upsert_message(&msg("chat", "newer", 15, "newer"))?;
+            assert!(b.register_unread("chat", "newer", 15, seq)?);
+            assert!(!b.own_read_receipt("chat", "before-message", 45)?);
+            assert!(b.accept_app_state("chat", "mute", "", 20_000)?);
+            assert!(!b.accept_app_state("chat", "mute", "", 19_999)?);
+            assert!(!b.accept_app_state("chat", "mute", "", 0)?);
+            assert!(!b.apply_remote_star("chat", "future-star", true, 200)?);
+            b.upsert_message(&msg("chat", "future-star", 16, "starred"))?;
+            assert!(!b.apply_remote_star("chat", "future-star", false, 199)?);
+            Ok(())
+        })?;
+        let view = Reader::open(&path, &key(76))?;
+        assert_eq!(view.chat_list(false, 0, 5)?[0].chat.unread, 1);
+        assert!(view.messages_by_id("chat", &["future-star".to_owned()])?[0].starred);
+        Ok(())
     }
 
     #[test]
