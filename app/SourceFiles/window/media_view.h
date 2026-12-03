@@ -175,8 +175,6 @@ private:
 	std::map<QString, QImage> _stripThumbs;
 	std::set<QString> _stripLoading;
 	std::set<QString> _stripVideoExtracting;
-	// tdesktop's viewer opens and closes with a quick fade and zoom.
-	Ui::Animations::Simple _shownAnimation;
 	Ui::Animations::Simple _zoomAnimation;
 	double _animFromZoom = 0.;
 	QPointF _animFromPan;

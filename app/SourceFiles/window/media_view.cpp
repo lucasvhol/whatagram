@@ -210,11 +210,10 @@ MediaView::MediaView(
 	refreshWindow();
 	setGeometry(parent->rect());
 	Ui::Telezap::BindOverlayGeometry(this);
+	showIndex(_index);
 	show();
 	raise();
 	setFocus();
-	showIndex(_index);
-	_shownAnimation.start([=] { update(); }, 0., 1., 200, anim::easeOutCirc);
 }
 
 MediaView::~MediaView() {
@@ -804,8 +803,6 @@ void MediaView::resizeEvent(QResizeEvent *e) {
 
 void MediaView::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	const auto shown = _shownAnimation.value(_closing ? 0. : 1.);
-	p.setOpacity(shown);
 	p.fillRect(rect(), (isVideo() && _madeFullscreen) ? st::mediaviewVideoBg : st::mediaviewBg);
 	const auto hasVideoFrame = _image.isNull() && _videoFrame.isValid();
 	const auto &staticVisual = !_image.isNull()
@@ -820,7 +817,6 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		const auto rotScale = (rotProgress < 1.)
 			? (_rotateStartScale + (1. - _rotateStartScale) * rotProgress)
 			: 1.;
-		const auto showScale = (shown < 1.) ? (0.9 + 0.1 * shown) : 1.;
 		const auto drawVisual = [&] {
 			if (hasVideoFrame) {
 				_videoFrame.paint(&p, target, {});
@@ -829,11 +825,11 @@ void MediaView::paintEvent(QPaintEvent *e) {
 				p.drawImage(target, staticVisual);
 			}
 		};
-		if (showScale != 1. || rotAngle != 0. || rotScale != 1.) {
+		if (rotAngle != 0. || rotScale != 1.) {
 			const auto center = QRectF(target).center();
 			p.save();
 			p.translate(center);
-			p.scale(showScale * rotScale, showScale * rotScale);
+			p.scale(rotScale, rotScale);
 			if (rotAngle != 0.) {
 				p.rotate(rotAngle);
 			}
@@ -1614,14 +1610,8 @@ void MediaView::close() {
 	for (const auto child : findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
 		child->hide();
 	}
-	const auto from = _shownAnimation.value(1.);
-	_shownAnimation.start([=] {
-		update();
-		if (!_shownAnimation.animating()) {
-			hide();
-			deleteLater();
-		}
-	}, from, 0., 160);
+	hide();
+	deleteLater();
 }
 
 } // namespace Window
