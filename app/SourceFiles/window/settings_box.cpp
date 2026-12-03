@@ -1674,7 +1674,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				{ u"Ghost Mode & Screen Privacy"_q, u"Privacy"_q, u"ghost mode hide online read receipts blur screen privacy"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
 				{ u"Chat Settings"_q, u"Chats"_q, u"theme background modern look format as you type deleted messages archive double-click enter ctrl+enter message layout link previews typing shortcuts"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
 				{ u"Chat List & Categories"_q, u"Chats"_q, u"category bar unread personal groups status sidebar auto resize"_q, &st::menuIconStatus, [=] { showPage(Page::Chats, true); } },
-				{ u"Themes & Wallpapers"_q, u"Chats"_q, u"forest ocean day dusk night theme wallpaper background"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
+				{ u"Themes & Wallpapers"_q, u"Chats"_q, u"forest ocean day dusk night theme wallpaper background pattern doodle"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
 				{ u"Data and Storage"_q, u"Storage"_q, u"auto download cache media storage download folder path"_q, &st::menuIconDownload, [=] { showPage(Page::Data, true); } },
 				{ u"Speakers and Camera"_q, u"Audio & Video"_q, u"microphone audio input output speaker video webcam call device"_q, &st::menuIconVideoCall, [=] { showPage(Page::SpeakersAndCamera, true); } },
 				{ u"Battery and Animations"_q, u"Performance"_q, u"performance power saver stickers gifs chat effects animations"_q, &st::menuIconPowerUsage, [=] { showPage(Page::BatteryAndAnimations, true); } },
@@ -2012,6 +2012,54 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			}
 			_backgroundGroup->setValue(int(Background::CurrentMode()));
 		});
+		raw->addHeader(u"Wallpaper pattern"_q);
+		const auto patternTile = [=](Background::PatternMode mode, const QString &label) {
+			return SettingsPage::Tile{
+				.label = label,
+				.paint = [=](QPainter &p, QRect r) {
+					Background::PaintPatternPreview(p, r, Background::CurrentMode(), mode);
+				},
+				.selected = [=] { return Background::CurrentPattern() == mode; },
+				.choose = [=] {
+					Background::SetPattern(mode);
+					RepaintAll();
+					rebuild();
+				},
+			};
+		};
+		raw->addTiles({
+			patternTile(Background::PatternMode::FollowTheme, u"Follow Theme"_q),
+			patternTile(Background::PatternMode::None, u"None"_q),
+			patternTile(Background::PatternMode::ForestDoodles, u"Forest"_q),
+			patternTile(Background::PatternMode::OceanDoodles, u"Ocean"_q),
+		});
+		if (Background::EffectivePattern() != Background::PatternMode::None) {
+			raw->addHeader(u"Pattern intensity"_q);
+			raw->addSlider({ 15, 35, 55, 75, 100 }, [] {
+				return Background::PatternIntensity();
+			}, [=](int intensity) {
+				Background::SetPatternIntensity(intensity);
+				RepaintAll();
+				update();
+			});
+			raw->addHeader(u"Pattern scale"_q);
+			raw->addSlider({ 75, 100, 125, 150 }, [] {
+				return Background::PatternScale();
+			}, [=](int scale) {
+				Background::SetPatternScale(scale);
+				RepaintAll();
+				update();
+			});
+		}
+		if (Background::CurrentPattern() != Background::PatternMode::FollowTheme
+			|| Background::PatternIntensity() != 35
+			|| Background::PatternScale() != 100) {
+			raw->addButton(nullptr, u"Reset pattern to defaults"_q, [=] {
+				Background::ResetPatternDefaults();
+				RepaintAll();
+				rebuild();
+			});
+		}
 		raw->addDivider();
 		raw->addHeader(u"Message layout"_q);
 		raw->addDescription(u"Choose how messages are arranged in chats."_q);
