@@ -1499,14 +1499,17 @@ void MainWindow::showMainMenu() {
 		}
 	};
 	add(QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
-	add(u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
 	add(u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
-	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { Ui::CreateChild<StatusBox>(this, _core); }, true });
-	add(u"join"_q, { u"Join Group by Link"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
-	add(u"starred"_q, { u"Starred Messages"_q, &st::menuIconStar, [=] {
+	add(u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
+	add(u"join"_q, { u"Join Group"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
+	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { showStatus(); }, true });
+	add(u"starred"_q, { u"Favorites"_q, &st::menuIconStar, [=] {
 		const auto box = Ui::CreateChild<StarredBox>(this, _core);
 		box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
 			openChatAt(target.first, target.second);
+		}, box->lifetime());
+		box->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
+			forwardMessage(target.first, target.second);
 		}, box->lifetime());
 	} });
 	add(QString(), { u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } });
@@ -1962,6 +1965,9 @@ void MainWindow::debugStarred() {
 	const auto box = Ui::CreateChild<StarredBox>(this, _core);
 	box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
 		openChatAt(target.first, target.second);
+	}, box->lifetime());
+	box->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
+		forwardMessage(target.first, target.second);
 	}, box->lifetime());
 }
 

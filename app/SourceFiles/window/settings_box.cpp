@@ -1670,9 +1670,9 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				{ u"Notifications and Sounds"_q, u"Notifications"_q, u"sound volume ringtone pack preview badge corner desktop"_q, &st::menuIconNotifications, [=] { showPage(Page::Notifications, true); } },
 				{ u"Sound Pack & Previews"_q, u"Notifications"_q, u"ocean ethereal telegram custom sound pack preview tone ringtone"_q, &st::menuIconUnmute, [=] { showPage(Page::Notifications, true); } },
 				{ u"Sticker Sounds"_q, u"Notifications"_q, u"sticker sounds audio mute"_q, &st::menuIconSoundOn, [=] { showPage(Page::Notifications, true); } },
-				{ u"Privacy and Security"_q, u"Privacy"_q, u"ghost mode screen privacy read receipts blocked last seen online"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
+				{ u"Privacy and Security"_q, u"Privacy"_q, u"ghost mode screen privacy read receipts blocked last seen online auto-delete disappearing timer groups calls about profile photo"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
 				{ u"Ghost Mode & Screen Privacy"_q, u"Privacy"_q, u"ghost mode hide online read receipts blur screen privacy"_q, &st::menuIconLock, [=] { _core->fetchPrivacy(); showPage(Page::Privacy, true); } },
-				{ u"Chat Settings"_q, u"Chats"_q, u"theme background modern look format as you type deleted messages archive"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
+				{ u"Chat Settings"_q, u"Chats"_q, u"theme background modern look format as you type deleted messages archive double-click enter ctrl+enter message layout link previews typing shortcuts"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
 				{ u"Chat List & Categories"_q, u"Chats"_q, u"category bar unread personal groups status sidebar auto resize"_q, &st::menuIconStatus, [=] { showPage(Page::Chats, true); } },
 				{ u"Themes & Wallpapers"_q, u"Chats"_q, u"forest ocean day dusk night theme wallpaper background"_q, &st::menuIconChatBubble, [=] { showPage(Page::Chats, true); } },
 				{ u"Data and Storage"_q, u"Storage"_q, u"auto download cache media storage download folder path"_q, &st::menuIconDownload, [=] { showPage(Page::Data, true); } },
@@ -1971,9 +1971,9 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		for (const auto &[key, label, icon] : {
 			std::tuple{ u"new_chat"_q, u"New Chat"_q, &st::menuIconNewChat },
 			std::tuple{ u"new_group"_q, u"New Group"_q, &st::menuIconGroups },
-			std::tuple{ u"join"_q, u"Join Group by Link"_q, &st::menuIconLink },
+			std::tuple{ u"join"_q, u"Join Group"_q, &st::menuIconLink },
 			std::tuple{ u"status"_q, u"Status"_q, &st::menuIconStatus },
-			std::tuple{ u"starred"_q, u"Starred Messages"_q, &st::menuIconStar },
+			std::tuple{ u"starred"_q, u"Favorites"_q, &st::menuIconStar },
 			std::tuple{ u"shortcuts"_q, u"Keyboard Shortcuts"_q, &st::menuIconShortcuts },
 		}) {
 			raw->addToggle(icon, label, [key] { return MainMenuItemShown(key); }, [key](bool on) {
@@ -2021,7 +2021,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				[] { return MessagesOnLeft(); },
 				[](bool allLeft) { SetBool(u"chats/all_left"_q, allLeft); },
 				SettingsChanges()),
-		}, 396, st::settingsPadding.left());
+		}, 396, 0);
 		raw->addDivider();
 		raw->addHeader(u"Messages"_q);
 		raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
@@ -2154,10 +2154,10 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		const auto value = [=](const QString &category) {
 			return [=]() -> QString {
 				const auto i = _privacy.find(category);
-				if (category == u"timer"_q) {
-					return (i == _privacy.end()) ? QString() : Ui::Telezap::TtlText(i->second.toInt());
-				} else if (i == _privacy.end()) {
+				if (i == _privacy.end()) {
 					return u"\u2026"_q;
+				} else if (category == u"timer"_q) {
+					return Ui::Telezap::TtlText(i->second.toInt());
 				} else if (category == u"readreceipts"_q) {
 					return (i->second == u"all"_q) ? u"On"_q : u"Off"_q;
 				} else if (category == u"calladd"_q) {
