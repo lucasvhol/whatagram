@@ -2475,7 +2475,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			});
 		}
 		raw->addHeader(u"Microphone test"_q);
-		raw->addWidgets({ new MicTestWidget(raw, activeInput) }, 280, st::settingsPadding.left());
+		raw->addWidgets({ new MicTestWidget(raw, activeInput) }, 280, 0);
 		raw->addDivider();
 		const auto cameras = QMediaDevices::videoInputs();
 		const auto savedCam = SelectedCameraId();
@@ -2500,7 +2500,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			});
 		}
 		raw->addHeader(u"Camera preview"_q);
-		raw->addWidgets({ new CameraPreviewWidget(raw, activeCam) }, 280, st::settingsPadding.left());
+		raw->addWidgets({ new CameraPreviewWidget(raw, activeCam) }, 280, 0);
 	} break;
 	case Page::BatteryAndAnimations: {
 		const auto pwr = ReadPowerStatus();
