@@ -33,6 +33,7 @@ use crate::inbox::{self, Inbox, MAX_HISTORY_DECOMPRESSED};
 use crate::media::{self, MediaCache};
 use crate::outgoing::Failure as SendFailure;
 use crate::privacy::{self, Retention};
+use crate::refresh::Refresh;
 use crate::store::{self, NewMessage, Reader, Store, StoreKey, chat_kind, status};
 
 const OLDER_BATCH: i32 = 50;
@@ -567,9 +568,12 @@ enum Input {
     CallVideoFailed { id: String },
     /// Every group we are in, with its details: (id, subject, about, raw
     /// members and roles, settings).
-    GroupsSynced(Vec<(String, Option<String>, String, Vec<(Jid, i64)>, i64)>),
+    GroupInventory { epoch: u64, ids: Option<Vec<Jid>> },
+    GroupsSynced { epoch: u64, completed: Vec<Jid>, groups: Vec<GroupSnapshot> },
     /// The server's blocklist (raw JIDs), or one change we made.
-    Blocklist(Vec<Jid>),
+    Blocklist { epoch: u64, jids: Option<Vec<Jid>> },
+    PrivacyFetched { epoch: u64, values: Option<Vec<(String, String)>> },
+    PrivacyInvalidated { epoch: u64, receipts: Option<String> },
     BlockDone { jid: String, blocked: bool, error: Option<String> },
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
@@ -896,7 +900,14 @@ struct Worker {
     /// it once per subscription, so reopening a chat replays it from here.
     presence: HashMap<String, (bool, i64)>,
     /// When every group's details were last fetched (this run).
-    groups_synced: Option<Instant>,
+    group_refresh: Refresh,
+    group_remaining: Option<Vec<Jid>>,
+    privacy_refresh: Refresh,
+    blocklist_refresh: Refresh,
+    refresh_requests: u32,
+    refresh_writes: u32,
+    refresh_updates: u32,
+    refresh_peak_group_bytes: usize,
     business_refresh_running: bool,
     business_refresh_at: Option<Instant>,
     phone_sync_generation: u64,
@@ -920,6 +931,8 @@ struct Worker {
     pictures_in_flight: usize,
     profile_photo_revision: u64,
 }
+
+type GroupSnapshot = (String, Option<String>, String, Vec<(Jid, i64)>, i64);
 
 struct ActionAck {
     chat: String,
@@ -1983,7 +1996,14 @@ impl Worker {
             upload_tasks: HashMap::new(),
             action_backoff_until: None,
             arrival_downloads: 0,
-            groups_synced: None,
+            group_refresh: Refresh::new(Duration::from_secs(6 * 3600)),
+            group_remaining: None,
+            privacy_refresh: Refresh::new(Duration::from_secs(300)),
+            blocklist_refresh: Refresh::new(Duration::from_secs(300)),
+            refresh_requests: 0,
+            refresh_writes: 0,
+            refresh_updates: 0,
+            refresh_peak_group_bytes: 0,
             business_refresh_running: false,
             business_refresh_at: None,
             phone_sync_generation: 0,
@@ -2131,42 +2151,64 @@ impl Worker {
                         self.fetch_business_names();
                     }
                 }
-                Input::GroupsSynced(groups) => {
-                    let me = self.me();
-                    let count = groups.len();
-                    let groups: Vec<(String, Option<String>, store::GroupInfo)> = groups
-                        .into_iter()
-                        .map(|(chat, subject, about, members, settings)| {
-                            let members: Vec<(String, i64)> =
-                                members.iter().map(|(j, r)| (self.canonical(j), *r)).collect();
-                            let my_role = members.iter().find(|(j, _)| *j == me).map_or(-1, |(_, r)| *r);
-                            (chat, subject, store::GroupInfo { description: about, settings, my_role, members })
-                        })
-                        .collect();
-                    let result = self.store.batch(|b| {
-                        for (chat, subject, info) in &groups {
-                            if let Some(subject) = subject.as_deref().filter(|s| !s.is_empty()) {
-                                b.set_chat_name(chat, subject)?;
+                Input::GroupInventory { epoch, ids } if epoch == self.connection_epoch => {
+                    self.group_refresh.finish(Instant::now(), ids.is_some());
+                    if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
+                        self.group_remaining = Some(ids);
+                        self.group_refresh.invalidate();
+                        self.sync_groups();
+                    }
+                }
+                Input::GroupsSynced { epoch, completed, groups } if epoch == self.connection_epoch => {
+                    self.apply_group_refresh(completed, groups);
+                }
+                Input::Blocklist { epoch, jids } if epoch == self.connection_epoch => {
+                    let mut committed = false;
+                    if let Some(jids) = jids.filter(|_| !self.blocklist_refresh.obsolete()) {
+                        let mut jids: Vec<String> = jids.iter().map(|j| self.canonical(j)).collect();
+                        jids.sort_unstable();
+                        jids.dedup();
+                        if let Ok(changed) = self.store.batch(|b| b.update_blocklist(&jids)) {
+                            committed = true;
+                            if changed {
+                                self.refresh_writes += 1;
+                                self.refresh_updates += 1;
+                                self.emit(Event::BlockedChanged);
                             }
-                            b.set_group_info(chat, info)?;
                         }
-                        Ok(())
-                    });
-                    match result {
-                        Ok(()) => {
-                            log::info!("group details synced: {count} groups");
-                            self.emit(Event::ChatsChanged);
+                    }
+                    self.blocklist_refresh.finish(Instant::now(), committed);
+                }
+                Input::PrivacyFetched { epoch, values } if epoch == self.connection_epoch => {
+                    let mut committed = false;
+                    if let Some(mut values) = values.filter(|_| !self.privacy_refresh.obsolete()) {
+                        values.sort_unstable();
+                        if let Ok(encoded) = serde_json::to_string(&values) {
+                            let changed = self.store.meta("privacy_settings").ok().flatten().as_ref() != Some(&encoded);
+                            committed = !changed || self.store.batch(|b| {
+                                if let Some((_, value)) = values.iter().find(|(name, _)| name == "readreceipts") {
+                                    b.set_meta("read_receipts", value)?;
+                                }
+                                b.set_meta("privacy_settings", &encoded)
+                            }).is_ok();
+                            if committed && changed {
+                                self.refresh_writes += 1;
+                                self.refresh_updates += 1;
+                                self.emit(Event::Privacy(values));
+                            }
                         }
-                        Err(e) => log::warn!("saving group details failed: {e:#}"),
                     }
+                    self.privacy_refresh.finish(Instant::now(), committed);
                 }
-                Input::Blocklist(jids) => {
-                    let jids: Vec<String> = jids.iter().map(|j| self.canonical(j)).collect();
-                    match self.store.batch(|b| b.set_blocklist(&jids)) {
-                        Ok(()) => self.emit(Event::BlockedChanged),
-                        Err(e) => log::warn!("saving the blocklist failed: {e:#}"),
+                Input::PrivacyInvalidated { epoch, receipts } if epoch == self.connection_epoch => {
+                    if let Some(receipts) = receipts {
+                        let _ = self.store.batch(|b| b.set_meta("read_receipts", &receipts));
                     }
+                    self.privacy_refresh.invalidate();
+                    self.refresh_account_state();
                 }
+                Input::GroupInventory { .. } | Input::GroupsSynced { .. } | Input::Blocklist { .. }
+                | Input::PrivacyFetched { .. } | Input::PrivacyInvalidated { .. } => {}
                 Input::BlockDone { jid, blocked, error } => match error {
                     Some(e) => {
                         let what = if blocked { "block" } else { "unblock" };
@@ -2176,6 +2218,7 @@ impl Worker {
                         if let Err(e) = self.store.batch(|b| b.set_blocked(&jid, blocked)) {
                             log::warn!("saving the blocklist failed: {e:#}");
                         }
+                        self.blocklist_refresh.invalidate();
                         self.emit(Event::BlockedChanged);
                     }
                 },
@@ -2187,6 +2230,8 @@ impl Worker {
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
                 Input::ScheduledTick => {
                     self.check_pending_sends();
+                    self.sync_groups();
+                    self.refresh_account_state();
                     self.pump_actions();
                     self.drain_inbox();
                     self.replay_history();
@@ -3332,6 +3377,15 @@ impl Worker {
     // ---- our account
 
     fn account_command(&mut self, cmd: Command) {
+        if matches!(cmd, Command::FetchPrivacy) {
+            if let Some(cached) = self.store.meta("privacy_settings").ok().flatten()
+                && let Ok(values) = serde_json::from_str(&cached) {
+                self.emit(Event::Privacy(values));
+            }
+            self.privacy_refresh.request();
+            self.refresh_account_state();
+            return;
+        }
         let Some(client) = self.client.clone().filter(|_| self.connected) else {
             let offline = "You are offline. Try again when connected.";
             let update_failed = |field| Event::ProfileUpdated {
@@ -3356,6 +3410,7 @@ impl Worker {
         let tx = self.tx.clone();
         let me = self.me();
         let wipe_marker = self.config.dirs.root.join(WIPE_MARKER);
+        let epoch = self.connection_epoch;
         self.runtime.spawn(async move {
             let emit = |e: Event| {
                 let _ = tx.send(Input::Emit(e));
@@ -3369,21 +3424,6 @@ impl Worker {
                     "Try again in a moment.".to_owned()
                 });
                 emit(Event::ProfileUpdated { field, value, error });
-            };
-            let privacy = || async {
-                match client.fetch_privacy_settings().await {
-                    Ok(settings) => Some(Event::Privacy(
-                        settings
-                            .settings
-                            .iter()
-                            .map(|s| (s.category.as_str().to_owned(), s.value.as_str().to_owned()))
-                            .collect(),
-                    )),
-                    Err(e) => {
-                        log::debug!("privacy settings failed: {e:?}");
-                        None
-                    }
-                }
             };
             match cmd {
                 Command::FetchProfile { revision } => {
@@ -3443,20 +3483,14 @@ impl Worker {
                         Err(e) => updated(ProfileField::Photo, String::new(), Some(e.to_string())),
                     }
                 }
-                Command::FetchPrivacy => {
-                    if let Some(event) = privacy().await {
-                        emit(event);
-                    }
-                }
                 Command::SetPrivacy { category, value } => {
                     use whatsapp_rust::wacore::iq::privacy::{PrivacyCategory, PrivacyValue};
                     let category = PrivacyCategory::from(category.as_str());
                     let value = PrivacyValue::from(value.as_str());
+                    let receipts = (category.as_str() == "readreceipts").then(|| value.as_str().to_owned());
                     match client.set_privacy_setting(category, value).await {
                         Ok(_) => {
-                            if let Some(event) = privacy().await {
-                                emit(event);
-                            }
+                            let _ = tx.send(Input::PrivacyInvalidated { epoch, receipts });
                         }
                         Err(e) => fail("change the privacy setting", e.to_string()),
                     }
@@ -3623,46 +3657,124 @@ impl Worker {
         }
     }
 
-    /// Fetches every group's details in one batch (members for "groups in
-    /// common", roles and settings for the composer), at most every 6 hours.
     fn sync_groups(&mut self) {
-        const EVERY: Duration = Duration::from_secs(6 * 3600);
-        if self.groups_synced.is_some_and(|at| at.elapsed() < EVERY) {
-            return;
-        }
-        let Some(client) = self.client.clone() else { return };
-        self.groups_synced = Some(Instant::now());
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        if !self.group_refresh.begin(Instant::now()) { return; }
+        self.refresh_requests += 1;
         let tx = self.tx.clone();
+        let epoch = self.connection_epoch;
+        let remaining = self.group_remaining.as_ref().map(|ids| ids.iter().take(128).cloned().collect::<Vec<_>>());
         self.runtime.spawn(async move {
-            let groups = client.groups();
-            let ids: Vec<Jid> = match groups.list_participating().await {
-                Ok(list) => list.into_iter().map(|g| g.id).collect(),
-                Err(e) => {
-                    log::debug!("listing groups failed: {e:?}");
-                    return;
-                }
+            use whatsapp_rust::features::GroupLookupResult as Lookup;
+            let api = client.groups();
+            let Some(remaining) = remaining else {
+                let ids = api.list_participating().await.ok().map(|groups| groups.into_iter().map(|group| group.id).collect());
+                let _ = tx.send(Input::GroupInventory { epoch, ids });
+                return;
             };
-            let mut out = Vec::new();
-            for chunk in ids.chunks(500) {
-                match groups.fetch_metadata_batch(chunk).await {
-                    Ok(results) => {
-                        for result in results {
-                            if let whatsapp_rust::features::GroupLookupResult::Found(meta) = result {
-                                out.push((
-                                    meta.id.to_non_ad_string(),
-                                    meta.subject.clone(),
-                                    meta.description.clone().unwrap_or_default(),
-                                    meta_members(&meta),
-                                    group_settings(&meta),
-                                ));
-                            }
+            let mut completed = Vec::new();
+            let mut groups = Vec::new();
+            if let Ok(results) = api.fetch_metadata_batch(&remaining).await {
+                for result in results {
+                    match result {
+                        Lookup::Found(meta) => {
+                            completed.push(meta.id.clone());
+                            groups.push((meta.id.to_non_ad_string(), meta.subject.clone(), meta.description.clone().unwrap_or_default(),
+                                meta_members(&meta), group_settings(&meta)));
                         }
+                        Lookup::Truncated { id, .. } | Lookup::Forbidden(id) | Lookup::NotFound(id) => completed.push(id),
+                        _ => {}
                     }
-                    Err(e) => log::debug!("group details batch failed: {e:?}"),
                 }
             }
-            let _ = tx.send(Input::GroupsSynced(out));
+            let _ = tx.send(Input::GroupsSynced { epoch, completed, groups });
         });
+    }
+
+    fn apply_group_refresh(&mut self, completed: Vec<Jid>, groups: Vec<GroupSnapshot>) {
+        if completed.is_empty() {
+            self.group_refresh.finish(Instant::now(), false);
+            return;
+        }
+        let payload_bytes = groups.iter().map(|(chat, subject, about, members, _)| {
+            chat.len() + subject.as_ref().map_or(0, String::len) + about.len()
+                + members.iter().map(|(jid, _)| jid.user.len() + std::mem::size_of::<(Jid, i64)>()).sum::<usize>()
+        }).sum();
+        self.refresh_peak_group_bytes = self.refresh_peak_group_bytes.max(payload_bytes);
+        let me = self.me();
+        let mut updates = Vec::new();
+        for (chat, subject, description, members, settings) in groups {
+            let mut members: Vec<(String, i64)> = members.iter().map(|(jid, role)| (self.canonical(jid), *role)).collect();
+            members.sort_unstable();
+            members.dedup();
+            let my_role = members.iter().find(|(jid, _)| *jid == me).map_or(-1, |(_, role)| *role);
+            let info = store::GroupInfo { members, description, settings, my_role };
+            let Ok(old) = self.store.group_info(&chat) else {
+                self.group_refresh.finish(Instant::now(), false);
+                return;
+            };
+            let changed = old.is_none_or(|mut old| {
+                old.members.sort_unstable();
+                old != info
+            });
+            if changed || subject.is_some() { updates.push((chat, subject, info, changed)); }
+        }
+        let result = self.store.batch(|b| {
+            let mut names = 0;
+            for (chat, subject, info, changed) in &updates {
+                if let Some(subject) = subject.as_deref().filter(|s| !s.is_empty()) {
+                    names += u32::from(b.update_chat_name(chat, subject)?);
+                }
+                if *changed { b.set_group_info(chat, info)?; }
+            }
+            Ok(names)
+        });
+        let now = Instant::now();
+        if let Ok(names) = result {
+            let mut changed = 0;
+            for (chat, _, _, applied) in updates {
+                if applied {
+                    changed += 1;
+                    self.emit(Event::GroupChanged { chat });
+                }
+            }
+            if names > 0 { self.emit(Event::ChatsChanged); }
+            self.refresh_writes += names + changed;
+            self.refresh_updates += u32::from(names > 0) + changed;
+            self.group_refresh.finish(now, true);
+            if let Some(remaining) = self.group_remaining.as_mut() {
+                let completed: HashSet<_> = completed.iter().map(Jid::to_non_ad_string).collect();
+                remaining.retain(|jid| !completed.contains(&jid.to_non_ad_string()));
+                if remaining.is_empty() { self.group_remaining = None; }
+                else { self.group_refresh.invalidate(); }
+            }
+        } else {
+            self.group_refresh.finish(now, false);
+        }
+    }
+
+    fn refresh_account_state(&mut self) {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let now = Instant::now();
+        let epoch = self.connection_epoch;
+        if self.privacy_refresh.begin(now) {
+            self.refresh_requests += 1;
+            let client = client.clone();
+            let tx = self.tx.clone();
+            self.runtime.spawn(async move {
+                let values = client.fetch_privacy_settings().await.ok().map(|settings| settings.settings.iter()
+                    .map(|setting| (setting.category.as_str().to_owned(), setting.value.as_str().to_owned())).collect());
+                let _ = tx.send(Input::PrivacyFetched { epoch, values });
+            });
+        }
+        if self.blocklist_refresh.begin(now) {
+            self.refresh_requests += 1;
+            let tx = self.tx.clone();
+            self.runtime.spawn(async move {
+                let jids = client.blocking().get_blocklist().await.ok().map(|list| list.into_iter().map(|entry| entry.jid).collect());
+                let _ = tx.send(Input::Blocklist { epoch, jids });
+            });
+        }
     }
 
     fn group_done(&mut self, chat: String, outcome: GroupOutcome) -> Result<()> {
@@ -4099,28 +4211,16 @@ impl Worker {
                 if let Some(chat) = self.watched.clone() {
                     self.watch_presence(chat);
                 }
-                self.watch_recent_presences();
+                if self.active { self.watch_recent_presences(); }
                 self.flush_outbox()?;
                 self.action_backoff_until = None;
                 self.pump_actions();
                 self.pump_pictures();
                 self.sync_groups();
                 self.fetch_business_names();
-                self.account_command(Command::FetchPrivacy);
+                self.refresh_account_state();
                 self.replay_sticker_sync();
                 self.prefetch_stickers();
-                // The blocklist has no change events here: read it per connection.
-                if let Some(client) = self.client.clone() {
-                    let tx = self.tx.clone();
-                    self.runtime.spawn(async move {
-                        match client.blocking().get_blocklist().await {
-                            Ok(list) => {
-                                let _ = tx.send(Input::Blocklist(list.into_iter().map(|e| e.jid).collect()));
-                            }
-                            Err(e) => log::debug!("blocklist failed: {e:?}"),
-                        }
-                    });
-                }
             }
             E::Disconnected(_) => {
                 self.connected = false;
@@ -4137,19 +4237,17 @@ impl Worker {
                 self.ack_deadlines.clear();
                 self.action_in_flight = None;
                 self.action_ack = None;
-                // Nobody is known to be online while we cannot see it.
-                let now = now_secs();
-                let mut gone = Vec::new();
-                for (chat, (online, seen)) in self.presence.iter_mut() {
-                    if *online {
-                        *online = false;
-                        *seen = now;
-                        gone.push(chat.clone());
-                    }
-                }
-                // The chat list's online dots go too.
-                for chat in gone {
-                    self.emit(Event::Presence { chat, online: false, last_seen: now });
+                self.group_refresh.disconnect();
+                self.privacy_refresh.disconnect();
+                self.blocklist_refresh.disconnect();
+                log::info!("scoped sync cycle: requests={}, state writes={}, UI updates={}, peak group payload bytes~{}",
+                    self.refresh_requests, self.refresh_writes, self.refresh_updates, self.refresh_peak_group_bytes);
+                self.refresh_requests = 0;
+                self.refresh_writes = 0;
+                self.refresh_updates = 0;
+                self.refresh_peak_group_bytes = 0;
+                for (chat, _) in std::mem::take(&mut self.presence) {
+                    self.emit(Event::Presence { chat, online: false, last_seen: 0 });
                 }
                 self.emit(Event::Link(LinkState::Disconnected));
             }
@@ -4229,16 +4327,10 @@ impl Worker {
                 let chat = self.canonical(&p.from);
                 let online = matches!(p.status, PresenceStatus::Available);
                 let last_seen = p.last_seen.map(|t| t.as_secs()).unwrap_or(0);
-                // "Last seen" stays known after they go offline without one.
-                let last_seen = if last_seen == 0 && !online {
-                    self.presence.get(&chat).map_or(0, |(was_online, seen)| {
-                        if *was_online { now_secs() } else { *seen }
-                    })
-                } else {
-                    last_seen
-                };
-                self.presence.insert(chat.clone(), (online, last_seen));
-                self.emit(Event::Presence { chat, online, last_seen });
+                let state = (online, last_seen);
+                if self.connected && self.presence.insert(chat.clone(), state) != Some(state) {
+                    self.emit(Event::Presence { chat, online, last_seen });
+                }
             }
             E::ChatPresence(p) => {
                 let chat = self.canonical(&p.source.chat);
@@ -6095,6 +6187,7 @@ impl Worker {
                 if self.active != active {
                     self.active = active;
                     self.announce_presence();
+                    if active { self.watch_recent_presences(); }
                 }
             }
             Command::WatchPresence { chat } => {
@@ -6630,7 +6723,7 @@ impl Worker {
 
     /// Subscribes to a 1:1 chat's presence; the library renews the
     /// subscription on reconnect. Groups have no presence.
-    fn watch_presence(&self, chat: String) {
+    fn watch_presence(&mut self, chat: String) {
         // What we know at once; the subscription brings updates.
         if let Some((online, last_seen)) = self.presence.get(&chat).copied() {
             self.emit(Event::Presence { chat: chat.clone(), online: online && self.connected, last_seen });
@@ -6640,6 +6733,8 @@ impl Worker {
         if jid.server != Server::Pn && jid.server != Server::Lid {
             return;
         }
+        if !self.watched_presences.insert(chat) { return; }
+        self.refresh_requests += 1;
         self.runtime.spawn(async move {
             if let Err(e) = client.presence().subscribe(jid).await {
                 log::debug!("presence subscribe failed: {e:?}");
@@ -6666,6 +6761,7 @@ impl Worker {
         if targets.is_empty() {
             return;
         }
+        self.refresh_requests += targets.len() as u32;
         let stop = self.stop.clone();
         self.runtime.spawn(async move {
             for jid in targets {

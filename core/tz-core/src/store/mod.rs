@@ -1661,6 +1661,11 @@ impl Batch<'_> {
         Ok(())
     }
 
+    pub(crate) fn update_chat_name(&self, id: &str, name: &str) -> Result<bool> {
+        Ok(self.tx.prepare_cached("UPDATE chats SET name = ?2 WHERE id = ?1 AND name IS NOT ?2")?
+            .execute(params![id, name])? > 0)
+    }
+
     pub fn add_unread(&self, id: &str, n: i64) -> Result<()> {
         self.tx
             .prepare_cached("UPDATE chats SET unread = unread + ?2 WHERE id = ?1")?
@@ -1972,6 +1977,14 @@ impl Batch<'_> {
             insert.execute([jid])?;
         }
         Ok(())
+    }
+
+    pub(crate) fn update_blocklist(&self, jids: &[String]) -> Result<bool> {
+        let mut statement = self.tx.prepare_cached("SELECT jid FROM blocked ORDER BY jid")?;
+        let current = statement.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        if current == jids { return Ok(false); }
+        self.set_blocklist(jids)?;
+        Ok(true)
     }
 
     pub fn set_blocked(&self, jid: &str, blocked: bool) -> Result<()> {

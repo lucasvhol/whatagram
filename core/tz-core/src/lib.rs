@@ -12,6 +12,7 @@ pub mod keystore;
 pub mod media;
 mod outgoing;
 mod privacy;
+mod refresh;
 mod session;
 pub mod store;
 
