@@ -363,6 +363,9 @@ private:
 	// Background prefetches that stopped (failed or cancelled): not prefetched
 	// again until reconnect; a visible item still asks through paint.
 	mutable std::set<QString> _prefetchStopped;
+	// Asked for by a painted (visible) bubble: sent once even when a
+	// background prefetch already queued it, so the core moves it first.
+	mutable std::set<QString> _priorityRequested;
 	mutable rpl::event_stream<QString> _thumbRequests;
 	mutable std::set<QString> _thumbRequested;
 	int _visibleTop = 0;

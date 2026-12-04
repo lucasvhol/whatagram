@@ -233,6 +233,7 @@ void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
 		if (_requested.erase(id)) {
 			_prefetchStopped.insert(id);
 		}
+		_priorityRequested.erase(id);
 	} else {
 		_requested.insert(id);
 		_failedMedia.erase(id);
@@ -264,6 +265,7 @@ void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
 
 void Inner::mediaCached(const QString &id) {
 	_requested.erase(id);
+	_priorityRequested.erase(id);
 	_failedMedia.erase(id);
 	_prefetchStopped.erase(id);
 	setProgress(id, -1, 0);
@@ -294,6 +296,7 @@ void Inner::retryFailedMedia() {
 	}
 	_prefetchStopped.clear();
 	_thumbRequested.clear();
+	_priorityRequested.clear();
 	for (const auto &item : _items) {
 		item.decodeFailures = 0;
 	}
@@ -305,6 +308,7 @@ void Inner::setMediaFailed(const QString &id, bool permanent) {
 	_progress.erase(id);
 	_downloadRadials.erase(id);
 	_requested.erase(id);
+	_priorityRequested.erase(id);
 	_failedMedia[id] = permanent;
 	if (const auto top = bubbleTop(id)) {
 		update(0, *top, width(), height() - *top);
@@ -1200,14 +1204,19 @@ void Inner::layoutItem(Item &item, int width) const {
 		// size), never smaller than the minimum on either side.
 		const auto &media = *item.message.media;
 		auto original = QSize(media.width, media.height);
-		if (original.isEmpty()) {
+		const auto knownSize = !original.isEmpty();
+		if (!knownSize) {
 			original = item.thumbnail.isNull() ? QSize(260, 200) : item.thumbnail.size();
 		}
 		const auto maxW = item.sticker
 			? st::msgStickerSize
 			: std::min(st::msgMediaMaxWidth, maxContent);
 		const auto maxH = item.sticker ? st::msgStickerSize : st::msgMediaMaxHeight;
-		mediaSize = original.scaled(maxW, maxH, Qt::KeepAspectRatio);
+		// Shrink to fit, but never blow a small photo up past its own size
+		// (WhatsApp/Telegram): stretched pixels are what looked blurry.
+		mediaSize = (item.sticker || !knownSize || original.width() > maxW || original.height() > maxH)
+			? original.scaled(maxW, maxH, Qt::KeepAspectRatio)
+			: original;
 		if (!item.sticker) {
 			mediaSize = QSize(
 				std::clamp(mediaSize.width(), std::min(st::msgMediaMinSize, maxW), maxW),
@@ -2031,7 +2040,8 @@ void Inner::requestDownload(const Item &item) const {
 	if (item.message.media && item.message.media->unavailable) {
 		return; // the phone no longer has it; a click asks again
 	}
-	if (!_failedMedia.contains(id) && _requested.insert(id).second) {
+	if (!_failedMedia.contains(id) && _priorityRequested.insert(id).second) {
+		_requested.insert(id);
 		// Not from inside paint: the request may update the list.
 		QTimer::singleShot(0, this, [=] { _downloadRequests.fire_copy(id); });
 	}

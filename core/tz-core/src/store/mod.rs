@@ -4260,6 +4260,20 @@ impl Reader {
 
     /// Checks the archive's invariants. Counts only, so it is safe to log.
     /// Full scans: run it off the UI thread.
+    /// Diagnostics: every photo/video/sticker row's (chat, id, kind, raw,
+    /// expires, unavailable). Counted by tz-cli; nothing is printed.
+    pub fn media_rows(&self) -> Result<Vec<(String, String, i64, Option<Vec<u8>>, bool, bool, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.chat, m.id, m.kind, m.raw, m.expires_at IS NOT NULL,
+                    EXISTS(SELECT 1 FROM media_unavailable u WHERE u.chat = m.chat AND u.id = m.id), m.ts
+             FROM messages m WHERE m.kind IN (?1, ?2) AND m.revoked = 0",
+        )?;
+        let rows = stmt.query_map(params![content::kind::IMAGE, content::kind::VIDEO], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn integrity(&self) -> Result<Integrity> {
         let count = |sql: &str| -> Result<i64> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
         Ok(Integrity {

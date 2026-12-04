@@ -1291,6 +1291,8 @@ struct ActiveDownload {
     abort: tokio::task::AbortHandle,
     last_done: i64,
     last_total: i64,
+    /// Asked for by something on screen (not prefetch or stickers).
+    priority: bool,
 }
 
 struct QueuedDownload {
@@ -1861,6 +1863,7 @@ mod text_preview_tests {
                 abort: t.abort_handle(),
                 last_done: 0,
                 last_total: 0,
+                priority: false,
             });
         };
         seed(&mut worker, "obj1", "M1");
@@ -1999,6 +2002,7 @@ mod text_preview_tests {
                 abort: task.abort_handle(),
                 last_done: 50,
                 last_total: 100,
+                priority: false,
             },
         );
         // Write a .dlpart file and ensure CleanOldMedia / sweep protects active downloads.
@@ -3193,6 +3197,7 @@ impl Worker {
                 abort: task.abort_handle(),
                 last_done: 0,
                 last_total: 0,
+                priority: false,
             },
         );
         Ok(())
@@ -4261,10 +4266,27 @@ impl Worker {
     }
 
     fn pump_downloads(&mut self) {
+        // Background work (prefetch, stickers) may hold at most this many of
+        // the slots, so what is on screen never waits behind it.
+        const MAX_BACKGROUND_DOWNLOADS: usize = 2;
         while self.active_downloads.len() < MAX_CONCURRENT_DOWNLOADS {
-            let Some(item) = self.download_queue.pop_front() else {
+            let background = self.active_downloads.values().filter(|a| !a.priority).count();
+            let next = if background < MAX_BACKGROUND_DOWNLOADS {
+                self.download_queue.pop_front()
+            } else {
+                self.download_queue
+                    .iter()
+                    .position(|q| q.priority)
+                    .and_then(|pos| self.download_queue.remove(pos))
+            };
+            let Some(item) = next else {
                 break;
             };
+            let priority = item.priority;
+            log::debug!(
+                "media download start: priority={priority} size={} active={} queued={}",
+                item.total, self.active_downloads.len(), self.download_queue.len()
+            );
             let Some(client) = self.client.clone().filter(|_| self.connected) else {
                 for (c, i) in item.consumers {
                     self.report_download_failure(c, i, "offline");
@@ -4293,8 +4315,11 @@ impl Worker {
             let total = item.total;
             let consumers = item.consumers;
             let task_name = name.clone();
+            // A stalled connection must not hold a slot forever: a minute
+            // and a half plus time for the size at a slow 50 KB/s.
+            let deadline = Duration::from_secs(90 + (total.max(0) as u64) / 50_000);
             let task = self.runtime.spawn(async move {
-                let result = async {
+                let result = tokio::time::timeout(deadline, async {
                     let available = || item.expires_at.is_none_or(|at| at > now_secs());
                     anyhow::ensure!(available(), "message media expired");
                     let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
@@ -4358,8 +4383,9 @@ impl Worker {
                     if !available() { cache.discard(&name)?; }
                     guard.keep = false;
                     Ok::<_, anyhow::Error>(())
-                }
-                .await;
+                })
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("download timed out (stalled connection)")));
                 let _ = tx.send(Input::Downloaded { name, error: result.err().map(|e| format!("{e:#}")) });
             });
             self.active_downloads.insert(
@@ -4369,12 +4395,20 @@ impl Worker {
                     abort: task.abort_handle(),
                     last_done: 0,
                     last_total: total,
+                    priority,
                 },
             );
         }
     }
 
     fn handle_downloaded(&mut self, name: String, error: Option<String>) {
+        log::debug!(
+            "media download done: ok={} {} (active={}, queued={})",
+            error.is_none(),
+            error.as_deref().map(short_error).unwrap_or_default(),
+            self.active_downloads.len().saturating_sub(1),
+            self.download_queue.len()
+        );
         self.active_download_names.lock().unwrap().remove(&name);
         let consumers = self
             .active_downloads

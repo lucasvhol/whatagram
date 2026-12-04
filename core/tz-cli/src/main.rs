@@ -43,6 +43,7 @@ enum Cmd {
     Listen(u64),
     Send { jid: String, text: String },
     Check,
+    MediaStats,
     Soak { jid: String, count: u32, interval: Duration },
     Echo { jid: String, secs: u64 },
 }
@@ -203,6 +204,7 @@ fn parse_args() -> Result<Opts> {
             Cmd::Send { jid, text: text.join(" ") }
         }
         Some("check") => Cmd::Check,
+        Some("media-stats") => Cmd::MediaStats,
         Some("soak") => {
             let jid = args.next().context("soak <jid> <count> [interval-ms]")?;
             let count = args.next().context("soak <jid> <count> [interval-ms]")?.parse()?;
@@ -262,7 +264,11 @@ fn main() -> Result<()> {
     let id = |s: &str| if opts.show { s.to_owned() } else { tag(s) };
 
     let dirs = account::account_dirs(&opts.data, 1);
-    account::wipe_if_logged_out(&dirs, 1).context("removing the logged-out account")?;
+    // Read-only commands run beside the app (which holds the session lock)
+    // and never touch account cleanup.
+    if !matches!(opts.cmd, Cmd::Check | Cmd::MediaStats | Cmd::Chats) {
+        account::wipe_if_logged_out(&dirs, 1).context("removing the logged-out account")?;
+    }
     let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;
 
     if let Cmd::Chats = opts.cmd {
@@ -281,6 +287,78 @@ fn main() -> Result<()> {
                 reader.message_count(&c.chat.id)?,
                 c.chat.last_ts
             );
+        }
+        return Ok(());
+    }
+
+    if let Cmd::MediaStats = opts.cmd {
+        // Read-only counts about photos and videos (no ids or content).
+        let reader = tz_core::store::Reader::open(&dirs.archive_db(), &key)?;
+        let cache = tz_core::media::MediaCache::new(dirs.media_dir(), &key);
+        let mut n = std::collections::BTreeMap::<&str, usize>::new();
+        let mut thumb_sizes = Vec::new();
+        let mut thumb_dims = Vec::new();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+        for (chat, id, kind, raw, expiring, unavailable, ts) in reader.media_rows()? {
+            let age = if now - ts < 2 * 86_400 { "<2d" } else if now - ts < 30 * 86_400 { "<30d" } else { "older" };
+            let k = if kind == tz_core::content::kind::IMAGE { "image" } else { "video" };
+            *n.entry(if k == "image" { "image" } else { "video" }).or_default() += 1;
+            let Some(meta) = raw.as_deref().and_then(|r| tz_core::media::meta(r, &chat, &id)) else {
+                *n.entry("no meta (view-once/raw missing)").or_default() += 1;
+                continue;
+            };
+            if cache.contains(&meta.cache_name) { *n.entry(if k == "image" { "image cached" } else { "video cached" }).or_default() += 1; }
+            if meta.thumbnail.is_empty() { *n.entry("no embedded thumb").or_default() += 1; } else {
+                thumb_sizes.push(meta.thumbnail.len());
+                // JPEG SOF0/SOF2 header: height, width (no pixels read).
+                let t = &meta.thumbnail;
+                if let Some(i) = (0..t.len().saturating_sub(9)).find(|&i| t[i] == 0xFF && (t[i + 1] == 0xC0 || t[i + 1] == 0xC2)) {
+                    let w = u16::from_be_bytes([t[i + 7], t[i + 8]]);
+                    let h = u16::from_be_bytes([t[i + 5], t[i + 6]]);
+                    thumb_dims.push((w, h));
+                }
+            }
+            if !meta.server_thumb.is_empty() {
+                *n.entry(if k == "image" { "image has server thumb" } else { "video has server thumb" }).or_default() += 1;
+                if cache.contains(&meta.server_thumb) { *n.entry("server thumb cached").or_default() += 1; }
+            }
+            if let Some(m) = raw.as_deref().and_then(|r| {
+                use tz_core::whatsapp_rust::waproto::buffa::Message as _;
+                tz_core::whatsapp_rust::waproto::whatsapp::Message::decode_from_slice(r).ok()
+            }) {
+                use tz_core::whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+                let b = m.get_base_message();
+                if let Some(x) = b.image_message.as_option() {
+                    for (f, has) in [
+                        ("img field: direct_path", x.direct_path.is_some()),
+                        ("img field: url", x.url.is_some()),
+                        ("img field: media_key", x.media_key.is_some()),
+                        ("img field: jpeg_thumbnail", x.jpeg_thumbnail.as_ref().is_some_and(|t| !t.is_empty())),
+                        (match age { "<2d" => "img <2d", "<30d" => "img <30d", _ => "img older" }, true),
+                        (match age { "<2d" => "img <2d with thumb", "<30d" => "img <30d with thumb", _ => "img older with thumb" }, x.jpeg_thumbnail.as_ref().is_some_and(|t| !t.is_empty())),
+                        ("img field: thumbnail_direct_path", x.thumbnail_direct_path.is_some()),
+                        ("img field: thumbnail_sha256", x.thumbnail_sha256.is_some()),
+                        ("img field: width", x.width.is_some()),
+                    ] {
+                        if has { *n.entry(f).or_default() += 1; }
+                    }
+                }
+                let wrapped = m.image_message.as_option().is_none() && m.video_message.as_option().is_none();
+                if wrapped { *n.entry("wrapped (ephemeral/edited/etc)").or_default() += 1; }
+            }
+            if expiring { *n.entry("disappearing").or_default() += 1; }
+            if unavailable { *n.entry("marked unavailable").or_default() += 1; }
+        }
+        for (what, count) in &n { println!("{what:<36} {count}"); }
+        if !thumb_dims.is_empty() {
+            thumb_dims.sort_unstable();
+            let at = |q: f64| thumb_dims[((thumb_dims.len() - 1) as f64 * q) as usize];
+            println!("embedded thumb width p10/p50/p90/max   {:?}/{:?}/{:?}/{:?}", at(0.1), at(0.5), at(0.9), thumb_dims.iter().max_by_key(|d| d.0 as u32 * d.1 as u32));
+        }
+        thumb_sizes.sort_unstable();
+        if !thumb_sizes.is_empty() {
+            let at = |q: f64| thumb_sizes[((thumb_sizes.len() - 1) as f64 * q) as usize];
+            println!("embedded thumb bytes p10/p50/p90       {}/{}/{}", at(0.1), at(0.5), at(0.9));
         }
         return Ok(());
     }
