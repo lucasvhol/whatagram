@@ -36,9 +36,33 @@
 
 #include <cstdio>
 
+#ifdef Q_OS_WIN
+#include "base/platform/win/base_windows_safe_library.h"
+#include <windows.h>
+#endif // Q_OS_WIN
+
+namespace {
+
+void InitDllSearchPath() {
+#ifdef Q_OS_WIN
+	// lib_base hardens DLL loading to System32 only the first time any
+	// SafeLoadLibrary runs (tdesktop links FFmpeg statically). Our FFmpeg
+	// DLLs sit next to the exe, so Qt's multimedia/ffmpegmediaplugin.dll
+	// then failed to load and Qt fell back to Media Foundation, which
+	// cannot decode WhatsApp's Ogg/Opus voice notes ("Unsupported media
+	// type"). Keep the hardening (no current directory, no PATH) but allow
+	// the application's own folder.
+	base::Platform::InitDynamicLibraries();
+	SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+#endif // Q_OS_WIN
+}
+
+} // namespace
+
 int main(int argc, char *argv[]) {
 	QElapsedTimer clock;
 	clock.start();
+	InitDllSearchPath();
 
 	Core::BaseIntegration baseIntegration(argc, argv);
 	base::Integration::Set(&baseIntegration);

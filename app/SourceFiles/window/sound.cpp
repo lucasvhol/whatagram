@@ -4,6 +4,7 @@
 // tone synthesis adapted from whatSnap (MIT, commit 2b2d3bc3f78c66a9e0b4a0bb3bc433816bde436e,
 // src/audio/ringback.rs). See docs/THIRD_PARTY.md for sound attribution.
 #include "window/sound.h"
+#include "media/audio_output.h"
 
 #include "core/application.h"
 
@@ -343,6 +344,7 @@ public:
 		static auto player = [] {
 			const auto result = new QMediaPlayer(qApp);
 			const auto output = new QAudioOutput(result);
+			Media::ApplyOutputDevice(output);
 			output->setVolume(0.55f);
 			result->setAudioOutput(output);
 			QObject::connect(result, &QMediaPlayer::errorOccurred, result, [](QMediaPlayer::Error, const QString &err) {

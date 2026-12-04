@@ -9,6 +9,7 @@
 #include "history/schedule_box.h"
 
 #include "history/history_inner.h"
+#include "media/audio_output.h"
 #include "media/audio_player.h"
 #include "media/player_bar.h"
 #include "window/poll_box.h"
@@ -2404,6 +2405,7 @@ void Widget::playStickerSound(const QString &id) {
 	if (!_soundPlayer) {
 		_soundPlayer = std::make_unique<QMediaPlayer>();
 		_soundOutput = std::make_unique<QAudioOutput>();
+		Media::ApplyOutputDevice(_soundOutput.get());
 		_soundPlayer->setAudioOutput(_soundOutput.get());
 		connect(_soundPlayer.get(), &QMediaPlayer::playbackStateChanged, this, [=](QMediaPlayer::PlaybackState state) {
 			if (state == QMediaPlayer::StoppedState && _inner) {
@@ -3213,7 +3215,23 @@ void Widget::playVoice(const Bridge::Message &message, double startAt, const QSt
 	}
 	auto stream = _core->openMediaStream(targetChat, message.id);
 	if (!stream) {
+		qWarning() << "playVoice: the downloaded audio could not be opened";
+		Window::ShowFeedbackToast(window(), u"Could not open this audio. Try downloading it again."_q, Window::FeedbackCategory::MediaDownload, Window::FeedbackSeverity::Warning);
 		return;
+	}
+	// Voice notes are small: decrypt them whole and play from memory, the
+	// path --record-test proves with the shipped FFmpeg. Larger audio files
+	// keep streaming from the encrypted cache.
+	constexpr auto kInMemoryLimit = qint64(16 * 1024 * 1024);
+	auto bytes = QByteArray();
+	if (message.media->kind == Bridge::Kind::Voice && stream->size() <= kInMemoryLimit) {
+		bytes = stream->readAll();
+		if (bytes.size() != stream->size()) {
+			qWarning() << "playVoice: read" << bytes.size() << "of" << stream->size() << "bytes";
+			Window::ShowFeedbackToast(window(), u"Could not read this voice message."_q, Window::FeedbackCategory::MediaDownload, Window::FeedbackSeverity::Warning);
+			return;
+		}
+		stream.reset();
 	}
 	_continueId.clear();
 	const auto title = message.fromMe
@@ -3224,7 +3242,7 @@ void Widget::playVoice(const Bridge::Message &message, double startAt, const QSt
 	if (_inner && targetChat == _chat && !meta.empty()) {
 		_inner->setAudioMeta(message.id, meta);
 	}
-	_player->playStream(Media::Track{
+	auto track = Media::Track{
 		.chat = targetChat,
 		.id = message.id,
 		.title = (message.media->kind != Bridge::Kind::Voice && !message.media->fileName.isEmpty())
@@ -3240,7 +3258,12 @@ void Widget::playVoice(const Bridge::Message &message, double startAt, const QSt
 			? Bridge::Kind::Audio
 			: message.media->kind,
 		.fromMe = message.fromMe,
-	}, std::move(stream), message.media->mime, startAt, message.media->fileName);
+	};
+	if (!bytes.isEmpty()) {
+		_player->play(std::move(track), bytes, message.media->mime, startAt);
+	} else {
+		_player->playStream(std::move(track), std::move(stream), message.media->mime, startAt, message.media->fileName);
+	}
 	if (message.media->kind == Bridge::Kind::Voice && !message.fromMe && !message.played) {
 		_core->markPlayed(targetChat, message.id);
 	}
@@ -3670,7 +3693,6 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	if (!group) {
 		_core->watchPresence(chat);
 	}
-	_core->fetchChatInfo(chat);
 	_infoButton->show();
 	_searchButton->show();
 	_callButton->setVisible(!group && chat.endsWith(u"@s.whatsapp.net"_q));

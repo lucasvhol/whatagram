@@ -9,6 +9,8 @@
 #include <memory>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QDebug>
+#include <QtCore/QLoggingCategory>
+#include <QtCore/QMutex>
 
 #include <crl/crl_on_main.h>
 
@@ -16,11 +18,38 @@ namespace Core {
 namespace {
 
 Application *Instance_ = nullptr;
+QtMessageHandler PreviousHandler_ = nullptr;
+
+// Qt's own warnings (Qt Multimedia/FFmpeg errors, our qWarning calls) never
+// reached app.log, which hid why voice notes failed. Forward warnings and
+// worse; Qt's debug/info chatter stays out.
+void QtMessageToLog(QtMsgType type, const QMessageLogContext &context, const QString &message) {
+	// Windows' timer downgrade notice is harmless and frequent.
+	if (type != QtDebugMsg
+		&& type != QtInfoMsg
+		&& !message.startsWith(u"QEventDispatcherWin32Private::registerTimer"_q)) {
+		const auto category = (context.category && *context.category)
+			? QString::fromLatin1(context.category)
+			: u"default"_q;
+		const auto level = (type == QtWarningMsg) ? u"warning"_q
+			: (type == QtCriticalMsg) ? u"critical"_q
+			: u"fatal"_q;
+		if (base::Integration::Exists()) {
+			base::Integration::Instance().logMessage(
+				u"Qt %1 [%2]: %3"_q.arg(level, category, message));
+		}
+	}
+	if (PreviousHandler_) {
+		PreviousHandler_(type, context, message);
+	}
+}
 
 } // namespace
 
 Application::Application(int &argc, char **argv) : QApplication(argc, argv) {
 	Instance_ = this;
+	PreviousHandler_ = qInstallMessageHandler(QtMessageToLog);
+	QLoggingCategory::setFilterRules(u"qt.multimedia*.warning=true"_q);
 }
 
 Application::~Application() {
@@ -62,6 +91,9 @@ void BaseIntegration::logMessage(const QString &message) {
 	const auto line = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)
 		+ u' ' + message + u'\n';
 	const auto utf8 = line.toUtf8();
+	// Called from any thread (Qt Multimedia warns from its decoder threads).
+	static QMutex mutex;
+	QMutexLocker lock(&mutex);
 	std::fwrite(utf8.constData(), 1, size_t(utf8.size()), stderr);
 	std::fflush(stderr);
 	static auto file = [] {

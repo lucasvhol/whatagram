@@ -2,6 +2,7 @@
 #include "media/audio_player.h"
 
 #include "core/application.h"
+#include "media/audio_output.h"
 #include "ui/helpers.h"
 
 #include <QtCore/QSettings>
@@ -21,6 +22,7 @@ QSettings Settings() {
 } // namespace
 
 AudioPlayer::AudioPlayer() {
+	ApplyOutputDevice(&_output);
 	_player.setAudioOutput(&_output);
 	const auto settings = Settings();
 	_speed = settings.value(u"media/speed"_q, 1.).toDouble();
@@ -138,6 +140,7 @@ void AudioPlayer::startSource(
 		double startAt,
 		const QString &fileName) {
 	_track = std::move(track);
+	RefreshOutputDevice(&_output); // the Speakers setting may have changed
 	const auto hintMime = (!mime.isEmpty())
 		? mime
 		: (_track->kind == Bridge::Kind::Voice)

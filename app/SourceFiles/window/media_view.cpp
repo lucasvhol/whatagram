@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/media_view.h"
+#include "media/audio_output.h"
 
 #include "core/application.h"
 #include "ui/fade.h"
@@ -1135,6 +1136,7 @@ void MediaView::startVideoPlayback() {
 		if (!_player) {
 			_player = std::make_unique<QMediaPlayer>();
 			_audio = new QAudioOutput(_player.get());
+			Media::ApplyOutputDevice(_audio);
 			_player->setAudioOutput(_audio);
 			_videoSink = new QVideoSink(_player.get());
 			_player->setVideoSink(_videoSink);

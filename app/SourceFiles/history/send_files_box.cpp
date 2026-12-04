@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/send_files_box.h"
+#include "media/audio_output.h"
 
 #include "ui/box_chrome.h"
 #include "ui/helpers.h"
@@ -784,6 +785,7 @@ void SendFilesBox::toggleVideoPlayback() {
 	if (!_videoPlayer) {
 		_videoSink = new QVideoSink(this);
 		_videoAudio = new QAudioOutput(this);
+		Media::ApplyOutputDevice(_videoAudio);
 		_videoAudio->setMuted(_videoMuted);
 		_videoPlayer = new QMediaPlayer(this);
 		_videoPlayer->setAudioOutput(_videoAudio);

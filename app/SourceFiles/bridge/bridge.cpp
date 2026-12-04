@@ -1286,12 +1286,17 @@ void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QStr
 namespace {
 
 // QIODevice over the core's chunked, encrypted cache file.
+//
+// Unbuffered, with its own read position: Qt Multimedia's FFmpeg backend
+// reads and seeks from its demuxer thread, and a buffered QIODevice reading
+// at pos() inside readData() hands back bytes from the wrong offset once
+// QIODevice has read ahead, so ogg/opus voice notes failed as invalid data.
 class MediaStreamDevice final : public QIODevice {
 public:
 	explicit MediaStreamDevice(rust::Box<tz::MediaStream> stream)
 	: _stream(std::move(stream))
 	, _cachedSize(qint64(_stream->size())) {
-		open(QIODevice::ReadOnly);
+		open(QIODevice::ReadOnly | QIODevice::Unbuffered);
 	}
 
 	bool isSequential() const override {
@@ -1302,23 +1307,45 @@ public:
 		return _cachedSize;
 	}
 
+	qint64 pos() const override {
+		QMutexLocker lock(&_mutex);
+		return _pos;
+	}
+
+	bool seek(qint64 position) override {
+		if (position < 0 || position > _cachedSize) {
+			return false;
+		}
+		QIODevice::seek(position);
+		QMutexLocker lock(&_mutex);
+		_pos = position;
+		return true;
+	}
+
+	bool atEnd() const override {
+		QMutexLocker lock(&_mutex);
+		return _pos >= _cachedSize;
+	}
+
+	qint64 bytesAvailable() const override {
+		QMutexLocker lock(&_mutex);
+		return std::max<qint64>(_cachedSize - _pos, 0);
+	}
+
 protected:
 	qint64 readData(char *data, qint64 maxSize) override {
 		if (maxSize <= 0) {
 			return 0;
 		}
-		const auto currentPos = pos();
-		if (currentPos < 0) {
-			return -1;
-		}
-		const auto left = _cachedSize - currentPos;
+		QMutexLocker lock(&_mutex);
+		const auto left = _cachedSize - _pos;
 		if (left <= 0) {
 			return 0;
 		}
 		try {
-			QMutexLocker lock(&_mutex);
-			const auto chunk = _stream->read_at(uint64_t(currentPos), size_t(std::min(maxSize, left)));
+			const auto chunk = _stream->read_at(uint64_t(_pos), size_t(std::min(maxSize, left)));
 			std::memcpy(data, chunk.data(), chunk.size());
+			_pos += qint64(chunk.size());
 			return qint64(chunk.size());
 		} catch (const rust::Error &e) {
 			qWarning() << "media stream:" << e.what();
@@ -1334,6 +1361,7 @@ private:
 	mutable QMutex _mutex;
 	rust::Box<tz::MediaStream> _stream;
 	qint64 _cachedSize = 0;
+	qint64 _pos = 0;
 };
 
 } // namespace

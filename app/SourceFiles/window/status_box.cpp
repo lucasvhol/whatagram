@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/status_box.h"
+#include "media/audio_output.h"
 
 #include "core/application.h"
 #include "window/confirm_box.h"
@@ -1453,6 +1454,7 @@ void StatusViewer::load() {
 	_stream = std::move(device);
 	_player = new QMediaPlayer(this);
 	_audio = new QAudioOutput(_player);
+	Media::ApplyOutputDevice(_audio);
 	_player->setAudioOutput(_audio);
 	updateAudioControls();
 	if (item.kind == Bridge::Kind::Video) {

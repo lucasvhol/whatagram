@@ -39,6 +39,8 @@ PRIVATE
     dialogs/filter_tabs.h
     dialogs/dialogs_list.h
     history/voice_recorder.cpp
+    media/audio_output.cpp
+    media/audio_output.h
     media/audio_player.cpp
     media/audio_player.h
     media/player_bar.cpp
@@ -278,6 +280,8 @@ add_test(NAME LinkPreviewTests COMMAND TelezapTests)
 add_executable(TelezapSoundTests
     SourceFiles/core/application.cpp
     SourceFiles/core/application.h
+    SourceFiles/media/audio_output.cpp
+    SourceFiles/media/audio_output.h
     SourceFiles/window/sound.cpp
     SourceFiles/window/sound.h
     Tests/sound_tests.cpp

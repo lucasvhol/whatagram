@@ -301,6 +301,16 @@ print(bernoulli(n))```"),
             let mut voice = wa::Message::default();
             voice.audio_message = audio.into();
             let voice_raw = voice.encode_to_vec();
+            // The same bytes as a music file (not push-to-talk): it plays
+            // through the streaming cache reader instead of from memory.
+            let song_raw = {
+                let mut m = voice.clone();
+                if let Some(a) = m.audio_message.as_option_mut() {
+                    a.ptt = Some(false);
+                    a.waveform = None;
+                }
+                m.encode_to_vec()
+            };
 
             // A sticker (any image format Qt reads stands in for WebP).
             let sticker_bytes = std::env::var("DEMO_STICKER").ok()
@@ -338,6 +348,7 @@ print(bernoulli(n))```"),
                 ("GH_VIDEO", me, true, 4560, kind::VIDEO, None, &clip_raw),
                 ("GH_DOC", grace, false, 4570, kind::DOCUMENT, Some("COBOL-specification.pdf"), &doc_raw),
                 ("GH_VOICE", grace, false, 4700, kind::VOICE, None, &voice_raw),
+                ("GH_SONG", grace, false, 4690, kind::AUDIO, None, &song_raw),
                 ("GH_STICKER", grace, false, 4650, kind::STICKER, None, &sticker_raw),
                 // One we sent back: it shows under Recent.
                 ("GH_STICKER_ME", me, true, 4640, kind::STICKER, None, &sticker_raw),
