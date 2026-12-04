@@ -376,6 +376,14 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			flushNotifications();
 		}
 	}, lifetime());
+	_core->identityChanged() | rpl::on_next([=](const std::pair<QString, QString> &identity) {
+		const auto &[jid, alias] = identity;
+		if (!alias.isEmpty() && _history->chat() == alias) {
+			openChat(jid);
+		} else if (_history->chat() == jid) {
+			_core->fetchPicture(jid);
+		}
+	}, lifetime());
 	_core->messagesChanged() | rpl::on_next([=] {
 		if (!_deferredNotify.empty()) {
 			flushNotifications();

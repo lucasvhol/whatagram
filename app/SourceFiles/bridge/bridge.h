@@ -479,6 +479,7 @@ public:
 	[[nodiscard]] rpl::producer<InviteLink> inviteLinks() const;
 	// A group's details changed (refetch them).
 	[[nodiscard]] rpl::producer<QString> groupChanged() const;
+	[[nodiscard]] rpl::producer<std::pair<QString, QString>> identityChanged() const;
 	// Our profile and privacy (changes online only).
 	bool fetchProfile();
 	[[nodiscard]] bool setProfileName(const QString &name);
@@ -770,6 +771,7 @@ private:
 	rpl::event_stream<int> _syncProgress;
 	rpl::event_stream<MediaFailed> _mediaFailed;
 	rpl::event_stream<SyncStatus> _syncStatus;
+	rpl::event_stream<std::pair<QString, QString>> _identityChanged;
 	rpl::event_stream<QString> _errors;
 };
 

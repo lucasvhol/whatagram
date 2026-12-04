@@ -181,7 +181,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 31;
+const SCHEMA_VERSION: i64 = 32;
 
 pub mod app_state_flag {
     pub const PIN: i64 = 1 << 0;
@@ -378,7 +378,9 @@ CREATE TABLE IF NOT EXISTS pending_ops (
 CREATE TABLE IF NOT EXISTS contacts (
     jid        TEXT PRIMARY KEY,
     push_name  TEXT,
-    full_name  TEXT
+    full_name  TEXT,
+    first_name TEXT,
+    about TEXT
 );
 
 -- User actions waiting for the server (edits, reactions, chat state...),
@@ -551,6 +553,7 @@ CREATE TABLE IF NOT EXISTS lids (
     lid TEXT PRIMARY KEY,                     -- user part of the @lid JID
     pn  TEXT NOT NULL                         -- user part of the phone-number JID
 );
+CREATE INDEX IF NOT EXISTS lids_pn ON lids(pn);
 ";
 
 pub mod chat_kind {
@@ -815,6 +818,10 @@ pub struct Store {
 }
 
 impl Store {
+    pub(crate) fn contact_about_text(&self, jid: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT about FROM contacts WHERE jid = ?1", [jid], |r| r.get(0)).optional()?.flatten())
+    }
+
     pub(crate) fn next_expiry(&self) -> Result<Option<i64>> {
         Ok(self.conn.query_row("SELECT min(expires_at) FROM messages WHERE expires_at IS NOT NULL", [], |r| r.get(0))?)
     }
@@ -1105,6 +1112,13 @@ impl Store {
                 && !conn.prepare("SELECT 1 FROM pragma_table_info('actions') WHERE name = 'stanza_id'")?.exists([])? {
                 conn.execute_batch("ALTER TABLE actions ADD COLUMN stanza_id TEXT;")?;
             }
+            if version > 0 && version < 32 {
+                for field in ["first_name", "about"] {
+                    if !conn.prepare("SELECT 1 FROM pragma_table_info('contacts') WHERE name = ?1")?.exists([field])? {
+                        conn.execute_batch(&format!("ALTER TABLE contacts ADD COLUMN {field} TEXT;"))?;
+                    }
+                }
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
             // messages outside the synced history) are not kept forever.
@@ -1230,7 +1244,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT coalesce(full_name, push_name) FROM contacts WHERE jid = ?1",
+                "SELECT coalesce(full_name, first_name, push_name) FROM contacts WHERE jid = ?1",
                 [jid],
                 |r| r.get(0),
             )
@@ -1355,7 +1369,7 @@ impl Store {
     }
 
     pub fn saved_contact_jids(&self) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare_cached("SELECT jid FROM contacts WHERE full_name IS NOT NULL AND full_name != ''")?;
+        let mut stmt = self.conn.prepare_cached("SELECT jid FROM contacts WHERE coalesce(nullif(full_name, ''), first_name) IS NOT NULL")?;
         Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -2079,11 +2093,31 @@ impl Batch<'_> {
         Ok(())
     }
 
-    pub fn set_lid(&self, lid_user: &str, pn_user: &str) -> Result<()> {
-        self.tx
-            .prepare_cached("INSERT INTO lids (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn")?
-            .execute(params![lid_user, pn_user])?;
-        Ok(())
+    pub fn set_lid(&self, lid_user: &str, pn_user: &str) -> Result<bool> {
+        Ok(self.tx.prepare_cached("INSERT OR IGNORE INTO lids (lid, pn) SELECT ?1, ?2
+            WHERE NOT EXISTS (SELECT 1 FROM lids WHERE pn = ?2 AND lid != ?1)")?.execute(params![lid_user, pn_user])? > 0)
+    }
+
+    pub(crate) fn contact_names(&self, jid: &str, full: Option<&str>, first: Option<&str>, at: i64) -> Result<bool> {
+        let mut changed = false;
+        for (field, value) in [("full_name", full), ("first_name", first)] {
+            let Some(value) = value else { continue };
+            if self.accept_app_state(jid, field, "", at)? {
+                let value = Some(value.trim()).filter(|value| !value.is_empty());
+                changed |= self.tx.prepare_cached(&format!("INSERT INTO contacts (jid, {field}) VALUES (?1, ?2)
+                    ON CONFLICT(jid) DO UPDATE SET {field} = excluded.{field}
+                    WHERE contacts.{field} IS NOT excluded.{field}"))?.execute(params![jid, value])? > 0;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn contact_about(&self, jid: &str, text: &str, at: i64) -> Result<bool> {
+        if !self.accept_app_state(jid, "about", "", at)? { return Ok(false); }
+        let value = Some(text).filter(|text| !text.trim().is_empty());
+        Ok(self.tx.prepare_cached("INSERT INTO contacts (jid, about) VALUES (?1, ?2)
+            ON CONFLICT(jid) DO UPDATE SET about = excluded.about WHERE contacts.about IS NOT excluded.about")?
+            .execute(params![jid, value])? > 0)
     }
 
     /// Inserts a message, or updates it in place if `(chat, id)` exists
@@ -2784,16 +2818,25 @@ impl Batch<'_> {
                 .execute(params![from, to])?;
             self.tx.prepare_cached("DELETE FROM messages WHERE chat = ?1")?.execute([&from])?;
             self.tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?.execute([&from])?;
-            self.tx
-                .prepare_cached("UPDATE OR IGNORE pending_ops SET chat = ?2 WHERE chat = ?1")?
-                .execute(params![from, to])?;
-            self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1")?.execute([&from])?;
-            for table in ["reactions", "deleted", "receipts"] {
+            for table in ["reactions", "deleted"] {
                 self.tx
                     .prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
                     .execute(params![from, to])?;
                 self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
             }
+            for table in ["drafts", "edit_ids", "deferred_own_reads", "synced_stars"] {
+                self.tx.prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
+                    .execute(params![from, to])?;
+                self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
+            }
+            for table in ["actions", "scheduled", "edit_history"] {
+                self.tx.prepare_cached(&format!("UPDATE {table} SET chat = ?2 WHERE chat = ?1"))?.execute(params![from, to])?;
+            }
+            self.tx.prepare_cached("INSERT INTO read_watermarks SELECT ?2, timestamp, position FROM read_watermarks WHERE chat = ?1
+                ON CONFLICT(chat) DO UPDATE SET timestamp = excluded.timestamp, position = excluded.position
+                WHERE (excluded.timestamp, excluded.position) > (read_watermarks.timestamp, read_watermarks.position)")?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached("DELETE FROM read_watermarks WHERE chat = ?1")?.execute([&from])?;
             // Only bring over index entries for messages that survived the merge.
             // A conflicting id already has the destination row's own category entries.
             self.tx.prepare_cached(
@@ -2807,6 +2850,8 @@ impl Batch<'_> {
                 .execute(params![from, to])?;
             self.tx.prepare_cached("DELETE FROM poll_votes WHERE chat = ?1")?.execute([&from])?;
         }
+        self.tx.prepare_cached("UPDATE OR IGNORE pending_ops SET chat = ?2 WHERE chat = ?1")?.execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1")?.execute([&from])?;
         // `LIKE '%@lid'` matches the partial indexes, so these stay cheap
         // when history sync delivers thousands of mappings.
         self.tx
@@ -2815,10 +2860,16 @@ impl Batch<'_> {
         self.tx
             .prepare_cached("DELETE FROM group_members WHERE member = ?1 AND member LIKE '%@lid'")?
             .execute([&from])?;
-        self.tx
-            .prepare_cached("UPDATE OR IGNORE receipts SET participant = ?2 WHERE participant = ?1")?
+        self.tx.prepare_cached("INSERT INTO receipts (chat, id, participant, delivered, read, played)
+            SELECT CASE WHEN chat = ?1 THEN ?2 ELSE chat END, id,
+                   CASE WHEN participant = ?1 THEN ?2 ELSE participant END, delivered, read, played
+            FROM receipts WHERE chat = ?1 OR participant = ?1
+            ON CONFLICT(chat, id, participant) DO UPDATE SET
+              delivered = coalesce(min(nullif(receipts.delivered, 0), nullif(excluded.delivered, 0)), max(receipts.delivered, excluded.delivered)),
+              read = coalesce(min(nullif(receipts.read, 0), nullif(excluded.read, 0)), max(receipts.read, excluded.read)),
+              played = coalesce(min(nullif(receipts.played, 0), nullif(excluded.played, 0)), max(receipts.played, excluded.played))")?
             .execute(params![from, to])?;
-        self.tx.prepare_cached("DELETE FROM receipts WHERE participant = ?1")?.execute([&from])?;
+        self.tx.prepare_cached("DELETE FROM receipts WHERE chat = ?1 OR participant = ?1")?.execute([&from])?;
         self.tx
             .prepare_cached("UPDATE OR IGNORE poll_votes SET voter = ?2 WHERE voter = ?1")?
             .execute(params![from, to])?;
@@ -2839,14 +2890,29 @@ impl Batch<'_> {
             .execute(params![from, to])?;
         self.tx
             .prepare_cached(
-                "INSERT INTO contacts (jid, push_name, full_name)
-                 SELECT ?2, push_name, full_name FROM contacts WHERE jid = ?1
+                "INSERT INTO contacts (jid, push_name, full_name, first_name, about)
+                 SELECT ?2, push_name, full_name, first_name, about FROM contacts WHERE jid = ?1
                  ON CONFLICT(jid) DO UPDATE SET
                     push_name = coalesce(contacts.push_name, excluded.push_name),
-                    full_name = coalesce(contacts.full_name, excluded.full_name)",
+                    full_name = coalesce(contacts.full_name, excluded.full_name),
+                    first_name = coalesce(contacts.first_name, excluded.first_name),
+                    about = coalesce(contacts.about, excluded.about)",
             )?
             .execute(params![from, to])?;
+        for field in ["full_name", "first_name", "about"] {
+            self.tx.prepare_cached(&format!("UPDATE contacts SET {field} = (SELECT {field} FROM contacts WHERE jid = ?1)
+                WHERE jid = ?2 AND coalesce((SELECT timestamp FROM app_state_versions WHERE chat = ?1 AND field = ?3 AND target = ''), -1)
+                    > coalesce((SELECT timestamp FROM app_state_versions WHERE chat = ?2 AND field = ?3 AND target = ''), -1)"))?
+                .execute(params![from, to, field])?;
+        }
         self.tx.prepare_cached("DELETE FROM contacts WHERE jid = ?1")?.execute([&from])?;
+        self.tx.prepare_cached("INSERT INTO app_state_versions SELECT ?2, field, target, timestamp FROM app_state_versions WHERE chat = ?1
+            ON CONFLICT(chat, field, target) DO UPDATE SET timestamp = max(app_state_versions.timestamp, excluded.timestamp)")?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM app_state_versions WHERE chat = ?1")?.execute([&from])?;
+        self.tx.prepare_cached("UPDATE read_receipt_items SET sender = ?2 WHERE sender = ?1")?.execute(params![from, to])?;
+        self.tx.prepare_cached("UPDATE OR IGNORE blocked SET jid = ?2 WHERE jid = ?1")?.execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM blocked WHERE jid = ?1")?.execute([&from])?;
         self.tx.prepare_cached("UPDATE OR IGNORE status_mutes SET jid = ?2 WHERE jid = ?1")?.execute(params![from, to])?;
         self.tx.prepare_cached("DELETE FROM status_mutes WHERE jid = ?1")?.execute([&from])?;
         self.tx.prepare_cached(
@@ -2904,14 +2970,14 @@ pub struct Reader {
     conn: Connection,
 }
 
-const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_name, c.push_name), \
+const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_name, c.first_name, c.push_name), \
      m.from_me, m.ts, m.kind, m.text, m.status, m.edited, m.forwarded, m.reply_id, \
-     coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.push_name), \
+     coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.first_name, rc.push_name), \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
      coalesce(q.kind, m.reply_kind), CASE WHEN q.expires_at <= unixepoch() OR q.kind = 12 THEN NULL \
                                         WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
      CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2, \
-     CASE WHEN m.revoked = 2 THEN coalesce(rv.full_name, rv.push_name, m.revoked_by) END, m.expires_at";
+     CASE WHEN m.revoked = 2 THEN coalesce(rv.full_name, rv.first_name, rv.push_name, m.revoked_by) END, m.expires_at";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -3408,7 +3474,7 @@ impl Reader {
         let c = *buckets.get(2).unwrap_or(&a);
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.ts, m.seq, m.kind, m.from_me, m.sender,
-                    coalesce(c.full_name, c.push_name), m.text, m.raw
+                    coalesce(c.full_name, c.first_name, c.push_name), m.text, m.raw
              FROM messages m LEFT JOIN contacts c ON c.jid = m.sender
              WHERE m.chat = ?1 AND m.id = ?2
                AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
@@ -3666,14 +3732,14 @@ impl Reader {
     pub fn chat_list(&self, archived: bool, offset: i64, limit: i64) -> Result<Vec<ChatListRow>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
-                    coalesce(ch.name, ct.full_name, nullif(bn.name, ''), ct.push_name),
+                    coalesce(ch.name, ct.full_name, ct.first_name, nullif(bn.name, ''), ct.push_name),
                     -- A kept deletion shown covered stays covered here too.
                     CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
                          THEN NULL ELSE m.text END,
                     CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
                          THEN 10 ELSE m.kind END,
                     m.from_me, m.status,
-                    coalesce(mc.full_name, mc.push_name),
+                    coalesce(mc.full_name, mc.first_name, mc.push_name),
                     d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL, coalesce(bn.verified, 0), ch.local_muted_until
              FROM chats ch
              LEFT JOIN local_pins lp ON lp.chat = ch.id
@@ -3782,7 +3848,7 @@ impl Reader {
                 // A contact without a chat (yet) still has a name.
                 "SELECT coalesce(
                      (SELECT name FROM chats WHERE id = ?1),
-                     (SELECT full_name FROM contacts WHERE jid = ?1 AND full_name != ''),
+                     (SELECT coalesce(nullif(full_name, ''), first_name) FROM contacts WHERE jid = ?1),
                      (SELECT name FROM business_names WHERE jid = ?1 AND name != ''),
                      (SELECT push_name FROM contacts WHERE jid = ?1))",
                 [chat],
@@ -3799,9 +3865,9 @@ impl Reader {
     /// we know a name for.
     pub fn contacts(&self) -> Result<Vec<(String, String)>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT jid, full_name FROM contacts
-             WHERE jid LIKE '%@s.whatsapp.net' AND full_name IS NOT NULL AND full_name != ''
-             ORDER BY full_name COLLATE NOCASE",
+            "SELECT jid, coalesce(nullif(full_name, ''), first_name) AS saved_name FROM contacts
+             WHERE jid LIKE '%@s.whatsapp.net' AND saved_name IS NOT NULL
+             ORDER BY saved_name COLLATE NOCASE",
         )?;
         let saved: Vec<(String, String)> =
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -3809,7 +3875,7 @@ impl Reader {
             return Ok(saved);
         }
         let mut stmt = self.conn.prepare_cached(
-            "SELECT jid, coalesce(nullif(full_name, ''), push_name) AS name FROM contacts
+            "SELECT jid, coalesce(nullif(full_name, ''), first_name, push_name) AS name FROM contacts
              WHERE jid LIKE '%@s.whatsapp.net' AND name IS NOT NULL AND name != ''
              ORDER BY name COLLATE NOCASE",
         )?;
@@ -3821,7 +3887,7 @@ impl Reader {
         Ok(self
             .conn
             .query_row(
-                "SELECT coalesce(full_name, push_name) FROM contacts WHERE jid = ?1",
+                "SELECT coalesce(full_name, first_name, push_name) FROM contacts WHERE jid = ?1",
                 [jid],
                 |r| r.get(0),
             )
@@ -3979,8 +4045,8 @@ impl Reader {
     fn search(&self, query: &str, chat: &str, limit: i64) -> Result<Vec<SearchHit>> {
         let Some(fts) = fts_query(query) else { return Ok(Vec::new()) };
         let mut stmt = self.conn.prepare_cached(
-            "SELECT m.chat, coalesce(ch.name, cc.full_name, cc.push_name), m.id, m.seq, m.ts,
-                    m.from_me, m.sender, coalesce(c.full_name, c.push_name), m.text
+            "SELECT m.chat, coalesce(ch.name, cc.full_name, cc.first_name, cc.push_name), m.id, m.seq, m.ts,
+                    m.from_me, m.sender, coalesce(c.full_name, c.first_name, c.push_name), m.text
              FROM messages_fts f
              JOIN messages m ON m.seq = f.rowid
              LEFT JOIN contacts c ON c.jid = m.sender
@@ -4022,8 +4088,8 @@ impl Reader {
     /// Starred messages across chats, newest first (shaped like search hits).
     pub fn starred_messages(&self, limit: i64) -> Result<Vec<SearchHit>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT m.chat, coalesce(ch.name, cc.full_name, cc.push_name), m.id, m.seq, m.ts,
-                    m.from_me, m.sender, coalesce(c.full_name, c.push_name), coalesce(m.text, '')
+            "SELECT m.chat, coalesce(ch.name, cc.full_name, cc.first_name, cc.push_name), m.id, m.seq, m.ts,
+                    m.from_me, m.sender, coalesce(c.full_name, c.first_name, c.push_name), coalesce(m.text, '')
              FROM messages m
              LEFT JOIN contacts c ON c.jid = m.sender
              LEFT JOIN chats ch ON ch.id = m.chat
@@ -5943,6 +6009,37 @@ mod tests {
         assert_eq!(main.len(), 1);
         assert_eq!(main[0].chat.pinned, 0);
         assert!(!main[0].chat.archived);
+    }
+
+    #[test]
+    fn alias_merge_preserves_pending_operations_and_explicit_contact_removals() -> Result<()> {
+        let (_dir, path, mut store) = open_tmp(77);
+        let lid = "700@lid";
+        let pn = "1555001@s.whatsapp.net";
+        store.batch(|b| {
+            b.ensure_chat(lid, chat_kind::USER)?;
+            b.ensure_chat(pn, chat_kind::USER)?;
+            b.contact_names(pn, Some("Previous name"), None, 10)?;
+            b.contact_names(lid, Some(""), Some("Alternate first"), 20)?;
+            b.contact_about(lid, "changed on another device", 30)?;
+            b.enqueue_action(lid, "queued", "{}", 10)?;
+            b.own_read_receipt(lid, "incoming", 20)?;
+            assert!(b.set_lid("700", "1555001")?);
+            b.merge_lid("700", "1555001")?;
+            assert!(!b.set_lid("700", "1555999")?);
+            assert!(!b.set_lid("701", "1555001")?);
+            let (seq, _) = b.upsert_message(&msg(pn, "incoming", 23, "already read"))?;
+            assert!(!b.register_unread(pn, "incoming", 23, seq)?);
+            assert!(!b.contact_names(pn, Some("Stale name"), None, 19)?);
+            Ok(())
+        })?;
+        drop(store);
+        let store = Store::open(&path, &key(77))?;
+        assert_eq!(store.lid_map()?.get("700").map(String::as_str), Some("1555001"));
+        assert_eq!(store.next_action()?.unwrap().chat, pn);
+        assert_eq!(store.contact_name(pn)?.as_deref(), Some("Alternate first"));
+        assert_eq!(store.contact_about_text(pn)?.as_deref(), Some("changed on another device"));
+        Ok(())
     }
 
     #[test]

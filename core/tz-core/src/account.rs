@@ -213,6 +213,7 @@ pub enum Event {
     Link(LinkState),
     /// The chat list (order, previews, unread counts) changed.
     ChatsChanged,
+    IdentityChanged { jid: String, alias: Option<String> },
     /// Messages in `chat` were added or changed. Empty `ids` = reload the chat.
     MessagesChanged { chat: String, ids: Vec<String> },
     Typing { chat: String, sender: String, active: bool },
@@ -2760,15 +2761,38 @@ impl Worker {
         if self.lids.get(&l) == Some(&p) {
             return Ok(false);
         }
-        let merged = self.store.batch(|b| {
-            b.set_lid(&l, &p)?;
-            b.merge_lid(&l, &p)
+        let learned = self.store.batch(|b| {
+            if !b.set_lid(&l, &p)? { return Ok(None); }
+            b.merge_lid(&l, &p).map(Some)
         })?;
+        let Some(merged) = learned else { return Ok(false) };
+        let alias = lid.to_non_ad_string();
+        let jid = pn.to_non_ad_string();
         self.lids.insert(l, p);
+        if self.watched.as_deref() == Some(alias.as_str()) { self.watched = Some(jid.clone()); }
+        if let Some(call) = self.call.as_mut().filter(|call| call.peer == alias) { call.peer = jid.clone(); }
+        self.presence.remove(&alias);
+        self.emit(Event::IdentityChanged { jid, alias: Some(alias) });
         if merged {
             self.emit(Event::ChatsChanged);
         }
         Ok(true)
+    }
+
+    fn invalidate_contact(&mut self, address: &Jid) -> Result<()> {
+        let jid = self.canonical(address);
+        if self.presence.remove(&jid).is_some() {
+            self.emit(Event::Presence { chat: jid.clone(), online: false, last_seen: 0 });
+        }
+        let watched = self.watched.as_deref() == Some(jid.as_str());
+        let cached = self.store.picture(&jid)?.is_some();
+        self.store.batch(|b| b.expire_picture(&jid))?;
+        if (watched || cached) && self.picture_pending.insert(jid.clone()) {
+            self.picture_queue.push_back(jid.clone());
+            self.pump_pictures();
+        }
+        self.emit(Event::IdentityChanged { jid, alias: None });
+        Ok(())
     }
 
     fn remember_identity(&mut self) -> Result<()> {
@@ -3397,7 +3421,8 @@ impl Worker {
                 Command::FetchProfile { revision } => {
                     let jid = self.me();
                     let name = self.store.contact_name(&jid).ok().flatten().unwrap_or_default();
-                    self.emit(Event::Profile { name, about: None, jid, revision });
+                    let about = self.store.contact_about_text(&jid).ok().flatten();
+                    self.emit(Event::Profile { name, about, jid, revision });
                 }
                 Command::SetProfileName(_) => self.emit(update_failed(ProfileField::Name)),
                 Command::SetAbout(_) => self.emit(update_failed(ProfileField::About)),
@@ -4339,10 +4364,35 @@ impl Worker {
                 self.emit(Event::Typing { chat, sender, active });
             }
             E::ContactUpdate(c) => {
-                if let Some(name) = c.action.full_name.as_ref().filter(|n| !n.is_empty()) {
-                    let jid = self.canonical(&c.jid);
-                    self.store.batch(|b| b.set_full_name(&jid, name))?;
+                if let Some(lid) = c.action.lid_jid.as_deref().and_then(|jid| jid.parse::<Jid>().ok()) {
+                    let pn = c.action.pn_jid.as_deref().and_then(|jid| jid.parse::<Jid>().ok());
+                    self.learn_pair(&lid, pn.as_ref().unwrap_or(&c.jid))?;
+                }
+                let jid = self.canonical(&c.jid);
+                if self.store.batch(|b| b.contact_names(&jid, c.action.full_name.as_deref(), c.action.first_name.as_deref(),
+                    c.action_timestamp.map_or(0, |at| at.as_millis())))? {
+                    self.emit(Event::IdentityChanged { jid, alias: None });
                     self.emit(Event::ChatsChanged);
+                }
+            }
+            E::ContactRemoved(c) => {
+                let jid = self.canonical(&c.jid);
+                if self.store.batch(|b| b.contact_names(&jid, Some(""), Some(""), c.action_timestamp.map_or(0, |at| at.as_millis())))? {
+                    self.emit(Event::IdentityChanged { jid, alias: None });
+                    self.emit(Event::ChatsChanged);
+                }
+            }
+            E::ContactNumberChanged(c) => {
+                if let Some(lid) = &c.old_lid { self.learn_pair(lid, &c.old_jid)?; }
+                if let Some(lid) = &c.new_lid { self.learn_pair(lid, &c.new_jid)?; }
+                self.invalidate_contact(&c.old_jid)?;
+                self.invalidate_contact(&c.new_jid)?;
+            }
+            E::ContactUpdated(c) => self.invalidate_contact(&c.jid)?,
+            E::UserAboutUpdate(c) => {
+                let jid = self.canonical(&c.jid);
+                if self.store.batch(|b| b.contact_about(&jid, &c.status, c.timestamp.as_millis()))? {
+                    self.emit(Event::IdentityChanged { jid, alias: None });
                 }
             }
             E::PictureUpdate(u) => {
@@ -4545,24 +4595,17 @@ impl Worker {
         while stream.next_conversation_bytes().map_err(|_| anyhow!("invalid history conversation"))?.is_some() {}
         let mut rest = stream.remainder().map_err(|e| anyhow!("history parse: {e}"))?;
         // Mappings first, so conversations in this chunk land under canonical ids.
-        let mappings: Vec<(String, String)> = rest
+        let mappings: Vec<(Jid, Jid)> = rest
             .phone_number_to_lid_mappings
             .iter()
             .filter_map(|m| {
                 let lid = m.lid_jid.as_ref()?.parse::<Jid>().ok()?;
                 let pn = m.pn_jid.as_ref()?.parse::<Jid>().ok()?;
-                Some((lid.user_base().to_owned(), pn.user_base().to_owned()))
+                Some((lid, pn))
             })
             .collect();
         for (lid, pn) in mappings {
-            if self.lids.get(&lid) != Some(&pn) {
-                self.store.batch(|b| {
-                    b.set_lid(&lid, &pn)?;
-                    b.merge_lid(&lid, &pn)?;
-                    Ok(())
-                })?;
-                self.lids.insert(lid, pn);
-            }
+            self.learn_pair(&lid, &pn)?;
         }
         let names: Vec<(String, String)> = rest.pushnames.iter()
             .filter_map(|p| Some((self.canonical_str(p.id.as_ref()?), p.pushname.clone()?))).collect();
@@ -6813,6 +6856,7 @@ impl Worker {
     }
 
     fn dispatch(&mut self, chat: String, id: String, mut message: wa::Message) {
+        let chat = self.canonical_str(&chat);
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
         match self.store.album_header_pending(&chat, &id) {
             Ok(false) => {}

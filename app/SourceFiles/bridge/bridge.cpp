@@ -55,6 +55,7 @@ constexpr uint32_t kEventOutgoingAck = 26;
 constexpr uint32_t kEventMediaFailed = 27;
 constexpr uint32_t kEventSyncStatus = 28;
 constexpr uint32_t kEventProfileUpdated = 29;
+constexpr uint32_t kEventIdentityChanged = 30;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -364,6 +365,9 @@ void Core::drain() {
 		} break;
 		case kEventGroupChanged:
 			_groupChanged.fire(Q(e.chat));
+			break;
+		case kEventIdentityChanged:
+			_identityChanged.fire({ Q(e.chat), Q(e.payload) });
 			break;
 		case kEventBlockedChanged:
 			_blockedChanged.fire({});
@@ -740,6 +744,10 @@ rpl::producer<InviteLink> Core::inviteLinks() const {
 
 rpl::producer<QString> Core::groupChanged() const {
 	return _groupChanged.events();
+}
+
+rpl::producer<std::pair<QString, QString>> Core::identityChanged() const {
+	return _identityChanged.events();
 }
 
 bool Core::fetchProfile() {

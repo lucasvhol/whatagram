@@ -623,6 +623,7 @@ pub mod kind {
     pub const MEDIA_FAILED: u32 = 27;
     pub const SYNC_STATUS: u32 = 28;
     pub const PROFILE_UPDATED: u32 = 29;
+    pub const IDENTITY_CHANGED: u32 = 30;
     pub const STRESS: u32 = 100;
 }
 
@@ -747,6 +748,12 @@ impl account::EventSink for Shared {
                 ev
             }
             A::ChatsChanged => event(kind::CHATS_CHANGED, account),
+            A::IdentityChanged { jid, alias } => {
+                let mut ev = event(kind::IDENTITY_CHANGED, account);
+                ev.chat = jid;
+                ev.payload = alias.unwrap_or_default();
+                ev
+            }
             A::MessagesChanged { chat, ids } => {
                 let mut ev = event(kind::MESSAGES_CHANGED, account);
                 ev.chat = chat;
