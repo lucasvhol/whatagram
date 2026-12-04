@@ -276,6 +276,10 @@ Widget::Widget(QWidget *parent)
 		_syncAdvanceTimer.stop();
 		Window::StopSoundPreview();
 		if (_stage == Stage::Auth) {
+			if (_phoneEntryMode || !_pairCode.isEmpty()) {
+				showQrMode();
+				_phonePairingCancelled.fire({});
+			}
 			setStage(Stage::Welcome);
 		} else if (_stage == Stage::MakeItYours) {
 			setStage(Stage::Sync);
@@ -715,6 +719,8 @@ void Widget::setPairCode(const QString &code) {
 
 void Widget::showQrMode() {
 	_phoneEntryMode = false;
+	_authError.clear();
+	_status.clear();
 	const auto hadPair = !_pairCode.isEmpty();
 	if (hadPair && !anim::Disabled() && isVisible()) {
 		_fadePairCode = std::move(_pairCode);
@@ -766,6 +772,10 @@ rpl::producer<QString> Widget::phonePairingSubmits() const {
 	return _phonePairingSubmits.events();
 }
 
+rpl::producer<> Widget::phonePairingCancelled() const {
+	return _phonePairingCancelled.events();
+}
+
 rpl::producer<> Widget::retryClicks() const {
 	return _retryClicks.events();
 }
@@ -807,6 +817,7 @@ void Widget::mousePressEvent(QMouseEvent *e) {
 	if (_linkRect.contains(e->pos())) {
 		if (_phoneEntryMode || !_pairCode.isEmpty()) {
 			showQrMode();
+			_phonePairingCancelled.fire({});
 		} else {
 			showPhoneEntryMode();
 		}

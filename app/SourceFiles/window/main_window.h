@@ -187,6 +187,7 @@ private:
 	bool _nativeNotifications = false;
 	bool _quitting = false;
 	bool _quitComplete = false;
+	bool _restartAfterQuit = false;
 	QTimer _quitPoll;
 	void finishQuit();
 	// New messages are batched briefly, so a burst is one notification.

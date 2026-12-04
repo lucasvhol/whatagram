@@ -77,6 +77,7 @@ public:
 
 	[[nodiscard]] rpl::producer<> phoneLinkClicks() const;
 	[[nodiscard]] rpl::producer<QString> phonePairingSubmits() const;
+	[[nodiscard]] rpl::producer<> phonePairingCancelled() const;
 	[[nodiscard]] rpl::producer<> retryClicks() const;
 	[[nodiscard]] rpl::producer<> completed() const;
 
@@ -129,6 +130,7 @@ private:
 	Ui::Animations::Simple _linkHoverAnim;
 	rpl::event_stream<> _phoneLinkClicks;
 	rpl::event_stream<QString> _phonePairingSubmits;
+	rpl::event_stream<> _phonePairingCancelled;
 	rpl::event_stream<> _retryClicks;
 	rpl::event_stream<> _completed;
 

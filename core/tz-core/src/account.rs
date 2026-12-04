@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -193,6 +193,7 @@ pub enum LinkState {
     Qr(String),
     /// Not linked: the code to type on the phone ("Link with phone number").
     PairCode(String),
+    PairError(String),
     Connecting,
     Connected,
     Disconnected,
@@ -327,6 +328,7 @@ pub enum Command {
     /// Link with a phone number instead of the QR code (digits with the
     /// country code); Link(PairCode) follows, or an Error.
     PairWithCode { phone: String },
+    CancelPairCode,
     /// Add a sticker (a message's, or a favorite's: FAVORITE_STICKERS and
     /// its hash) to our favorites, or remove it; synced to the phone.
     FavoriteSticker { chat: String, id: String, favorite: bool },
@@ -523,6 +525,8 @@ enum Input {
     DrainDurable,
     HistoryReplayFinished,
     PhoneSyncFinished { generation: u64, ok: bool },
+    PairCodeDone { generation: u64, result: Result<String, whatsapp_rust::pair_code::PairError> },
+    LogoutFinished { confirmed: bool },
     StatusPublished { id: String, message: Box<wa::Message> },
     StatusRevoked { id: String },
     StatusMuteApplied { sender: String, muted: bool },
@@ -872,6 +876,14 @@ struct Worker {
     ack_deadlines: HashMap<String, Instant>,
     send_backoff: HashMap<String, (String, Instant)>,
     connection_epoch: u64,
+    terminal_link: Option<LinkState>,
+    link_restricted_until: Option<Instant>,
+    logout_requested: bool,
+    pair_generation: Arc<AtomicU64>,
+    pair_gate: Arc<tokio::sync::Mutex<()>>,
+    pair_in_flight: bool,
+    pair_code_visible: bool,
+    pair_blocked_until: Option<Instant>,
     reachout_restricted: bool,
     /// Message ids whose `send` call has not returned yet.
     in_flight: HashSet<String>,
@@ -1817,6 +1829,43 @@ mod text_preview_tests {
     }
 
     #[test]
+    fn stream_replacement_fences_network_results_and_preserves_local_data() -> Result<()> {
+        use whatsapp_rust::types::events::{Event as E, StreamReplaced};
+
+        let (_runtime, dir, mut worker, sink) = feedback_worker()?;
+        worker.connected = true;
+        worker.awaiting_ack.insert("pending".into(), "15550000002@s.whatsapp.net".into());
+        worker.command(Command::CancelPairCode)?;
+        let cancelled = worker.pair_generation.load(Ordering::Acquire) - 1;
+        worker.finish_pair_code(cancelled, Ok("old-code".into()));
+        worker.protocol_event(&E::StreamReplaced(StreamReplaced::builder().build()))?;
+        let epoch = worker.connection_epoch;
+        worker.hold_link(LinkState::LoggedOut);
+        assert_eq!(worker.connection_epoch, epoch);
+        assert!(!worker.connected);
+        assert!(worker.awaiting_ack.is_empty());
+        assert!(matches!(worker.terminal_link, Some(LinkState::Failed(_))));
+        assert!(!dir.path().join(WIPE_MARKER).exists());
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.iter().filter(|event| matches!(event, Event::Link(_))).count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_requires_confirmed_explicit_logout() -> Result<()> {
+        let (_runtime, dir, mut worker, _sink) = feedback_worker()?;
+        worker.finish_logout(true);
+        assert!(!dir.path().join(WIPE_MARKER).exists());
+        worker.logout_requested = true;
+        worker.finish_logout(false);
+        assert!(!dir.path().join(WIPE_MARKER).exists());
+        worker.logout_requested = true;
+        worker.finish_logout(true);
+        assert!(dir.path().join(WIPE_MARKER).is_file());
+        Ok(())
+    }
+
+    #[test]
     fn media_download_coalescing_cancellation_and_cleanup_protection() -> Result<()> {
         let (runtime, _dir, mut worker, sink) = feedback_worker()?;
         let task = runtime.spawn(std::future::pending::<()>());
@@ -1986,6 +2035,14 @@ impl Worker {
             ack_deadlines: HashMap::new(),
             send_backoff: HashMap::new(),
             connection_epoch: 0,
+            terminal_link: None,
+            link_restricted_until: None,
+            logout_requested: false,
+            pair_generation: Arc::new(AtomicU64::new(0)),
+            pair_gate: Arc::new(tokio::sync::Mutex::new(())),
+            pair_in_flight: false,
+            pair_code_visible: false,
+            pair_blocked_until: None,
             reachout_restricted: false,
             in_flight: HashSet::new(),
             attempts: HashMap::new(),
@@ -2114,7 +2171,12 @@ impl Worker {
                     }
                 }
                 Input::SendDone { chat, id, epoch, result } => self.send_done(chat, id, epoch, result),
+                Input::PairCodeDone { generation, result } => self.finish_pair_code(generation, result),
+                Input::LogoutFinished { confirmed } => self.finish_logout(confirmed),
                 Input::BotReady(Ok((client, bot))) => {
+                    if self.terminal_link.is_some() {
+                        client.set_auto_reconnect(false);
+                    }
                     self.client = Some(client);
                     self.bot = Some(bot);
                 }
@@ -3434,8 +3496,11 @@ impl Worker {
         };
         let tx = self.tx.clone();
         let me = self.me();
-        let wipe_marker = self.config.dirs.root.join(WIPE_MARKER);
         let epoch = self.connection_epoch;
+        if matches!(cmd, Command::Logout) {
+            if self.logout_requested { return; }
+            self.logout_requested = true;
+        }
         self.runtime.spawn(async move {
             let emit = |e: Event| {
                 let _ = tx.send(Input::Emit(e));
@@ -3526,12 +3591,9 @@ impl Worker {
                     }
                 }
                 Command::Logout => {
-                    // Wiped on the next start, once nothing has it open.
-                    if let Err(e) = std::fs::write(&wipe_marker, b"") {
-                        log::warn!("logout marker: {e}");
-                    }
                     let report = client.logout().await;
-                    log::info!("logged out: {:?}", report.deregistration);
+                    let confirmed = matches!(report.deregistration, whatsapp_rust::DeregistrationOutcome::Confirmed);
+                    let _ = tx.send(Input::LogoutFinished { confirmed });
                 }
                 _ => {}
             }
@@ -4200,17 +4262,102 @@ impl Worker {
 
     // ---- protocol events
 
+    fn link_lost(&mut self) {
+        self.connected = false;
+        self.connection_epoch = self.connection_epoch.wrapping_add(1);
+        self.in_flight.clear();
+        self.offline_drained = false;
+        self.app_state_failed = false;
+        self.report_sync();
+        self.cancel_phone_sync();
+        self.watched_presences.clear();
+        self.awaiting_ack.clear();
+        self.ack_deadlines.clear();
+        self.action_in_flight = None;
+        self.action_ack = None;
+        self.group_refresh.disconnect();
+        self.privacy_refresh.disconnect();
+        self.blocklist_refresh.disconnect();
+        log::info!("scoped sync cycle: requests={}, state writes={}, UI updates={}, peak group payload bytes~{}",
+            self.refresh_requests, self.refresh_writes, self.refresh_updates, self.refresh_peak_group_bytes);
+        self.refresh_requests = 0;
+        self.refresh_writes = 0;
+        self.refresh_updates = 0;
+        self.refresh_peak_group_bytes = 0;
+        for (chat, _) in std::mem::take(&mut self.presence) {
+            self.emit(Event::Presence { chat, online: false, last_seen: 0 });
+        }
+    }
+
+    fn hold_link(&mut self, state: LinkState) {
+        if self.terminal_link.is_some() { return; }
+        if let Some(client) = &self.client {
+            client.set_auto_reconnect(false);
+        }
+        self.reset_pair_flow();
+        self.link_lost();
+        self.terminal_link = Some(state.clone());
+        self.emit(Event::Link(state));
+    }
+
+    fn finish_logout(&mut self, confirmed: bool) {
+        if !std::mem::take(&mut self.logout_requested) { return; }
+        let result = stage_logout_cleanup(&self.config.dirs, confirmed);
+        let (ok, text) = match result {
+            Ok(true) => (true, String::new()),
+            Ok(false) => (false, "WhatsApp did not confirm logout. Your local data is still available. Restart to reconnect.".into()),
+            Err(_) => (false, "WhatsApp confirmed logout, but Whatagram could not schedule local cleanup.".into()),
+        };
+        self.emit(Event::SyncStatus { kind: "logout".into(), active: false, ok, text });
+    }
+
+    fn reset_pair_flow(&mut self) -> u64 {
+        self.pair_in_flight = false;
+        self.pair_code_visible = false;
+        self.pair_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+    }
+
+    fn finish_pair_code(&mut self, generation: u64, result: Result<String, whatsapp_rust::pair_code::PairError>) {
+        if generation != self.pair_generation.load(Ordering::Acquire) || !self.pair_in_flight { return; }
+        self.pair_in_flight = false;
+        match result {
+            Ok(code) => {
+                self.pair_code_visible = true;
+                self.emit(Event::Link(LinkState::PairCode(code)));
+            }
+            Err(error) => {
+                self.pair_blocked_until = error.backoff().and_then(|wait| Instant::now().checked_add(wait));
+                self.emit(Event::Link(LinkState::PairError("Could not get a pairing code. Check your number and try again.".into())));
+            }
+        }
+    }
+
     fn protocol_event(&mut self, event: &whatsapp_rust::types::events::Event) -> Result<()> {
-        use whatsapp_rust::types::events::Event as E;
+        use whatsapp_rust::types::events::{ConnectFailureReason as R, Event as E};
         match event {
-            E::PairingQrCode(qr) => self.emit(Event::Link(LinkState::Qr(qr.code.clone()))),
+            E::PairingQrCode(qr) if self.terminal_link.is_none() && !self.pair_in_flight && !self.pair_code_visible => {
+                self.emit(Event::Link(LinkState::Qr(qr.code.clone())));
+            }
             E::PairingQrCodesExhausted(_) => {
-                // WhatsApp stops issuing codes on this connection; reconnect for fresh ones.
-                if let Some(client) = self.client.clone() {
+                if self.terminal_link.is_none() && !self.pair_in_flight && !self.pair_code_visible
+                    && let Some(client) = self.client.clone()
+                {
                     self.runtime.spawn(async move { client.reconnect_immediately().await });
                 }
             }
-            E::PairSuccess(pair) => {
+            E::PairingCodeRefresh(refresh) if self.pair_code_visible => {
+                self.reset_pair_flow();
+                let text = if refresh.force_manual { "Request a new pairing code on this computer." }
+                    else { "The pairing code expired. Request a new one." };
+                self.emit(Event::Link(LinkState::PairError(text.into())));
+            }
+            E::PairingCodeError(error) if self.pair_code_visible => {
+                self.reset_pair_flow();
+                self.pair_blocked_until = error.backoff.and_then(|wait| Instant::now().checked_add(wait));
+                self.emit(Event::Link(LinkState::PairError("Pairing could not finish. Request a new code.".into())));
+            }
+            E::PairSuccess(pair) if self.terminal_link.is_none() => {
+                self.reset_pair_flow();
                 self.store.batch(|b| {
                     b.set_meta("me_pn", &pair.id.to_non_ad_string())?;
                     b.set_meta("me_lid", &pair.lid.to_non_ad_string())
@@ -4221,8 +4368,12 @@ impl Worker {
                 self.learn_pair(&lid, &pn)?;
                 self.emit(Event::Link(LinkState::Connecting));
             }
-            E::PairError(e) => self.emit(Event::Link(LinkState::Failed(format!("{e:?}")))),
-            E::Connected(_) => {
+            E::PairError(_) if self.terminal_link.is_none() => {
+                self.reset_pair_flow();
+                self.emit(Event::Link(LinkState::PairError("Pairing failed. Try linking again.".into())));
+            }
+            E::Connected(_) if self.terminal_link.is_none() => {
+                self.link_restricted_until = None;
                 self.connected = true;
                 self.remember_identity()?;
                 if let Some(audience) = self.client.as_ref().and_then(|c| c.status().audience()) {
@@ -4247,47 +4398,59 @@ impl Worker {
                 self.replay_sticker_sync();
                 self.prefetch_stickers();
             }
-            E::Disconnected(_) => {
-                self.connected = false;
-                self.connection_epoch = self.connection_epoch.wrapping_add(1);
-                self.in_flight.clear();
-                self.offline_drained = false;
-                self.app_state_failed = false;
-                self.report_sync();
-                self.cancel_phone_sync();
-                self.watched_presences.clear();
-                // Sends in flight will fail or never be acked; they stay in
-                // the outbox and go out again on the next connection.
-                self.awaiting_ack.clear();
-                self.ack_deadlines.clear();
-                self.action_in_flight = None;
-                self.action_ack = None;
-                self.group_refresh.disconnect();
-                self.privacy_refresh.disconnect();
-                self.blocklist_refresh.disconnect();
-                log::info!("scoped sync cycle: requests={}, state writes={}, UI updates={}, peak group payload bytes~{}",
-                    self.refresh_requests, self.refresh_writes, self.refresh_updates, self.refresh_peak_group_bytes);
-                self.refresh_requests = 0;
-                self.refresh_writes = 0;
-                self.refresh_updates = 0;
-                self.refresh_peak_group_bytes = 0;
-                for (chat, _) in std::mem::take(&mut self.presence) {
-                    self.emit(Event::Presence { chat, online: false, last_seen: 0 });
+            E::Disconnected(_) if self.terminal_link.is_none() => {
+                let was_pairing = self.pair_in_flight || self.pair_code_visible;
+                self.reset_pair_flow();
+                self.link_lost();
+                if !self.link_restricted_until.is_some_and(|until| until > Instant::now()) {
+                    self.emit(Event::Link(LinkState::Disconnected));
                 }
-                self.emit(Event::Link(LinkState::Disconnected));
+                if was_pairing {
+                    self.emit(Event::Link(LinkState::PairError("Connection lost. Request a new pairing code.".into())));
+                }
             }
-            E::LoggedOut(_) => {
-                self.connected = false;
-                self.offline_drained = false;
-                self.report_sync();
-                self.cancel_phone_sync();
-                self.emit(Event::Link(LinkState::LoggedOut));
+            E::LoggedOut(logout) => {
+                let state = if logout.reason == R::AccountLocked {
+                    LinkState::Failed("WhatsApp locked this account. Check the account on your phone.".into())
+                } else { LinkState::LoggedOut };
+                self.hold_link(state);
             }
-            E::StreamReplaced(_) => self.emit(Event::Link(LinkState::Failed(
-                "Another session with this device's keys connected".into(),
-            ))),
-            E::TemporaryBan(b) => self.emit(Event::Link(LinkState::Failed(format!("Temporarily banned: {b:?}")))),
-            E::ClientOutdated(_) => self.emit(Event::Link(LinkState::Failed("Client outdated".into()))),
+            E::StreamReplaced(_) => self.hold_link(LinkState::Failed(
+                "This linked session is in use elsewhere. Close the other session before restarting.".into(),
+            )),
+            E::TemporaryBan(ban) if self.terminal_link.is_none() => {
+                self.link_restricted_until = Instant::now().checked_add(ban.expire);
+                self.link_lost();
+                self.emit(Event::Link(LinkState::Failed(format!(
+                    "WhatsApp temporarily restricted this account for {} more seconds.", ban.expire.as_secs()
+                ))));
+            }
+            E::ClientOutdated(_) => self.hold_link(LinkState::Failed("Update Whatagram to reconnect.".into())),
+            E::ConnectFailure(failure) if self.terminal_link.is_none() => {
+                match failure.reason {
+                    R::AccountLocked => self.hold_link(LinkState::Failed("WhatsApp locked this account. Check the account on your phone.".into())),
+                    ref reason if reason.is_logged_out() => self.hold_link(LinkState::LoggedOut),
+                    R::ClientOutdated | R::BadUserAgent => self.hold_link(LinkState::Failed("Update Whatagram to reconnect.".into())),
+                    ref reason if reason.should_reconnect() => {
+                        self.link_lost();
+                        self.emit(Event::Link(LinkState::Disconnected));
+                    }
+                    _ => {
+                        self.link_lost();
+                        self.emit(Event::Link(LinkState::Failed("WhatsApp could not establish this connection.".into())));
+                    }
+                }
+            }
+            E::DeviceListUpdate(update) => {
+                if let Some(lid) = &update.lid_user {
+                    self.learn_pair(lid, &update.user)?;
+                }
+                if self.canonical(&update.user) == self.me() {
+                    self.privacy_refresh.request();
+                    self.blocklist_refresh.request();
+                    self.refresh_account_state();
+                }
+            }
             E::HistorySync(lazy) => {
                 if !self.store.history_captured(lazy.compressed_bytes())? {
                     self.project_history(lazy.compressed_bytes(), None)?;
@@ -5279,28 +5442,57 @@ impl Worker {
                 self.dispatch(chat, id, message);
             }
             Command::PairWithCode { phone } => {
-                let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
-                if digits.len() < 8 {
-                    return Err(anyhow!("Enter your number with its country code."));
+                if self.connected || self.terminal_link.is_some() || self.pair_in_flight {
+                    return Ok(());
                 }
-                let client = self.client.clone().ok_or_else(|| anyhow!("Still connecting, try again in a moment."))?;
+                let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+                if !(7..=15).contains(&digits.len()) || digits.starts_with('0') {
+                    self.emit(Event::Link(LinkState::PairError("Enter your number with its country code.".into())));
+                    return Ok(());
+                }
+                if self.pair_blocked_until.is_some_and(|until| until > Instant::now()) {
+                    self.emit(Event::Link(LinkState::PairError("Wait before requesting another pairing code.".into())));
+                    return Ok(());
+                }
+                let Some(client) = self.client.clone() else {
+                    self.emit(Event::Link(LinkState::PairError("Still connecting. Try again in a moment.".into())));
+                    return Ok(());
+                };
+                let generation = self.reset_pair_flow();
+                self.pair_in_flight = true;
                 let tx = self.tx.clone();
+                let current = self.pair_generation.clone();
+                let gate = self.pair_gate.clone();
                 self.runtime.spawn(async move {
-                    // A new code replaces one asked for earlier.
-                    let _ = client.cancel_pair_code().await;
+                    {
+                        let _cancel = gate.lock().await;
+                        if current.load(Ordering::Acquire) != generation { return; }
+                        client.cancel_pair_code().await;
+                    }
+                    if current.load(Ordering::Acquire) != generation { return; }
                     let options = whatsapp_rust::pair_code::PairCodeOptions {
                         phone_number: digits,
                         ..Default::default()
                     };
-                    let event = match client.pair_with_code(options).await {
-                        Ok(code) => Event::Link(LinkState::PairCode(code)),
-                        Err(e) => {
-                            log::warn!("pair code failed: {e}");
-                            Event::Error(format!("Could not get a code: {e}"))
-                        }
-                    };
-                    let _ = tx.send(Input::Emit(event));
+                    let result = client.pair_with_code(options).await;
+                    let _ = tx.send(Input::PairCodeDone { generation, result });
                 });
+            }
+            Command::CancelPairCode => {
+                let restart_qr = self.pair_in_flight || self.pair_code_visible;
+                let generation = self.reset_pair_flow();
+                if self.terminal_link.is_none() && !self.connected && let Some(client) = self.client.clone() {
+                    let current = self.pair_generation.clone();
+                    let gate = self.pair_gate.clone();
+                    self.runtime.spawn(async move {
+                        let _cancel = gate.lock().await;
+                        if current.load(Ordering::Acquire) != generation { return; }
+                        client.cancel_pair_code().await;
+                        if restart_qr && current.load(Ordering::Acquire) == generation {
+                            client.reconnect_immediately().await;
+                        }
+                    });
+                }
             }
             Command::FavoriteSticker { chat, id, favorite } => {
                 use whatsapp_rust::waproto::buffa::Message as _;
@@ -7365,6 +7557,13 @@ fn spawn_integrity_check(archive: PathBuf, key: StoreKey) {
 /// Directory layout: `<base>/accounts/<id>/`.
 /// In an account's folder after logout: wipe the folder on the next start.
 pub const WIPE_MARKER: &str = "logged-out";
+
+fn stage_logout_cleanup(dirs: &AccountDirs, confirmed: bool) -> Result<bool> {
+    if !confirmed { return Ok(false); }
+    std::fs::OpenOptions::new().write(true).create_new(true)
+        .open(dirs.root.join(WIPE_MARKER))?.sync_all()?;
+    Ok(true)
+}
 
 /// Removes an account's data if it logged out. Call before opening it.
 pub fn wipe_if_logged_out(dirs: &AccountDirs, account: u32) -> Result<bool> {

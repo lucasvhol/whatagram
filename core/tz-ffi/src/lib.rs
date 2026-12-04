@@ -507,6 +507,7 @@ mod ffi {
         fn send_contact(self: &Core, chat: &str, jid: &str, name: &str);
         /// Link with a phone number: the code comes as Link "pair_code".
         fn pair_with_code(self: &Core, phone: &str);
+        fn cancel_pair_code(self: &Core);
         /// Share a place.
         fn send_location(self: &Core, chat: &str, latitude: f64, longitude: f64, name: &str, address: &str);
         /// The options a business list button offers, each
@@ -737,6 +738,7 @@ impl account::EventSink for Shared {
                     LinkState::Starting => ("starting", String::new()),
                     LinkState::Qr(code) => ("qr", code),
                     LinkState::PairCode(code) => ("pair_code", code),
+                    LinkState::PairError(error) => ("pair_error", error),
                     LinkState::Connecting => ("connecting", String::new()),
                     LinkState::Connected => ("connected", String::new()),
                     LinkState::Disconnected => ("disconnected", String::new()),
@@ -1665,6 +1667,10 @@ impl Core {
 
     fn pair_with_code(&self, phone: &str) {
         self.command(Command::PairWithCode { phone: phone.to_owned() });
+    }
+
+    fn cancel_pair_code(&self) {
+        self.command(Command::CancelPairCode);
     }
 
     fn send_contact(&self, chat: &str, jid: &str, name: &str) {

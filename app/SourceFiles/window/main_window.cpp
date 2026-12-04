@@ -48,6 +48,7 @@
 
 #include <QtCore/QSettings>
 #include <QtGui/QPainterPath>
+#include <QtCore/QDebug>
 #include <QtCore/QProcess>
 
 #include <QtGui/QCloseEvent>
@@ -545,7 +546,16 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_feedback.reportMediaDownloadFailed(failed.chat, failed.id, failed.permanent);
 	}, lifetime());
 	_core->syncStatus() | rpl::on_next([=](const Bridge::SyncStatus &status) {
-		if (status.kind == u"phone_sync"_q) {
+		if (status.kind == u"logout"_q) {
+			if (!status.ok) {
+				_feedback.reportError(status.text);
+			} else {
+				// Through quit(): with the tray on, a bare QCoreApplication::quit()
+				// can be refused, and pending sends still get their drain.
+				_restartAfterQuit = true;
+				quit();
+			}
+		} else if (status.kind == u"phone_sync"_q) {
 			_feedback.setPhoneSyncState(status.active, status.ok, status.text);
 		} else if (status.kind == u"message_recovery"_q) {
 			const auto progress = status.ok ? 100 : std::min(_syncProgress, 99);
@@ -615,6 +625,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_intro->phonePairingSubmits() | rpl::on_next([=](QString phone) {
 		_core->pairWithCode(phone);
 	}, lifetime());
+	_intro->phonePairingCancelled() | rpl::on_next([=] {
+		_core->cancelPairCode();
+	}, lifetime());
 	_core->linkUpdates() | rpl::on_next([=](Bridge::LinkUpdate update) {
 		using Bridge::Link;
 		switch (update.state) {
@@ -629,6 +642,12 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			showIntro();
 			_intro->setStage(Intro::Stage::Auth);
 			_intro->setPairCode(update.payload);
+			break;
+		case Link::PairError:
+			if (_intro->phoneEntryShown() || _intro->pairCodeShown()) {
+				_intro->showPhoneEntryMode();
+			}
+			_intro->setAuthError(update.payload);
 			break;
 		case Link::Connecting:
 			_feedback.setConnectionState(ConnectionKind::Connecting);
@@ -668,9 +687,11 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		case Link::LoggedOut:
 			_feedback.setConnectionState(ConnectionKind::LoggedOut);
 			_history->connectionLost();
-			_intro->setStage(Intro::Stage::Auth);
-			_intro->setAuthError(u"This device was logged out. Restart to link again."_q);
-			showIntro();
+			if (!Intro::OnboardingCompleted()) {
+				_intro->setStage(Intro::Stage::Auth);
+				_intro->setAuthError(u"This linked session was signed out."_q);
+				showIntro();
+			}
 			break;
 		case Link::Failed:
 			_feedback.setConnectionState(ConnectionKind::Failed, update.payload);
@@ -798,10 +819,6 @@ void MainWindow::showSettings() {
 						u"Logging out\u2026"_q,
 						FeedbackCategory::Connection,
 						FeedbackSeverity::RoutineInfo);
-					QTimer::singleShot(2500, qApp, [] {
-						QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q });
-						QCoreApplication::quit();
-					});
 				});
 		},
 	});
@@ -1015,6 +1032,10 @@ void MainWindow::finishQuit() {
 	_quitComplete = true;
 	_quitPoll.stop();
 	_shell->close();
+	if (_restartAfterQuit
+		&& !QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q })) {
+		qWarning() << "logout: could not restart Whatagram";
+	}
 	QCoreApplication::quit();
 }
 

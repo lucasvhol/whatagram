@@ -23,9 +23,6 @@
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
-#include <QtCore/QCoreApplication>
-#include <QtCore/QProcess>
-#include <QtCore/QTimer>
 #include <QtGui/QShortcut>
 #include <QtGui/QTextDocument>
 #include <QtGui/QtEvents>
@@ -74,10 +71,6 @@ void ConfirmLogout(QWidget *parent, not_null<Bridge::Core*> core) {
 		[=] {
 			core->logout();
 			ShowFeedbackToast(parent, u"Logging out…"_q, FeedbackCategory::Connection);
-			QTimer::singleShot(2500, qApp, [] {
-				QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q });
-				QCoreApplication::quit();
-			});
 		});
 }
 
