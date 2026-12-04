@@ -181,7 +181,9 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 33;
+const SCHEMA_VERSION: i64 = 34;
+const INBOX_MAX_ATTEMPTS: i64 = 6;
+const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
 pub mod app_state_flag {
     pub const PIN: i64 = 1 << 0;
@@ -224,7 +226,14 @@ CREATE TABLE IF NOT EXISTS sync_inbox (
     kind INTEGER NOT NULL, chat TEXT NOT NULL, sender TEXT NOT NULL, id TEXT NOT NULL,
     digest BLOB NOT NULL, payload BLOB NOT NULL, inserted INTEGER NOT NULL DEFAULT (unixepoch()),
     retry_after INTEGER NOT NULL DEFAULT 0, applied INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    dead INTEGER NOT NULL DEFAULT 0,       -- a history notification that never replayed: kept, not retried
     UNIQUE(kind, chat, sender, id)
+);
+-- Media the phone no longer has: not asked for again automatically.
+CREATE TABLE IF NOT EXISTS media_unavailable (
+    chat TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS sync_inbox_kind ON sync_inbox(kind, seq);
 CREATE TABLE IF NOT EXISTS sync_history_done (
@@ -695,6 +704,8 @@ pub struct MessageRow {
     /// Deleted for everyone by its sender, kept here (zapfastX).
     pub deleted: bool,
     pub revoked_by: Option<String>,
+    /// The phone no longer has the file: not downloaded automatically.
+    pub media_unavailable: bool,
     pub status_text_style: (u32, u32, i32),
     /// Locations and contacts: what the card shows.
     pub card: Option<content::Card>,
@@ -831,7 +842,7 @@ impl Store {
     pub(crate) fn inbox_next(&self, notification: bool) -> Result<Option<crate::inbox::Record>> {
         Ok(self.conn.query_row(
             "SELECT seq, kind, chat, sender, id, payload, applied FROM sync_inbox
-             WHERE (kind = 2) = ?1 AND retry_after <= unixepoch()
+             WHERE (kind = 2) = ?1 AND dead = 0 AND retry_after <= unixepoch()
              ORDER BY seq LIMIT 1", [notification], |r| Ok(crate::inbox::Record {
                  seq: r.get(0)?, kind: r.get(1)?,
                  key: whatsapp_rust::HistorySyncKey::new(r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?),
@@ -842,7 +853,7 @@ impl Store {
     }
 
     pub(crate) fn inbox_pending(&self) -> Result<bool> {
-        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_inbox)", [], |r| r.get(0))?)
+        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_inbox WHERE dead = 0)", [], |r| r.get(0))?)
     }
 
     /// Of `names`, the cache files a live message still uses: a cache file is
@@ -1160,10 +1171,25 @@ impl Store {
                 && !conn.prepare("SELECT 1 FROM pragma_table_info('deleted') WHERE name = 'expired'")?.exists([])? {
                 conn.execute_batch("ALTER TABLE deleted ADD COLUMN expired INTEGER NOT NULL DEFAULT 0;")?;
             }
+            if version > 0 && version < 34 {
+                for (field, sql) in [
+                    ("attempts", "ALTER TABLE sync_inbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;"),
+                    ("dead", "ALTER TABLE sync_inbox ADD COLUMN dead INTEGER NOT NULL DEFAULT 0;"),
+                ] {
+                    if !conn.prepare("SELECT 1 FROM pragma_table_info('sync_inbox') WHERE name = ?1")?.exists([field])? {
+                        conn.execute_batch(sql)?;
+                    }
+                }
+                // Favorites given up on before their keys were read correctly
+                // get another try.
+                conn.execute_batch("DELETE FROM unavailable_stickers;
+                                    DELETE FROM meta WHERE key = 'favorite_stickers_replayed';")?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
             // messages outside the synced history) are not kept forever.
             conn.execute("DELETE FROM pending_ops WHERE created < ?1", [now_secs() - PENDING_OP_TTL_SECS])?;
+            conn.execute("DELETE FROM sync_inbox WHERE dead = 1 AND inserted < ?1", [now_secs() - 7 * 86_400])?;
             conn.execute("DELETE FROM deferred_own_reads WHERE observed < ?1", [now_secs() - PENDING_OP_TTL_SECS])?;
             Ok(())
         })();
@@ -1384,8 +1410,13 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, from_me, ts FROM messages WHERE chat = ?1 ORDER BY ts ASC, seq ASC LIMIT 1",
-                [chat],
+                // The phone looks the anchor up by its key: skip rows only we
+                // have (unsent sends, edit stubs, call entries).
+                "SELECT id, from_me, ts FROM messages
+                 WHERE chat = ?1 AND stub = 0 AND kind != ?2
+                   AND NOT (from_me = 1 AND status IN (?3, ?4))
+                 ORDER BY ts ASC, seq ASC LIMIT 1",
+                params![chat, content::kind::CALL, status::PENDING, status::FAILED],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?)
@@ -1615,8 +1646,21 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// Tries a record again later, waiting longer each time (1 min, doubling,
+    /// at most an hour). A history notification the phone still can't replay
+    /// after 6 tries and a day is set aside, so "recovery complete" can be
+    /// reached; it stays for a week for diagnostics.
     pub(crate) fn defer_inbox(&self, seq: i64) -> Result<()> {
-        self.tx.execute("UPDATE sync_inbox SET retry_after = unixepoch() + 60 WHERE seq = ?1", [seq])?;
+        self.tx.execute(
+            "UPDATE sync_inbox SET attempts = attempts + 1,
+                retry_after = unixepoch() + min(60 << min(attempts, 6), 3600),
+                dead = (kind = 2 AND attempts + 1 >= ?2 AND inserted <= unixepoch() - ?3)
+             WHERE seq = ?1",
+            params![seq, INBOX_MAX_ATTEMPTS, INBOX_GIVE_UP_SECS],
+        )?;
+        if self.tx.query_row("SELECT dead FROM sync_inbox WHERE seq = ?1", [seq], |r| r.get::<_, bool>(0)).optional()? == Some(true) {
+            log::warn!("a history notification could not be replayed after {INBOX_MAX_ATTEMPTS} tries; set aside");
+        }
         Ok(())
     }
 
@@ -1630,6 +1674,11 @@ impl Batch<'_> {
                          SELECT chat, sender, id, digest FROM sync_inbox WHERE kind = 1 AND seq = ?1", [seq])?;
         self.tx.execute("DELETE FROM sync_inbox WHERE kind = 1 AND seq = ?1", [seq])?;
         self.tx.execute("DELETE FROM sync_history_done WHERE inserted < unixepoch() - 604800", [])?;
+        Ok(())
+    }
+
+    pub fn delete_meta(&self, key: &str) -> Result<()> {
+        self.tx.prepare_cached("DELETE FROM meta WHERE key = ?1")?.execute([key])?;
         Ok(())
     }
 
@@ -2419,6 +2468,18 @@ impl Batch<'_> {
         if failed { self.delete_for_me(chat, id) } else { Ok(false) }
     }
 
+    /// Media the phone no longer has (`gone`), or that downloaded after all.
+    pub fn set_media_unavailable(&self, chat: &str, id: &str, gone: bool) -> Result<()> {
+        if gone {
+            self.tx.prepare_cached("INSERT OR IGNORE INTO media_unavailable (chat, id) VALUES (?1, ?2)")?
+                .execute(params![chat, id])?;
+        } else {
+            self.tx.prepare_cached("DELETE FROM media_unavailable WHERE chat = ?1 AND id = ?2")?
+                .execute(params![chat, id])?;
+        }
+        Ok(())
+    }
+
     /// A disappearing message: deleted locally after `expires_at`.
     pub fn set_expiry(&self, chat: &str, id: &str, expires_at: i64) -> Result<()> {
         self.tx
@@ -2475,6 +2536,7 @@ impl Batch<'_> {
         self.tx.prepare_cached("DELETE FROM shared_media_index WHERE chat = ?1 AND msg_id = ?2")?.execute(params![chat, id])?;
         self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1 AND target = ?2")?.execute(params![chat, id])?;
         self.tx.prepare_cached("DELETE FROM reactions WHERE chat = ?1 AND msg_id = ?2")?.execute(params![chat, id])?;
+        self.tx.prepare_cached("DELETE FROM media_unavailable WHERE chat = ?1 AND id = ?2")?.execute(params![chat, id])?;
         // Its earlier versions go with it (not shown once the row is gone).
         self.tx.prepare_cached("DELETE FROM edit_history WHERE chat = ?1 AND id = ?2")?.execute(params![chat, id])?;
         let n = self
@@ -3057,7 +3119,7 @@ const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_na
      coalesce(q.kind, m.reply_kind), CASE WHEN q.expires_at <= unixepoch() OR q.kind = 12 THEN NULL \
                                         WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
      CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2, \
-     CASE WHEN m.revoked = 2 THEN coalesce(rv.full_name, rv.first_name, rv.push_name, m.revoked_by) END, m.expires_at";
+     CASE WHEN m.revoked = 2 THEN coalesce(rv.full_name, rv.first_name, rv.push_name, m.revoked_by) END, m.expires_at,      EXISTS(SELECT 1 FROM media_unavailable mu WHERE mu.chat = m.chat AND mu.id = m.id)";
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -3133,6 +3195,7 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         starred: r.get(21)?,
         deleted: r.get(22)?,
         revoked_by: r.get(23)?,
+        media_unavailable: r.get(25)?,
         status_text_style: if r.get::<_, String>(1)? == STATUS_CHAT && r.get::<_, i64>(7)? == content::kind::TEXT {
             r.get::<_, Option<Vec<u8>>>(18)?.as_deref().map(content::status_text_style).unwrap_or_default()
         } else {
@@ -5189,6 +5252,60 @@ mod tests {
         );
         drop(reader);
         drop(store);
+    }
+
+    #[test]
+    fn older_history_anchor_skips_rows_only_we_have() {
+        let (_d, _path, mut store) = open_tmp(27);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&NewMessage { from_me: true, status: status::PENDING, ..msg("c", "unsent", 1, "a") })?;
+                b.upsert_message(&NewMessage { kind: content::kind::CALL, ..msg("c", "call", 2, "") })?;
+                b.upsert_message(&msg("c", "real", 3, "b"))?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.oldest_message("c").unwrap().map(|(id, _, ts)| (id, ts)), Some(("real".to_owned(), 3)));
+    }
+
+    #[test]
+    fn unavailable_media_round_trips_and_inbox_dead_letters_notifications() {
+        let (_d, path, mut store) = open_tmp(26);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&msg("c", "m", 1, "x"))?;
+                b.set_media_unavailable("c", "m", true)?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(row(&path, 26, "c", "m").media_unavailable);
+        store.batch(|b| b.set_media_unavailable("c", "m", false)).unwrap();
+        assert!(!row(&path, 26, "c", "m").media_unavailable);
+
+        // A history notification (kind 2) a day old that keeps failing is set
+        // aside after the 6th try; a message record (kind 0) never is.
+        store.conn.execute_batch(
+            "INSERT INTO sync_inbox (kind, chat, sender, id, digest, payload, inserted)
+               VALUES (2, 'c', 's', 'n1', x'00', x'00', unixepoch() - 90000),
+                      (0, 'c', 's', 'm1', x'01', x'00', unixepoch() - 90000);",
+        ).unwrap();
+        let seqs: Vec<i64> = store.conn.prepare("SELECT seq FROM sync_inbox ORDER BY kind DESC").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        for _ in 0..INBOX_MAX_ATTEMPTS {
+            store.batch(|b| { b.defer_inbox(seqs[0])?; b.defer_inbox(seqs[1]) }).unwrap();
+        }
+        let dead: Vec<(i64, i64)> = store.conn.prepare("SELECT kind, dead FROM sync_inbox ORDER BY kind").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(dead, vec![(0, 0), (2, 1)]);
+        let retry_wait: i64 = store.conn.query_row(
+            "SELECT retry_after - unixepoch() FROM sync_inbox WHERE kind = 0", [], |r| r.get(0)).unwrap();
+        assert!((1800..=3600).contains(&retry_wait), "backoff grows, capped at an hour: {retry_wait}");
+        // Only the live record keeps recovery pending.
+        assert!(store.inbox_pending().unwrap());
+        store.batch(|b| b.finish_inbound(seqs[1])).unwrap();
+        assert!(!store.inbox_pending().unwrap());
     }
 
     #[test]

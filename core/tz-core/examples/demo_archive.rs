@@ -254,6 +254,25 @@ print(bernoulli(n))```"),
             let mut photo = wa::Message::default();
             photo.image_message = image.into();
             let photo_raw = photo.encode_to_vec();
+            // A wide panorama with fine stripes: shows whether the cropped
+            // preview is decoded sharp or blown up from a smaller copy.
+            let pano_raw = {
+                let full = bmp(3000, 600, |x, y| {
+                    let stripe = ((x / 3) + (y / 3)) % 2 == 0;
+                    if stripe { [240, 240, 240] } else { [30, 60, 120] }
+                });
+                let hash = sha2::Sha256::digest(&full).to_vec();
+                let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+                cache.put(&name, &full)?;
+                let mut image = wa::message::ImageMessage::default();
+                image.width = Some(3000);
+                image.height = Some(600);
+                image.file_sha256 = Some(hash);
+                image.jpeg_thumbnail = Some(bmp(50, 10, |_, _| [128, 128, 160]));
+                let mut m = wa::Message::default();
+                m.image_message = image.into();
+                m.encode_to_vec()
+            };
 
             let mut video = wa::message::VideoMessage::default();
             video.width = Some(720);
@@ -345,6 +364,7 @@ print(bernoulli(n))```"),
             b.set_favorite_sticker(&sticker_name, &sticker_raw, now)?;
             for (id, sender, from_me, ago, k, text, raw) in [
                 ("GH_PHOTO", grace, false, 4600, kind::IMAGE, Some("Sunset over the harbor"), &photo_raw),
+                ("GH_PANO", grace, false, 4590, kind::IMAGE, None, &pano_raw),
                 ("GH_VIDEO", me, true, 4560, kind::VIDEO, None, &clip_raw),
                 ("GH_DOC", grace, false, 4570, kind::DOCUMENT, Some("COBOL-specification.pdf"), &doc_raw),
                 ("GH_VOICE", grace, false, 4700, kind::VOICE, None, &voice_raw),

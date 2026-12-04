@@ -49,6 +49,9 @@ pub struct MediaMeta {
     pub thumbnail: Vec<u8>,
     /// Voice notes: loudness bars (0..100, usually 64) sent with the note.
     pub waveform: Vec<u8>,
+    /// Photos and videos: cache name of WhatsApp's separate, sharper
+    /// thumbnail on the media server (empty when the message has none).
+    pub server_thumb: String,
 }
 
 /// The downloadable part of a message, if any.
@@ -165,6 +168,53 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+fn server_thumb_name(
+    path: &Option<String>,
+    media_key: &Option<Vec<u8>>,
+    sha256: &Option<Vec<u8>>,
+    enc_sha256: &Option<Vec<u8>>,
+) -> String {
+    let complete = path.as_deref().is_some_and(|p| !p.is_empty())
+        && media_key.as_ref().is_some_and(|k| k.len() == 32)
+        && enc_sha256.as_ref().is_some_and(|h| h.len() == 32);
+    match sha256 {
+        Some(hash) if complete && hash.len() == 32 => hex(hash),
+        _ => String::new(),
+    }
+}
+
+/// How to fetch a photo's or video's server thumbnail: encrypted with the
+/// message's media key like the full file, under its own path and hashes.
+/// Returns the parameters and the cache name to keep it under.
+pub fn thumbnail_params(message: &wa::Message) -> Option<(whatsapp_rust::download::DownloadParams, String)> {
+    use whatsapp_rust::download::{DownloadParams, MediaType};
+    use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
+    if crate::privacy::phone_only(message) {
+        return None;
+    }
+    let m = message.get_base_message();
+    let (path, key, sha, enc, kind) = if let Some(x) = m.image_message.as_option() {
+        (&x.thumbnail_direct_path, &x.media_key, &x.thumbnail_sha256, &x.thumbnail_enc_sha256, MediaType::Image)
+    } else if let Some(x) = m.video_message.as_option().or(m.ptv_message.as_option()) {
+        (&x.thumbnail_direct_path, &x.media_key, &x.thumbnail_sha256, &x.thumbnail_enc_sha256, MediaType::Video)
+    } else {
+        return None;
+    };
+    let name = server_thumb_name(path, key, sha, enc);
+    if name.is_empty() {
+        return None;
+    }
+    let params = DownloadParams::encrypted(
+        path.clone()?,
+        key.as_deref()?,
+        sha.as_deref()?,
+        enc.as_deref()?,
+        0, // unknown; only a buffer hint
+        kind,
+    ).ok()?;
+    Some((params, name))
+}
+
 fn cache_name(file_sha256: Option<&[u8]>, chat: &str, id: &str) -> String {
     match file_sha256 {
         Some(hash) if !hash.is_empty() => hex(hash),
@@ -195,6 +245,7 @@ pub(crate) fn meta_for_message(message: &wa::Message, chat: &str, id: &str) -> O
             size: x.file_length.unwrap_or(0),
             mime: x.mimetype.clone().unwrap_or_default(),
             thumbnail: x.jpeg_thumbnail.clone().unwrap_or_default(),
+            server_thumb: server_thumb_name(&x.thumbnail_direct_path, &x.media_key, &x.thumbnail_sha256, &x.thumbnail_enc_sha256),
             ..Default::default()
         });
     }
@@ -209,6 +260,7 @@ pub(crate) fn meta_for_message(message: &wa::Message, chat: &str, id: &str) -> O
             mime: x.mimetype.clone().unwrap_or_default(),
             gif: m.video_message.as_option().is_some_and(|v| v.gif_playback.unwrap_or(false)),
             thumbnail: x.jpeg_thumbnail.clone().unwrap_or_default(),
+            server_thumb: server_thumb_name(&x.thumbnail_direct_path, &x.media_key, &x.thumbnail_sha256, &x.thumbnail_enc_sha256),
             ..Default::default()
         });
     }

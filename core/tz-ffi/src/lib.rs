@@ -151,6 +151,10 @@ mod ffi {
         /// The file is in the local cache (media_bytes / open_media work).
         media_cached: bool,
         media_gif: bool,
+        /// The phone no longer has the file: don't fetch it by itself.
+        media_unavailable: bool,
+        /// A sharper server thumbnail exists and is not fetched yet.
+        media_thumb_wanted: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -541,6 +545,9 @@ mod ffi {
         fn send_sticker(self: &Core, chat: &str, from_chat: &str, from_id: &str, reply_to: &str);
         /// Fetch a message's media; MessagesChanged follows when cached.
         fn download_media(self: &Core, chat: &str, id: &str);
+        /// A photo's or video's sharper server thumbnail; MessagesChanged
+        /// follows and media_thumbnail then carries it.
+        fn download_thumb(self: &Core, chat: &str, id: &str);
         fn prefetch_media(self: &Core, chat: &str, ids: Vec<String>);
         /// The cached media, decrypted in memory (empty if not cached).
         fn media_bytes(self: &Core, chat: &str, id: &str) -> Result<Vec<u8>>;
@@ -974,6 +981,13 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         media.file_name = m.text.clone().unwrap_or_default();
     }
     let has_media = m.media.is_some();
+    // WhatsApp's server thumbnail, once fetched, stands in for the tiny
+    // embedded one.
+    let thumb_cached = !media.server_thumb.is_empty() && cache.is_some_and(|c| c.contains(&media.server_thumb));
+    if thumb_cached && let Some(bytes) = cache.and_then(|c| c.get(&media.server_thumb).ok().flatten()) {
+        media.thumbnail = bytes;
+    }
+    let thumb_wanted = !media.server_thumb.is_empty() && !thumb_cached && m.expires_at.is_none();
     MessageDto {
         seq: m.seq,
         id: m.id,
@@ -1039,6 +1053,8 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         card_thumbnail: m.card.as_ref().map(|c| c.thumbnail.clone()).unwrap_or_default(),
         media_cached: has_media && cache.is_some_and(|c| c.contains(&media.cache_name)),
         media_gif: media.gif,
+        media_unavailable: m.media_unavailable,
+        media_thumb_wanted: thumb_wanted,
         sound: m.sound.is_some(),
         sound_cached: m.sound.as_ref().is_some_and(|sound| cache.is_some_and(|c| c.contains(&sound.cache_name))),
     }
@@ -1912,6 +1928,10 @@ impl Core {
             from_id: from_id.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
         });
+    }
+
+    fn download_thumb(&self, chat: &str, id: &str) {
+        self.command(Command::DownloadThumb { chat: chat.to_owned(), id: id.to_owned() });
     }
 
     fn download_media(&self, chat: &str, id: &str) {

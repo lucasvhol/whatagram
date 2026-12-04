@@ -9,7 +9,7 @@
 //! store, so its view is always derived from one source of truth.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -390,6 +390,8 @@ pub enum Command {
     FetchPicture { jid: String },
     /// Fetch a message's media into the encrypted cache.
     Download { chat: String, id: String },
+    /// A photo's or video's sharper server thumbnail (MessagesChanged follows).
+    DownloadThumb { chat: String, id: String },
     /// Send a photo (`kind::IMAGE`, already compressed by the UI) or a file
     /// (`kind::DOCUMENT`). Shown at once from the cache, uploaded, then sent.
     SendMedia(Box<OutgoingMedia>),
@@ -524,7 +526,9 @@ pub struct AccountConfig {
 enum Input {
     DrainDurable,
     HistoryReplayFinished,
-    PhoneSyncFinished { generation: u64, ok: bool },
+    /// The one-time favorite-sticker resync failed: try it on the next connect.
+    StickerReplayFailed,
+    PhoneSyncFinished { generation: u64, ok: bool, synced: Vec<String> },
     PairCodeDone { generation: u64, result: Result<String, whatsapp_rust::pair_code::PairError> },
     LogoutFinished { confirmed: bool },
     StatusPublished { id: String, message: Box<wa::Message> },
@@ -586,6 +590,7 @@ enum Input {
     DownloadProgress { name: String, done: i64, total: i64 },
     /// A media download finished (or failed).
     Downloaded { name: String, error: Option<String> },
+    ThumbDownloaded { chat: String, id: String, name: String, error: Option<String> },
     /// An event produced off the worker thread, emitted in order.
     Emit(Event),
     /// Time to delete disappearing messages whose time is up.
@@ -619,6 +624,12 @@ fn sticker_hash_hex(filehash: &str) -> Option<String> {
     (!bytes.is_empty()).then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The archive keeps message times in seconds; the on-demand history request
+/// wants the anchor's in milliseconds (seconds made it ask for 1970).
+fn history_anchor_ms(ts_secs: i64) -> i64 {
+    ts_secs.saturating_mul(1000)
+}
+
 /// A 32-byte key or hash from a synced sticker action. Phones have sent it
 /// raw, as base64 text or empty; anything that isn't 32 bytes once decoded is
 /// dropped (the download then fails cleanly as "missing" instead of being
@@ -639,6 +650,17 @@ fn sticker_key32(value: Option<Vec<u8>>) -> Option<Vec<u8>> {
     .into_iter()
     .flatten()
     .find(|decoded| decoded.len() == 32)
+}
+
+const FAVORITE_STICKERS_REPLAYED: &str = "favorite_stickers_replayed";
+
+/// A synced favorite sticker may come with only its full `url`; the download
+/// needs the path on WhatsApp's media host (other hosts are refused).
+fn sticker_direct_path(direct_path: Option<String>, url: Option<&str>) -> Option<String> {
+    direct_path.filter(|path| !path.is_empty()).or_else(|| {
+        let rest = url?.strip_prefix("https://mmg.whatsapp.net")?;
+        rest.starts_with('/').then(|| rest.to_owned())
+    })
 }
 
 fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
@@ -886,7 +908,9 @@ struct Worker {
     inbox_wake: Arc<AtomicBool>,
     replaying_history: bool,
     offline_drained: bool,
-    app_state_failed: bool,
+    /// App-state collections whose last sync failed (fatal or retryable);
+    /// cleared as they resync, so the status can say recovery is complete.
+    app_state_failures: std::collections::BTreeSet<String>,
     sync_report: Option<(bool, bool)>,
     expiry_alarm: Option<(i64, tokio::task::AbortHandle)>,
     /// LID user → PN user.
@@ -931,6 +955,12 @@ struct Worker {
     /// Downloads started in the background (sticker prefetch): their
     /// failures are not shown.
     quiet_downloads: HashSet<String>,
+    /// Server thumbnails: waiting, in flight (by cache name), and those that
+    /// failed this run (the embedded thumbnail stays), with ok/failed counts.
+    thumb_queue: VecDeque<(String, String)>,
+    thumbs_active: HashSet<String>,
+    thumbs_failed: HashSet<String>,
+    thumb_counts: (u32, u32),
     /// Last known presence per chat: (online, last seen). The server sends
     /// it once per subscription, so reopening a chat replays it from here.
     presence: HashMap<String, (bool, i64)>,
@@ -1277,8 +1307,23 @@ struct QueuedDownload {
     priority: bool,
 }
 
+/// Worth another try after a pause: only network and host trouble. A
+/// rejected reference goes to the phone instead; bad metadata, size policy
+/// or a local write failure won't change by retrying.
 fn is_transient_download_error(err: &whatsapp_rust::download::ClientDownloadError) -> bool {
-    !matches!(err, whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_))
+    use whatsapp_rust::download::ClientDownloadError as E;
+    matches!(err, E::HostsUnreachable(_) | E::NoHosts | E::NoHostsAfterRefresh(_))
+}
+
+/// What a phone re-upload answer means for this download.
+fn reupload_outcome(result: whatsapp_rust::features::MediaRetryResult) -> Result<String> {
+    use whatsapp_rust::features::MediaRetryResult as R;
+    match result {
+        R::Success { direct_path } => Ok(direct_path),
+        // The only answer that is final: matched as permanent by "no longer has".
+        R::NotFound => bail!("the phone no longer has this file (NotFound)"),
+        R::GeneralError | R::DecryptionError => bail!("the phone could not re-upload this file ({result:?}); try again later"),
+    }
 }
 
 /// Throttled progress reports for one transfer (at most every 100 ms).
@@ -1599,6 +1644,32 @@ mod sticker_key_tests {
         assert_eq!(sticker_key32(Some(vec![1; 16])), None);
         assert_eq!(sticker_key32(None), None);
     }
+
+    #[test]
+    fn favorite_sticker_direct_path_comes_from_the_media_host_url() {
+        let url = "https://mmg.whatsapp.net/v/t62.15575-24/123_456.enc?ccb=11-4&oh=x";
+        assert_eq!(sticker_direct_path(None, Some(url)).as_deref(), Some("/v/t62.15575-24/123_456.enc?ccb=11-4&oh=x"));
+        assert_eq!(sticker_direct_path(Some("/kept".into()), Some(url)).as_deref(), Some("/kept"));
+        assert_eq!(sticker_direct_path(Some(String::new()), Some(url)).as_deref(), Some("/v/t62.15575-24/123_456.enc?ccb=11-4&oh=x"));
+        assert_eq!(sticker_direct_path(None, Some("https://evil.example/v/x")), None);
+        assert_eq!(sticker_direct_path(None, None), None);
+    }
+
+    #[test]
+    fn history_anchor_is_sent_in_milliseconds() {
+        assert_eq!(history_anchor_ms(1_700_000_000), 1_700_000_000_000);
+    }
+
+    #[test]
+    fn only_transport_failures_are_retried_and_only_not_found_is_final() {
+        use whatsapp_rust::features::MediaRetryResult as R;
+        assert_eq!(reupload_outcome(R::Success { direct_path: "/p".into() }).unwrap(), "/p");
+        assert!(format!("{:#}", reupload_outcome(R::NotFound).unwrap_err()).contains("no longer has"));
+        for soft in [R::GeneralError, R::DecryptionError] {
+            assert!(!format!("{:#}", reupload_outcome(soft).unwrap_err()).contains("no longer has"));
+        }
+        assert!(is_transient_download_error(&whatsapp_rust::download::ClientDownloadError::NoHosts));
+    }
 }
 
 #[cfg(test)]
@@ -1801,14 +1872,19 @@ mod text_preview_tests {
         worker.handle_downloaded("obj3".into(), Some("network timeout".into()));
 
         let events = sink.0.lock().unwrap();
-        assert_eq!(events.len(), 9);
-        for (pair, (expected, expired)) in events[..8].chunks_exact(2).zip([
+        assert_eq!(events.len(), 10);
+        // A quiet request that fails before starting still ends its progress
+        // (no toast), so the bubble may ask again.
+        assert!(matches!(&events[4], Event::MediaProgress { id, done: -1, .. } if id == "QUIET"));
+        let loud: Vec<_> = events[..4].iter().chain(&events[5..9]).collect();
+        for (pair, (expected, expired)) in loud.chunks_exact(2).zip([
             ("MISSING", false), ("OFFLINE", false), ("M1", false), ("M2", true),
         ]) {
-            assert!(matches!(&pair[0], Event::MediaProgress { chat: c, id, done: -1, .. } if c == chat && id == expected));
-            assert!(matches!(&pair[1], Event::MediaFailed { chat: c, id, permanent } if c == chat && id == expected && *permanent == expired));
+            assert!(matches!(pair[0], Event::MediaProgress { chat: c, id, done: -1, .. } if c == chat && id == expected));
+            assert!(matches!(pair[1], Event::MediaFailed { chat: c, id, permanent } if c == chat && id == expected && *permanent == expired));
         }
-        assert!(matches!(&events[8], Event::MediaProgress { id, done: -1, .. } if id == "PREFETCH"));
+        assert!(matches!(&events[9], Event::MediaProgress { id, done: -1, .. } if id == "PREFETCH"));
+
         Ok(())
     }
 
@@ -2067,7 +2143,7 @@ impl Worker {
             inbox_wake: Arc::new(AtomicBool::new(false)),
             replaying_history: false,
             offline_drained: false,
-            app_state_failed: false,
+            app_state_failures: Default::default(),
             sync_report: None,
             expiry_alarm: None,
             lids,
@@ -2111,6 +2187,10 @@ impl Worker {
             call: None,
             presence: HashMap::new(),
             quiet_downloads: HashSet::new(),
+            thumb_queue: VecDeque::new(),
+            thumbs_active: HashSet::new(),
+            thumbs_failed: HashSet::new(),
+            thumb_counts: (0, 0),
             connected: false,
             active: false,
             watched: None,
@@ -2194,6 +2274,9 @@ impl Worker {
                 Input::DrainDurable => {
                     self.inbox_wake.store(false, Ordering::Release);
                     self.drain_inbox();
+                }
+                Input::StickerReplayFailed => {
+                    let _ = self.store.batch(|b| b.delete_meta(FAVORITE_STICKERS_REPLAYED));
                 }
                 Input::HistoryReplayFinished => {
                     self.replaying_history = false;
@@ -2440,8 +2523,12 @@ impl Worker {
                     }
                     self.emit(event);
                 }
-                Input::PhoneSyncFinished { generation, ok } => {
+                Input::PhoneSyncFinished { generation, ok, synced } => {
+                    for name in &synced {
+                        self.app_state_failures.remove(name);
+                    }
                     self.finish_phone_sync(generation, ok);
+                    self.report_sync();
                 }
                 Input::PictureFetched { jid, pic_id, cache_name, profile_revision } => {
                     self.pictures_in_flight = self.pictures_in_flight.saturating_sub(1);
@@ -2487,6 +2574,27 @@ impl Worker {
                 }
                 Input::Downloaded { name, error } => {
                     self.handle_downloaded(name, error);
+                }
+                Input::ThumbDownloaded { chat, id, name, error } => {
+                    self.thumbs_active.remove(&name);
+                    match error {
+                        None => {
+                            self.thumb_counts.0 += 1;
+                            self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                        }
+                        Some(e) => {
+                            self.thumb_counts.1 += 1;
+                            self.thumbs_failed.insert(name);
+                            if self.thumb_counts.1 <= 3 {
+                                log::info!("server thumbnail failed: {}", short_error(&e));
+                            }
+                        }
+                    }
+                    let (ok, failed) = self.thumb_counts;
+                    if ok + failed == 1 || (ok + failed) % 50 == 0 {
+                        log::info!("server thumbnails: {ok} ok, {failed} failed");
+                    }
+                    self.pump_thumbs();
                 }
                 Input::PumpActions => self.pump_actions(),
                 Input::PollVoteDecrypted { chat, poll_id, voter, options, ts_ms, inbox_seq } => {
@@ -2582,9 +2690,20 @@ impl Worker {
                     .with_inbound_durability_hook(inbox.clone())
                     .with_history_sync_durability_hook(inbox)
                     .with_device_props(
+                        // WhatsApp for Windows' own row (UWP + full sync + on-demand
+                        // history), so the phone backfills a year and answers
+                        // "load older" requests. Sent only when linking a device.
                         DevicePropsOverride::new()
                             .with_os(device)
-                            .with_platform_type(wa::device_props::PlatformType::DESKTOP),
+                            .with_platform_type(wa::device_props::PlatformType::UWP)
+                            .with_require_full_sync(true)
+                            .with_history_sync_config({
+                                let mut config = whatsapp_rust::wacore::store::device::default_history_sync_config();
+                                config.full_sync_days_limit = Some(365);
+                                config.on_demand_ready = Some(true);
+                                config.complete_on_demand_ready = Some(true);
+                                config
+                            }),
                     )
                     // We announce availability from window focus ourselves.
                     .with_presence_policy(PresencePolicy::Manual)
@@ -2647,7 +2766,7 @@ impl Worker {
     fn report_sync(&mut self) {
         let pending = self.store.inbox_pending().unwrap_or(true);
         let active = (self.connected && !self.offline_drained) || pending;
-        let ok = self.connected && self.offline_drained && !pending && !self.app_state_failed;
+        let ok = self.connected && self.offline_drained && !pending && self.app_state_failures.is_empty();
         if self.sync_report.replace((active, ok)) != Some((active, ok)) {
             let text = if ok { "Message recovery complete" } else if active { "Synchronizing messages" }
                 else { "Message recovery incomplete" };
@@ -2928,12 +3047,14 @@ impl Worker {
     /// Favorite stickers came in the first sync, before Telezap kept them:
     /// replay that sync collection once so they arrive again.
     fn replay_sticker_sync(&mut self) {
-        const KEY: &str = "favorite_stickers_replayed";
+        const KEY: &str = FAVORITE_STICKERS_REPLAYED;
         if self.store.meta(KEY).ok().flatten().is_some() {
             return;
         }
         let Some(client) = self.client.clone() else { return };
+        // Set first so one connection runs it once; a failure clears it.
         let _ = self.store.batch(|b| b.set_meta(KEY, "1"));
+        let tx = self.tx.clone();
         self.runtime.spawn(async move {
             use whatsapp_rust::features::AppStateResyncMode;
             match client
@@ -2941,7 +3062,10 @@ impl Worker {
                 .await
             {
                 Ok(_) => log::info!("sticker sync replayed"),
-                Err(e) => log::warn!("sticker sync replay failed: {e:?}"),
+                Err(e) => {
+                    log::warn!("sticker sync replay failed: {e:?}");
+                    let _ = tx.send(Input::StickerReplayFailed);
+                }
             }
         });
     }
@@ -3027,6 +3151,7 @@ impl Worker {
         if let Some(st) = message.sticker_message.as_option_mut() {
             st.file_enc_sha256 = sticker_key32(st.file_enc_sha256.take());
             st.media_key = sticker_key32(st.media_key.take());
+            st.direct_path = sticker_direct_path(st.direct_path.take(), st.url.as_deref());
         }
         let cache = self.media.clone();
         let tx = self.tx.clone();
@@ -4201,10 +4326,8 @@ impl Worker {
                                     .media_reupload()
                                     .request(&request)
                                     .await
-                                    .map_err(|e| anyhow!("phone re-upload failed: {e:?}"))?;
-                                let whatsapp_rust::features::MediaRetryResult::Success { direct_path } = retry else {
-                                    bail!("the phone no longer has this file ({retry:?})");
-                                };
+                                    .map_err(|e| anyhow!("phone re-upload failed (keep your phone online and try again): {e:?}"))?;
+                                let direct_path = reupload_outcome(retry)?;
                                 media::set_direct_path(&mut message, direct_path)?;
                                 if !audio {
                                     let _ = tx.send(Input::MediaRefreshed {
@@ -4269,28 +4392,104 @@ impl Worker {
                     }
                     Some(e) => {
                         log::debug!("background media download failed: {}", short_error(e));
+                        if e.contains("no longer has") {
+                            let _ = self.store.batch(|b| b.set_media_unavailable(&chat, &msg_id, true));
+                        }
                         self.emit(Event::MediaProgress { chat, id: msg_id, done: -1, total: 0 });
                     }
                 }
                 continue;
             }
             match &error {
-                None => self.emit(Event::MessagesChanged { chat, ids: vec![msg_id] }),
+                None => {
+                    let _ = self.store.batch(|b| b.set_media_unavailable(&chat, &msg_id, false));
+                    self.emit(Event::MessagesChanged { chat, ids: vec![msg_id] })
+                }
                 Some(e) => self.report_download_failure(chat, msg_id, e),
             }
         }
         self.pump_downloads();
     }
 
+    fn enqueue_thumb(&mut self, chat: String, id: String) -> Result<()> {
+        let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
+        // Disappearing media keeps no extra copies.
+        if info.revoked || info.expires_at.is_some() {
+            return Ok(());
+        }
+        let Some(meta) = info.raw.as_deref().and_then(|raw| media::meta(raw, &chat, &id)) else { return Ok(()) };
+        let name = meta.server_thumb;
+        if name.is_empty() || self.thumbs_failed.contains(&name) || self.thumbs_active.contains(&name) {
+            return Ok(());
+        }
+        if self.media.contains(&name) {
+            self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+            return Ok(());
+        }
+        if !self.thumb_queue.iter().any(|(c, i)| *c == chat && *i == id) {
+            // Newest request first: it is what the user is looking at.
+            self.thumb_queue.push_front((chat, id));
+            self.thumb_queue.truncate(64);
+        }
+        self.pump_thumbs();
+        Ok(())
+    }
+
+    fn pump_thumbs(&mut self) {
+        const MAX_THUMBS_IN_FLIGHT: usize = 3;
+        const MAX_THUMB_BYTES: u64 = 2 * 1024 * 1024;
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        while self.thumbs_active.len() < MAX_THUMBS_IN_FLIGHT {
+            let Some((chat, id)) = self.thumb_queue.pop_front() else { return };
+            let Ok(Some(info)) = self.store.message_info(&chat, &id) else { continue };
+            use whatsapp_rust::waproto::buffa::Message as _;
+            let Some(message) = info.raw.as_deref().and_then(|raw| wa::Message::decode_from_slice(raw).ok()) else { continue };
+            let Some((params, name)) = media::thumbnail_params(&message) else { continue };
+            if self.media.contains(&name) {
+                self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                continue;
+            }
+            if !self.thumbs_active.insert(name.clone()) {
+                continue;
+            }
+            let cache = self.media.clone();
+            let tx = self.tx.clone();
+            let client = client.clone();
+            self.runtime.spawn(async move {
+                let limits = whatsapp_rust::download::DownloadLimits::new(MAX_THUMB_BYTES, MAX_THUMB_BYTES);
+                let result = async {
+                    let bytes = client.download(&params, limits).await.map_err(|e| anyhow!("{e:?}"))?;
+                    cache.put(&name, &bytes)
+                }
+                .await;
+                let _ = tx.send(Input::ThumbDownloaded { chat, id, name, error: result.err().map(|e| format!("{e:#}")) });
+            });
+        }
+    }
+
     fn report_download_failure(&mut self, chat: String, id: String, error: &str) {
         let id = id.strip_suffix("#audio").map(str::to_owned).unwrap_or(id);
         if self.quiet_downloads.remove(&id) {
             log::debug!("background media download failed: {}", short_error(error));
+            if error.contains("no longer has") {
+                let _ = self.store.batch(|b| b.set_media_unavailable(&chat, &id, true));
+            }
+            // No toast, but the UI must know the request ended, or that
+            // bubble never asks again.
+            self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
             return;
         }
         log::warn!("media download failed: {}", short_error(error));
+        let permanent = error.contains("no longer has");
+        if permanent {
+            // Not asked for again by itself (each try holds a download slot
+            // while the phone answers); a click still retries.
+            if let Err(e) = self.store.batch(|b| b.set_media_unavailable(&chat, &id, true)) {
+                log::warn!("saving media state failed: {e:#}");
+            }
+        }
         self.emit(Event::MediaProgress { chat: chat.clone(), id: id.clone(), done: -1, total: 0 });
-        self.emit(Event::MediaFailed { chat, id, permanent: error.contains("no longer has") });
+        self.emit(Event::MediaFailed { chat, id, permanent });
     }
 
     fn cancel_phone_sync(&mut self) {
@@ -4319,7 +4518,7 @@ impl Worker {
         self.connection_epoch = self.connection_epoch.wrapping_add(1);
         self.in_flight.clear();
         self.offline_drained = false;
-        self.app_state_failed = false;
+        self.app_state_failures.clear();
         self.report_sync();
         self.cancel_phone_sync();
         self.watched_presences.clear();
@@ -4433,6 +4632,7 @@ impl Worker {
                 }
                 self.emit(Event::Link(LinkState::Connected));
                 self.report_sync();
+                self.pump_thumbs();
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
                 self.announce_presence();
@@ -4528,8 +4728,10 @@ impl Worker {
                 self.offline_drained = false;
                 self.report_sync();
             }
-            E::AppStateSyncFailed(_) => {
-                self.app_state_failed = true;
+            E::AppStateSyncFailed(failed) => {
+                // Skipped collections were busy, not broken.
+                self.app_state_failures.extend(failed.fatal.iter().chain(&failed.retryable).cloned());
+                log::warn!("app state sync failed: fatal={:?} retryable={:?}", failed.fatal, failed.retryable);
                 self.report_sync();
             }
             E::DisappearingModeChanged(update) => {
@@ -4728,7 +4930,7 @@ impl Worker {
                     sticker.mimetype = a.mimetype.clone();
                     sticker.height = a.height;
                     sticker.width = a.width;
-                    sticker.direct_path = a.direct_path.clone();
+                    sticker.direct_path = sticker_direct_path(a.direct_path.clone(), a.url.as_deref());
                     sticker.file_length = a.file_length;
                     sticker.is_lottie = a.is_lottie;
                     let mut message = wa::Message::default();
@@ -5641,13 +5843,16 @@ impl Worker {
                 let task = self.runtime.spawn(async move {
                     use whatsapp_rust::WAPatchName as P;
                     let mut failed = 0;
+                    let mut synced = Vec::new();
                     for name in [P::RegularHigh, P::Regular, P::RegularLow, P::CriticalBlock, P::CriticalUnblockLow] {
                         if let Err(e) = client.resync_app_state_collection(name).await {
                             log::warn!("resync failed: {e}");
                             failed += 1;
+                        } else {
+                            synced.push(name.as_str().to_owned());
                         }
                     }
-                    let _ = tx.send(Input::PhoneSyncFinished { generation, ok: failed == 0 });
+                    let _ = tx.send(Input::PhoneSyncFinished { generation, ok: failed == 0, synced });
                 });
                 self.phone_sync_task = Some(task.abort_handle());
             }
@@ -5902,7 +6107,7 @@ impl Worker {
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 self.runtime.spawn(async move {
                     // The phone answers with an on-demand HistorySync event.
-                    if let Err(e) = client.fetch_message_history(&jid, &id, from_me, ts, OLDER_BATCH).await {
+                    if let Err(e) = client.fetch_message_history(&jid, &id, from_me, history_anchor_ms(ts), OLDER_BATCH).await {
                         log::warn!("fetch_message_history failed: {e}");
                     }
                 });
@@ -6263,6 +6468,7 @@ impl Worker {
             Command::SendSticker { chat, from_chat, from_id, reply_to } => {
                 self.send_sticker(chat, from_chat, from_id, reply_to)?
             }
+            Command::DownloadThumb { chat, id } => self.enqueue_thumb(chat, id)?,
             Command::Download { chat, id } => {
                 self.enqueue_download(chat, id, true)?;
             }
