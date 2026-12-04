@@ -128,6 +128,8 @@ Message Convert(const tz::MessageDto &m) {
 					qsizetype(m.media_waveform.size())),
 				.cached = m.media_cached,
 				.gif = m.media_gif,
+				.unavailable = m.media_unavailable,
+				.thumbWanted = m.media_thumb_wanted,
 			}),
 		.played = m.played,
 		.album = Q(m.album),
@@ -1709,6 +1711,15 @@ void Core::sendSticker(const QString &chat, const Sticker &sticker, const QStrin
 	const auto fi = sticker.id.toUtf8();
 	const auto r = replyTo.toUtf8();
 	(*_private->core)->send_sticker(R(c), R(fc), R(fi), R(r));
+}
+
+void Core::downloadThumb(const QString &chat, const QString &id) {
+	if (chat.isEmpty() || id.isEmpty()) {
+		return;
+	}
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->download_thumb(R(c), R(i));
 }
 
 void Core::downloadMedia(const QString &chat, const QString &id) {

@@ -105,6 +105,7 @@ public:
 	void debugType(const QString &text);
 	void debugScrollBottom() { scrollToBottom(); }
 	void debugPlayVoice(const QString &id) { toggleVoice(id); }
+	void debugJumpToMessage(const QString &id) { jumpToMessage(id); }
 	// Starts a locked recording; with `preview`, stops into the preview.
 	void debugRecord(bool preview);
 	void debugSendFiles(const QStringList &paths);

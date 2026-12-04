@@ -1169,6 +1169,8 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_scroll->scrolls() | rpl::on_next([=] {
 		if (_inner) {
 			_inner->update(); // keep the wallpaper fixed
+			// Media near the viewport downloads ahead of the scroll.
+			_inner->setVisibleRange(_scroll->scrollTop(), _scroll->scrollTop() + _scroll->height());
 		}
 		if (_adjustingHistory) {
 			return;
@@ -1870,6 +1872,9 @@ void Widget::setupInner() {
 	_inner->setPhotoStreamLoader([=](const QString &id) {
 		return _core->openMediaStream(_chat, id);
 	});
+	_inner->thumbRequests() | rpl::on_next([=](QString id) {
+		_core->downloadThumb(_chat, id);
+	}, _inner->lifetime());
 	_inner->downloadRequests() | rpl::on_next([=](QString id) {
 		_core->downloadMedia(_chat, id);
 	}, _inner->lifetime());
@@ -4158,6 +4163,10 @@ void Widget::connectionLost() {
 
 void Widget::connectionRestored() {
 	_backendConnected = true;
+	if (_inner) {
+		// What failed while offline (or timed out) loads again by itself.
+		_inner->retryFailedMedia();
+	}
 }
 
 void Widget::updatePresenceText() {

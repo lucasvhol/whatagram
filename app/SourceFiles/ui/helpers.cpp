@@ -165,10 +165,18 @@ void ReadMediaPreview(
 		auto reader = QImageReader(stream.get());
 		reader.setAutoTransform(true);
 		const auto size = reader.size();
-		if (size.isValid()) {
-			const auto side = std::max(target.width(), target.height());
-			if (size.width() > side || size.height() > side) {
-				reader.setScaledSize(size.scaled(QSize(side, side), Qt::KeepAspectRatio).expandedTo(QSize(1, 1)));
+		if (size.isValid() && !target.isEmpty()) {
+			// reader.size() is before EXIF rotation; the scaled size is too.
+			const auto rotated = (reader.transformation() & QImageIOHandler::TransformationRotate90);
+			const auto box = rotated ? target.transposed() : target;
+			// Contain: fit inside the box. Cover: fill it (the crop follows),
+			// so neither side ends up smaller than the bubble and blurry.
+			const auto scaled = size.scaled(
+				box,
+				contain ? Qt::KeepAspectRatio : Qt::KeepAspectRatioByExpanding
+			).expandedTo(QSize(1, 1));
+			if (scaled.width() < size.width() && scaled.height() < size.height()) {
+				reader.setScaledSize(scaled);
 			}
 		}
 		auto image = reader.read();

@@ -1885,6 +1885,10 @@ void MainWindow::debugRecord(bool preview) {
 	_history->debugRecord(preview);
 }
 
+void MainWindow::debugJumpToMessage(const QString &id) {
+	_history->debugJumpToMessage(id);
+}
+
 void MainWindow::debugPlayVoice(const QString &id) {
 	_history->debugPlayVoice(id);
 }

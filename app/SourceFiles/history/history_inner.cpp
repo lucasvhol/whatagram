@@ -228,6 +228,11 @@ void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
 	if (done < 0) {
 		_progress.erase(id);
 		_downloadRadials.erase(id);
+		// The transfer stopped without the file (a quiet prefetch failed or
+		// was cancelled): a visible bubble may ask again through paint.
+		if (_requested.erase(id)) {
+			_prefetchStopped.insert(id);
+		}
 	} else {
 		_requested.insert(id);
 		_failedMedia.erase(id);
@@ -260,7 +265,40 @@ void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
 void Inner::mediaCached(const QString &id) {
 	_requested.erase(id);
 	_failedMedia.erase(id);
+	_prefetchStopped.erase(id);
 	setProgress(id, -1, 0);
+}
+
+void Inner::setVisibleRange(int top, int bottom) {
+	if (_visibleTop == top && _visibleBottom == bottom) {
+		return;
+	}
+	_visibleTop = top;
+	_visibleBottom = bottom;
+	if (!_prefetchTimer) {
+		_prefetchTimer = new QTimer(this);
+		_prefetchTimer->setSingleShot(true);
+		_prefetchTimer->setInterval(150);
+		connect(_prefetchTimer, &QTimer::timeout, this, [=] { prefetchNow(); });
+	}
+	_prefetchTimer->start();
+}
+
+void Inner::retryFailedMedia() {
+	for (auto i = _failedMedia.begin(); i != _failedMedia.end();) {
+		if (i->second) {
+			++i; // the phone no longer has it
+		} else {
+			i = _failedMedia.erase(i);
+		}
+	}
+	_prefetchStopped.clear();
+	_thumbRequested.clear();
+	for (const auto &item : _items) {
+		item.decodeFailures = 0;
+	}
+	schedulePrefetch();
+	update();
 }
 
 void Inner::setMediaFailed(const QString &id, bool permanent) {
@@ -458,6 +496,10 @@ rpl::producer<QString> Inner::mediaClicks() const {
 
 rpl::producer<QString> Inner::downloadRequests() const {
 	return _downloadRequests.events();
+}
+
+rpl::producer<QString> Inner::thumbRequests() const {
+	return _thumbRequests.events();
 }
 
 rpl::producer<QStringList> Inner::prefetchRequests() const {
@@ -671,16 +713,29 @@ void Inner::hydrateLinkPreview(const QString &url, const Bridge::WebPage &page) 
 }
 
 void Inner::setMessages(std::vector<Bridge::Message> messages) {
+	// A reload (history sync sends one per chunk) keeps decoded previews,
+	// so visible images don't fall back to the blurry thumbnail.
+	auto decoded = std::map<QString, Item>();
+	for (auto &item : _items) {
+		if (!item.full.isNull()) {
+			decoded.emplace(item.message.id, std::move(item));
+		}
+	}
 	_items.clear();
 	_items.reserve(messages.size());
 	for (auto &m : messages) {
 		if (m.media && m.media->cached) {
 			_requested.erase(m.id);
 			_failedMedia.erase(m.id);
+			_prefetchStopped.erase(m.id);
 			_progress.erase(m.id);
 			_downloadRadials.erase(m.id);
 		}
-		_items.push_back(makeItem(std::move(m)));
+		auto item = makeItem(std::move(m));
+		if (const auto i = decoded.find(item.message.id); i != decoded.end()) {
+			keepDecodedPreview(item, i->second);
+		}
+		_items.push_back(std::move(item));
 	}
 	refreshNeighbours();
 	resizeToWidth(width());
@@ -707,25 +762,68 @@ void Inner::prepend(std::vector<Bridge::Message> messages) {
 	update();
 }
 
+void Inner::keepDecodedPreview(Item &item, Item &old) const {
+	const auto &oldMedia = old.message.media;
+	const auto &newMedia = item.message.media;
+	if (oldMedia && newMedia && oldMedia->cached && newMedia->cached
+		&& oldMedia->kind == newMedia->kind && oldMedia->size == newMedia->size
+		&& oldMedia->width == newMedia->width && oldMedia->height == newMedia->height) {
+		item.full = std::move(old.full);
+		item.previewSize = old.previewSize;
+		item.previewDpr = old.previewDpr;
+		item.requestedSize = old.requestedSize;
+		item.requestedDpr = old.requestedDpr;
+	}
+}
+
 void Inner::schedulePrefetch() {
-	QTimer::singleShot(80, this, [=] {
-		auto ids = QStringList();
-		ids.reserve(8);
-		// Prioritize items closest to the newest end (bottom of chat).
-		for (auto it = _items.rbegin(); it != _items.rend() && ids.size() < 8; ++it) {
-			const auto &m = it->message;
-			if (!m.media || m.media->cached || _failedMedia.contains(m.id) || _requested.contains(m.id)) {
+	QTimer::singleShot(80, this, [=] { prefetchNow(); });
+}
+
+void Inner::prefetchNow() {
+	constexpr auto kPrefetch = 8;
+	const auto wanted = [&](const Bridge::Message &m) {
+		return m.media
+			&& !m.media->cached
+			&& !m.media->unavailable
+			&& !_failedMedia.contains(m.id)
+			&& !_requested.contains(m.id)
+			&& !_prefetchStopped.contains(m.id)
+			&& Window::AutoDownload::Allowed(m.media->kind, m.media->size, _group);
+	};
+	auto candidates = std::vector<std::pair<int, QString>>(); // (distance, id)
+	if (_visibleBottom > _visibleTop) {
+		// What is on screen and a screen above and below, nearest first.
+		const auto screen = _visibleBottom - _visibleTop;
+		const auto from = _visibleTop - screen;
+		const auto till = _visibleBottom + screen;
+		const auto middle = (_visibleTop + _visibleBottom) / 2;
+		for (const auto &item : _items) {
+			if (item.top + item.height < from || item.top > till || !wanted(item.message)) {
 				continue;
 			}
-			if (Window::AutoDownload::Allowed(m.media->kind, m.media->size, _group)) {
-				_requested.insert(m.id);
-				ids.push_back(m.id);
+			candidates.emplace_back(std::abs(item.top + item.height / 2 - middle), item.message.id);
+		}
+		ranges::sort(candidates);
+	} else {
+		// Not laid out in a scroll area yet: the newest first.
+		for (auto it = _items.rbegin(); it != _items.rend(); ++it) {
+			if (wanted(it->message)) {
+				candidates.emplace_back(int(candidates.size()), it->message.id);
 			}
 		}
-		if (!ids.isEmpty()) {
-			_prefetchRequests.fire(std::move(ids));
+	}
+	auto ids = QStringList();
+	for (const auto &[distance, id] : candidates) {
+		if (ids.size() >= kPrefetch) {
+			break;
 		}
-	});
+		_requested.insert(id);
+		ids.push_back(id);
+	}
+	if (!ids.isEmpty()) {
+		_prefetchRequests.fire(std::move(ids));
+	}
 }
 
 void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
@@ -735,15 +833,7 @@ void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
 		});
 		if (i != end(_items)) {
 			auto item = makeItem(std::move(m));
-			const auto &oldMedia = i->message.media;
-			const auto &newMedia = item.message.media;
-			if (oldMedia && newMedia && oldMedia->cached && newMedia->cached
-				&& oldMedia->kind == newMedia->kind && oldMedia->size == newMedia->size
-				&& oldMedia->width == newMedia->width && oldMedia->height == newMedia->height) {
-				item.full = std::move(i->full);
-				item.previewSize = i->previewSize;
-				item.previewDpr = i->previewDpr;
-			}
+			keepDecodedPreview(item, *i);
 			*i = std::move(item);
 			continue;
 		}
@@ -1938,6 +2028,9 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 
 void Inner::requestDownload(const Item &item) const {
 	const auto &id = item.message.id;
+	if (item.message.media && item.message.media->unavailable) {
+		return; // the phone no longer has it; a click asks again
+	}
 	if (!_failedMedia.contains(id) && _requested.insert(id).second) {
 		// Not from inside paint: the request may update the list.
 		QTimer::singleShot(0, this, [=] { _downloadRequests.fire_copy(id); });
@@ -2113,8 +2206,17 @@ void Inner::requestPhotoPreview(const Item &item, QSize target, qreal dpr) {
 		|| (item.previewSize == target && item.previewDpr == dpr)) {
 		return;
 	}
-	item.previewSize = target;
-	item.previewDpr = dpr;
+	// A decode that came back empty is tried once more, then left alone
+	// (the thumbnail stays) until the size changes or we reconnect.
+	constexpr auto kMaxDecodeFailures = 2;
+	if (item.requestedSize == target && item.requestedDpr == dpr
+		&& item.decodeFailures >= kMaxDecodeFailures) {
+		return;
+	} else if (item.requestedSize != target || item.requestedDpr != dpr) {
+		item.decodeFailures = 0;
+	}
+	item.requestedSize = target;
+	item.requestedDpr = dpr;
 	_decodingPreviews.insert(id);
 	const auto sticker = item.sticker;
 	const auto isVideo = (item.message.media->kind == Bridge::Kind::Video);
@@ -2123,9 +2225,16 @@ void Inner::requestPhotoPreview(const Item &item, QSize target, qreal dpr) {
 		auto finish = [=](QImage decoded) {
 			_decodingPreviews.erase(id);
 			const auto i = ranges::find(_items, id, [](const Item &item) { return item.message.id; });
-			if (i != end(_items) && i->previewSize == target && i->previewDpr == dpr && !decoded.isNull()) {
-				i->full = QPixmap::fromImage(decoded);
-				i->full.setDevicePixelRatio(dpr);
+			if (i != end(_items) && i->requestedSize == target && i->requestedDpr == dpr) {
+				if (decoded.isNull()) {
+					++i->decodeFailures;
+				} else {
+					i->full = QPixmap::fromImage(decoded);
+					i->full.setDevicePixelRatio(dpr);
+					i->previewSize = target;
+					i->previewDpr = dpr;
+					i->decodeFailures = 0;
+				}
 			}
 			update();
 		};
@@ -2152,6 +2261,12 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 			&& !_failedMedia.contains(item.message.id)
 			&& Window::AutoDownload::Allowed(media.kind, media.size, _group)) {
 		requestDownload(item);
+	}
+	if (!media.cached && media.thumbWanted && _thumbRequested.insert(item.message.id).second) {
+		// Until the file is here (videos and blocked kinds may never be),
+		// WhatsApp's sharper thumbnail replaces the tiny embedded one.
+		const auto id = item.message.id;
+		QTimer::singleShot(0, this, [=] { _thumbRequests.fire_copy(id); });
 	}
 
 	auto hq = PainterHighQualityEnabler(p);

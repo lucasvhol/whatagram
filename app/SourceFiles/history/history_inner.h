@@ -84,7 +84,13 @@ public:
 	[[nodiscard]] rpl::producer<QString> mediaClicks() const;
 	// A photo or sticker came into view and is not cached yet.
 	[[nodiscard]] rpl::producer<QString> downloadRequests() const;
+	[[nodiscard]] rpl::producer<QString> thumbRequests() const;
 	[[nodiscard]] rpl::producer<QStringList> prefetchRequests() const;
+	// The scroll area's visible part (in this widget's coordinates):
+	// prefetch follows it.
+	void setVisibleRange(int top, int bottom);
+	// After reconnecting: what failed for a passing reason is asked again.
+	void retryFailedMedia();
 	// Reads a message's cached media (decrypted bytes).
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
 	void setPhotoStreamLoader(Fn<std::unique_ptr<QIODevice>(const QString &id)> loader);
@@ -208,8 +214,11 @@ private:
 		QImage thumbnail;
 		QRect mediaRect; // relative to the bubble
 		mutable QPixmap full;
-		mutable QSize previewSize;
+		mutable QSize previewSize; // of `full`, set once a decode succeeded
 		mutable qreal previewDpr = 0.;
+		mutable QSize requestedSize; // the last decode asked for
+		mutable qreal requestedDpr = 0.;
+		mutable int decodeFailures = 0;
 		bool showDate = false;
 		bool showName = false;
 		bool attachedTop = false;
@@ -279,6 +288,8 @@ private:
 	[[nodiscard]] int webPageHeight(const Item &item, int width) const;
 	void paintInfoOver(QPainter &p, const Item &item, QRect media) const;
 	void schedulePrefetch();
+	void prefetchNow();
+	void keepDecodedPreview(Item &item, Item &old) const;
 	void requestDownload(const Item &item) const;
 
 	// What is under the mouse.
@@ -349,6 +360,14 @@ private:
 	mutable rpl::event_stream<QStringList> _prefetchRequests;
 	mutable std::set<QString> _requested;
 	mutable std::map<QString, bool> _failedMedia;
+	// Background prefetches that stopped (failed or cancelled): not prefetched
+	// again until reconnect; a visible item still asks through paint.
+	mutable std::set<QString> _prefetchStopped;
+	mutable rpl::event_stream<QString> _thumbRequests;
+	mutable std::set<QString> _thumbRequested;
+	int _visibleTop = 0;
+	int _visibleBottom = 0;
+	QTimer *_prefetchTimer = nullptr;
 	QString _unreadBarId;
 	std::set<QString> _selected;
 	// The symbol under a point in an item's text (nullopt: not on text).

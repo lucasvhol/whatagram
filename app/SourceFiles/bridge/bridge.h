@@ -189,6 +189,8 @@ struct Media {
 	QByteArray waveform; // voice notes: loudness bars 0..100, may be empty
 	bool cached = false; // downloaded; mediaBytes()/openMedia() work
 	bool gif = false; // Video with gif_playback=true
+	bool unavailable = false; // the phone no longer has it: fetched only on click
+	bool thumbWanted = false; // a sharper server thumbnail can be fetched (downloadThumb)
 };
 
 struct Anchor {
@@ -666,6 +668,9 @@ public:
 	// Media: fetch into the encrypted cache (messagesChanged follows), read
 	// it decrypted, or get a plaintext copy's path for the system app.
 	void downloadMedia(const QString &chat, const QString &id);
+	// WhatsApp's sharper thumbnail for a photo or video not downloaded;
+	// messagesChanged follows and Media::thumbnail then carries it.
+	void downloadThumb(const QString &chat, const QString &id);
 	void prefetchMedia(const QString &chat, const QStringList &ids);
 	[[nodiscard]] std::vector<Sticker> recentStickers() const;
 	[[nodiscard]] std::vector<SearchHit> searchMessages(const QString &query, int limit) const;

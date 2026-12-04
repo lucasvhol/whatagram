@@ -264,6 +264,10 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--search"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(800, &window, [&window, q = args[i + 1]] { window.debugSearch(q); });
 	}
+	// --jump-message ID: scrolls the open chat to a message (after --open-chat).
+	if (const auto i = args.indexOf(u"--jump-message"_q); i >= 0 && i + 1 < args.size()) {
+		QTimer::singleShot(1200, &window, [&window, id = args[i + 1]] { window.debugJumpToMessage(id); });
+	}
 	if (const auto i = args.indexOf(u"--play-voice"_q); i >= 0 && i + 1 < args.size()) {
 		const auto id = args[i + 1];
 		QTimer::singleShot(1000, &window, [&window, id] { window.debugPlayVoice(id); });
