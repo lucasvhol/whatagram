@@ -2102,7 +2102,8 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			Window::ShowFeedbackToast(window(), u"Phone number copied."_q, Window::FeedbackCategory::Clipboard);
 		}, &st::menuIconCopy);
 	}
-	if (message.media && message.media->cached && !revoked) {
+	// Disappearing media is not copied out of the chat (as in the viewer).
+	if (message.media && message.media->cached && !revoked && !message.expiresAt) {
 		const auto media = *message.media;
 		_menu->addAction(u"Save As\u2026"_q, [=] {
 			saveMedia(chat, id, media);
@@ -2122,9 +2123,11 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 				}
 			}, &st::menuIconRetry);
 		}
-		_menu->addAction(u"Save All…"_q, [=] {
-			saveAlbum(chat, album);
-		}, &st::menuIconDownload);
+		if (!message.expiresAt) {
+			_menu->addAction(u"Save All…"_q, [=] {
+				saveAlbum(chat, album);
+			}, &st::menuIconDownload);
+		}
 		_menu->addAction(u"Delete Album…"_q, [=] {
 			Ui::CreateChild<Window::ConfirmBox>(window(), u"Delete album"_q,
 				u"Delete all items in this album from your chat?"_q, u"Delete"_q, crl::guard(this, [=] {
@@ -2305,6 +2308,9 @@ void Widget::saveAlbum(const QString &chat, const std::vector<QString> &ids) {
 		const auto dir = QDir(folder);
 		for (const auto &message : rows) {
 			if (!message.media || message.deleted || !message.media->cached) {
+				continue;
+			} else if (message.expiresAt > 0) {
+				transfer->pending.removeAll(message.id);
 				continue;
 			}
 			transfer->pending.removeAll(message.id);

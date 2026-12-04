@@ -2785,7 +2785,8 @@ impl Worker {
         if let Some(at) = self.store.next_expiry()? { self.arm_expiry(at); }
         let files = self.store.protected_cache_cleanup()?;
         if !files.is_empty() {
-            let keep = self.store.media_to_keep()?;
+            let mut keep = self.store.media_to_keep()?;
+            keep.extend(self.store.cache_names_in_use(&files.iter().cloned().collect())?);
             for name in files {
                 if keep.contains(&name) || self.media.discard(&name).is_ok() {
                     self.store.batch(|b| b.finish_cache_cleanup(&name))?;
@@ -7412,6 +7413,8 @@ impl Worker {
             self.store.favorite_sticker(&from_id)?.ok_or_else(|| anyhow!("sticker not found"))?
         } else {
             let info = self.store.message_info(&from_chat, &from_id)?.ok_or_else(|| anyhow!("sticker not found"))?;
+            // As with forwarding: content of a disappearing message stays in its chat.
+            anyhow::ensure!(info.expires_at.is_none(), "Stickers from disappearing messages can't be sent again.");
             info.raw.ok_or_else(|| anyhow!("sticker has no data"))?
         };
         let meta = media::meta(&raw, &from_chat, &from_id).ok_or_else(|| anyhow!("not a sticker"))?;

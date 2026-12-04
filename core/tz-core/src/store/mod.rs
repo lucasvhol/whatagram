@@ -328,8 +328,9 @@ CREATE TABLE IF NOT EXISTS full_pictures (
 
 -- Messages deleted for me: history sync must not bring them back.
 CREATE TABLE IF NOT EXISTS deleted (
-    chat TEXT NOT NULL,
-    id   TEXT NOT NULL,
+    chat    TEXT NOT NULL,
+    id      TEXT NOT NULL,
+    expired INTEGER NOT NULL DEFAULT 0,   -- disappeared (not deleted for me): quotes of it are hidden
     PRIMARY KEY (chat, id)
 );
 CREATE TABLE IF NOT EXISTS shared_media_index (
@@ -844,6 +845,37 @@ impl Store {
         Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_inbox)", [], |r| r.get(0))?)
     }
 
+    /// Of `names`, the cache files a live message still uses: a cache file is
+    /// named by its content hash, so the same photo can sit in a disappearing
+    /// chat and an ordinary one, and expiring one must not delete the other.
+    pub(crate) fn cache_names_in_use(
+        &self,
+        names: &std::collections::HashSet<String>,
+    ) -> Result<std::collections::HashSet<String>> {
+        let mut used = std::collections::HashSet::new();
+        if names.is_empty() {
+            return Ok(used);
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT chat, id, raw FROM messages
+             WHERE raw IS NOT NULL AND kind != ?1 AND (expires_at IS NULL OR expires_at > unixepoch())",
+        )?;
+        let rows = stmt.query_map([content::kind::VIEW_ONCE], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?))
+        })?;
+        for row in rows {
+            let (chat, id, raw) = row?;
+            let Some(meta) = crate::media::meta(&raw, &chat, &id) else { continue };
+            if names.contains(&meta.cache_name) {
+                used.insert(meta.cache_name);
+                if used.len() == names.len() {
+                    break;
+                }
+            }
+        }
+        Ok(used)
+    }
+
     pub(crate) fn protected_cache_cleanup(&self) -> Result<Vec<String>> {
         let mut statement = self.conn.prepare_cached("SELECT name FROM protected_cache_cleanup")?;
         Ok(statement.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
@@ -1123,6 +1155,10 @@ impl Store {
             if version > 0 && version < 33
                 && !conn.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'kept_expiry'")?.exists([])? {
                 conn.execute_batch("ALTER TABLE messages ADD COLUMN kept_expiry INTEGER;")?;
+            }
+            if version > 0 && version < 33
+                && !conn.prepare("SELECT 1 FROM pragma_table_info('deleted') WHERE name = 'expired'")?.exists([])? {
+                conn.execute_batch("ALTER TABLE deleted ADD COLUMN expired INTEGER NOT NULL DEFAULT 0;")?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
@@ -2202,6 +2238,14 @@ impl Batch<'_> {
         if m.kind == content::kind::VIEW_ONCE {
             clear_protected_message(self.tx, m.chat, m.id)?;
         }
+        if m.reply_text.is_some() {
+            // A reply arriving after its original disappeared keeps no copy
+            // of the quoted text.
+            self.tx.prepare_cached(
+                "UPDATE messages SET reply_text = NULL WHERE chat = ?1 AND id = ?2 AND reply_text IS NOT NULL
+                 AND EXISTS(SELECT 1 FROM deleted d WHERE d.chat = ?1 AND d.id = messages.reply_id AND d.expired = 1)",
+            )?.execute(params![m.chat, m.id])?;
+        }
         sync_shared_media_row(self.tx, m.chat, m.id)?;
         Ok((seq, existing.is_none()))
     }
@@ -2419,8 +2463,9 @@ impl Batch<'_> {
         }
         self.tx.prepare_cached("UPDATE messages SET reply_text = NULL WHERE chat = ?1 AND reply_id = ?2 AND reply_text IS NOT NULL")?
             .execute(params![chat, id])?;
-        self.tx.prepare_cached("DELETE FROM edit_history WHERE chat = ?1 AND id = ?2")?.execute(params![chat, id])?;
-        self.delete_for_me(chat, id)
+        let deleted = self.delete_for_me(chat, id)?;
+        self.tx.prepare_cached("UPDATE deleted SET expired = 1 WHERE chat = ?1 AND id = ?2")?.execute(params![chat, id])?;
+        Ok(deleted)
     }
 
     pub fn delete_for_me(&self, chat: &str, id: &str) -> Result<bool> {
@@ -2430,6 +2475,8 @@ impl Batch<'_> {
         self.tx.prepare_cached("DELETE FROM shared_media_index WHERE chat = ?1 AND msg_id = ?2")?.execute(params![chat, id])?;
         self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1 AND target = ?2")?.execute(params![chat, id])?;
         self.tx.prepare_cached("DELETE FROM reactions WHERE chat = ?1 AND msg_id = ?2")?.execute(params![chat, id])?;
+        // Its earlier versions go with it (not shown once the row is gone).
+        self.tx.prepare_cached("DELETE FROM edit_history WHERE chat = ?1 AND id = ?2")?.execute(params![chat, id])?;
         let n = self
             .tx
             .prepare_cached("DELETE FROM messages WHERE chat = ?1 AND id = ?2")?
@@ -5310,6 +5357,49 @@ mod tests {
         let reader = Reader::open(&path, &key(21)).unwrap();
         assert_eq!(reader.message_count("c").unwrap(), 0);
         assert_eq!(reader.integrity().unwrap().violations(), 0);
+    }
+
+    #[test]
+    fn quotes_of_disappeared_messages_keep_no_text_and_shared_files_stay() {
+        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::whatsapp as wa;
+        let image = {
+            let mut img = wa::message::ImageMessage::default();
+            img.file_sha256 = Some(vec![7; 32]);
+            let mut m = wa::Message::default();
+            m.image_message = img.into();
+            m.encode_to_vec()
+        };
+        let now = now_secs();
+        let (_d, path, mut store) = open_tmp(25);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.ensure_chat("d", chat_kind::USER)?;
+                b.upsert_message(&msg("c", "gone", 1, "secret"))?;
+                b.set_expiry("c", "gone", now - 1)?;
+                b.upsert_message(&msg("c", "mine", 2, "deleted for me"))?;
+                // The same photo in a disappearing message and an ordinary one.
+                b.upsert_message(&NewMessage { kind: content::kind::IMAGE, raw: Some(&image), ..msg("c", "pic", 3, "") })?;
+                b.set_expiry("c", "pic", now - 1)?;
+                b.upsert_message(&NewMessage { kind: content::kind::IMAGE, raw: Some(&image), ..msg("d", "pic2", 3, "") })?;
+                Ok(())
+            })
+            .unwrap();
+        store.batch(|b| b.purge_expired(now)).unwrap();
+        store.batch(|b| b.delete_for_me("c", "mine").map(|_| ())).unwrap();
+        store
+            .batch(|b| {
+                b.upsert_message(&NewMessage { reply_id: Some("gone"), reply_text: Some("secret"), ..msg("c", "r1", 4, "late reply") })?;
+                b.upsert_message(&NewMessage { reply_id: Some("mine"), reply_text: Some("kept quote"), ..msg("c", "r2", 5, "reply") })?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(row(&path, 25, "c", "r1").reply.and_then(|q| q.text).is_none());
+        assert_eq!(row(&path, 25, "c", "r2").reply.and_then(|q| q.text).as_deref(), Some("kept quote"));
+        let queued: std::collections::HashSet<String> = store.protected_cache_cleanup().unwrap().into_iter().collect();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(store.cache_names_in_use(&queued).unwrap(), queued, "the ordinary copy still uses the file");
     }
 
     #[test]
