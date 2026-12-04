@@ -22,6 +22,10 @@ pub(crate) fn history_deadline(info: &wa::WebMessageInfo, message: &wa::Message,
     if status {
         return deadline(timestamp, 86_400, None);
     }
+    // Kept in the chat by someone: no longer disappears.
+    if info.keep_in_chat.as_option().and_then(|k| k.keep_type) == Some(wa::KeepType::KEEP_FOR_ALL) {
+        return None;
+    }
     let duration = info.ephemeral_duration.map(i64::from).unwrap_or_else(|| crate::content::expiration(message));
     deadline(timestamp, duration, info.ephemeral_start_timestamp.and_then(|at| i64::try_from(at).ok()))
 }

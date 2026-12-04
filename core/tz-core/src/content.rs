@@ -46,6 +46,8 @@ pub enum Classified {
     Ephemeral { secs: i64 },
     /// Sets (or, with an empty emoji, removes) the sender's reaction.
     React { target_id: String, emoji: String, ts_ms: i64 },
+    /// A disappearing message was kept in the chat (or no longer kept).
+    Keep { target_id: String, keep: bool },
     /// Not shown in the timeline (reactions, key distribution, receipts in
     /// message form, app-state keys…). Reactions arrive in M4.
     Ignore,
@@ -377,6 +379,14 @@ pub fn classify(message: &wa::Message) -> Classified {
                 enc_iv: vote.enc_iv.clone().unwrap_or_default(),
                 ts_ms: update.sender_timestamp_ms.unwrap_or(0),
             },
+            _ => Classified::Ignore,
+        };
+    }
+    if let Some(keep) = base.keep_in_chat_message.as_option() {
+        let Some(target_id) = keep.key.as_option().and_then(|k| k.id.clone()) else { return Classified::Ignore };
+        return match keep.keep_type {
+            Some(wa::KeepType::KEEP_FOR_ALL) => Classified::Keep { target_id, keep: true },
+            Some(wa::KeepType::UNDO_KEEP_FOR_ALL) => Classified::Keep { target_id, keep: false },
             _ => Classified::Ignore,
         };
     }

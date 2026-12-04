@@ -515,6 +515,9 @@ void Core::setEphemeral(const QString &chat, int secs) {
 }
 
 void Core::setRecording(const QString &chat, bool recording) {
+	if (chat.isEmpty()) {
+		return; // no chat open
+	}
 	const auto c = chat.toUtf8();
 	(*_private->core)->set_recording(R(c), recording);
 }
@@ -631,6 +634,9 @@ rpl::producer<NumberCheck> Core::numberChecked() const {
 }
 
 void Core::fetchChatInfo(const QString &chat) {
+	if (chat.isEmpty()) {
+		return; // no chat open
+	}
 	const auto c = chat.toUtf8();
 	(*_private->core)->fetch_chat_info(R(c));
 }
@@ -2035,6 +2041,9 @@ void Core::markRead(const QString &chat) {
 }
 
 void Core::setComposing(const QString &chat, bool composing) {
+	if (chat.isEmpty()) {
+		return; // no chat open
+	}
 	const auto c = chat.toUtf8();
 	(*_private->core)->set_composing(R(c), composing);
 }
@@ -2049,6 +2058,9 @@ void Core::setActive(bool active) {
 }
 
 void Core::watchPresence(const QString &chat) {
+	if (chat.isEmpty()) {
+		return; // no chat open
+	}
 	const auto c = chat.toUtf8();
 	(*_private->core)->watch_presence(R(c));
 }

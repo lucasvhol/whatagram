@@ -619,6 +619,28 @@ fn sticker_hash_hex(filehash: &str) -> Option<String> {
     (!bytes.is_empty()).then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// A 32-byte key or hash from a synced sticker action. Phones have sent it
+/// raw, as base64 text or empty; anything that isn't 32 bytes once decoded is
+/// dropped (the download then fails cleanly as "missing" instead of being
+/// rejected on every connect).
+fn sticker_key32(value: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let value = value?;
+    if value.len() == 32 {
+        return Some(value);
+    }
+    let text = std::str::from_utf8(&value).ok()?.trim();
+    // 64 hex digits are valid base64 too, so keep whichever reads as 32 bytes.
+    [
+        (text.len() == 64).then(|| hex_bytes(text)).flatten(),
+        base64::engine::general_purpose::STANDARD.decode(text).ok(),
+        base64::engine::general_purpose::URL_SAFE.decode(text).ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|decoded| decoded.len() == 32)
+}
+
 fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
     (0..hex.len())
         .step_by(2)
@@ -1557,6 +1579,26 @@ fn build_text_message(
         });
     }
     message
+}
+
+#[cfg(test)]
+mod sticker_key_tests {
+    use super::*;
+
+    #[test]
+    fn synced_sticker_keys_are_normalized_to_32_bytes() {
+        use base64::Engine as _;
+        let raw = vec![0xab; 32];
+        assert_eq!(sticker_key32(Some(raw.clone())), Some(raw.clone()));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+        assert_eq!(b64.len(), 44);
+        assert_eq!(sticker_key32(Some(b64.into_bytes())), Some(raw.clone()));
+        let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(sticker_key32(Some(hex.into_bytes())), Some(raw));
+        assert_eq!(sticker_key32(Some(Vec::new())), None);
+        assert_eq!(sticker_key32(Some(vec![1; 16])), None);
+        assert_eq!(sticker_key32(None), None);
+    }
 }
 
 #[cfg(test)]
@@ -2979,7 +3021,12 @@ impl Worker {
             return Ok(());
         };
         use whatsapp_rust::waproto::buffa::Message as _;
-        let message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
+        let mut message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
+        // Favorites stored before keys were normalized.
+        if let Some(st) = message.sticker_message.as_option_mut() {
+            st.file_enc_sha256 = sticker_key32(st.file_enc_sha256.take());
+            st.media_key = sticker_key32(st.media_key.take());
+        }
         let cache = self.media.clone();
         let tx = self.tx.clone();
         let name = meta.cache_name;
@@ -3003,7 +3050,11 @@ impl Worker {
                 Err(e) => {
                     let text = format!("{e:#}");
                     log::warn!("favorite sticker download failed: {}", short_error(&text));
+                    // A rejected reference, or a synced entry without usable
+                    // keys, will fail the same way on every connect.
                     text.contains("ReferenceRejected")
+                        || text.contains("Preparation")
+                        || text.contains("no media")
                 }
                 Ok(()) => false,
             };
@@ -4671,8 +4722,8 @@ impl Worker {
                     let mut sticker = wa::message::StickerMessage::default();
                     sticker.url = a.url.clone();
                     sticker.file_sha256 = hex_bytes(&hash);
-                    sticker.file_enc_sha256 = a.file_enc_sha256.clone();
-                    sticker.media_key = a.media_key.clone();
+                    sticker.file_enc_sha256 = sticker_key32(a.file_enc_sha256.clone());
+                    sticker.media_key = sticker_key32(a.media_key.clone());
                     sticker.mimetype = a.mimetype.clone();
                     sticker.height = a.height;
                     sticker.width = a.width;
@@ -5044,6 +5095,9 @@ impl Worker {
                     Classified::Revoke { target_id } => {
                         b.revoke_message(&r.chat, target_id, &r.sender, r.is_group)?;
                     }
+                    Classified::Keep { target_id, keep } => {
+                        b.set_kept(&r.chat, target_id, *keep)?;
+                    }
                     Classified::Ignore => {}
                 }
             }
@@ -5178,6 +5232,9 @@ impl Worker {
                     Classified::React { target_id, emoji, ts_ms } => {
                         b.set_reaction(&chat, &target_id, &sender, &emoji, reaction_ts(ts_ms, ts))?
                             .then_some(target_id)
+                    }
+                    Classified::Keep { target_id, keep } => {
+                        b.set_kept(&chat, &target_id, keep)?.then_some(target_id)
                     }
                     Classified::Ignore => None,
                 };

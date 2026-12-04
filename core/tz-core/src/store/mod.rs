@@ -181,7 +181,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 32;
+const SCHEMA_VERSION: i64 = 33;
 
 pub mod app_state_flag {
     pub const PIN: i64 = 1 << 0;
@@ -258,6 +258,7 @@ CREATE TABLE IF NOT EXISTS messages (
     revoked_by   TEXT,
     send_ttl     INTEGER,
     expires_at   INTEGER,                     -- disappearing message: deleted after (unix s)
+    kept_expiry  INTEGER,                     -- kept in chat: the deadline it had (restored on undo)
     played       INTEGER NOT NULL DEFAULT 1,  -- 0: a voice note we have not listened to (v9)
     album        TEXT,                        -- the album's parent message id (v10)
     starred      INTEGER NOT NULL DEFAULT 0,  -- (v11)
@@ -1118,6 +1119,10 @@ impl Store {
                         conn.execute_batch(&format!("ALTER TABLE contacts ADD COLUMN {field} TEXT;"))?;
                     }
                 }
+            }
+            if version > 0 && version < 33
+                && !conn.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'kept_expiry'")?.exists([])? {
+                conn.execute_batch("ALTER TABLE messages ADD COLUMN kept_expiry INTEGER;")?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
@@ -2373,9 +2378,22 @@ impl Batch<'_> {
     /// A disappearing message: deleted locally after `expires_at`.
     pub fn set_expiry(&self, chat: &str, id: &str, expires_at: i64) -> Result<()> {
         self.tx
-            .prepare_cached("UPDATE messages SET expires_at = min(coalesce(expires_at, ?3), ?3) WHERE chat = ?1 AND id = ?2")?
+            .prepare_cached("UPDATE messages SET expires_at = min(coalesce(expires_at, ?3), ?3) WHERE chat = ?1 AND id = ?2 AND kept_expiry IS NULL")?
             .execute(params![chat, id, expires_at])?;
         Ok(())
+    }
+
+    /// Keep in chat: the message stops disappearing; its deadline is put
+    /// aside and comes back if the keep is undone. Returns whether it changed.
+    pub fn set_kept(&self, chat: &str, id: &str, keep: bool) -> Result<bool> {
+        let sql = if keep {
+            "UPDATE messages SET kept_expiry = expires_at, expires_at = NULL
+             WHERE chat = ?1 AND id = ?2 AND expires_at IS NOT NULL AND kept_expiry IS NULL"
+        } else {
+            "UPDATE messages SET expires_at = kept_expiry, kept_expiry = NULL
+             WHERE chat = ?1 AND id = ?2 AND kept_expiry IS NOT NULL"
+        };
+        Ok(self.tx.prepare_cached(sql)?.execute(params![chat, id])? > 0)
     }
 
     /// Deletes disappearing messages whose time is up (as WhatsApp does on
@@ -2417,6 +2435,21 @@ impl Batch<'_> {
             .prepare_cached("DELETE FROM messages WHERE chat = ?1 AND id = ?2")?
             .execute(params![chat, id])?;
         Ok(n > 0)
+    }
+
+    /// Whether an operation on `id` should wait for it to arrive: not stored
+    /// yet, and not one already deleted or expired here (that one never
+    /// returns, so its receipts and edits would wait until the 14-day sweep).
+    fn awaits_message(&self, chat: &str, id: &str) -> Result<bool> {
+        if self.message_exists(chat, id)? {
+            return Ok(false);
+        }
+        Ok(self
+            .tx
+            .prepare_cached("SELECT 1 FROM deleted WHERE chat = ?1 AND id = ?2")?
+            .query_row(params![chat, id], |_| Ok(()))
+            .optional()?
+            .is_none())
     }
 
     pub fn message_exists(&self, chat: &str, id: &str) -> Result<bool> {
@@ -2686,7 +2719,7 @@ impl Batch<'_> {
                  WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND (status < ?3 OR ?3 = -1 AND status = 1)",
             )?
             .execute(params![chat, id, new_status])?;
-        if n == 0 && new_status > status::SENT && !self.message_exists(chat, id)? {
+        if n == 0 && new_status > status::SENT && self.awaits_message(chat, id)? {
             self.defer(chat, id, pending_op::STATUS, "", None, 0, new_status)?;
         }
         Ok(n > 0)
@@ -2713,7 +2746,7 @@ impl Batch<'_> {
                  WHERE chat = ?1 AND id = ?2 AND sender = ?3 AND revoked = 0 AND edit_ts <= ?5 AND kind != 12",
             )?
             .execute(params![chat, id, author, text, edit_ts])?;
-        if n == 0 && !self.message_exists(chat, id)? {
+        if n == 0 && self.awaits_message(chat, id)? {
             self.defer(chat, id, pending_op::EDIT, author, Some(text), edit_ts, 0)?;
         }
         if n > 0 {
@@ -2758,7 +2791,7 @@ impl Batch<'_> {
                  WHERE chat = ?1 AND id = ?2 AND (?4 OR sender = ?3) AND revoked = 0",
             )?
             .execute(params![chat, id, author, any_author, content::kind::REVOKED])?;
-        if n == 0 && !self.message_exists(chat, id)? {
+        if n == 0 && self.awaits_message(chat, id)? {
             self.defer(chat, id, pending_op::REVOKE, author, None, any_author as i64, 0)?;
         }
         if n > 0 {
@@ -5109,6 +5142,33 @@ mod tests {
         );
         drop(reader);
         drop(store);
+    }
+
+    #[test]
+    fn kept_messages_survive_the_purge_until_unkept() {
+        let (_d, path, mut store) = open_tmp(24);
+        let now = now_secs();
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&msg("c", "kept", 10, "keep me"))?;
+                b.upsert_message(&msg("c", "plain", 11, "never disappears"))?;
+                b.set_expiry("c", "kept", now - 1)?;
+                assert!(b.set_kept("c", "kept", true)?);
+                assert!(!b.set_kept("c", "kept", true)?, "keeping twice is not a change");
+                assert!(!b.set_kept("c", "plain", true)?, "nothing to keep without a timer");
+                // A later timer update must not re-arm a kept message.
+                b.set_expiry("c", "kept", now - 5)?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(store.batch(|b| b.purge_expired(now)).unwrap().is_empty());
+        let reader = Reader::open(&path, &key(24)).unwrap();
+        assert_eq!(reader.messages_by_id("c", &["kept".into()]).unwrap().len(), 1);
+        // Undo: the original deadline (already past) applies again.
+        assert!(store.batch(|b| b.set_kept("c", "kept", false)).unwrap());
+        let expired = store.batch(|b| b.purge_expired(now)).unwrap();
+        assert_eq!(expired, vec![("c".to_owned(), "kept".to_owned())]);
     }
 
     #[test]

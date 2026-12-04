@@ -3690,8 +3690,12 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 		return info ? info->ephemeral : 0;
 	}();
 	updatePresenceText();
-	if (!group) {
-		_core->watchPresence(chat);
+	// An empty chat clears the view (the open chat was deleted).
+	if (!chat.isEmpty()) {
+		if (!group) {
+			_core->watchPresence(chat);
+		}
+		_core->fetchChatInfo(chat);
 	}
 	_infoButton->show();
 	_searchButton->show();
