@@ -152,10 +152,43 @@ constexpr auto kDriftSpeed = 1.6;
 
 } // namespace
 
+void PaintSnowCap(QPainter &p, QRect icon) {
+	if (icon.isEmpty()) {
+		return;
+	}
+	PainterHighQualityEnabler hq(p);
+	const auto dark = DarkBackground();
+	const auto w = float64(icon.width());
+	const auto h = float64(icon.height());
+	const auto x = icon.x() + w * 0.14;
+	const auto y = icon.y() + h * 0.08;
+	const auto cw = w * 0.72;
+	const auto ch = h * 0.26;
+	// A soft mound with two drips hanging off its lower edge.
+	auto path = QPainterPath();
+	path.moveTo(x, y + ch * 0.62);
+	path.cubicTo(x, y + ch * 0.1, x + cw * 0.25, y - ch * 0.12, x + cw * 0.5, y);
+	path.cubicTo(x + cw * 0.75, y - ch * 0.12, x + cw, y + ch * 0.1, x + cw, y + ch * 0.62);
+	path.quadTo(x + cw * 0.92, y + ch * 0.86, x + cw * 0.8, y + ch * 0.66);
+	path.quadTo(x + cw * 0.74, y + ch * 1.18, x + cw * 0.64, y + ch * 0.7);
+	path.quadTo(x + cw * 0.46, y + ch * 0.86, x + cw * 0.34, y + ch * 0.68);
+	path.quadTo(x + cw * 0.27, y + ch * 1.08, x + cw * 0.19, y + ch * 0.7);
+	path.quadTo(x + cw * 0.08, y + ch * 0.9, x, y + ch * 0.62);
+	path.closeSubpath();
+	// On a light menu pure white vanishes: a pale blue-gray snow with a
+	// faint edge reads as snow rather than a lid.
+	p.setBrush(dark ? QColor(0xF4, 0xF7, 0xFA) : QColor(0xDD, 0xE7, 0xF0));
+	auto outline = st::windowSubTextFg->c;
+	outline.setAlpha(110);
+	p.setPen(dark ? QPen(Qt::NoPen) : QPen(outline, std::max(0.8, w / 30.)));
+	p.drawPath(path);
+}
+
 SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 : RpWidget(parent)
 , _season(args.season)
 , _background(std::move(args.background))
+, _snowLayers(std::clamp(args.snowLayers, 1, 4))
 , _celebratePending(args.celebrate && Window::IsCelebration(args.season))
 , _driftAnimation([=] { update(); }) {
 	setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -170,7 +203,7 @@ SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 SeasonalEffect::~SeasonalEffect() = default;
 
 bool SeasonalEffect::hasSnow() const {
-	return _snow != nullptr;
+	return !_snow.empty();
 }
 
 bool SeasonalEffect::hasDrift() const {
@@ -191,10 +224,13 @@ void SeasonalEffect::create() {
 	if (_season == Season::None || anim::Disabled()) {
 		return;
 	}
-	if (_season == Season::Christmas && !_snow) {
-		_snow = std::make_unique<Snowflakes>([=](const QRect &r) { update(r); });
-		_snow->setBrush(SnowColor());
-		_snow->setPaused(_paused);
+	if (_season == Season::Christmas && _snow.empty()) {
+		for (auto i = 0; i != _snowLayers; ++i) {
+			auto snow = std::make_unique<Snowflakes>([=](const QRect &r) { update(r); });
+			snow->setBrush(SnowColor());
+			snow->setPaused(_paused);
+			_snow.push_back(std::move(snow));
+		}
 	}
 	if (!_drift) {
 		auto sprites = Sprites(_season);
@@ -220,7 +256,7 @@ void SeasonalEffect::create() {
 void SeasonalEffect::destroy() {
 	// Hidden: nothing keeps scheduling frames.
 	_driftAnimation.stop();
-	_snow = nullptr;
+	_snow.clear();
 	_drift = nullptr;
 	_fireworks = nullptr;
 }
@@ -247,8 +283,8 @@ void SeasonalEffect::setPaused(bool paused) {
 		return;
 	}
 	_paused = paused;
-	if (_snow) {
-		_snow->setPaused(paused);
+	for (const auto &snow : _snow) {
+		snow->setPaused(paused);
 	}
 	if (_drift) {
 		_drift->setPaused(paused);
@@ -279,8 +315,8 @@ void SeasonalEffect::replay() {
 }
 
 void SeasonalEffect::applyPalette() {
-	if (_snow) {
-		_snow->setBrush(SnowColor());
+	for (const auto &snow : _snow) {
+		snow->setBrush(SnowColor());
 	}
 	if (_drift) {
 		// The sprites carry their colors: make them again for this palette.
@@ -325,8 +361,13 @@ void SeasonalEffect::paintEvent(QPaintEvent *e) {
 	if (_background) {
 		_background(p, clip);
 	}
-	if (_snow) {
-		_snow->paint(p, QRectF(rect()));
+	if (!_snow.empty()) {
+		// Each layer covers its own band, so density matches the cover's.
+		const auto count = int(_snow.size());
+		const auto band = height() / float64(count);
+		for (auto i = 0; i != count; ++i) {
+			_snow[i]->paint(p, QRectF(0., band * i, width(), band));
+		}
 	}
 	if (_drift) {
 		_drift->paint(p);

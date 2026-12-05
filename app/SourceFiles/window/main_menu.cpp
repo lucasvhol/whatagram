@@ -40,7 +40,11 @@ MainMenu::MainMenu(
 	if (!_profile.jid.isEmpty()) {
 		_core->fetchFullPicture(_profile.jid);
 	}
-	const auto refreshStatus = [=] { _statusUnseen = HasUnseenStatuses(_core); update(); };
+	const auto refreshStatus = [=] {
+		_statusUnseen = HasUnseenStatuses(_core);
+		_coverCache = QImage(); // the whole-menu cache shows the dot
+		update();
+	};
 	_core->statusesChanged() | rpl::on_next(refreshStatus, lifetime());
 	refreshStatus();
 	setMouseTracking(true);
@@ -76,35 +80,61 @@ MainMenu::MainMenu(
 void MainMenu::setupSeasonal() {
 	const auto prefs = CurrentSeasonalPrefs();
 	const auto season = ResolveSeason(prefs, QDate::currentDate());
+	// Static icons: they stay even with animations off.
+	_festiveIcons = IsWinter(season) && prefs.festiveMenuIcons;
 	if (season == Season::None || !prefs.animations || anim::Disabled()) {
 		return;
 	}
+	_fullSnow = (season == Season::Christmas) && prefs.menuSnow;
+	const auto coverOnly = [=](QPainter &p, QRect clip) {
+		if (_hover.value(-1) > 0.) {
+			// Hovered or pressed: live, with its ripple.
+			p.fillRect(clip, st::windowBg);
+			paintCover(p, 0);
+			return;
+		}
+		const auto ratio = style::DevicePixelRatio();
+		const auto size = QSize(panelWidth(), st::mainMenuCoverHeight);
+		if (_coverCache.size() != size * ratio) {
+			_coverCache = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
+			_coverCache.setDevicePixelRatio(ratio);
+			_coverCache.fill(st::windowBg->c);
+			auto q = QPainter(&_coverCache);
+			paintCover(q, 0);
+		}
+		p.drawImage(clip, _coverCache, QRect(clip.topLeft() * ratio, clip.size() * ratio));
+	};
+	const auto wholePanel = [=](QPainter &p, QRect clip) {
+		if (!panelIdle()) {
+			// Hover, press or the night switch moving: drawn live.
+			p.save();
+			p.translate(-panelLeft(), 0);
+			paintPanel(p);
+			p.restore();
+			return;
+		}
+		const auto ratio = style::DevicePixelRatio();
+		const auto size = QSize(panelWidth(), height());
+		if (_coverCache.size() != size * ratio) {
+			_coverCache = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
+			_coverCache.setDevicePixelRatio(ratio);
+			auto q = QPainter(&_coverCache);
+			q.translate(-panelLeft(), 0);
+			paintPanel(q);
+		}
+		p.drawImage(clip, _coverCache, QRect(clip.topLeft() * ratio, clip.size() * ratio));
+	};
 	_seasonal = Ui::CreateChild<Ui::SeasonalEffect>(this, Ui::SeasonalEffect::Args{
 		.season = season,
 		// Automatic celebrations are rate-limited; a chosen one plays each time.
 		.celebrate = IsCelebration(season)
 			&& (prefs.mode == SeasonalMode::Custom || TakeAutomaticCelebration(season)),
-		.background = [=](QPainter &p, QRect clip) {
-			if (_hover.value(-1) > 0.) {
-				// Hovered or pressed: live, with its ripple.
-				p.fillRect(clip, st::windowBg);
-				paintCover(p, 0);
-				return;
-			}
-			const auto ratio = style::DevicePixelRatio();
-			const auto size = QSize(panelWidth(), st::mainMenuCoverHeight);
-			if (_coverCache.size() != size * ratio) {
-				_coverCache = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
-				_coverCache.setDevicePixelRatio(ratio);
-				_coverCache.fill(st::windowBg->c);
-				auto q = QPainter(&_coverCache);
-				paintCover(q, 0);
-			}
-			p.drawImage(clip, _coverCache, QRect(clip.topLeft() * ratio, clip.size() * ratio));
-		},
+		.background = _fullSnow ? Fn<void(QPainter&, QRect)>(wholePanel) : Fn<void(QPainter&, QRect)>(coverOnly),
+		// The same density as on the cover, about one per two cover heights.
+		.snowLayers = _fullSnow ? std::max(1, height() / (2 * st::mainMenuCoverHeight)) : 1,
 	});
 	_seasonal->setPaused(true);
-	{
+	if (!_fullSnow) {
 		// The name and number stay clear of drifting sprites.
 		const auto &padding = st::mainMenuCoverPadding;
 		const auto top = padding.top() + st::mainMenuPhotoSize + st::mainMenuNameSkip;
@@ -121,9 +151,36 @@ void MainMenu::setupSeasonal() {
 
 void MainMenu::updateSeasonalGeometry() {
 	if (_seasonal) {
-		// The cover only, above its bottom line.
-		_seasonal->setGeometry(panelLeft(), 0, panelWidth(), st::mainMenuCoverHeight);
+		// The cover only, above its bottom line; or the whole side menu.
+		_seasonal->setGeometry(
+			panelLeft(),
+			0,
+			panelWidth(),
+			_fullSnow ? height() : st::mainMenuCoverHeight);
 	}
+}
+
+bool MainMenu::panelIdle() const {
+	if (_nightToggle.animating()) {
+		return false;
+	}
+	for (auto row = -1; row <= int(_actions.size()) + 3; ++row) {
+		if (_hover.value(row) > 0.) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void MainMenu::paintPanel(QPainter &p) {
+	// The panel's own content, in this widget's coordinates.
+	const auto left = panelLeft();
+	const auto w = panelWidth();
+	p.fillRect(QRect(left, 0, w, height()), st::windowBg);
+	paintCover(p, left);
+	const auto &padding = st::mainMenuCoverPadding;
+	p.fillRect(QRect(left, st::mainMenuCoverHeight, w, st::lineWidth), st::shadowFg);
+	paintRows(p, left, w, padding);
 }
 
 int MainMenu::panelWidth() const {
@@ -179,15 +236,10 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 
 	const auto left = panelLeft();
 	const auto w = panelWidth();
-	p.fillRect(QRect(left, 0, w, height()), st::windowBg);
 	// A soft shadow on the right of the panel.
 	Ui::Telezap::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
-
-	// Cover: photo, name, number (under the seasonal layer, if any).
-	paintCover(p, left);
-	const auto &padding = st::mainMenuCoverPadding;
-	p.fillRect(QRect(left, st::mainMenuCoverHeight, w, st::lineWidth), st::shadowFg);
-	paintRows(p, left, w, padding);
+	// Under the seasonal layer, if any.
+	paintPanel(p);
 }
 
 void MainMenu::paintCover(QPainter &p, int left) {
@@ -231,7 +283,11 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 		_ripple.paint(p, row, r.x(), r.y(), w);
 		const auto night = (row == int(_actions.size()));
 		const auto &icon = night ? st::menuIconNight : *_actions[row].icon;
-		icon.paint(p, r.x() + st::mainMenuIconLeft, r.y() + (r.height() - icon.height()) / 2, w);
+		const auto iconTop = r.y() + (r.height() - icon.height()) / 2;
+		icon.paint(p, r.x() + st::mainMenuIconLeft, iconTop, w);
+		if (_festiveIcons) {
+			Ui::PaintSnowCap(p, QRect(r.x() + st::mainMenuIconLeft, iconTop, icon.width(), icon.height()));
+		}
 		p.setFont(st::mainMenuFont);
 		p.setPen(st::windowBoldFg);
 		p.drawText(

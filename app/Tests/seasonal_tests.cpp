@@ -87,6 +87,7 @@ private Q_SLOTS:
 	void localDateDecidesAcrossTimeZones();
 	void celebrationsAreRateLimited();
 	void iconFallsBackToStandard();
+	void menuExtras();
 
 	// Effects.
 	void globalAnimationSwitchStopsParticles();
@@ -188,6 +189,8 @@ void SeasonalTests::settingsPersist() {
 		.custom = Season::NewYear,
 		.animations = false,
 		.icons = true,
+		.menuSnow = true,
+		.festiveMenuIcons = true,
 		.birthday = D(2000, 2, 29),
 	};
 	{
@@ -201,6 +204,8 @@ void SeasonalTests::settingsPersist() {
 	QCOMPARE(read.custom, prefs.custom);
 	QCOMPARE(read.animations, prefs.animations);
 	QCOMPARE(read.icons, prefs.icons);
+	QVERIFY(read.menuSnow);
+	QVERIFY(read.festiveMenuIcons);
 	QCOMPARE(read.birthday.month(), 2);
 	QCOMPARE(read.birthday.day(), 29);
 	const auto last = ReadLastCelebration(settings);
@@ -215,6 +220,8 @@ void SeasonalTests::settingsPersist() {
 	QVERIFY(defaults.animations);
 	QVERIFY(defaults.icons);
 	QVERIFY(!defaults.birthday.isValid());
+	QVERIFY(!defaults.menuSnow); // opt-in extras
+	QVERIFY(!defaults.festiveMenuIcons);
 }
 
 void SeasonalTests::runtimeChangesNotify() {
@@ -289,6 +296,60 @@ void SeasonalTests::iconFallsBackToStandard() {
 	QCOMPARE(CurrentIconResource(), standard);
 	RefreshAppIconSource();
 	QVERIFY(!AppIcon().availableSizes().isEmpty());
+}
+
+void SeasonalTests::menuExtras() {
+	QVERIFY(IsWinter(Season::Christmas));
+	QVERIFY(IsWinter(Season::NewYear));
+	QVERIFY(!IsWinter(Season::Valentine));
+	QVERIFY(!IsWinter(Season::Birthday));
+
+	// Snow over a whole side menu: several upstream layers, one per band.
+	auto host = QWidget();
+	host.resize(300, 720);
+	host.show();
+	auto snow = Ui::SeasonalEffect(&host, {
+		.season = Season::Christmas,
+		.background = [](QPainter &p, QRect clip) { p.fillRect(clip, st::windowBg); },
+		.snowLayers = 3,
+	});
+	snow.setGeometry(host.rect());
+	snow.show();
+	snow.setPaused(false);
+	Spin(150);
+	QVERIFY(snow.hasSnow());
+	// Flakes reach the lower bands too, not only the cover's height.
+	auto image = QImage(snow.size(), QImage::Format_ARGB32_Premultiplied);
+	snow.render(&image);
+	auto lower = 0;
+	for (auto y = 300; y != image.height(); ++y) {
+		for (auto x = 0; x != image.width(); ++x) {
+			lower += (image.pixel(x, y) != st::windowBg->c.rgb()) ? 1 : 0;
+		}
+	}
+	QVERIFY(lower > 0);
+	snow.hide();
+	QVERIFY(!snow.hasSnow());
+
+	// The snow cap draws over an icon, in light and dark menus.
+	for (const auto kind : { Theme::Kind::WhatsAppLight, Theme::Kind::WhatsAppDark }) {
+		Theme::SetCurrent(kind);
+		auto icon = QImage(QSize(24, 24), QImage::Format_ARGB32_Premultiplied);
+		icon.fill(st::windowBg->c);
+		{
+			auto p = QPainter(&icon);
+			Ui::PaintSnowCap(p, QRect(0, 0, 24, 24));
+		}
+		auto changed = 0;
+		for (auto y = 0; y != 24; ++y) {
+			for (auto x = 0; x != 24; ++x) {
+				changed += (icon.pixel(x, y) != st::windowBg->c.rgb()) ? 1 : 0;
+			}
+		}
+		QVERIFY(changed > 20);
+		QVERIFY(changed < 24 * 24 / 2); // a cap, not a cover-up
+	}
+	Theme::SetCurrent(Theme::Kind::WhatsAppDark);
 }
 
 void SeasonalTests::globalAnimationSwitchStopsParticles() {

@@ -71,6 +71,13 @@ private:
 	// The cover as the seasonal layer's background, drawn once per change
 	// (profile, photo, palette, size) instead of once per particle frame.
 	QImage _coverCache;
+	// Christmas options: snow over the whole side menu (then the layer
+	// covers the panel, and _coverCache holds all of it while idle), and
+	// snow-capped icons on the rows.
+	bool _fullSnow = false;
+	bool _festiveIcons = false;
+	[[nodiscard]] bool panelIdle() const;
+	void paintPanel(QPainter &p);
 };
 
 } // namespace Window

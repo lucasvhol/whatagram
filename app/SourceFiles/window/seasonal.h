@@ -40,6 +40,10 @@ struct SeasonalPrefs {
 	Season custom = Season::Christmas;
 	bool animations = true;
 	bool icons = true;
+	// Main menu extras: snow over the whole side menu instead of only its
+	// cover (Christmas), and snow-capped menu icons (Christmas, New Year).
+	bool menuSnow = false;
+	bool festiveMenuIcons = false;
 	// Month and day only (the year is ignored); invalid when not set.
 	QDate birthday;
 };
@@ -58,6 +62,9 @@ struct SeasonalPrefs {
 // Whether `date` is the birthday: Feb 29 birthdays fall on Feb 28 in
 // years without Feb 29.
 [[nodiscard]] bool IsBirthday(QDate birthday, QDate date);
+
+// The winter experiences the menu extras apply to: Christmas and New Year.
+[[nodiscard]] bool IsWinter(Season season);
 
 // The finite celebrations (fireworks): New Year and Birthday.
 [[nodiscard]] bool IsCelebration(Season season);

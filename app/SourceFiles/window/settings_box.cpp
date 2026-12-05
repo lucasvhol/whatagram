@@ -2854,6 +2854,17 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 	}, [=](bool on) {
 		change([=](SeasonalPrefs &p) { p.icons = on; }, false);
 	}, mode() != SeasonalMode::Disabled);
+	raw->addToggle(&st::menuIconSettings, u"Christmas: snow on the whole menu"_q, [=] {
+		return globallyAnimated && CurrentSeasonalPrefs().menuSnow;
+	}, [=](bool on) {
+		change([=](SeasonalPrefs &p) { p.menuSnow = on; }, false);
+	}, globallyAnimated && mode() != SeasonalMode::Disabled);
+	raw->addToggle(&st::menuIconStar, u"Festive menu icons"_q, [] {
+		return CurrentSeasonalPrefs().festiveMenuIcons;
+	}, [=](bool on) {
+		change([=](SeasonalPrefs &p) { p.festiveMenuIcons = on; }, false);
+	}, mode() != SeasonalMode::Disabled);
+	raw->addDescription(u"At Christmas, snow can fall over the whole side menu instead of only its top. At Christmas and New Year, the side menu's icons can wear a little snow cap."_q);
 	raw->addRow(&st::menuIconCalendar, u"Your birthday"_q, [] {
 		const auto birthday = CurrentSeasonalPrefs().birthday;
 		return birthday.isValid() ? QLocale().toString(birthday, u"d MMMM"_q) : u"Not set"_q;

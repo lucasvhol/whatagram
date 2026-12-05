@@ -22,6 +22,11 @@ class Snowflakes;
 class FireworksAnimation;
 class DriftingParticles;
 
+// Christmas menu icons: a small snow cap over the top of an icon drawn at
+// `icon` (Telegram's festive menu style), drawn here rather than shipped as
+// artwork. Contrast-aware: white on dark menus, outlined on light ones.
+void PaintSnowCap(QPainter &p, QRect icon);
+
 class SeasonalEffect final : public RpWidget {
 public:
 	struct Args {
@@ -30,6 +35,9 @@ public:
 		bool celebrate = false;
 		// Paints what lies beneath, in this widget's coordinates.
 		Fn<void(QPainter&, QRect)> background;
+		// Upstream's snow is tuned for the cover's height: a taller area
+		// (the whole side menu) runs this many of them, for the same density.
+		int snowLayers = 1;
 	};
 	SeasonalEffect(QWidget *parent, Args args);
 	~SeasonalEffect();
@@ -67,10 +75,11 @@ private:
 
 	const Window::Season _season;
 	const Fn<void(QPainter&, QRect)> _background;
+	const int _snowLayers = 1;
 	bool _celebratePending = false;
 	bool _paused = false;
 	QRect _excluded;
-	std::unique_ptr<Snowflakes> _snow;
+	std::vector<std::unique_ptr<Snowflakes>> _snow;
 	std::unique_ptr<DriftingParticles> _drift;
 	std::unique_ptr<FireworksAnimation> _fireworks;
 	Animations::Basic _driftAnimation;
