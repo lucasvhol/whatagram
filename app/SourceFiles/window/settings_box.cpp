@@ -2038,6 +2038,29 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				Changes().fire({});
 			}, false);
 		}
+		raw->addDivider();
+		// Errors and confirmations shown inside the window.
+		raw->addHeader(u"In-app messages"_q);
+		raw->addRow(&st::menuIconShowInChat, u"Position"_q, [] {
+			return FeedbackPositionName(CurrentFeedbackPosition());
+		}, [=] {
+			_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+			const auto current = CurrentFeedbackPosition();
+			for (auto i = 0; i <= int(FeedbackPosition::TopRight); ++i) {
+				const auto position = FeedbackPosition(i);
+				_menu->addAction(FeedbackPositionName(position), [=] {
+					SetFeedbackPosition(position);
+					update();
+					ShowFeedbackToast(this, u"Messages appear here now."_q);
+				}, (position == current) ? &st::menuIconChecked : nullptr);
+			}
+			_menu->popup(QCursor::pos());
+		});
+		raw->addToggle(nullptr, u"See-through"_q, [] { return FeedbackTranslucent(); }, [=](bool on) {
+			SetFeedbackTranslucent(on);
+			ShowFeedbackToast(this, on ? u"Messages are see-through."_q : u"Messages are solid."_q);
+		});
+		raw->addDescription(u"Errors and confirmations show here for a few seconds. Clicks always pass through them to what is underneath."_q);
 	} break;
 	case Page::Chats: {
 		raw->addHeader(u"Themes"_q);
@@ -2600,6 +2623,33 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				SetBool(u"advanced/close_to_tray"_q, on);
 			});
 			raw->addDescription(u"Off: closing the window quits Whatagram."_q);
+			raw->addHeader(u"Tray icon"_q);
+			const auto trayTile = [=](TrayIconStyle style) {
+				return SettingsPage::Tile{
+					.label = TrayIconStyleName(style),
+					.paint = [style](QPainter &p, QRect r) {
+						// As it sits on the (dark) Windows taskbar.
+						p.fillRect(r, QColor(0x20, 0x20, 0x20));
+						const auto size = std::min(48, r.width() / 2);
+						const auto icon = TrayStyleIcon(style).pixmap(QSize(size, size), p.device()->devicePixelRatio());
+						p.drawPixmap(QRect(r.x() + (r.width() - size) / 2, r.y() + (r.height() - size) / 2, size, size), icon);
+					},
+					.selected = [style] { return CurrentTrayIconStyle() == style; },
+					.choose = [=] {
+						SetTrayIconStyle(style);
+						Changes().fire({});
+						update();
+					},
+				};
+			};
+			raw->addTiles({
+				trayTile(TrayIconStyle::Default),
+				trayTile(TrayIconStyle::GradientBadge),
+				trayTile(TrayIconStyle::GradientPlane),
+				trayTile(TrayIconStyle::WhitePlane),
+				trayTile(TrayIconStyle::Monochrome),
+			});
+			raw->addDescription(u"The icon in the notification area; the unread count still shows on it."_q);
 		}
 		raw->addDivider();
 		raw->addHeader(u"Window appearance"_q);

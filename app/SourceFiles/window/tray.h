@@ -23,6 +23,22 @@ namespace Window {
 // Picks the base again (the season or its preference changed).
 void RefreshAppIconSource();
 
+// The tray's own look (Settings > Advanced): the app icon, or one of the
+// dedicated tray icons, cleaner at tray size. Stored in settings.ini.
+enum class TrayIconStyle {
+	Default, // the app icon (seasonal when that is on)
+	GradientBadge,
+	GradientPlane,
+	WhitePlane,
+	Monochrome,
+};
+[[nodiscard]] TrayIconStyle CurrentTrayIconStyle();
+void SetTrayIconStyle(TrayIconStyle style);
+[[nodiscard]] QString TrayIconStyleName(TrayIconStyle style);
+// The style's plain icon (previews), and the tray's icon with its badge.
+[[nodiscard]] QIcon TrayStyleIcon(TrayIconStyle style);
+[[nodiscard]] QIcon TrayIcon(int unread = 0, bool muted = false);
+
 class Tray final : public QObject {
 public:
 	// `menu`: a right click, at this global position (tdesktop draws its
@@ -32,7 +48,7 @@ public:
 
 	[[nodiscard]] static bool Available();
 	void setUnread(int count);
-	// The same count over a new base icon (a seasonal change).
+	// The same count over a new base icon (a seasonal or style change).
 	void refreshIcon();
 	// `clicked` runs when the notification is clicked.
 	void notify(const QString &title, const QString &text, std::function<void()> clicked);

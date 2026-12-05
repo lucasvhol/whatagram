@@ -356,25 +356,47 @@ void NotificationPopup::paintEvent(QPaintEvent *e) {
 	}
 	p.drawText(left, textTop + st::normalFont->ascent, first);
 	if (!rest.isEmpty()) {
-		const auto replyRoom = _replyButton->isVisible() ? (_replyButton->width() + 8) : 0;
 		p.drawText(
 			left,
 			textTop + st::normalFont->height + st::normalFont->ascent,
-			st::normalFont->elided(rest, lineWidth - replyRoom));
+			st::normalFont->elided(rest, lineWidth));
+	}
+	// tdesktop: the reply button sits on the card's own color, the text
+	// fading out under it, instead of over the words.
+	const auto shown = _replyOpacity.value(_replyShown ? 1. : 0.);
+	if (shown > 0. && !_replying) {
+		constexpr auto kFade = 36;
+		const auto button = _replyButton->geometry();
+		const auto area = QRect(
+			button.x() - kFade,
+			button.y() - 4,
+			card.x() + card.width() - 1 - (button.x() - kFade),
+			button.height() + 8).intersected(card.marginsRemoved({ 1, 1, 1, 1 }));
+		auto gradient = QLinearGradient(area.x(), 0, button.x() - 4, 0);
+		auto clear = st::notificationBg->c;
+		clear.setAlpha(0);
+		gradient.setColorAt(0., clear);
+		gradient.setColorAt(1., st::notificationBg->c);
+		p.setOpacity(shown);
+		p.fillRect(area, gradient);
+		p.setOpacity(1.);
 	}
 }
 
 void NotificationPopup::enterEventHook(QEnterEvent *e) {
 	_hide.stop();
 	if (!_replying) {
+		_replyShown = true;
 		if (anim::Disabled()) {
 			_replyOpacityEffect->setOpacity(1.);
 			_replyButton->show();
+			RpWidget::update();
 		} else {
 			_replyButton->show();
 			const auto from = _replyOpacity.value(0.);
 			_replyOpacity.start([=] {
 				_replyOpacityEffect->setOpacity(_replyOpacity.value(1.));
+				RpWidget::update();
 			}, from, 1., 120, anim::easeOutCirc);
 		}
 	}
@@ -394,15 +416,18 @@ void NotificationPopup::enterEventHook(QEnterEvent *e) {
 
 void NotificationPopup::leaveEventHook(QEvent *e) {
 	if (!_replying) {
+		_replyShown = false;
 		if (anim::Disabled()) {
 			_replyOpacity.stop();
 			_replyOpacityEffect->setOpacity(0.);
 			_replyButton->hide();
+			RpWidget::update();
 		} else {
 			const auto from = _replyOpacity.value(1.);
 			_replyOpacity.start([=] {
 				const auto v = _replyOpacity.value(0.);
 				_replyOpacityEffect->setOpacity(v);
+				RpWidget::update();
 				if (!_replyOpacity.animating()) {
 					_replyButton->hide();
 				}

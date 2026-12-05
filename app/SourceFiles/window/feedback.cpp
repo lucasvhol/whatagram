@@ -1,9 +1,13 @@
 #include "window/feedback.h"
 
+#include "core/application.h"
+
 #include "ui/toast/toast.h"
 #include "ui/widgets/labels.h"
 #include "styles/palette.h"
 
+#include <QtCore/QSettings>
+#include <QtWidgets/QGraphicsOpacityEffect>
 #include <QtWidgets/QWidget>
 
 #include <algorithm>
@@ -397,6 +401,48 @@ FeedbackController *FeedbackController::ForWidget(const QWidget *widget) {
 	return nullptr;
 }
 
+namespace {
+
+[[nodiscard]] QSettings FeedbackSettings() {
+	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+}
+
+// See-through, but still easy to read.
+constexpr auto kTranslucentOpacity = 0.82;
+// Away from the window's edge in a corner.
+constexpr auto kCornerMargin = 16;
+
+} // namespace
+
+FeedbackPosition CurrentFeedbackPosition() {
+	const auto value = FeedbackSettings().value(u"feedback/position"_q, 0).toInt();
+	return FeedbackPosition(std::clamp(value, 0, int(FeedbackPosition::TopRight)));
+}
+
+void SetFeedbackPosition(FeedbackPosition position) {
+	FeedbackSettings().setValue(u"feedback/position"_q, int(position));
+}
+
+bool FeedbackTranslucent() {
+	return FeedbackSettings().value(u"feedback/translucent"_q, true).toBool();
+}
+
+void SetFeedbackTranslucent(bool translucent) {
+	FeedbackSettings().setValue(u"feedback/translucent"_q, translucent);
+}
+
+QString FeedbackPositionName(FeedbackPosition position) {
+	switch (position) {
+	case FeedbackPosition::BottomCenter: return u"Bottom center"_q;
+	case FeedbackPosition::BottomLeft: return u"Bottom left"_q;
+	case FeedbackPosition::BottomRight: return u"Bottom right"_q;
+	case FeedbackPosition::TopCenter: return u"Top center"_q;
+	case FeedbackPosition::TopLeft: return u"Top left"_q;
+	case FeedbackPosition::TopRight: return u"Top right"_q;
+	}
+	return QString();
+}
+
 FeedbackToast::FeedbackToast() {
 	_hideTimer.setSingleShot(true);
 	QObject::connect(&_hideTimer, &QTimer::timeout, &_hideTimer, [this] { hide(); });
@@ -438,10 +484,19 @@ void FeedbackToast::show(
 		return;
 	}
 	hide();
+	const auto position = CurrentFeedbackPosition();
+	const auto top = (position == FeedbackPosition::TopCenter)
+		|| (position == FeedbackPosition::TopLeft)
+		|| (position == FeedbackPosition::TopRight);
+	const auto left = (position == FeedbackPosition::BottomLeft)
+		|| (position == FeedbackPosition::TopLeft);
+	const auto right = (position == FeedbackPosition::BottomRight)
+		|| (position == FeedbackPosition::TopRight);
 	auto config = Ui::Toast::Config{
 		.text = TextWithEntities{ request.text },
-		.attach = RectPart::Bottom,
-		.addToAttachSide = std::move(bottomInset),
+		// lib_ui slides a toast in from the side it is attached to.
+		.attach = top ? RectPart::Top : RectPart::Bottom,
+		.addToAttachSide = top ? rpl::single(0) : std::move(bottomInset),
 		.infinite = true,
 	};
 	if (media) {
@@ -457,6 +512,32 @@ void FeedbackToast::show(
 	}
 	_host = parent.get();
 	_active = Ui::Toast::Show(parent, std::move(config));
+	if (const auto active = _active.get()) {
+		const auto widget = active->widget();
+		// Messages never take clicks: the interface under them still works.
+		widget->setAttribute(Qt::WA_TransparentForMouseEvents);
+		for (const auto child : widget->findChildren<QWidget*>()) {
+			child->setAttribute(Qt::WA_TransparentForMouseEvents);
+		}
+		if (FeedbackTranslucent()) {
+			const auto effect = new QGraphicsOpacityEffect(widget);
+			effect->setOpacity(kTranslucentOpacity);
+			widget->setGraphicsEffect(effect);
+		}
+		if (left || right) {
+			// lib_ui centers a toast along its side; a corner moves it
+			// sideways each time lib_ui places it (slide, resize).
+			const auto host = parent.get();
+			widget->geometryValue() | rpl::on_next([=](QRect r) {
+				const auto x = left
+					? kCornerMargin
+					: (host->width() - r.width() - kCornerMargin);
+				if (r.x() != x) {
+					widget->move(x, r.y());
+				}
+			}, widget->lifetime());
+		}
+	}
 	_hideTimer.start(int(request.durationMs));
 }
 

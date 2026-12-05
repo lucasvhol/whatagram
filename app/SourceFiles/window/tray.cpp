@@ -2,6 +2,7 @@
 #include "window/tray.h"
 
 #include "window/seasonal.h"
+#include "core/application.h"
 
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -38,13 +39,13 @@ const QIcon &BaseIcon() {
 	return cache.icon;
 }
 
-QPixmap Paint(int size, int unread, bool muted = false) {
+QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false) {
 	auto pixmap = QPixmap(size, size);
 	pixmap.fill(Qt::transparent);
 	auto p = QPainter(&pixmap);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
-	const auto base = BaseIcon().pixmap(size, size);
+	const auto base = baseIcon.pixmap(size, size);
 	if (!base.isNull()) {
 		p.drawPixmap(0, 0, size, size, base);
 	} else {
@@ -80,15 +81,63 @@ void RefreshAppIconSource() {
 	BaseIconCache() = BaseIconState();
 }
 
-QIcon AppIcon(int unread, bool muted) {
-	if (unread <= 0 && !BaseIcon().availableSizes().isEmpty()) {
-		return BaseIcon();
+QIcon WithBadge(const QIcon &base, int unread, bool muted) {
+	if (unread <= 0 && !base.availableSizes().isEmpty()) {
+		return base;
 	}
 	auto icon = QIcon();
 	for (const auto size : { 16, 20, 24, 32, 48, 64, 256 }) {
-		icon.addPixmap(Paint(size, unread, muted));
+		icon.addPixmap(Paint(base, size, unread, muted));
 	}
 	return icon;
+}
+
+QIcon AppIcon(int unread, bool muted) {
+	return WithBadge(BaseIcon(), unread, muted);
+}
+
+TrayIconStyle CurrentTrayIconStyle() {
+	const auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	const auto value = settings.value(u"tray/icon_style"_q, 0).toInt();
+	return TrayIconStyle(std::clamp(value, 0, int(TrayIconStyle::Monochrome)));
+}
+
+void SetTrayIconStyle(TrayIconStyle style) {
+	auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	settings.setValue(u"tray/icon_style"_q, int(style));
+}
+
+QString TrayIconStyleName(TrayIconStyle style) {
+	switch (style) {
+	case TrayIconStyle::Default: return u"App icon"_q;
+	case TrayIconStyle::GradientBadge: return u"Gradient badge"_q;
+	case TrayIconStyle::GradientPlane: return u"Gradient"_q;
+	case TrayIconStyle::WhitePlane: return u"White"_q;
+	case TrayIconStyle::Monochrome: return u"Monochrome"_q;
+	}
+	return QString();
+}
+
+QIcon TrayStyleIcon(TrayIconStyle style) {
+	const auto resource = [&] {
+		switch (style) {
+		case TrayIconStyle::Default: return QString();
+		case TrayIconStyle::GradientBadge: return u":/app/tray/whatagram_tray_gradient_badge.ico"_q;
+		case TrayIconStyle::GradientPlane: return u":/app/tray/whatagram_tray_gradient_plane.ico"_q;
+		case TrayIconStyle::WhitePlane: return u":/app/tray/whatagram_tray_white_plane.ico"_q;
+		case TrayIconStyle::Monochrome: return u":/app/tray/whatagram_tray_monochrome.ico"_q;
+		}
+		return QString();
+	}();
+	if (resource.isEmpty()) {
+		return BaseIcon();
+	}
+	auto icon = QIcon(resource);
+	return icon.availableSizes().isEmpty() ? BaseIcon() : icon;
+}
+
+QIcon TrayIcon(int unread, bool muted) {
+	return WithBadge(TrayStyleIcon(CurrentTrayIconStyle()), unread, muted);
 }
 
 Tray::Tray(std::function<void()> open, std::function<void(QPoint)> menu)
@@ -124,14 +173,14 @@ void Tray::setUnread(int count) {
 		return;
 	}
 	_unread = count;
-	_icon->setIcon(AppIcon(count));
+	_icon->setIcon(TrayIcon(count));
 	_icon->setToolTip(count > 0
 		? u"Whatagram \u2014 %1 unread"_q.arg(count)
 		: u"Whatagram"_q);
 }
 
 void Tray::refreshIcon() {
-	_icon->setIcon(AppIcon(_unread));
+	_icon->setIcon(TrayIcon(_unread));
 }
 
 void Tray::notify(const QString &title, const QString &text, std::function<void()> clicked) {
@@ -178,7 +227,7 @@ void Tray::showHint(const QString &title, const QString &text) {
 void Tray::WriteIconPngs(const QString &folder) {
 	QDir().mkpath(folder);
 	for (const auto size : { 16, 24, 32, 48, 64, 128, 256 }) {
-		Paint(size, 0).save(folder + u"/icon_%1.png"_q.arg(size));
+		Paint(BaseIcon(), size, 0).save(folder + u"/icon_%1.png"_q.arg(size));
 	}
 }
 

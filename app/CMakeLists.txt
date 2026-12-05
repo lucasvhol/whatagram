@@ -173,6 +173,17 @@ qt_add_resources(Telezap "telezap_app_icon"
     FILES "${CMAKE_CURRENT_SOURCE_DIR}/Resources/whatagram.ico"
 )
 
+# Tray icon styles (Settings > Advanced > Tray icon), served at :/app/tray/.
+qt_add_resources(Telezap "telezap_tray_icons"
+    PREFIX "/app"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
+    FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/tray/whatagram_tray_gradient_badge.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/tray/whatagram_tray_gradient_plane.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/tray/whatagram_tray_white_plane.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/tray/whatagram_tray_monochrome.ico"
+)
+
 # Seasonal icon variants (Phase 10G): Resources/seasonal/whatagram_<season>.ico,
 # served at :/app/seasonal/. Any that are missing fall back to the standard
 # icon at run time, so the set can grow without code changes.

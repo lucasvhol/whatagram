@@ -99,6 +99,7 @@ private:
 	bool _positioned = false;
 	bool _fadingIn = true;
 	bool _replying = false;
+	bool _replyShown = false; // hovered: the button and its backdrop
 };
 
 } // namespace Window

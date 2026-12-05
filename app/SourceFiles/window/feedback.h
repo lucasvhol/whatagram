@@ -158,6 +158,22 @@ private:
 	PersistentStatusView _status;
 };
 
+// Where in-app messages (errors, confirmations) appear in the window, and
+// whether they are see-through. Stored in settings.ini (feedback/*).
+enum class FeedbackPosition {
+	BottomCenter, // the default
+	BottomLeft,
+	BottomRight,
+	TopCenter,
+	TopLeft,
+	TopRight,
+};
+[[nodiscard]] FeedbackPosition CurrentFeedbackPosition();
+void SetFeedbackPosition(FeedbackPosition position);
+[[nodiscard]] bool FeedbackTranslucent();
+void SetFeedbackTranslucent(bool translucent);
+[[nodiscard]] QString FeedbackPositionName(FeedbackPosition position);
+
 class FeedbackToast final {
 public:
 	FeedbackToast();

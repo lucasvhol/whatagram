@@ -351,6 +351,12 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_back->hide();
 	_back->setClickedCallback([=] { setArchiveMode(false); });
 	_shell->setWindowIcon(AppIcon());
+	// The tray's style is a setting; the badge count is kept.
+	SettingsChanges() | rpl::on_next([=] {
+		if (_tray) {
+			_tray->refreshIcon();
+		}
+	}, lifetime());
 	// Phase 10G: the seasonal icon follows the date and its preference.
 	SeasonalChanges() | rpl::on_next([=] {
 		RefreshAppIconSource();
