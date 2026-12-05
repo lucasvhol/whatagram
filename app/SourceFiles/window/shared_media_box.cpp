@@ -166,7 +166,11 @@ SharedMediaBox::SharedMediaBox(
 	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &failed) {
 		if (failed.chat == _chat) {
 			_requestedDownloads.erase(failed.id);
-			_failedDownloads.insert(failed.id);
+			if (failed.permanent) {
+				_goneDownloads.insert(failed.id);
+			} else {
+				_failedDownloads.insert(failed.id);
+			}
 			if (!failed.permanent) {
 				// Offline or timed out: ask again a bit later by itself.
 				const auto id = failed.id;
@@ -449,7 +453,10 @@ SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
 	};
 	if (m.media && m.media->cached) {
 		_failedDownloads.erase(m.id);
+		_goneDownloads.erase(m.id);
 		_requestedDownloads.erase(m.id);
+	} else if (m.media && m.media->unavailable) {
+		_goneDownloads.insert(m.id);
 	}
 	switch (_kind) {
 	case SharedKind::Photos:
@@ -710,6 +717,7 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 		}
 		if (!_scrollSettle.isActive()
 			&& !_failedDownloads.contains(id)
+			&& !_goneDownloads.contains(id)
 			&& AutoDownload::Allowed(media.kind, media.size, _chat.endsWith(u"@g.us"_q))
 			&& _requestedDownloads.insert(id).second) {
 			QTimer::singleShot(0, this, [=] { _core->downloadMedia(_chat, id); });
@@ -1131,9 +1139,12 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 		auto &item = _items[i];
 		if (grid()) {
 			const auto uncached = item.message && item.message->media && !item.message->media->cached;
-			const auto failed = uncached && _failedDownloads.contains(item.id);
+			const auto gone = uncached && _goneDownloads.contains(item.id);
+			const auto failed = uncached && !gone && _failedDownloads.contains(item.id);
 			const auto &image = item.preview.isNull() ? item.thumb : item.preview;
-			if (image.isNull()) {
+			if (gone) {
+				Ui::Telezap::PaintMediaUnavailable(p, rect, item.thumb, st::windowSubTextFg->c);
+			} else if (image.isNull()) {
 				p.fillRect(rect, st::windowBgOver);
 				if (!item.video && uncached && !failed) {
 					st::menuIconDownload.paintInCenter(p, rect);
@@ -1142,7 +1153,7 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 				auto hq = PainterHighQualityEnabler(p);
 				p.drawImage(rect, image, Ui::Telezap::CoverSourceRect(image.size(), rect.size()));
 			}
-			if (item.video || failed) {
+			if ((item.video && !gone) || failed) {
 				auto hq = PainterHighQualityEnabler(p);
 				const auto r = 18;
 				const auto c = rect.center();
@@ -1336,8 +1347,10 @@ void SharedMediaBox::mouseMoveEvent(QMouseEvent *e) {
 			QToolTip::showText(e->globalPosition().toPoint(), u"Show in chat"_q, this);
 		} else if (overCalBtn || overSticky) {
 			QToolTip::showText(e->globalPosition().toPoint(), u"Jump to date"_q, this);
+		} else if (over >= 0 && grid() && _goneDownloads.contains(_items[over].id)) {
+			QToolTip::showText(e->globalPosition().toPoint(), u"Your phone no longer has this file. Click to ask again."_q, this);
 		} else if (over >= 0 && grid() && _failedDownloads.contains(_items[over].id)) {
-			QToolTip::showText(e->globalPosition().toPoint(), u"Click to retry download"_q, this);
+			QToolTip::showText(e->globalPosition().toPoint(), u"Your phone didn't respond. Open WhatsApp on your phone, then click to retry."_q, this);
 		} else if (over >= 0 && grid() && _items[over].date.isValid()) {
 			QToolTip::showText(e->globalPosition().toPoint(), DateSectionLabel(_items[over].date), this);
 		} else {
@@ -1484,8 +1497,10 @@ void SharedMediaBox::mousePressEvent(QMouseEvent *e) {
 		close();
 		_openChatRequests.fire_copy(id);
 	} else if (grid() && item.message && item.message->media) {
-		if (!item.message->media->cached && _failedDownloads.contains(item.id)) {
+		if (!item.message->media->cached
+			&& (_failedDownloads.contains(item.id) || _goneDownloads.contains(item.id))) {
 			_failedDownloads.erase(item.id);
+			_goneDownloads.erase(item.id);
 			_requestedDownloads.insert(item.id);
 			_core->downloadMedia(_chat, item.id);
 			update();

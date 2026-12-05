@@ -228,6 +228,12 @@ MediaView::MediaView(
 	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &failed) {
 		if (failed.chat == _chat && _ids.contains(failed.id)) {
 			_failedDownloads.insert(failed.id);
+			if (failed.permanent) {
+				_goneDownloads.insert(failed.id);
+			} else {
+				_goneDownloads.erase(failed.id);
+			}
+			update(stripRect());
 			if (failed.id == _message.id && _message.media && !_message.media->cached) {
 				_loading = false;
 				_downloadFailed = true;
@@ -396,6 +402,11 @@ void MediaView::loadCurrent() {
 	const auto &media = *_message.media;
 	if (!media.cached) {
 		// tdesktop: the preview, blurred, while the original downloads.
+		if (media.unavailable) {
+			// Known gone: no spinner, no request until a click.
+			_goneDownloads.insert(_message.id);
+			_failedDownloads.insert(_message.id);
+		}
 		_downloadFailed = _failedDownloads.contains(_message.id);
 		_loading = !_downloadFailed;
 		_downloadProgress = -1.;
@@ -572,7 +583,7 @@ QRect MediaView::retryRect() const {
 	if (!_downloadFailed) {
 		return QRect();
 	}
-	const auto w = 220;
+	const auto w = 470;
 	const auto h = 38;
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
@@ -854,7 +865,9 @@ void MediaView::paintEvent(QPaintEvent *e) {
 			p.drawText(pill, Qt::AlignCenter, label);
 		}
 	} else if (_downloadFailed) {
-		if (!_thumbnail.isNull()) {
+		if (_goneDownloads.contains(_message.id)) {
+			Ui::Telezap::PaintMediaUnavailable(p, fitRect(), _thumbnail, st::mediaviewControlFg->c);
+		} else if (!_thumbnail.isNull()) {
 			auto hq = PainterHighQualityEnabler(p);
 			p.drawImage(fitRect(), _thumbnail);
 		}
@@ -867,7 +880,9 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(retry, retry.height() / 2., retry.height() / 2.);
 		p.setFont(st::semiboldFont);
 		p.setPen(st::mediaviewControlFg);
-		p.drawText(retry, Qt::AlignCenter, u"Download failed \u00B7 Click to retry"_q);
+		p.drawText(retry, Qt::AlignCenter, _goneDownloads.contains(_message.id)
+			? u"Your phone no longer has this photo \u00B7 Click to ask again"_q
+			: u"Your phone didn't respond \u00B7 Open WhatsApp there, then click"_q);
 	} else if (_loading) {
 		const auto r = fitRect();
 		if (!_thumbnail.isNull()) {
@@ -1029,7 +1044,13 @@ void MediaView::paintEvent(QPaintEvent *e) {
 			p.save();
 			p.setClipPath(clip);
 			const auto it = _stripThumbs.find(_ids[i]);
-			if (it != _stripThumbs.end() && !it->second.isNull()) {
+			if (_goneDownloads.contains(_ids[i]) && !_stripSharp.contains(_ids[i])) {
+				Ui::Telezap::PaintMediaUnavailable(
+					p,
+					cell,
+					(it != _stripThumbs.end()) ? it->second : QImage(),
+					st::mediaviewControlFg->c);
+			} else if (it != _stripThumbs.end() && !it->second.isNull()) {
 				p.drawImage(cell, it->second, Ui::Telezap::CoverSourceRect(it->second.size(), cell.size()));
 			} else {
 				auto placeholder = st::mediaviewControlFg->c;
@@ -1382,6 +1403,7 @@ void MediaView::mousePressEvent(QMouseEvent *e) {
 		showIndex(idx);
 	} else if (_downloadFailed && retryRect().contains(pos)) {
 		_failedDownloads.erase(_message.id);
+		_goneDownloads.erase(_message.id);
 		_downloadFailed = false;
 		_loading = true;
 		_downloadProgress = -1.;
@@ -1588,6 +1610,9 @@ void MediaView::ensureStripThumbs() {
 		}
 		if (!msg.media->cached) {
 			// Not here yet: fetch it like a bubble on screen would.
+			if (msg.media->unavailable) {
+				_goneDownloads.insert(msg.id);
+			}
 			if (!_stripRequested.contains(msg.id)
 				&& !_failedDownloads.contains(msg.id)
 				&& !msg.media->unavailable

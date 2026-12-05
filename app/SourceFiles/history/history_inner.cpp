@@ -2291,7 +2291,16 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 		p.save();
 		p.setClipPath(path, Qt::IntersectClip);
 	}
-	if (!item.full.isNull()) {
+	const auto failed = _failedMedia.find(item.message.id);
+	const auto gone = !media.cached
+		&& !item.sticker
+		&& !_progress.contains(item.message.id)
+		&& (media.unavailable || (failed != _failedMedia.end() && failed->second));
+	if (gone) {
+		// The phone no longer has it: say so instead of a blank or a
+		// blurry box that looks like it is still coming.
+		Ui::Telezap::PaintMediaUnavailable(p, rect, item.thumbnail, st::msgInDateFg->c);
+	} else if (!item.full.isNull()) {
 		if (item.sticker) {
 			const auto size = item.full.deviceIndependentSize().toSize().scaled(rect.size(), Qt::KeepAspectRatio);
 			p.drawPixmap(QRect(rect.topLeft() + QPoint((rect.width() - size.width()) / 2,
@@ -2308,7 +2317,7 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 	if (!item.sticker) {
 		p.restore();
 	}
-	if ((!media.cached || _progress.contains(item.message.id)) && !item.sticker) {
+	if ((!media.cached || _progress.contains(item.message.id)) && !item.sticker && !gone) {
 		const auto size = st::msgPlaySize;
 		const auto circle = QRect(
 			rect.x() + (rect.width() - size) / 2,

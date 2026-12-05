@@ -150,6 +150,48 @@ namespace {
 
 } // namespace
 
+void PaintMediaUnavailable(QPainter &p, QRect rect, const QImage &thumb, QColor fg) {
+	if (rect.isEmpty()) {
+		return;
+	}
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setRenderHint(QPainter::SmoothPixmapTransform);
+	if (!thumb.isNull()) {
+		p.drawImage(rect, thumb, CoverSourceRect(thumb.size(), rect.size()));
+		p.fillRect(rect, QColor(0, 0, 0, 120));
+	} else {
+		auto bg = fg;
+		bg.setAlpha(28);
+		p.fillRect(rect, bg);
+	}
+	// Picture frame with a mountain, crossed out.
+	const auto side = std::clamp(std::min(rect.width(), rect.height()) / 3, 12, 40);
+	const auto frame = QRectF(
+		rect.center().x() - side / 2.,
+		rect.center().y() - side * 0.4,
+		side,
+		side * 0.8);
+	auto ink = thumb.isNull() ? fg : QColor(255, 255, 255);
+	ink.setAlpha(thumb.isNull() ? 150 : 220);
+	auto pen = QPen(ink, std::max(1.2, side / 16.));
+	pen.setCapStyle(Qt::RoundCap);
+	pen.setJoinStyle(Qt::RoundJoin);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+	p.drawRoundedRect(frame, side / 10., side / 10.);
+	p.drawPolyline(QPolygonF({
+		QPointF(frame.left() + side * 0.12, frame.bottom() - side * 0.12),
+		QPointF(frame.left() + side * 0.4, frame.top() + side * 0.38),
+		QPointF(frame.left() + side * 0.6, frame.top() + side * 0.55),
+		QPointF(frame.right() - side * 0.12, frame.bottom() - side * 0.12),
+	}));
+	p.drawLine(
+		QPointF(frame.left() - side * 0.08, frame.bottom() + side * 0.08),
+		QPointF(frame.right() + side * 0.08, frame.top() - side * 0.08));
+	p.restore();
+}
+
 void ReadMediaPreview(
 		QObject *context,
 		std::unique_ptr<QIODevice> stream,

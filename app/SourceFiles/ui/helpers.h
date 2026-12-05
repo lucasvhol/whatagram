@@ -53,6 +53,11 @@ void PaintTtlBadge(QPainter &p, QRect photo, int64_t secs);
 void PaintSendFailed(QPainter &p, int x, int y, int size);
 
 [[nodiscard]] QRectF CoverSourceRect(QSize source, QSize target);
+
+// A photo tile whose file is gone (the phone no longer has it): the blurry
+// thumbnail dimmed when there is one, a muted tile otherwise, and a small
+// crossed-out picture glyph in the middle.
+void PaintMediaUnavailable(QPainter &p, QRect rect, const QImage &thumb, QColor fg);
 // True for audio MIME types or audio file extensions (including audio sent as documents).
 [[nodiscard]] bool IsAudioFile(const QString &mime, const QString &fileName);
 [[nodiscard]] bool IsAudioMedia(const Bridge::Media &media);

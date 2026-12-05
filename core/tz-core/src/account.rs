@@ -525,6 +525,8 @@ pub struct AccountConfig {
 
 enum Input {
     DrainDurable,
+    /// A phone re-upload that went unanswered: ask again (backoff).
+    RetryDownload { chat: String, id: String },
     HistoryReplayFinished,
     /// The one-time favorite-sticker resync failed: try it on the next connect.
     StickerReplayFailed,
@@ -960,6 +962,8 @@ struct Worker {
     thumb_queue: VecDeque<(String, String)>,
     thumbs_active: HashSet<String>,
     thumbs_failed: HashSet<String>,
+    /// Unanswered phone re-uploads per message, for the retry backoff.
+    reupload_retries: HashMap<(String, String), usize>,
     thumb_counts: (u32, u32),
     /// Last known presence per chat: (online, last seen). The server sends
     /// it once per subscription, so reopening a chat replays it from here.
@@ -2194,6 +2198,7 @@ impl Worker {
             thumb_queue: VecDeque::new(),
             thumbs_active: HashSet::new(),
             thumbs_failed: HashSet::new(),
+            reupload_retries: HashMap::new(),
             thumb_counts: (0, 0),
             connected: false,
             active: false,
@@ -2573,6 +2578,14 @@ impl Worker {
                         let consumers = active.consumers.clone();
                         for (chat, id) in consumers {
                             self.emit(Event::MediaProgress { chat, id, done, total });
+                        }
+                    }
+                }
+                Input::RetryDownload { chat, id } => {
+                    if !self.has_download_consumer(&chat, &id) {
+                        log::debug!("retrying an unanswered phone re-upload");
+                        if let Err(e) = self.enqueue_download(chat, id, false) {
+                            log::warn!("media retry: {e:#}");
                         }
                     }
                 }
@@ -4436,6 +4449,7 @@ impl Worker {
             }
             match &error {
                 None => {
+                    self.reupload_retries.remove(&(chat.clone(), msg_id.clone()));
                     let _ = self.store.batch(|b| b.set_media_unavailable(&chat, &msg_id, false));
                     self.emit(Event::MessagesChanged { chat, ids: vec![msg_id] })
                 }
@@ -4515,6 +4529,21 @@ impl Worker {
         }
         log::warn!("media download failed: {}", short_error(error));
         let permanent = error.contains("no longer has");
+        if !permanent && (error.contains("re-upload failed") || error.contains("could not re-upload")) {
+            // The phone often ignores the request while WhatsApp sleeps
+            // there: ask again later, a few times, without a click.
+            const BACKOFF_SECS: [u64; 3] = [30, 120, 600];
+            let tries = self.reupload_retries.entry((chat.clone(), id.clone())).or_default();
+            if let Some(&delay) = BACKOFF_SECS.get(*tries) {
+                *tries += 1;
+                let tx = self.tx.clone();
+                let (c, i) = (chat.clone(), id.clone());
+                self.runtime.spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    let _ = tx.send(Input::RetryDownload { chat: c, id: i });
+                });
+            }
+        }
         if permanent {
             // Not asked for again by itself (each try holds a download slot
             // while the phone answers); a click still retries.

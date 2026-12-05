@@ -153,6 +153,7 @@ private:
 	bool _videoBuffering = false;
 	bool _downloadFailed = false;
 	std::set<QString> _failedDownloads;
+	std::set<QString> _goneDownloads; // the phone no longer has them
 	double _downloadProgress = -1.;
 	int _rotation = 0; // degrees, photos only
 	double _zoom = 0.; // 0: fit to the view

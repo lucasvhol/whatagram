@@ -150,6 +150,7 @@ private:
 	std::deque<QString> _previewOrder;
 	std::set<QString> _requestedDownloads;
 	std::set<QString> _failedDownloads;
+	std::set<QString> _goneDownloads; // the phone no longer has them
 	std::set<QString> _requestedThumbs;
 	rpl::event_stream<QString> _doneTexts;
 	object_ptr<Ui::RoundButton> _done;
