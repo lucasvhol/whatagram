@@ -1770,6 +1770,13 @@ impl Batch<'_> {
             .execute(params![id, name])? > 0)
     }
 
+    /// Replaces a call row's title line (its outcome became known later).
+    pub(crate) fn set_call_text(&self, chat: &str, id: &str, text: &str) -> Result<bool> {
+        Ok(self.tx
+            .prepare_cached("UPDATE messages SET text = ?3 WHERE chat = ?1 AND id = ?2 AND kind = ?4 AND text IS NOT ?3")?
+            .execute(params![chat, id, text, crate::content::kind::CALL])? > 0)
+    }
+
     pub fn add_unread(&self, id: &str, n: i64) -> Result<()> {
         self.tx
             .prepare_cached("UPDATE chats SET unread = unread + ?2 WHERE id = ?1")?

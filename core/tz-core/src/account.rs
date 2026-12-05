@@ -27,6 +27,7 @@ use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, Recei
 use whatsapp_rust::{EditRequest, MessageId, MessageRef, PresencePolicy, SendOptions, Server};
 use whatsapp_rust::wacore_binary::{JidExt, NodeRef};
 
+use crate::call_history;
 use crate::actions::{self, Action};
 use crate::content::{self, Classified};
 use crate::inbox::{self, Inbox, MAX_HISTORY_DECOMPRESSED};
@@ -3505,10 +3506,25 @@ impl Worker {
 
     /// Keeps a call in its chat, as WhatsApp does.
     #[allow(clippy::too_many_arguments)]
+    /// CALL-01: a call from the synced call log (phone and other devices).
+    fn project_call_log(&mut self, record: wa::CallLogRecord, creator: Option<Jid>, from_me: Option<bool>) {
+        let Some(outgoing) = from_me else { return };
+        let Some(record) = call_history::for_history(record) else { return };
+        let Some(outcome) = call_history::Outcome::from_record(&record) else { return };
+        let me = self.me();
+        let is_me = |jid: &Jid| self.canonical(jid) == me;
+        let Some(peer) = call_history::direct_peer(&record, creator.as_ref(), outgoing, is_me) else { return };
+        let (Some(call_id), Some(ts)) = (record.call_id.clone(), record.start_time) else { return };
+        let peer = self.canonical(&peer);
+        let video = record.is_video.unwrap_or(false);
+        let secs = record.duration.unwrap_or(0).max(0);
+        let missed = matches!(outcome, call_history::Outcome::Missed);
+        // The start time is in seconds (milliseconds on some writers).
+        let ts = if ts > 100_000_000_000 { ts / 1000 } else { ts };
+        self.record_call_titled(&peer, &call_id, outgoing, ts, secs, &outcome.label(outgoing, video), missed, true);
+    }
+
     fn record_call(&mut self, peer: &str, call_id: &str, outgoing: bool, video: bool, ts: i64, secs: i64, missed: bool, declined: bool) {
-        if peer.is_empty() || peer.ends_with("@g.us") {
-            return;
-        }
         let what = if video { "video call" } else { "voice call" };
         let title = if missed {
             format!("Missed {what}")
@@ -3519,6 +3535,17 @@ impl Worker {
         } else {
             format!("Incoming {what}")
         };
+        self.record_call_titled(peer, call_id, outgoing, ts, secs, &title, missed, false);
+    }
+
+    /// One call row per call id. `reconcile`: an outcome learned later
+    /// (answered or declined on another device, the synced call log)
+    /// replaces the row's title instead of being dropped as a duplicate.
+    #[allow(clippy::too_many_arguments)]
+    fn record_call_titled(&mut self, peer: &str, call_id: &str, outgoing: bool, ts: i64, secs: i64, title: &str, missed: bool, reconcile: bool) {
+        if peer.is_empty() || peer.ends_with("@g.us") || call_id.is_empty() {
+            return;
+        }
         let text = format!("{title}	{secs}");
         let id = format!("CALL-{call_id}");
         let sender = if outgoing { self.me() } else { peer.to_owned() };
@@ -3544,6 +3571,9 @@ impl Worker {
             // A missed call counts as unread, as on the phone.
             if inserted && missed {
                 b.add_unread(&chat, 1)?;
+            }
+            if !inserted && reconcile {
+                b.set_call_text(&chat, &id, &text)?;
             }
             Ok(())
         });
@@ -5143,6 +5173,26 @@ impl Worker {
                 let until = u.action.last_sticker_sent_ts.map_or(0, |ms| ms / 1000);
                 self.store.batch(|b| b.remove_recent_sticker(&hash, until))?;
                 self.emit(Event::StickersChanged);
+            }
+            E::CallEndedElsewhere(ended) => {
+                // CALL-01: the phone (or another device) took or refused it.
+                use whatsapp_rust::types::call::ElsewhereOutcome;
+                let peer = self.canonical(&ended.from);
+                let outcome = match ended.outcome {
+                    ElsewhereOutcome::Accepted => call_history::Outcome::AnsweredElsewhere,
+                    ElsewhereOutcome::Rejected => call_history::Outcome::DeclinedElsewhere,
+                    _ => return Ok(()),
+                };
+                let video = false; // the notice does not say; WhatsApp's log will correct it
+                let ts = ended.timestamp.as_secs() as i64;
+                self.record_call_titled(&peer, &ended.call_id, false, ts, 0, &outcome.label(false, video), false, true);
+            }
+            E::CallLogSync(sync) => {
+                let creator = Some(sync.call_creator_jid.clone());
+                self.project_call_log((*sync.record).clone(), creator, Some(sync.from_me));
+            }
+            E::CallLogHistory(history) => {
+                self.project_call_log((*history.record).clone(), history.call_creator_jid.clone(), history.from_me);
             }
             E::MissedCall(missed) => {
                 let peer = self.canonical(&missed.from);

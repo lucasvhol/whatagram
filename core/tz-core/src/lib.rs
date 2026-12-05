@@ -7,6 +7,7 @@ pub mod calls;
 pub mod video;
 pub mod actions;
 pub mod content;
+mod call_history;
 mod inbox;
 pub mod keystore;
 pub mod media;
