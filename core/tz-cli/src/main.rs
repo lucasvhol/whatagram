@@ -323,7 +323,7 @@ fn main() -> Result<()> {
                 if cache.contains(&meta.server_thumb) { *n.entry("server thumb cached").or_default() += 1; }
             }
             if let Some(m) = raw.as_deref().and_then(|r| {
-                use tz_core::whatsapp_rust::waproto::buffa::Message as _;
+                use tz_core::whatsapp_rust::waproto::protobuf::Message as _;
                 tz_core::whatsapp_rust::waproto::whatsapp::Message::decode_from_slice(r).ok()
             }) {
                 use tz_core::whatsapp_rust::wacore::proto_helpers::MessageExt as _;

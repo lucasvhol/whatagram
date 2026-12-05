@@ -1155,7 +1155,7 @@ fn quoted_message(info: &store::MessageInfo) -> wa::Message {
     if info.kind == content::kind::VIEW_ONCE || info.expires_at.is_some() {
         return wa::Message::default();
     }
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     if let Some(Ok(message)) = info.raw.as_deref().map(wa::Message::decode_from_slice) {
         return message;
     }
@@ -1379,7 +1379,7 @@ impl DownloadError {
 fn reupload_outcome(result: whatsapp_rust::features::MediaRetryResult) -> Result<String> {
     use whatsapp_rust::features::MediaRetryResult as R;
     match result {
-        R::Success { direct_path } => Ok(direct_path),
+        R::Success { direct_path, .. } => Ok(direct_path),
         // The only answer that is final: matched as permanent by "no longer has".
         R::NotFound => Err(MediaFailure(FailKind::Gone, "the phone no longer has this file (NotFound)").into()),
         R::GeneralError | R::DecryptionError => Err(anyhow::Error::new(MediaFailure(
@@ -1553,7 +1553,7 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) 
 }
 
 async fn send_edit(client: &Client, chat: &str, target: &str, id: &str, text: &str, raw: Option<&[u8]>) -> Result<(), SendFailure> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     let jid: Jid = chat.parse().map_err(|_| SendFailure::Rejected(None))?;
     let message_id = MessageId::new(target).map_err(|_| SendFailure::Rejected(None))?;
     let reference = MessageRef::new(&jid, message_id, None, true).map_err(|_| SendFailure::Rejected(None))?;
@@ -1726,7 +1726,7 @@ mod sticker_key_tests {
     #[test]
     fn only_transport_failures_are_retried_and_only_not_found_is_final() {
         use whatsapp_rust::features::MediaRetryResult as R;
-        assert_eq!(reupload_outcome(R::Success { direct_path: "/p".into() }).unwrap(), "/p");
+        assert_eq!(reupload_outcome(R::Success { direct_path: "/p".into(), message_secret: None }).unwrap(), "/p");
         assert_eq!(DownloadError::from_error(&reupload_outcome(R::NotFound).unwrap_err()).kind, FailKind::Gone);
         for soft in [R::GeneralError, R::DecryptionError] {
             assert_eq!(DownloadError::from_error(&reupload_outcome(soft).unwrap_err()).kind, FailKind::PhoneSilent);
@@ -1888,7 +1888,7 @@ mod text_preview_tests {
 
     #[test]
     fn media_download_failures_emit_structured_events_without_error_toasts() -> Result<()> {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
 
         let (runtime, _dir, mut worker, sink) = feedback_worker()?;
         let chat = "chat1@s.whatsapp.net";
@@ -2380,7 +2380,7 @@ impl Worker {
                     if !self.store.is_unsent_media(&chat, &id).unwrap_or(false) {
                         continue;
                     }
-                    use whatsapp_rust::waproto::buffa::Message as _;
+                    use whatsapp_rust::waproto::protobuf::Message as _;
                     if let Err(e) = self.store.batch(|b| b.set_raw(&chat, &id, &message.encode_to_vec())) {
                         log::warn!("saving uploaded media failed: {e:#}");
                     }
@@ -3180,6 +3180,11 @@ impl Worker {
                 .await
             {
                 Ok(_) => log::info!("sticker sync replayed"),
+                // A snapshot that fails its MAC on the server is rebuilt from
+                // the phone by the library (peer snapshot recovery): done.
+                Err(e) if format!("{e:?}").contains("MAC mismatch") => {
+                    log::info!("sticker sync: the server's copy was bad; the phone is asked for it");
+                }
                 Err(e) => {
                     log::warn!("sticker sync replay failed: {e:?}");
                     let _ = tx.send(Input::StickerReplayFailed);
@@ -3263,7 +3268,7 @@ impl Worker {
         let Some(client) = self.client.clone().filter(|_| self.connected) else {
             return Ok(());
         };
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let mut message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
         // Favorites stored before keys were normalized.
         if let Some(st) = message.sticker_message.as_option_mut() {
@@ -4443,7 +4448,7 @@ impl Worker {
                 self.active_download_names.lock().unwrap().remove(&item.cache_name);
                 continue;
             };
-            use whatsapp_rust::waproto::buffa::Message as _;
+            use whatsapp_rust::waproto::protobuf::Message as _;
             let base_id = item.id.strip_suffix("#audio").unwrap_or(&item.id);
             let (Ok(mut message), Ok(jid), Ok(message_id)) = (
                 wa::Message::decode_from_slice(&item.raw),
@@ -4629,7 +4634,7 @@ impl Worker {
         while self.thumbs_active.len() < MAX_THUMBS_IN_FLIGHT {
             let Some((chat, id)) = self.thumb_queue.pop_front() else { return };
             let Ok(Some(info)) = self.store.message_info(&chat, &id) else { continue };
-            use whatsapp_rust::waproto::buffa::Message as _;
+            use whatsapp_rust::waproto::protobuf::Message as _;
             let Some(message) = info.raw.as_deref().and_then(|raw| wa::Message::decode_from_slice(raw).ok()) else { continue };
             let Some((params, name)) = media::thumbnail_params(&message) else { continue };
             if self.media.contains(&name) {
@@ -4762,7 +4767,7 @@ impl Worker {
         messages: Vec<whatsapp_rust::features::NewsletterMessage>,
     ) -> Result<()> {
         use whatsapp_rust::wacore::types::message::EditAttribute;
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let mut changed = Vec::new();
         let mut newest_new: Option<(String, i64)> = None;
         let latest_known = self.store.newest_message(chat)?.map(|(_, _, _, ts)| ts).unwrap_or(0);
@@ -5289,7 +5294,7 @@ impl Worker {
                 if a.is_favorite == Some(false) {
                     self.store.batch(|b| b.remove_favorite_sticker(&hash))?;
                 } else {
-                    use whatsapp_rust::waproto::buffa::Message as _;
+                    use whatsapp_rust::waproto::protobuf::Message as _;
                     let mut sticker = wa::message::StickerMessage::default();
                     sticker.url = a.url.clone();
                     sticker.file_sha256 = hex_bytes(&hash);
@@ -5619,7 +5624,7 @@ impl Worker {
                     let raw = info.participant.as_ref().or(key.participant.as_ref()).unwrap_or(&c.id);
                     self.canonical_str(raw)
                 };
-                use whatsapp_rust::waproto::buffa::Message as _;
+                use whatsapp_rust::waproto::protobuf::Message as _;
                 let reactions = info
                     .reactions
                     .iter()
@@ -5817,7 +5822,7 @@ impl Worker {
                 .unwrap_or(Classified::Show { kind: content::kind::VIEW_ONCE, text: None });
             let album = safe.as_deref().and_then(content::album_parent);
             let context = safe.as_deref().map(|m| self.owned_context(m)).unwrap_or_default();
-            use whatsapp_rust::waproto::buffa::Message as _;
+            use whatsapp_rust::waproto::protobuf::Message as _;
             let raw = safe.as_deref().map(|message| message.encode_to_vec());
             let mut notify = false;
             let mut download = false;
@@ -6083,7 +6088,7 @@ impl Worker {
                     mentioned,
                     preview.as_ref(),
                 );
-                use whatsapp_rust::waproto::buffa::Message as _;
+                use whatsapp_rust::waproto::protobuf::Message as _;
                 let raw = message.encode_to_vec();
                 self.store.batch(|b| {
                     b.ensure_chat(&chat, chat_kind_of(&jid))?;
@@ -6129,7 +6134,7 @@ impl Worker {
                 };
                 let id = client.generate_message_id().to_string();
                 let me = self.me();
-                use whatsapp_rust::waproto::buffa::Message as _;
+                use whatsapp_rust::waproto::protobuf::Message as _;
                 let raw = message.encode_to_vec();
                 self.store.batch(|b| {
                     b.ensure_chat(&chat, chat_kind_of(&jid))?;
@@ -6209,7 +6214,7 @@ impl Worker {
                 }
             }
             Command::FavoriteSticker { chat, id, favorite } => {
-                use whatsapp_rust::waproto::buffa::Message as _;
+                use whatsapp_rust::waproto::protobuf::Message as _;
                 let raw = if chat == FAVORITE_STICKERS {
                     self.store.favorite_sticker(&id)?
                 } else {
@@ -6299,10 +6304,13 @@ impl Worker {
                     let mut failed = 0;
                     let mut synced = Vec::new();
                     for name in [P::RegularHigh, P::Regular, P::RegularLow, P::CriticalBlock, P::CriticalUnblockLow] {
-                        if let Err(e) = client.resync_app_state_collection(name).await {
+                        let result = client.resync_app_state_collection(name).await;
+                        if let Some(e) = result.as_ref().err().filter(|e| !e.to_string().contains("MAC mismatch")) {
                             log::warn!("resync failed: {e}");
                             failed += 1;
                         } else {
+                            // A bad server copy is rebuilt from the phone
+                            // (peer snapshot recovery), so it counts as synced.
                             synced.push(name.as_str().to_owned());
                         }
                     }
@@ -6446,7 +6454,7 @@ impl Worker {
                     content::kind::TEXT => None,
                     content::kind::IMAGE | content::kind::VIDEO | content::kind::DOCUMENT => {
                         let raw = info.raw.as_deref().ok_or_else(|| anyhow!("message has no body"))?;
-                        use whatsapp_rust::waproto::buffa::Message as _;
+                        use whatsapp_rust::waproto::protobuf::Message as _;
                         let mut msg = wa::Message::decode_from_slice(raw)
                             .map_err(|_| anyhow!("this message cannot be edited"))?;
                         if let Some(mut m) = msg.image_message.as_option().cloned() {
@@ -6616,7 +6624,7 @@ impl Worker {
                 self.runtime.spawn(async move {
                     match client.polls().create(jid, &name, &options, selectable).await {
                         Ok(created) => {
-                            use whatsapp_rust::waproto::buffa::Message as _;
+                            use whatsapp_rust::waproto::protobuf::Message as _;
                             let result = created.send_result();
                             let _ = tx.send(Input::PollCreated {
                                 chat,
@@ -6977,7 +6985,7 @@ impl Worker {
                     let Ok(jid) = target.parse::<Jid>() else { continue };
                     let message = forwarded_copy(&info);
                     let new_id = client.generate_message_id().to_string();
-                    use whatsapp_rust::waproto::buffa::Message as _;
+                    use whatsapp_rust::waproto::protobuf::Message as _;
                     let raw = message.encode_to_vec();
                     self.store.batch(|b| {
                         b.ensure_chat(&target, chat_kind_of(&jid))?;
@@ -7041,7 +7049,7 @@ impl Worker {
                         let parent = client.generate_message_id().to_string();
                         let images = chunk.iter().filter(|(_, i)| i.kind == content::kind::IMAGE).count() as u32;
                         let videos = chunk.iter().filter(|(_, i)| i.kind == content::kind::VIDEO).count() as u32;
-                        use whatsapp_rust::waproto::buffa::Message as _;
+                        use whatsapp_rust::waproto::protobuf::Message as _;
                         let prepared: Vec<_> = chunk.iter().map(|(_, info)| {
                             let mut message = forwarded_copy(info);
                             attach_album_association(&mut message, &target, &parent);
@@ -7439,7 +7447,7 @@ impl Worker {
     }
 
     fn store_published_status(&mut self, id: &str, message: &wa::Message) -> Result<()> {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let Classified::Show { kind, text } = content::classify(message) else { return Ok(()) };
         let chat = store::STATUS_CHAT;
         let me = self.me();
@@ -7768,7 +7776,7 @@ impl Worker {
         let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
         let id = client.generate_message_id().to_string();
         let me = self.me();
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let raw = message.encode_to_vec();
         self.store.batch(|b| {
             b.ensure_chat(&chat, chat_kind_of(&jid))?;
@@ -7868,7 +7876,7 @@ impl Worker {
             if self.in_flight.contains(&row.id) || self.store.album_header_pending(&row.chat, &row.id)? {
                 continue;
             }
-            let message = match row.raw.as_deref().map(<wa::Message as whatsapp_rust::waproto::buffa::Message>::decode_from_slice) {
+            let message = match row.raw.as_deref().map(<wa::Message as whatsapp_rust::waproto::protobuf::Message>::decode_from_slice) {
                 Some(Ok(m)) => m,
                 _ => {
                     // Text-only fallback (the outbox only holds text so far).
@@ -8095,7 +8103,7 @@ impl Worker {
         if let Some(parent) = &m.album {
             attach_album_association(&mut message, &m.chat, parent);
         }
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         Ok(QueuedMedia { id, kind: stored_kind, text, raw: message.encode_to_vec(), quoted, album: m.album })
     }
 
@@ -8112,7 +8120,7 @@ impl Worker {
         if !self.media.contains(&meta.cache_name) {
             return Err(anyhow!("The sticker is still downloading. Try again in a moment."));
         }
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let source = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
         let mut sticker = {
             use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
@@ -8185,7 +8193,7 @@ impl Worker {
         let prepared = (|| -> Result<(wa::Message, Vec<u8>)> {
             let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
             let raw = info.raw.ok_or_else(|| anyhow!("no message body"))?;
-            use whatsapp_rust::waproto::buffa::Message as _;
+            use whatsapp_rust::waproto::protobuf::Message as _;
             let message = wa::Message::decode_from_slice(&raw).map_err(|e| anyhow!("decode: {e:?}"))?;
             let meta = media::meta(&raw, &chat, &id).ok_or_else(|| anyhow!("no media"))?;
             let bytes = self

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use whatsapp_rust::types::events::InboundMessage;
 use whatsapp_rust::wacore::{history_sync::HistorySyncStream, stanza::business::VerifiedName, types::message::{MessageInfo, MessageSource}};
 use whatsapp_rust::wacore_binary::JidExt;
-use whatsapp_rust::waproto::{buffa::Message as _, codec, whatsapp as wa};
+use whatsapp_rust::waproto::{protobuf::Message as _, codec, whatsapp as wa};
 use whatsapp_rust::{Client, HistorySyncDurabilityHook, HistorySyncKey, HistorySyncMetadata, HookResult, InboundDurabilityHook};
 
 use crate::privacy::{self, Retention};
