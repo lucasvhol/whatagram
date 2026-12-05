@@ -1531,6 +1531,23 @@ void StatusViewer::load() {
 	_player->setAudioOutput(_audio);
 	updateAudioControls();
 	if (item.kind == Bridge::Kind::Video) {
+		// A photo with music is a video with one still frame, which the
+		// player may never hand over while the music plays: decode a sharp
+		// frame from the file right away (shown until real frames come),
+		// and count the status as loaded once it plays.
+		if (auto still = _core->openMediaStream(StatusChat(), item.id)) {
+			Ui::Telezap::ReadVideoPreview(this, std::move(still), item.media->mime, contentRect().size() * devicePixelRatioF(), [=](QImage image) {
+				if (_generation == generation && !_closing && !image.isNull() && !_videoFrame.isValid()) {
+					_image = std::move(image);
+					update(contentRect());
+				}
+			});
+		}
+		connect(_player, &QMediaPlayer::positionChanged, this, [=](qint64 position) {
+			if (_generation == generation && !_closing && position > 250) {
+				ready();
+			}
+		});
 		const auto sink = new QVideoSink(_player);
 		_player->setVideoSink(sink);
 		connect(sink, &QVideoSink::videoFrameChanged, this, [=](const QVideoFrame &frame) {
