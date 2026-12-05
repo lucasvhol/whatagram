@@ -58,19 +58,16 @@ QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false) {
 	}
 	p.setPen(Qt::NoPen);
 	if (unread > 0) {
-		// Badge, bottom right (tdesktop: red, or gray when all muted).
-		const auto text = (unread > 99) ? u"99+"_q : QString::number(unread);
-		const auto h = size * 0.55;
-		auto font = QFont();
-		font.setPixelSize(int(h * 0.7));
-		font.setBold(true);
-		const auto w = std::max(h, QFontMetricsF(font).horizontalAdvance(text) + h * 0.45);
-		const auto r = QRectF(size - w, size - h, w, h);
-		p.setBrush(muted ? QColor(0x88, 0x88, 0x88) : QColor(0xe5, 0x39, 0x35));
-		p.drawRoundedRect(r, h / 2, h / 2);
-		p.setFont(font);
-		p.setPen(Qt::white);
-		p.drawText(r, Qt::AlignCenter, text);
+		// Telegram's style: a small dot at the bottom, not a count (green,
+		// or gray when everything unread is muted), with a ring that keeps
+		// it apart from the icon on any taskbar.
+		const auto d = std::max(size * 0.34, 5.);
+		const auto ring = std::max(size * 0.06, 1.);
+		const auto r = QRectF(size - d - ring, size - d - ring, d, d);
+		p.setBrush(QColor(0x18, 0x18, 0x18));
+		p.drawEllipse(r.adjusted(-ring, -ring, ring, ring));
+		p.setBrush(muted ? QColor(0x8A, 0x8A, 0x8A) : QColor(0x2B, 0xC4, 0x6A));
+		p.drawEllipse(r);
 	}
 	return pixmap;
 }

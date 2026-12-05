@@ -563,10 +563,10 @@ void SeasonalTests::unreadBadgeSurvivesSeasonalBase() {
 	const auto icon = AppIcon(7);
 	const auto pixmap = icon.pixmap(32, 32);
 	QVERIFY(!pixmap.isNull());
-	// The red badge sits bottom right, over whichever base icon is used.
+	// The unread dot sits bottom right, over whichever base icon is used.
 	const auto image = pixmap.toImage();
 	const auto pixel = image.pixelColor(image.width() - 6, image.height() - 4);
-	QVERIFY(pixel.red() > 180 && pixel.green() < 120);
+	QVERIFY(pixel.green() > 150 && pixel.red() < 120); // the unread dot
 	const auto muted = AppIcon(7, true).pixmap(32, 32).toImage();
 	const auto gray = muted.pixelColor(muted.width() - 6, muted.height() - 4);
 	QVERIFY(std::abs(gray.red() - gray.green()) < 20);

@@ -1380,7 +1380,8 @@ private:
 		const auto &padding = st::settingsPadding;
 		const auto avail = std::max(width - padding.left() - padding.right(), 1);
 		constexpr auto kMinGap = 12;
-		const auto cols = (count == 4) ? 4 : std::clamp(count, 1, 3);
+		// Four or five choices fit one row (patterns, tray icons).
+		const auto cols = (count == 4 || count == 5) ? count : std::clamp(count, 1, 3);
 		const auto size = std::max(std::min(st::settingsTileSize, (avail - (cols - 1) * kMinGap) / cols), 1);
 		const auto step = (cols > 1) ? (avail - size) / float64(cols - 1) : 0.;
 		return { cols, size, step };
@@ -2646,7 +2647,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 						if (bounds.isEmpty()) {
 							return;
 						}
-						const auto box = std::min(r.width(), r.height()) * 0.46;
+						const auto box = std::min(r.width(), r.height()) * 0.56;
 						const auto scale = box / std::max(bounds.width(), bounds.height());
 						const auto w = bounds.width() * scale;
 						const auto h = bounds.height() * scale;
