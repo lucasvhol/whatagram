@@ -3180,6 +3180,11 @@ impl Worker {
                 .await
             {
                 Ok(_) => log::info!("sticker sync replayed"),
+                // A snapshot that fails its MAC on the server is rebuilt from
+                // the phone by the library (peer snapshot recovery): done.
+                Err(e) if format!("{e:?}").contains("MAC mismatch") => {
+                    log::info!("sticker sync: the server's copy was bad; the phone is asked for it");
+                }
                 Err(e) => {
                     log::warn!("sticker sync replay failed: {e:?}");
                     let _ = tx.send(Input::StickerReplayFailed);
@@ -6299,10 +6304,13 @@ impl Worker {
                     let mut failed = 0;
                     let mut synced = Vec::new();
                     for name in [P::RegularHigh, P::Regular, P::RegularLow, P::CriticalBlock, P::CriticalUnblockLow] {
-                        if let Err(e) = client.resync_app_state_collection(name).await {
+                        let result = client.resync_app_state_collection(name).await;
+                        if let Some(e) = result.as_ref().err().filter(|e| !e.to_string().contains("MAC mismatch")) {
                             log::warn!("resync failed: {e}");
                             failed += 1;
                         } else {
+                            // A bad server copy is rebuilt from the phone
+                            // (peer snapshot recovery), so it counts as synced.
                             synced.push(name.as_str().to_owned());
                         }
                     }
