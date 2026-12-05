@@ -153,6 +153,12 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool NativeWindowFrame();
 // Chat list & categories (All chats is permanent fallback when bar is shown).
 [[nodiscard]] bool CategoryBarShown();
+[[nodiscard]] bool CategoryFavoritesShown();
+[[nodiscard]] bool CategoryChannelsShown();
+[[nodiscard]] bool CategoryLabelsShown();
+// Shows or hides a chat list category ("unread", "personal", "groups",
+// "favorites", "channels", "labels", "status").
+void SetCategoryShown(const QString &name, bool shown);
 [[nodiscard]] bool CategoryUnreadShown();
 [[nodiscard]] bool CategoryPersonalShown();
 [[nodiscard]] bool CategoryGroupsShown();

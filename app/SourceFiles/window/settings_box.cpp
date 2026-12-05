@@ -314,6 +314,10 @@ bool CategoryBarShown() { return Flag(u"dialogs/category_bar"_q, true); }
 bool CategoryUnreadShown() { return Flag(u"dialogs/category_unread"_q, true); }
 bool CategoryPersonalShown() { return Flag(u"dialogs/category_personal"_q, true); }
 bool CategoryGroupsShown() { return Flag(u"dialogs/category_groups"_q, true); }
+bool CategoryFavoritesShown() { return Flag(u"dialogs/category_favorites"_q, true); }
+bool CategoryChannelsShown() { return Flag(u"dialogs/category_channels"_q, true); }
+bool CategoryLabelsShown() { return Flag(u"dialogs/category_labels"_q, true); }
+void SetCategoryShown(const QString &name, bool shown) { SetBool(u"dialogs/category_"_q + name, shown); }
 bool StatusTabShown() {
 	auto s = Settings();
 	if (!s.contains(u"dialogs/category_status"_q) && s.contains(u"dialogs/status_tab"_q)) {
@@ -2051,13 +2055,22 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			raw->addToggle(&st::menuIconGroups, u"Groups"_q, [] { return CategoryGroupsShown(); }, [](bool on) {
 				SetBool(u"dialogs/category_groups"_q, on);
 			});
+			raw->addToggle(&st::menuIconStar, u"Favorites"_q, [] { return CategoryFavoritesShown(); }, [](bool on) {
+				SetBool(u"dialogs/category_favorites"_q, on);
+			});
+			raw->addToggle(&st::menuIconChannel, u"Channels"_q, [] { return CategoryChannelsShown(); }, [](bool on) {
+				SetBool(u"dialogs/category_channels"_q, on);
+			});
+			raw->addToggle(&st::menuIconTagFilter, u"Labels from your phone"_q, [] { return CategoryLabelsShown(); }, [](bool on) {
+				SetBool(u"dialogs/category_labels"_q, on);
+			});
 			raw->addToggle(&st::menuIconStatus, u"Status"_q, [] { return StatusTabShown(); }, [](bool on) {
 				SetBool(u"dialogs/category_status"_q, on);
 			});
 			raw->addToggle(&st::menuIconShowInChat, u"Auto-resize sidebar for categories"_q, [] { return AutoSidebarResize(); }, [](bool on) {
 				SetBool(u"dialogs/auto_sidebar_resize"_q, on);
 			});
-			raw->addDescription(u"All chats always stays visible when the category bar is shown."_q);
+			raw->addDescription(u"All chats always stays visible when the category bar is shown. Right-click the bar to change these quickly."_q);
 		} else {
 			raw->addDescription(u"Category tabs are hidden; All chats is shown."_q);
 		}

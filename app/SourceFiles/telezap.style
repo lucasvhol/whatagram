@@ -454,6 +454,7 @@ mainMenuFont: font(14px semibold);
 menuIconShortcuts: icon {{ "menu/shortcut", menuIconFg }};
 menuIconShowInFolder: icon {{ "menu/show_in_folder", menuIconFg }};
 menuIconTagFilter: icon {{ "menu/tag_filter", menuIconFg }};
+menuIconChannel: icon {{ "menu/channel", menuIconFg }};
 menuIconStorage: icon {{ "menu/storage", menuIconFg }};
 menuIconBlockAttention: icon {{ "menu/block", menuIconAttentionColor }};
 menuIconUnblock: icon {{ "menu/block", menuIconFg }};

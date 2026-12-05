@@ -31,11 +31,13 @@ void FilterTabs::setCategories(CategoryOptions options) {
 	if (options.groups) {
 		list.push_back({ Filter::Groups, u"Groups"_q });
 	}
-	if (_favorites) {
+	if (_favorites && options.favorites) {
 		list.push_back({ Filter::Favorites, u"Favorites"_q });
 	}
-	list.push_back({ Filter::Channels, u"Channels"_q });
-	for (auto i = 0; i != int(_labels.size()); ++i) {
+	if (options.channels) {
+		list.push_back({ Filter::Channels, u"Channels"_q });
+	}
+	for (auto i = 0; options.labels && i != int(_labels.size()); ++i) {
 		list.push_back({ Filter(int(Filter::LabelFirst) + i), _labels[i].second });
 	}
 	if (options.status) {

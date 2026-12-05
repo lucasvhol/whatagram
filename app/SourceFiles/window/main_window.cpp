@@ -417,6 +417,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			.unread = CategoryUnreadShown(),
 			.personal = CategoryPersonalShown(),
 			.groups = CategoryGroupsShown(),
+			.favorites = CategoryFavoritesShown(),
+			.channels = CategoryChannelsShown(),
+			.labels = CategoryLabelsShown(),
 			.status = StatusTabShown(),
 		});
 		if (!CategoryBarShown() && _filterTabs->active() != Dialogs::Filter::All) {
@@ -434,6 +437,23 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		updateGeometries();
 	};
 	_core->chatsChanged() | rpl::on_next(refreshLabels, lifetime());
+	_filterTabs->menuRequests() | rpl::on_next([=](QPoint position) {
+		// Choose the tabs right here (also in Settings > Chat list).
+		_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		const auto add = [&](const QString &key, const QString &text, bool shown) {
+			_chatMenu->addAction(
+				(shown ? QString::fromUtf8("â  ") : u"      "_q) + text,
+				[=] { SetCategoryShown(key, !shown); });
+		};
+		add(u"unread"_q, u"Unread"_q, CategoryUnreadShown());
+		add(u"personal"_q, u"Personal"_q, CategoryPersonalShown());
+		add(u"groups"_q, u"Groups"_q, CategoryGroupsShown());
+		add(u"favorites"_q, u"Favorites"_q, CategoryFavoritesShown());
+		add(u"channels"_q, u"Channels"_q, CategoryChannelsShown());
+		add(u"labels"_q, u"Labels from your phone"_q, CategoryLabelsShown());
+		add(u"status"_q, u"Status"_q, StatusTabShown());
+		_chatMenu->popup(position);
+	}, lifetime());
 	refreshLabels();
 	_statusList = _statusScroll->setOwnedWidget(
 		object_ptr<StatusList>(_statusScroll.data(), this, core));

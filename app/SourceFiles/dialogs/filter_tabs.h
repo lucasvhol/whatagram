@@ -32,6 +32,9 @@ public:
 		bool unread = true;
 		bool personal = true;
 		bool groups = true;
+		bool favorites = true;
+		bool channels = true;
+		bool labels = true;
 		bool status = true;
 	};
 
@@ -51,6 +54,10 @@ public:
 	[[nodiscard]] int requiredWidth() const;
 	[[nodiscard]] Filter active() const;
 	[[nodiscard]] rpl::producer<Filter> changes() const;
+	// Right-click on the bar: the window offers which tabs to show.
+	[[nodiscard]] rpl::producer<QPoint> menuRequests() const {
+		return _menuRequests.events();
+	}
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -59,6 +66,9 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void wheelEvent(QWheelEvent *e) override;
+	void contextMenuEvent(QContextMenuEvent *e) override {
+		_menuRequests.fire_copy(e->globalPos());
+	}
 	void leaveEventHook(QEvent *e) override;
 
 private:
@@ -77,6 +87,7 @@ private:
 	std::vector<std::pair<QString, QString>> _labels;
 	bool _statusUnseen = false;
 	bool _favorites = false;
+	rpl::event_stream<QPoint> _menuRequests;
 	Filter _active = Filter::All;
 	Ui::Animations::Simple _barAnimation;
 	Ui::Animations::Simple _scrollAnimation;
