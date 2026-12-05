@@ -1765,18 +1765,6 @@ std::vector<Sticker> Core::recentStickers() const {
 	return result;
 }
 
-std::vector<Sticker> Core::receivedStickers() const {
-	auto result = std::vector<Sticker>();
-	try {
-		for (const auto &s : (*_private->core)->received_stickers()) {
-			result.push_back({ Q(s.chat), Q(s.id), s.cached, false, true });
-		}
-	} catch (const rust::Error &e) {
-		qWarning() << "received_stickers:" << e.what();
-	}
-	return result;
-}
-
 void Core::setFavoriteSticker(const QString &chat, const QString &id, bool favorite) {
 	const auto c = chat.toUtf8();
 	const auto i = id.toUtf8();

@@ -367,14 +367,14 @@ protected:
 		auto column = 0;
 		auto section = -1;
 		for (auto i = 0; i != int(_stickers.size()); ++i) {
-			const auto kind = _stickers[i].favorite ? 0 : _stickers[i].received ? 2 : 1;
+			const auto kind = _stickers[i].favorite ? 0 : 1;
 			if (kind != section) {
 				if (column) {
 					y += size;
 					column = 0;
 				}
 				section = kind;
-				_headers.push_back({ y, (kind == 0) ? u"Favorites"_q : (kind == 1) ? u"Recent"_q : u"Received"_q });
+				_headers.push_back({ y, (kind == 0) ? u"Favorites"_q : u"Recent"_q });
 				y += st::emojiPanHeaderHeight;
 			}
 			_rects[i] = QRect(st::emojiPanSidePadding + column * size, y, size, size);

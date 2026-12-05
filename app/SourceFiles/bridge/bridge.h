@@ -258,7 +258,6 @@ struct Sticker {
 	QString id;
 	bool cached = false;
 	bool favorite = false; // synced from the phone's favorites
-	bool received = false; // sent to us by someone (to save)
 };
 
 struct Message {
@@ -532,7 +531,6 @@ public:
 	[[nodiscard]] rpl::producer<CallState> calls() const;
 	// Favorite stickers (from the phone), and when they or recents change.
 	[[nodiscard]] std::vector<Sticker> favoriteStickers() const;
-	[[nodiscard]] std::vector<Sticker> receivedStickers() const;
 	// Add to or remove from favorites (synced to the phone).
 	void setFavoriteSticker(const QString &chat, const QString &id, bool favorite);
 	[[nodiscard]] bool stickerIsFavorite(const QString &chat, const QString &id) const;

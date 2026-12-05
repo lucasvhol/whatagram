@@ -4012,21 +4012,12 @@ impl Reader {
     /// WhatsApp's recent stickers: the ones we sent (from any of our
     /// devices), newest first, one per file, minus those taken off the list.
     pub fn recent_stickers(&self, limit: usize, scan: i64) -> Result<Vec<(String, String, String)>> {
-        self.stickers_sent(true, limit, scan)
-    }
-
-    /// Stickers others sent us (newest first, one per file): to save.
-    pub fn received_stickers(&self, limit: usize, scan: i64) -> Result<Vec<(String, String, String)>> {
-        self.stickers_sent(false, limit, scan)
-    }
-
-    fn stickers_sent(&self, mine: bool, limit: usize, scan: i64) -> Result<Vec<(String, String, String)>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT chat, id, raw, ts FROM messages
-             WHERE kind = ?1 AND from_me = ?3 AND revoked = 0 AND raw IS NOT NULL AND expires_at IS NULL
+             WHERE kind = ?1 AND from_me = 1 AND revoked = 0 AND raw IS NOT NULL AND expires_at IS NULL
              ORDER BY ts DESC, seq DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![content::kind::STICKER, scan, mine], |r| {
+        let rows = stmt.query_map(params![content::kind::STICKER, scan], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, i64>(3)?))
         })?;
         let removed: std::collections::HashMap<String, i64> = {
@@ -4038,7 +4029,7 @@ impl Reader {
         for row in rows {
             let (chat, id, raw, ts) = row?;
             let Some(meta) = crate::media::meta(&raw, &chat, &id) else { continue };
-            if mine && removed.get(&meta.cache_name).is_some_and(|until| ts <= *until) {
+            if removed.get(&meta.cache_name).is_some_and(|until| ts <= *until) {
                 continue;
             }
             if seen.insert(meta.cache_name.clone()) {

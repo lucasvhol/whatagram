@@ -3497,10 +3497,8 @@ void Widget::setupEmojiPanel() {
 	_emojiPanel->setStickerSource({
 		.list = [=] {
 			auto all = _core->favoriteStickers();
+			// WhatsApp's panel: Favorites, then Recent (the ones we sent).
 			for (auto &sticker : _core->recentStickers()) {
-				all.push_back(std::move(sticker));
-			}
-			for (auto &sticker : _core->receivedStickers()) {
 				all.push_back(std::move(sticker));
 			}
 			return all;

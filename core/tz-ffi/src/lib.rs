@@ -494,7 +494,6 @@ mod ffi {
         /// Favorite stickers (synced from the phone), newest first.
         fn favorite_stickers(self: &Core) -> Result<Vec<StickerDto>>;
         /// Stickers others sent us, newest first (one per file).
-        fn received_stickers(self: &Core) -> Result<Vec<StickerDto>>;
         /// Add a sticker to our favorites or remove it (synced to the phone).
         fn set_favorite_sticker(self: &Core, chat: &str, id: &str, favorite: bool);
         /// Whether a sticker message's file is one of our favorites.
@@ -1885,21 +1884,6 @@ impl Core {
         let cache = self.media.as_deref();
         self.with_reader(|r| {
             Ok(r.recent_stickers(60, 2000)?
-                .into_iter()
-                .map(|(chat, id, name)| StickerDto {
-                    cached: cache.is_some_and(|c| c.contains(&name)),
-                    chat,
-                    id,
-                    favorite: false,
-                })
-                .collect())
-        })
-    }
-
-    fn received_stickers(&self) -> anyhow::Result<Vec<StickerDto>> {
-        let cache = self.media.as_deref();
-        self.with_reader(|r| {
-            Ok(r.received_stickers(120, 4000)?
                 .into_iter()
                 .map(|(chat, id, name)| StickerDto {
                     cached: cache.is_some_and(|c| c.contains(&name)),
