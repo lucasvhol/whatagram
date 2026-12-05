@@ -439,13 +439,8 @@ if (WIN32)
         COMMAND_EXPAND_LISTS
     )
 endif()
-if (TARGET Qt6::QOffscreenIntegrationPlugin)
-    # The suite runs offscreen (no windows pop up); windeployqt only ships qwindows.
-    add_custom_command(TARGET TelezapSeasonalTests POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:TelezapSeasonalTests>/platforms"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE:Qt6::QOffscreenIntegrationPlugin>" "$<TARGET_FILE_DIR:TelezapSeasonalTests>/platforms/"
-    )
-endif()
 add_test(NAME SeasonalTests COMMAND TelezapSeasonalTests)
-set_tests_properties(SeasonalTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# The suite runs offscreen (no windows pop up). The plugin is taken from
+# Qt itself, not copied next to the app: that folder is what ships.
+set_tests_properties(SeasonalTests PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>")
