@@ -6,6 +6,7 @@ Whatagram (formerly Telezap) is GPL-3.0-or-later (see `LICENSE`). Components it 
 |---|---|---|---|
 | desktop-app lib_ui, lib_base, lib_rpl, lib_crl, lib_qr, codegen, cmake_helpers | `third_party/*`, `cmake/` (git submodules, pinned to tdesktop `1fdd0ea`'s commits) | GPL-3.0-or-later with OpenSSL exception (desktop-app/legal) | Linked |
 | Telegram Desktop icons | `third_party/Resources/icons` | GPL-3.0-or-later with OpenSSL exception | Copied (see [resource provenance](#resource-provenance)) |
+| Telegram Desktop particle effects (`Ui::Snowflakes`, `Ui::FireworksAnimation`, `Ui::DriftingParticles`) | `app/SourceFiles/ui/effects/` | GPL-3.0-or-later with OpenSSL exception | Copied (seasonal effects; each file notes its origin) |
 | GSL | `third_party/GSL` | MIT | Header-only |
 | range-v3 | `third_party/range-v3` | BSL-1.0 | Header-only |
 | tl-expected | `third_party/expected` | CC0-1.0 | Header-only |
