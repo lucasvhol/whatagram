@@ -152,36 +152,140 @@ constexpr auto kDriftSpeed = 1.6;
 
 } // namespace
 
-void PaintSnowCap(QPainter &p, QRect icon) {
-	if (icon.isEmpty()) {
-		return;
+namespace {
+
+// The snow for one icon: a band resting on the top of the icon's own shape
+// (found from its pixels), with rounded ends and a couple of drips, the way
+// Telegram's festive menu icons carry snow. Device pixels, with a margin
+// for the snow above the icon; `offset` says where the icon's origin is.
+struct SnowCap {
+	QImage image;
+	int margin = 0;
+};
+
+[[nodiscard]] SnowCap MakeSnowCap(const style::icon &icon, bool dark) {
+	const auto ratio = style::DevicePixelRatio();
+	const auto w = icon.width() * ratio;
+	const auto h = icon.height() * ratio;
+	if (w <= 0 || h <= 0) {
+		return {};
 	}
-	PainterHighQualityEnabler hq(p);
-	const auto dark = DarkBackground();
-	const auto w = float64(icon.width());
-	const auto h = float64(icon.height());
-	const auto x = icon.x() + w * 0.14;
-	const auto y = icon.y() + h * 0.08;
-	const auto cw = w * 0.72;
-	const auto ch = h * 0.26;
-	// A soft mound with two drips hanging off its lower edge.
+	auto glyph = QImage(QSize(w, h), QImage::Format_ARGB32_Premultiplied);
+	glyph.setDevicePixelRatio(ratio);
+	glyph.fill(Qt::transparent);
+	{
+		auto q = QPainter(&glyph);
+		icon.paint(q, 0, 0, icon.width());
+	}
+	// The top of the shape in each column (upper half only: snow sits on top).
+	auto top = std::vector<int>(w, -1);
+	for (auto x = 0; x != w; ++x) {
+		for (auto y = 0; y < h * 0.6; ++y) {
+			if (qAlpha(glyph.pixel(x, y)) > 110) {
+				top[x] = y;
+				break;
+			}
+		}
+	}
+	// Bridge thin gaps (a stroke's inner hole, a small notch) so the snow
+	// lies as one drift over the shape's top.
+	const auto reach = std::max(1, int(std::lround(w * 0.07)));
+	auto surface = std::vector<int>(w, -1);
+	for (auto x = 0; x != w; ++x) {
+		for (auto k = std::max(0, x - reach); k <= std::min(w - 1, x + reach); ++k) {
+			if (top[k] >= 0 && (surface[x] < 0 || top[k] < surface[x])) {
+				surface[x] = top[k];
+			}
+		}
+		if (top[x] < 0) {
+			// Only over the shape itself, not the bridged sides.
+			const auto left = std::any_of(top.begin() + std::max(0, x - reach), top.begin() + x, [](int v) { return v >= 0; });
+			const auto right = std::any_of(top.begin() + x, top.begin() + std::min(w, x + reach + 1), [](int v) { return v >= 0; });
+			if (!left || !right) {
+				surface[x] = -1;
+			}
+		}
+	}
+	const auto thick = std::max(2. * ratio, h * 0.12);
+	const auto margin = int(std::ceil(thick)) + 2;
+	auto result = QImage(QSize(w + 2 * margin, h + 2 * margin), QImage::Format_ARGB32_Premultiplied);
+	result.fill(Qt::transparent);
 	auto path = QPainterPath();
-	path.moveTo(x, y + ch * 0.62);
-	path.cubicTo(x, y + ch * 0.1, x + cw * 0.25, y - ch * 0.12, x + cw * 0.5, y);
-	path.cubicTo(x + cw * 0.75, y - ch * 0.12, x + cw, y + ch * 0.1, x + cw, y + ch * 0.62);
-	path.quadTo(x + cw * 0.92, y + ch * 0.86, x + cw * 0.8, y + ch * 0.66);
-	path.quadTo(x + cw * 0.74, y + ch * 1.18, x + cw * 0.64, y + ch * 0.7);
-	path.quadTo(x + cw * 0.46, y + ch * 0.86, x + cw * 0.34, y + ch * 0.68);
-	path.quadTo(x + cw * 0.27, y + ch * 1.08, x + cw * 0.19, y + ch * 0.7);
-	path.quadTo(x + cw * 0.08, y + ch * 0.9, x, y + ch * 0.62);
-	path.closeSubpath();
-	// On a light menu pure white vanishes: a pale blue-gray snow with a
-	// faint edge reads as snow rather than a lid.
-	p.setBrush(dark ? QColor(0xF4, 0xF7, 0xFA) : QColor(0xDD, 0xE7, 0xF0));
-	auto outline = st::windowSubTextFg->c;
-	outline.setAlpha(110);
-	p.setPen(dark ? QPen(Qt::NoPen) : QPen(outline, std::max(0.8, w / 30.)));
-	p.drawPath(path);
+	path.setFillRule(Qt::WindingFill);
+	auto x = 0;
+	while (x < w) {
+		if (surface[x] < 0) {
+			++x;
+			continue;
+		}
+		const auto from = x;
+		while (x < w && surface[x] >= 0) {
+			++x;
+		}
+		const auto till = x - 1;
+		const auto length = till - from + 1;
+		if (length < w * 0.12) {
+			continue;
+		}
+		// Thick in the middle, thinning to rounded ends.
+		const auto ends = std::max(thick * 1.1, 2.);
+		auto run = QPainterPath();
+		run.moveTo(margin + from, margin + surface[from] + thick * 0.35);
+		for (auto c = from; c <= till; ++c) {
+			const auto e = std::clamp(std::min(c - from, till - c) / ends, 0., 1.);
+			const auto rise = thick * (0.3 + 0.7 * std::sqrt(e));
+			run.lineTo(margin + c + 0.5, margin + surface[c] - rise * 0.7);
+		}
+		for (auto c = till; c >= from; --c) {
+			const auto e = std::clamp(std::min(c - from, till - c) / ends, 0., 1.);
+			run.lineTo(margin + c + 0.5, margin + surface[c] + thick * 0.35 * e);
+		}
+		run.closeSubpath();
+		path.addPath(run);
+		// Two small drips on a long drift, one on a medium one.
+		const auto drip = [&](float64 at, float64 size) {
+			const auto c = std::clamp(from + int(length * at), from, till);
+			const auto r = thick * size;
+			path.addEllipse(QPointF(margin + c + 0.5, margin + surface[c] + thick * 0.35 + r * 0.55), r * 0.62, r);
+		};
+		if (length > w * 0.45) {
+			drip(0.3, 0.42);
+			drip(0.7, 0.32);
+		} else if (length > w * 0.25) {
+			drip(0.55, 0.36);
+		}
+	}
+	{
+		auto q = QPainter(&result);
+		PainterHighQualityEnabler hq(q);
+		// White on a dark menu; on a light one white would vanish, and an
+		// outline looks busy at this size: a pale icy blue instead.
+		q.setPen(Qt::NoPen);
+		q.setBrush(dark ? QColor(0xF2, 0xF6, 0xFA) : QColor(0xC9, 0xDC, 0xEC));
+		q.drawPath(path);
+	}
+	result.setDevicePixelRatio(ratio);
+	return { std::move(result), margin };
+}
+
+} // namespace
+
+void PaintSnowCap(QPainter &p, const style::icon &icon, int x, int y) {
+	// Made once per icon, palette brightness and pixel ratio.
+	using Key = std::tuple<const style::icon*, bool, int>;
+	static auto cache = std::map<Key, SnowCap>();
+	const auto dark = DarkBackground();
+	const auto ratio = style::DevicePixelRatio();
+	const auto key = Key{ &icon, dark, ratio };
+	auto i = cache.find(key);
+	if (i == cache.end()) {
+		i = cache.emplace(key, MakeSnowCap(icon, dark)).first;
+	}
+	const auto &cap = i->second;
+	if (!cap.image.isNull()) {
+		const auto m = cap.margin / float64(ratio);
+		p.drawImage(QPointF(x - m, y - m), cap.image);
+	}
 }
 
 SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)

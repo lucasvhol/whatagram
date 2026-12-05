@@ -288,7 +288,7 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 		const auto iconTop = r.y() + (r.height() - icon.height()) / 2;
 		icon.paint(p, r.x() + st::mainMenuIconLeft, iconTop, w);
 		if (_festiveIcons) {
-			Ui::PaintSnowCap(p, QRect(r.x() + st::mainMenuIconLeft, iconTop, icon.width(), icon.height()));
+			Ui::PaintSnowCap(p, icon, r.x() + st::mainMenuIconLeft, iconTop);
 		}
 		p.setFont(st::mainMenuFont);
 		p.setPen(st::windowBoldFg);

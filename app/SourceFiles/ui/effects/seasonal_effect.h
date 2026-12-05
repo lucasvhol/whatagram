@@ -22,10 +22,10 @@ class Snowflakes;
 class FireworksAnimation;
 class DriftingParticles;
 
-// Christmas menu icons: a small snow cap over the top of an icon drawn at
-// `icon` (Telegram's festive menu style), drawn here rather than shipped as
-// artwork. Contrast-aware: white on dark menus, outlined on light ones.
-void PaintSnowCap(QPainter &p, QRect icon);
+// Christmas menu icons: snow resting on the top of `icon`'s own shape,
+// drawn at (x, y) over the icon (Telegram's festive menu style), made here
+// rather than shipped as artwork. White on dark menus, edged on light ones.
+void PaintSnowCap(QPainter &p, const style::icon &icon, int x, int y);
 
 class SeasonalEffect final : public RpWidget {
 public:

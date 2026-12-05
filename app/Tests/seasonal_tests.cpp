@@ -14,6 +14,7 @@
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_font.h"
 #include "styles/palette.h"
+#include "styles/style_widgets.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
@@ -331,23 +332,42 @@ void SeasonalTests::menuExtras() {
 	snow.hide();
 	QVERIFY(!snow.hasSnow());
 
-	// The snow cap draws over an icon, in light and dark menus.
+	// Snow rests on the icon's own top, in light and dark menus: it adds
+	// pixels at and above the shape's top, and leaves most of it visible.
 	for (const auto kind : { Theme::Kind::WhatsAppLight, Theme::Kind::WhatsAppDark }) {
 		Theme::SetCurrent(kind);
-		auto icon = QImage(QSize(24, 24), QImage::Format_ARGB32_Premultiplied);
-		icon.fill(st::windowBg->c);
-		{
-			auto p = QPainter(&icon);
-			Ui::PaintSnowCap(p, QRect(0, 0, 24, 24));
-		}
+		const auto &icon = st::menuToggleIcon;
+		const auto canvas = QSize(icon.width() + 16, icon.height() + 16);
+		const auto render = [&](bool snow) {
+			auto image = QImage(canvas, QImage::Format_ARGB32_Premultiplied);
+			image.fill(st::windowBg->c);
+			auto p = QPainter(&image);
+			icon.paint(p, 8, 8, canvas.width());
+			if (snow) {
+				Ui::PaintSnowCap(p, icon, 8, 8);
+			}
+			p.end();
+			return image;
+		};
+		const auto plain = render(false);
+		const auto capped = render(true);
 		auto changed = 0;
-		for (auto y = 0; y != 24; ++y) {
-			for (auto x = 0; x != 24; ++x) {
-				changed += (icon.pixel(x, y) != st::windowBg->c.rgb()) ? 1 : 0;
+		auto topmost = canvas.height();
+		auto iconTop = canvas.height();
+		for (auto y = 0; y != canvas.height(); ++y) {
+			for (auto x = 0; x != canvas.width(); ++x) {
+				if (plain.pixel(x, y) != st::windowBg->c.rgb()) {
+					iconTop = std::min(iconTop, y);
+				}
+				if (capped.pixel(x, y) != plain.pixel(x, y)) {
+					++changed;
+					topmost = std::min(topmost, y);
+				}
 			}
 		}
-		QVERIFY(changed > 20);
-		QVERIFY(changed < 24 * 24 / 2); // a cap, not a cover-up
+		QVERIFY(changed > 4);
+		QVERIFY(topmost < iconTop); // on top of the shape, not inside it
+		QVERIFY(changed < canvas.width() * canvas.height() / 3);
 	}
 	Theme::SetCurrent(Theme::Kind::WhatsAppDark);
 }

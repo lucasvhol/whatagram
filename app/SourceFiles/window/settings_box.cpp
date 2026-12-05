@@ -825,12 +825,9 @@ protected:
 			} break;
 			case Type::Slider: entry.height = st::settingsSliderHeight; break;
 			case Type::Tiles: {
-				const auto cols = std::min(std::max(int(entry.tiles.size()), 1), 3);
-				const auto avail = std::max(newWidth - padding.left() - padding.right(), 1);
-				constexpr auto kGap = 12;
-				const auto size = std::min(st::settingsTileSize, (avail - (cols - 1) * kGap) / cols);
-				const auto rows = (int(entry.tiles.size()) + cols - 1) / cols;
-				entry.height = rows * (size + 32) + 8;
+				const auto grid = TileGrid(int(entry.tiles.size()), newWidth);
+				const auto rows = (int(entry.tiles.size()) + grid.cols - 1) / grid.cols;
+				entry.height = rows * (grid.size + 32) + 8;
 			} break;
 			case Type::Widgets: {
 				auto x = padding.left() + entry.indent;
@@ -1361,20 +1358,29 @@ private:
 			}
 		}
 	}
-	[[nodiscard]] QRect tileRect(const Entry &entry, int k) const {
+	// One grid for every row: up to four columns (the four patterns fit
+	// one row), starting at the left padding like the headers and rows, and
+	// spread to the right padding. A shorter last row keeps the columns.
+	struct Grid {
+		int cols = 1;
+		int size = 0;
+		float64 step = 0.;
+	};
+	[[nodiscard]] static Grid TileGrid(int count, int width) {
 		const auto &padding = st::settingsPadding;
-		const auto count = int(entry.tiles.size());
-		const auto cols = std::min(std::max(count, 1), 3);
-		const auto avail = std::max(width() - padding.left() - padding.right(), 1);
-		constexpr auto kGap = 12;
-		const auto size = std::min(st::settingsTileSize, (avail - (cols - 1) * kGap) / cols);
-		const auto row = k / cols;
-		const auto col = k % cols;
-		const auto rowCount = std::min(cols, count - row * cols);
-		const auto totalW = rowCount * size + (rowCount - 1) * kGap;
-		const auto startX = padding.left() + std::max(0, (avail - totalW) / 2);
-		const auto rowH = size + 32;
-		return QRect(startX + col * (size + kGap), entry.top + 6 + row * rowH, size, size);
+		const auto avail = std::max(width - padding.left() - padding.right(), 1);
+		constexpr auto kMinGap = 12;
+		const auto cols = (count == 4) ? 4 : std::clamp(count, 1, 3);
+		const auto size = std::max(std::min(st::settingsTileSize, (avail - (cols - 1) * kMinGap) / cols), 1);
+		const auto step = (cols > 1) ? (avail - size) / float64(cols - 1) : 0.;
+		return { cols, size, step };
+	}
+	[[nodiscard]] QRect tileRect(const Entry &entry, int k) const {
+		const auto grid = TileGrid(int(entry.tiles.size()), width());
+		const auto row = k / grid.cols;
+		const auto col = k % grid.cols;
+		const auto x = st::settingsPadding.left() + int(std::round(col * grid.step));
+		return QRect(x, entry.top + 6 + row * (grid.size + 32), grid.size, grid.size);
 	}
 	[[nodiscard]] std::pair<int, int> tileAt(QPoint point) const {
 		for (auto i = 0; i != int(_entries.size()); ++i) {
