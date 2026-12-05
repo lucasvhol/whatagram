@@ -5263,6 +5263,42 @@ impl Worker {
             E::CallLogHistory(history) => {
                 self.project_call_log((*history.record).clone(), history.call_creator_jid.clone(), history.from_me);
             }
+            E::IdentityChange(change) if !change.implicit => {
+                // ID-01: WhatsApp's "security code changed" note, only in a
+                // chat we already have (never creates one).
+                let chat = self.canonical(&change.user);
+                if self.store.chat_exists(&chat)? {
+                    let ts = now_secs();
+                    let id = format!("SECURITY-{ts}");
+                    let text = "Your security code with this contact changed.";
+                    self.store.batch(|b| {
+                        b.upsert_message(&NewMessage {
+                            chat: &chat,
+                            id: &id,
+                            sender: &chat,
+                            from_me: false,
+                            ts,
+                            kind: content::kind::NOTICE,
+                            text: Some(text),
+                            status: status::NONE,
+                            ..Default::default()
+                        })?;
+                        Ok(())
+                    })?;
+                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                }
+            }
+            E::QrScannedWithoutMultidevice(_) => {
+                // AUTH-01: the phone scanned the code but cannot link devices.
+                self.emit(Event::Error(
+                    "Your phone's WhatsApp can't link this computer. Update WhatsApp on the phone and try again.".into(),
+                ));
+            }
+            E::StreamError(error) => {
+                // AUTH-01: logged for diagnosis; the client reconnects by
+                // itself, and terminal cases arrive as their own events.
+                log::warn!("stream error from the server: code={}", error.code);
+            }
             E::MissedCall(missed) => {
                 let peer = self.canonical(&missed.from);
                 log::info!("missed call (delivered while offline)");

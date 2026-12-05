@@ -27,6 +27,8 @@ pub mod kind {
     /// chat). Text: its title, a tab, then the seconds it lasted.
     pub const CALL: i64 = 13;
     pub const RECOVERING: i64 = 14;
+    /// A system note shown centered in the chat (text only).
+    pub const NOTICE: i64 = 15;
 }
 
 #[derive(Debug, Clone, PartialEq)]

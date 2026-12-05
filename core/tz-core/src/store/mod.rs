@@ -866,6 +866,10 @@ fn communities_rows(conn: &rusqlite::Connection) -> Result<Vec<(String, String, 
 
 
 impl Store {
+    pub fn chat_exists(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.prepare_cached("SELECT 1 FROM chats WHERE id = ?1")?.exists([id])?)
+    }
+
     pub fn communities(&self) -> Result<Vec<(String, String, String, String, i64, i64, bool)>> {
         communities_rows(&self.conn)
     }

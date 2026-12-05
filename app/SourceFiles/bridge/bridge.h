@@ -59,6 +59,7 @@ enum class Kind : int64_t {
 	ViewOnce = 12,
 	Call = 13, // text: title, a tab, the seconds it lasted
 	Recovering = 14,
+	Notice = 15, // a centered system note (e.g. a security code changed)
 };
 
 // A call kept in a chat: what its text holds.

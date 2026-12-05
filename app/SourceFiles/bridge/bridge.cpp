@@ -2138,6 +2138,7 @@ QString KindLabel(Kind kind) {
 	case Kind::ViewOnce: return u"View once media \u00B7 open it on your phone"_q;
 	case Kind::Recovering: return u"Waiting for this message"_q;
 	case Kind::Call: return QString(); // the text says it
+	case Kind::Notice: return QString(); // the text says it
 	}
 	return QString();
 }

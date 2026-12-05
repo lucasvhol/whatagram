@@ -261,6 +261,7 @@ private:
 	void paintMedia(QPainter &p, const Item &item, QRect bubble, const QPainterPath &clip);
 	// One photo / video / sticker into `rect` (absolute).
 	// `clip`: the media's outline (null: rounded by msgMediaRadius).
+	void paintNotice(QPainter &p, const Item &item) const;
 	void paintVisual(QPainter &p, const Item &item, QRect rect, const QPainterPath *clip = nullptr);
 	void requestPhotoPreview(const Item &item, QSize target, qreal dpr);
 	void paintFile(QPainter &p, const Item &item, QRect bubble) const;

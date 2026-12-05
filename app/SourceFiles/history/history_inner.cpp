@@ -1142,6 +1142,12 @@ void Inner::layoutItem(Item &item, int width) const {
 		item.height = item.bubbleTop = item.bubbleHeight = item.bubbleWidth = 0;
 		return;
 	}
+	if (item.message.kind == Bridge::Kind::Notice) {
+		item.bubbleTop = item.showDate ? dateHeight() : 0;
+		item.bubbleHeight = item.bubbleWidth = 0;
+		item.height = item.bubbleTop + dateHeight();
+		return;
+	}
 	const auto &padding = st::msgPadding;
 	const auto photoSkip = hasPhoto(item) ? st::msgPhotoSkip : 0;
 	const auto maxBubble = std::min(
@@ -1489,6 +1495,10 @@ void Inner::paintEvent(QPaintEvent *e) {
 			p.scale(s, s);
 			p.translate(-bubble.center().x(), -bubble.bottom());
 		}
+		if (i->message.kind == Bridge::Kind::Notice) {
+			paintNotice(p, *i);
+			continue;
+		}
 		paintItem(p, *i);
 		// tdesktop: the sender's photo next to the last bubble of a run.
 		if (hasPhoto(*i) && !i->attachedBottom) {
@@ -1653,6 +1663,27 @@ void Inner::paintDate(QPainter &p, const Item &item) const {
 	const auto rect = QRect(
 		(width() - w) / 2,
 		item.top + st::msgServiceMargin.top(),
+		w,
+		h);
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::msgServiceBg);
+	p.drawRoundedRect(rect, h / 2., h / 2.);
+	p.setFont(font);
+	p.setPen(st::msgServiceFg);
+	p.drawText(rect, Qt::AlignCenter, text);
+}
+
+void Inner::paintNotice(QPainter &p, const Item &item) const {
+	const auto font = st::msgServiceFont;
+	const auto &padding = st::msgServicePadding;
+	const auto maxWidth = std::max(width() - 2 * st::msgMargin.left(), 40);
+	const auto text = font->elided(item.message.text, maxWidth - padding.left() - padding.right());
+	const auto w = font->width(text) + padding.left() + padding.right();
+	const auto h = font->height + padding.top() + padding.bottom();
+	const auto rect = QRect(
+		(width() - w) / 2,
+		item.top + item.bubbleTop + st::msgServiceMargin.top(),
 		w,
 		h);
 	auto hq = PainterHighQualityEnabler(p);
