@@ -4485,6 +4485,19 @@ impl Reader {
 
     /// Counts-only breakdown of waiting edits, to tell "target older than
     /// the synced history" (expected) from a matching bug.
+    /// The outbox by message kind, chat type and age (no ids or content).
+    pub fn diagnose_outbox(&self) -> Result<Vec<(i64, String, i64, i64)>> {
+        let mut st = self.conn.prepare(
+            "SELECT kind,
+                    CASE WHEN chat LIKE '%@g.us' THEN 'group' WHEN chat LIKE '%@newsletter' THEN 'channel'
+                         WHEN chat = 'status@broadcast' THEN 'status' ELSE 'person' END,
+                    count(*), max(?1 - ts)
+             FROM messages WHERE from_me = 1 AND status = 1 GROUP BY 1, 2 ORDER BY 1, 2",
+        )?;
+        let rows = st.query_map([now_secs()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn diagnose_pending_edits(&self) -> Result<Vec<(&'static str, i64)>> {
         let q = |sql: &str| -> Result<i64> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
         Ok(vec![
@@ -4898,6 +4911,27 @@ mod tests {
         assert_eq!(row(&path, 12, "c", "1").text.as_deref(), Some("hi"));
         assert_eq!(row(&path, 12, "c", "2").text.as_deref(), Some("real"));
         assert_eq!(row(&path, 12, "g@g.us", "3").kind, content::kind::REVOKED);
+    }
+
+    #[test]
+    fn every_uploaded_kind_is_sent_after_its_upload() {
+        // An uploaded file is only dispatched while is_unsent_media says so;
+        // a kind missing there stays pending forever (stickers once did).
+        use content::kind;
+        let (_d, _path, mut store) = open_tmp(13);
+        let kinds = [kind::IMAGE, kind::VIDEO, kind::VOICE, kind::AUDIO, kind::DOCUMENT, kind::STICKER];
+        store
+            .batch(|b| {
+                for (i, k) in kinds.iter().enumerate() {
+                    let id = format!("m{i}");
+                    b.upsert_message(&NewMessage { from_me: true, status: status::PENDING, kind: *k, ..msg("c", &id, 1, "") })?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        for i in 0..kinds.len() {
+            assert!(store.is_unsent_media("c", &format!("m{i}")).unwrap(), "kind {} is not sent after upload", kinds[i]);
+        }
     }
 
     #[test]

@@ -377,6 +377,9 @@ fn main() -> Result<()> {
             }
         }
         println!("archive: {} chats, {} messages, outbox {}, waiting ops {} ({:?})", i.chats, i.messages, i.outbox, i.pending_ops, started.elapsed());
+        for (kind, chat, n, oldest) in reader.diagnose_outbox()? {
+            println!("  outbox kind={kind:<3} {chat:<8} {n:>4} oldest {}h", oldest / 3600);
+        }
         println!("{i:#?}");
         if i.violations() > 0 {
             bail!("{} invariant violations", i.violations());
