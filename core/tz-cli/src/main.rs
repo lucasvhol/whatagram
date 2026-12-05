@@ -640,6 +640,7 @@ mod tests {
             deleted: false,
             status_text_style: (0, 0, 0),
             revoked_by: None,
+            media_unavailable: false,
             card: None,
             preview: None,
             buttons: Vec::new(),
