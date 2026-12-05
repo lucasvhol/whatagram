@@ -58,8 +58,20 @@ async fn open_pool(
         let sql = zeroize::Zeroizing::new(format!("PRAGMA key = \"{}\"", key.cipher_literal().as_str()));
         diesel::sql_query(sql.as_str()).execute(conn)
             .map_err(|_| io::Error::other("SQLCipher key initialization failed"))?;
-        diesel::sql_query("SELECT count(*) FROM sqlite_master").execute(conn)
-            .map_err(|_| io::Error::other("session database key rejected"))?;
+        // The SDK sets busy_timeout only after this hook, so without it the
+        // probe below fails at once whenever another pooled connection is
+        // writing (a new connection is opened every so often).
+        diesel::sql_query("PRAGMA busy_timeout = 30000").execute(conn)?;
+        diesel::sql_query("SELECT count(*) FROM sqlite_master").execute(conn).map_err(|e| {
+            // Only "not a database" means the key is wrong; anything else
+            // (busy, I/O) is reported as it is. The text holds no key material.
+            let text = e.to_string();
+            if text.contains("not a database") {
+                io::Error::other("session database key rejected")
+            } else {
+                io::Error::other(format!("session database not readable: {text}"))
+            }
+        })?;
         diesel::sql_query("PRAGMA temp_store = MEMORY").execute(conn)?;
         diesel::sql_query("PRAGMA secure_delete = ON").execute(conn)?;
         Ok(())
