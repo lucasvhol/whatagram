@@ -64,6 +64,7 @@ private:
 		QImage thumb;
 		QImage preview;
 		int previewSize = 0;
+		int decodeFailures = 0;
 		bool video = false;
 		bool gif = false;
 		bool audio = false;
@@ -149,6 +150,7 @@ private:
 	std::deque<QString> _previewOrder;
 	std::set<QString> _requestedDownloads;
 	std::set<QString> _failedDownloads;
+	std::set<QString> _requestedThumbs;
 	rpl::event_stream<QString> _doneTexts;
 	object_ptr<Ui::RoundButton> _done;
 	int _listTop = 0;

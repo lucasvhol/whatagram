@@ -167,6 +167,16 @@ SharedMediaBox::SharedMediaBox(
 		if (failed.chat == _chat) {
 			_requestedDownloads.erase(failed.id);
 			_failedDownloads.insert(failed.id);
+			if (!failed.permanent) {
+				// Offline or timed out: ask again a bit later by itself.
+				const auto id = failed.id;
+				QTimer::singleShot(20000, this, [=] {
+					if (_failedDownloads.erase(id)) {
+						scheduleVisiblePreviews();
+						update();
+					}
+				});
+			}
 			update();
 		}
 	}, lifetime());
@@ -693,8 +703,12 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 	const auto &media = *item.message->media;
 	const auto id = item.id;
 	if (!media.cached) {
-		if (item.thumb.isNull()
-			&& !_scrollSettle.isActive()
+		// Download even when a tiny embedded thumbnail exists: it only
+		// stands in (blurry) until the real photo is here.
+		if (media.thumbWanted && item.thumb.isNull() && _requestedThumbs.insert(id).second) {
+			QTimer::singleShot(0, this, [=] { _core->downloadThumb(_chat, id); });
+		}
+		if (!_scrollSettle.isActive()
 			&& !_failedDownloads.contains(id)
 			&& AutoDownload::Allowed(media.kind, media.size, _chat.endsWith(u"@g.us"_q))
 			&& _requestedDownloads.insert(id).second) {
@@ -702,8 +716,10 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 		}
 		return;
 	}
+	constexpr auto kMaxDecodeFailures = 2;
 	if (item.previewSize == side
 		|| side <= 0
+		|| item.decodeFailures >= kMaxDecodeFailures
 		|| _decodingPreviews.contains(id)
 		|| _decodingPreviews.size() >= kMaxConcurrentDecodes) {
 		return;
@@ -717,7 +733,15 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 			_decodingPreviews.erase(id);
 			const auto i = ranges::find(_items, id, &Item::id);
 			if (i != end(_items) && i->previewSize == side) {
-				i->preview = std::move(image);
+				if (image.isNull()) {
+					// Try again on the next pass (up to a limit); the
+					// thumbnail, if any, stays meanwhile.
+					i->previewSize = 0;
+					++i->decodeFailures;
+				} else {
+					i->decodeFailures = 0;
+					i->preview = std::move(image);
+				}
 				if (!i->preview.isNull()) {
 					std::erase(_previewOrder, id);
 					_previewOrder.push_back(id);

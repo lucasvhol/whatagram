@@ -2264,6 +2264,20 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 	if (item.sticker && paintStickerFrame(p, item, rect)) {
 		return;
 	}
+	if (!item.sticker
+		&& media.kind == Bridge::Kind::Image
+		&& item.full.isNull()
+		&& _mediaTraced.insert(item.message.id).second) {
+		// Diagnostics for photos that stay blurry: no ids or content.
+		qInfo().nospace() << "photo state: cached=" << media.cached
+			<< " thumb=" << !item.thumbnail.isNull()
+			<< " unavailable=" << media.unavailable
+			<< " failed=" << _failedMedia.contains(item.message.id)
+			<< " requested=" << _priorityRequested.contains(item.message.id)
+			<< " allowed=" << Window::AutoDownload::Allowed(media.kind, media.size, _group)
+			<< " decodeFailures=" << item.decodeFailures
+			<< " loader=" << bool(_photoStreamLoader);
+	}
 	if (media.cached && (media.kind == Bridge::Kind::Image || media.kind == Bridge::Kind::Video || item.sticker)) {
 		const auto dpr = devicePixelRatioF();
 		requestPhotoPreview(item, rect.size() * dpr, dpr);
