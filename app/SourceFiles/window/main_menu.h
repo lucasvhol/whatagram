@@ -11,6 +11,10 @@
 #include "ui/effects/animations.h"
 #include "ui/style/style_core_icon.h"
 
+namespace Ui {
+class SeasonalEffect;
+} // namespace Ui
+
 namespace Window {
 
 class MainMenu final : public Ui::RpWidget {
@@ -45,6 +49,12 @@ private:
 	[[nodiscard]] int panelWidth() const;
 	[[nodiscard]] int panelLeft() const;
 	void activate(int row);
+	// The cover (photo, name, number), its left edge at `left`.
+	void paintCover(QPainter &p, int left);
+	void paintRows(QPainter &p, int left, int w, const style::margins &padding);
+	// Phase 10G: the season's particles over the cover.
+	void setupSeasonal();
+	void updateSeasonalGeometry();
 
 	const not_null<Bridge::Core*> _core;
 	std::vector<Action> _actions;
@@ -57,6 +67,10 @@ private:
 	Ui::Telezap::HoverAnimator<int> _hover;
 	int _pressed = -2;
 	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::SeasonalEffect *_seasonal = nullptr; // a child, gone with the menu
+	// The cover as the seasonal layer's background, drawn once per change
+	// (profile, photo, palette, size) instead of once per particle frame.
+	QImage _coverCache;
 };
 
 } // namespace Window

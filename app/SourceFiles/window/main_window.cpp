@@ -18,6 +18,7 @@
 #include "window/media_view.h"
 #include "window/photo_view.h"
 #include "window/tray.h"
+#include "window/seasonal.h"
 #include "dialogs/search_results.h"
 #include "dialogs/filter_tabs.h"
 #include "ui/widgets/fields/input_field.h"
@@ -349,6 +350,16 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_back->hide();
 	_back->setClickedCallback([=] { setArchiveMode(false); });
 	_shell->setWindowIcon(AppIcon());
+	// Phase 10G: the seasonal icon follows the date and its preference.
+	SeasonalChanges() | rpl::on_next([=] {
+		RefreshAppIconSource();
+		const auto icon = AppIcon();
+		qApp->setWindowIcon(icon);
+		_shell->setWindowIcon(icon);
+		if (_tray) {
+			_tray->refreshIcon();
+		}
+	}, lifetime());
 	_nativeNotifications = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat)
 		.value(u"notifications/native"_q, false).toBool();
 	_notifications = std::make_unique<Notifications>(Notifications::Callbacks{
@@ -1631,6 +1642,9 @@ void MainWindow::showStatus() {
 }
 
 void MainWindow::showMainMenu() {
+	if (_sideMenu && _sideMenu->isVisible() && !_sideMenu->testAttribute(Qt::WA_TransparentForMouseEvents)) {
+		return; // already open (a closing one lets a new one start)
+	}
 	// tdesktop's side panel (not a dropdown).
 	// Each entry but My Profile and Settings can be turned off
 	// (Settings > Chat Settings > Chat list and main menu).
@@ -1664,7 +1678,7 @@ void MainWindow::showMainMenu() {
 			[=] { setArchiveMode(true); },
 		});
 	}
-	Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });
+	_sideMenu = Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });
 }
 
 void MainWindow::showCommunities() {

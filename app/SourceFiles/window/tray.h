@@ -16,8 +16,12 @@ class QMenu;
 
 namespace Window {
 
-// The Whatagram icon, optionally with an unread badge.
+// The Whatagram icon, optionally with an unread badge. Its base is the
+// season's variant when seasonal icons are on and it is bundled (Phase 10G),
+// else the standard icon; the badge is drawn over either.
 [[nodiscard]] QIcon AppIcon(int unread = 0, bool muted = false);
+// Picks the base again (the season or its preference changed).
+void RefreshAppIconSource();
 
 class Tray final : public QObject {
 public:
@@ -28,6 +32,8 @@ public:
 
 	[[nodiscard]] static bool Available();
 	void setUnread(int count);
+	// The same count over a new base icon (a seasonal change).
+	void refreshIcon();
 	// `clicked` runs when the notification is clicked.
 	void notify(const QString &title, const QString &text, std::function<void()> clicked);
 	void showHint(const QString &title, const QString &text);

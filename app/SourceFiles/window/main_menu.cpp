@@ -3,7 +3,10 @@
 #include "window/status_box.h"
 
 #include "window/theme.h"
+#include "window/seasonal.h"
+#include "ui/effects/seasonal_effect.h"
 #include "ui/fade.h"
+#include "ui/qt_object_factory.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "styles/style_telezap.h"
@@ -45,14 +48,82 @@ MainMenu::MainMenu(
 	Ui::Telezap::BindOverlayGeometry(this);
 	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
 		_profile = profile;
+		_coverCache = QImage();
 		update();
 	}, lifetime());
-	_core->pictureChanged() | rpl::on_next([=] { update(); }, lifetime());
+	_core->pictureChanged() | rpl::on_next([=] {
+		_coverCache = QImage();
+		update();
+	}, lifetime());
+	style::PaletteChanged() | rpl::on_next([=] {
+		_coverCache = QImage();
+	}, lifetime());
 	_core->fetchProfile();
 	show();
 	raise();
 	setFocus();
-	_shown.start([=] { update(); }, 0., 1., kShowDuration, anim::easeOutCirc);
+	setupSeasonal();
+	_shown.start([=] {
+		update();
+		updateSeasonalGeometry();
+		if (_seasonal && !_shown.animating()) {
+			// Like tdesktop's snow: still while the panel slides in.
+			_seasonal->setPaused(false);
+		}
+	}, 0., 1., kShowDuration, anim::easeOutCirc);
+}
+
+void MainMenu::setupSeasonal() {
+	const auto prefs = CurrentSeasonalPrefs();
+	const auto season = ResolveSeason(prefs, QDate::currentDate());
+	if (season == Season::None || !prefs.animations || anim::Disabled()) {
+		return;
+	}
+	_seasonal = Ui::CreateChild<Ui::SeasonalEffect>(this, Ui::SeasonalEffect::Args{
+		.season = season,
+		// Automatic celebrations are rate-limited; a chosen one plays each time.
+		.celebrate = IsCelebration(season)
+			&& (prefs.mode == SeasonalMode::Custom || TakeAutomaticCelebration(season)),
+		.background = [=](QPainter &p, QRect clip) {
+			if (_hover.value(-1) > 0.) {
+				// Hovered or pressed: live, with its ripple.
+				p.fillRect(clip, st::windowBg);
+				paintCover(p, 0);
+				return;
+			}
+			const auto ratio = style::DevicePixelRatio();
+			const auto size = QSize(panelWidth(), st::mainMenuCoverHeight);
+			if (_coverCache.size() != size * ratio) {
+				_coverCache = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
+				_coverCache.setDevicePixelRatio(ratio);
+				_coverCache.fill(st::windowBg->c);
+				auto q = QPainter(&_coverCache);
+				paintCover(q, 0);
+			}
+			p.drawImage(clip, _coverCache, QRect(clip.topLeft() * ratio, clip.size() * ratio));
+		},
+	});
+	_seasonal->setPaused(true);
+	{
+		// The name and number stay clear of drifting sprites.
+		const auto &padding = st::mainMenuCoverPadding;
+		const auto top = padding.top() + st::mainMenuPhotoSize + st::mainMenuNameSkip;
+		_seasonal->setExcluded(QRect(
+			padding.left() - 4,
+			top - 4,
+			panelWidth() - padding.left() - padding.right() + 8,
+			st::semiboldFont->height + 2 + st::normalFont->height + 8));
+	}
+	updateSeasonalGeometry();
+	sizeValue() | rpl::on_next([=] { updateSeasonalGeometry(); }, _seasonal->lifetime());
+	_seasonal->show();
+}
+
+void MainMenu::updateSeasonalGeometry() {
+	if (_seasonal) {
+		// The cover only, above its bottom line.
+		_seasonal->setGeometry(panelLeft(), 0, panelWidth(), st::mainMenuCoverHeight);
+	}
 }
 
 int MainMenu::panelWidth() const {
@@ -112,10 +183,18 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	// A soft shadow on the right of the panel.
 	Ui::Telezap::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
 
-	// Cover: photo, name, number; the night switch on its right.
+	// Cover: photo, name, number (under the seasonal layer, if any).
+	paintCover(p, left);
+	const auto &padding = st::mainMenuCoverPadding;
+	p.fillRect(QRect(left, st::mainMenuCoverHeight, w, st::lineWidth), st::shadowFg);
+	paintRows(p, left, w, padding);
+}
+
+void MainMenu::paintCover(QPainter &p, int left) {
+	const auto w = panelWidth();
 	const auto &padding = st::mainMenuCoverPadding;
 	const auto photo = st::mainMenuPhotoSize;
-	const auto cover = rowRect(-1);
+	const auto cover = QRect(left, 0, w, st::mainMenuCoverHeight);
 	if (const auto over = _hover.value(-1); over > 0.) {
 		p.fillRect(cover, anim::color(st::windowBg, st::windowBgOver, over));
 	}
@@ -140,8 +219,9 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 		left + padding.left(),
 		textTop + st::semiboldFont->height + 2 + st::normalFont->ascent,
 		_profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(_profile.jid));
-	p.fillRect(QRect(left, st::mainMenuCoverHeight, w, st::lineWidth), st::shadowFg);
+}
 
+void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &padding) {
 	// Actions, then the night mode switch.
 	for (auto row = 0; row <= int(_actions.size()); ++row) {
 		const auto r = rowRect(row);
@@ -271,9 +351,13 @@ void MainMenu::hideAnimated() {
 	}
 	_hiding = true;
 	setAttribute(Qt::WA_TransparentForMouseEvents);
+	if (_seasonal) {
+		_seasonal->setPaused(true);
+	}
 	const auto from = _shown.value(1.);
 	_shown.start([=] {
 		update();
+		updateSeasonalGeometry();
 		if (!_shown.animating()) {
 			hide();
 			deleteLater();

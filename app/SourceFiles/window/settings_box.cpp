@@ -12,6 +12,9 @@
 #include "window/auto_download.h"
 #include "window/confirm_box.h"
 #include "window/link_preview.h"
+#include "window/group_boxes.h"
+#include "window/seasonal.h"
+#include "ui/effects/seasonal_effect.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
@@ -31,6 +34,9 @@
 #include <QtCore/QDir>
 #include <QtCore/QProcess>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QLocale>
+#include <QtGui/QCursor>
 #include <QtGui/QDesktopServices>
 #include <QtWidgets/QToolTip>
 #include <QtMultimedia/QAudioDevice>
@@ -833,6 +839,15 @@ protected:
 				for (const auto &widget : entry.widgets) {
 					if (!widget || widget->isHidden()) {
 						continue;
+					}
+					if (const auto preview = dynamic_cast<Ui::SeasonalPreview*>(widget.data())) {
+						// The seasonal preview card spans the row.
+						const auto w = std::max(newWidth - padding.left() - padding.right(), 1);
+						preview->resize(w, preview->height());
+						preview->moveToLeft(padding.left(), y + 4, newWidth);
+						entry.height = preview->height() + 14;
+						fullWidthEntry = true;
+						break;
 					}
 					if (const auto packs = dynamic_cast<SoundPackSelector*>(widget.data())) {
 						packs->resizeToWidth(newWidth);
@@ -2040,6 +2055,8 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		});
 		raw->addDescription(u"Flat, rounder bubbles with a fine edge, and the chat floating in a rounded card."_q);
 		raw->addDivider();
+		addSeasonalSection(raw);
+		raw->addDivider();
 		raw->addHeader(u"Chat list & categories"_q);
 		raw->addToggle(&st::menuIconChatBubble, u"Show category bar"_q, [] { return CategoryBarShown(); }, [=](bool on) {
 			SetBool(u"dialogs/category_bar"_q, on);
@@ -2786,6 +2803,97 @@ void SettingsBox::showPage(Page page, bool forward) {
 			guard->setFocus();
 		}
 	});
+}
+
+void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
+	const auto change = [=](Fn<void(SeasonalPrefs&)> edit, bool relayout) {
+		auto prefs = CurrentSeasonalPrefs();
+		edit(prefs);
+		SetSeasonalPrefs(prefs);
+		Changes().fire({});
+		if (relayout) {
+			rebuild();
+		} else {
+			update();
+		}
+	};
+	const auto mode = [] { return CurrentSeasonalPrefs().mode; };
+	raw->addHeader(u"Seasonal effects"_q);
+	raw->addRadio(u"Automatic"_q, [=] { return mode() == SeasonalMode::Automatic; }, [=] {
+		change([](SeasonalPrefs &p) { p.mode = SeasonalMode::Automatic; }, true);
+	});
+	raw->addRadio(u"Custom"_q, [=] { return mode() == SeasonalMode::Custom; }, [=] {
+		change([](SeasonalPrefs &p) { p.mode = SeasonalMode::Custom; }, true);
+	});
+	raw->addRadio(u"Disabled"_q, [=] { return mode() == SeasonalMode::Disabled; }, [=] {
+		change([](SeasonalPrefs &p) { p.mode = SeasonalMode::Disabled; }, true);
+	});
+	if (mode() == SeasonalMode::Custom) {
+		raw->addRow(&st::menuIconStar, u"Experience"_q, [] {
+			return SeasonName(CurrentSeasonalPrefs().custom);
+		}, [=] {
+			_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+			const auto current = CurrentSeasonalPrefs().custom;
+			for (const auto season : AllSeasons()) {
+				_menu->addAction(
+					((season == current) ? QString::fromUtf8("â  ") : u"      "_q) + SeasonName(season),
+					[=] { change([=](SeasonalPrefs &p) { p.custom = season; }, false); });
+			}
+			_menu->popup(QCursor::pos());
+		});
+	}
+	// Kept while Disabled, so turning it back on restores them.
+	const auto globallyAnimated = AnimationsEnabled();
+	raw->addToggle(&st::menuIconPowerUsage, u"Seasonal animations"_q, [=] {
+		return globallyAnimated && CurrentSeasonalPrefs().animations;
+	}, [=](bool on) {
+		change([=](SeasonalPrefs &p) { p.animations = on; }, false);
+	}, globallyAnimated && mode() != SeasonalMode::Disabled);
+	raw->addToggle(&st::menuIconPalette, u"Seasonal app icon"_q, [] {
+		return CurrentSeasonalPrefs().icons;
+	}, [=](bool on) {
+		change([=](SeasonalPrefs &p) { p.icons = on; }, false);
+	}, mode() != SeasonalMode::Disabled);
+	raw->addRow(&st::menuIconCalendar, u"Your birthday"_q, [] {
+		const auto birthday = CurrentSeasonalPrefs().birthday;
+		return birthday.isValid() ? QLocale().toString(birthday, u"d MMMM"_q) : u"Not set"_q;
+	}, [=] {
+		const auto birthday = CurrentSeasonalPrefs().birthday;
+		Ui::CreateChild<InputBox>(
+			this,
+			u"Your birthday"_q,
+			u"Day/month, like 14/03 (empty to remove)"_q,
+			birthday.isValid() ? birthday.toString(u"dd/MM"_q) : QString(),
+			u"Save"_q,
+			[=](QString text) {
+				text = text.trimmed();
+				auto date = QDate();
+				if (!text.isEmpty()) {
+					const auto parts = text.split(QRegularExpression(u"[/.\-\s]+"_q), Qt::SkipEmptyParts);
+					if (parts.size() >= 2) {
+						date = QDate(2000, parts[1].toInt(), parts[0].toInt()); // 2000 keeps Feb 29
+					}
+					if (!date.isValid()) {
+						ShowFeedbackToast(this, u"That isn't a day and month, like 14/03."_q, FeedbackCategory::Action, FeedbackSeverity::Warning);
+						return;
+					}
+				}
+				change([=](SeasonalPrefs &p) { p.birthday = date; }, false);
+			});
+	});
+	const auto preview = Ui::CreateChild<Ui::SeasonalPreview>(raw.get());
+	raw->addWidgets({ preview });
+	raw->addButton(&st::menuIconGift, u"Preview"_q, [=] {
+		if (!EffectiveAnimationsEnabled()) {
+			ShowFeedbackToast(this, u"Animations are off (Battery and Animations), so seasonal effects don't play."_q);
+			return;
+		}
+		const auto prefs = CurrentSeasonalPrefs();
+		const auto today = ResolveSeason(prefs, QDate::currentDate());
+		// What would show; with nothing on today, the chosen experience.
+		preview->play((today != Season::None) ? today : prefs.custom);
+	});
+	raw->addDescription(u"Automatic follows the date: Christmas from 1 December to 1 January, New Year on 31 December and 1 January, Valentine's Day on 14 February, Halloween on 31 October, and your birthday (kept on this computer only). They play over the main menu's cover. Turning off Interface animations stops them; the seasonal icon stays."_q);
 }
 
 void SettingsBox::rebuild() {

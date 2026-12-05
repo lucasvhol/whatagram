@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/tray.h"
 
+#include "window/seasonal.h"
+
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtCore/QCoreApplication>
@@ -12,9 +14,28 @@
 namespace Window {
 namespace {
 
+struct BaseIconState {
+	QString resource;
+	QIcon icon;
+};
+
+BaseIconState &BaseIconCache() {
+	static auto result = BaseIconState();
+	return result;
+}
+
 const QIcon &BaseIcon() {
-	static const auto icon = QIcon(u":/app/whatagram.ico"_q);
-	return icon;
+	auto &cache = BaseIconCache();
+	if (cache.resource.isEmpty()) {
+		cache.resource = CurrentIconResource();
+		cache.icon = QIcon(cache.resource);
+		if (cache.icon.availableSizes().isEmpty()) {
+			// A seasonal variant that can't be read: the standard icon.
+			cache.resource = QString::fromLatin1(kStandardIconResource);
+			cache.icon = QIcon(cache.resource);
+		}
+	}
+	return cache.icon;
 }
 
 QPixmap Paint(int size, int unread, bool muted = false) {
@@ -54,6 +75,10 @@ QPixmap Paint(int size, int unread, bool muted = false) {
 }
 
 } // namespace
+
+void RefreshAppIconSource() {
+	BaseIconCache() = BaseIconState();
+}
 
 QIcon AppIcon(int unread, bool muted) {
 	if (unread <= 0 && !BaseIcon().availableSizes().isEmpty()) {
@@ -103,6 +128,10 @@ void Tray::setUnread(int count) {
 	_icon->setToolTip(count > 0
 		? u"Whatagram \u2014 %1 unread"_q.arg(count)
 		: u"Whatagram"_q);
+}
+
+void Tray::refreshIcon() {
+	_icon->setIcon(AppIcon(_unread));
 }
 
 void Tray::notify(const QString &title, const QString &text, std::function<void()> clicked) {

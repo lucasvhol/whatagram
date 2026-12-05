@@ -14,6 +14,7 @@
 #include "ui/system_emoji.h"
 #include "window/settings_box.h"
 #include "window/tray.h"
+#include "window/seasonal.h"
 #include "ui/effects/animation_value.h"
 #include "window/theme.h"
 #include "ui/effects/animations.h"
@@ -224,6 +225,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	Window::MainWindow window(&core);
+	Window::StartSeasonalWatcher(); // midnight and wake-up re-checks
 	const auto args0 = app.arguments();
 	// Launched at Windows startup: stay in the tray until opened.
 	const auto minimized = (args0.contains(u"--autostart"_q) || Window::StartMinimized())

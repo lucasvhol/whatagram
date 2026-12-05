@@ -455,6 +455,8 @@ menuIconShortcuts: icon {{ "menu/shortcut", menuIconFg }};
 menuIconShowInFolder: icon {{ "menu/show_in_folder", menuIconFg }};
 menuIconTagFilter: icon {{ "menu/tag_filter", menuIconFg }};
 menuIconChannel: icon {{ "menu/channel", menuIconFg }};
+menuIconCalendar: icon {{ "menu/calendar", menuIconFg }};
+menuIconGift: icon {{ "menu/gift_premium", menuIconFg }};
 menuIconStorage: icon {{ "menu/storage", menuIconFg }};
 menuIconBlockAttention: icon {{ "menu/block", menuIconAttentionColor }};
 menuIconUnblock: icon {{ "menu/block", menuIconFg }};

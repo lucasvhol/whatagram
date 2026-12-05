@@ -234,6 +234,8 @@ private:
 	bool _allSoundsExpanded = false;
 	// Rebuilds the page in place (a choice changed what it shows).
 	void rebuild();
+	// Appearance > Seasonal effects (Phase 10G).
+	void addSeasonalSection(not_null<SettingsPage*> page);
 	void checkForUpdates();
 	bool _checkingForUpdates = false;
 	void showMoreMenu();

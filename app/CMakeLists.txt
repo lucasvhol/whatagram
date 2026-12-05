@@ -85,6 +85,16 @@ PRIVATE
     window/sound.cpp
     window/main_menu.cpp
     window/main_menu.h
+    window/seasonal.cpp
+    window/seasonal.h
+    ui/effects/snowflakes.cpp
+    ui/effects/snowflakes.h
+    ui/effects/fireworks_animation.cpp
+    ui/effects/fireworks_animation.h
+    ui/effects/drifting_particles.cpp
+    ui/effects/drifting_particles.h
+    ui/effects/seasonal_effect.cpp
+    ui/effects/seasonal_effect.h
     window/call_panel.cpp
     window/call_panel.h
     window/sound.h
@@ -162,6 +172,18 @@ qt_add_resources(Telezap "telezap_app_icon"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
     FILES "${CMAKE_CURRENT_SOURCE_DIR}/Resources/whatagram.ico"
 )
+
+# Seasonal icon variants (Phase 10G): Resources/seasonal/whatagram_<season>.ico,
+# served at :/app/seasonal/. Any that are missing fall back to the standard
+# icon at run time, so the set can grow without code changes.
+file(GLOB _whatagram_seasonal_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/seasonal/*.ico")
+if (_whatagram_seasonal_icons)
+    qt_add_resources(Telezap "telezap_seasonal_icons"
+        PREFIX "/app"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
+        FILES ${_whatagram_seasonal_icons}
+    )
+endif()
 
 qt_add_resources(Telezap "telezap_themes"
     PREFIX "/themes"
@@ -371,3 +393,59 @@ if (WIN32)
     )
 endif()
 add_test(NAME ThemeTests COMMAND TelezapThemeTests)
+
+add_executable(TelezapSeasonalTests
+    SourceFiles/core/application.cpp
+    SourceFiles/core/application.h
+    SourceFiles/window/seasonal.cpp
+    SourceFiles/window/seasonal.h
+    SourceFiles/window/theme.cpp
+    SourceFiles/window/theme.h
+    SourceFiles/window/tray.cpp
+    SourceFiles/window/tray.h
+    SourceFiles/ui/effects/snowflakes.cpp
+    SourceFiles/ui/effects/snowflakes.h
+    SourceFiles/ui/effects/fireworks_animation.cpp
+    SourceFiles/ui/effects/fireworks_animation.h
+    SourceFiles/ui/effects/drifting_particles.cpp
+    SourceFiles/ui/effects/drifting_particles.h
+    SourceFiles/ui/effects/seasonal_effect.cpp
+    SourceFiles/ui/effects/seasonal_effect.h
+    Tests/seasonal_tests.cpp
+)
+init_target(TelezapSeasonalTests)
+set_target_properties(TelezapSeasonalTests PROPERTIES AUTOMOC ON)
+target_include_directories(TelezapSeasonalTests PRIVATE ${src_loc})
+target_precompile_headers(TelezapSeasonalTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(TelezapSeasonalTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Test
+)
+qt_add_resources(TelezapSeasonalTests "seasonal_test_icon"
+    PREFIX "/app"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/Resources/whatagram.ico"
+)
+qt_add_resources(TelezapSeasonalTests "seasonal_test_themes"
+    PREFIX "/themes"
+    BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/themes"
+    FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
+)
+if (WIN32)
+    add_custom_command(TARGET TelezapSeasonalTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:TelezapSeasonalTests> $<TARGET_FILE_DIR:TelezapSeasonalTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+if (TARGET Qt6::QOffscreenIntegrationPlugin)
+    # The suite runs offscreen (no windows pop up); windeployqt only ships qwindows.
+    add_custom_command(TARGET TelezapSeasonalTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:TelezapSeasonalTests>/platforms"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:Qt6::QOffscreenIntegrationPlugin>" "$<TARGET_FILE_DIR:TelezapSeasonalTests>/platforms/"
+    )
+endif()
+add_test(NAME SeasonalTests COMMAND TelezapSeasonalTests)
+set_tests_properties(SeasonalTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
