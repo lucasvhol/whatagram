@@ -178,6 +178,7 @@ private:
 	void finish() {
 		if (auto done = std::exchange(_done, {})) {
 			parentWidget()->removeEventFilter(this);
+			parentWidget()->update(); // no stale slide pixels left behind
 			hide();
 			deleteLater();
 			done();

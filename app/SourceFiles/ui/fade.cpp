@@ -36,6 +36,10 @@ public:
 	, _show(show)
 	, _image(GrabWithoutDim(layer, &_boxOnly)) {
 		setAttribute(Qt::WA_TransparentForMouseEvents);
+		// An overlay too: a layout pass during the fade (the chat card's
+		// corners, the split handle) raises it back on top instead of
+		// drawing a line across it.
+		setProperty(kBoundProperty, true);
 		setGeometry(layer->geometry());
 		if (show) {
 			const auto focus = QApplication::focusWidget();
@@ -85,6 +89,10 @@ private:
 			if (_focus) {
 				_focus->setFocus();
 			}
+		}
+		// Repaint what it covered: no stale strip stays on screen.
+		if (const auto parent = parentWidget()) {
+			parent->update(geometry());
 		}
 		hide();
 		deleteLater();
