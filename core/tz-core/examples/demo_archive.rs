@@ -213,7 +213,7 @@ print(bernoulli(n))```"),
                 format!("Group message {} about difference engines and punch cards", i + 1)
             };
             let raw = mention.then(|| {
-                use tz_core::whatsapp_rust::waproto::buffa::Message as _;
+                use tz_core::whatsapp_rust::waproto::protobuf::Message as _;
                 use tz_core::whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
                 let mut context = tz_core::whatsapp_rust::waproto::whatsapp::ContextInfo::default();
                 context.mentioned_jid = vec![me.to_owned()];
@@ -237,7 +237,7 @@ print(bernoulli(n))```"),
         // are not downloaded, and a voice message.
         {
             use sha2::Digest as _;
-            use tz_core::whatsapp_rust::waproto::buffa::Message as _;
+            use tz_core::whatsapp_rust::waproto::protobuf::Message as _;
             use tz_core::whatsapp_rust::waproto::whatsapp as wa;
             let grace = people[1].0;
             let cache = tz_core::media::MediaCache::new(dirs.media_dir(), &key);

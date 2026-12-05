@@ -92,7 +92,7 @@ pub fn expiration(message: &wa::Message) -> i64 {
 
 /// `album_parent` of a stored protobuf.
 pub fn album_parent_raw(raw: &[u8]) -> Option<String> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     album_parent(&wa::Message::decode_from_slice(raw).ok()?)
 }
 
@@ -131,7 +131,7 @@ fn poll_creation(base: &wa::Message) -> Option<&wa::message::PollCreationMessage
 
 /// The poll of a stored poll message.
 pub fn poll(raw: &[u8]) -> Option<Poll> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
     let message = wa::Message::decode_from_slice(raw).ok()?;
     let creation = poll_creation(message.get_base_message())?;
@@ -148,7 +148,7 @@ pub fn poll(raw: &[u8]) -> Option<Poll> {
 
 /// The poll's secret (votes are encrypted with keys derived from it).
 pub fn poll_secret(raw: &[u8]) -> Option<Vec<u8>> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
     let message = wa::Message::decode_from_slice(raw).ok()?;
     [&message, message.get_base_message()]
@@ -175,7 +175,7 @@ pub struct LinkPreview {
 
 /// The link preview of a stored text message, if it has one.
 pub fn link_preview(raw: &[u8]) -> Option<LinkPreview> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     link_preview_of(&wa::Message::decode_from_slice(raw).ok()?)
 }
 
@@ -199,7 +199,7 @@ fn link_preview_of(message: &wa::Message) -> Option<LinkPreview> {
 /// A sticker's sound (WhatsApp's stickers with audio), as a message of its
 /// own (an AudioMessage), to download and play like a voice note.
 pub fn sticker_audio_raw(raw: &[u8]) -> Option<Vec<u8>> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     let message = wa::Message::decode_from_slice(raw).ok()?;
     let sticker = message.get_base_message().sticker_message.as_option()?;
     let wa::message::sticker_message::Audio::AudioMessage(audio) = sticker.audio.as_ref()? else { return None };
@@ -210,7 +210,7 @@ pub fn sticker_audio_raw(raw: &[u8]) -> Option<Vec<u8>> {
 
 /// The card of a stored location / contact message.
 pub fn card(raw: &[u8]) -> Option<Card> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
     let message = wa::Message::decode_from_slice(raw).ok()?;
     let base = message.get_base_message();
@@ -626,7 +626,7 @@ fn buttons_of(base: &wa::Message) -> Vec<Button> {
 
 /// The buttons of a stored business message.
 pub fn buttons(raw: &[u8]) -> Vec<Button> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     match wa::Message::decode_from_slice(raw) {
         Ok(message) => buttons_of(message.get_base_message()),
         Err(_) => Vec::new(),
@@ -635,7 +635,7 @@ pub fn buttons(raw: &[u8]) -> Vec<Button> {
 
 /// A stored text message's link preview and business buttons, decoded once.
 pub fn text_extras(raw: &[u8]) -> (Option<LinkPreview>, Vec<Button>) {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     let Ok(message) = wa::Message::decode_from_slice(raw) else { return (None, Vec::new()) };
     (link_preview_of(&message), buttons_of(message.get_base_message()))
 }
@@ -643,7 +643,7 @@ pub fn text_extras(raw: &[u8]) -> (Option<LinkPreview>, Vec<Button>) {
 /// The options of a list message, or of its button `index` when that is a
 /// native-flow single select.
 pub fn list_rows(raw: &[u8], index: usize) -> Vec<ListRow> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     let Ok(message) = wa::Message::decode_from_slice(raw) else { return Vec::new() };
     let base = message.get_base_message();
     let mut rows = Vec::new();
@@ -681,7 +681,7 @@ pub fn list_rows(raw: &[u8], index: usize) -> Vec<ListRow> {
 /// message is clicked (or, for a list, its option `row` is picked), quoting
 /// it with `context`. Also returns the text the reply shows.
 pub fn button_reply(raw: &[u8], index: usize, row: Option<usize>, context: wa::ContextInfo) -> Option<(wa::Message, String)> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     let message = wa::Message::decode_from_slice(raw).ok()?;
     let base = message.get_base_message();
     let mut out = wa::Message::default();
@@ -760,7 +760,7 @@ fn interactive_response(text: &str, name: &str, id: &str, context: wa::ContextIn
 
 /// A stored group invite message's group, code and expiry (unix seconds).
 pub fn group_invite(raw: &[u8]) -> Option<(String, String, i64)> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     let message = wa::Message::decode_from_slice(raw).ok()?;
     let m = message.get_base_message().group_invite_message.as_option()?;
     Some((m.group_jid.clone()?, m.invite_code.clone()?, m.invite_expiration.unwrap_or(0)))
@@ -1054,7 +1054,7 @@ mod tests {
     fn interactive_business_template_recovers_archived_content() {
         use wa::message::interactive_message::{Body, InteractiveMessage as Kind, NativeFlowMessage};
         use wa::message::template_message::Format;
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
 
         let mut body = Body::default();
         body.text = Some("A synthetic account notice.".into());
@@ -1148,7 +1148,7 @@ It is on its way.".into())
 
     #[test]
     fn quick_replies_answer_with_their_id() {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let mut quick = wa::hydrated_template_button::HydratedQuickReplyButton::default();
         quick.display_text = Some("Yes".into());
         quick.id = Some("confirm-1".into());
@@ -1174,7 +1174,7 @@ It is on its way.".into())
 
     #[test]
     fn lists_offer_their_rows() {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let mut row = wa::message::list_message::Row::default();
         row.title = Some("Pizza".into());
         row.row_id = Some("p1".into());
@@ -1197,7 +1197,7 @@ It is on its way.".into())
 
     #[test]
     fn invitations_events_and_contact_lists_show() {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let mut invite = wa::message::GroupInviteMessage::default();
         invite.group_jid = Some("123@g.us".into());
         invite.invite_code = Some("abc".into());
@@ -1257,7 +1257,7 @@ It is on its way.".into())
         let mut context = wa::MessageContextInfo::default();
         context.message_secret = Some(vec![7; 32]);
         m.message_context_info = context.into();
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let raw = m.encode_to_vec();
         let p = poll(&raw).unwrap();
         assert_eq!((p.name.as_str(), p.options.len(), p.selectable), ("Lunch?", 2, 1));
@@ -1370,7 +1370,7 @@ It is on its way.".into())
 }
 
 pub fn status_text_style(raw: &[u8]) -> (u32, u32, i32) {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     let Ok(message) = wa::Message::decode_from_slice(raw) else { return (0, 0, 0) };
     let Some(text) = message.extended_text_message.as_option() else { return (0, 0, 0) };
     (text.background_argb.unwrap_or_default(), text.text_argb.unwrap_or_default(), text.font.map_or(0, |font| font as i32))

@@ -2058,7 +2058,7 @@ impl Batch<'_> {
     /// Messages stored as unsupported that this build can show: classified
     /// again from their protobuf. Returns how many changed.
     pub fn reclassify_unsupported(&self) -> Result<usize> {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let rows: Vec<(i64, Vec<u8>)> = {
             let mut stmt = self
                 .tx
@@ -2084,7 +2084,7 @@ impl Batch<'_> {
     /// Business messages stored by builds that wrote their buttons into the
     /// text: classified again, so the text keeps only what is not a button.
     pub fn reclassify_business(&self) -> Result<usize> {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
         let rows: Vec<(i64, Option<String>, Vec<u8>)> = {
             let mut stmt = self
@@ -3453,7 +3453,7 @@ fn clear_protected_message(conn: &Connection, chat: &str, id: &str) -> Result<()
 }
 
 fn scrub_legacy_messages(conn: &Connection) -> Result<()> {
-    use whatsapp_rust::waproto::{buffa::Message as _, whatsapp as wa};
+    use whatsapp_rust::waproto::{protobuf::Message as _, whatsapp as wa};
     use std::borrow::Cow;
 
     let mut after = i64::MIN;
@@ -3535,7 +3535,7 @@ impl Reader {
     /// The message @mentions us or replies to one of ours (a mention
     /// sound plays for it).
     pub fn mentions_me(&self, chat: &str, id: &str) -> Result<bool> {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let replied: bool = self
             .conn
             .prepare_cached(
@@ -5154,7 +5154,7 @@ mod tests {
     #[test]
     fn recent_stickers_are_ours_minus_removed() {
         let (_dir, path, mut store) = open_tmp(34);
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         use whatsapp_rust::waproto::whatsapp as wa;
         let sticker = |sha: u8| {
             let mut m = wa::Message::default();
@@ -5307,7 +5307,7 @@ mod tests {
         }
         let mut m = wa::Message::default();
         m.poll_creation_message_v3 = creation.into();
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let raw = m.encode_to_vec();
         let pizza = content::option_hash("Pizza");
         let sushi = content::option_hash("Sushi");
@@ -5698,7 +5698,7 @@ mod tests {
 
     #[test]
     fn quotes_of_disappeared_messages_keep_no_text_and_shared_files_stay() {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         use whatsapp_rust::waproto::whatsapp as wa;
         let image = {
             let mut img = wa::message::ImageMessage::default();
@@ -6063,7 +6063,7 @@ mod tests {
 
     #[test]
     fn migrates_v25_to_v26_backfills_shared_media_index_with_gifs_and_caption_links() {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         use whatsapp_rust::waproto::whatsapp as wa;
 
         let make_video = |gif: bool| {
@@ -6191,7 +6191,7 @@ mod tests {
     #[test]
     fn combined_shared_pages_and_viewer_windows_stay_ordered_across_categories() {
         use shared_category::{FILES_AND_AUDIO, MEDIA, PHOTOS};
-        use whatsapp_rust::waproto::{buffa::Message as _, whatsapp as wa};
+        use whatsapp_rust::waproto::{protobuf::Message as _, whatsapp as wa};
 
         let (_d, path, mut store) = open_tmp(45);
         let mut file = wa::message::DocumentMessage::default();
@@ -6282,7 +6282,7 @@ mod tests {
         assert_eq!(counts[shared_category::LINKS as usize], 3); // l6, l5, l4
 
         // Windowed media gallery around middle anchor respects category mask.
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         use whatsapp_rust::waproto::whatsapp as wa;
         let mut img = wa::Message::default();
         img.image_message = wa::message::ImageMessage::default().into();

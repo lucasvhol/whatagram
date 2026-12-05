@@ -224,7 +224,7 @@ fn cache_name(file_sha256: Option<&[u8]>, chat: &str, id: &str) -> String {
 
 /// Media facts of a stored message (`raw` is its protobuf).
 pub fn meta(raw: &[u8], chat: &str, id: &str) -> Option<MediaMeta> {
-    use whatsapp_rust::waproto::buffa::Message as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
     let message = wa::Message::decode_from_slice(raw).ok()?;
     if crate::privacy::phone_only(&message) {
         return None;
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn meta_reads_image_fields() {
-        use whatsapp_rust::waproto::buffa::Message as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
         let mut image = wa::message::ImageMessage::default();
         image.width = Some(800);
         image.height = Some(600);
