@@ -111,6 +111,23 @@ void BindOverlayGeometry(not_null<QWidget*> layer) {
 	}
 }
 
+void RaiseBoundOverlays(not_null<QWidget*> parent) {
+	// Children are listed bottom to top: raising them in that order keeps
+	// their stacking among themselves.
+	auto overlays = std::vector<QPointer<QWidget>>();
+	for (const auto child : parent->children()) {
+		const auto widget = qobject_cast<QWidget*>(child);
+		if (widget && !widget->isWindow() && widget->isVisible() && widget->property(kBoundProperty).toBool()) {
+			overlays.emplace_back(widget);
+		}
+	}
+	for (const auto &widget : overlays) {
+		if (widget) {
+			widget->raise();
+		}
+	}
+}
+
 void FadeInLayer(not_null<QWidget*> layer) {
 	BindOverlayGeometry(layer);
 	if (anim::Disabled()) {

@@ -192,9 +192,10 @@ SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 , _celebratePending(args.celebrate && Window::IsCelebration(args.season))
 , _driftAnimation([=] { update(); }) {
 	setAttribute(Qt::WA_TransparentForMouseEvents);
-	if (_background) {
-		setAttribute(Qt::WA_OpaquePaintEvent);
-	}
+	// Not WA_OpaquePaintEvent (as tdesktop's own snow widget): Qt moves an
+	// opaque widget by copying its old pixels, and the menu slides it in,
+	// which left stale strips on the cover. The background still paints
+	// everything beneath, so it looks the same.
 	style::PaletteChanged() | rpl::on_next([=] {
 		applyPalette();
 	}, lifetime());

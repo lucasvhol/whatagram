@@ -4,7 +4,7 @@
 // Telegram Desktop's own particle effects, chosen by the season. A child
 // widget over that area only, transparent for input. Like tdesktop's main
 // menu snow it paints the cover beneath the particles itself (an opaque
-// widget), so a particle frame repaints this area and nothing under it.
+// widget's content), drawn from a cache so a particle frame stays cheap.
 //
 // Inherited from Telegram Desktop: Ui::Snowflakes (Christmas, unchanged),
 // Ui::FireworksAnimation (New Year and Birthday celebrations, finite), and

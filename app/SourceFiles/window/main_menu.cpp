@@ -71,8 +71,10 @@ MainMenu::MainMenu(
 		update();
 		updateSeasonalGeometry();
 		if (_seasonal && !_shown.animating()) {
-			// Like tdesktop's snow: still while the panel slides in.
+			// Like tdesktop's snow: still while the panel slides in. Once
+			// in place, one full repaint (the slide moved it every frame).
 			_seasonal->setPaused(false);
+			_seasonal->update();
 		}
 	}, 0., 1., kShowDuration, anim::easeOutCirc);
 }

@@ -19,6 +19,7 @@
 #include "window/photo_view.h"
 #include "window/tray.h"
 #include "window/seasonal.h"
+#include "ui/fade.h"
 #include "dialogs/search_results.h"
 #include "dialogs/filter_tabs.h"
 #include "ui/widgets/fields/input_field.h"
@@ -2438,6 +2439,10 @@ void MainWindow::updateGeometries() {
 		_infoColumn->setDockGeometry(QRect(width() - st::infoColumnWidth, 0, st::infoColumnWidth, contentHeight));
 	}
 	_feedbackWindowInset = (height() - contentHeight) + (modern ? st::modernCardMargin : 0);
+	// The raises above are for the chat area: an open overlay (Settings,
+	// the main menu, a box) stays above them, or the card's outline and
+	// the split handle showed through it after a theme or layout change.
+	Ui::Telezap::RaiseBoundOverlays(this);
 	update();
 }
 
