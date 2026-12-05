@@ -15,7 +15,7 @@ set(VCPKG_TARGET_TRIPLET "x64-windows-static-md" CACHE STRING "")
 
 project(Telezap
     LANGUAGES C CXX
-    VERSION 1.5.1
+    VERSION 1.6.0
     DESCRIPTION "Native WhatsApp desktop client"
 )
 
