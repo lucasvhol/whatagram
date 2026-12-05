@@ -1454,7 +1454,7 @@ impl Store {
         let status: Option<i64> = self
             .conn
             .query_row(
-                "SELECT status FROM messages WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND kind IN (?3, ?4, ?5, ?6, ?7)",
+                "SELECT status FROM messages WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND kind IN (?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     chat,
                     id,
@@ -1463,6 +1463,7 @@ impl Store {
                     content::kind::VOICE,
                     content::kind::AUDIO,
                     content::kind::DOCUMENT,
+                    content::kind::STICKER,
                 ],
                 |r| r.get(0),
             )
