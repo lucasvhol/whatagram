@@ -2466,6 +2466,7 @@ void Widget::businessButtonClicked(const QString &id, int index) {
 	} break;
 	case Kind::Reply:
 	case Kind::Join:
+	case Kind::Rsvp:
 		_core->buttonReply(_chat, id, index);
 		break;
 	case Kind::List: {

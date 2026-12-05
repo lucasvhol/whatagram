@@ -152,7 +152,7 @@ Message Convert(const tz::MessageDto &m) {
 			for (auto i = std::size_t(0); i != count; ++i) {
 				result.push_back({
 					.label = Q(m.button_labels[i]),
-					.kind = BusinessButton::Kind(std::clamp(m.button_kinds[i], 0, 6)),
+					.kind = BusinessButton::Kind(std::clamp(m.button_kinds[i], 0, 7)),
 					.target = Q(m.button_targets[i]),
 				});
 			}

@@ -92,6 +92,7 @@ struct BusinessButton {
 		List = 4, // opens the list of options
 		Phone = 5, // only the phone can do it
 		Join = 6, // joins the group of an invitation
+		Rsvp = 7, // answers an event (target: going / not_going)
 	};
 	QString label;
 	Kind kind = Kind::Url;

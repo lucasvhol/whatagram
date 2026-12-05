@@ -495,6 +495,8 @@ pub mod button_kind {
     pub const PHONE: i32 = 5;
     /// Joins the group a group invite message invites to.
     pub const JOIN: i32 = 6;
+    /// Answers an event: `target` is "going" or "not_going" (EVT-01).
+    pub const RSVP: i32 = 7;
 }
 
 /// A business message's button, drawn under its text.
@@ -613,8 +615,12 @@ fn buttons_of(base: &wa::Message) -> Vec<Button> {
         }
     } else if base.group_invite_message.as_option().is_some() {
         push(Some(&"Join group".to_owned()), button_kind::JOIN, None, None);
-    } else if let Some(m) = base.event_message.as_option().filter(|m| m.is_canceled != Some(true) && m.join_link.as_deref().is_some_and(|l| !l.trim().is_empty())) {
-        push(Some(&"Join call".to_owned()), button_kind::URL, m.join_link.as_ref(), None);
+    } else if let Some(m) = base.event_message.as_option().filter(|m| m.is_canceled != Some(true)) {
+        if m.join_link.as_deref().is_some_and(|l| !l.trim().is_empty()) {
+            push(Some(&"Join call".to_owned()), button_kind::URL, m.join_link.as_ref(), None);
+        }
+        push(Some(&"Going".to_owned()), button_kind::RSVP, Some(&"going".to_owned()), None);
+        push(Some(&"Can't go".to_owned()), button_kind::RSVP, Some(&"not_going".to_owned()), None);
     } else if let Some(m) = base.event_invite_message.as_option().filter(|m| m.is_canceled != Some(true) && m.call_link.as_deref().is_some_and(|l| !l.trim().is_empty())) {
         push(Some(&"Join call".to_owned()), button_kind::URL, m.call_link.as_ref(), None);
     } else if let Some(m) = base.list_message.as_option() {

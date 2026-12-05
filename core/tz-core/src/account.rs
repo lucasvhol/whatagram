@@ -536,6 +536,7 @@ enum Input {
     CommunitiesListed(Vec<(String, String, Vec<(String, String, i64, Option<i64>)>)>),
     CommunitiesRefresh,
     ChatLabelFailed { chat: String, label: String, on: bool },
+    EventAnswered { key: String, going: bool },
     /// Channels this account follows (CH-01, read-only).
     ChannelsListed(Vec<whatsapp_rust::features::NewsletterMetadata>),
     /// A page of one channel's posts, newest first or older than a cursor.
@@ -2661,6 +2662,11 @@ impl Worker {
                     }
                 }
                 Input::CommunitiesRefresh => self.refresh_communities(),
+                Input::EventAnswered { key, going } => {
+                    let _ = self.store.batch(|b| b.set_meta(&key, if going { "going" } else { "not_going" }));
+                    let text = if going { "You're going. The organizer sees your answer." } else { "You answered that you can't go." };
+                    self.emit(Event::SyncStatus { kind: "notice".into(), active: false, ok: true, text: text.into() });
+                }
                 Input::ChatLabelFailed { chat, label, on } => {
                     if self.store.batch(|b| b.set_chat_label(&label, &chat, !on)).is_ok() {
                         self.emit(Event::ChatsChanged);
@@ -6210,6 +6216,32 @@ impl Worker {
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 let info = self.store.message_info(&chat, &target)?.ok_or_else(|| anyhow!("message not found"))?;
                 let raw = info.raw.clone().ok_or_else(|| anyhow!("message has no content"))?;
+                if let Some(button) = content::buttons(&raw).get(index as usize).filter(|b| b.kind == content::button_kind::RSVP) {
+                    // EVT-01: answer the event, encrypted with its secret like a poll vote.
+                    let going = button.target == "going";
+                    let secret = content::poll_secret(&raw)
+                        .ok_or_else(|| anyhow!("This event can only be answered on the phone."))?;
+                    let creator: Jid = if info.from_me { self.me_pn.clone().unwrap_or_else(|| self.me()) } else { info.sender.clone() }
+                        .parse().map_err(|e| anyhow!("bad creator id: {e:?}"))?;
+                    let client = self.client.clone().filter(|_| self.connected)
+                        .ok_or_else(|| anyhow!("Not connected. Events are answered online."))?;
+                    let tx = self.tx.clone();
+                    let key = format!("rsvp:{chat}:{target}");
+                    self.runtime.spawn(async move {
+                        use whatsapp_rust::waproto::whatsapp::message::event_response_message::EventResponseType as R;
+                        let response = if going { R::Going } else { R::NotGoing };
+                        match client.events().respond_raw(jid, &target, &creator, &secret, response, None).await {
+                            Ok(_) => {
+                                let _ = tx.send(Input::EventAnswered { key, going });
+                            }
+                            Err(e) => {
+                                log::warn!("event response failed: {e:?}");
+                                let _ = tx.send(Input::Emit(Event::Error("Could not answer the event. Try again.".into())));
+                            }
+                        }
+                    });
+                    return Ok(());
+                }
                 if let Some((group, code, expiration)) = content::group_invite(&raw) {
                     let admin = info.sender.clone();
                     return self.group_command(chat, GroupOp::JoinInvite { group, code, expiration, admin });

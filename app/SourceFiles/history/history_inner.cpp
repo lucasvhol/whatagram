@@ -2587,7 +2587,8 @@ void Inner::paintButtons(QPainter &p, const Item &item, QRect bubble) const {
 			case Kind::Reply: return out ? &st::msgBotButtonReplyOut : &st::msgBotButtonReplyIn;
 			case Kind::List: return out ? &st::msgBotButtonListOut : &st::msgBotButtonListIn;
 			case Kind::Join: return out ? &st::msgBotButtonJoinOut : &st::msgBotButtonJoinIn;
-			case Kind::Phone: return nullptr;
+			case Kind::Phone:
+			case Kind::Rsvp: return nullptr;
 			}
 			return nullptr;
 		}();

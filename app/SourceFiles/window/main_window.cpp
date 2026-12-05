@@ -588,6 +588,8 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			}
 		} else if (status.kind == u"phone_sync"_q) {
 			_feedback.setPhoneSyncState(status.active, status.ok, status.text);
+		} else if (status.kind == u"notice"_q) {
+			_feedback.notify(status.text, FeedbackCategory::Action, FeedbackSeverity::RoutineInfo);
 		} else if (status.kind == u"message_recovery"_q) {
 			const auto progress = status.ok ? 100 : std::min(_syncProgress, 99);
 			_syncProgress = progress;
