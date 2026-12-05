@@ -35,8 +35,14 @@ public:
 		static const auto phone = QRegularExpression(u"^\\+?[\\d\\s\\-().]+$"_q);
 		auto digits = query;
 		digits.remove(QRegularExpression(u"\\D"_q));
-		const auto number = (_numbers && phone.match(query.trimmed()).hasMatch() && digits.size() >= 7)
+		// ...and so does a WhatsApp username typed as @name (ID-02).
+		static const auto username = QRegularExpression(u"^@[A-Za-z0-9._]{3,35}$"_q);
+		const auto number = !_numbers
+			? QString()
+			: (phone.match(query.trimmed()).hasMatch() && digits.size() >= 7)
 			? digits
+			: username.match(query.trimmed()).hasMatch()
+			? query.trimmed()
 			: QString();
 		if (_number != number) {
 			_number = number;
@@ -238,7 +244,9 @@ private:
 			width());
 		const auto textLeft = left + size + st::forwardPhotoSkip;
 		const auto available = width() - textLeft - st::forwardPadding.right();
-		const auto title = u"Message +"_q + _number;
+		const auto title = _number.startsWith(u'@')
+			? (u"Message "_q + _number)
+			: (u"Message +"_q + _number);
 		p.setFont(st::semiboldFont);
 		p.setPen(st::windowBoldFg);
 		if (_numberStatus.isEmpty()) {
@@ -362,7 +370,9 @@ void ForwardBox::init(not_null<Bridge::Core*> core, std::vector<Bridge::Chat> ch
 		}
 		_pendingNumber.clear();
 		if (check.jid.isEmpty()) {
-			_list->setNumberStatus(u"This number is not on WhatsApp (or you are offline)"_q);
+			_list->setNumberStatus(check.query.startsWith(u'@')
+				? u"No one can be reached by this username (or you are offline)"_q
+				: u"This number is not on WhatsApp (or you are offline)"_q);
 		} else {
 			_chosen.fire_copy(check.jid);
 			close();

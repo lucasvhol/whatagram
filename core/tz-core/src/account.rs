@@ -6873,6 +6873,26 @@ impl Worker {
                     self.emit(Event::ChatsChanged);
                 }
             }
+            Command::CheckNumber { phone } if phone.starts_with('@') => {
+                // ID-02: a username typed in New Chat.
+                let Some(client) = self.client.clone().filter(|_| self.connected) else {
+                    self.emit(Event::NumberChecked { query: phone, jid: String::new() });
+                    return Ok(());
+                };
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    use whatsapp_rust::wacore::iq::usync::UsernameLookup;
+                    let found = match client.contacts().find_by_username(&phone, None).await {
+                        Ok(UsernameLookup::Found(user)) => user.pn_jid.unwrap_or(user.jid).to_non_ad().to_string(),
+                        Ok(_) => String::new(),
+                        Err(e) => {
+                            log::debug!("username lookup failed: {e:?}");
+                            String::new()
+                        }
+                    };
+                    let _ = tx.send(Input::Emit(Event::NumberChecked { query: phone, jid: found }));
+                });
+            }
             Command::CheckNumber { phone } => {
                 let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
                 let Some(client) = self.client.clone().filter(|_| self.connected && digits.len() >= 6) else {
