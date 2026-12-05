@@ -846,6 +846,15 @@ protected:
 						fullWidthEntry = true;
 						break;
 					}
+					if (const auto cards = dynamic_cast<Ui::Telezap::MessageLayoutCards*>(widget.data())) {
+						// The two layout cards span the row, like the tiles above.
+						const auto w = std::max(newWidth - padding.left() - padding.right(), 1);
+						cards->resize(w, cards->height()); // its height follows the width
+						cards->moveToLeft(padding.left(), y + 4, newWidth);
+						entry.height = cards->height() + 14;
+						fullWidthEntry = true;
+						break;
+					}
 					if (const auto packs = dynamic_cast<SoundPackSelector*>(widget.data())) {
 						packs->resizeToWidth(newWidth);
 						packs->moveToLeft(0, y, newWidth);
