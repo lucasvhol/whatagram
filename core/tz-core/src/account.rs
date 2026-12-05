@@ -52,6 +52,8 @@ const DOWNLOAD_RETRY_BACKOFF_MS: [u64; MAX_DOWNLOAD_RETRIES] = [500, 1500, 3500]
 /// History sync types (`HistorySync.HistorySyncType`) that do not carry
 /// authoritative chat list metadata (pin, archive, mute, unread).
 const SYNC_PUSH_NAME: i32 = 4;
+/// Meta key: "1" when a new message unarchives its chat (synced setting).
+const UNARCHIVE_CHATS: &str = "unarchive_chats";
 const SYNC_NON_BLOCKING_DATA: i32 = 5;
 const SYNC_ON_DEMAND: i32 = 6;
 const SYNC_RECENT_ON_DEMAND: i32 = 9;
@@ -3165,6 +3167,26 @@ impl Worker {
         });
     }
 
+    /// Favorites and the unarchive setting live in regular_high, synced
+    /// before we read them: fetch that collection again once.
+    fn replay_favorites(&mut self) {
+        const KEY: &str = "regular_high_replayed_v38";
+        if self.store.meta(KEY).ok().flatten().is_some() {
+            return;
+        }
+        let Some(client) = self.client.clone() else { return };
+        let _ = self.store.batch(|b| b.set_meta(KEY, "1"));
+        self.runtime.spawn(async move {
+            use whatsapp_rust::features::AppStateResyncMode;
+            match client.resync_app_state([whatsapp_rust::WAPatchName::RegularHigh], AppStateResyncMode::Snapshot).await {
+                Ok(_) => log::info!("favorites replayed"),
+                // The phone rebuilds a snapshot the server holds broken.
+                Err(e) if format!("{e:?}").contains("MAC mismatch") => log::info!("favorites: the phone is asked for its copy"),
+                Err(e) => log::warn!("favorites replay failed: {e:?}"),
+            }
+        });
+    }
+
     fn replay_sticker_sync(&mut self) {
         const KEY: &str = FAVORITE_STICKERS_REPLAYED;
         if self.store.meta(KEY).ok().flatten().is_some() {
@@ -5016,6 +5038,7 @@ impl Worker {
                 self.refresh_channels();
                 self.refresh_communities();
                 self.replay_labels();
+                self.replay_favorites();
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
                 self.announce_presence();
@@ -5374,6 +5397,25 @@ impl Worker {
                     .then(|| (a.name.clone().unwrap_or_default(), i64::from(a.color.unwrap_or(0)), i64::from(a.order_index.unwrap_or(0))));
                 self.store.batch(|b| b.set_label(&update.label_id, label.as_ref().map(|(n, c, o)| (n.as_str(), *c, *o))))?;
                 self.emit(Event::ChatsChanged);
+            }
+            E::FavoritesUpdate(update) => {
+                // WhatsApp's Favorites filter, read from the phone.
+                let chats: Vec<String> = update.action.favorites.iter()
+                    .filter_map(|f| f.id.as_deref()?.parse::<Jid>().ok())
+                    .map(|jid| self.canonical(&jid))
+                    .collect();
+                log::info!("favorites: {}", chats.len());
+                self.store.batch(|b| b.set_favorites(&chats))?;
+                self.emit(Event::ChatsChanged);
+            }
+            E::UnarchiveChatsSettingUpdate(update) => {
+                // "Keep chats archived" off = a new message unarchives its chat.
+                let value = if update.unarchive_chats { "1" } else { "0" };
+                self.store.batch(|b| b.set_meta(UNARCHIVE_CHATS, value))?;
+            }
+            E::SelfPushNameUpdated(update) if update.from_server => {
+                // Our name changed on the phone.
+                self.emit(Event::ProfileUpdated { field: ProfileField::Name, value: update.new_name.clone(), error: None });
             }
             E::LabelAssociationUpdate(update) => {
                 let chat = self.canonical(&update.chat_jid);
@@ -5835,6 +5877,7 @@ impl Worker {
             use whatsapp_rust::waproto::protobuf::Message as _;
             let raw = safe.as_deref().map(|message| message.encode_to_vec());
             let mut notify = false;
+            let mut fresh_unread = false;
             let mut download = false;
             let changed_id = self.store.batch(|b| {
                 b.ensure_chat(&chat, kind)?;
@@ -5864,6 +5907,7 @@ impl Worker {
                         if !is_status && inserted && !from_me {
                             let unread = b.register_unread(&chat, &id, ts, seq)?;
                             notify = unread && retention == Retention::Message && expires.is_none();
+                            fresh_unread = unread;
                             download = retention == Retention::Message && expires.is_none()
                                 && arrival_download_allowed(self.arrival_downloads, kind, src.chat.server == Server::Group);
 
@@ -5922,6 +5966,12 @@ impl Worker {
                 if let Err(e) = self.enqueue_download(chat.clone(), id.clone(), false) {
                     log::debug!("automatic media download: {e:#}");
                 }
+            }
+            if fresh_unread && now_secs() - ts < NOTIFY_MAX_AGE_SECS
+                && self.store.meta(UNARCHIVE_CHATS).ok().flatten().as_deref() == Some("1")
+                && self.store.batch(|b| b.set_archived(&chat, false)).unwrap_or(false)
+            {
+                self.emit(Event::ChatsChanged);
             }
             // Not for a backlog delivered after a long time offline.
             if notify && now_secs() - ts < NOTIFY_MAX_AGE_SECS && !self.chat_muted(&chat) && !self.store.chat_locked(&chat) {

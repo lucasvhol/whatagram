@@ -1157,6 +1157,18 @@ bool Core::phoneDisabledLinkPreviews() const {
 	return (*_private->core)->link_previews_disabled();
 }
 
+QStringList Core::favoriteChats() const {
+	auto result = QStringList();
+	try {
+		for (const auto &chat : (*_private->core)->favorite_chats()) {
+			result.push_back(Q(chat));
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "favorite_chats:" << e.what();
+	}
+	return result;
+}
+
 QStringList Core::labelChats(const QString &label) const {
 	auto result = QStringList();
 	try {

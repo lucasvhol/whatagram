@@ -31,6 +31,9 @@ void FilterTabs::setCategories(CategoryOptions options) {
 	if (options.groups) {
 		list.push_back({ Filter::Groups, u"Groups"_q });
 	}
+	if (_favorites) {
+		list.push_back({ Filter::Favorites, u"Favorites"_q });
+	}
 	list.push_back({ Filter::Channels, u"Channels"_q });
 	for (auto i = 0; i != int(_labels.size()); ++i) {
 		list.push_back({ Filter(int(Filter::LabelFirst) + i), _labels[i].second });
@@ -79,6 +82,16 @@ void FilterTabs::setLabels(std::vector<std::pair<QString, QString>> labels) {
 		}
 	}
 	setCategories(_options);
+}
+
+void FilterTabs::setFavorites(bool any) {
+	if (_favorites != any) {
+		_favorites = any;
+		if (!any && _active == Filter::Favorites) {
+			_changes.fire_copy(Filter::All);
+		}
+		setCategories(_options);
+	}
 }
 
 QString FilterTabs::labelId(Filter filter) const {

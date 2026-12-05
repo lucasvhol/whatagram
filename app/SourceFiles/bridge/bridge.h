@@ -587,6 +587,8 @@ public:
 	// The phone's "disable link previews" privacy setting (PRIV-02).
 	[[nodiscard]] bool phoneDisabledLinkPreviews() const;
 	[[nodiscard]] QStringList labelChats(const QString &label) const;
+	// WhatsApp's Favorites list from the phone, in its order.
+	[[nodiscard]] QStringList favoriteChats() const;
 	// {community, name} of a linked group; empty if it is in none.
 	[[nodiscard]] std::pair<QString, QString> communityOf(const QString &group) const;
 	void joinCommunityGroup(const QString &community, const QString &group);

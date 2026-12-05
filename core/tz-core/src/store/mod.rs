@@ -181,7 +181,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 37;
+const SCHEMA_VERSION: i64 = 38;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -518,6 +518,11 @@ CREATE TABLE IF NOT EXISTS labels (
     name  TEXT NOT NULL DEFAULT '',
     color INTEGER NOT NULL DEFAULT 0,
     ord   INTEGER NOT NULL DEFAULT 0
+);
+-- WhatsApp's Favorites list from the phone, in its order (v38).
+CREATE TABLE IF NOT EXISTS favorites (
+    chat TEXT PRIMARY KEY,
+    ord  INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS chat_labels (
     label TEXT NOT NULL,
@@ -1843,6 +1848,16 @@ impl Batch<'_> {
 
     pub(crate) fn set_chat_locked(&self, chat: &str, locked: bool) -> Result<()> {
         self.tx.prepare_cached("UPDATE chats SET locked = ?2 WHERE id = ?1")?.execute(params![chat, locked])?;
+        Ok(())
+    }
+
+    /// Replaces the Favorites list (the phone always sends all of it).
+    pub(crate) fn set_favorites(&self, chats: &[String]) -> Result<()> {
+        self.tx.execute("DELETE FROM favorites", [])?;
+        let mut stmt = self.tx.prepare_cached("INSERT OR IGNORE INTO favorites (chat, ord) VALUES (?1, ?2)")?;
+        for (i, chat) in chats.iter().enumerate() {
+            stmt.execute(params![chat, i as i64])?;
+        }
         Ok(())
     }
 
@@ -3923,6 +3938,13 @@ impl Reader {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The Favorites list in the phone's order.
+    pub fn favorites(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT chat FROM favorites ORDER BY ord")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn label_chats(&self, label: &str) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached("SELECT chat FROM chat_labels WHERE label = ?1")?;
         let rows = stmt.query_map([label], |r| r.get(0))?;
@@ -4911,6 +4933,16 @@ mod tests {
         assert_eq!(row(&path, 12, "c", "1").text.as_deref(), Some("hi"));
         assert_eq!(row(&path, 12, "c", "2").text.as_deref(), Some("real"));
         assert_eq!(row(&path, 12, "g@g.us", "3").kind, content::kind::REVOKED);
+    }
+
+    #[test]
+    fn favorites_are_replaced_in_the_phones_order() {
+        let (_d, path, mut store) = open_tmp(13);
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        store.batch(|b| b.set_favorites(&list(&["b", "a", "c"]))).unwrap();
+        store.batch(|b| b.set_favorites(&list(&["c", "b"]))).unwrap();
+        let reader = Reader::open(&path, &key(13)).unwrap();
+        assert_eq!(reader.favorites().unwrap(), ["c", "b"]);
     }
 
     #[test]

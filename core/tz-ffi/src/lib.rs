@@ -477,6 +477,8 @@ mod ffi {
         /// The phone turned link previews off (synced privacy setting).
         fn link_previews_disabled(self: &Core) -> bool;
         fn label_chats(self: &Core, label: &str) -> Result<Vec<String>>;
+        /// WhatsApp's Favorites list from the phone, in its order.
+        fn favorite_chats(self: &Core) -> Result<Vec<String>>;
         /// [community, name] of the community a group is linked to; empty if none.
         fn community_of(self: &Core, group: &str) -> Result<Vec<String>>;
         /// [settings, our role] of a group as last fetched; empty if unknown.
@@ -1543,6 +1545,10 @@ impl Core {
         self.with_reader(|r| Ok(r.labels()?.into_iter()
             .map(|(id, name, color, count)| [id, name, color.to_string(), count.to_string()].join("\u{1f}"))
             .collect()))
+    }
+
+    fn favorite_chats(&self) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.favorites()?))
     }
 
     fn label_chats(&self, label: &str) -> anyhow::Result<Vec<String>> {

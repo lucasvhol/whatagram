@@ -15,6 +15,7 @@ enum class Filter {
 	Unread,
 	Personal,
 	Groups,
+	Favorites, // WhatsApp's Favorites list from the phone
 	Channels, // followed channels (read-only), kept out of the chats
 	Status, // contacts' statuses instead of chats (can be hidden)
 	// WhatsApp labels from the phone (FOLD-01): LabelFirst + their index.
@@ -43,6 +44,8 @@ public:
 	void setStatusTab(bool shown);
 	// Labels synced from the phone, as (id, name), in the phone's order.
 	void setLabels(std::vector<std::pair<QString, QString>> labels);
+	// The Favorites tab shows once the phone has any favorites.
+	void setFavorites(bool any);
 	// The label id behind a label filter; empty for the other filters.
 	[[nodiscard]] QString labelId(Filter filter) const;
 	[[nodiscard]] int requiredWidth() const;
@@ -73,6 +76,7 @@ private:
 	CategoryOptions _options;
 	std::vector<std::pair<QString, QString>> _labels;
 	bool _statusUnseen = false;
+	bool _favorites = false;
 	Filter _active = Filter::All;
 	Ui::Animations::Simple _barAnimation;
 	Ui::Animations::Simple _scrollAnimation;

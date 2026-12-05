@@ -123,10 +123,12 @@ void List::refresh() {
 	auto next = _core->chats(_archiveMode, 0, kMaxChats);
 	const auto labeled = IsLabel(_filter)
 		? _core->labelChats(_labelId)
+		: (_filter == Filter::Favorites)
+		? _core->favoriteChats()
 		: QStringList();
 	if (!_archiveMode) {
 		std::erase_if(next, [&](const Bridge::Chat &chat) {
-			if (IsLabel(_filter)) {
+			if (IsLabel(_filter) || _filter == Filter::Favorites) {
 				return !labeled.contains(chat.id);
 			}
 			// WhatsApp keeps channels out of the chats: they have a tab.
@@ -138,6 +140,7 @@ void List::refresh() {
 			case Filter::Personal: return chat.kind != 0;
 			case Filter::Groups: return chat.kind != 1;
 			case Filter::Channels:
+			case Filter::Favorites:
 			case Filter::All:
 			case Filter::Status: break;
 			}

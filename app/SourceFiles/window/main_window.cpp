@@ -430,6 +430,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			labels.emplace_back(label.id, label.name);
 		}
 		_filterTabs->setLabels(std::move(labels));
+		_filterTabs->setFavorites(!_core->favoriteChats().isEmpty());
 		updateGeometries();
 	};
 	_core->chatsChanged() | rpl::on_next(refreshLabels, lifetime());
