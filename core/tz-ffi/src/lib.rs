@@ -390,6 +390,7 @@ mod ffi {
         fn answer_join_requests(self: &Core, chat: &str, members: Vec<String>, approve: bool);
         fn leave_group(self: &Core, chat: &str);
         fn join_group(self: &Core, link: &str);
+        fn join_community_group(self: &Core, community: &str, group: &str);
         /// A square JPEG; empty removes the photo.
         fn set_group_photo(self: &Core, chat: &str, jpeg: &[u8]);
         /// Our profile (Profile follows) and changes (online only).
@@ -468,6 +469,11 @@ mod ffi {
         ) -> Result<Vec<String>>;
         /// Groups we share with a contact.
         fn common_groups(self: &Core, jid: &str) -> Result<Vec<String>>;
+        /// Communities' linked groups, one row each, fields joined by U+001F:
+        /// community, community name, group, subject, flags, members, joined (0/1).
+        fn communities(self: &Core) -> Result<Vec<String>>;
+        /// [community, name] of the community a group is linked to; empty if none.
+        fn community_of(self: &Core, group: &str) -> Result<Vec<String>>;
         /// [settings, our role] of a group as last fetched; empty if unknown.
         fn group_state(self: &Core, chat: &str) -> Result<Vec<i64>>;
         /// The cached picture (decrypted JPEG), empty if none yet.
@@ -1516,6 +1522,20 @@ impl Core {
     ) -> anyhow::Result<Vec<String>> {
         let center = has_center.then_some(Anchor { ts: center_ts, seq: center_seq });
         self.with_reader(|r| r.chat_media_window(chat, category_mask, center, before, after))
+    }
+
+    fn communities(&self) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.communities()?.into_iter().map(|(c, name, g, subject, flags, members, joined)| {
+            [c, name, g, subject, flags.to_string(), members.to_string(), u8::from(joined).to_string()].join("\u{1f}")
+        }).collect()))
+    }
+
+    fn community_of(&self, group: &str) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.community_of(group)?.map(|(c, n)| vec![c, n]).unwrap_or_default()))
+    }
+
+    fn join_community_group(&self, community: &str, group: &str) {
+        self.command(Command::JoinCommunityGroup { community: community.to_owned(), group: group.to_owned() });
     }
 
     fn common_groups(&self, jid: &str) -> anyhow::Result<Vec<String>> {

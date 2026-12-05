@@ -1112,6 +1112,51 @@ QStringList Core::chatMediaWindow(
 	return result;
 }
 
+std::vector<Core::CommunityGroup> Core::communityGroups() const {
+	auto result = std::vector<CommunityGroup>();
+	try {
+		for (const auto &row : (*_private->core)->communities()) {
+			const auto f = Q(row).split(QChar(0x1f));
+			if (f.size() < 7) {
+				continue;
+			}
+			const auto flags = f[4].toLongLong();
+			result.push_back({
+				.community = f[0],
+				.communityName = f[1],
+				.group = f[2],
+				.subject = f[3],
+				.announcements = (flags & 1) != 0,
+				.general = (flags & 2) != 0,
+				.members = f[5].toLongLong(),
+				.joined = (f[6] == u"1"_q),
+			});
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "communities:" << e.what();
+	}
+	return result;
+}
+
+std::pair<QString, QString> Core::communityOf(const QString &group) const {
+	try {
+		const auto g = group.toUtf8();
+		const auto row = (*_private->core)->community_of(R(g));
+		if (row.size() >= 2) {
+			return { Q(row[0]), Q(row[1]) };
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "community_of:" << e.what();
+	}
+	return {};
+}
+
+void Core::joinCommunityGroup(const QString &community, const QString &group) {
+	const auto c = community.toUtf8();
+	const auto g = group.toUtf8();
+	(*_private->core)->join_community_group(R(c), R(g));
+}
+
 QStringList Core::commonGroups(const QString &jid) const {
 	auto result = QStringList();
 	try {

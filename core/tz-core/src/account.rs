@@ -361,6 +361,8 @@ pub enum Command {
     FetchChatInfo { chat: String },
     /// A group request (online only): see `GroupOp`.
     Group { chat: String, op: GroupOp },
+    /// GRP-01: join a group linked to a community we are in.
+    JoinCommunityGroup { community: String, group: String },
     /// Block or unblock a contact (online only).
     Block { jid: String, blocked: bool },
     /// Our profile (Profile follows) and changes to it (online only).
@@ -526,6 +528,9 @@ pub struct AccountConfig {
 
 enum Input {
     DrainDurable,
+    /// Communities and their linked groups (GRP-01).
+    CommunitiesListed(Vec<(String, String, Vec<(String, String, i64, Option<i64>)>)>),
+    CommunitiesRefresh,
     /// Channels this account follows (CH-01, read-only).
     ChannelsListed(Vec<whatsapp_rust::features::NewsletterMetadata>),
     /// A page of one channel's posts, newest first or older than a cursor.
@@ -2589,6 +2594,21 @@ impl Worker {
                         }
                     }
                 }
+                Input::CommunitiesListed(list) => {
+                    let keep: Vec<String> = list.iter().map(|(jid, _, _)| jid.clone()).collect();
+                    let result = self.store.batch(|b| {
+                        b.retain_communities(&keep)?;
+                        for (jid, name, groups) in &list {
+                            b.set_community(jid, name, groups)?;
+                        }
+                        Ok(())
+                    });
+                    match result {
+                        Ok(()) => self.emit(Event::ChatsChanged),
+                        Err(e) => log::warn!("saving communities failed: {e:#}"),
+                    }
+                }
+                Input::CommunitiesRefresh => self.refresh_communities(),
                 Input::ChannelsListed(channels) => {
                     if let Err(e) = self.project_channels(channels) {
                         log::warn!("channels: {e:#}");
@@ -4562,6 +4582,54 @@ impl Worker {
         }
     }
 
+    /// GRP-01: the communities we are in and each one's visible groups.
+    /// A community whose group list fails keeps its last known links.
+    fn refresh_communities(&mut self) {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let tx = self.tx.clone();
+        let known: HashMap<String, (String, Vec<(String, String, i64, Option<i64>)>)> = self.store.communities()
+            .unwrap_or_default()
+            .into_iter()
+            .fold(HashMap::new(), |mut map, (parent, name, child, subject, flags, members, _)| {
+                map.entry(parent).or_insert_with(|| (name, Vec::new())).1
+                    .push((child, subject, flags, (members >= 0).then_some(members)));
+                map
+            });
+        self.runtime.spawn(async move {
+            let community = client.community();
+            let parents = match community.list_participating().await {
+                Ok(parents) => parents,
+                Err(e) => {
+                    log::warn!("listing communities failed: {e:?}");
+                    return;
+                }
+            };
+            let mut result = Vec::new();
+            for parent in parents {
+                let jid = parent.id.to_string();
+                let name = parent.subject.clone().unwrap_or_default();
+                match community.get_subgroups(&parent.id).await {
+                    Ok(groups) => {
+                        let groups = groups.into_iter().map(|g| {
+                            let flags = i64::from(g.is_default_sub_group) | (i64::from(g.is_general_chat) << 1)
+                                | (i64::from(g.is_hidden_group) << 2);
+                            (g.id.to_string(), g.subject, flags, g.participant_count.map(i64::from))
+                        }).collect();
+                        result.push((jid, name, groups));
+                    }
+                    Err(e) => {
+                        log::warn!("community groups failed: {e:?}");
+                        if let Some((_, groups)) = known.get(&jid) {
+                            result.push((jid, name, groups.clone()));
+                        }
+                    }
+                }
+            }
+            log::info!("communities: {}", result.len());
+            let _ = tx.send(Input::CommunitiesListed(result));
+        });
+    }
+
     /// CH-01: list followed channels, then fetch each one's newest posts.
     fn refresh_channels(&mut self) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
@@ -4859,6 +4927,7 @@ impl Worker {
                 self.report_sync();
                 self.pump_thumbs();
                 self.refresh_channels();
+                self.refresh_communities();
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
                 self.announce_presence();
@@ -6672,6 +6741,22 @@ impl Worker {
                 });
             }
             Command::Group { chat, op } => self.group_command(chat, op)?,
+            Command::JoinCommunityGroup { community, group } => {
+                let client = self.client.clone().filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Joining a group needs a connection."))?;
+                let (Ok(parent), Ok(child)) = (community.parse::<Jid>(), group.parse::<Jid>()) else {
+                    bail!("bad community or group id");
+                };
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    match client.community().join_subgroup(&parent, &child).await {
+                        Ok(_) => {
+                            let _ = tx.send(Input::CommunitiesRefresh);
+                        }
+                        Err(e) => log::warn!("joining a community group failed: {e:?}"),
+                    }
+                });
+            }
             Command::StartCall { peer, video } => self.start_call(peer, video),
             Command::DownloadFavorite { hash } => self.download_favorite(hash)?,
             Command::AcceptCall => self.accept_call(),

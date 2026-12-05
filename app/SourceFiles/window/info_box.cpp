@@ -457,6 +457,15 @@ private:
 		if (!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) {
 			rows.push_back({ Ui::Telezap::FallbackTitle(_chat), u"Mobile"_q });
 		}
+		if (_group) {
+			// GRP-01: the community this group is linked to.
+			if (const auto community = _core->communityOf(_chat); !community.first.isEmpty()) {
+				rows.push_back({
+					community.second.isEmpty() ? u"Community"_q : community.second,
+					u"Part of community (main menu > Communities)"_q,
+				});
+			}
+		}
 		if (!_about.isEmpty()) {
 			rows.push_back({ _about, _group ? u"Description"_q : u"Bio"_q });
 		}

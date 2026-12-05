@@ -63,6 +63,8 @@ public:
 	[[nodiscard]] Ui::RpWindow *shell() const { return _shell.get(); }
 
 	void openChat(const QString &chat);
+	// GRP-01: communities and their groups (open or join).
+	void showCommunities();
 	void showNewGroup();
 	void showMainMenu();
 	void showStatus();
@@ -148,6 +150,7 @@ private:
 	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat = false);
 	void showTrayMenu(QPoint position);
 	base::unique_qptr<Ui::PopupMenu> _trayMenu;
+	base::unique_qptr<Ui::PopupMenu> _communitiesMenu;
 	void startCall(const QString &chat, bool video);
 	void forwardMessage(const QString &chat, const QString &id);
 	void showAndActivate();

@@ -181,7 +181,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 34;
+const SCHEMA_VERSION: i64 = 35;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -504,6 +504,23 @@ CREATE TABLE IF NOT EXISTS group_info (
     my_role     INTEGER NOT NULL DEFAULT -1,  -- -1 not a member
     fetched     INTEGER NOT NULL DEFAULT 0
 );
+-- Communities (v35, GRP-01): each community we belong to and the groups
+-- linked to it that the server shows us. flags: 1 announcements group,
+-- 2 general chat, 4 hidden from non-members.
+CREATE TABLE IF NOT EXISTS communities (
+    jid     TEXT PRIMARY KEY,
+    name    TEXT NOT NULL DEFAULT '',
+    fetched INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS community_groups (
+    parent  TEXT NOT NULL,
+    child   TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT '',
+    flags   INTEGER NOT NULL DEFAULT 0,
+    members INTEGER,
+    PRIMARY KEY (parent, child)
+);
+CREATE INDEX IF NOT EXISTS community_groups_child ON community_groups(child);
 CREATE TABLE IF NOT EXISTS group_members (
     jid    TEXT NOT NULL,
     member TEXT NOT NULL,
@@ -830,7 +847,29 @@ pub struct Store {
     conn: Connection,
 }
 
+/// Communities and their linked groups, one row per group:
+/// (community, community name, group, subject, flags, members, joined).
+/// Hidden groups are listed only when we are in them.
+fn communities_rows(conn: &rusqlite::Connection) -> Result<Vec<(String, String, String, String, i64, i64, bool)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT c.jid, c.name, g.child, coalesce(nullif(ch.name, ''), g.subject), g.flags, coalesce(g.members, -1),
+                coalesce(gi.my_role, -1) >= 0 OR ch.id IS NOT NULL AND gi.jid IS NULL
+         FROM communities c JOIN community_groups g ON g.parent = c.jid
+         LEFT JOIN chats ch ON ch.id = g.child
+         LEFT JOIN group_info gi ON gi.jid = g.child
+         ORDER BY lower(c.name), (g.flags & 1) DESC, (g.flags & 2) DESC, lower(g.subject)",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?;
+    let rows: Vec<(String, String, String, String, i64, i64, bool)> = rows.collect::<rusqlite::Result<_>>()?;
+    Ok(rows.into_iter().filter(|row| row.6 || row.4 & 4 == 0).collect())
+}
+
+
 impl Store {
+    pub fn communities(&self) -> Result<Vec<(String, String, String, String, i64, i64, bool)>> {
+        communities_rows(&self.conn)
+    }
+
     pub(crate) fn contact_about_text(&self, jid: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT about FROM contacts WHERE jid = ?1", [jid], |r| r.get(0)).optional()?.flatten())
     }
@@ -1755,6 +1794,33 @@ impl Batch<'_> {
         self.tx
             .prepare_cached("INSERT INTO chats (id, kind) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING")?
             .execute(params![id, kind])?;
+        Ok(())
+    }
+
+    /// Replaces the communities we belong to; a community missing from
+    /// `keep` was left (or deleted) and loses its links.
+    pub(crate) fn retain_communities(&self, keep: &[String]) -> Result<()> {
+        let mut stmt = self.tx.prepare_cached("SELECT jid FROM communities")?;
+        let known: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for jid in known.iter().filter(|j| !keep.contains(j)) {
+            self.tx.prepare_cached("DELETE FROM community_groups WHERE parent = ?1")?.execute([jid])?;
+            self.tx.prepare_cached("DELETE FROM communities WHERE jid = ?1")?.execute([jid])?;
+        }
+        Ok(())
+    }
+
+    /// One community's name and its full list of visible linked groups.
+    pub(crate) fn set_community(&self, jid: &str, name: &str, groups: &[(String, String, i64, Option<i64>)]) -> Result<()> {
+        self.tx.prepare_cached(
+            "INSERT INTO communities (jid, name, fetched) VALUES (?1, ?2, unixepoch())
+             ON CONFLICT(jid) DO UPDATE SET name = excluded.name, fetched = excluded.fetched",
+        )?.execute(params![jid, name])?;
+        self.tx.prepare_cached("DELETE FROM community_groups WHERE parent = ?1")?.execute([jid])?;
+        for (child, subject, flags, members) in groups {
+            self.tx.prepare_cached(
+                "INSERT OR REPLACE INTO community_groups (parent, child, subject, flags, members) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?.execute(params![jid, child, subject, flags, members])?;
+        }
         Ok(())
     }
 
@@ -3779,6 +3845,20 @@ impl Reader {
     }
 
     /// Groups we are in that `jid` is in too (as last fetched).
+    /// Communities and their linked groups (see `communities_rows`).
+    pub fn communities(&self) -> Result<Vec<(String, String, String, String, i64, i64, bool)>> {
+        communities_rows(&self.conn)
+    }
+
+    /// The community a group belongs to: (community, its name).
+    pub fn community_of(&self, group: &str) -> Result<Option<(String, String)>> {
+        Ok(self.conn.query_row(
+            "SELECT c.jid, c.name FROM community_groups g JOIN communities c ON c.jid = g.parent WHERE g.child = ?1 LIMIT 1",
+            [group],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?)
+    }
+
     pub fn common_groups(&self, jid: &str) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.jid FROM group_members m JOIN group_info g ON g.jid = m.jid
@@ -5035,6 +5115,28 @@ mod tests {
         store.batch(|b| b.set_blocked("a", false)).unwrap();
         let reader = Reader::open(&path, &key(32)).unwrap();
         assert_eq!(reader.blocklist().unwrap(), vec!["b".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn communities_list_visible_groups_and_forget_left_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.db");
+        let mut store = Store::open(&path, &key(35)).unwrap();
+        store.batch(|b| {
+            b.set_community("c@g.us", "Club", &[
+                ("a@g.us".into(), "Announcements".into(), 1, Some(9)),
+                ("h@g.us".into(), "Hidden".into(), 4, None),
+                ("o@g.us".into(), "Open".into(), 0, Some(3)),
+            ])
+        }).unwrap();
+        let rows = store.communities().unwrap();
+        // The hidden group is not listed while we are not in it.
+        assert_eq!(rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(), ["a@g.us", "o@g.us"]);
+        assert!(rows.iter().all(|r| !r.6));
+        let reader = Reader::open(&path, &key(35)).unwrap();
+        assert_eq!(reader.community_of("o@g.us").unwrap(), Some(("c@g.us".into(), "Club".into())));
+        store.batch(|b| b.retain_communities(&[])).unwrap();
+        assert!(store.communities().unwrap().is_empty());
     }
 
     #[test]

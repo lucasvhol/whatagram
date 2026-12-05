@@ -1554,6 +1554,7 @@ void MainWindow::showMainMenu() {
 	add(u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
 	add(u"join"_q, { u"Join Group"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
 	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { showStatus(); }, true });
+	add(u"communities"_q, { u"Communities"_q, &st::menuIconGroups, [=] { showCommunities(); } });
 	add(u"starred"_q, { u"Favorites"_q, &st::menuIconStar, [=] {
 		const auto box = Ui::CreateChild<StarredBox>(this, _core);
 		box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
@@ -1573,6 +1574,49 @@ void MainWindow::showMainMenu() {
 		});
 	}
 	Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });
+}
+
+void MainWindow::showCommunities() {
+	const auto rows = _core->communityGroups();
+	if (rows.empty()) {
+		ShowFeedbackToast(this, u"You aren't in any communities yet (they load once connected)."_q);
+		return;
+	}
+	_communitiesMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	auto current = QString();
+	auto submenu = std::unique_ptr<Ui::PopupMenu>();
+	auto title = QString();
+	const auto flush = [&] {
+		if (submenu) {
+			_communitiesMenu->addAction(title, std::move(submenu), &st::menuIconGroups);
+		}
+	};
+	for (const auto &row : rows) {
+		if (row.community != current) {
+			flush();
+			current = row.community;
+			title = row.communityName.isEmpty() ? u"Community"_q : row.communityName;
+			submenu = std::make_unique<Ui::PopupMenu>(_communitiesMenu.get(), st::popupMenuWithIcons);
+		}
+		const auto name = row.announcements
+			? u"Announcements"_q
+			: row.subject.isEmpty() ? u"Group"_q : row.subject;
+		const auto group = row.group;
+		const auto community = row.community;
+		if (row.joined) {
+			submenu->addAction(name, [=] { openChat(group); }, &st::menuIconGroups);
+		} else {
+			const auto label = (row.members > 0)
+				? (name + u" · Join (%1 members)"_q.arg(row.members))
+				: (name + u" · Join"_q);
+			submenu->addAction(label, [=] {
+				_core->joinCommunityGroup(community, group);
+				ShowFeedbackToast(this, u"Joining “%1”…"_q.arg(name));
+			}, &st::menuIconInvite);
+		}
+	}
+	flush();
+	_communitiesMenu->popup(QCursor::pos());
 }
 
 ForwardBox *MainWindow::showNewChat() {

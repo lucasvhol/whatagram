@@ -565,6 +565,20 @@ public:
 		int before,
 		int after) const;
 	[[nodiscard]] QStringList commonGroups(const QString &jid) const;
+	struct CommunityGroup {
+		QString community;
+		QString communityName;
+		QString group;
+		QString subject;
+		bool announcements = false;
+		bool general = false;
+		int64_t members = -1;
+		bool joined = false;
+	};
+	[[nodiscard]] std::vector<CommunityGroup> communityGroups() const;
+	// {community, name} of a linked group; empty if it is in none.
+	[[nodiscard]] std::pair<QString, QString> communityOf(const QString &group) const;
+	void joinCommunityGroup(const QString &community, const QString &group);
 	[[nodiscard]] bool isBlocked(const QString &jid) const;
 	[[nodiscard]] rpl::producer<> blockedChanged() const;
 	struct GroupState {

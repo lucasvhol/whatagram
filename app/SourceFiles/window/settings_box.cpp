@@ -2069,6 +2069,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			std::tuple{ u"new_group"_q, u"New Group"_q, &st::menuIconGroups },
 			std::tuple{ u"join"_q, u"Join Group"_q, &st::menuIconLink },
 			std::tuple{ u"status"_q, u"Status"_q, &st::menuIconStatus },
+			std::tuple{ u"communities"_q, u"Communities"_q, &st::menuIconGroups },
 			std::tuple{ u"starred"_q, u"Favorites"_q, &st::menuIconStar },
 			std::tuple{ u"shortcuts"_q, u"Keyboard Shortcuts"_q, &st::menuIconShortcuts },
 		}) {
