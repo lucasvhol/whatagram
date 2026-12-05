@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/media_view.h"
+
+#include "window/auto_download.h"
 #include "media/audio_output.h"
 
 #include "core/application.h"
@@ -1570,7 +1572,9 @@ void MediaView::ensureStripThumbs() {
 	}
 	auto missing = QStringList();
 	for (auto i = first; i < last; ++i) {
-		if (!_stripThumbs.contains(_ids[i])) {
+		// Until the real image is decoded (a blurry embedded thumbnail
+		// only stands in), keep looking at it.
+		if (!_stripSharp.contains(_ids[i])) {
 			missing.push_back(_ids[i]);
 		}
 	}
@@ -1582,7 +1586,18 @@ void MediaView::ensureStripThumbs() {
 		if (!msg.media) {
 			continue;
 		}
-		if (!msg.media->thumbnail.isEmpty()) {
+		if (!msg.media->cached) {
+			// Not here yet: fetch it like a bubble on screen would.
+			if (!_stripRequested.contains(msg.id)
+				&& !_failedDownloads.contains(msg.id)
+				&& !msg.media->unavailable
+				&& AutoDownload::Allowed(msg.media->kind, msg.media->size, _chat.endsWith(u"@g.us"_q))) {
+				_stripRequested.insert(msg.id);
+				const auto id = msg.id;
+				QTimer::singleShot(0, this, [=] { _core->downloadMedia(_chat, id); });
+			}
+		}
+		if (!msg.media->thumbnail.isEmpty() && !_stripThumbs.contains(msg.id)) {
 			QImage thumb;
 			thumb.loadFromData(msg.media->thumbnail);
 			if (!thumb.isNull()) {
@@ -1606,6 +1621,7 @@ void MediaView::ensureStripThumbs() {
 				_stripLoading.erase(id);
 				_stripVideoExtracting.erase(id);
 				if (!image.isNull() && _ids.contains(id)) {
+					_stripSharp.insert(id);
 					_stripThumbs[id] = std::move(image);
 					update(stripRect());
 				}
@@ -1633,6 +1649,7 @@ void MediaView::deleteCurrent() {
 
 void MediaView::removeCurrent() {
 	_stripThumbs.erase(_message.id);
+	_stripSharp.erase(_message.id);
 	_ids.removeAt(_index);
 	if (_ids.isEmpty()) {
 		close();

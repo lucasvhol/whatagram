@@ -2,6 +2,7 @@
 #include "ui/helpers.h"
 
 #include "bridge/bridge.h"
+#include <QtCore/QBuffer>
 #include <QtGui/QPainterPath>
 #include <array>
 #include <map>
@@ -162,7 +163,19 @@ void ReadMediaPreview(
 	auto guard = QPointer<QObject>(context);
 	stream->moveToThread(nullptr);
 	crl::async([guard, stream = std::move(stream), target, contain, done = std::move(done)] {
-		auto reader = QImageReader(stream.get());
+		// Read the (small) photo into memory first: QImageReader over the
+		// cache's streaming device failed for every JPEG in chat bubbles
+		// and the viewer strip, while the same bytes decode fine in memory.
+		if (!stream->isSequential()) {
+			stream->seek(0);
+		}
+		auto bytes = stream->readAll();
+		if (bytes.size() != stream->size()) {
+			qWarning() << "media preview: read" << bytes.size() << "of" << stream->size();
+		}
+		auto buffer = QBuffer(&bytes);
+		buffer.open(QIODevice::ReadOnly);
+		auto reader = QImageReader(&buffer);
 		reader.setAutoTransform(true);
 		const auto size = reader.size();
 		if (size.isValid() && !target.isEmpty()) {
@@ -180,6 +193,9 @@ void ReadMediaPreview(
 			}
 		}
 		auto image = reader.read();
+		if (image.isNull()) {
+			qWarning() << "media preview:" << reader.errorString() << "format" << reader.format() << "bytes" << bytes.size();
+		}
 		if (!image.isNull()) {
 			image = contain
 				? image.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation)

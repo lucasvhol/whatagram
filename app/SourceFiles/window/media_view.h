@@ -175,6 +175,8 @@ private:
 	bool _muted = false;
 	std::map<QString, QImage> _stripThumbs;
 	std::set<QString> _stripLoading;
+	std::set<QString> _stripSharp;
+	std::set<QString> _stripRequested;
 	std::set<QString> _stripVideoExtracting;
 	Ui::Animations::Simple _zoomAnimation;
 	double _animFromZoom = 0.;

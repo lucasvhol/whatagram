@@ -2237,6 +2237,7 @@ void Inner::requestPhotoPreview(const Item &item, QSize target, qreal dpr) {
 			const auto i = ranges::find(_items, id, [](const Item &item) { return item.message.id; });
 			if (i != end(_items) && i->requestedSize == target && i->requestedDpr == dpr) {
 				if (decoded.isNull()) {
+					qWarning() << "photo decode failed: target" << target;
 					++i->decodeFailures;
 				} else {
 					i->full = QPixmap::fromImage(decoded);
@@ -2263,20 +2264,6 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 	const auto &media = *item.message.media;
 	if (item.sticker && paintStickerFrame(p, item, rect)) {
 		return;
-	}
-	if (!item.sticker
-		&& media.kind == Bridge::Kind::Image
-		&& item.full.isNull()
-		&& _mediaTraced.insert(item.message.id).second) {
-		// Diagnostics for photos that stay blurry: no ids or content.
-		qInfo().nospace() << "photo state: cached=" << media.cached
-			<< " thumb=" << !item.thumbnail.isNull()
-			<< " unavailable=" << media.unavailable
-			<< " failed=" << _failedMedia.contains(item.message.id)
-			<< " requested=" << _priorityRequested.contains(item.message.id)
-			<< " allowed=" << Window::AutoDownload::Allowed(media.kind, media.size, _group)
-			<< " decodeFailures=" << item.decodeFailures
-			<< " loader=" << bool(_photoStreamLoader);
 	}
 	if (media.cached && (media.kind == Bridge::Kind::Image || media.kind == Bridge::Kind::Video || item.sticker)) {
 		const auto dpr = devicePixelRatioF();
