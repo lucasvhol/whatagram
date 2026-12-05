@@ -1195,6 +1195,12 @@ std::pair<QString, QString> Core::communityOf(const QString &group) const {
 	return {};
 }
 
+void Core::setChatLabel(const QString &chat, const QString &label, bool on) {
+	const auto c = chat.toUtf8();
+	const auto l = label.toUtf8();
+	(*_private->core)->set_chat_label(R(c), R(l), on);
+}
+
 void Core::joinCommunityGroup(const QString &community, const QString &group) {
 	const auto c = community.toUtf8();
 	const auto g = group.toUtf8();

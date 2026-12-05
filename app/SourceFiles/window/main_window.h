@@ -148,6 +148,7 @@ private:
 	void setArchiveMode(bool archive);
 	// `inChat`: from the open chat's top bar (adds its calls).
 	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat = false);
+	void showLabelMenu(const QString &chat, QPoint globalPosition);
 	void showTrayMenu(QPoint position);
 	base::unique_qptr<Ui::PopupMenu> _trayMenu;
 	base::unique_qptr<Ui::PopupMenu> _communitiesMenu;

@@ -1464,6 +1464,12 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 	_chatMenu->addAction(archived ? u"Unarchive"_q : u"Archive"_q, [=] {
 		_core->setArchived(id, !archived);
 	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
+	if (!_core->labels().empty()) {
+		// WhatsApp labels (FOLD-01): checked ones are on this chat.
+		_chatMenu->addAction(u"Label chat"_q, [=] {
+			crl::on_main(this, [=] { showLabelMenu(id, globalPosition); });
+		}, &st::menuIconTagFilter);
+	}
 	const auto title = chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(id) : chat.title;
 	if (inChat && (chat.kind == 0 || chat.kind == 1)) {
 		_chatMenu->addAction(u"Load older messages from phone"_q, [=] {
@@ -1480,6 +1486,18 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 		.icon = &st::menuIconDeleteAttention,
 		.isAttention = true,
 	});
+	_chatMenu->popup(globalPosition);
+}
+
+void MainWindow::showLabelMenu(const QString &chat, QPoint globalPosition) {
+	_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	for (const auto &label : _core->labels()) {
+		const auto on = _core->labelChats(label.id).contains(chat);
+		const auto labelId = label.id;
+		_chatMenu->addAction(
+			(on ? u"✓  "_q : u"      "_q) + label.name,
+			[=] { _core->setChatLabel(chat, labelId, !on); });
+	}
 	_chatMenu->popup(globalPosition);
 }
 

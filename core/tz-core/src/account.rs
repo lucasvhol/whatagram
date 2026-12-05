@@ -365,6 +365,8 @@ pub enum Command {
     Group { chat: String, op: GroupOp },
     /// GRP-01: join a group linked to a community we are in.
     JoinCommunityGroup { community: String, group: String },
+    /// Adds or removes a WhatsApp label on a chat (synced to the phone).
+    SetChatLabel { chat: String, label: String, on: bool },
     /// Block or unblock a contact (online only).
     Block { jid: String, blocked: bool },
     /// Our profile (Profile follows) and changes to it (online only).
@@ -533,6 +535,7 @@ enum Input {
     /// Communities and their linked groups (GRP-01).
     CommunitiesListed(Vec<(String, String, Vec<(String, String, i64, Option<i64>)>)>),
     CommunitiesRefresh,
+    ChatLabelFailed { chat: String, label: String, on: bool },
     /// Channels this account follows (CH-01, read-only).
     ChannelsListed(Vec<whatsapp_rust::features::NewsletterMetadata>),
     /// A page of one channel's posts, newest first or older than a cursor.
@@ -2658,6 +2661,12 @@ impl Worker {
                     }
                 }
                 Input::CommunitiesRefresh => self.refresh_communities(),
+                Input::ChatLabelFailed { chat, label, on } => {
+                    if self.store.batch(|b| b.set_chat_label(&label, &chat, !on)).is_ok() {
+                        self.emit(Event::ChatsChanged);
+                    }
+                    self.emit(Event::Error("Could not change the chat's label. Try again.".into()));
+                }
                 Input::ChannelsListed(channels) => {
                     if let Err(e) = self.project_channels(channels) {
                         log::warn!("channels: {e:#}");
@@ -6948,6 +6957,23 @@ impl Worker {
                 });
             }
             Command::Group { chat, op } => self.group_command(chat, op)?,
+            Command::SetChatLabel { chat, label, on } => {
+                let client = self.client.clone().filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Labels change when you're online."))?;
+                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+                // Shown at once; undone if the phone's list refuses it.
+                self.store.batch(|b| b.set_chat_label(&label, &chat, on))?;
+                self.emit(Event::ChatsChanged);
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let labels = client.labels();
+                    let result = if on { labels.add_chat_label(&label, &jid).await } else { labels.remove_chat_label(&label, &jid).await };
+                    if let Err(e) = result {
+                        log::warn!("changing a chat label failed: {e:?}");
+                        let _ = tx.send(Input::ChatLabelFailed { chat, label, on });
+                    }
+                });
+            }
             Command::JoinCommunityGroup { community, group } => {
                 let client = self.client.clone().filter(|_| self.connected)
                     .ok_or_else(|| anyhow!("Not connected. Joining a group needs a connection."))?;
