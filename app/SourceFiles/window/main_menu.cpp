@@ -8,6 +8,7 @@
 #include "ui/fade.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/shadow.h"
+#include "ui/effects/panel_animation.h"
 #include "styles/style_layers.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -69,16 +70,47 @@ MainMenu::MainMenu(
 	raise();
 	setFocus();
 	setupSeasonal();
+	const auto telegram = Ui::Telezap::TelegramAnimationProfile() && !anim::Disabled();
+	if (telegram) {
+		// PopupMenu::prepareShowAnimation: the final image grows out of
+		// its origin corner (here the ☰ button's) over showDuration.
+		const auto ratio = style::DevicePixelRatio();
+		auto image = renderPanel();
+		const auto inner = QRect(QPoint(), image.size());
+		_expand = std::make_unique<Ui::PanelAnimation>(st::defaultPanelAnimation, Ui::PanelAnimation::Origin::TopLeft);
+		_expand->setFinalImage(std::move(image), inner, 0);
+		_expand->setSkipShadow(true);
+		_expand->start();
+		Q_UNUSED(ratio);
+		if (_seasonal) {
+			_seasonal->hide(); // shown once the menu is open
+		}
+	}
 	_shown.start([=] {
 		update();
 		updateSeasonalGeometry();
-		if (_seasonal && !_shown.animating()) {
-			// Like tdesktop's snow: still while the panel slides in. Once
-			// in place, one full repaint (the slide moved it every frame).
-			_seasonal->setPaused(false);
-			_seasonal->update();
+		if (!_shown.animating()) {
+			_expand = nullptr;
+			if (_seasonal) {
+				// Like tdesktop's snow: still while the panel comes in.
+				_seasonal->show();
+				_seasonal->setPaused(false);
+				_seasonal->update();
+			}
 		}
-	}, 0., 1., kShowDuration, anim::easeOutCirc);
+	}, 0., 1., telegram ? st::defaultPopupMenu.showDuration : kShowDuration, telegram ? anim::linear : anim::easeOutCirc);
+}
+
+QImage MainMenu::renderPanel() {
+	const auto ratio = style::DevicePixelRatio();
+	auto result = QImage(QSize(panelWidth(), height()) * ratio, QImage::Format_ARGB32_Premultiplied);
+	result.setDevicePixelRatio(ratio);
+	result.fill(Qt::transparent);
+	auto q = QPainter(&result);
+	q.translate(-panelLeft(), 0);
+	paintPanel(q);
+	q.end();
+	return result;
 }
 
 void MainMenu::setupSeasonal() {
@@ -192,6 +224,9 @@ int MainMenu::panelWidth() const {
 }
 
 int MainMenu::panelLeft() const {
+	if (Ui::Telezap::TelegramAnimationProfile() && !anim::Disabled()) {
+		return 0; // expands in place instead of sliding
+	}
 	const auto shown = _shown.value(_hiding ? 0. : 1.);
 	return int(std::round(-panelWidth() * (1. - shown)));
 }
@@ -236,10 +271,18 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	const auto left = panelLeft();
 	const auto w = panelWidth();
 	if (Ui::Telezap::TelegramAnimationProfile()) {
-		// tdesktop's LayerStackWidget: the dim fades in right of the menu
-		// only, and the menu carries the box round shadow on its edge.
 		p.setOpacity(shown);
 		p.fillRect(QRect(left + w, 0, width() - left - w, height()), st::layerBg);
+		if (_expand && _shown.animating() && !_hiding) {
+			p.setOpacity(1.);
+			_expand->paintFrame(p, left, 0, width(), _shown.value(1.), 1.);
+			return;
+		}
+		if (_hiding && !_panelImage.isNull()) {
+			// PopupMenu hides by fading its cached image.
+			p.drawImage(left, 0, _panelImage);
+			return;
+		}
 		p.setOpacity(1.);
 		Ui::Shadow::paint(p, QRect(left, 0, w, height()), width(), st::boxRoundShadow, RectPart::Right);
 	} else {
@@ -423,6 +466,14 @@ void MainMenu::hideAnimated() {
 		_seasonal->setPaused(true);
 	}
 	const auto from = _shown.value(1.);
+	const auto telegram = Ui::Telezap::TelegramAnimationProfile() && !anim::Disabled();
+	if (telegram) {
+		_expand = nullptr;
+		_panelImage = renderPanel();
+		if (_seasonal) {
+			_seasonal->hide();
+		}
+	}
 	_shown.start([=] {
 		update();
 		updateSeasonalGeometry();
@@ -430,7 +481,7 @@ void MainMenu::hideAnimated() {
 			hide();
 			deleteLater();
 		}
-	}, from, 0., Ui::Telezap::TelegramAnimationProfile() ? 200 : 160, anim::easeOutCirc); // tdesktop: same duration both ways
+	}, from, 0., telegram ? st::defaultPopupMenu.duration : 160, telegram ? anim::linear : anim::easeOutCirc);
 }
 
 } // namespace Window

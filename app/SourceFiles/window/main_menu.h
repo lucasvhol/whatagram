@@ -13,6 +13,7 @@
 
 namespace Ui {
 class SeasonalEffect;
+class PanelAnimation;
 } // namespace Ui
 
 namespace Window {
@@ -75,6 +76,11 @@ private:
 	// covers the panel, and _coverCache holds all of it while idle), and
 	// snow-capped icons on the rows.
 	bool _fullSnow = false;
+	// Telegram animation style: the menu expands out of the ☰ corner like
+	// Telegram's pop-up menus (lib_ui PanelAnimation) and fades out.
+	[[nodiscard]] QImage renderPanel();
+	std::unique_ptr<Ui::PanelAnimation> _expand;
+	QImage _panelImage; // what fades out when closing
 	bool _festiveIcons = false;
 	[[nodiscard]] bool panelIdle() const;
 	void paintPanel(QPainter &p);
