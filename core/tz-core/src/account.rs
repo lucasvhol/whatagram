@@ -5407,6 +5407,26 @@ impl Worker {
                 self.store.batch(|b| b.set_label(&update.label_id, label.as_ref().map(|(n, c, o)| (n.as_str(), *c, *o))))?;
                 self.emit(Event::ChatsChanged);
             }
+            E::BusinessStatusUpdate(update) => {
+                // BIZ-01: keep the shown business name current.
+                use whatsapp_rust::types::events::BusinessUpdateType as T;
+                let change = match update.update_type {
+                    T::RemovedAsBusiness => Some((Some(""), Some(false))),
+                    T::VerifiedNameChanged => update.verified_name.as_deref().map(|n| (Some(n), None)),
+                    _ => None,
+                };
+                if let Some((name, verified)) = change {
+                    let mut ids = vec![update.jid.to_string(), self.canonical(&update.jid)];
+                    ids.dedup();
+                    self.store.batch(|b| {
+                        for id in &ids {
+                            b.set_business_name(id, name, verified)?;
+                        }
+                        Ok(())
+                    })?;
+                    self.emit(Event::ChatsChanged);
+                }
+            }
             E::FavoritesUpdate(update) => {
                 // WhatsApp's Favorites filter, read from the phone.
                 let chats: Vec<String> = update.action.favorites.iter()
