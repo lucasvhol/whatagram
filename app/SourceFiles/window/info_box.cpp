@@ -1128,7 +1128,8 @@ void InfoColumn::animateSlide(bool closing) {
 			deleteLater();
 		}
 	};
-	if (anim::Disabled()) {
+	// Telegram profile: tdesktop's third column appears and goes at once.
+	if (anim::Disabled() || Ui::Telezap::TelegramAnimationProfile()) {
 		_slide.stop();
 	} else {
 		_slide.start(updatePosition, from, closing ? 0. : 1., closing ? 180 : 220,

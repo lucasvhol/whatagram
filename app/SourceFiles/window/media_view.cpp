@@ -691,7 +691,7 @@ void MediaView::animateZoomTo(double targetZoom, QPointF targetPan) {
 			_animCurrentZoom = 0.;
 		}
 		update();
-	}, 0., 1., 160, anim::easeOutCirc);
+	}, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 160, anim::easeOutCirc); // tdesktop zooms at once
 }
 
 QRect MediaView::navRect(Nav nav) const {
@@ -1234,7 +1234,9 @@ void MediaView::togglePlay() {
 		_player->pause();
 	}
 	_centerFeedbackPlaying = willPlay;
-	_centerFeedbackAnimation.start([=] { update(); }, 0., 1., 340, anim::easeOutCirc);
+	if (!Ui::Telezap::TelegramAnimationProfile()) { // tdesktop shows no play/pause bubble
+		_centerFeedbackAnimation.start([=] { update(); }, 0., 1., 340, anim::easeOutCirc);
+	}
 }
 
 void MediaView::seekTo(int x) {
@@ -1375,7 +1377,7 @@ void MediaView::rotate() {
 	const auto nextFit = fitRect();
 	_rotateStartScale = prevFit.width() / double(std::max(nextFit.height(), 1));
 	_rotateStartAngle = (_rotateAnimation.animating() ? (1. - _rotateAnimation.value(1.)) * _rotateStartAngle : 0.) + 90.;
-	_rotateAnimation.start([=] { update(); }, 0., 1., 180, anim::easeOutCirc);
+	_rotateAnimation.start([=] { update(); }, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
 }
 
 void MediaView::copy() {

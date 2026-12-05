@@ -825,7 +825,7 @@ void StatusList::activate(int index) {
 	if (row.heading) {
 		const auto from = _disclosure.value(_showMuted ? 1. : 0.);
 		_showMuted = !_showMuted;
-		_disclosure.start([=] { update(); }, from, _showMuted ? 1. : 0., 180, anim::easeOutCirc);
+		_disclosure.start([=] { update(); }, from, _showMuted ? 1. : 0., Ui::Telezap::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
 		refresh();
 	} else if (row.section == StatusSection::Mine && !row.count) {
 		ShowStatusComposer(_overlayParent, _core);
@@ -1437,6 +1437,19 @@ void StatusViewer::load() {
 	const auto generation = _generation;
 	if (!item.media->cached) {
 		_core->downloadMedia(StatusChat(), item.id);
+		// A request made while connecting (or offline for a moment) fails
+		// and nothing asks again: ask every few seconds while this status
+		// is still loading; the core joins a download already running.
+		const auto id = item.id;
+		for (auto i = 1; i <= 10; ++i) {
+			QTimer::singleShot(i * 2500, this, [=] {
+				if (_generation == generation && _loading && !_closing
+					&& _index < int(_items.size()) && _items[_index].id == id
+					&& _items[_index].media && !_items[_index].media->cached) {
+					_core->downloadMedia(StatusChat(), id);
+				}
+			});
+		}
 		QTimer::singleShot(30000, this, [=] {
 			if (_generation == generation && _loading && !_player && !_stream) {
 				failed();

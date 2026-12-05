@@ -420,7 +420,7 @@ void MainMenu::hideAnimated() {
 			hide();
 			deleteLater();
 		}
-	}, from, 0., 160, anim::easeOutCirc);
+	}, from, 0., Ui::Telezap::TelegramAnimationProfile() ? 200 : 160, anim::easeOutCirc); // tdesktop: same duration both ways
 }
 
 } // namespace Window
