@@ -1500,6 +1500,32 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			}
 		}, &st::menuIconSync);
 	}
+	if (chat.kind == 1) {
+		// GRP-02: link the group to a community, or unlink it.
+		const auto linked = _core->communityOf(id);
+		if (!linked.first.isEmpty()) {
+			const auto community = linked.first;
+			_chatMenu->addAction(u"Remove from community"_q, [=] {
+				_core->linkCommunityGroup(community, id, false);
+			}, &st::menuIconGroups);
+		} else {
+			auto seen = QStringList();
+			auto submenu = std::make_unique<Ui::PopupMenu>(_chatMenu.get(), st::popupMenuWithIcons);
+			for (const auto &row : _core->communityGroups()) {
+				if (seen.contains(row.community)) {
+					continue;
+				}
+				seen.push_back(row.community);
+				const auto community = row.community;
+				submenu->addAction(
+					row.communityName.isEmpty() ? u"Community"_q : row.communityName,
+					[=] { _core->linkCommunityGroup(community, id, true); });
+			}
+			if (!seen.isEmpty()) {
+				_chatMenu->addAction(u"Add to community"_q, std::move(submenu), &st::menuIconGroups);
+			}
+		}
+	}
 	_chatMenu->addAction(u"Export chat"_q, [=] { exportChat(id, title); }, &st::menuIconExport);
 	_chatMenu->addAction(u"Clear history"_q, [=] { confirmClearChat(id, title); }, &st::menuIconClear);
 	Ui::Menu::CreateAddActionCallback(_chatMenu)({
@@ -1643,11 +1669,23 @@ void MainWindow::showMainMenu() {
 
 void MainWindow::showCommunities() {
 	const auto rows = _core->communityGroups();
-	if (rows.empty()) {
-		ShowFeedbackToast(this, u"You aren't in any communities yet (they load once connected)."_q);
-		return;
-	}
 	_communitiesMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	_communitiesMenu->addAction(u"New community…"_q, [=] {
+		Ui::CreateChild<InputBox>(
+			this,
+			u"New community"_q,
+			u"Community name"_q,
+			QString(),
+			u"Create"_q,
+			[=](QString name) {
+				if (!name.trimmed().isEmpty()) {
+					_core->createCommunity(name.trimmed());
+				}
+			});
+	}, &st::menuIconGroups);
+	if (!rows.empty()) {
+		_communitiesMenu->addSeparator();
+	}
 	auto current = QString();
 	auto submenu = std::unique_ptr<Ui::PopupMenu>();
 	auto title = QString();

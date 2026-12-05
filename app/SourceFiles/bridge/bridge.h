@@ -591,6 +591,8 @@ public:
 	// WhatsApp's Favorites list from the phone, in its order.
 	[[nodiscard]] QStringList favoriteChats() const;
 	void setChatLabel(const QString &chat, const QString &label, bool on);
+	void createCommunity(const QString &name);
+	void linkCommunityGroup(const QString &community, const QString &group, bool link);
 	// {community, name} of a linked group; empty if it is in none.
 	[[nodiscard]] std::pair<QString, QString> communityOf(const QString &group) const;
 	void joinCommunityGroup(const QString &community, const QString &group);

@@ -365,6 +365,10 @@ pub enum Command {
     Group { chat: String, op: GroupOp },
     /// GRP-01: join a group linked to a community we are in.
     JoinCommunityGroup { community: String, group: String },
+    /// GRP-02: creates a community (with its announcements group).
+    CreateCommunity { name: String },
+    /// GRP-02: links a group we admin to a community, or unlinks it.
+    LinkCommunityGroup { community: String, group: String, link: bool },
     /// Adds or removes a WhatsApp label on a chat (synced to the phone).
     SetChatLabel { chat: String, label: String, on: bool },
     /// Block or unblock a contact (online only).
@@ -537,6 +541,7 @@ enum Input {
     CommunitiesRefresh,
     ChatLabelFailed { chat: String, label: String, on: bool },
     EventAnswered { key: String, going: bool },
+    CommunityChanged { text: String },
     /// Channels this account follows (CH-01, read-only).
     ChannelsListed(Vec<whatsapp_rust::features::NewsletterMetadata>),
     /// A page of one channel's posts, newest first or older than a cursor.
@@ -2662,6 +2667,10 @@ impl Worker {
                     }
                 }
                 Input::CommunitiesRefresh => self.refresh_communities(),
+                Input::CommunityChanged { text } => {
+                    self.refresh_communities();
+                    self.emit(Event::SyncStatus { kind: "notice".into(), active: false, ok: true, text });
+                }
                 Input::EventAnswered { key, going } => {
                     let _ = self.store.batch(|b| b.set_meta(&key, if going { "going" } else { "not_going" }));
                     let text = if going { "You're going. The organizer sees your answer." } else { "You answered that you can't go." };
@@ -7029,6 +7038,52 @@ impl Worker {
                 });
             }
             Command::Group { chat, op } => self.group_command(chat, op)?,
+            Command::CreateCommunity { name } => {
+                let client = self.client.clone().filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Communities are created online."))?;
+                let options = whatsapp_rust::features::CreateCommunityOptions::new(name.trim())
+                    .map_err(|e| anyhow!("{e}"))?;
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let result = client.community().create(options).await;
+                    let _ = tx.send(match result {
+                        Ok(_) => Input::CommunityChanged { text: format!("Community created: {name}") },
+                        Err(e) => {
+                            log::warn!("creating a community failed: {e:?}");
+                            Input::Emit(Event::Error(format!("Could not create the community: {e}")))
+                        }
+                    });
+                });
+            }
+            Command::LinkCommunityGroup { community, group, link } => {
+                let client = self.client.clone().filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Try again when online."))?;
+                let (Ok(parent), Ok(child)) = (community.parse::<Jid>(), group.parse::<Jid>()) else {
+                    bail!("bad community or group id");
+                };
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let communities = client.community();
+                    let failed = if link {
+                        match communities.link_subgroups(parent, std::slice::from_ref(&child)).await {
+                            Ok(r) if r.linked_jids.contains(&child) => None,
+                            Ok(r) => Some(format!("{:?}", r.failed_groups)),
+                            Err(e) => Some(e.to_string()),
+                        }
+                    } else {
+                        communities.unlink_subgroups(parent, std::slice::from_ref(&child), false).await.err().map(|e| e.to_string())
+                    };
+                    let _ = tx.send(match failed {
+                        None => Input::CommunityChanged {
+                            text: if link { "Group added to the community.".into() } else { "Group removed from the community.".into() },
+                        },
+                        Some(e) => {
+                            log::warn!("community link change failed: {e}");
+                            Input::Emit(Event::Error("Could not change the community. Only community admins who also admin the group can.".into()))
+                        }
+                    });
+                });
+            }
             Command::SetChatLabel { chat, label, on } => {
                 let client = self.client.clone().filter(|_| self.connected)
                     .ok_or_else(|| anyhow!("Not connected. Labels change when you're online."))?;

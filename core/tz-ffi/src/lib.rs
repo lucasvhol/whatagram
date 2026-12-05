@@ -391,6 +391,8 @@ mod ffi {
         fn leave_group(self: &Core, chat: &str);
         fn join_group(self: &Core, link: &str);
         fn join_community_group(self: &Core, community: &str, group: &str);
+        fn create_community(self: &Core, name: &str);
+        fn link_community_group(self: &Core, community: &str, group: &str, link: bool);
         /// Adds or removes a label on a chat (synced to the phone).
         fn set_chat_label(self: &Core, chat: &str, label: &str, on: bool);
         /// A square JPEG; empty removes the photo.
@@ -1559,6 +1561,14 @@ impl Core {
 
     fn community_of(&self, group: &str) -> anyhow::Result<Vec<String>> {
         self.with_reader(|r| Ok(r.community_of(group)?.map(|(c, n)| vec![c, n]).unwrap_or_default()))
+    }
+
+    fn create_community(&self, name: &str) {
+        self.command(Command::CreateCommunity { name: name.to_owned() });
+    }
+
+    fn link_community_group(&self, community: &str, group: &str, link: bool) {
+        self.command(Command::LinkCommunityGroup { community: community.to_owned(), group: group.to_owned(), link });
     }
 
     fn set_chat_label(&self, chat: &str, label: &str, on: bool) {
