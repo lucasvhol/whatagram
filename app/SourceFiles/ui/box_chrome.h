@@ -25,6 +25,13 @@ void PaintPanelShadow(QPainter &p, const QRect &panel, int radius);
 
 // Paints the dimmed backdrop (st::layerBg), panel shadow, rounded box surface
 // (st::boxBg), and an optional hairline separator below `headerHeight`.
+// tdesktop's LayerStackWidget paints the dim behind a box itself, apart
+// from the box's cached image. While a layer is grabbed for its show/hide
+// animation, PaintBoxSurface leaves the dim out; the counter tells the
+// animation that the image is the box alone.
+void SetLayerDimSuppressed(bool suppressed);
+[[nodiscard]] int LayerDimsSkipped();
+
 void PaintBoxSurface(
 	QPainter &p,
 	const QRect &fullRect,

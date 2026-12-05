@@ -38,13 +38,30 @@ void PaintPanelShadow(QPainter &p, const QRect &panel, int radius) {
 	}
 }
 
+namespace {
+bool LayerDimSuppressed = false;
+int LayerDimsSkippedCount = 0;
+} // namespace
+
+void SetLayerDimSuppressed(bool suppressed) {
+	LayerDimSuppressed = suppressed;
+}
+
+int LayerDimsSkipped() {
+	return LayerDimsSkippedCount;
+}
+
 void PaintBoxSurface(
 		QPainter &p,
 		const QRect &fullRect,
 		const QRect &panel,
 		int radius,
 		int headerHeight) {
-	p.fillRect(fullRect, st::layerBg);
+	if (LayerDimSuppressed) {
+		++LayerDimsSkippedCount;
+	} else {
+		p.fillRect(fullRect, st::layerBg);
+	}
 	PaintPanelShadow(p, panel, radius);
 	{
 		auto hq = PainterHighQualityEnabler(p);

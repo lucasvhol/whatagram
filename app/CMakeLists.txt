@@ -85,6 +85,8 @@ PRIVATE
     window/sound.cpp
     window/main_menu.cpp
     window/main_menu.h
+    window/window_slide_animation.cpp
+    window/window_slide_animation.h
     window/seasonal.cpp
     window/seasonal.h
     ui/effects/snowflakes.cpp

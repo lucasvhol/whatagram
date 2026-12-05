@@ -14,6 +14,7 @@
 #include "window/link_preview.h"
 #include "window/group_boxes.h"
 #include "window/seasonal.h"
+#include "window/window_slide_animation.h"
 #include "ui/effects/seasonal_effect.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -95,10 +96,19 @@ public:
 		setFocusPolicy(Qt::StrongFocus);
 		parent->installEventFilter(this);
 		style::PaletteChanged() | rpl::on_next([=] { finish(); }, lifetime());
-		_slide.setSnapshots(_from, _to);
 		show();
 		raise();
 		setFocus();
+		if (Ui::Telezap::TelegramAnimationProfile()) {
+			_telegram = std::make_unique<Window::SlideAnimation>();
+			_telegram->setDirection(forward ? Window::SlideDirection::FromRight : Window::SlideDirection::FromLeft);
+			_telegram->setPixmaps(_from, _to);
+			_telegram->setRepaintCallback([=] { update(); });
+			_telegram->setFinishedCallback([=] { finish(); });
+			_telegram->start();
+			return;
+		}
+		_slide.setSnapshots(_from, _to);
 		_slide.start(!forward, [=] {
 			if (_slide.animating()) {
 				update();
@@ -139,31 +149,10 @@ protected:
 		auto clip = QPainterPath();
 		clip.addRoundedRect(QRectF(panel), st::forwardRadius, st::forwardRadius);
 		p.setClipPath(clip);
-		if (Ui::Telezap::TelegramAnimationProfile()) {
-			// tdesktop's Window::SlideAnimation: the new page comes in from
-			// the right over the old one, which shifts by slideShift and
-			// darkens; the moving edge carries slideShadow. Back is the same
-			// with the pages swapped, played in reverse.
-			const auto &under = _forward ? _from : _to;
-			const auto &over = _forward ? _to : _from;
-			const auto t = _forward ? progress : (1. - progress);
-			const auto coordUnder = anim::interpolate(0, -st::slideShift, t);
-			const auto coordOver = anim::interpolate(w, 0, t);
-			const auto pageHeight = [&](const QPixmap &frame) {
-				return qRound(frame.deviceIndependentSize().height());
-			};
-			if (coordOver > 0) {
-				p.save();
-				p.setClipRect(QRect(panel.x(), panel.y(), coordOver, h), Qt::IntersectClip);
-				p.drawPixmap(QRect(panel.x() + coordUnder, panel.y(), w, pageHeight(under)), under, under.rect());
-				p.setOpacity(t);
-				p.fillRect(QRect(panel.x(), panel.y(), coordOver, h), st::slideFadeOutBg);
-				p.restore();
-			}
-			p.drawPixmap(QRect(panel.x() + coordOver, panel.y(), w, pageHeight(over)), over, over.rect());
-			p.setOpacity(t);
-			st::slideShadow.fill(p, QRect(panel.x() + coordOver - st::slideShadow.width(), panel.y(), st::slideShadow.width(), h));
-			p.setOpacity(1.);
+		if (_telegram) {
+			// Telegram Desktop's own Window::SlideAnimation paints the pages.
+			p.translate(panel.topLeft());
+			_telegram->paintContents(p);
 			return;
 		}
 		const auto direction = _forward ? 1 : -1;
@@ -195,6 +184,7 @@ private:
 		}
 	}
 
+	std::unique_ptr<Window::SlideAnimation> _telegram;
 	QPixmap _from;
 	QPixmap _to;
 	bool _forward;

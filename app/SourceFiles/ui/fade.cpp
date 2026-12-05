@@ -2,6 +2,8 @@
 #include "ui/fade.h"
 
 #include "ui/effects/animations.h"
+#include "ui/box_chrome.h"
+#include "styles/palette.h"
 
 #include <QtCore/QEvent>
 #include <QtCore/QPointer>
@@ -32,7 +34,7 @@ public:
 	: QWidget(layer->parentWidget())
 	, _layer(layer.get())
 	, _show(show)
-	, _image(layer->grab()) {
+	, _image(GrabWithoutDim(layer, &_boxOnly)) {
 		setAttribute(Qt::WA_TransparentForMouseEvents);
 		setGeometry(layer->geometry());
 		if (show) {
@@ -55,11 +57,27 @@ public:
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
-		p.setOpacity(_animation.value(_show ? 1. : 0.));
+		const auto t = _animation.value(_show ? 1. : 0.);
+		if (_boxOnly) {
+			// BackgroundWidget: the dim eases out when showing and fades
+			// linearly when hiding; the box image fades linearly.
+			p.setOpacity(_show ? anim::easeOutCirc(1., t) : t);
+			p.fillRect(rect(), st::layerBg);
+		}
+		p.setOpacity(t);
 		p.drawPixmap(0, 0, _image);
 	}
 
 private:
+	[[nodiscard]] static QPixmap GrabWithoutDim(not_null<QWidget*> layer, bool *boxOnly) {
+		const auto was = LayerDimsSkipped();
+		SetLayerDimSuppressed(true);
+		auto result = layer->grab();
+		SetLayerDimSuppressed(false);
+		*boxOnly = (LayerDimsSkipped() != was);
+		return result;
+	}
+
 	void finish() {
 		if (_show && _layer && !_layer->property(kClosingProperty).toBool()) {
 			_layer->show();
@@ -75,6 +93,7 @@ private:
 	QPointer<QWidget> _layer;
 	QPointer<QWidget> _focus;
 	const bool _show = true;
+	bool _boxOnly = false; // set while the image is grabbed
 	const QPixmap _image;
 	Ui::Animations::Simple _animation;
 };
