@@ -2836,8 +2836,9 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 			const auto current = CurrentSeasonalPrefs().custom;
 			for (const auto season : AllSeasons()) {
 				_menu->addAction(
-					((season == current) ? QString::fromUtf8("â  ") : u"      "_q) + SeasonName(season),
-					[=] { change([=](SeasonalPrefs &p) { p.custom = season; }, false); });
+					SeasonName(season),
+					[=] { change([=](SeasonalPrefs &p) { p.custom = season; }, false); },
+					(season == current) ? &st::menuIconChecked : nullptr);
 			}
 			_menu->popup(QCursor::pos());
 		});

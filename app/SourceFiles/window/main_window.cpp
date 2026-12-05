@@ -454,8 +454,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 		const auto add = [&](const QString &key, const QString &text, bool shown) {
 			_chatMenu->addAction(
-				(shown ? QString::fromUtf8("â  ") : u"      "_q) + text,
-				[=] { SetCategoryShown(key, !shown); });
+				text,
+				[=] { SetCategoryShown(key, !shown); },
+				shown ? &st::menuIconChecked : nullptr);
 		};
 		add(u"unread"_q, u"Unread"_q, CategoryUnreadShown());
 		add(u"personal"_q, u"Personal"_q, CategoryPersonalShown());
@@ -1555,8 +1556,9 @@ void MainWindow::showLabelMenu(const QString &chat, QPoint globalPosition) {
 		const auto on = _core->labelChats(label.id).contains(chat);
 		const auto labelId = label.id;
 		_chatMenu->addAction(
-			(on ? u"✓  "_q : u"      "_q) + label.name,
-			[=] { _core->setChatLabel(chat, labelId, !on); });
+			label.name,
+			[=] { _core->setChatLabel(chat, labelId, !on); },
+			on ? &st::menuIconChecked : nullptr);
 	}
 	_chatMenu->popup(globalPosition);
 }

@@ -39,6 +39,8 @@ public:
 	[[nodiscard]] rpl::producer<Bridge::Sticker> stickerChosen() const;
 	// Right-click > Add to / Remove from Favorites.
 	[[nodiscard]] rpl::producer<Bridge::Sticker> favoriteToggles() const;
+	// A sticker's context menu is open (the dropdown must not auto-hide).
+	[[nodiscard]] rpl::producer<bool> menuShown() const;
 	void setStickerSource(StickerSource source);
 	// The favorites or recents changed (or a file arrived).
 	void refreshStickers();

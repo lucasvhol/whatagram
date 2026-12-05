@@ -514,6 +514,8 @@ historyHoverReplyIconOver: icon {{ "menu/reply", menuIconFgOver }};
 historyHoverReactIcon: icon {{ "chat/input_like", menuIconFg }};
 historyHoverReactIconOver: icon {{ "chat/input_liked", windowActiveTextFg }};
 menuIconSelect: icon {{ "menu/select", menuIconFg }};
+// tdesktop's check for the chosen item of a menu (player speed, etc.).
+menuIconChecked: icon {{ "player/player_check", windowActiveTextFg }};
 menuIconStar: icon {{ "menu/star", menuIconFg }};
 menuIconFave: icon {{ "menu/favorite", menuIconFg }};
 menuIconSoundOn: icon {{ "menu/sound_enable", menuIconFg }};

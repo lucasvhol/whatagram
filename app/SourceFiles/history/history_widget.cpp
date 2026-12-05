@@ -3509,6 +3509,9 @@ void Widget::setupEmojiPanel() {
 	_core->stickersChanged() | rpl::on_next([=] {
 		_emojiPanel->refreshStickers();
 	}, lifetime());
+	_emojiPanel->menuShown() | rpl::on_next([=](bool shown) {
+		_emojiDropdown->setAutoHiding(!shown);
+	}, lifetime());
 	_emojiPanel->favoriteToggles() | rpl::on_next([=](Bridge::Sticker sticker) {
 		_core->setFavoriteSticker(sticker.chat, sticker.id, !sticker.favorite);
 		Window::ShowFeedbackToast(window(), sticker.favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);

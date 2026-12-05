@@ -526,12 +526,19 @@ protected:
 			sticker.favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q,
 			[=] { _favoriteToggles.fire_copy(sticker); },
 			sticker.favorite ? &st::menuIconUnfave : &st::menuIconFave);
+		// The panel's dropdown hides when the mouse leaves it, and the menu
+		// takes the mouse: it stays open while the menu is up.
+		_menuShown.fire(true);
+		_menu->setDestroyedCallback(crl::guard(this, [=] { _menuShown.fire(false); }));
 		_menu->popup(e->globalPos());
 	}
 
 public:
 	[[nodiscard]] rpl::producer<Bridge::Sticker> favoriteToggles() const {
 		return _favoriteToggles.events();
+	}
+	[[nodiscard]] rpl::producer<bool> menuShown() const {
+		return _menuShown.events();
 	}
 
 protected:
@@ -604,6 +611,7 @@ private:
 	int _over = -1;
 	rpl::event_stream<Bridge::Sticker> _chosen;
 	rpl::event_stream<Bridge::Sticker> _favoriteToggles;
+	rpl::event_stream<bool> _menuShown;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 };
 
@@ -675,6 +683,10 @@ rpl::producer<EmojiPtr> EmojiPanel::chosen() const {
 
 rpl::producer<Bridge::Sticker> EmojiPanel::stickerChosen() const {
 	return _stickers->chosen();
+}
+
+rpl::producer<bool> EmojiPanel::menuShown() const {
+	return _stickers->menuShown();
 }
 
 rpl::producer<Bridge::Sticker> EmojiPanel::favoriteToggles() const {
