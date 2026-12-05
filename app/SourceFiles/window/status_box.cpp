@@ -956,6 +956,17 @@ StatusViewer::StatusViewer(QWidget *parent, not_null<Bridge::Core*> core, const 
 
 	_owner = _core->statuses().owner;
 	_core->statusesChanged() | rpl::on_next([=] { reconcile(); }, lifetime());
+	// A finished download arrives as a change of that status message: show
+	// the full photo or video at once instead of the blurry thumbnail
+	// until the next list refresh.
+	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &event) {
+		if (_closing || !_loading || event.chat != StatusChat() || _index >= int(_items.size())) {
+			return;
+		}
+		if (event.ids.isEmpty() || event.ids.contains(_items[_index].id)) {
+			reconcile();
+		}
+	}, lifetime());
 	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &event) {
 		if (!_closing && _loading && event.chat == StatusChat()
 			&& _index < int(_items.size()) && event.id == _items[_index].id) {
