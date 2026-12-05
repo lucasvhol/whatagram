@@ -49,7 +49,7 @@ public:
 			if (!_animation.animating()) {
 				finish();
 			}
-		}, show ? 0. : 1., show ? 1. : 0., kTelegramLayerDuration, show ? anim::easeOutCirc : anim::linear);
+		}, show ? 0. : 1., show ? 1. : 0., kTelegramLayerDuration, anim::linear); // tdesktop _a_layerShown
 	}
 
 protected:
