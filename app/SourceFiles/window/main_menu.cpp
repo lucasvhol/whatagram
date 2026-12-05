@@ -7,6 +7,8 @@
 #include "ui/effects/seasonal_effect.h"
 #include "ui/fade.h"
 #include "ui/qt_object_factory.h"
+#include "ui/widgets/shadow.h"
+#include "styles/style_layers.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "styles/style_telezap.h"
@@ -231,15 +233,23 @@ int MainMenu::rowAt(QPoint point) const {
 void MainMenu::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto shown = _shown.value(_hiding ? 0. : 1.);
-	// The window dims as the panel comes in.
-	auto dim = st::layerBg->c;
-	dim.setAlphaF(dim.alphaF() * shown);
-	p.fillRect(rect(), dim);
-
 	const auto left = panelLeft();
 	const auto w = panelWidth();
-	// A soft shadow on the right of the panel.
-	Ui::Telezap::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
+	if (Ui::Telezap::TelegramAnimationProfile()) {
+		// tdesktop's LayerStackWidget: the dim fades in right of the menu
+		// only, and the menu carries the box round shadow on its edge.
+		p.setOpacity(shown);
+		p.fillRect(QRect(left + w, 0, width() - left - w, height()), st::layerBg);
+		p.setOpacity(1.);
+		Ui::Shadow::paint(p, QRect(left, 0, w, height()), width(), st::boxRoundShadow, RectPart::Right);
+	} else {
+		// The window dims as the panel comes in.
+		auto dim = st::layerBg->c;
+		dim.setAlphaF(dim.alphaF() * shown);
+		p.fillRect(rect(), dim);
+		// A soft shadow on the right of the panel.
+		Ui::Telezap::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
+	}
 	// Under the seasonal layer, if any.
 	paintPanel(p);
 }

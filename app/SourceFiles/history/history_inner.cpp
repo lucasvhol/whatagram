@@ -846,7 +846,8 @@ void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
 		const auto where = ranges::upper_bound(_items, key, std::less<>(), [](const Item &item) {
 			return std::make_pair(item.message.ts, item.message.seq);
 		});
-		if (animate && !anim::Disabled() && where == end(_items) && !_items.empty()) {
+		// Telegram profile: tdesktop adds new messages without an appear effect.
+		if (animate && !anim::Disabled() && !Ui::Telezap::TelegramAnimationProfile() && where == end(_items) && !_items.empty()) {
 			// A new message at the bottom (not history loading in).
 			_appearing[m.id] = crl::now();
 			if (!_appearAnimation.animating()) {

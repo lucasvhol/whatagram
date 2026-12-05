@@ -22,6 +22,8 @@
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
+#include <QtGui/QImageReader>
+#include <QtCore/QBuffer>
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
 #include <QtCore/QMimeData>
@@ -1463,6 +1465,49 @@ void StatusViewer::load() {
 		return;
 	}
 	if (item.kind == Bridge::Kind::Image) {
+		// Shown at once, as Telegram shows a story: a status photo is small,
+		// so it is decoded here rather than queued behind the shared
+		// background pool (where it waited, blurry, every time), and the
+		// last few stay decoded for reopening.
+		const auto target = contentRect().size() * devicePixelRatioF();
+		const auto key = item.id + u'@' + QString::number(target.width()) + u'x' + QString::number(target.height());
+		static auto decoded = std::vector<std::pair<QString, QImage>>();
+		if (const auto i = ranges::find(decoded, key, &std::pair<QString, QImage>::first); i != decoded.end()) {
+			_image = i->second;
+			ready();
+			return;
+		}
+		if (device->size() <= 4 * 1024 * 1024) {
+			auto bytes = device->readAll();
+			auto buffer = QBuffer(&bytes);
+			buffer.open(QIODevice::ReadOnly);
+			auto reader = QImageReader(&buffer);
+			reader.setAutoTransform(true);
+			const auto size = reader.size();
+			if (size.isValid()) {
+				const auto rotated = (reader.transformation() & QImageIOHandler::TransformationRotate90);
+				const auto box = rotated ? target.transposed() : target;
+				const auto scaled = size.scaled(box, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+				if (scaled.width() < size.width() && scaled.height() < size.height()) {
+					reader.setScaledSize(scaled);
+				}
+			}
+			auto image = reader.read();
+			if (!image.isNull()) {
+				decoded.emplace_back(key, image);
+				if (decoded.size() > 6) {
+					decoded.erase(decoded.begin());
+				}
+				_image = std::move(image);
+				ready();
+				return;
+			}
+			device = _core->openMediaStream(StatusChat(), item.id);
+			if (!device) {
+				failed();
+				return;
+			}
+		}
 		Ui::Telezap::ReadMediaPreview(this, std::move(device), contentRect().size() * devicePixelRatioF(), true, [=](QImage image) {
 			if (_generation == generation && !_closing) {
 				if (image.isNull()) {
