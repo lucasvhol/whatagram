@@ -392,6 +392,8 @@ mod ffi {
         fn join_group(self: &Core, link: &str);
         fn join_community_group(self: &Core, community: &str, group: &str);
         fn create_community(self: &Core, name: &str);
+        /// Calls: turn the microphone down while the speaker plays speech.
+        fn set_echo_suppression(self: &Core, on: bool);
         fn link_community_group(self: &Core, community: &str, group: &str, link: bool);
         /// Adds or removes a label on a chat (synced to the phone).
         fn set_chat_label(self: &Core, chat: &str, label: &str, on: bool);
@@ -1560,6 +1562,10 @@ impl Core {
 
     fn community_of(&self, group: &str) -> anyhow::Result<Vec<String>> {
         self.with_reader(|r| Ok(r.community_of(group)?.map(|(c, n)| vec![c, n]).unwrap_or_default()))
+    }
+
+    fn set_echo_suppression(&self, on: bool) {
+        tz_core::calls::set_echo_suppression(on);
     }
 
     fn create_community(&self, name: &str) {

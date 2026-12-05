@@ -590,6 +590,7 @@ public:
 	[[nodiscard]] QStringList favoriteChats() const;
 	void setChatLabel(const QString &chat, const QString &label, bool on);
 	void createCommunity(const QString &name);
+	void setEchoSuppression(bool on);
 	void linkCommunityGroup(const QString &community, const QString &group, bool link);
 	// {community, name} of a linked group; empty if it is in none.
 	[[nodiscard]] std::pair<QString, QString> communityOf(const QString &group) const;

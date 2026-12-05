@@ -64,12 +64,15 @@ void PlayerBar::showSpeedMenu() {
 	}
 	_speedMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	for (const auto speed : AudioPlayer::Speeds()) {
-		const auto label = QString::number(speed) + u"x"_q
-			+ ((speed == _player->speed()) ? u"  ✓"_q : QString());
-		_speedMenu->addAction(label, [=] { _player->setSpeed(speed); });
+		_speedMenu->addAction(
+			QString::number(speed) + u"x"_q,
+			[=] { _player->setSpeed(speed); },
+			(speed == _player->speed()) ? &st::menuIconChecked : nullptr);
 	}
+	// Under the button, its right edge on the button's: clear of close.
 	const auto r = speedRect();
-	_speedMenu->popup(mapToGlobal(QPoint(r.x(), r.bottom() + 1)));
+	_speedMenu->setForcedOrigin(Ui::PanelAnimation::Origin::TopRight);
+	_speedMenu->popup(mapToGlobal(QPoint(r.right(), r.bottom() + 1)));
 }
 
 QRect PlayerBar::prevRect() const {
@@ -84,7 +87,8 @@ QRect PlayerBar::nextRect() const {
 
 QRect PlayerBar::speedRect() const {
 	const auto w = st::semiboldFont->width(u"1.75X"_q) + 12;
-	return QRect(_close->x() - w, 0, w, height() - st::playerBarProgress);
+	// A gap before the close button, so the two never meet.
+	return QRect(_close->x() - w - 10, 0, w, height() - st::playerBarProgress);
 }
 
 QRect PlayerBar::volumeSliderRect() const {
@@ -260,11 +264,8 @@ void PlayerBar::mouseMoveEvent(QMouseEvent *e) {
 	} else {
 		QToolTip::hideText();
 	}
-	if (overSpeed && !_overSpeed) {
-		_speedMenuTimer.start(); // hover a moment: the menu opens
-	} else if (!overSpeed) {
-		_speedMenuTimer.stop();
-	}
+	// The menu opens on click only (Telegram's speed button): opening on
+	// hover popped it up while moving to the close button.
 	if (_overSpeed != overSpeed || _overTitle != overTitle
 		|| _overPrev != overPrev || _overNext != overNext
 		|| _overMute != overMute || _overProgress != overProgress) {

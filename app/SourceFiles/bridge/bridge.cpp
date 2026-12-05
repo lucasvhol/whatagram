@@ -1195,6 +1195,10 @@ std::pair<QString, QString> Core::communityOf(const QString &group) const {
 	return {};
 }
 
+void Core::setEchoSuppression(bool on) {
+	(*_private->core)->set_echo_suppression(on);
+}
+
 void Core::createCommunity(const QString &name) {
 	const auto n = name.toUtf8();
 	(*_private->core)->create_community(R(n));

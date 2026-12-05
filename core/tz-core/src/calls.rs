@@ -9,7 +9,7 @@
 //! Copyright (c) the whatsapp-rust authors).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use anyhow::{Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -19,6 +19,81 @@ use ringbuf::traits::{Consumer as _, Producer as _, Split as _};
 
 const WA_RATE: u32 = 16_000;
 const FRAME_SAMPLES: usize = 960;
+
+/// Echo suppression (Settings > Speakers and Camera, on by default).
+///
+/// Without it, what the other person says comes out of the speakers, goes
+/// back into the microphone and returns to them, and a phone next to the
+/// computer brings our own voice back. While the speaker plays speech (and
+/// for a short room tail after it), the microphone is turned down, unless
+/// the local voice is clearly louder than an echo would be (talking over
+/// each other still works). The speaker side publishes its level, the mic
+/// side reads it; both are lock-free.
+static ECHO_SUPPRESSION: AtomicBool = AtomicBool::new(true);
+static PLAYBACK_LEVEL: AtomicU32 = AtomicU32::new(0); // f32 bits, RMS 0..1
+static PLAYBACK_AT_MS: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_echo_suppression(on: bool) {
+    ECHO_SUPPRESSION.store(on, Ordering::Relaxed);
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn rms(frame: &[i16]) -> f32 {
+    if frame.is_empty() {
+        return 0.;
+    }
+    let sum: f64 = frame.iter().map(|s| { let v = *s as f64 / 32768.; v * v }).sum();
+    (sum / frame.len() as f64).sqrt() as f32
+}
+
+/// Below this the speaker is considered silent.
+const SPEECH_LEVEL: f32 = 0.006;
+/// How long after the speaker stops the room still echoes.
+const ECHO_TAIL_MS: u64 = 250;
+/// A local voice this many times the playback level is talking, not echo.
+const DOUBLE_TALK_RATIO: f32 = 2.2;
+/// The microphone's gain while it only carries echo.
+const SUPPRESSED_GAIN: f32 = 0.08;
+
+/// The gain the next mic frame should end at.
+fn echo_gain(mic: &[i16]) -> f32 {
+    if !ECHO_SUPPRESSION.load(Ordering::Relaxed) {
+        return 1.;
+    }
+    let playing = f32::from_bits(PLAYBACK_LEVEL.load(Ordering::Relaxed));
+    let recent = now_ms().saturating_sub(PLAYBACK_AT_MS.load(Ordering::Relaxed)) <= ECHO_TAIL_MS;
+    if !recent || playing < SPEECH_LEVEL {
+        return 1.;
+    }
+    if rms(mic) > playing * DOUBLE_TALK_RATIO {
+        1.
+    } else {
+        SUPPRESSED_GAIN
+    }
+}
+
+/// Applies a gain ramp from `from` to `to` over the frame (no clicks).
+fn apply_gain(frame: &mut [i16], from: f32, to: f32) {
+    let n = frame.len().max(1) as f32;
+    for (i, s) in frame.iter_mut().enumerate() {
+        let g = from + (to - from) * (i as f32 / n);
+        *s = (*s as f32 * g).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    }
+}
+
+fn publish_playback(frame: &[i16]) {
+    let level = rms(frame);
+    if level >= SPEECH_LEVEL {
+        PLAYBACK_LEVEL.store(level.to_bits(), Ordering::Relaxed);
+        PLAYBACK_AT_MS.store(now_ms(), Ordering::Relaxed);
+    }
+}
 
 /// Linear resampling from `src_rate` to `dst_rate`; `pos` carries the read
 /// position across blocks so their edges do not click.
@@ -69,6 +144,7 @@ pub fn spawn_mic(runtime: &tokio::runtime::Handle) -> Result<async_channel::Rece
             let mut pop_buf = vec![0i16; (src_rate as usize / 4).max(FRAME_SAMPLES)];
             let mut acc: Vec<i16> = Vec::with_capacity(FRAME_SAMPLES * 2);
             let mut pos = 0.0f64;
+            let mut gain = 1.0f32;
             loop {
                 if !alive.load(Ordering::Relaxed) || tx.is_closed() {
                     break;
@@ -81,7 +157,14 @@ pub fn spawn_mic(runtime: &tokio::runtime::Handle) -> Result<async_channel::Rece
                 resample_into(&pop_buf[..n], src_rate, WA_RATE, &mut pos, &mut acc);
                 while acc.len() >= FRAME_SAMPLES {
                     let rest = acc.split_off(FRAME_SAMPLES);
-                    let frame = std::mem::replace(&mut acc, rest);
+                    let mut frame = std::mem::replace(&mut acc, rest);
+                    let target = echo_gain(&frame);
+                    // Down fast (echo starts at once), back up gently.
+                    let next = if target < gain { target } else { (gain + 0.35).min(target) };
+                    if gain < 1. || next < 1. {
+                        apply_gain(&mut frame, gain, next);
+                    }
+                    gain = next;
                     // Loss tolerant: a full channel drops the frame.
                     let _ = tx.try_send(frame);
                 }
@@ -179,6 +262,7 @@ pub fn spawn_speaker(runtime: &tokio::runtime::Handle) -> Result<async_channel::
             let mut resampled: Vec<i16> = Vec::with_capacity(4096);
             let mut pos = 0.0f64;
             while let Ok(frame) = rx.recv().await {
+                publish_playback(&frame);
                 resampled.clear();
                 resample_into(&frame, WA_RATE, dst_rate, &mut pos, &mut resampled);
                 let _ = prod.push_slice(&resampled);
@@ -254,6 +338,27 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn echo_is_suppressed_but_talking_over_it_is_not() {
+        set_echo_suppression(true);
+        let loud = vec![6000i16; FRAME_SAMPLES];
+        publish_playback(&loud);
+        // The same speech coming back quieter through the mic: suppressed.
+        assert_eq!(echo_gain(&vec![2000i16; FRAME_SAMPLES]), SUPPRESSED_GAIN);
+        // A local voice well above the playback: passes.
+        assert_eq!(echo_gain(&vec![20000i16; FRAME_SAMPLES]), 1.);
+        // Off: always passes.
+        set_echo_suppression(false);
+        assert_eq!(echo_gain(&vec![2000i16; FRAME_SAMPLES]), 1.);
+        set_echo_suppression(true);
+        // Silence from the speaker: nothing to suppress.
+        PLAYBACK_AT_MS.store(0, Ordering::Relaxed);
+        assert_eq!(echo_gain(&vec![2000i16; FRAME_SAMPLES]), 1.);
+        let mut ramp = vec![1000i16; 10];
+        apply_gain(&mut ramp, 1., 0.);
+        assert!(ramp[0] == 1000 && ramp[9] < 200);
+    }
 
     #[test]
     fn resampling_keeps_the_rate_across_blocks() {

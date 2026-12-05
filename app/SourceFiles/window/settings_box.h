@@ -153,6 +153,8 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool NativeWindowFrame();
 // Chat list & categories (All chats is permanent fallback when bar is shown).
 [[nodiscard]] bool CategoryBarShown();
+// Calls: suppress the echo of the other side coming back through the mic.
+[[nodiscard]] bool CallEchoSuppression();
 [[nodiscard]] bool CategoryFavoritesShown();
 [[nodiscard]] bool CategoryChannelsShown();
 [[nodiscard]] bool CategoryLabelsShown();

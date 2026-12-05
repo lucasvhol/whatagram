@@ -317,6 +317,7 @@ bool PrivateGroupReads() { return Flag(u"privacy/private_group_reads"_q, false);
 bool ModernLook() { return Flag(u"appearance/modern"_q, false); }
 bool NativeWindowFrame() { return Flag(u"advanced/native_window_frame"_q, false); }
 bool CategoryBarShown() { return Flag(u"dialogs/category_bar"_q, true); }
+bool CallEchoSuppression() { return Flag(u"calls/echo_suppression"_q, true); }
 bool CategoryUnreadShown() { return Flag(u"dialogs/category_unread"_q, true); }
 bool CategoryPersonalShown() { return Flag(u"dialogs/category_personal"_q, true); }
 bool CategoryGroupsShown() { return Flag(u"dialogs/category_groups"_q, true); }
@@ -2630,9 +2631,27 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 					.paint = [style](QPainter &p, QRect r) {
 						// As it sits on the (dark) Windows taskbar.
 						p.fillRect(r, QColor(0x20, 0x20, 0x20));
-						const auto size = std::min(48, r.width() / 2);
-						const auto icon = TrayStyleIcon(style).pixmap(QSize(size, size), p.device()->devicePixelRatio());
-						p.drawPixmap(QRect(r.x() + (r.width() - size) / 2, r.y() + (r.height() - size) / 2, size, size), icon);
+						// Centered by what is drawn, not by the icon's square:
+						// the planes sit off-center in their canvas.
+						const auto ratio = p.device()->devicePixelRatio();
+						const auto image = TrayStyleIcon(style).pixmap(QSize(128, 128), ratio).toImage();
+						auto bounds = QRect();
+						for (auto y = 0; y != image.height(); ++y) {
+							for (auto x = 0; x != image.width(); ++x) {
+								if (qAlpha(image.pixel(x, y)) > 24) {
+									bounds |= QRect(x, y, 1, 1);
+								}
+							}
+						}
+						if (bounds.isEmpty()) {
+							return;
+						}
+						const auto box = std::min(r.width(), r.height()) * 0.46;
+						const auto scale = box / std::max(bounds.width(), bounds.height());
+						const auto w = bounds.width() * scale;
+						const auto h = bounds.height() * scale;
+						auto hq = PainterHighQualityEnabler(p);
+						p.drawImage(QRectF(r.x() + (r.width() - w) / 2., r.y() + (r.height() - h) / 2., w, h), image, QRectF(bounds));
 					},
 					.selected = [style] { return CurrentTrayIconStyle() == style; },
 					.choose = [=] {
@@ -2714,6 +2733,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				rebuild();
 			});
 		}
+		raw->addToggle(nullptr, u"Reduce echo in calls"_q, [] { return CallEchoSuppression(); }, [=](bool on) {
+			SetBool(u"calls/echo_suppression"_q, on);
+			_core->setEchoSuppression(on);
+		});
+		raw->addDescription(u"Turns your microphone down while the other person is speaking through your speakers, so they don't hear themselves. Headphones need no help: you can turn it off."_q);
 		raw->addHeader(u"Microphone test"_q);
 		raw->addWidgets({ new MicTestWidget(raw, activeInput) }, 280, 0);
 		raw->addDivider();

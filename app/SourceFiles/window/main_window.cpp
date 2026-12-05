@@ -351,6 +351,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_back->hide();
 	_back->setClickedCallback([=] { setArchiveMode(false); });
 	_shell->setWindowIcon(AppIcon());
+	_core->setEchoSuppression(CallEchoSuppression());
 	// The tray's style is a setting; the badge count is kept.
 	SettingsChanges() | rpl::on_next([=] {
 		if (_tray) {

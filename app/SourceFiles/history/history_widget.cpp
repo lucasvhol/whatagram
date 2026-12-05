@@ -3657,7 +3657,9 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 		return;
 	}
 	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
-	const auto crossFade = !_chat.isEmpty() && (_chat != chat) && isVisible() && !anim::Disabled();
+	// Like Telegram Desktop: a chat opens at once. The cross-fade grabbed
+	// the whole message area on every switch, which stuttered.
+	const auto crossFade = false;
 	const auto scrollArea = _scroll->geometry();
 	auto from = (crossFade && !scrollArea.isEmpty())
 		? Ui::GrabWidget(this, scrollArea)
