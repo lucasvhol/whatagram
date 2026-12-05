@@ -17,7 +17,13 @@ enum class Filter {
 	Groups,
 	Channels, // followed channels (read-only), kept out of the chats
 	Status, // contacts' statuses instead of chats (can be hidden)
+	// WhatsApp labels from the phone (FOLD-01): LabelFirst + their index.
+	LabelFirst = 100,
 };
+
+[[nodiscard]] inline bool IsLabel(Filter filter) {
+	return int(filter) >= int(Filter::LabelFirst);
+}
 
 class FilterTabs final : public Ui::RpWidget {
 public:
@@ -35,6 +41,10 @@ public:
 	void setCategories(CategoryOptions options);
 	// The Status tab is optional (Settings > Chat Settings).
 	void setStatusTab(bool shown);
+	// Labels synced from the phone, as (id, name), in the phone's order.
+	void setLabels(std::vector<std::pair<QString, QString>> labels);
+	// The label id behind a label filter; empty for the other filters.
+	[[nodiscard]] QString labelId(Filter filter) const;
 	[[nodiscard]] int requiredWidth() const;
 	[[nodiscard]] Filter active() const;
 	[[nodiscard]] rpl::producer<Filter> changes() const;
@@ -60,6 +70,8 @@ private:
 	void scrollToActive();
 
 	std::vector<Tab> _tabs;
+	CategoryOptions _options;
+	std::vector<std::pair<QString, QString>> _labels;
 	bool _statusUnseen = false;
 	Filter _active = Filter::All;
 	Ui::Animations::Simple _barAnimation;

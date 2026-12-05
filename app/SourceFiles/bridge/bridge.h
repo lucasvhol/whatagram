@@ -577,6 +577,14 @@ public:
 		bool joined = false;
 	};
 	[[nodiscard]] std::vector<CommunityGroup> communityGroups() const;
+	struct Label {
+		QString id;
+		QString name;
+		int color = 0; // WhatsApp's label color index
+		int chats = 0;
+	};
+	[[nodiscard]] std::vector<Label> labels() const;
+	[[nodiscard]] QStringList labelChats(const QString &label) const;
 	// {community, name} of a linked group; empty if it is in none.
 	[[nodiscard]] std::pair<QString, QString> communityOf(const QString &group) const;
 	void joinCommunityGroup(const QString &community, const QString &group);

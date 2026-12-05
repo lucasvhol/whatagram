@@ -181,7 +181,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 35;
+const SCHEMA_VERSION: i64 = 36;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -511,6 +511,18 @@ CREATE TABLE IF NOT EXISTS communities (
     jid     TEXT PRIMARY KEY,
     name    TEXT NOT NULL DEFAULT '',
     fetched INTEGER NOT NULL DEFAULT 0
+);
+-- WhatsApp labels synced from the phone (v36, FOLD-01, read-only here).
+CREATE TABLE IF NOT EXISTS labels (
+    id    TEXT PRIMARY KEY,
+    name  TEXT NOT NULL DEFAULT '',
+    color INTEGER NOT NULL DEFAULT 0,
+    ord   INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS chat_labels (
+    label TEXT NOT NULL,
+    chat  TEXT NOT NULL,
+    PRIMARY KEY (label, chat)
 );
 CREATE TABLE IF NOT EXISTS community_groups (
     parent  TEXT NOT NULL,
@@ -1798,6 +1810,33 @@ impl Batch<'_> {
         self.tx
             .prepare_cached("INSERT INTO chats (id, kind) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING")?
             .execute(params![id, kind])?;
+        Ok(())
+    }
+
+    /// A label edited on the phone; `None` deletes it with its chats.
+    pub(crate) fn set_label(&self, id: &str, label: Option<(&str, i64, i64)>) -> Result<()> {
+        match label {
+            Some((name, color, ord)) => {
+                self.tx.prepare_cached(
+                    "INSERT INTO labels (id, name, color, ord) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color, ord = excluded.ord",
+                )?.execute(params![id, name, color, ord])?;
+            }
+            None => {
+                self.tx.prepare_cached("DELETE FROM labels WHERE id = ?1")?.execute([id])?;
+                self.tx.prepare_cached("DELETE FROM chat_labels WHERE label = ?1")?.execute([id])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_chat_label(&self, label: &str, chat: &str, on: bool) -> Result<()> {
+        let sql = if on {
+            "INSERT OR IGNORE INTO chat_labels (label, chat) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM chat_labels WHERE label = ?1 AND chat = ?2"
+        };
+        self.tx.prepare_cached(sql)?.execute([label, chat])?;
         Ok(())
     }
 
@@ -3852,6 +3891,22 @@ impl Reader {
     /// Communities and their linked groups (see `communities_rows`).
     pub fn communities(&self) -> Result<Vec<(String, String, String, String, i64, i64, bool)>> {
         communities_rows(&self.conn)
+    }
+
+    /// Labels in the phone's order: (id, name, color, chats labeled).
+    pub fn labels(&self) -> Result<Vec<(String, String, i64, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT l.id, l.name, l.color, (SELECT count(*) FROM chat_labels c WHERE c.label = l.id)
+             FROM labels l WHERE l.name != '' ORDER BY l.ord, l.id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn label_chats(&self, label: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT chat FROM chat_labels WHERE label = ?1")?;
+        let rows = stmt.query_map([label], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The community a group belongs to: (community, its name).

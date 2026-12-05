@@ -37,7 +37,7 @@ public:
 	void setActive(const QString &chat);
 	// Shows the archive folder's chats instead of the main list.
 	void setArchiveMode(bool archive);
-	void setFilter(Filter filter);
+	void setFilter(Filter filter, const QString &labelId = QString());
 	[[nodiscard]] bool archiveMode() const;
 	[[nodiscard]] rpl::producer<QString> chosen() const;
 	[[nodiscard]] rpl::producer<> archiveChosen() const;
@@ -99,6 +99,7 @@ private:
 	std::vector<Bridge::Chat> _chats;
 	Bridge::Core::ArchiveSummary _archive;
 	bool _archiveMode = false;
+	QString _labelId;
 	Filter _filter = Filter::All;
 	QString _active;
 	std::optional<QPoint> _pointer;

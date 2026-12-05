@@ -1138,6 +1138,34 @@ std::vector<Core::CommunityGroup> Core::communityGroups() const {
 	return result;
 }
 
+std::vector<Core::Label> Core::labels() const {
+	auto result = std::vector<Label>();
+	try {
+		for (const auto &row : (*_private->core)->labels()) {
+			const auto f = Q(row).split(QChar(0x1f));
+			if (f.size() >= 4) {
+				result.push_back({ f[0], f[1], f[2].toInt(), f[3].toInt() });
+			}
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "labels:" << e.what();
+	}
+	return result;
+}
+
+QStringList Core::labelChats(const QString &label) const {
+	auto result = QStringList();
+	try {
+		const auto l = label.toUtf8();
+		for (const auto &chat : (*_private->core)->label_chats(R(l))) {
+			result.push_back(Q(chat));
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "label_chats:" << e.what();
+	}
+	return result;
+}
+
 std::pair<QString, QString> Core::communityOf(const QString &group) const {
 	try {
 		const auto g = group.toUtf8();

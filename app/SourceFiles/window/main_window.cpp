@@ -423,7 +423,17 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			_filterTabs->setActive(Dialogs::Filter::All);
 		}
 	};
-	applyCategories();
+ 	applyCategories();
+	const auto refreshLabels = [=] {
+		auto labels = std::vector<std::pair<QString, QString>>();
+		for (const auto &label : _core->labels()) {
+			labels.emplace_back(label.id, label.name);
+		}
+		_filterTabs->setLabels(std::move(labels));
+		updateGeometries();
+	};
+	_core->chatsChanged() | rpl::on_next(refreshLabels, lifetime());
+	refreshLabels();
 	_statusList = _statusScroll->setOwnedWidget(
 		object_ptr<StatusList>(_statusScroll.data(), this, core));
 	_statusList->show();
@@ -438,7 +448,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_filterTabs->changes() | rpl::on_next([=](Dialogs::Filter filter) {
 		const auto status = (filter == Dialogs::Filter::Status);
 		if (!status) {
-			_dialogs->setFilter(filter);
+			_dialogs->setFilter(filter, _filterTabs->labelId(filter));
 			_dialogsScroll->scrollToY(0);
 		}
 		updateGeometries();

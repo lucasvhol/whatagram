@@ -121,8 +121,14 @@ void List::refresh() {
 	_shownMode = { _archiveMode, _filter };
 	const auto oldFolderHeight = folderHeight();
 	auto next = _core->chats(_archiveMode, 0, kMaxChats);
+	const auto labeled = IsLabel(_filter)
+		? _core->labelChats(_labelId)
+		: QStringList();
 	if (!_archiveMode) {
 		std::erase_if(next, [&](const Bridge::Chat &chat) {
+			if (IsLabel(_filter)) {
+				return !labeled.contains(chat.id);
+			}
 			// WhatsApp keeps channels out of the chats: they have a tab.
 			if ((chat.kind == 3) != (_filter == Filter::Channels)) {
 				return true;
@@ -273,9 +279,10 @@ void List::setArchiveMode(bool archive) {
 	}
 }
 
-void List::setFilter(Filter filter) {
-	if (_filter != filter) {
+void List::setFilter(Filter filter, const QString &labelId) {
+	if (_filter != filter || _labelId != labelId) {
 		_filter = filter;
+		_labelId = labelId;
 		refresh();
 	}
 }

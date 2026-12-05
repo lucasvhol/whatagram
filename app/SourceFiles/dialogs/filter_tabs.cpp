@@ -16,6 +16,7 @@ FilterTabs::FilterTabs(QWidget *parent)
 }
 
 void FilterTabs::setCategories(CategoryOptions options) {
+	_options = options;
 	_tabs.clear();
 	auto left = st::dialogsFilterSkip;
 	auto list = std::vector<std::pair<Filter, QString>>{
@@ -31,6 +32,9 @@ void FilterTabs::setCategories(CategoryOptions options) {
 		list.push_back({ Filter::Groups, u"Groups"_q });
 	}
 	list.push_back({ Filter::Channels, u"Channels"_q });
+	for (auto i = 0; i != int(_labels.size()); ++i) {
+		list.push_back({ Filter(int(Filter::LabelFirst) + i), _labels[i].second });
+	}
 	if (options.status) {
 		list.push_back({ Filter::Status, u"Status"_q });
 	}
@@ -53,7 +57,33 @@ void FilterTabs::setCategories(CategoryOptions options) {
 }
 
 void FilterTabs::setStatusTab(bool shown) {
-	setCategories({ .status = shown });
+	auto options = _options;
+	options.status = shown;
+	setCategories(options);
+}
+
+void FilterTabs::setLabels(std::vector<std::pair<QString, QString>> labels) {
+	if (labels == _labels) {
+		return;
+	}
+	const auto activeId = labelId(_active);
+	_labels = std::move(labels);
+	if (IsLabel(_active)) {
+		// Keep the same label selected if it is still there.
+		const auto i = ranges::find(_labels, activeId, &std::pair<QString, QString>::first);
+		_active = (i != end(_labels))
+			? Filter(int(Filter::LabelFirst) + int(i - begin(_labels)))
+			: Filter::All;
+		if (_active == Filter::All) {
+			_changes.fire_copy(Filter::All);
+		}
+	}
+	setCategories(_options);
+}
+
+QString FilterTabs::labelId(Filter filter) const {
+	const auto index = int(filter) - int(Filter::LabelFirst);
+	return (IsLabel(filter) && index < int(_labels.size())) ? _labels[index].first : QString();
 }
 
 int FilterTabs::requiredWidth() const {

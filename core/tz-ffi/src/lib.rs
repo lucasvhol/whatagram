@@ -472,6 +472,9 @@ mod ffi {
         /// Communities' linked groups, one row each, fields joined by U+001F:
         /// community, community name, group, subject, flags, members, joined (0/1).
         fn communities(self: &Core) -> Result<Vec<String>>;
+        /// Labels from the phone: id, name, color, chat count (U+001F joined).
+        fn labels(self: &Core) -> Result<Vec<String>>;
+        fn label_chats(self: &Core, label: &str) -> Result<Vec<String>>;
         /// [community, name] of the community a group is linked to; empty if none.
         fn community_of(self: &Core, group: &str) -> Result<Vec<String>>;
         /// [settings, our role] of a group as last fetched; empty if unknown.
@@ -1528,6 +1531,16 @@ impl Core {
         self.with_reader(|r| Ok(r.communities()?.into_iter().map(|(c, name, g, subject, flags, members, joined)| {
             [c, name, g, subject, flags.to_string(), members.to_string(), u8::from(joined).to_string()].join("\u{1f}")
         }).collect()))
+    }
+
+    fn labels(&self) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.labels()?.into_iter()
+            .map(|(id, name, color, count)| [id, name, color.to_string(), count.to_string()].join("\u{1f}"))
+            .collect()))
+    }
+
+    fn label_chats(&self, label: &str) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.label_chats(label)?))
     }
 
     fn community_of(&self, group: &str) -> anyhow::Result<Vec<String>> {

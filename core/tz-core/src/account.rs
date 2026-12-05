@@ -3147,6 +3147,23 @@ impl Worker {
 
     /// Favorite stickers came in the first sync, before Telezap kept them:
     /// replay that sync collection once so they arrive again.
+    /// Labels set before this version were applied and dropped: read the
+    /// collection that holds them once more, one time.
+    fn replay_labels(&mut self) {
+        const KEY: &str = "labels_replayed";
+        if self.store.meta(KEY).ok().flatten().is_some() {
+            return;
+        }
+        let Some(client) = self.client.clone() else { return };
+        let _ = self.store.batch(|b| b.set_meta(KEY, "1"));
+        self.runtime.spawn(async move {
+            match client.resync_app_state_collection(whatsapp_rust::WAPatchName::Regular).await {
+                Ok(_) => log::info!("labels replayed"),
+                Err(e) => log::warn!("label replay failed: {e}"),
+            }
+        });
+    }
+
     fn replay_sticker_sync(&mut self) {
         const KEY: &str = FAVORITE_STICKERS_REPLAYED;
         if self.store.meta(KEY).ok().flatten().is_some() {
@@ -4977,6 +4994,7 @@ impl Worker {
                 self.pump_thumbs();
                 self.refresh_channels();
                 self.refresh_communities();
+                self.replay_labels();
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
                 self.announce_presence();
@@ -5311,6 +5329,20 @@ impl Worker {
             }
             E::CallLogHistory(history) => {
                 self.project_call_log((*history.record).clone(), history.call_creator_jid.clone(), history.from_me);
+            }
+            E::LabelEditUpdate(update) => {
+                // FOLD-01: labels are read from the phone, never written.
+                let a = &update.action;
+                let label = (!a.deleted.unwrap_or(false))
+                    .then(|| (a.name.clone().unwrap_or_default(), i64::from(a.color.unwrap_or(0)), i64::from(a.order_index.unwrap_or(0))));
+                self.store.batch(|b| b.set_label(&update.label_id, label.as_ref().map(|(n, c, o)| (n.as_str(), *c, *o))))?;
+                self.emit(Event::ChatsChanged);
+            }
+            E::LabelAssociationUpdate(update) => {
+                let chat = self.canonical(&update.chat_jid);
+                let on = update.action.labeled.unwrap_or(false);
+                self.store.batch(|b| b.set_chat_label(&update.label_id, &chat, on))?;
+                self.emit(Event::ChatsChanged);
             }
             E::IdentityChange(change) if !change.implicit => {
                 // ID-01: WhatsApp's "security code changed" note, only in a
