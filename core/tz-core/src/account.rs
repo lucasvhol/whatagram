@@ -2377,6 +2377,7 @@ impl Worker {
                 Input::Uploaded { chat, id, message } => {
                     self.uploading.remove(&id);
                     self.upload_tasks.remove(&id);
+                    log::debug!("media upload done");
                     if !self.store.is_unsent_media(&chat, &id).unwrap_or(false) {
                         continue;
                     }
@@ -4075,7 +4076,10 @@ impl Worker {
     }
 
     fn sync_groups(&mut self) {
-        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let Some(client) = self.client.clone().filter(|_| self.connected) else {
+            log::debug!("upload queued until connected");
+            return;
+        };
         if !self.group_refresh.begin(Instant::now()) { return; }
         self.refresh_requests += 1;
         let tx = self.tx.clone();
@@ -4887,6 +4891,12 @@ impl Worker {
         self.connected = false;
         self.connection_epoch = self.connection_epoch.wrapping_add(1);
         self.in_flight.clear();
+        // An upload's socket dies with the link (sleep, network change) and
+        // can hang forever; the outbox starts it again on reconnect.
+        for (_, task) in self.upload_tasks.drain() {
+            task.abort();
+        }
+        self.uploading.clear();
         self.offline_drained = false;
         self.app_state_failures.clear();
         self.report_sync();
@@ -8108,6 +8118,7 @@ impl Worker {
     }
 
     fn send_sticker(&mut self, chat: String, from_chat: String, from_id: String, reply_to: Option<String>) -> Result<()> {
+        log::debug!("sticker send: favorite={} connected={}", from_chat == FAVORITE_STICKERS, self.connected);
         let raw = if from_chat == FAVORITE_STICKERS {
             self.store.favorite_sticker(&from_id)?.ok_or_else(|| anyhow!("sticker not found"))?
         } else {
@@ -8235,7 +8246,12 @@ impl Worker {
                     data: encrypted.data_to_upload.into(),
                     progress: Arc::new(ProgressSink::new(tx.clone(), chat.clone(), id.clone())),
                 };
-                let up = client.upload_stream(source, info, kind).await.map_err(|e| anyhow!("{e:?}"))?;
+                // Generous: a minute plus 20 KB/s, so only a stalled upload trips it.
+                let limit = Duration::from_secs(60 + file_length / 20_000);
+                let up = tokio::time::timeout(limit, client.upload_stream(source, info, kind))
+                    .await
+                    .map_err(|_| anyhow!("the upload stalled"))?
+                    .map_err(|e| anyhow!("{e:?}"))?;
                 media::apply_upload(&mut message, &up)?;
                 Ok::<_, anyhow::Error>(message)
             }
