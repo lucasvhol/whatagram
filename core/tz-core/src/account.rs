@@ -601,7 +601,7 @@ enum Input {
     /// Throttled download progress for all consumers of `name`.
     DownloadProgress { name: String, done: i64, total: i64 },
     /// A media download finished (or failed).
-    Downloaded { name: String, error: Option<String> },
+    Downloaded { name: String, error: Option<DownloadError> },
     ThumbDownloaded { chat: String, id: String, name: String, error: Option<String> },
     /// An event produced off the worker thread, emitted in order.
     Emit(Event),
@@ -1333,14 +1333,59 @@ fn is_transient_download_error(err: &whatsapp_rust::download::ClientDownloadErro
     matches!(err, E::HostsUnreachable(_) | E::NoHosts | E::NoHostsAfterRefresh(_))
 }
 
+/// Why a download ended without the file (MEDIA-01: typed, not read
+/// back out of error text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailKind {
+    /// The phone no longer has the file: final until the user asks again.
+    Gone,
+    /// The phone did not answer (or could not re-upload yet): retried.
+    PhoneSilent,
+    Other,
+}
+
+#[derive(Debug)]
+struct MediaFailure(FailKind, &'static str);
+
+impl std::fmt::Display for MediaFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+
+impl std::error::Error for MediaFailure {}
+
+/// A finished download's failure: its kind and the text for the log.
+#[derive(Debug, Clone)]
+struct DownloadError {
+    kind: FailKind,
+    text: String,
+}
+
+impl DownloadError {
+    fn other(text: impl Into<String>) -> Self {
+        Self { kind: FailKind::Other, text: text.into() }
+    }
+
+    fn from_error(error: &anyhow::Error) -> Self {
+        let kind = error.chain()
+            .find_map(|cause| cause.downcast_ref::<MediaFailure>().map(|f| f.0))
+            .unwrap_or(FailKind::Other);
+        Self { kind, text: format!("{error:#}") }
+    }
+}
+
 /// What a phone re-upload answer means for this download.
 fn reupload_outcome(result: whatsapp_rust::features::MediaRetryResult) -> Result<String> {
     use whatsapp_rust::features::MediaRetryResult as R;
     match result {
         R::Success { direct_path } => Ok(direct_path),
         // The only answer that is final: matched as permanent by "no longer has".
-        R::NotFound => bail!("the phone no longer has this file (NotFound)"),
-        R::GeneralError | R::DecryptionError => bail!("the phone could not re-upload this file ({result:?}); try again later"),
+        R::NotFound => Err(MediaFailure(FailKind::Gone, "the phone no longer has this file (NotFound)").into()),
+        R::GeneralError | R::DecryptionError => Err(anyhow::Error::new(MediaFailure(
+            FailKind::PhoneSilent,
+            "the phone could not re-upload this file; try again later",
+        )).context(format!("{result:?}"))),
     }
 }
 
@@ -1682,10 +1727,11 @@ mod sticker_key_tests {
     fn only_transport_failures_are_retried_and_only_not_found_is_final() {
         use whatsapp_rust::features::MediaRetryResult as R;
         assert_eq!(reupload_outcome(R::Success { direct_path: "/p".into() }).unwrap(), "/p");
-        assert!(format!("{:#}", reupload_outcome(R::NotFound).unwrap_err()).contains("no longer has"));
+        assert_eq!(DownloadError::from_error(&reupload_outcome(R::NotFound).unwrap_err()).kind, FailKind::Gone);
         for soft in [R::GeneralError, R::DecryptionError] {
-            assert!(!format!("{:#}", reupload_outcome(soft).unwrap_err()).contains("no longer has"));
+            assert_eq!(DownloadError::from_error(&reupload_outcome(soft).unwrap_err()).kind, FailKind::PhoneSilent);
         }
+        assert_eq!(DownloadError::from_error(&anyhow!("network timeout")).kind, FailKind::Other);
         assert!(is_transient_download_error(&whatsapp_rust::download::ClientDownloadError::NoHosts));
     }
 }
@@ -1883,12 +1929,12 @@ mod text_preview_tests {
             });
         };
         seed(&mut worker, "obj1", "M1");
-        worker.handle_downloaded("obj1".into(), Some("network timeout".into()));
+        worker.handle_downloaded("obj1".into(), Some(DownloadError::other("network timeout")));
         seed(&mut worker, "obj2", "M2");
-        worker.handle_downloaded("obj2".into(), Some("phone no longer has media".into()));
+        worker.handle_downloaded("obj2".into(), Some(DownloadError { kind: FailKind::Gone, text: "phone no longer has media".into() }));
         worker.quiet_downloads.insert("PREFETCH".into());
         seed(&mut worker, "obj3", "PREFETCH");
-        worker.handle_downloaded("obj3".into(), Some("network timeout".into()));
+        worker.handle_downloaded("obj3".into(), Some(DownloadError::other("network timeout")));
 
         let events = sink.0.lock().unwrap();
         assert_eq!(events.len(), 10);
@@ -4273,7 +4319,7 @@ impl Worker {
         let (raw, meta, from_me, sender, expires_at) = match prepared {
             Ok(value) => value,
             Err(e) => {
-                self.report_download_failure(chat, id, &e.to_string());
+                self.report_download_failure(chat, id, &DownloadError::other(e.to_string()));
                 return Ok(());
             }
         };
@@ -4319,7 +4365,7 @@ impl Worker {
             return Ok(());
         }
         if self.client.is_none() || !self.connected {
-            self.report_download_failure(chat, id, "offline");
+            self.report_download_failure(chat, id, &DownloadError::other("offline"));
             return Ok(());
         }
         self.active_download_names.lock().unwrap().insert(meta.cache_name.clone());
@@ -4369,7 +4415,7 @@ impl Worker {
             );
             let Some(client) = self.client.clone().filter(|_| self.connected) else {
                 for (c, i) in item.consumers {
-                    self.report_download_failure(c, i, "offline");
+                    self.report_download_failure(c, i, &DownloadError::other("offline"));
                 }
                 self.active_download_names.lock().unwrap().remove(&item.cache_name);
                 continue;
@@ -4383,7 +4429,7 @@ impl Worker {
             ) else {
                 self.active_download_names.lock().unwrap().remove(&item.cache_name);
                 for (c, i) in item.consumers {
-                    self.report_download_failure(c, i, "invalid archived media reference");
+                    self.report_download_failure(c, i, &DownloadError::other("invalid archived media reference"));
                 }
                 continue;
             };
@@ -4431,7 +4477,10 @@ impl Worker {
                                     .media_reupload()
                                     .request(&request)
                                     .await
-                                    .map_err(|e| anyhow!("phone re-upload failed (keep your phone online and try again): {e:?}"))?;
+                                    .map_err(|e| anyhow::Error::new(MediaFailure(
+                                        FailKind::PhoneSilent,
+                                        "phone re-upload failed (keep your phone online and try again)",
+                                    )).context(format!("{e:?}")))?;
                                 let direct_path = reupload_outcome(retry)?;
                                 media::set_direct_path(&mut message, direct_path)?;
                                 if !audio {
@@ -4466,7 +4515,7 @@ impl Worker {
                 })
                 .await
                 .unwrap_or_else(|_| Err(anyhow!("download timed out (stalled connection)")));
-                let _ = tx.send(Input::Downloaded { name, error: result.err().map(|e| format!("{e:#}")) });
+                let _ = tx.send(Input::Downloaded { name, error: result.err().map(|e| DownloadError::from_error(&e)) });
             });
             self.active_downloads.insert(
                 task_name,
@@ -4481,11 +4530,11 @@ impl Worker {
         }
     }
 
-    fn handle_downloaded(&mut self, name: String, error: Option<String>) {
+    fn handle_downloaded(&mut self, name: String, error: Option<DownloadError>) {
         log::debug!(
             "media download done: ok={} {} (active={}, queued={})",
             error.is_none(),
-            error.as_deref().map(short_error).unwrap_or_default(),
+            error.as_ref().map(|e| short_error(&e.text)).unwrap_or_default(),
             self.active_downloads.len().saturating_sub(1),
             self.download_queue.len()
         );
@@ -4505,8 +4554,8 @@ impl Worker {
                         self.emit(Event::MessagesChanged { chat, ids: vec![msg_id] });
                     }
                     Some(e) => {
-                        log::debug!("background media download failed: {}", short_error(e));
-                        if e.contains("no longer has") {
+                        log::debug!("background media download failed: {}", short_error(&e.text));
+                        if e.kind == FailKind::Gone {
                             let _ = self.store.batch(|b| b.set_media_unavailable(&chat, &msg_id, true));
                         }
                         self.emit(Event::MediaProgress { chat, id: msg_id, done: -1, total: 0 });
@@ -4745,11 +4794,11 @@ impl Worker {
         Ok(())
     }
 
-    fn report_download_failure(&mut self, chat: String, id: String, error: &str) {
+    fn report_download_failure(&mut self, chat: String, id: String, error: &DownloadError) {
         let id = id.strip_suffix("#audio").map(str::to_owned).unwrap_or(id);
         if self.quiet_downloads.remove(&id) {
-            log::debug!("background media download failed: {}", short_error(error));
-            if error.contains("no longer has") {
+            log::debug!("background media download failed: {}", short_error(&error.text));
+            if error.kind == FailKind::Gone {
                 let _ = self.store.batch(|b| b.set_media_unavailable(&chat, &id, true));
             }
             // No toast, but the UI must know the request ended, or that
@@ -4757,9 +4806,9 @@ impl Worker {
             self.emit(Event::MediaProgress { chat, id, done: -1, total: 0 });
             return;
         }
-        log::warn!("media download failed: {}", short_error(error));
-        let permanent = error.contains("no longer has");
-        if !permanent && (error.contains("re-upload failed") || error.contains("could not re-upload")) {
+        log::warn!("media download failed: {}", short_error(&error.text));
+        let permanent = error.kind == FailKind::Gone;
+        if error.kind == FailKind::PhoneSilent {
             // The phone often ignores the request while WhatsApp sleeps
             // there: ask again later, a few times, without a click.
             const BACKOFF_SECS: [u64; 3] = [30, 120, 600];
