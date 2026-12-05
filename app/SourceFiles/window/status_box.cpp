@@ -1437,7 +1437,9 @@ void StatusViewer::load() {
 	updateTickTimer();
 	_image = QImage::fromData(item.media->thumbnail);
 	const auto generation = _generation;
-	if (!item.media->cached) {
+	// Downloaded in the background since the list was read: open it now.
+	auto device = item.media->cached ? nullptr : _core->openMediaStream(StatusChat(), item.id);
+	if (!item.media->cached && !device) {
 		_core->downloadMedia(StatusChat(), item.id);
 		// A request made while connecting (or offline for a moment) fails
 		// and nothing asks again: ask every few seconds while this status
@@ -1459,7 +1461,9 @@ void StatusViewer::load() {
 		});
 		return;
 	}
-	auto device = _core->openMediaStream(StatusChat(), item.id);
+	if (!device) {
+		device = _core->openMediaStream(StatusChat(), item.id);
+	}
 	if (!device) {
 		failed();
 		return;

@@ -1909,6 +1909,21 @@ void Core::refreshStatuses(bool reloadItems) {
 		if (reloadItems) {
 			snapshot.items = Convert((*_private->core)->active_statuses());
 		}
+		// Like Telegram's stories and WhatsApp's statuses: contacts' new
+		// photos and videos download in the background, so a status opens
+		// sharp instead of on its blurry thumbnail. On every refresh (the
+		// first one comes before the connection, when it can't download);
+		// the core skips what is downloaded or already downloading.
+		auto pending = QStringList();
+		for (const auto &item : snapshot.items) {
+			if (!item.fromMe && item.media && !item.media->cached
+				&& (item.kind == Kind::Image || item.kind == Kind::Video)) {
+				pending.push_back(item.id);
+			}
+		}
+		for (auto i = 0; i < pending.size(); i += 8) {
+			prefetchMedia(kStatusChat, pending.mid(i, 8));
+		}
 		auto muted = QSet<QString>();
 		for (const auto &jid : (*_private->core)->status_muted()) {
 			muted.insert(Q(jid));
