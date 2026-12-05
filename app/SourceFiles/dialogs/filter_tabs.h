@@ -15,6 +15,7 @@ enum class Filter {
 	Unread,
 	Personal,
 	Groups,
+	Channels, // followed channels (read-only), kept out of the chats
 	Status, // contacts' statuses instead of chats (can be hidden)
 };
 

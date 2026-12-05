@@ -525,6 +525,10 @@ pub struct AccountConfig {
 
 enum Input {
     DrainDurable,
+    /// Channels this account follows (CH-01, read-only).
+    ChannelsListed(Vec<whatsapp_rust::features::NewsletterMetadata>),
+    /// A page of one channel's posts, newest first or older than a cursor.
+    ChannelMessages { chat: String, messages: Vec<whatsapp_rust::features::NewsletterMessage> },
     /// A phone re-upload that went unanswered: ask again (backoff).
     RetryDownload { chat: String, id: String },
     HistoryReplayFinished,
@@ -964,6 +968,8 @@ struct Worker {
     thumbs_failed: HashSet<String>,
     /// Unanswered phone re-uploads per message, for the retry backoff.
     reupload_retries: HashMap<(String, String), usize>,
+    /// When each channel's newest posts were last fetched.
+    channel_refreshed: HashMap<String, Instant>,
     thumb_counts: (u32, u32),
     /// Last known presence per chat: (online, last seen). The server sends
     /// it once per subscription, so reopening a chat replays it from here.
@@ -2199,6 +2205,7 @@ impl Worker {
             thumbs_active: HashSet::new(),
             thumbs_failed: HashSet::new(),
             reupload_retries: HashMap::new(),
+            channel_refreshed: HashMap::new(),
             thumb_counts: (0, 0),
             connected: false,
             active: false,
@@ -2579,6 +2586,16 @@ impl Worker {
                         for (chat, id) in consumers {
                             self.emit(Event::MediaProgress { chat, id, done, total });
                         }
+                    }
+                }
+                Input::ChannelsListed(channels) => {
+                    if let Err(e) = self.project_channels(channels) {
+                        log::warn!("channels: {e:#}");
+                    }
+                }
+                Input::ChannelMessages { chat, messages } => {
+                    if let Err(e) = self.project_channel_messages(&chat, messages) {
+                        log::warn!("channel posts: {e:#}");
                     }
                 }
                 Input::RetryDownload { chat, id } => {
@@ -4515,6 +4532,121 @@ impl Worker {
         }
     }
 
+    /// CH-01: list followed channels, then fetch each one's newest posts.
+    fn refresh_channels(&mut self) {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            match client.newsletter().list_subscribed().await {
+                Ok(list) => {
+                    log::info!("channels: {} followed", list.len());
+                    let _ = tx.send(Input::ChannelsListed(list));
+                }
+                Err(e) => log::warn!("listing channels failed: {e:?}"),
+            }
+        });
+    }
+
+    fn fetch_channel_page(&mut self, chat: String, before: Option<u64>) {
+        const CHANNEL_PAGE: u32 = 30;
+        let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let Ok(jid) = chat.parse::<Jid>() else { return };
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            match client.newsletter().get_messages(jid, CHANNEL_PAGE, before).await {
+                Ok(messages) => {
+                    let _ = tx.send(Input::ChannelMessages { chat, messages });
+                }
+                Err(e) => log::warn!("channel posts failed: {e:?}"),
+            }
+        });
+    }
+
+    fn project_channels(&mut self, channels: Vec<whatsapp_rust::features::NewsletterMetadata>) -> Result<()> {
+        use whatsapp_rust::features::NewsletterState;
+        let mut fetch = Vec::new();
+        self.store.batch(|b| {
+            for c in &channels {
+                let chat = c.jid.to_string();
+                b.ensure_chat(&chat, chat_kind::NEWSLETTER)?;
+                if !c.name.trim().is_empty() {
+                    b.set_chat_name(&chat, c.name.trim())?;
+                }
+                if matches!(c.state, NewsletterState::Active) {
+                    fetch.push(chat);
+                }
+            }
+            Ok(())
+        })?;
+        self.emit(Event::ChatsChanged);
+        for chat in fetch {
+            self.channel_refreshed.insert(chat.clone(), Instant::now());
+            self.fetch_channel_page(chat, None);
+        }
+        Ok(())
+    }
+
+    fn project_channel_messages(
+        &mut self,
+        chat: &str,
+        messages: Vec<whatsapp_rust::features::NewsletterMessage>,
+    ) -> Result<()> {
+        use whatsapp_rust::wacore::types::message::EditAttribute;
+        use whatsapp_rust::waproto::buffa::Message as _;
+        let mut changed = Vec::new();
+        let mut newest_new: Option<(String, i64)> = None;
+        let latest_known = self.store.newest_message(chat)?.map(|(_, _, _, ts)| ts).unwrap_or(0);
+        self.store.batch(|b| {
+            b.ensure_chat(chat, chat_kind::NEWSLETTER)?;
+            for m in &messages {
+                // Channel posts are keyed by the server id: stable, and
+                // the cursor for older pages.
+                let id = m.server_id.to_string();
+                let ts = m.original_timestamp.unwrap_or(m.timestamp) as i64;
+                if matches!(m.edit, EditAttribute::AdminRevoke) {
+                    if b.revoke_message(chat, &id, chat, true)? {
+                        changed.push(id);
+                    }
+                    continue;
+                }
+                let Some(message) = &m.message else { continue };
+                let (kind, text) = match content::classify(message) {
+                    Classified::Show { kind, text } => (kind, text),
+                    _ => continue,
+                };
+                let raw = message.encode_to_vec();
+                let (seq, inserted) = b.upsert_message(&NewMessage {
+                    chat,
+                    id: &id,
+                    sender: chat,
+                    from_me: m.is_sender,
+                    ts,
+                    kind,
+                    text: text.as_deref(),
+                    status: if m.is_sender { status::SENT } else { status::NONE },
+                    raw: Some(&raw),
+                    ..Default::default()
+                })?;
+                if !inserted && matches!(m.edit, EditAttribute::AdminEdit) && let Some(text) = &text {
+                    b.edit_message(chat, &id, chat, text, m.timestamp as i64)?;
+                }
+                if inserted && !m.is_sender && ts > latest_known && latest_known > 0 {
+                    b.register_unread(chat, &id, ts, seq)?;
+                    if newest_new.as_ref().is_none_or(|(_, t)| ts > *t) {
+                        newest_new = Some((id.clone(), ts));
+                    }
+                }
+                changed.push(id);
+            }
+            Ok(())
+        })?;
+        if !changed.is_empty() {
+            self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: changed });
+            self.emit(Event::ChatsChanged);
+        }
+        Ok(())
+    }
+
     fn report_download_failure(&mut self, chat: String, id: String, error: &str) {
         let id = id.strip_suffix("#audio").map(str::to_owned).unwrap_or(id);
         if self.quiet_downloads.remove(&id) {
@@ -4696,6 +4828,7 @@ impl Worker {
                 self.emit(Event::Link(LinkState::Connected));
                 self.report_sync();
                 self.pump_thumbs();
+                self.refresh_channels();
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
                 self.announce_presence();
@@ -6128,6 +6261,14 @@ impl Worker {
             }
             Command::MarkRead { chat } => {
                 let chat = self.canonical_str(&chat);
+                if chat.ends_with("@newsletter") {
+                    // Opening a channel shows what it posted since.
+                    let fresh = self.channel_refreshed.get(&chat).is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+                    if !fresh {
+                        self.channel_refreshed.insert(chat.clone(), Instant::now());
+                        self.fetch_channel_page(chat.clone(), None);
+                    }
+                }
                 let newest = self.store.newest_message(&chat)?;
                 let action = match self.read_policy(&chat)? {
                     ReadPolicy::Local => None,
@@ -6160,6 +6301,10 @@ impl Worker {
                         log::debug!("chatstate failed: {e}");
                     }
                 });
+            }
+            Command::LoadOlder { chat } if chat.ends_with("@newsletter") => {
+                let before = self.store.oldest_message(&chat)?.and_then(|(id, _, _)| id.parse::<u64>().ok());
+                self.fetch_channel_page(chat, before);
             }
             Command::LoadOlder { chat } => {
                 let Some(client) = self.client.clone().filter(|_| self.connected) else {
@@ -7122,6 +7267,9 @@ impl Worker {
     }
 
     fn read_policy(&self, chat: &str) -> Result<ReadPolicy> {
+        if chat.ends_with("@newsletter") {
+            return Ok(ReadPolicy::Local); // channels: read state stays here
+        }
         let receipts = self.store.meta("read_receipts")?;
         if chat.ends_with("@g.us") && local_group_reads(
             self.store.meta("private_group_reads")?.as_deref() == Some("1"),

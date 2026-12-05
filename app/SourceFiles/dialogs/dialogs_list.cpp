@@ -121,13 +121,19 @@ void List::refresh() {
 	_shownMode = { _archiveMode, _filter };
 	const auto oldFolderHeight = folderHeight();
 	auto next = _core->chats(_archiveMode, 0, kMaxChats);
-	if (!_archiveMode && _filter != Filter::All) {
+	if (!_archiveMode) {
 		std::erase_if(next, [&](const Bridge::Chat &chat) {
+			// WhatsApp keeps channels out of the chats: they have a tab.
+			if ((chat.kind == 3) != (_filter == Filter::Channels)) {
+				return true;
+			}
 			switch (_filter) {
 			case Filter::Unread: return !(chat.unread > 0 || chat.markedUnread || chat.id == _active);
 			case Filter::Personal: return chat.kind != 0;
 			case Filter::Groups: return chat.kind != 1;
-			case Filter::All: break;
+			case Filter::Channels:
+			case Filter::All:
+			case Filter::Status: break;
 			}
 			return false;
 		});

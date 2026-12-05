@@ -2931,7 +2931,10 @@ void Widget::restoreCompose() {
 void Widget::updateRestriction() {
 	auto text = QString();
 	auto clickable = false;
-	if (!_chat.isEmpty() && !_group && _core->isBlocked(_chat)) {
+	if (_chat.endsWith(u"@newsletter"_q)) {
+		// Channels are read-only here (CH-01): posting stays on the phone.
+		text = u"Channels are read-only in Whatagram."_q;
+	} else if (!_chat.isEmpty() && !_group && _core->isBlocked(_chat)) {
 		text = u"UNBLOCK"_q;
 		clickable = true;
 	} else if (!_chat.isEmpty() && _group) {

@@ -30,6 +30,7 @@ void FilterTabs::setCategories(CategoryOptions options) {
 	if (options.groups) {
 		list.push_back({ Filter::Groups, u"Groups"_q });
 	}
+	list.push_back({ Filter::Channels, u"Channels"_q });
 	if (options.status) {
 		list.push_back({ Filter::Status, u"Status"_q });
 	}
