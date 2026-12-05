@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QtCore/QRegularExpression>
+#include "ui/fade.h"
 #include <QtCore/QScopedValueRollback>
 #include <QtWidgets/QTextEdit>
 #include <QtGui/QSyntaxHighlighter>
@@ -1738,7 +1739,8 @@ void Widget::mouseMoveEvent(QMouseEvent *e) {
 	if (_headerOver != over) {
 		_headerOver = over;
 		const auto from = _headerHoverAnimation.value(over ? 0. : 1.);
-		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, over ? 1. : 0., 120, anim::easeOutCirc);
+		const auto duration = Ui::Telezap::TelegramAnimationProfile() ? 1 : 120;
+		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, over ? 1. : 0., duration, anim::easeOutCirc);
 	}
 }
 
@@ -1746,7 +1748,8 @@ void Widget::leaveEventHook(QEvent *e) {
 	if (_headerOver) {
 		_headerOver = false;
 		const auto from = _headerHoverAnimation.value(1.);
-		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, 0., 120, anim::easeOutCirc);
+		const auto duration = Ui::Telezap::TelegramAnimationProfile() ? 1 : 120;
+		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, 0., duration, anim::easeOutCirc);
 	}
 }
 
@@ -2516,7 +2519,7 @@ void Widget::syncPreviewBar(bool animate) {
 	if (_previewBarShown != shown) {
 		const auto from = previewBarHeight();
 		_previewBarShown = shown;
-		if (animate && isVisible()) {
+		if (animate && isVisible() && !Ui::Telezap::TelegramAnimationProfile()) {
 			_previewBarAnimation.start([=] {
 				updateControlsGeometry();
 				update();
@@ -2646,7 +2649,8 @@ void Widget::setBar(bool edit, const QString &id, const QString &title, const QS
 	if (_replyBarShown != shown) {
 		const auto from = replyBarHeight();
 		_replyBarShown = shown;
-		if (isVisible()) {
+		// Telegram profile: tdesktop shows the reply bar at once.
+		if (isVisible() && !Ui::Telezap::TelegramAnimationProfile()) {
 			_replyBarAnimation.start([=] {
 				updateControlsGeometry();
 				update();

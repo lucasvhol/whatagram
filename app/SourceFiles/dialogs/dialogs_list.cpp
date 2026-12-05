@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dialogs/dialogs_list.h"
+#include "ui/fade.h"
 #include "window/status_box.h"
 
 #include "ui/helpers.h"
@@ -159,7 +160,8 @@ void List::refresh() {
 	// Capture the displayed positions so a refresh can interrupt a reorder.
 	auto was = std::map<QString, int>();
 	const auto firstChat = hasFolderRow() ? 1 : 0;
-	if (sameView && !anim::Disabled()) {
+	// Telegram profile: rows take their new place at once, as in tdesktop.
+	if (sameView && !anim::Disabled() && !Ui::Telezap::TelegramAnimationProfile()) {
 		for (auto i = 0; i != int(_chats.size()); ++i) {
 			const auto top = oldFolderHeight + i * st::dialogsRowHeight;
 			was.emplace(_chats[i].id, top + rowOffset(i + firstChat));

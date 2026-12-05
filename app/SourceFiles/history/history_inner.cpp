@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/history_inner.h"
+#include "ui/fade.h"
 #include "window/link_preview.h"
 #include "window/settings_box.h"
 #include <QtWidgets/QToolTip>
@@ -151,7 +152,7 @@ Inner::Inner(QWidget *parent, bool group)
 			return;
 		}
 		_hoverRowId = _pendingHoverId;
-		_hoverPillAnim.start([=] { update(); }, 0., 1., 140, anim::easeOutCirc);
+		_hoverPillAnim.start([=] { update(); }, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 140, anim::easeOutCirc);
 	});
 }
 
@@ -3348,7 +3349,7 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 	} else if (pressed.hoverAction == 1) {
 		_pillPopId = item.message.id;
 		_pillPopEmoji = u"\u2764\uFE0F"_q;
-		_pillPopAnim.start([=] { update(); }, 0., 1., 180, anim::easeOutCirc);
+		_pillPopAnim.start([=] { update(); }, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
 		_reactRequests.fire_copy(item.message.id);
 	} else if (pressed.sound) {
 		_soundClicks.fire_copy(item.message.id);
@@ -3373,7 +3374,7 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		const auto &pill = item.pills[pressed.pill];
 		_pillPopId = item.message.id;
 		_pillPopEmoji = pill.emojiText;
-		_pillPopAnim.start([=] { update(); }, 0., 1., 180, anim::easeOutCirc);
+		_pillPopAnim.start([=] { update(); }, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
 		const auto &target = pill.member >= 0 ? _items[pill.member] : item;
 		_reactionClicks.fire({ target.message.id, pill.emojiText, pill.mine });
 	} else if (pressed.quote) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/notifications.h"
+#include "ui/fade.h"
 #include "window/settings_box.h"
 
 #include "ui/helpers.h"
@@ -182,7 +183,8 @@ void NotificationPopup::moveToSlot(QPoint bottomRight) {
 		_targetPos = target;
 		const auto corner = NotifyCorner();
 		const auto left = (corner == 1 || corner == 3);
-		_slideX = left ? -kSlideOffset : kSlideOffset;
+		// Telegram profile: tdesktop fades notifications in place.
+		_slideX = Ui::Telezap::TelegramAnimationProfile() ? 0. : (left ? -kSlideOffset : kSlideOffset);
 		if (anim::Disabled()) {
 			_slideX = 0.;
 			move(_targetPos);

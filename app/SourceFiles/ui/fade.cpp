@@ -5,6 +5,8 @@
 
 #include <QtCore/QEvent>
 #include <QtCore/QPointer>
+#include <QtGui/QPainter>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QGraphicsOpacityEffect>
 #include <QtWidgets/QWidget>
 
@@ -15,6 +17,67 @@ constexpr auto kShowDuration = crl::time(180);
 constexpr auto kHideDuration = crl::time(140);
 constexpr auto kClosingProperty = "telezapClosing";
 constexpr auto kBoundProperty = "telezapGeometryBound";
+// tdesktop st::boxDuration.
+constexpr auto kTelegramLayerDuration = crl::time(200);
+
+bool TelegramProfile = false;
+
+// Telegram profile: tdesktop's LayerStackWidget fades a cached image of the
+// box, never the live widget. Shown: the box waits hidden under its image
+// and appears (focus back) when the fade ends. Hidden: the box is gone at
+// once, only its image fades out. A sibling over the layer, input passes.
+class SnapshotFader final : public QWidget {
+public:
+	SnapshotFader(not_null<QWidget*> layer, bool show)
+	: QWidget(layer->parentWidget())
+	, _layer(layer.get())
+	, _show(show)
+	, _image(layer->grab()) {
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+		setGeometry(layer->geometry());
+		if (show) {
+			const auto focus = QApplication::focusWidget();
+			if (focus && layer->isAncestorOf(focus)) {
+				_focus = focus;
+			}
+			layer->hide();
+		}
+		QWidget::show();
+		raise();
+		_animation.start([=] {
+			update();
+			if (!_animation.animating()) {
+				finish();
+			}
+		}, show ? 0. : 1., show ? 1. : 0., kTelegramLayerDuration, show ? anim::easeOutCirc : anim::linear);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		p.setOpacity(_animation.value(_show ? 1. : 0.));
+		p.drawPixmap(0, 0, _image);
+	}
+
+private:
+	void finish() {
+		if (_show && _layer && !_layer->property(kClosingProperty).toBool()) {
+			_layer->show();
+			_layer->raise();
+			if (_focus) {
+				_focus->setFocus();
+			}
+		}
+		hide();
+		deleteLater();
+	}
+
+	QPointer<QWidget> _layer;
+	QPointer<QWidget> _focus;
+	const bool _show = true;
+	const QPixmap _image;
+	Ui::Animations::Simple _animation;
+};
 
 class ParentGeometryFollower final : public QObject {
 public:
@@ -128,9 +191,21 @@ void RaiseBoundOverlays(not_null<QWidget*> parent) {
 	}
 }
 
+void SetTelegramAnimationProfile(bool telegram) {
+	TelegramProfile = telegram;
+}
+
+bool TelegramAnimationProfile() {
+	return TelegramProfile;
+}
+
 void FadeInLayer(not_null<QWidget*> layer) {
 	BindOverlayGeometry(layer);
 	if (anim::Disabled()) {
+		return;
+	}
+	if (TelegramProfile && layer->parentWidget()) {
+		new SnapshotFader(layer, true);
 		return;
 	}
 	new Fader(layer, true, 0.);
@@ -144,6 +219,14 @@ void FadeOutLayer(not_null<QWidget*> layer) {
 	layer->setAttribute(Qt::WA_TransparentForMouseEvents);
 	layer->clearFocus();
 	if (anim::Disabled()) {
+		layer->hide();
+		layer->deleteLater();
+		return;
+	}
+	if (TelegramProfile && layer->parentWidget()) {
+		if (layer->isVisible()) {
+			new SnapshotFader(layer, false);
+		}
 		layer->hide();
 		layer->deleteLater();
 		return;

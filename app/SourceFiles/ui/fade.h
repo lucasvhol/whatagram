@@ -18,6 +18,15 @@ void BindOverlayGeometry(not_null<QWidget*> layer);
 // settings, the main menu, boxes) back on top, in their own order.
 void RaiseBoundOverlays(not_null<QWidget*> parent);
 
+// The animation profile (Settings > Advanced > Animation style), fixed for
+// the process (a change applies after a restart):
+// - Whatagram: Whatagram's own transitions.
+// - Telegram: Telegram Desktop's behavior wherever Whatagram diverged —
+//   cached-snapshot layer fades (tdesktop LayerStackWidget, 200 ms), and
+//   immediate state changes where tdesktop has no animation.
+void SetTelegramAnimationProfile(bool telegram);
+[[nodiscard]] bool TelegramAnimationProfile();
+
 // Call right after showing a box (an overlay over the main window).
 void FadeInLayer(not_null<QWidget*> layer);
 

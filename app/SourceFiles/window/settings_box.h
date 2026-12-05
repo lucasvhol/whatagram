@@ -155,6 +155,9 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool CategoryBarShown();
 // Calls: suppress the echo of the other side coming back through the mic.
 [[nodiscard]] bool CallEchoSuppression();
+// Animation style: Telegram Desktop's behavior instead of Whatagram's own
+// transitions (read at startup; a change applies after a restart).
+[[nodiscard]] bool TelegramAnimationStyle();
 [[nodiscard]] bool CategoryFavoritesShown();
 [[nodiscard]] bool CategoryChannelsShown();
 [[nodiscard]] bool CategoryLabelsShown();

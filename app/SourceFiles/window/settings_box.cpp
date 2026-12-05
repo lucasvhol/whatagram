@@ -318,6 +318,7 @@ bool ModernLook() { return Flag(u"appearance/modern"_q, false); }
 bool NativeWindowFrame() { return Flag(u"advanced/native_window_frame"_q, false); }
 bool CategoryBarShown() { return Flag(u"dialogs/category_bar"_q, true); }
 bool CallEchoSuppression() { return Flag(u"calls/echo_suppression"_q, true); }
+bool TelegramAnimationStyle() { return Flag(u"advanced/telegram_animations"_q, false); }
 bool CategoryUnreadShown() { return Flag(u"dialogs/category_unread"_q, true); }
 bool CategoryPersonalShown() { return Flag(u"dialogs/category_personal"_q, true); }
 bool CategoryGroupsShown() { return Flag(u"dialogs/category_groups"_q, true); }
@@ -2669,8 +2670,23 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				trayTile(TrayIconStyle::WhitePlane),
 				trayTile(TrayIconStyle::Monochrome),
 			});
-			raw->addDescription(u"The icon in the notification area; the unread count still shows on it."_q);
+			raw->addDescription(u"The icon in the notification area; a small dot on it means unread messages."_q);
 		}
+		raw->addDivider();
+		raw->addHeader(u"Animation style"_q);
+		const auto chooseStyle = [=](bool telegram) {
+			if (TelegramAnimationStyle() == telegram) {
+				return;
+			}
+			SetBool(u"advanced/telegram_animations"_q, telegram);
+			update();
+			Ui::CreateChild<ConfirmBox>(window(), u"Animation style"_q,
+				u"The new animation style applies after Whatagram restarts. Restart now?"_q,
+				u"Restart"_q, crl::guard(this, [=] { restart(); }));
+		};
+		raw->addRadio(u"Whatagram"_q, [] { return !TelegramAnimationStyle(); }, [=] { chooseStyle(false); });
+		raw->addRadio(u"Telegram (vanilla)"_q, [] { return TelegramAnimationStyle(); }, [=] { chooseStyle(true); });
+		raw->addDescription(u"Telegram: windows and boxes fade like in Telegram Desktop (a cached image, never the live window), and what Telegram does at once happens at once here: reply bars, chat list reordering, hover effects, notification popups. Applies after a restart."_q);
 		raw->addDivider();
 		raw->addHeader(u"Window appearance"_q);
 		raw->addRadio(u"Integrated title bar"_q, [] { return !NativeWindowFrame(); }, [=] {

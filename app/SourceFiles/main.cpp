@@ -15,6 +15,7 @@
 #include "window/settings_box.h"
 #include "window/tray.h"
 #include "window/seasonal.h"
+#include "ui/fade.h"
 #include "ui/effects/animation_value.h"
 #include "window/theme.h"
 #include "ui/effects/animations.h"
@@ -205,6 +206,8 @@ int main(int argc, char *argv[]) {
 		style::StartManager(scale ? scale : style::kScaleDefault);
 	}
 	Window::Theme::ApplySaved();
+	// Fixed for the process: a change in Settings asks for a restart.
+	Ui::Telezap::SetTelegramAnimationProfile(Window::TelegramAnimationStyle());
 	Ui::Telezap::InitEmoji(uiIntegration.emojiCacheFolder());
 	Ui::Animations::Manager animations;
 	const auto updateMotionPreference = [] { anim::SetDisabled(!Window::AnimationsEnabled()); };

@@ -106,11 +106,11 @@ void SetTrayIconStyle(TrayIconStyle style) {
 
 QString TrayIconStyleName(TrayIconStyle style) {
 	switch (style) {
-	case TrayIconStyle::Default: return u"App icon"_q;
-	case TrayIconStyle::GradientBadge: return u"Gradient badge"_q;
+	case TrayIconStyle::Default: return u"Default"_q;
+	case TrayIconStyle::GradientBadge: return u"Badge"_q;
 	case TrayIconStyle::GradientPlane: return u"Gradient"_q;
 	case TrayIconStyle::WhitePlane: return u"White"_q;
-	case TrayIconStyle::Monochrome: return u"Monochrome"_q;
+	case TrayIconStyle::Monochrome: return u"Mono"_q;
 	}
 	return QString();
 }
