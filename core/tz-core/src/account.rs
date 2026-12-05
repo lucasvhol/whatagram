@@ -4201,6 +4201,12 @@ impl Worker {
                 self.emit(Event::ChatsChanged);
                 self.emit(Event::OpenChat { chat });
             }
+            GroupOutcome::Joined if chat.ends_with("@newsletter") => {
+                self.store.batch(|b| b.ensure_chat(&chat, chat_kind::NEWSLETTER))?;
+                self.refresh_channels(); // name, then its newest posts
+                self.emit(Event::ChatsChanged);
+                self.emit(Event::OpenChat { chat });
+            }
             GroupOutcome::Joined => {
                 self.store.batch(|b| b.ensure_chat(&chat, chat_kind::GROUP))?;
                 self.emit(Event::ChatsChanged);
@@ -8373,6 +8379,22 @@ async fn run_group_op(
                     (joined.group_jid().to_non_ad_string(), outcome)
                 }
                 Err(e) => fail(chat, "join the group", e.to_string()),
+            }
+        }
+        GroupOp::Join(link) if link.contains("whatsapp.com/channel/") => {
+            // CH-02: follow a channel from its link (whatsapp.com/channel/CODE).
+            let code = link.split("/channel/").nth(1).unwrap_or_default()
+                .split(['/', '?', '#']).next().unwrap_or_default().trim().to_owned();
+            if code.is_empty() {
+                return fail(chat, "follow the channel", "this is not a channel link".into());
+            }
+            let newsletter = client.newsletter();
+            match newsletter.get_metadata_by_invite(&code).await {
+                Ok(meta) => match newsletter.join(&meta.jid).await {
+                    Ok(_) => (meta.jid.to_string(), GroupOutcome::Joined),
+                    Err(e) => fail(chat, "follow the channel", format!("{e:?}")),
+                },
+                Err(e) => fail(chat, "find the channel", format!("{e:?}")),
             }
         }
         GroupOp::Join(link) => match groups.join_with_invite_code(&link).await {

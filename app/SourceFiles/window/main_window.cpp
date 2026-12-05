@@ -598,6 +598,20 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	// chat.whatsapp.com links in messages: offer to join.
 	Core::SetUrlHandler([=](const QString &url) {
 		const auto parsed = QUrl(url);
+		const auto host = parsed.host().toLower();
+		if ((host == u"whatsapp.com"_q || host == u"www.whatsapp.com"_q)
+			&& parsed.path().startsWith(u"/channel/"_q)
+			&& parsed.path().size() > 9) {
+			// CH-02: a channel link in a message offers to follow it.
+			Ui::CreateChild<ConfirmBox>(
+				this,
+				u"Follow Channel"_q,
+				u"Follow this channel? Its posts appear under Channels (read-only)."_q,
+				u"Follow"_q,
+				[=] { _core->joinGroup(url); },
+				false);
+			return true;
+		}
 		if (parsed.host().compare(u"chat.whatsapp.com"_q, Qt::CaseInsensitive) != 0
 			|| parsed.path().size() < 2) {
 			return false;
@@ -1562,7 +1576,7 @@ void MainWindow::showMainMenu() {
 	add(QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
 	add(u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
 	add(u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
-	add(u"join"_q, { u"Join Group"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
+	add(u"join"_q, { u"Join Group or Channel"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
 	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { showStatus(); }, true });
 	add(u"communities"_q, { u"Communities"_q, &st::menuIconGroups, [=] { showCommunities(); } });
 	add(u"starred"_q, { u"Favorites"_q, &st::menuIconStar, [=] {
@@ -1885,8 +1899,8 @@ void MainWindow::showBlocked() {
 void MainWindow::showJoinGroup(const QString &link) {
 	Ui::CreateChild<InputBox>(
 		this,
-		u"Join Group"_q,
-		u"Invite link (chat.whatsapp.com/\u2026)"_q,
+		u"Join Group or Channel"_q,
+		u"Group or channel link (chat.whatsapp.com/\u2026 or whatsapp.com/channel/\u2026)"_q,
 		link,
 		u"Join"_q,
 		[=](QString text) { _core->joinGroup(text); });
