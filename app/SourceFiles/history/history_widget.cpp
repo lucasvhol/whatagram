@@ -2532,7 +2532,7 @@ void Widget::checkLinkPreview() {
 	const auto action = _previewController.evaluateText(
 		_field->getLastText(),
 		!_editing.isEmpty(),
-		Window::LinkPreviewsEnabled());
+		(Window::LinkPreviewsEnabled() && !_core->phoneDisabledLinkPreviews()));
 	if (action == ComposerPreviewController::UpdateAction::None) {
 		return;
 	}
@@ -2557,7 +2557,7 @@ void Widget::checkLinkPreview() {
 }
 
 void Widget::enqueueMissingPreviews() {
-	if (!_inner || !Window::LinkPreviewsEnabled()) {
+	if (!_inner || !(Window::LinkPreviewsEnabled() && !_core->phoneDisabledLinkPreviews())) {
 		return;
 	}
 	for (const auto &url : _inner->missingPreviewUrls()) {
@@ -2569,7 +2569,7 @@ void Widget::enqueueMissingPreviews() {
 }
 
 void Widget::pumpHydration() {
-	if (!_hydratingUrl.isEmpty() || _hydrateQueue.isEmpty() || !_inner || !Window::LinkPreviewsEnabled()) {
+	if (!_hydratingUrl.isEmpty() || _hydrateQueue.isEmpty() || !_inner || !(Window::LinkPreviewsEnabled() && !_core->phoneDisabledLinkPreviews())) {
 		return;
 	}
 	const auto url = _hydrateQueue.takeFirst();

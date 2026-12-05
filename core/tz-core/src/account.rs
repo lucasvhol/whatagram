@@ -3150,7 +3150,7 @@ impl Worker {
     /// Labels set before this version were applied and dropped: read the
     /// collection that holds them once more, one time.
     fn replay_labels(&mut self) {
-        const KEY: &str = "labels_replayed";
+        const KEY: &str = "regular_replayed_v37"; // labels (v36) and chat locks (v37)
         if self.store.meta(KEY).ok().flatten().is_some() {
             return;
         }
@@ -5330,6 +5330,22 @@ impl Worker {
             E::CallLogHistory(history) => {
                 self.project_call_log((*history.record).clone(), history.call_creator_jid.clone(), history.from_me);
             }
+            E::LockChatUpdate(update) => {
+                // PRIV-02: a chat locked on the phone is not shown here at
+                // all (list, search, notifications), fail closed.
+                let chat = self.canonical(&update.jid);
+                let locked = update.action.locked.unwrap_or(false);
+                self.store.batch(|b| {
+                    b.ensure_chat(&chat, chat_kind_of(&update.jid))?;
+                    b.set_chat_locked(&chat, locked)
+                })?;
+                self.emit(Event::ChatsChanged);
+            }
+            E::DisableLinkPreviewsUpdate(update) => {
+                let value = if update.previews_disabled { "1" } else { "0" };
+                self.store.batch(|b| b.set_meta("link_previews_disabled", value))?;
+                self.emit(Event::ChatsChanged);
+            }
             E::LabelEditUpdate(update) => {
                 // FOLD-01: labels are read from the phone, never written.
                 let a = &update.action;
@@ -5887,7 +5903,7 @@ impl Worker {
                 }
             }
             // Not for a backlog delivered after a long time offline.
-            if notify && now_secs() - ts < NOTIFY_MAX_AGE_SECS && !self.chat_muted(&chat) {
+            if notify && now_secs() - ts < NOTIFY_MAX_AGE_SECS && !self.chat_muted(&chat) && !self.store.chat_locked(&chat) {
                 self.emit(Event::Incoming { chat: chat.clone(), id: id.clone() });
             }
             if let Some(id) = changed_id {

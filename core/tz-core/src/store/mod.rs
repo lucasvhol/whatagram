@@ -181,7 +181,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 36;
+const SCHEMA_VERSION: i64 = 37;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -878,6 +878,12 @@ fn communities_rows(conn: &rusqlite::Connection) -> Result<Vec<(String, String, 
 
 
 impl Store {
+    pub fn chat_locked(&self, id: &str) -> bool {
+        self.conn.prepare_cached("SELECT 1 FROM chats WHERE id = ?1 AND locked = 1")
+            .and_then(|mut s| s.exists([id]))
+            .unwrap_or(false)
+    }
+
     pub fn chat_exists(&self, id: &str) -> Result<bool> {
         Ok(self.conn.prepare_cached("SELECT 1 FROM chats WHERE id = ?1")?.exists([id])?)
     }
@@ -1239,6 +1245,10 @@ impl Store {
                 // get another try.
                 conn.execute_batch("DELETE FROM unavailable_stickers;
                                     DELETE FROM meta WHERE key = 'favorite_stickers_replayed';")?;
+            }
+            // v37 (PRIV-02): chats locked on the phone stay out of sight here.
+            if !conn.prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'locked'")?.exists([])? {
+                conn.execute_batch("ALTER TABLE chats ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;")?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Operations whose target never arrived (e.g. receipts for
@@ -1827,6 +1837,11 @@ impl Batch<'_> {
                 self.tx.prepare_cached("DELETE FROM chat_labels WHERE label = ?1")?.execute([id])?;
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn set_chat_locked(&self, chat: &str, locked: bool) -> Result<()> {
+        self.tx.prepare_cached("UPDATE chats SET locked = ?2 WHERE id = ?1")?.execute(params![chat, locked])?;
         Ok(())
     }
 
@@ -3893,6 +3908,10 @@ impl Reader {
         communities_rows(&self.conn)
     }
 
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
     /// Labels in the phone's order: (id, name, color, chats labeled).
     pub fn labels(&self) -> Result<Vec<(String, String, i64, i64)>> {
         let mut stmt = self.conn.prepare_cached(
@@ -4012,7 +4031,7 @@ impl Reader {
     /// The archive folder row: (archived chats, of them with unread messages).
     pub fn archive_summary(&self) -> Result<(i64, i64)> {
         Ok(self.conn.query_row(
-            "SELECT count(*), coalesce(sum(unread > 0), 0) FROM chats WHERE archived = 1",
+            "SELECT count(*), coalesce(sum(unread > 0), 0) FROM chats WHERE archived = 1 AND locked = 0",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
@@ -4039,7 +4058,7 @@ impl Reader {
                 SELECT seq FROM messages WHERE chat = ch.id AND (expires_at IS NULL OR expires_at > unixepoch())
                 ORDER BY ts DESC, seq DESC LIMIT 1)
              LEFT JOIN contacts mc ON mc.jid = m.sender
-             WHERE ch.archived = ?1 AND ch.kind != 4 AND ch.id != 'status@broadcast'
+             WHERE ch.archived = ?1 AND ch.kind != 4 AND ch.id != 'status@broadcast' AND ch.locked = 0
              -- A fresh draft lifts its chat, as in Telegram.
              ORDER BY ch.pinned DESC, coalesce(lp.ts, 0) DESC, max(ch.last_ts, coalesce(d.updated, 0)) DESC LIMIT ?3 OFFSET ?2",
         )?;
@@ -4342,6 +4361,7 @@ impl Reader {
              LEFT JOIN chats ch ON ch.id = m.chat
              LEFT JOIN contacts cc ON cc.jid = m.chat
              WHERE messages_fts MATCH ?1 AND m.revoked = 0 AND (?3 = '' OR m.chat = ?3)
+               AND NOT EXISTS (SELECT 1 FROM chats lc WHERE lc.id = m.chat AND lc.locked = 1)
                     AND m.chat != 'status@broadcast' AND m.kind != 12
                     AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?2",
@@ -5174,6 +5194,24 @@ mod tests {
         store.batch(|b| b.set_blocked("a", false)).unwrap();
         let reader = Reader::open(&path, &key(32)).unwrap();
         assert_eq!(reader.blocklist().unwrap(), vec!["b".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn locked_chats_stay_out_of_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("l.db");
+        let mut store = Store::open(&path, &key(37)).unwrap();
+        store.batch(|b| {
+            b.ensure_chat("a@s.whatsapp.net", 0)?;
+            b.ensure_chat("b@s.whatsapp.net", 0)?;
+            b.set_chat_locked("b@s.whatsapp.net", true)
+        }).unwrap();
+        let reader = Reader::open(&path, &key(37)).unwrap();
+        let ids: Vec<String> = reader.chat_list(false, 0, 10).unwrap().into_iter().map(|c| c.chat.id).collect();
+        assert_eq!(ids, ["a@s.whatsapp.net"]);
+        assert!(store.chat_locked("b@s.whatsapp.net"));
+        store.batch(|b| b.set_chat_locked("b@s.whatsapp.net", false)).unwrap();
+        assert_eq!(reader.chat_list(false, 0, 10).unwrap().len(), 2);
     }
 
     #[test]

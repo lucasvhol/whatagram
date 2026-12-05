@@ -584,6 +584,8 @@ public:
 		int chats = 0;
 	};
 	[[nodiscard]] std::vector<Label> labels() const;
+	// The phone's "disable link previews" privacy setting (PRIV-02).
+	[[nodiscard]] bool phoneDisabledLinkPreviews() const;
 	[[nodiscard]] QStringList labelChats(const QString &label) const;
 	// {community, name} of a linked group; empty if it is in none.
 	[[nodiscard]] std::pair<QString, QString> communityOf(const QString &group) const;

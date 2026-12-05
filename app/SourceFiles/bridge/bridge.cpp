@@ -1153,6 +1153,10 @@ std::vector<Core::Label> Core::labels() const {
 	return result;
 }
 
+bool Core::phoneDisabledLinkPreviews() const {
+	return (*_private->core)->link_previews_disabled();
+}
+
 QStringList Core::labelChats(const QString &label) const {
 	auto result = QStringList();
 	try {
