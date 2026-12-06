@@ -827,7 +827,9 @@ void StatusList::activate(int index) {
 	if (row.heading) {
 		const auto from = _disclosure.value(_showMuted ? 1. : 0.);
 		_showMuted = !_showMuted;
-		_disclosure.start([=] { update(); }, from, _showMuted ? 1. : 0., Ui::Telezap::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
+		_disclosure.start([=] { update(); }, from, _showMuted ? 1. : 0.,
+			Ui::Telezap::TelegramAnimationProfile() ? 150 : 180, // tdesktop's SlideWrap: 150ms linear
+			Ui::Telezap::TelegramAnimationProfile() ? anim::linear : anim::easeOutCirc);
 		refresh();
 	} else if (row.section == StatusSection::Mine && !row.count) {
 		ShowStatusComposer(_overlayParent, _core);

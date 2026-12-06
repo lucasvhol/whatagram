@@ -82,6 +82,11 @@ QSettings Settings() {
 
 constexpr auto kScales = std::array{ 100, 125, 150, 175, 200 };
 constexpr auto kSlideDuration = crl::time(240);
+
+// tdesktop's ToggleView and RadioView run for st::universalDuration (120).
+crl::time ToggleDuration() {
+	return Ui::Telezap::TelegramAnimationProfile() ? 120 : 150;
+}
 QWidget *CapturingSettingsPage = nullptr;
 
 class SettingsSlide final : public Ui::RpWidget {
@@ -1175,7 +1180,7 @@ protected:
 			auto &entry = _entries[pressed];
 			if (entry.type == Type::Toggle) {
 				const auto on = !entry.checked();
-				entry.animation->start([=] { update(); }, on ? 0. : 1., on ? 1. : 0., 150);
+				entry.animation->start([=] { update(); }, on ? 0. : 1., on ? 1. : 0., ToggleDuration());
 				entry.toggled(on);
 				return;
 			} else if (entry.type == Type::Radio) {
@@ -1183,7 +1188,7 @@ protected:
 				const auto fade = [&](int i) {
 					auto &other = _entries[i];
 					if (other.checked()) {
-						other.animation->start([=] { update(); }, 1., 0., 150);
+						other.animation->start([=] { update(); }, 1., 0., ToggleDuration());
 					}
 				};
 				for (auto i = pressed - 1; i >= 0 && _entries[i].type == Type::Radio; --i) {
@@ -1192,7 +1197,7 @@ protected:
 				for (auto i = pressed + 1; i < int(_entries.size()) && _entries[i].type == Type::Radio; ++i) {
 					fade(i);
 				}
-				entry.animation->start([=] { update(); }, 0., 1., 150);
+				entry.animation->start([=] { update(); }, 0., 1., ToggleDuration());
 			}
 			// After the release finishes: the callback may replace us.
 			const auto click = entry.click;
