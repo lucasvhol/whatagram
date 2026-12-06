@@ -415,6 +415,7 @@ void Core::drain() {
 			if (e.flag) {
 				_cachedProfile.about = Q(e.payload);
 			}
+			rememberProfile();
 			_profile.fire_copy(_cachedProfile);
 		} break;
 		case kEventProfileUpdated: {
@@ -428,6 +429,7 @@ void Core::drain() {
 						? _cachedProfile.name
 						: _cachedProfile.about;
 					cached = value;
+					rememberProfile();
 					_profile.fire_copy(_cachedProfile);
 				}
 			}
@@ -721,10 +723,26 @@ QByteArray Core::cachedFullPicture(const QString &jid) const {
 	return {};
 }
 
+// The last name and about seen, so Settings and the main menu show them
+// at once after a restart instead of a placeholder until the fetch ends.
+void Core::rememberProfile() {
+	auto settings = QSettings(_private->statusSettingsPath, QSettings::IniFormat);
+	settings.setValue(u"profile/jid"_q, _cachedProfile.jid);
+	settings.setValue(u"profile/name"_q, _cachedProfile.name);
+	settings.setValue(u"profile/about"_q, _cachedProfile.about);
+}
+
 Profile Core::cachedProfile() const {
 	auto out = _cachedProfile;
 	if (out.jid.isEmpty()) {
 		out.jid = myJid();
+	}
+	if (out.name.isEmpty() && out.about.isEmpty()) {
+		const auto settings = QSettings(_private->statusSettingsPath, QSettings::IniFormat);
+		if (settings.value(u"profile/jid"_q).toString() == out.jid) {
+			out.name = settings.value(u"profile/name"_q).toString();
+			out.about = settings.value(u"profile/about"_q).toString();
+		}
 	}
 	return out;
 }

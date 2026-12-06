@@ -1944,6 +1944,7 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 			RepaintAll();
 		}
 	});
+	_profile = _core->cachedProfile();
 	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
 		_profile = profile;
 		if (_content) {

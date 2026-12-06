@@ -490,6 +490,7 @@ public:
 	[[nodiscard]] bool setAbout(const QString &text);
 	[[nodiscard]] bool setProfilePhoto(const QByteArray &jpeg); // empty removes it
 	[[nodiscard]] Profile cachedProfile() const;
+	void rememberProfile();
 	[[nodiscard]] rpl::producer<Profile> profile() const;
 	[[nodiscard]] rpl::producer<ProfileUpdate> profileUpdates() const;
 	void fetchPrivacy();

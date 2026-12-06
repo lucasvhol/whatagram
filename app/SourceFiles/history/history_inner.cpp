@@ -599,11 +599,15 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 			? Ui::Telezap::FallbackTitle(quote->sender)
 			: u"Message"_q;
 		const auto label = Bridge::KindLabel(quote->kind);
+		// Through the markup so @mentions show names, as in the bubble.
+		const auto quoted = quote->text.isEmpty()
+			? QString()
+			: Ui::Telezap::WhatsAppMarkup(quote->text, _mentions).text;
 		item.quoteText = quote->text.isEmpty()
 			? (label.isEmpty() ? u"Message"_q : label)
 			: (quote->kind == Bridge::Kind::Text)
-			? Ui::Telezap::WhatsAppPlain(quote->text)
-			: (label + u", "_q + Ui::Telezap::WhatsAppPlain(quote->text));
+			? quoted
+			: (label + u", "_q + quoted);
 		item.quoteText.replace(u'\n', u' ');
 		item.quoteColor = Ui::Telezap::ColorIndex(quote->sender);
 	}
@@ -1829,9 +1833,9 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		const auto mbl = rightSide ? r : near;
 		const auto mbr = rightSide ? near : r;
 		auto hq = PainterHighQualityEnabler(p);
-		auto edge = st::shadowFg->c;
-		edge.setAlphaF(std::min(edge.alphaF() * 1.6, 1.));
-		p.setPen(QPen(edge, 1.));
+		// The edge in the bubble's own shadow color: shadowFg is white in
+		// the dark Forest palettes and drew a light rim around bubbles.
+		p.setPen(QPen((out ? st::msgOutShadow : st::msgInShadow)->c, 1.));
 		p.setBrush(anim::color(
 			out ? st::msgOutBg : st::msgInBg,
 			out ? st::msgOutBgSelected : st::msgInBgSelected,
