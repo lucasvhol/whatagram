@@ -76,11 +76,11 @@ private:
 	// covers the panel, and _coverCache holds all of it while idle), and
 	// snow-capped icons on the rows.
 	bool _fullSnow = false;
-	// Telegram animation style: the menu expands out of the ☰ corner like
-	// Telegram's pop-up menus (lib_ui PanelAnimation) and fades out.
+	// Telegram animation style: tdesktop's main menu slide (layer_widget.cpp)
+	// from a cached image of the panel.
 	[[nodiscard]] QImage renderPanel();
-	std::unique_ptr<Ui::PanelAnimation> _expand;
-	QImage _panelImage; // what fades out when closing
+	Ui::Animations::Simple _dim; // Telegram style: the background dim
+	QImage _panelImage; // what slides while animating
 	bool _festiveIcons = false;
 	[[nodiscard]] bool panelIdle() const;
 	void paintPanel(QPainter &p);
