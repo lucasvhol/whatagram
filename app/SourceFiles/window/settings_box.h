@@ -174,6 +174,10 @@ void SetCategoryShown(const QString &name, bool shown);
 [[nodiscard]] bool CategoryPersonalShown();
 [[nodiscard]] bool CategoryGroupsShown();
 [[nodiscard]] bool StatusTabShown();
+// Status turned off as a whole: no tab, menu item or rings.
+[[nodiscard]] bool StatusEnabled();
+// The rings on photos of contacts with an unseen Status.
+[[nodiscard]] bool StatusRingsShown();
 [[nodiscard]] bool AutoSidebarResize();
 // Stickers with sound show their speaker and can play (on by default).
 [[nodiscard]] bool StickerSounds();

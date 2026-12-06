@@ -506,7 +506,14 @@ bool CategoryFavoritesShown() { return Flag(u"dialogs/category_favorites"_q, tru
 bool CategoryChannelsShown() { return Flag(u"dialogs/category_channels"_q, true); }
 bool CategoryLabelsShown() { return Flag(u"dialogs/category_labels"_q, true); }
 void SetCategoryShown(const QString &name, bool shown) { SetBool(u"dialogs/category_"_q + name, shown); }
+bool StatusEnabled() { return Flag(u"status/enabled"_q, true); }
+bool StatusRingsShown() {
+	return StatusEnabled() && Flag(u"dialogs/status_rings"_q, true);
+}
 bool StatusTabShown() {
+	if (!StatusEnabled()) {
+		return false;
+	}
 	auto s = Settings();
 	if (!s.contains(u"dialogs/category_status"_q) && s.contains(u"dialogs/status_tab"_q)) {
 		const auto migrated = s.value(u"dialogs/status_tab"_q, true).toBool();
@@ -517,7 +524,12 @@ bool StatusTabShown() {
 }
 bool AutoSidebarResize() { return Flag(u"dialogs/auto_sidebar_resize"_q, true); }
 bool StickerSounds() { return Flag(u"stickers/sounds"_q, true); }
-bool MainMenuItemShown(const QString &key) { return Flag(u"menu/show_"_q + key, true); }
+bool MainMenuItemShown(const QString &key) {
+	if (key == u"status"_q && !StatusEnabled()) {
+		return false;
+	}
+	return Flag(u"menu/show_"_q + key, true);
+}
 bool NotificationsPaused() {
 	const auto s = Settings();
 	const auto paused = s.value(u"notifications/paused"_q, false).toBool();
@@ -2371,6 +2383,22 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			raw->addToggle(icon, label, [key] { return MainMenuItemShown(key); }, [key](bool on) {
 				SetBool(u"menu/show_"_q + key, on);
 			});
+		}
+		raw->addDivider();
+		raw->addHeader(u"Status"_q);
+		raw->addToggle(&st::menuIconStatus, u"Use Status"_q, [] { return StatusEnabled(); }, [=](bool on) {
+			SetBool(u"status/enabled"_q, on);
+			rebuild();
+		});
+		if (StatusEnabled()) {
+			raw->addToggle(nullptr, u"Green rings on photos"_q, [] {
+				return Flag(u"dialogs/status_rings"_q, true);
+			}, [](bool on) {
+				SetBool(u"dialogs/status_rings"_q, on);
+			});
+			raw->addDescription(u"The ring around a contact's photo when they post a Status."_q);
+		} else {
+			raw->addDescription(u"Status is hidden everywhere: no tab, no menu item, no rings on photos."_q);
 		}
 		raw->addDivider();
 		raw->addHeader(u"Chat background"_q);

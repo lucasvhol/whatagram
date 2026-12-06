@@ -29,10 +29,13 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 	setMouseTracking(true);
 	setAcceptDrops(true);
 	const auto refreshStatus = [=] {
-		_statusRings = Window::StatusRings(_core);
+		_statusRings = Window::StatusRingsShown()
+			? Window::StatusRings(_core)
+			: decltype(_statusRings)();
 		update();
 	};
 	_core->statusesChanged() | rpl::on_next(refreshStatus, lifetime());
+	Window::SettingsChanges() | rpl::on_next(refreshStatus, lifetime());
 	refreshStatus();
 	const auto place = Window::ArchiveDisplay();
 	_archiveCollapsed = (place == Window::ArchivePlace::Collapsed);
