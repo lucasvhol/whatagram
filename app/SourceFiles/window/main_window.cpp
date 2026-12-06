@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/main_window.h"
+#include "window/window_slide_animation.h"
 #include "window/auto_download.h"
 
 #include "dialogs/dialogs_list.h"
@@ -169,6 +170,24 @@ public:
 	: RpWidget(parent) {
 		setGeometry(rect);
 		setAttribute(Qt::WA_TransparentForMouseEvents);
+		if (Ui::Telezap::TelegramAnimationProfile()) {
+			// Telegram Desktop opens the archive as a section slide.
+			_telegram = std::make_unique<Window::SlideAnimation>();
+			_telegram->setDirection(opening
+				? Window::SlideDirection::FromRight
+				: Window::SlideDirection::FromLeft);
+			_telegram->setPixmaps(from, to);
+			_telegram->setTopBarShadow(true);
+			_telegram->setTopSkip(st::dialogsHeaderHeight);
+			_telegram->setRepaintCallback([=] { update(); });
+			_telegram->setFinishedCallback([=] {
+				hide();
+				deleteLater();
+			});
+			_telegram->start();
+			show();
+			return;
+		}
 		_slide.setSnapshots(std::move(from), std::move(to));
 		_slide.start(!opening, [=] {
 			if (_slide.animating()) {
@@ -185,10 +204,15 @@ protected:
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
 		p.fillRect(e->rect(), st::dialogsBg);
+		if (_telegram) {
+			_telegram->paintContents(p);
+			return;
+		}
 		_slide.paintFrame(p, 0, 0, width());
 	}
 
 private:
+	std::unique_ptr<Window::SlideAnimation> _telegram;
 	Ui::SlideAnimation _slide;
 };
 
