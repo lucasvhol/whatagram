@@ -14,6 +14,7 @@
 #include <memory>
 
 namespace Ui {
+class SeasonalEffect;
 class InputField;
 class ElasticScroll;
 class IconButton;
@@ -166,6 +167,10 @@ private:
 	void updateUnread();
 	void flushNotifications();
 	void updateGeometries();
+	void refreshSeasonalOverlays();
+	void positionSeasonalOverlays();
+	QPointer<Ui::SeasonalEffect> _listEffect;
+	QPointer<Ui::SeasonalEffect> _chatEffect;
 	[[nodiscard]] int feedbackStatusHeight() const;
 	void showFeedback(const ToastRequest &request);
 

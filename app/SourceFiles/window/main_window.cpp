@@ -20,6 +20,7 @@
 #include "window/photo_view.h"
 #include "window/tray.h"
 #include "window/seasonal.h"
+#include "ui/effects/seasonal_effect.h"
 #include "ui/fade.h"
 #include "dialogs/search_results.h"
 #include "dialogs/filter_tabs.h"
@@ -384,6 +385,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	// Phase 10G: the seasonal icon follows the date and its preference.
 	SeasonalChanges() | rpl::on_next([=] {
+		refreshSeasonalOverlays();
 		RefreshAppIconSource();
 		const auto icon = AppIcon();
 		qApp->setWindowIcon(icon);
@@ -392,6 +394,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			_tray->refreshIcon();
 		}
 	}, lifetime());
+	refreshSeasonalOverlays();
 	_nativeNotifications = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat)
 		.value(u"notifications/native"_q, false).toBool();
 	_notifications = std::make_unique<Notifications>(Notifications::Callbacks{
@@ -2472,11 +2475,78 @@ void MainWindow::updateGeometries() {
 		_infoColumn->setDockGeometry(QRect(width() - st::infoColumnWidth, 0, st::infoColumnWidth, contentHeight));
 	}
 	_feedbackWindowInset = (height() - contentHeight) + (modern ? st::modernCardMargin : 0);
+	positionSeasonalOverlays();
 	// The raises above are for the chat area: an open overlay (Settings,
 	// the main menu, a box) stays above them, or the card's outline and
 	// the split handle showed through it after a theme or layout change.
 	Ui::Telezap::RaiseBoundOverlays(this);
 	update();
+}
+
+// Seasonal effects over the chat list and the open conversation (their own
+// options next to "Effects on the whole menu"). Over live content each
+// frame repaints what is beneath, so they run at a lower frame rate, a
+// little fainter, and stop while the window is in the background.
+void MainWindow::refreshSeasonalOverlays() {
+	const auto prefs = CurrentSeasonalPrefs();
+	const auto season = ResolveSeason(prefs, QDate::currentDate());
+	const auto active = (season != Season::None)
+		&& prefs.animations
+		&& !anim::Disabled();
+	const auto make = [&](QPointer<Ui::SeasonalEffect> &effect, bool on) {
+		if (!on || !active) {
+			delete effect.data();
+			return;
+		}
+		if (effect && effect->season() == season) {
+			return;
+		}
+		delete effect.data();
+		effect = Ui::CreateChild<Ui::SeasonalEffect>(this, Ui::SeasonalEffect::Args{
+			.season = season,
+			.snowLayers = 2,
+			.frameInterval = 33, // about 30 frames a second
+			.opacity = 0.7,
+			.pauseWhenInactive = true,
+		});
+	};
+	make(_listEffect, prefs.chatListEffects);
+	const auto hadChat = _chatEffect.data();
+	make(_chatEffect, prefs.chatEffects);
+	if (_chatEffect && _chatEffect.data() != hadChat) {
+		// A reply bar, a chat opening: the messages' area moves alone.
+		_history->messagesGeometryValue() | rpl::on_next([=] {
+			positionSeasonalOverlays();
+		}, _chatEffect->lifetime());
+	}
+	positionSeasonalOverlays();
+}
+
+void MainWindow::positionSeasonalOverlays() {
+	const auto place = [](QPointer<Ui::SeasonalEffect> &effect, QWidget *area, QRect inner = QRect()) {
+		if (!effect) {
+			return;
+		}
+		const auto shown = area && area->isVisible() && !area->size().isEmpty();
+		if (shown) {
+			effect->setGeometry(inner.isEmpty()
+				? area->geometry()
+				: inner.translated(area->pos()));
+			if (effect->isHidden()) {
+				// Raised only as it appears: never over an open box.
+				effect->show();
+				effect->raise();
+				Ui::Telezap::RaiseBoundOverlays(effect->parentWidget());
+			}
+		} else {
+			effect->hide();
+		}
+	};
+	place(_listEffect, _mainShown ? _dialogsScroll.data() : nullptr);
+	const auto chat = (_mainShown && _history && !_history->isHidden())
+		? _history.data()
+		: nullptr;
+	place(_chatEffect, chat, chat ? _history->messagesGeometry() : QRect());
 }
 
 void MainWindow::paintEvent(QPaintEvent *e) {

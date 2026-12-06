@@ -53,6 +53,10 @@ class VoiceRecorder;
 // Top bar + message list + compose area for the open chat.
 class Widget final : public Ui::RpWidget {
 public:
+	// The messages' area, in this widget's coordinates (no top bar or
+	// compose area): where the seasonal effect drifts.
+	[[nodiscard]] QRect messagesGeometry() const;
+	[[nodiscard]] rpl::producer<QRect> messagesGeometryValue() const;
 	[[nodiscard]] bool preparingAttachments() const { return _preparingAttachments != 0; }
 	Widget(QWidget *parent, not_null<Bridge::Core*> core);
 

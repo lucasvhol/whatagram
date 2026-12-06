@@ -38,6 +38,12 @@ public:
 		// Upstream's snow is tuned for the cover's height: a taller area
 		// (the whole side menu) runs this many of them, for the same density.
 		int snowLayers = 1;
+		// Over live content (the chat list, a conversation) every frame
+		// repaints what is beneath: at most one frame per this many ms,
+		// fainter particles, and none while the window is inactive.
+		crl::time frameInterval = 0;
+		float64 opacity = 1.;
+		bool pauseWhenInactive = false;
 	};
 	SeasonalEffect(QWidget *parent, Args args);
 	~SeasonalEffect();
@@ -72,10 +78,15 @@ private:
 	void refreshDriftAnimation();
 	void applyPalette();
 	void applyDriftGeometry();
+	void requestFrame();
 
 	const Window::Season _season;
 	const Fn<void(QPainter&, QRect)> _background;
 	const int _snowLayers = 1;
+	const crl::time _frameInterval = 0;
+	const float64 _opacity = 1.;
+	const bool _pauseWhenInactive = false;
+	crl::time _lastFrame = 0;
 	bool _celebratePending = false;
 	bool _paused = false;
 	QRect _excluded;

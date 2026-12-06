@@ -44,6 +44,9 @@ struct SeasonalPrefs {
 	// of only its cover (any season), and snow-capped menu icons (Christmas,
 	// New Year).
 	bool menuSnow = false;
+	// The same effect over the chat list and over an open conversation.
+	bool chatListEffects = false;
+	bool chatEffects = false;
 	bool festiveMenuIcons = false;
 	// Month and day only (the year is ignored); invalid when not set.
 	QDate birthday;

@@ -1754,6 +1754,14 @@ void Widget::positionCornerButtons() {
 	static_cast<ToDownButton*>(_toMention.data())->setVisibleHeight(bottom - _toMention->y());
 }
 
+rpl::producer<QRect> Widget::messagesGeometryValue() const {
+	return _scroll->geometryValue();
+}
+
+QRect Widget::messagesGeometry() const {
+	return _scroll ? _scroll->geometry() : QRect();
+}
+
 void Widget::toDownClicked() {
 	if (_hasNewer) {
 		// We show an older part of the chat: load the newest page.

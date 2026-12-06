@@ -293,8 +293,11 @@ SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 , _season(args.season)
 , _background(std::move(args.background))
 , _snowLayers(std::clamp(args.snowLayers, 1, 4))
+, _frameInterval(args.frameInterval)
+, _opacity(args.opacity)
+, _pauseWhenInactive(args.pauseWhenInactive)
 , _celebratePending(args.celebrate && Window::IsCelebration(args.season))
-, _driftAnimation([=] { update(); }) {
+, _driftAnimation([=] { requestFrame(); }) {
 	setAttribute(Qt::WA_TransparentForMouseEvents);
 	// Not WA_OpaquePaintEvent (as tdesktop's own snow widget): Qt moves an
 	// opaque widget by copying its old pixels, and the menu slides it in,
@@ -306,6 +309,20 @@ SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 }
 
 SeasonalEffect::~SeasonalEffect() = default;
+
+void SeasonalEffect::requestFrame() {
+	if (_pauseWhenInactive && !window()->isActiveWindow()) {
+		return;
+	}
+	if (_frameInterval > 0) {
+		const auto now = crl::now();
+		if (now - _lastFrame < _frameInterval) {
+			return;
+		}
+		_lastFrame = now;
+	}
+	update();
+}
 
 bool SeasonalEffect::hasSnow() const {
 	return !_snow.empty();
@@ -331,7 +348,13 @@ void SeasonalEffect::create() {
 	}
 	if (_season == Season::Christmas && _snow.empty()) {
 		for (auto i = 0; i != _snowLayers; ++i) {
-			auto snow = std::make_unique<Snowflakes>([=](const QRect &r) { update(r); });
+			auto snow = std::make_unique<Snowflakes>([=](const QRect &r) {
+				if (_frameInterval > 0 || _pauseWhenInactive) {
+					requestFrame();
+				} else {
+					update(r);
+				}
+			});
 			snow->setBrush(SnowColor());
 			snow->setPaused(_paused);
 			_snow.push_back(std::move(snow));
@@ -466,6 +489,7 @@ void SeasonalEffect::paintEvent(QPaintEvent *e) {
 	if (_background) {
 		_background(p, clip);
 	}
+	p.setOpacity(_opacity);
 	if (!_snow.empty()) {
 		// Each layer covers its own band, so density matches the cover's.
 		const auto count = int(_snow.size());

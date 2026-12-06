@@ -3275,6 +3275,16 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 	}, [=](bool on) {
 		change([=](SeasonalPrefs &p) { p.menuSnow = on; }, false);
 	}, globallyAnimated && mode() != SeasonalMode::Disabled);
+	raw->addToggle(&st::menuIconChatBubble, u"Effects over the chat list"_q, [=] {
+		return globallyAnimated && CurrentSeasonalPrefs().chatListEffects;
+	}, [=](bool on) {
+		change([=](SeasonalPrefs &p) { p.chatListEffects = on; }, false);
+	}, globallyAnimated && mode() != SeasonalMode::Disabled);
+	raw->addToggle(&st::menuIconChatBubble, u"Effects in conversations"_q, [=] {
+		return globallyAnimated && CurrentSeasonalPrefs().chatEffects;
+	}, [=](bool on) {
+		change([=](SeasonalPrefs &p) { p.chatEffects = on; }, false);
+	}, globallyAnimated && mode() != SeasonalMode::Disabled);
 	raw->addToggle(&st::menuIconStar, u"Festive menu icons"_q, [] {
 		return CurrentSeasonalPrefs().festiveMenuIcons;
 	}, [=](bool on) {
