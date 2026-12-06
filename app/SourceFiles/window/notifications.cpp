@@ -19,6 +19,16 @@
 namespace Window {
 namespace {
 
+// tdesktop: notifications fade and move over st::notifyFastAnim (150), linearly.
+crl::time NotifyAnimDuration(crl::time ours) {
+	return Ui::Telezap::TelegramAnimationProfile() ? 150 : ours;
+}
+
+anim::transition NotifyAnimEase(anim::transition ours) {
+	return Ui::Telezap::TelegramAnimationProfile() ? anim::transition(anim::linear) : ours;
+}
+
+
 constexpr auto kShowFor = 5000; // ms
 constexpr auto kNotifyRadius = 10;
 constexpr auto kNotifyShadow = 10;
@@ -156,7 +166,7 @@ void NotificationPopup::update(const NotificationData &data) {
 			const auto from = _fadeAnimation.value(0.);
 			_fadeAnimation.start([=] {
 				setWindowOpacity(_fadeAnimation.value(1.));
-			}, from, 1., 180, anim::easeOutCirc);
+			}, from, 1., NotifyAnimDuration(180), NotifyAnimEase(anim::easeOutCirc));
 		}
 	}
 	RpWidget::update();
@@ -195,7 +205,7 @@ void NotificationPopup::moveToSlot(QPoint bottomRight) {
 		_fadeAnimation.start([=] {
 			setWindowOpacity(_fadeAnimation.value(1.));
 			applyPosition();
-		}, 0., 1., 200, anim::easeOutCirc);
+		}, 0., 1., NotifyAnimDuration(200), NotifyAnimEase(anim::easeOutCirc));
 		return;
 	}
 	if (_targetPos == target) {
@@ -210,7 +220,7 @@ void NotificationPopup::moveToSlot(QPoint bottomRight) {
 	const auto slidePx = _fadingIn ? int(std::lround(_slideX * (1. - _fadeAnimation.value(1.)))) : 0;
 	_moveFrom = pos() - QPoint(slidePx, 0);
 	_targetPos = target;
-	_moveAnimation.start([=] { applyPosition(); }, 0., 1., 160, anim::easeOutCirc);
+	_moveAnimation.start([=] { applyPosition(); }, 0., 1., NotifyAnimDuration(160), NotifyAnimEase(anim::easeOutCirc));
 }
 
 void NotificationPopup::startHideTimer() {
@@ -241,7 +251,7 @@ void NotificationPopup::fadeOut() {
 			_manager->closed(this);
 			deleteLater();
 		}
-	}, from, 0., 160, anim::easeInCubic);
+	}, from, 0., NotifyAnimDuration(160), NotifyAnimEase(anim::easeInCubic));
 }
 
 void NotificationPopup::startReply() {
@@ -411,7 +421,7 @@ void NotificationPopup::enterEventHook(QEnterEvent *e) {
 			const auto from = _fadeAnimation.value(0.);
 			_fadeAnimation.start([=] {
 				setWindowOpacity(_fadeAnimation.value(1.));
-			}, from, 1., 180, anim::easeOutCirc);
+			}, from, 1., NotifyAnimDuration(180), NotifyAnimEase(anim::easeOutCirc));
 		}
 	}
 }
