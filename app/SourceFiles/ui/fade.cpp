@@ -63,10 +63,16 @@ protected:
 		auto p = QPainter(this);
 		const auto t = _animation.value(_show ? 1. : 0.);
 		if (_boxOnly) {
-			// BackgroundWidget: the dim eases out when showing and fades
-			// linearly when hiding; the box image fades linearly.
+			// Only the dim fades (in with easeOutCirc, out linearly). The
+			// box itself is solid at once and gone at once: a half-faded
+			// box let the chat show through it, which read as a flash.
 			p.setOpacity(_show ? anim::easeOutCirc(1., t) : t);
 			p.fillRect(rect(), st::layerBg);
+			if (_show) {
+				p.setOpacity(1.);
+				p.drawPixmap(0, 0, _image);
+			}
+			return;
 		}
 		p.setOpacity(t);
 		p.drawPixmap(0, 0, _image);
