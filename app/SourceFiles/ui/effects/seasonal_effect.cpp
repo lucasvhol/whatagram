@@ -342,7 +342,7 @@ void SeasonalEffect::create() {
 		if (!sprites.empty()) {
 			_drift = std::make_unique<DriftingParticles>(DriftingParticles::Config{
 				.sprites = std::move(sprites),
-				.count = kDriftCount,
+				.count = kDriftCount * _snowLayers, // as dense on a taller area
 				.speed = kDriftSpeed,
 				.checkBounds = true,
 				.spawnInCircle = false,

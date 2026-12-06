@@ -40,8 +40,9 @@ struct SeasonalPrefs {
 	Season custom = Season::Christmas;
 	bool animations = true;
 	bool icons = true;
-	// Main menu extras: snow over the whole side menu instead of only its
-	// cover (Christmas), and snow-capped menu icons (Christmas, New Year).
+	// Main menu extras: the season's effect over the whole side menu instead
+	// of only its cover (any season), and snow-capped menu icons (Christmas,
+	// New Year).
 	bool menuSnow = false;
 	bool festiveMenuIcons = false;
 	// Month and day only (the year is ignored); invalid when not set.

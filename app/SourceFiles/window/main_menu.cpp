@@ -116,7 +116,8 @@ void MainMenu::setupSeasonal() {
 	if (season == Season::None || !prefs.animations || anim::Disabled()) {
 		return;
 	}
-	_fullSnow = (season == Season::Christmas) && prefs.menuSnow;
+	// Any season's effect can fill the whole menu, not only the snow.
+	_fullSnow = prefs.menuSnow;
 	const auto coverOnly = [=](QPainter &p, QRect clip) {
 		if (_hover.value(-1) > 0.) {
 			// Hovered or pressed: live, with its ripple.
@@ -161,7 +162,8 @@ void MainMenu::setupSeasonal() {
 		.celebrate = IsCelebration(season)
 			&& (prefs.mode == SeasonalMode::Custom || TakeAutomaticCelebration(season)),
 		.background = _fullSnow ? Fn<void(QPainter&, QRect)>(wholePanel) : Fn<void(QPainter&, QRect)>(coverOnly),
-		// The same density as on the cover, about one per two cover heights.
+		// The same density as on the cover, about one band per two cover
+		// heights (snow layers and drifting sprites alike).
 		.snowLayers = _fullSnow ? std::max(1, height() / (2 * st::mainMenuCoverHeight)) : 1,
 	});
 	_seasonal->setPaused(true);
