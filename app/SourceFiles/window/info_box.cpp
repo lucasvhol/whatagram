@@ -22,6 +22,7 @@
 #include "window/forward_box.h"
 #include "window/group_boxes.h"
 #include "window/shared_media_box.h"
+#include "window/settings_box.h"
 
 #include <QtCore/QTimer>
 #include <QtCore/QBuffer>
@@ -1005,7 +1006,8 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 	show();
 	raise();
 	Ui::Telezap::FadeInLayer(this);
-	if (!anim::Disabled()) {
+	// Telegram Desktop's layers only fade; the panel does not move.
+	if (!anim::Disabled() && !Ui::Telezap::TelegramAnimationProfile()) {
 		_slide.start([=] {
 			positionPanel();
 		}, 0., 1., 180, anim::easeOutCubic);
@@ -1015,16 +1017,39 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 }
 
 void InfoBox::pushChat(const QString &chat) {
+	const auto slide = !_stack.empty();
+	auto from = slide ? capturePanel() : QPixmap();
 	_stack.push_back(chat);
 	rebuildContent(chat);
+	if (slide) {
+		slidePanel(std::move(from), true);
+	}
 }
 
 void InfoBox::popChat() {
 	if (_stack.size() <= 1) {
 		return;
 	}
+	auto from = capturePanel();
 	_stack.pop_back();
 	rebuildContent(_stack.back());
+	slidePanel(std::move(from), false);
+}
+
+QPixmap InfoBox::capturePanel() {
+	// Telegram Desktop slides Info sections like Settings pages.
+	if (!Ui::Telezap::TelegramAnimationProfile() || anim::Disabled() || !isVisible()) {
+		return {};
+	}
+	return SettingsBox::CapturePage(this, panelRect());
+}
+
+void InfoBox::slidePanel(QPixmap from, bool forward) {
+	if (from.isNull()) {
+		return;
+	}
+	auto to = SettingsBox::CapturePage(this, panelRect());
+	SettingsBox::SlidePages(this, std::move(from), std::move(to), forward, [] {});
 }
 
 void InfoBox::rebuildContent(const QString &chat) {
@@ -1192,7 +1217,9 @@ QRect InfoBox::panelRect() const {
 	const auto h = std::min(
 		st::forwardTitleHeight + content + st::forwardRadius,
 		height() - 2 * st::forwardMargin);
-	const auto progress = _slide.value(_closing ? 0. : 1.);
+	const auto progress = Ui::Telezap::TelegramAnimationProfile()
+		? 1.
+		: _slide.value(_closing ? 0. : 1.);
 	return QRect((width() - w) / 2, (height() - h) / 2 + qRound(16 * (1. - progress)), w, h);
 }
 
@@ -1248,7 +1275,7 @@ void InfoBox::close() {
 	if (std::exchange(_closing, true)) {
 		return;
 	}
-	if (!anim::Disabled()) {
+	if (!anim::Disabled() && !Ui::Telezap::TelegramAnimationProfile()) {
 		_slide.start([=] { positionPanel(); }, _slide.value(1.), 0., 140, anim::easeInCubic);
 	}
 	Ui::Telezap::FadeOutLayer(this);

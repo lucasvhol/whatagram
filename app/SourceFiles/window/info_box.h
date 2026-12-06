@@ -45,6 +45,8 @@ protected:
 
 private:
 	[[nodiscard]] QRect panelRect() const;
+	[[nodiscard]] QPixmap capturePanel();
+	void slidePanel(QPixmap from, bool forward);
 	void positionPanel();
 	void pushChat(const QString &chat);
 	void popChat();
