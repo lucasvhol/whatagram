@@ -28,6 +28,7 @@ enum class Kind {
 	Christmas,    // Christmas (Forest Dusk with red, gold and pine)
 	Valentine,    // Valentine (deep wine, rose and pink)
 	Halloween,    // Halloween (night purple and pumpkin orange)
+	NewYear,      // New Year (midnight navy, indigo and gold)
 };
 
 [[nodiscard]] Kind Current();
@@ -43,7 +44,7 @@ void SetNightMode(bool night);
 // At startup, before the first window shows.
 void ApplySaved();
 void RefreshAppearance();
-// Christmas, Valentine or Halloween.
+// Christmas, New Year, Valentine or Halloween.
 [[nodiscard]] bool IsFestive(Kind kind);
 // The festive theme standing in for the chosen one while its season is on
 // and the seasonal option asks for it (the choice is kept); none otherwise.

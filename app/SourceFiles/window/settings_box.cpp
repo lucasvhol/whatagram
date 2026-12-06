@@ -2322,7 +2322,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			themeTile(Theme::Kind::Day),
 			themeTile(Theme::Kind::OceanDusk),
 			themeTile(Theme::Kind::Night),
+		});
+		raw->addHeader(u"Festive themes"_q);
+		raw->addTiles({
 			themeTile(Theme::Kind::Christmas),
+			themeTile(Theme::Kind::NewYear),
 			themeTile(Theme::Kind::Valentine),
 			themeTile(Theme::Kind::Halloween),
 		});
@@ -3311,7 +3315,7 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 	}, [=](bool on) {
 		change([=](SeasonalPrefs &p) { p.festiveMenuIcons = on; }, false);
 	}, mode() != SeasonalMode::Disabled);
-	raw->addDescription(u"The Christmas theme replaces yours from December 1 to January 1, Valentine on February 14 and Halloween on October 31; then your own comes back. Picking another theme in that time turns this off."_q);
+	raw->addDescription(u"The Christmas theme replaces yours from December 1 to 30, New Year on December 31 and January 1, Valentine on February 14 and Halloween on October 31; then your own comes back. Picking another theme in that time turns this off."_q);
 	raw->addDescription(u"Seasonal effects (Christmas snow, New Year, Valentine's, Halloween and birthdays) can cover the whole side menu instead of only its top. At Christmas and New Year, the side menu's icons can wear a little snow cap."_q);
 	raw->addRow(&st::menuIconCalendar, u"Your birthday"_q, [] {
 		const auto birthday = CurrentSeasonalPrefs().birthday;

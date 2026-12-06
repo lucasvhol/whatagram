@@ -48,6 +48,7 @@ QString ImagePath() {
 	}
 	switch (Theme::Current()) {
 	case Theme::Kind::Christmas: return PatternMode::ChristmasDoodles;
+	case Theme::Kind::NewYear: return PatternMode::NewYearDoodles;
 	case Theme::Kind::Valentine: return PatternMode::ValentineDoodles;
 	case Theme::Kind::Halloween: return PatternMode::HalloweenDoodles;
 	default: break;
@@ -62,6 +63,11 @@ QString ImagePath() {
 	const auto clamped = std::clamp(intensity, 10, 100);
 	// Subtle opacity: 10..34 alpha so message bubbles and timestamps stay crisp.
 	const auto alpha = int(std::lround(6 + (clamped / 100.) * (night ? 26. : 30.)));
+	if (effective == PatternMode::NewYearDoodles) {
+		return night
+			? QColor(0xf6, 0xd9, 0x8f, alpha)
+			: QColor(0x2b, 0x30, 0x7a, alpha);
+	}
 	if (effective == PatternMode::ValentineDoodles) {
 		return night
 			? QColor(0xff, 0xc2, 0xd4, alpha)
@@ -227,6 +233,79 @@ void DrawDoodleMotif(QPainter &p, PatternMode pattern, int kind, QPointF center,
 			sock.closeSubpath();
 			p.drawPath(sock);
 			p.drawLine(QPointF(-r * 0.3, -r * 0.35), QPointF(r * 0.3, -r * 0.35));
+		} break;
+		}
+	} else if (pattern == PatternMode::NewYearDoodles) {
+		switch (kind % 8) {
+		case 0: { // Firework burst
+			for (auto i = 0; i != 8; ++i) {
+				const auto a = i * M_PI / 4.;
+				p.drawLine(
+					QPointF(std::cos(a) * r * 0.3, std::sin(a) * r * 0.3),
+					QPointF(std::cos(a) * r * 0.85, std::sin(a) * r * 0.85));
+			}
+		} break;
+		case 1: { // Champagne glass
+			QPainterPath glass;
+			glass.moveTo(-r * 0.35, -r * 0.85);
+			glass.lineTo(r * 0.35, -r * 0.85);
+			glass.quadTo(r * 0.35, r * 0.05, 0, r * 0.1);
+			glass.quadTo(-r * 0.35, r * 0.05, -r * 0.35, -r * 0.85);
+			p.drawPath(glass);
+			p.drawLine(QPointF(0, r * 0.1), QPointF(0, r * 0.7));
+			p.drawLine(QPointF(-r * 0.3, r * 0.75), QPointF(r * 0.3, r * 0.75));
+			p.drawEllipse(QPointF(r * 0.05, -r * 0.45), r * 0.06, r * 0.06);
+		} break;
+		case 2: { // Clock at midnight
+			p.drawEllipse(QPointF(0, 0), r * 0.8, r * 0.8);
+			p.drawLine(QPointF(0, 0), QPointF(0, -r * 0.6));
+			p.drawLine(QPointF(0, 0), QPointF(r * 0.08, -r * 0.4));
+		} break;
+		case 3: { // Party hat
+			QPainterPath hat;
+			hat.moveTo(-r * 0.55, r * 0.7);
+			hat.lineTo(0, -r * 0.7);
+			hat.lineTo(r * 0.55, r * 0.7);
+			hat.closeSubpath();
+			p.drawPath(hat);
+			p.drawLine(QPointF(-r * 0.3, r * 0.05), QPointF(r * 0.25, r * 0.15));
+			p.drawEllipse(QPointF(0, -r * 0.8), r * 0.12, r * 0.12);
+		} break;
+		case 4: { // Star
+			QPainterPath star;
+			for (int i = 0; i < 10; ++i) {
+				const auto rad = (i % 2 == 0) ? r * 0.85 : r * 0.36;
+				const auto ang = -M_PI / 2. + i * M_PI / 5.;
+				const auto pt = QPointF(std::cos(ang) * rad, std::sin(ang) * rad);
+				if (i == 0) star.moveTo(pt); else star.lineTo(pt);
+			}
+			star.closeSubpath();
+			p.drawPath(star);
+		} break;
+		case 5: { // Confetti
+			p.drawLine(QPointF(-r * 0.7, -r * 0.5), QPointF(-r * 0.45, -r * 0.65));
+			p.drawLine(QPointF(r * 0.2, -r * 0.7), QPointF(r * 0.4, -r * 0.45));
+			p.drawLine(QPointF(-r * 0.3, r * 0.2), QPointF(-r * 0.05, r * 0.35));
+			p.drawLine(QPointF(r * 0.5, r * 0.2), QPointF(r * 0.75, r * 0.05));
+			p.drawEllipse(QPointF(-r * 0.6, r * 0.65), r * 0.08, r * 0.08);
+			p.drawEllipse(QPointF(r * 0.15, r * 0.7), r * 0.08, r * 0.08);
+			p.drawEllipse(QPointF(0, -r * 0.15), r * 0.08, r * 0.08);
+		} break;
+		case 6: { // Rocket trail
+			QPainterPath trail;
+			trail.moveTo(-r * 0.7, r * 0.8);
+			trail.quadTo(-r * 0.4, -r * 0.1, r * 0.4, -r * 0.5);
+			p.drawPath(trail);
+			p.drawEllipse(QPointF(r * 0.55, -r * 0.6), r * 0.14, r * 0.14);
+		} break;
+		default: { // Sparkle
+			QPainterPath sparkle;
+			sparkle.moveTo(0, -r * 0.85);
+			sparkle.quadTo(0, 0, r * 0.85, 0);
+			sparkle.quadTo(0, 0, 0, r * 0.85);
+			sparkle.quadTo(0, 0, -r * 0.85, 0);
+			sparkle.quadTo(0, 0, 0, -r * 0.85);
+			p.drawPath(sparkle);
 		} break;
 		}
 	} else if (pattern == PatternMode::ValentineDoodles) {
@@ -445,6 +524,10 @@ void DrawBackdrop(QPainter &p, QRect rect, Mode mode, bool fullGlow) {
 	if (const auto plain = Theme::ChatBackground()) {
 		gradient.setColorAt(0., *plain);
 		gradient.setColorAt(1., *plain);
+	} else if (Theme::Current() == Theme::Kind::NewYear) {
+		gradient.setColorAt(0., QColor(0x09, 0x0c, 0x18));
+		gradient.setColorAt(0.55, QColor(0x10, 0x14, 0x2a));
+		gradient.setColorAt(1., QColor(0x1c, 0x18, 0x30));
 	} else if (Theme::Current() == Theme::Kind::Valentine) {
 		gradient.setColorAt(0., QColor(0x16, 0x0c, 0x11));
 		gradient.setColorAt(0.55, QColor(0x22, 0x11, 0x1a));

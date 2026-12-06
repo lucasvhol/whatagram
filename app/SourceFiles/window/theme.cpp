@@ -1106,6 +1106,104 @@ mainMenuBg: #130e19;
 mainMenuCoverBg: #3a2150;
 )";
 
+// New Year: midnight navy, indigo bubbles, electric blue and gold.
+constexpr auto kNewYear = R"(
+windowBg: #0c1020;
+windowBgOver: #171d32;
+windowBgRipple: #262e4a;
+windowBgActive: #6f7bff;
+windowFgActive: #ffffff;
+windowActiveTextFg: #f0c75e;
+activeButtonBg: #5c68ea;
+activeButtonBgOver: #6f7bff;
+activeButtonBgRipple: #4c58d8;
+activeButtonFg: #ffffff;
+activeButtonFgOver: #ffffff;
+activeLineFg: #6f7bff;
+lightButtonBg: #121729;
+lightButtonBgOver: #1c2239;
+lightButtonBgRipple: #262e4a;
+lightButtonFg: #f0c75e;
+lightButtonFgOver: #f6d47a;
+menuBg: #121729;
+menuBgOver: #1f263f;
+menuBgRipple: #262e4a;
+boxBg: #121729;
+boxDividerBg: #1a2036;
+tooltipBg: #1c2239;
+filterInputActiveBg: #121729;
+filterInputInactiveBg: #121729;
+filterInputBorderFg: #6f7bff;
+titleBg: #0c1020;
+titleBgActive: #0c1020;
+titleButtonBgOver: #171d32;
+titleButtonBgActiveOver: #171d32;
+dialogsBg: #0c1020;
+dialogsBgOver: #171d32;
+dialogsBgActive: #2a2f6a;
+dialogsRippleBg: #262e4a;
+dialogsRippleBgActive: #353a7a;
+dialogsDraftFg: #f0c75e;
+dialogsDraftFgOver: #f0c75e;
+dialogsDraftFgActive: #f0c75e;
+dialogsUnreadBg: #6f7bff;
+dialogsUnreadBgOver: #6f7bff;
+dialogsUnreadBgActive: #f0c75e;
+dialogsUnreadFg: #ffffff;
+dialogsUnreadFgOver: #ffffff;
+dialogsUnreadFgActive: #2a1d05;
+dialogsUnreadBgMuted: #353d5a;
+dialogsUnreadBgMutedOver: #434b6a;
+dialogsUnreadBgMutedActive: #4a4f80;
+topBarBg: #0c1020;
+emojiPanBg: #121729;
+emojiPanCategories: #0e1224;
+emojiPanHeaderBg: #121729;
+historyLinkInFg: #f0c75e;
+historyLinkOutFg: #ffd98a;
+historyOutIconFg: #c3c8f0;
+historyOutIconFgSelected: #f0c75e;
+historyUnreadBarBg: #121729;
+msgInBg: #1b2138;
+msgInBgSelected: #29314f;
+msgOutBg: #2b307a;
+msgOutBgSelected: #24285e;
+msgOutDateFg: #c3c8f0;
+msgOutDateFgSelected: #dde0f8;
+msgInServiceFg: #f0c75e;
+msgOutServiceFg: #f6d47a;
+msgInServiceFgSelected: #f0c75e;
+msgOutServiceFgSelected: #f6d47a;
+msgServiceBg: #121729;
+msgServiceBgSelected: #1a2036;
+msgInReplyBarColor: #f0c75e;
+msgOutReplyBarColor: #f0c75e;
+msgInReplyBarSelColor: #f6d47a;
+msgOutReplyBarSelColor: #f6d47a;
+msgFileInBg: #5c68ea;
+msgFileInBgOver: #6f7bff;
+msgFileOutBg: #f0c75e;
+msgFileOutBgOver: #f6d47a;
+historyFileInIconFg: #ffffff;
+historyFileOutIconFg: #1d2150;
+msgWaveformInActive: #6f7bff;
+msgWaveformInInactive: #353d5a;
+msgWaveformOutActive: #f0c75e;
+msgWaveformOutInactive: #6a70b0;
+historyToDownBg: #121729;
+historyToDownBgOver: #1f263f;
+historyComposeAreaBg: #0c1020;
+historySendIconFgOver: #f0c75e;
+historyPinnedBg: #121729;
+historyReplyBg: #121729;
+historyReplyIconFg: #f0c75e;
+historyComposeButtonBg: #1b2138;
+historyComposeButtonBgOver: #29314f;
+historyBg: #0a0d1a;
+mainMenuBg: #0c1020;
+mainMenuCoverBg: #2a2f6a;
+)";
+
 constexpr auto kMediaViewTokens = R"(
 mediaviewMenuBg: #383838;
 mediaviewMenuBgOver: #505050;
@@ -1155,6 +1253,8 @@ bool Apply(Kind kind) {
 	} else if (IsFestive(kind)) {
 		const auto festive = (kind == Kind::Christmas)
 			? kChristmas
+			: (kind == Kind::NewYear)
+			? kNewYear
 			: (kind == Kind::Valentine)
 			? kValentine
 			: kHalloween;
@@ -1192,7 +1292,7 @@ Kind Saved() {
 		return Kind::WhatsAppDark;
 	}
 	const auto i = value.toInt();
-	return (i >= 0 && i <= int(Kind::Halloween)) ? Kind(i) : Kind::WhatsAppDark;
+	return (i >= 0 && i <= int(Kind::NewYear)) ? Kind(i) : Kind::WhatsAppDark;
 }
 
 // What to show now: the season's theme, or the user's own choice.
@@ -1209,6 +1309,7 @@ Kind Current() {
 
 bool IsFestive(Kind kind) {
 	return kind == Kind::Christmas
+		|| kind == Kind::NewYear
 		|| kind == Kind::Valentine
 		|| kind == Kind::Halloween;
 }
@@ -1219,8 +1320,8 @@ std::optional<Kind> SeasonalKind() {
 		return std::nullopt;
 	}
 	switch (ResolveSeason(prefs, QDate::currentDate())) {
-	case Season::Christmas:
-	case Season::NewYear: return Kind::Christmas;
+	case Season::Christmas: return Kind::Christmas;
+	case Season::NewYear: return Kind::NewYear;
 	case Season::Valentine: return Kind::Valentine;
 	case Season::Halloween: return Kind::Halloween;
 	default: return std::nullopt;
@@ -1341,6 +1442,7 @@ QString ThemeName(Kind kind) {
 	case Kind::Christmas: return u"Christmas"_q;
 	case Kind::Valentine: return u"Valentine"_q;
 	case Kind::Halloween: return u"Halloween"_q;
+	case Kind::NewYear: return u"New Year"_q;
 	}
 	return {};
 }
@@ -1365,6 +1467,8 @@ void PaintThemePreview(QPainter &p, QRect r, Kind kind) {
 			return Colors{ QColor(0x0b, 0x18, 0x13), QColor(0x1d, 0x10, 0x14), QColor(0x0f, 0x1a, 0x16), QColor(0x1a, 0x2b, 0x24), QColor(0x7a, 0x1f, 0x2b), QColor(0xf0, 0xc7, 0x5e) };
 		case Kind::Valentine:
 			return Colors{ QColor(0x16, 0x0c, 0x11), QColor(0x2b, 0x0f, 0x1b), QColor(0x1a, 0x10, 0x15), QColor(0x2b, 0x1a, 0x23), QColor(0x8c, 0x2d, 0x55), QColor(0xff, 0xad, 0xc6) };
+		case Kind::NewYear:
+			return Colors{ QColor(0x0a, 0x0d, 0x1a), QColor(0x1a, 0x1c, 0x3a), QColor(0x0c, 0x10, 0x20), QColor(0x1b, 0x21, 0x38), QColor(0x2b, 0x30, 0x7a), QColor(0xf0, 0xc7, 0x5e) };
 		case Kind::Halloween:
 			return Colors{ QColor(0x11, 0x0c, 0x16), QColor(0x24, 0x14, 0x0a), QColor(0x13, 0x0e, 0x19), QColor(0x23, 0x19, 0x2b), QColor(0x4f, 0x2a, 0x73), QColor(0xff, 0xae, 0x42) };
 		}
@@ -1394,6 +1498,8 @@ void PaintThemePreview(QPainter &p, QRect r, Kind kind) {
 		// A little snow, pink confetti, or pumpkin-colored sparks.
 		p.setBrush((kind == Kind::Christmas)
 			? QColor(255, 255, 255, 200)
+			: (kind == Kind::NewYear)
+			? QColor(0xf6, 0xd4, 0x7a, 230)
 			: (kind == Kind::Valentine)
 			? QColor(0xff, 0x8f, 0xb1, 220)
 			: QColor(0xff, 0x9a, 0x2e, 220));

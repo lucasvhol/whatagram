@@ -25,7 +25,8 @@ enum class PatternMode {
 	ForestDoodles,
 	OceanDoodles,
 	ChristmasDoodles,
-	// Only through Follow Theme, with the Valentine and Halloween themes.
+	// Only through Follow Theme, with the other festive themes.
+	NewYearDoodles,
 	ValentineDoodles,
 	HalloweenDoodles,
 };
