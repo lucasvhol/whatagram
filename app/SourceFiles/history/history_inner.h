@@ -283,6 +283,7 @@ private:
 	bool _modern = false;
 	[[nodiscard]] QRect infoRect(const Item &item) const;
 	bool _allLeft = false;
+	int _messageSpacing = 0;
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;
 	void paintButtons(QPainter &p, const Item &item, QRect bubble) const;
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;

@@ -109,6 +109,7 @@ Inner::Inner(QWidget *parent, bool group)
 	_stickerTimer.setInterval(16);
 	connect(&_stickerTimer, &QTimer::timeout, [=] { stickerTick(); });
 	_allLeft = Window::MessagesOnLeft();
+	_messageSpacing = Window::MessageSpacing();
 	_stickerSounds = Window::StickerSounds();
 	_screenPrivacy = Window::ScreenPrivacy();
 	_modern = Window::ModernLook();
@@ -127,6 +128,11 @@ Inner::Inner(QWidget *parent, bool group)
 		}
 		if (const auto left = Window::MessagesOnLeft(); left != _allLeft) {
 			_allLeft = left;
+			resizeToWidth(width());
+			update();
+		}
+		if (const auto spacing = Window::MessageSpacing(); spacing != _messageSpacing) {
+			_messageSpacing = spacing;
 			resizeToWidth(width());
 			update();
 		}
@@ -1405,7 +1411,11 @@ void Inner::layoutItem(Item &item, int width) const {
 	item.bubbleHeight = y + ((item.bleed && item.mediaAtBottom) ? 0 : padding.bottom());
 	item.buttonsHeight = int(item.message.buttons.size()) * st::msgBotButtonHeight;
 	item.bubbleHeight += item.buttonsHeight;
-	const auto topMargin = (item.attachedTop && !item.unreadBar) ? st::msgMarginTopAttached : st::msgMargin.top();
+	// The user's extra space goes above every message; a run of one
+	// sender's messages gets half of it.
+	const auto topMargin = (item.attachedTop && !item.unreadBar)
+		? (st::msgMarginTopAttached + _messageSpacing / 2)
+		: (st::msgMargin.top() + _messageSpacing);
 	const auto bar = item.unreadBar ? (st::historyUnreadBarHeight + st::historyUnreadBarMargin) : 0;
 	item.bubbleTop = (item.showDate ? dateHeight() : 0) + bar + topMargin;
 	item.height = item.bubbleTop + item.bubbleHeight + st::msgMargin.bottom();

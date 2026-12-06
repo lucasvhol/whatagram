@@ -1212,11 +1212,17 @@ void InfoBox::debugAction(const QString &name) {
 }
 
 QRect InfoBox::panelRect() const {
+	const auto telegram = Ui::Telezap::TelegramAnimationProfile();
 	const auto w = std::min(st::infoWidth, width() - 2 * st::forwardMargin);
 	const auto content = _content ? _content->height() : 0;
+	const auto margin = telegram ? TelegramLayerTop(height()) : st::forwardMargin;
 	const auto h = std::min(
 		st::forwardTitleHeight + content + st::forwardRadius,
-		height() - 2 * st::forwardMargin);
+		height() - 2 * margin);
+	if (telegram) {
+		// Info::LayerWidget: a fixed top, growing down.
+		return QRect((width() - w) / 2, margin, w, h);
+	}
 	const auto progress = Ui::Telezap::TelegramAnimationProfile()
 		? 1.
 		: _slide.value(_closing ? 0. : 1.);

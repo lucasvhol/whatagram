@@ -125,6 +125,9 @@ public:
 		raise();
 		setFocus();
 		if (Ui::Telezap::TelegramAnimationProfile()) {
+			// Info::LayerWidget: the layer's height follows the new
+			// section's over slideDuration (linear) while it slides.
+			_height.start([=] { update(); }, 0., 1., kSlideDuration, anim::linear);
 			_telegram = std::make_unique<Window::SlideAnimation>();
 			_telegram->setDirection(forward ? Window::SlideDirection::FromRight : Window::SlideDirection::FromLeft);
 			_telegram->setPixmaps(_from, _to);
@@ -162,12 +165,18 @@ protected:
 
 	void paintEvent(QPaintEvent *) override {
 		const auto state = _slide.state();
-		const auto progress = _forward ? state.rightProgress : state.leftProgress;
+		const auto progress = _telegram
+			? _height.value(1.)
+			: (_forward ? state.rightProgress : state.leftProgress);
 		const auto from = _from.deviceIndependentSize();
 		const auto to = _to.deviceIndependentSize();
 		const auto w = anim::interpolate(qRound(from.width()), qRound(to.width()), progress);
 		const auto h = anim::interpolate(qRound(from.height()), qRound(to.height()), progress);
-		const auto panel = QRect((width() - w) / 2, (height() - h) / 2, w, h);
+		const auto panel = QRect(
+			(width() - w) / 2,
+			_telegram ? TelegramLayerTop(height()) : (height() - h) / 2,
+			w,
+			h);
 		auto p = QPainter(this);
 		Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -211,6 +220,7 @@ private:
 	}
 
 	std::unique_ptr<Window::SlideAnimation> _telegram;
+	Ui::Animations::Simple _height;
 	QPixmap _from;
 	QPixmap _to;
 	bool _forward;
@@ -588,6 +598,10 @@ bool SyncGroupReadsWithoutReceipts() {
 }
 
 int KeepDeleted() { return std::clamp(Settings().value(u"chats/keep_deleted"_q, 0).toInt(), 0, 2); }
+
+int MessageSpacing() {
+	return std::clamp(Settings().value(u"chats/message_spacing"_q, 0).toInt(), 0, 16);
+}
 
 bool MessagesOnLeft() {
 	return Settings().value(u"chats/all_left"_q, false).toBool();
@@ -2439,6 +2453,15 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				[](bool allLeft) { SetBool(u"chats/all_left"_q, allLeft); },
 				SettingsChanges()),
 		}, 396, 0);
+		raw->addHeader(u"Space between messages"_q);
+		raw->addSlider({ 0, 2, 4, 6, 8, 12, 16 }, [] {
+			return MessageSpacing();
+		}, [](int spacing) {
+			auto settings = Settings();
+			settings.setValue(u"chats/message_spacing"_q, spacing);
+			Changes().fire({});
+		}, false);
+		raw->addDescription(u"Extra pixels between messages in a chat. 0 is the default."_q);
 		raw->addDivider();
 		raw->addHeader(u"Messages"_q);
 		raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
@@ -3056,15 +3079,26 @@ int SettingsBox::panelHeight() const {
 	}
 	const auto searchH = (_page == Page::Main) ? kSearchBarHeight : 0;
 	const auto content = _content ? _content->height() : 0;
+	const auto margin = TelegramLook() ? TelegramLayerTop(height()) : st::forwardMargin;
 	return std::max(
-		std::min(st::forwardTitleHeight + searchH + content + st::forwardRadius, height() - 2 * st::forwardMargin),
+		std::min(st::forwardTitleHeight + searchH + content + st::forwardRadius, height() - 2 * margin),
 		st::forwardTitleHeight);
 }
 
 QRect SettingsBox::panelRect() const {
 	const auto w = std::max(std::min(SettingsPanelWidth(), width() - 2 * st::forwardMargin), 0);
 	const auto h = panelHeight();
-	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
+	// Telegram style: Info::LayerWidget sits at a fixed top and grows down.
+	const auto top = TelegramLook() ? TelegramLayerTop(height()) : (height() - h) / 2;
+	return QRect((width() - w) / 2, top, w, h);
+}
+
+int TelegramLayerTop(int windowHeight) {
+	// Info::LayerWidget::countGeometry: infoLayerTopMinimal..Maximal.
+	return std::clamp(
+		windowHeight / 24,
+		style::ConvertScale(20),
+		style::ConvertScale(40));
 }
 
 QPixmap SettingsBox::CapturePage(QWidget *page, QRect panel) {

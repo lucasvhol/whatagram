@@ -103,6 +103,8 @@ enum class ArchivePlace {
 [[nodiscard]] ArchivePlace ArchiveDisplay();
 // Telegram's layout: every message on the left (else ours on the right).
 [[nodiscard]] bool MessagesOnLeft();
+// Extra space between messages in a chat, in pixels (0: default).
+[[nodiscard]] int MessageSpacing();
 
 // tdesktop's notification options.
 [[nodiscard]] bool DesktopNotifications();
@@ -158,6 +160,8 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 // Animation style: Telegram Desktop's behavior instead of Whatagram's own
 // transitions (read at startup; a change applies after a restart).
 [[nodiscard]] bool TelegramAnimationStyle();
+// Telegram style: the top of a settings/info layer in a window this tall.
+[[nodiscard]] int TelegramLayerTop(int windowHeight);
 [[nodiscard]] bool CategoryFavoritesShown();
 [[nodiscard]] bool CategoryChannelsShown();
 [[nodiscard]] bool CategoryLabelsShown();
