@@ -589,10 +589,20 @@ public:
 		_opacity = opacity;
 		update();
 	}
+	// Telegram style: the part below this height is under the compose bar.
+	void setVisibleHeight(int height) {
+		if (_visibleHeight != height) {
+			_visibleHeight = height;
+			update();
+		}
+	}
 
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
+		if (_visibleHeight >= 0) {
+			p.setClipRect(0, 0, width(), _visibleHeight);
+		}
 		p.setOpacity(_opacity);
 		const auto over = isOver() || isDown();
 		const auto top = st::historyToDownPaddingTop;
@@ -623,6 +633,7 @@ private:
 	const style::icon &_above;
 	const style::icon &_aboveOver;
 	double _opacity = 1.;
+	int _visibleHeight = -1;
 };
 
 Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
@@ -1644,6 +1655,7 @@ void Widget::updateToDown() {
 		st::historyToDownPosition.x(),
 		shown ? (downTop - _toMention->height() + st::historyToDownPaddingTop - st::historyMentionsSkip) : downTop);
 	const auto mentionShown = !_unreadMentions.empty();
+	const auto telegram = Ui::Telezap::TelegramAnimationProfile();
 	if (_toMentionShown != mentionShown) {
 		_toMentionShown = mentionShown;
 		const auto button = static_cast<ToDownButton*>(_toMention.data());
@@ -1653,7 +1665,11 @@ void Widget::updateToDown() {
 		}
 		_toMentionAnimation.start([=] {
 			const auto value = _toMentionAnimation.value(_toMentionShown ? 1. : 0.);
-			button->setOpacity(value);
+			if (telegram) {
+				positionCornerButtons();
+			} else {
+				button->setOpacity(value);
+			}
 			if (!_toMentionAnimation.animating() && !_toMentionShown) {
 				_toMention->hide();
 			}
@@ -1671,7 +1687,11 @@ void Widget::updateToDown() {
 		}
 		_toDownAnimation.start([=] {
 			const auto value = _toDownAnimation.value(_toDownShown ? 1. : 0.);
-			button->setOpacity(value);
+			if (telegram) {
+				positionCornerButtons();
+			} else {
+				button->setOpacity(value);
+			}
 			if (!_toDownAnimation.animating() && !_toDownShown) {
 				_toDown->hide();
 			}
@@ -1680,6 +1700,36 @@ void Widget::updateToDown() {
 		_toDown->raise();
 		_toDown->update();
 	}
+	if (telegram) {
+		positionCornerButtons();
+	}
+}
+
+// Telegram Desktop's CornerButtons: the down button rises from the bottom
+// edge of the messages, the mentions button slides in from the right and
+// moves up over the down button, each over historyToDownDuration (150).
+void Widget::positionCornerButtons() {
+	const auto bottom = height() - _composeHeight;
+	const auto downShown = _toDownAnimation.value(_toDownShown ? 1. : 0.);
+	const auto mentionShown = _toMentionAnimation.value(_toMentionShown ? 1. : 0.);
+	const auto rise = anim::interpolate(
+		0,
+		_toDown->height() + st::historyToDownPosition.y(),
+		downShown);
+	_toDown->moveToRight(st::historyToDownPosition.x(), bottom - rise);
+	const auto right = anim::interpolate(
+		-_toMention->width(),
+		st::historyToDownPosition.x(),
+		mentionShown);
+	const auto shift = anim::interpolate(
+		0,
+		_toMention->height() - st::historyToDownPaddingTop + st::historyMentionsSkip,
+		downShown);
+	_toMention->moveToRight(
+		right,
+		bottom - _toMention->height() - st::historyToDownPosition.y() - shift);
+	static_cast<ToDownButton*>(_toDown.data())->setVisibleHeight(bottom - _toDown->y());
+	static_cast<ToDownButton*>(_toMention.data())->setVisibleHeight(bottom - _toMention->y());
 }
 
 void Widget::toDownClicked() {

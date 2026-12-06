@@ -276,6 +276,7 @@ private:
 	bool _backendConnected = false;
 	void clearOlderPhoneRequest();
 	void updateToDown();
+	void positionCornerButtons();
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known
 	QString _reactTarget; // the emoji panel picks a reaction for this message
