@@ -171,8 +171,24 @@ void SlideAnimation::setDirection(SlideDirection direction) {
 void SlideAnimation::setPixmaps(
 		const QPixmap &oldContentCache,
 		const QPixmap &newContentCache) {
-	_cacheUnder = oldContentCache;
-	_cacheOver = newContentCache;
+	// Whatagram: this code counts in whole pixel ratios (cRetinaFactor),
+	// while our pages are captured at the screen's own ratio (1.25 at
+	// 125%): bring them to the ratio it expects, or they draw too large.
+	const auto normalize = [](const QPixmap &pixmap) {
+		const auto retina = style::DevicePixelRatio();
+		if (pixmap.isNull() || qFuzzyCompare(pixmap.devicePixelRatio(), qreal(retina))) {
+			return pixmap;
+		}
+		const auto logical = pixmap.deviceIndependentSize().toSize();
+		auto result = pixmap.scaled(
+			logical * retina,
+			Qt::IgnoreAspectRatio,
+			Qt::SmoothTransformation);
+		result.setDevicePixelRatio(retina);
+		return result;
+	};
+	_cacheUnder = normalize(oldContentCache);
+	_cacheOver = normalize(newContentCache);
 }
 
 void SlideAnimation::setTopBarShadow(bool enabled) {

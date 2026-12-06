@@ -91,16 +91,16 @@ bool TelegramLook() {
 }
 
 int SettingsPanelWidth() {
-	return TelegramLook() ? 392 : st::settingsWidth;
+	return TelegramLook() ? style::ConvertScale(392) : st::settingsWidth;
 }
 
 int SettingsRowHeight() {
-	return TelegramLook() ? 40 : st::settingsRowHeight;
+	return TelegramLook() ? style::ConvertScale(40) : st::settingsRowHeight;
 }
 
 int SettingsCoverHeight() {
 	// settingsPhotoTop + infoProfilePhotoSize + settingsPhotoBottom.
-	return TelegramLook() ? (8 + 72 + 16) : st::settingsCoverHeight;
+	return TelegramLook() ? style::ConvertScale(8 + 72 + 16) : st::settingsCoverHeight;
 }
 
 // tdesktop's ToggleView and RadioView run for st::universalDuration (120).
@@ -1095,9 +1095,9 @@ protected:
 				const auto telegram = TelegramLook();
 				// Telegram style: Settings::Cover, the 72px photo at the
 				// left, name / phone / username to its right.
-				const auto size = telegram ? 72 : st::settingsCoverPhoto;
-				const auto top = entry.top + (telegram ? 8 : st::settingsCoverPhotoTop);
-				const auto x = telegram ? 22 : (width() - size) / 2;
+				const auto size = telegram ? style::ConvertScale(72) : st::settingsCoverPhoto;
+				const auto top = entry.top + (telegram ? style::ConvertScale(8) : st::settingsCoverPhotoTop);
+				const auto x = telegram ? style::ConvertScale(22) : (width() - size) / 2;
 				const auto name = profile.name.isEmpty() ? u"My profile"_q : profile.name;
 				const auto picBytes = _coverPicture ? _coverPicture() : QByteArray();
 				auto pic = QImage();
@@ -1122,19 +1122,19 @@ protected:
 						name);
 				}
 				if (telegram) {
-					const auto left = 112; // settingsNameLeft
+					const auto left = style::ConvertScale(112); // settingsNameLeft
 					const auto available = std::max(width() - left - padding.right(), 1);
 					const auto &nameFont = st::settingsTelegramCoverNameFont;
 					p.setFont(nameFont);
 					p.setPen(st::windowBoldFg);
-					p.drawText(left, entry.top + 12 + nameFont->ascent, nameFont->elided(name, available));
+					p.drawText(left, entry.top + style::ConvertScale(12) + nameFont->ascent, nameFont->elided(name, available));
 					p.setFont(st::normalFont);
 					p.setPen(st::windowFg);
 					const auto phone = profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(profile.jid);
-					p.drawText(left, entry.top + 37 + st::normalFont->ascent, st::normalFont->elided(phone, available));
+					p.drawText(left, entry.top + style::ConvertScale(37) + st::normalFont->ascent, st::normalFont->elided(phone, available));
 					p.setPen(st::windowSubTextFg);
 					const auto about = profile.about.isEmpty() ? u"Add about"_q : profile.about;
-					p.drawText(left, entry.top + 58 + st::normalFont->ascent, st::normalFont->elided(about, available));
+					p.drawText(left, entry.top + style::ConvertScale(58) + st::normalFont->ascent, st::normalFont->elided(about, available));
 					break;
 				}
 				const auto available = width() - padding.left() - padding.right();
