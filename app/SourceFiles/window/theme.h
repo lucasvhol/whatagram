@@ -25,6 +25,7 @@ enum class Kind {
 	WhatsAppDark, // Forest Dusk (Whatagram dark green variation, default)
 	WhatsAppLight,// Forest Day (WhatsApp Web light palette)
 	OceanDusk,    // Ocean Dusk (slate-blue dusk)
+	Christmas,    // Christmas (Forest Dusk with red, gold and pine)
 };
 
 [[nodiscard]] Kind Current();
@@ -40,6 +41,11 @@ void SetNightMode(bool night);
 // At startup, before the first window shows.
 void ApplySaved();
 void RefreshAppearance();
+// The Christmas theme stands in for the chosen one while the Christmas
+// season is on and the seasonal option asks for it; the choice is kept.
+[[nodiscard]] bool SeasonalThemeActive();
+// Follows the season (started once, after the seasonal watcher).
+void StartSeasonalTheme();
 
 // The chat area's plain color for WhatsApp's themes (none for the others,
 // which draw their own gradient).

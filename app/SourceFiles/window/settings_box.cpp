@@ -2322,6 +2322,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			themeTile(Theme::Kind::Day),
 			themeTile(Theme::Kind::OceanDusk),
 			themeTile(Theme::Kind::Night),
+			themeTile(Theme::Kind::Christmas),
 		});
 		raw->addToggle(&st::menuIconNightMode, u"Night mode"_q, [] { return Theme::NightMode(); }, [=](bool night) {
 			QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
@@ -2431,7 +2432,19 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				RepaintAll();
 			}
 			_backgroundGroup->setValue(int(Background::CurrentMode()));
+			rebuild();
 		});
+		if (Background::HasImage()) {
+			raw->addHeader(u"Image blur"_q);
+			raw->addSlider({ 0, 10, 25, 50, 75, 100 }, [] {
+				return Background::ImageBlur();
+			}, [=](int blur) {
+				Background::SetImageBlur(blur);
+				RepaintAll();
+				update();
+			});
+			raw->addDescription(u"Blurs your own background image, so messages stand out from it."_q);
+		}
 		raw->addHeader(u"Wallpaper pattern"_q);
 		const auto patternTile = [=](Background::PatternMode mode, const QString &label) {
 			return SettingsPage::Tile{
@@ -2452,6 +2465,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			patternTile(Background::PatternMode::None, u"None"_q),
 			patternTile(Background::PatternMode::ForestDoodles, u"Forest"_q),
 			patternTile(Background::PatternMode::OceanDoodles, u"Ocean"_q),
+			patternTile(Background::PatternMode::ChristmasDoodles, u"Christmas"_q),
 		});
 		if (Background::EffectivePattern() != Background::PatternMode::None) {
 			raw->addHeader(u"Pattern intensity"_q);
@@ -3285,11 +3299,17 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 	}, [=](bool on) {
 		change([=](SeasonalPrefs &p) { p.chatEffects = on; }, false);
 	}, globallyAnimated && mode() != SeasonalMode::Disabled);
+	raw->addToggle(&st::menuIconPalette, u"Christmas theme"_q, [] {
+		return CurrentSeasonalPrefs().christmasTheme;
+	}, [=](bool on) {
+		change([=](SeasonalPrefs &p) { p.christmasTheme = on; }, false);
+	}, mode() != SeasonalMode::Disabled);
 	raw->addToggle(&st::menuIconStar, u"Festive menu icons"_q, [] {
 		return CurrentSeasonalPrefs().festiveMenuIcons;
 	}, [=](bool on) {
 		change([=](SeasonalPrefs &p) { p.festiveMenuIcons = on; }, false);
 	}, mode() != SeasonalMode::Disabled);
+	raw->addDescription(u"The Christmas theme replaces your theme from December 1 to January 1, then your own comes back. Picking another theme in that time turns it off."_q);
 	raw->addDescription(u"Seasonal effects (Christmas snow, New Year, Valentine's, Halloween and birthdays) can cover the whole side menu instead of only its top. At Christmas and New Year, the side menu's icons can wear a little snow cap."_q);
 	raw->addRow(&st::menuIconCalendar, u"Your birthday"_q, [] {
 		const auto birthday = CurrentSeasonalPrefs().birthday;

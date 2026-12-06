@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/theme.h"
 #include "window/settings_box.h"
+#include "window/seasonal.h"
 
 #include "core/application.h"
 #include "ui/painter.h"
@@ -811,6 +812,105 @@ historyComposeButtonBg: #233345;
 historyComposeButtonBgOver: #2b3f54;
 )";
 
+// Christmas: Forest Dusk's dark base in pine green, with deep red
+// outgoing bubbles, a festive red accent and gold highlights.
+constexpr auto kChristmas = R"(
+windowBg: #0f1a16;
+windowBgOver: #18271f;
+windowBgRipple: #223428;
+windowBgActive: #d8414f;
+windowFgActive: #ffffff;
+windowActiveTextFg: #f0c75e;
+activeButtonBg: #c8323f;
+activeButtonBgOver: #d8414f;
+activeButtonBgRipple: #a52733;
+activeButtonFg: #ffffff;
+activeButtonFgOver: #ffffff;
+activeLineFg: #d8414f;
+lightButtonBg: #14221c;
+lightButtonBgOver: #1b2c24;
+lightButtonBgRipple: #223428;
+lightButtonFg: #f0c75e;
+lightButtonFgOver: #f6d47a;
+menuBg: #14221c;
+menuBgOver: #1d2e26;
+menuBgRipple: #223428;
+boxBg: #14221c;
+boxDividerBg: #1a2b23;
+tooltipBg: #1b2c24;
+filterInputActiveBg: #14221c;
+filterInputInactiveBg: #14221c;
+filterInputBorderFg: #d8414f;
+titleBg: #0f1a16;
+titleBgActive: #0f1a16;
+titleButtonBgOver: #18271f;
+titleButtonBgActiveOver: #18271f;
+dialogsBg: #0f1a16;
+dialogsBgOver: #18271f;
+dialogsBgActive: #3a1b22;
+dialogsRippleBg: #223428;
+dialogsRippleBgActive: #4a2129;
+dialogsDraftFg: #f0c75e;
+dialogsDraftFgOver: #f0c75e;
+dialogsDraftFgActive: #f0c75e;
+dialogsUnreadBg: #d8414f;
+dialogsUnreadBgOver: #d8414f;
+dialogsUnreadBgActive: #f0c75e;
+dialogsUnreadFg: #ffffff;
+dialogsUnreadFgOver: #ffffff;
+dialogsUnreadFgActive: #2a1205;
+dialogsUnreadBgMuted: #34463d;
+dialogsUnreadBgMutedOver: #3d5146;
+dialogsUnreadBgMutedActive: #5a3a40;
+topBarBg: #0f1a16;
+emojiPanBg: #14221c;
+emojiPanCategories: #111d18;
+emojiPanHeaderBg: #14221c;
+historyLinkInFg: #f0c75e;
+historyLinkOutFg: #ffd98a;
+historyOutIconFg: #e9b7bd;
+historyOutIconFgSelected: #f0c75e;
+historyUnreadBarBg: #14221c;
+msgInBg: #1a2b24;
+msgInBgSelected: #22382e;
+msgOutBg: #7a1f2b;
+msgOutBgSelected: #651823;
+msgOutDateFg: #e9b7bd;
+msgOutDateFgSelected: #f3cfd3;
+msgInServiceFg: #f0c75e;
+msgOutServiceFg: #f6d47a;
+msgInServiceFgSelected: #f0c75e;
+msgOutServiceFgSelected: #f6d47a;
+msgServiceBg: #14221c;
+msgServiceBgSelected: #1a2b23;
+msgInReplyBarColor: #f0c75e;
+msgOutReplyBarColor: #f0c75e;
+msgInReplyBarSelColor: #f6d47a;
+msgOutReplyBarSelColor: #f6d47a;
+msgFileInBg: #c8323f;
+msgFileInBgOver: #d8414f;
+msgFileOutBg: #f0c75e;
+msgFileOutBgOver: #f6d47a;
+historyFileInIconFg: #ffffff;
+historyFileOutIconFg: #4a1219;
+msgWaveformInActive: #d8414f;
+msgWaveformInInactive: #34463d;
+msgWaveformOutActive: #f0c75e;
+msgWaveformOutInactive: #a4545f;
+historyToDownBg: #14221c;
+historyToDownBgOver: #1d2e26;
+historyComposeAreaBg: #0f1a16;
+historySendIconFgOver: #f0c75e;
+historyPinnedBg: #14221c;
+historyReplyBg: #14221c;
+historyReplyIconFg: #f0c75e;
+historyComposeButtonBg: #1a2b24;
+historyComposeButtonBgOver: #22382e;
+historyBg: #0d1813;
+mainMenuBg: #0f1a16;
+mainMenuCoverBg: #3a1b22;
+)";
+
 constexpr auto kMediaViewTokens = R"(
 mediaviewMenuBg: #383838;
 mediaviewMenuBgOver: #505050;
@@ -857,6 +957,12 @@ bool Apply(Kind kind) {
 		if (!ApplyColors(QByteArray(kWhatsAppLight) + (ModernLook() ? kModernForestLight : "") + kMediaViewTokens, false)) {
 			return false;
 		}
+	} else if (kind == Kind::Christmas) {
+		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
+		if (!file.open(QIODevice::ReadOnly)
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kWhatsAppDark) + kChristmas + kMediaViewTokens), false)) {
+			return false;
+		}
 	} else if (kind == Kind::OceanDusk) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
 		if (!file.open(QIODevice::ReadOnly)
@@ -886,7 +992,12 @@ Kind Saved() {
 		return Kind::WhatsAppDark;
 	}
 	const auto i = value.toInt();
-	return (i >= 0 && i <= int(Kind::OceanDusk)) ? Kind(i) : Kind::WhatsAppDark;
+	return (i >= 0 && i <= int(Kind::Christmas)) ? Kind(i) : Kind::WhatsAppDark;
+}
+
+// What to show now: the season's theme, or the user's own choice.
+Kind Effective() {
+	return SeasonalThemeActive() ? Kind::Christmas : Saved();
 }
 
 } // namespace
@@ -895,16 +1006,46 @@ Kind Current() {
 	return Theme;
 }
 
+bool SeasonalThemeActive() {
+	const auto prefs = CurrentSeasonalPrefs();
+	return prefs.christmasTheme
+		&& IsWinter(ResolveSeason(prefs, QDate::currentDate()));
+}
+
 void SetCurrent(Kind kind) {
+	{
+		auto settings = Settings();
+		settings.setValue(u"ui/theme"_q, int(kind));
+		if (kind != Kind::Day && kind != Kind::WhatsAppLight) {
+			settings.setValue(u"ui/dark_theme"_q, int(kind));
+		}
+	}
+	// Another theme picked during the season: the user wants that one,
+	// so the season stops standing in for it.
+	if (kind != Kind::Christmas && SeasonalThemeActive()) {
+		auto prefs = CurrentSeasonalPrefs();
+		prefs.christmasTheme = false;
+		SetSeasonalPrefs(prefs); // StartSeasonalTheme applies `kind`
+	}
 	if (kind == Theme || !Apply(kind)) {
 		return;
 	}
-	auto settings = Settings();
-	settings.setValue(u"ui/theme"_q, int(kind));
-	if (kind != Kind::Day && kind != Kind::WhatsAppLight) {
-		settings.setValue(u"ui/dark_theme"_q, int(kind));
-	}
 	Repaint();
+}
+
+void StartSeasonalTheme() {
+	static auto lifetime = rpl::lifetime();
+	static auto started = false;
+	if (started) {
+		return;
+	}
+	started = true;
+	SeasonalChanges() | rpl::on_next([] {
+		const auto kind = Effective();
+		if (kind != Theme && Apply(kind)) {
+			Repaint();
+		}
+	}, lifetime);
 }
 
 void RefreshAppearance() {
@@ -935,7 +1076,7 @@ std::optional<QColor> ChatBackground() {
 void SetNightMode(bool night) {
 	if (!night) {
 		// WhatsApp's dark goes to WhatsApp's light; tdesktop's to Day.
-		SetCurrent((Theme == Kind::WhatsAppDark) ? Kind::WhatsAppLight : Kind::Day);
+		SetCurrent((Theme == Kind::WhatsAppDark || Theme == Kind::Christmas) ? Kind::WhatsAppLight : Kind::Day);
 		return;
 	}
 	if (Theme == Kind::WhatsAppLight) {
@@ -943,7 +1084,9 @@ void SetNightMode(bool night) {
 		return;
 	}
 	const auto dark = Settings().value(u"ui/dark_theme"_q, int(Kind::WhatsAppDark)).toInt();
-	SetCurrent((dark == int(Kind::Night))
+	SetCurrent((dark == int(Kind::Christmas))
+		? Kind::Christmas
+		: (dark == int(Kind::Night))
 		? Kind::Night
 		: (dark == int(Kind::Green))
 		? Kind::Green
@@ -953,7 +1096,7 @@ void SetNightMode(bool night) {
 }
 
 void ApplySaved() {
-	if (const auto kind = Saved(); kind != Kind::Day) {
+	if (const auto kind = Effective(); kind != Kind::Day) {
 		Apply(kind);
 	}
 }
@@ -980,6 +1123,7 @@ QString ThemeName(Kind kind) {
 	case Kind::Day: return u"Ocean Day"_q;
 	case Kind::OceanDusk: return u"Ocean Dusk"_q;
 	case Kind::Night: return u"Ocean Night"_q;
+	case Kind::Christmas: return u"Christmas"_q;
 	}
 	return {};
 }
@@ -1000,6 +1144,8 @@ void PaintThemePreview(QPainter &p, QRect r, Kind kind) {
 			return Colors{ QColor(0xf5, 0xf1, 0xeb), QColor(0xeb, 0xe4, 0xd9), QColor(0xff, 0xff, 0xff), QColor(0xff, 0xff, 0xff), QColor(0xd9, 0xfd, 0xd3), QColor(0x1d, 0xaa, 0x61) };
 		case Kind::Green:
 			return Colors{ QColor(0x16, 0x17, 0x17), QColor(0x1d, 0x1f, 0x1f), QColor(0x16, 0x17, 0x17), QColor(0x24, 0x26, 0x26), QColor(0x14, 0x4d, 0x37), QColor(0x21, 0xc0, 0x63) };
+		case Kind::Christmas:
+			return Colors{ QColor(0x0b, 0x18, 0x13), QColor(0x1d, 0x10, 0x14), QColor(0x0f, 0x1a, 0x16), QColor(0x1a, 0x2b, 0x24), QColor(0x7a, 0x1f, 0x2b), QColor(0xf0, 0xc7, 0x5e) };
 		}
 		return Colors{};
 	}();
@@ -1023,6 +1169,17 @@ void PaintThemePreview(QPainter &p, QRect r, Kind kind) {
 	p.drawRoundedRect(QRectF(r.x() + w * 0.14, r.y() + h * 0.40, w * 0.46, h * 0.04), 2, 2);
 	p.drawRoundedRect(QRectF(r.x() + w * 0.35, r.y() + h * 0.63, w * 0.44, h * 0.045), 2, 2);
 	p.drawRoundedRect(QRectF(r.x() + w * 0.47, r.y() + h * 0.72, w * 0.32, h * 0.04), 2, 2);
+	if (kind == Kind::Christmas) {
+		// A little snow.
+		p.setBrush(QColor(255, 255, 255, 200));
+		const auto flakes = std::array<QPointF, 7>{ {
+			{ 0.06, 0.22 }, { 0.83, 0.24 }, { 0.92, 0.45 }, { 0.12, 0.6 },
+			{ 0.2, 0.9 }, { 0.6, 0.92 }, { 0.78, 0.5 } } };
+		const auto d = std::max(w / 60., 1.2);
+		for (const auto &f : flakes) {
+			p.drawEllipse(QPointF(r.x() + w * f.x(), r.y() + h * f.y()), d, d);
+		}
+	}
 }
 
 namespace {

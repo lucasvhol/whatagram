@@ -229,6 +229,7 @@ int main(int argc, char *argv[]) {
 
 	Window::MainWindow window(&core);
 	Window::StartSeasonalWatcher(); // midnight and wake-up re-checks
+	Window::Theme::StartSeasonalTheme();
 	const auto args0 = app.arguments();
 	// Launched at Windows startup: stay in the tray until opened.
 	const auto minimized = (args0.contains(u"--autostart"_q) || Window::StartMinimized())

@@ -19,6 +19,7 @@ constexpr auto kMenuSnow = "seasonal/menu_snow";
 constexpr auto kFestiveMenuIcons = "seasonal/festive_menu_icons";
 constexpr auto kChatListEffects = "seasonal/chat_list_effects";
 constexpr auto kChatEffects = "seasonal/chat_effects";
+constexpr auto kChristmasTheme = "seasonal/christmas_theme";
 constexpr auto kBirthday = "seasonal/birthday"; // "MM-dd", empty when unset
 constexpr auto kLastSeason = "seasonal/last_celebration_season";
 constexpr auto kLastSecs = "seasonal/last_celebration_at";
@@ -182,6 +183,7 @@ SeasonalPrefs ReadSeasonalPrefs(QSettings &settings) {
 	result.festiveMenuIcons = settings.value(kFestiveMenuIcons, false).toBool();
 	result.chatListEffects = settings.value(kChatListEffects, false).toBool();
 	result.chatEffects = settings.value(kChatEffects, false).toBool();
+	result.christmasTheme = settings.value(kChristmasTheme, true).toBool();
 	const auto birthday = settings.value(kBirthday).toString();
 	if (!birthday.isEmpty()) {
 		result.birthday = QDate::fromString(QString::number(kBirthdayYear) + u'-' + birthday, u"yyyy-MM-dd"_q);
@@ -198,6 +200,7 @@ void WriteSeasonalPrefs(QSettings &settings, const SeasonalPrefs &prefs) {
 	settings.setValue(kFestiveMenuIcons, prefs.festiveMenuIcons);
 	settings.setValue(kChatListEffects, prefs.chatListEffects);
 	settings.setValue(kChatEffects, prefs.chatEffects);
+	settings.setValue(kChristmasTheme, prefs.christmasTheme);
 	settings.setValue(kBirthday, prefs.birthday.isValid() ? prefs.birthday.toString(u"MM-dd"_q) : QString());
 }
 

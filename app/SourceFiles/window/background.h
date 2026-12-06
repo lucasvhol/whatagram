@@ -24,6 +24,7 @@ enum class PatternMode {
 	None,
 	ForestDoodles,
 	OceanDoodles,
+	ChristmasDoodles,
 };
 
 [[nodiscard]] Mode CurrentMode();
@@ -39,6 +40,9 @@ void SetPatternIntensity(int intensity);
 [[nodiscard]] int PatternScale(); // 75..150 percent (default 100)
 void SetPatternScale(int scale);
 void ResetPatternDefaults();
+// How much the user's own image is blurred: 0 (sharp, default)..100.
+[[nodiscard]] int ImageBlur();
+void SetImageBlur(int blur);
 
 // Paints the part `clip` of a background covering `viewport` (both in the
 // painter's coordinates). The background does not move with scrolling:

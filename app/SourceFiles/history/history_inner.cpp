@@ -1120,6 +1120,7 @@ void Inner::refreshNeighbours() {
 		}
 		return nullptr;
 	};
+	auto prevVisual = false;
 	for (auto i = 0; i != count; ++i) {
 		auto &item = _items[i];
 		item.unreadBar = !_unreadBarId.isEmpty() && item.message.id == _unreadBarId;
@@ -1130,6 +1131,10 @@ void Inner::refreshNeighbours() {
 		item.attachedTop = prev && !item.showDate && SameAuthorGroup(*prev, item.message);
 		item.attachedBottom = next && SameAuthorGroup(item.message, *next);
 		item.showName = _group && !item.message.fromMe && !item.attachedTop;
+		item.mediaGap = item.attachedTop && (item.visual || prevVisual);
+		if (!item.albumHidden) {
+			prevVisual = item.visual;
+		}
 	}
 }
 
@@ -1414,7 +1419,9 @@ void Inner::layoutItem(Item &item, int width) const {
 	// The user's extra space goes above every message; a run of one
 	// sender's messages gets half of it.
 	const auto topMargin = (item.attachedTop && !item.unreadBar)
-		? (st::msgMarginTopAttached + _messageSpacing / 2)
+		? (st::msgMarginTopAttached
+			+ (item.mediaGap ? st::msgMediaAttachedSkip : 0)
+			+ _messageSpacing / 2)
 		: (st::msgMargin.top() + _messageSpacing);
 	const auto bar = item.unreadBar ? (st::historyUnreadBarHeight + st::historyUnreadBarMargin) : 0;
 	item.bubbleTop = (item.showDate ? dateHeight() : 0) + bar + topMargin;

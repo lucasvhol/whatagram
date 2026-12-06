@@ -179,6 +179,8 @@ msgMinWidth: 160px;
 msgPadding: margins(11px, 8px, 11px, 8px);
 msgMargin: margins(16px, 6px, 56px, 2px);
 msgMarginTopAttached: 0px;
+// Between attached messages when one of them is a photo, video or sticker.
+msgMediaAttachedSkip: 4px;
 msgPhotoSize: 33px;
 msgPhotoSkip: 40px;
 msgShadow: 2px;

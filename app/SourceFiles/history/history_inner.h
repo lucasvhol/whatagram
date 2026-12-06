@@ -223,6 +223,9 @@ private:
 		bool showName = false;
 		bool attachedTop = false;
 		bool attachedBottom = false;
+		// Attached to a photo, video or sticker run: a wider gap, so
+		// pictures don't run into each other.
+		bool mediaGap = false;
 		int top = 0;
 		int height = 0;
 		int bubbleTop = 0;

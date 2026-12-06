@@ -3,6 +3,7 @@
 
 #include "core/application.h"
 #include "window/theme.h"
+#include "ui/image/image_prepare.h"
 #include "styles/style_telezap.h"
 #include "styles/palette.h"
 
@@ -22,6 +23,9 @@ namespace {
 
 constexpr auto kDefaultIntensity = 35;
 constexpr auto kDefaultScale = 100;
+// The blur works on the image fit into this many pixels: fast, and the
+// lost detail is what the blur hides anyway.
+constexpr auto kBlurWorkSide = 1280;
 constexpr auto kBaseTileSize = 240.;
 
 QSettings Settings() {
@@ -42,6 +46,9 @@ QString ImagePath() {
 	if (mode != PatternMode::FollowTheme) {
 		return mode;
 	}
+	if (Theme::Current() == Theme::Kind::Christmas) {
+		return PatternMode::ChristmasDoodles;
+	}
 	return IsForestTheme(Theme::Current())
 		? PatternMode::ForestDoodles
 		: PatternMode::OceanDoodles;
@@ -52,6 +59,12 @@ QString ImagePath() {
 	const auto clamped = std::clamp(intensity, 10, 100);
 	// Subtle opacity: 10..34 alpha so message bubbles and timestamps stay crisp.
 	const auto alpha = int(std::lround(6 + (clamped / 100.) * (night ? 26. : 30.)));
+	if (effective == PatternMode::ChristmasDoodles) {
+		// Warm gold on the dark pine, deep red on a light backdrop.
+		return night
+			? QColor(0xf3, 0xd9, 0x9a, alpha)
+			: QColor(0x8a, 0x1c, 0x2b, alpha);
+	}
 	if (effective == PatternMode::ForestDoodles) {
 		return night
 			? QColor(0xc8, 0xe6, 0xd4, alpha)
@@ -114,6 +127,93 @@ void DrawDoodleMotif(QPainter &p, PatternMode pattern, int kind, QPointF center,
 		default: { // Smile circle
 			p.drawEllipse(QPointF(0, 0), r * 0.78, r * 0.78);
 			p.drawArc(QRectF(-r * 0.42, -r * 0.2, r * 0.84, r * 0.62), 200 * 16, 140 * 16);
+		} break;
+		}
+	} else if (pattern == PatternMode::ChristmasDoodles) {
+		switch (kind % 8) {
+		case 0: { // Fir tree
+			QPainterPath tree;
+			tree.moveTo(0, -r * 0.9);
+			tree.lineTo(r * 0.45, -r * 0.25);
+			tree.lineTo(r * 0.25, -r * 0.25);
+			tree.lineTo(r * 0.7, r * 0.45);
+			tree.lineTo(-r * 0.7, r * 0.45);
+			tree.lineTo(-r * 0.25, -r * 0.25);
+			tree.lineTo(-r * 0.45, -r * 0.25);
+			tree.closeSubpath();
+			p.drawPath(tree);
+			p.drawRect(QRectF(-r * 0.12, r * 0.45, r * 0.24, r * 0.35));
+		} break;
+		case 1: { // Snowflake
+			for (auto i = 0; i != 3; ++i) {
+				p.save();
+				p.rotate(i * 60.);
+				p.drawLine(QPointF(0, -r * 0.85), QPointF(0, r * 0.85));
+				for (const auto sign : { -1., 1. }) {
+					const auto y = sign * r * 0.5;
+					p.drawLine(QPointF(0, y), QPointF(-r * 0.22, y + sign * r * 0.22));
+					p.drawLine(QPointF(0, y), QPointF(r * 0.22, y + sign * r * 0.22));
+				}
+				p.restore();
+			}
+		} break;
+		case 2: { // Gift box
+			p.drawRect(QRectF(-r * 0.7, -r * 0.3, r * 1.4, r * 1.05));
+			p.drawLine(QPointF(0, -r * 0.3), QPointF(0, r * 0.75));
+			p.drawLine(QPointF(-r * 0.7, r * 0.1), QPointF(r * 0.7, r * 0.1));
+			p.drawEllipse(QRectF(-r * 0.5, -r * 0.7, r * 0.5, r * 0.4));
+			p.drawEllipse(QRectF(0, -r * 0.7, r * 0.5, r * 0.4));
+		} break;
+		case 3: { // Candy cane
+			QPainterPath cane;
+			cane.moveTo(r * 0.1, r * 0.85);
+			cane.lineTo(r * 0.1, -r * 0.35);
+			cane.arcTo(QRectF(-r * 0.6, -r * 0.8, r * 0.7, r * 0.8), 0., 180.);
+			cane.lineTo(-r * 0.6, -r * 0.2);
+			p.drawPath(cane);
+			p.drawLine(QPointF(r * 0.1, r * 0.1), QPointF(r * 0.1 - r * 0.2, r * 0.3));
+			p.drawLine(QPointF(r * 0.1, r * 0.5), QPointF(r * 0.1 - r * 0.2, r * 0.7));
+		} break;
+		case 4: { // Star
+			QPainterPath star;
+			for (int i = 0; i < 10; ++i) {
+				const auto rad = (i % 2 == 0) ? r : r * 0.42;
+				const auto ang = -M_PI / 2. + i * M_PI / 5.;
+				const auto pt = QPointF(std::cos(ang) * rad, std::sin(ang) * rad);
+				if (i == 0) star.moveTo(pt); else star.lineTo(pt);
+			}
+			star.closeSubpath();
+			p.drawPath(star);
+		} break;
+		case 5: { // Bell
+			QPainterPath bell;
+			bell.moveTo(-r * 0.7, r * 0.5);
+			bell.quadTo(-r * 0.45, r * 0.3, -r * 0.45, -r * 0.15);
+			bell.quadTo(-r * 0.45, -r * 0.7, 0, -r * 0.7);
+			bell.quadTo(r * 0.45, -r * 0.7, r * 0.45, -r * 0.15);
+			bell.quadTo(r * 0.45, r * 0.3, r * 0.7, r * 0.5);
+			bell.closeSubpath();
+			p.drawPath(bell);
+			p.drawEllipse(QPointF(0, r * 0.68), r * 0.14, r * 0.14);
+			p.drawLine(QPointF(0, -r * 0.7), QPointF(0, -r * 0.88));
+		} break;
+		case 6: { // Ornament ball
+			p.drawEllipse(QPointF(0, r * 0.12), r * 0.68, r * 0.68);
+			p.drawRect(QRectF(-r * 0.18, -r * 0.78, r * 0.36, r * 0.22));
+			p.drawArc(QRectF(-r * 0.68, -r * 0.15, r * 1.36, r * 0.5), 200 * 16, 140 * 16);
+		} break;
+		default: { // Stocking
+			QPainterPath sock;
+			sock.moveTo(-r * 0.3, -r * 0.6);
+			sock.lineTo(r * 0.3, -r * 0.6);
+			sock.lineTo(r * 0.3, r * 0.25);
+			sock.quadTo(r * 0.3, r * 0.8, -r * 0.3, r * 0.8);
+			sock.lineTo(-r * 0.55, r * 0.8);
+			sock.quadTo(-r * 0.85, r * 0.8, -r * 0.85, r * 0.5);
+			sock.quadTo(-r * 0.85, r * 0.25, -r * 0.3, r * 0.2);
+			sock.closeSubpath();
+			p.drawPath(sock);
+			p.drawLine(QPointF(-r * 0.3, -r * 0.35), QPointF(r * 0.3, -r * 0.35));
 		} break;
 		}
 	} else {
@@ -195,6 +295,11 @@ void DrawBackdrop(QPainter &p, QRect rect, Mode mode, bool fullGlow) {
 	if (const auto plain = Theme::ChatBackground()) {
 		gradient.setColorAt(0., *plain);
 		gradient.setColorAt(1., *plain);
+	} else if (Theme::Current() == Theme::Kind::Christmas) {
+		// Deep pine to a hint of wine: the season without a busy backdrop.
+		gradient.setColorAt(0., QColor(0x0b, 0x18, 0x13));
+		gradient.setColorAt(0.55, QColor(0x10, 0x22, 0x1b));
+		gradient.setColorAt(1., QColor(0x1d, 0x10, 0x14));
 	} else if (night && Theme::Current() == Theme::Kind::Green) {
 		gradient.setColorAt(0., QColor(0x0b, 0x18, 0x16));
 		gradient.setColorAt(0.5, QColor(0x11, 0x26, 0x22));
@@ -250,7 +355,10 @@ struct State {
 	std::optional<PatternMode> cachedPattern;
 	std::optional<int> cachedIntensity;
 	std::optional<int> cachedScale;
+	std::optional<int> cachedBlur;
 	QImage source; // the chosen image, loaded once
+	QImage blurred; // `source` with the user's blur, made on first use
+	int blurredWith = -1;
 	std::vector<CacheEntry> rendered;
 	TileCache tile;
 	rpl::lifetime lifetime;
@@ -264,6 +372,32 @@ State &S() {
 void Invalidate() {
 	S().rendered.clear();
 	S().tile.pixmap = QPixmap();
+}
+
+// `image` blurred by `blur` (0..100), as strongly at any image size.
+QImage BlurredImage(const QImage &image, int blur) {
+	if (blur <= 0 || image.isNull()) {
+		return image;
+	}
+	auto work = (std::max(image.width(), image.height()) > kBlurWorkSide)
+		? image.scaled(kBlurWorkSide, kBlurWorkSide, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+		: image;
+	work = std::move(work).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+	// Up to 4% of the long side: 50 px on a full-size wallpaper.
+	const auto radius = std::max(
+		1,
+		int(std::lround(std::max(work.width(), work.height()) * 0.04 * blur / 100.)));
+	return Images::BlurLargeImage(std::move(work), radius);
+}
+
+const QImage &BlurredSource() {
+	auto &s = S();
+	const auto blur = ImageBlur();
+	if (s.blurredWith != blur) {
+		s.blurred = BlurredImage(s.source, blur);
+		s.blurredWith = blur;
+	}
+	return s.blurred;
 }
 
 QPixmap PatternTile(PatternMode effective, int intensity, int scale, qreal ratio) {
@@ -320,7 +454,7 @@ QPixmap Render(QSize size, qreal ratio) {
 	const auto rect = QRect(QPoint(), size);
 	const auto mode = CurrentMode();
 	if (mode == Mode::Image && !S().source.isNull()) {
-		const auto scaled = S().source.scaled(
+		const auto scaled = BlurredSource().scaled(
 			size * ratio,
 			Qt::KeepAspectRatioByExpanding,
 			Qt::SmoothTransformation);
@@ -358,6 +492,7 @@ Mode CurrentMode() {
 			auto reader = QImageReader(ImagePath());
 			reader.setAutoTransform(true);
 			S().source = reader.read();
+			S().blurredWith = -1;
 		}
 	}
 	return *S().cached;
@@ -372,6 +507,8 @@ void SetMode(Mode mode) {
 		: u"gradient"_q);
 	S().cached = std::nullopt;
 	S().source = QImage();
+	S().blurred = QImage();
+	S().blurredWith = -1;
 	Invalidate();
 }
 
@@ -384,6 +521,8 @@ PatternMode CurrentPattern() {
 			? PatternMode::ForestDoodles
 			: (value == u"ocean"_q)
 			? PatternMode::OceanDoodles
+			: (value == u"christmas"_q)
+			? PatternMode::ChristmasDoodles
 			: PatternMode::FollowTheme;
 	}
 	return *S().cachedPattern;
@@ -401,6 +540,8 @@ void SetPattern(PatternMode mode) {
 		? u"forest"_q
 		: (mode == PatternMode::OceanDoodles)
 		? u"ocean"_q
+		: (mode == PatternMode::ChristmasDoodles)
+		? u"christmas"_q
 		: u"follow"_q);
 	S().cachedPattern = mode;
 	Invalidate();
@@ -451,6 +592,23 @@ void ResetPatternDefaults() {
 	Invalidate();
 }
 
+int ImageBlur() {
+	if (!S().cachedBlur) {
+		S().cachedBlur = std::clamp(
+			Settings().value(u"ui/background_blur"_q, 0).toInt(),
+			0,
+			100);
+	}
+	return *S().cachedBlur;
+}
+
+void SetImageBlur(int blur) {
+	const auto clamped = std::clamp(blur, 0, 100);
+	Settings().setValue(u"ui/background_blur"_q, clamped);
+	S().cachedBlur = clamped;
+	Invalidate();
+}
+
 bool SetImage(const QString &path) {
 	auto reader = QImageReader(path);
 	reader.setAutoTransform(true);
@@ -476,16 +634,20 @@ void PaintPreview(QPainter &p, QRect rect, Mode mode) {
 	if (mode == Mode::Image) {
 		static auto preview = QImage();
 		static auto previewFor = QDateTime();
+		static auto previewBlur = -1;
 		const auto info = QFileInfo(ImagePath());
 		if (!info.exists()) {
 			p.fillRect(rect, st::windowBgOver);
 			return;
 		}
-		if (preview.isNull() || previewFor != info.lastModified()) {
+		if (preview.isNull() || previewFor != info.lastModified() || previewBlur != ImageBlur()) {
 			auto reader = QImageReader(ImagePath());
 			reader.setAutoTransform(true);
-			preview = reader.read().scaled(rect.size() * 2, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+			preview = BlurredImage(
+				reader.read().scaled(rect.size() * 2, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation),
+				ImageBlur());
 			previewFor = info.lastModified();
+			previewBlur = ImageBlur();
 		}
 		const auto scaled = preview.scaled(rect.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
 		p.drawImage(rect, scaled, QRect(
