@@ -286,64 +286,100 @@ QPointF DriftingParticles::drawingPosition(const Particle &particle) const {
 		center.y() + dx * sine + dy * cosine);
 }
 
-void DriftingParticles::paint(QPainter &p) {
+// Whatagram: moving and drawing are apart. advance() moves the particles
+// once per animation frame; paint() only draws them where they are, so a
+// repaint for another reason (the chat beneath it updating) neither moves
+// them nor makes them faster.
+void DriftingParticles::advance() {
 	if (_field.isEmpty()) {
 		return;
 	}
 	const auto paused = (_pausedAt != 0);
 	const auto now = (paused ? _pausedAt : crl::now()) - _pauseOffset;
 	const auto delta = float64(
-		std::clamp(now - _lastTime, kMinDelta, kMaxDelta));
+		std::clamp(now - _lastTime, crl::time(0), kMaxDelta));
 	_lastTime = now;
-
-	if (_config.orbit && !paused) {
+	_now = now;
+	if (paused) {
+		return;
+	}
+	if (_config.orbit) {
 		for (auto i = 0; i != int(_orbitAngles.size()); ++i) {
 			_orbitAngles[i] += 360.
 				* (delta / (kOrbitPeriod + i * kOrbitPeriodStep));
 		}
 	}
 	const auto speed = _config.speed * (delta / kSpeedDivider);
-	auto hq = PainterHighQualityEnabler(p);
-	const auto opacity = p.opacity();
 	for (auto &particle : _particles) {
+		particle.x += particle.vecX * speed;
+		particle.y += particle.vecY * speed;
 		const auto position = drawingPosition(particle);
-		if (!_exclude.contains(position)) {
-			const auto left = particle.lifeTime - now;
-			const auto out = (left < kFadeOutTime)
-				? std::clamp(1. - (left / kFadeOutDuration), 0., 1.)
-				: 0.;
-			const auto appear = std::clamp(
-				(now - particle.bornTime) / kAppearDuration,
-				0.,
-				1.);
-			const auto scale = (appear < 1.) ? Overshoot(appear) : 1.;
-			const auto &image = _config.sprites[particle.sprite].image;
-			const auto size = image.size() / image.devicePixelRatio();
-			const auto target = QRectF(
-				position.x() - size.width() / 2.,
-				position.y() - size.height() / 2.,
-				size.width(),
-				size.height());
-			p.setOpacity(opacity * (particle.alpha / 255.) * (1. - out));
-			if (scale == 1. && !particle.rotate) {
-				p.drawImage(target.topLeft(), image);
-			} else {
-				p.save();
-				p.translate(position);
-				p.scale(scale, scale);
-				p.rotate(particle.rotate);
-				p.translate(-position);
-				p.drawImage(target, image);
-				p.restore();
-			}
-		}
-		if (!paused) {
-			particle.x += particle.vecX * speed;
-			particle.y += particle.vecY * speed;
-		}
 		if (now > particle.lifeTime
 			|| (_config.checkBounds && !_bounds.contains(position))) {
 			generate(particle, now);
+		}
+	}
+}
+
+QRegion DriftingParticles::region() const {
+	auto result = QRegion();
+	for (const auto &particle : _particles) {
+		const auto position = drawingPosition(particle);
+		const auto &image = _config.sprites[particle.sprite].image;
+		const auto size = image.size() / image.devicePixelRatio();
+		// Room for the appearing overshoot and a rotated sprite.
+		const auto half = std::max(size.width(), size.height()) * 0.75 + 2;
+		result += QRectF(
+			position.x() - half,
+			position.y() - half,
+			2 * half,
+			2 * half).toAlignedRect();
+	}
+	return result;
+}
+
+void DriftingParticles::paint(QPainter &p) {
+	if (_field.isEmpty()) {
+		return;
+	}
+	if (!_now) {
+		advance(); // the first frame places them
+	}
+	const auto now = _now;
+	auto hq = PainterHighQualityEnabler(p);
+	const auto opacity = p.opacity();
+	for (const auto &particle : _particles) {
+		const auto position = drawingPosition(particle);
+		if (_exclude.contains(position)) {
+			continue;
+		}
+		const auto left = particle.lifeTime - now;
+		const auto out = (left < kFadeOutTime)
+			? std::clamp(1. - (left / kFadeOutDuration), 0., 1.)
+			: 0.;
+		const auto appear = std::clamp(
+			(now - particle.bornTime) / kAppearDuration,
+			0.,
+			1.);
+		const auto scale = (appear < 1.) ? Overshoot(appear) : 1.;
+		const auto &image = _config.sprites[particle.sprite].image;
+		const auto size = image.size() / image.devicePixelRatio();
+		const auto target = QRectF(
+			position.x() - size.width() / 2.,
+			position.y() - size.height() / 2.,
+			size.width(),
+			size.height());
+		p.setOpacity(opacity * (particle.alpha / 255.) * (1. - out));
+		if (scale == 1. && !particle.rotate) {
+			p.drawImage(target.topLeft(), image);
+		} else {
+			p.save();
+			p.translate(position);
+			p.scale(scale, scale);
+			p.rotate(particle.rotate);
+			p.translate(-position);
+			p.drawImage(target, image);
+			p.restore();
 		}
 	}
 	p.setOpacity(opacity);

@@ -71,7 +71,12 @@ public:
 
 	void setGeometry(QRectF field, QRectF bounds, QRectF exclude);
 	void setPaused(bool paused);
+	// Moves the particles by the time since the last call.
+	void advance();
+	// Draws them where they are now.
 	void paint(QPainter &p);
+	// Where they are drawn now, for a repaint of only those spots.
+	[[nodiscard]] QRegion region() const;
 
 private:
 	struct Particle {
@@ -99,6 +104,7 @@ private:
 	QRectF _bounds;
 	QRectF _exclude;
 	crl::time _lastTime = 0;
+	crl::time _now = 0;
 	crl::time _pausedAt = 0;
 	crl::time _pauseOffset = 0;
 

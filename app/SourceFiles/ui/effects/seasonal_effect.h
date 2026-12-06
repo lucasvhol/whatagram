@@ -79,6 +79,7 @@ private:
 	void applyPalette();
 	void applyDriftGeometry();
 	void requestFrame();
+	void driftFrame();
 
 	const Window::Season _season;
 	const Fn<void(QPainter&, QRect)> _background;

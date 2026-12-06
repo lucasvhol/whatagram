@@ -2456,7 +2456,10 @@ void MainWindow::updateGeometries() {
 		0,
 		width() - dialogsWidth - st::lineWidth - columnWidth,
 		contentHeight);
-	const auto modern = ModernLook() && _mainShown;
+	// Telegram style: the chat touches the list, as in Telegram Desktop.
+	const auto modern = ModernLook()
+		&& _mainShown
+		&& !Ui::Telezap::TelegramAnimationProfile();
 	if (modern) {
 		// zapfastX's Modern look: the chat floats in a rounded card.
 		const auto m = st::modernCardMargin;
@@ -2484,9 +2487,9 @@ void MainWindow::updateGeometries() {
 }
 
 // Seasonal effects over the chat list and the open conversation (their own
-// options next to "Effects on the whole menu"). Over live content each
-// frame repaints what is beneath, so they run at a lower frame rate, a
-// little fainter, and stop while the window is in the background.
+// options next to "Effects on the whole menu"). Over live content only the
+// spots the sprites leave and reach repaint each frame; they are a little
+// fainter, and stop while the window is in the background.
 void MainWindow::refreshSeasonalOverlays() {
 	const auto prefs = CurrentSeasonalPrefs();
 	const auto season = ResolveSeason(prefs, QDate::currentDate());
@@ -2505,7 +2508,6 @@ void MainWindow::refreshSeasonalOverlays() {
 		effect = Ui::CreateChild<Ui::SeasonalEffect>(this, Ui::SeasonalEffect::Args{
 			.season = season,
 			.snowLayers = 2,
-			.frameInterval = 33, // about 30 frames a second
 			.opacity = 0.7,
 			.pauseWhenInactive = true,
 		});
@@ -2558,7 +2560,11 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	// Dialogs header: app name or connection state (tdesktop shows
 	// "Connecting..." / "Updating..." in the same place).
 	p.fillRect(0, 0, dialogsWidth, st::dialogsHeaderHeight, st::dialogsBg);
-	p.fillRect(0, st::dialogsHeaderHeight - st::lineWidth, dialogsWidth, st::lineWidth, st::shadowFg);
+	if (!Ui::Telezap::TelegramAnimationProfile() || _filterTabs->isVisible()) {
+		// Telegram Desktop has no line between the search field and the
+		// chats: the list starts right under it.
+		p.fillRect(0, st::dialogsHeaderHeight - st::lineWidth, dialogsWidth, st::lineWidth, st::shadowFg);
+	}
 	// The main list's header is the search field; the archive has a title.
 	if (_dialogs->archiveMode() && !narrowDialogs()) {
 		p.setFont(st::dialogsHeaderFont);
@@ -2571,7 +2577,9 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	}
 	// Separator and empty history placeholder.
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);
-	if (ModernLook() && !_history->isHidden()) {
+	if (ModernLook()
+		&& !Ui::Telezap::TelegramAnimationProfile()
+		&& !_history->isHidden()) {
 		// Around the chat's card.
 		p.fillRect(QRect(dialogsWidth + st::lineWidth, 0, width() - dialogsWidth - st::lineWidth, height()), st::dialogsBg);
 	}

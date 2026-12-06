@@ -297,7 +297,7 @@ SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 , _opacity(args.opacity)
 , _pauseWhenInactive(args.pauseWhenInactive)
 , _celebratePending(args.celebrate && Window::IsCelebration(args.season))
-, _driftAnimation([=] { requestFrame(); }) {
+, _driftAnimation([=] { driftFrame(); }) {
 	setAttribute(Qt::WA_TransparentForMouseEvents);
 	// Not WA_OpaquePaintEvent (as tdesktop's own snow widget): Qt moves an
 	// opaque widget by copying its old pixels, and the menu slides it in,
@@ -309,6 +309,27 @@ SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 }
 
 SeasonalEffect::~SeasonalEffect() = default;
+
+// One step of the drifting sprites: they move here, once a frame, and only
+// the spots they leave and reach repaint (over a live chat that keeps the
+// content beneath from repainting whole every frame).
+void SeasonalEffect::driftFrame() {
+	if (!_drift) {
+		return;
+	}
+	if (_pauseWhenInactive && !window()->isActiveWindow()) {
+		return;
+	}
+	if (_background) {
+		_drift->advance();
+		update();
+		return;
+	}
+	auto dirty = _drift->region();
+	_drift->advance();
+	dirty += _drift->region();
+	update(dirty);
+}
 
 void SeasonalEffect::requestFrame() {
 	if (_pauseWhenInactive && !window()->isActiveWindow()) {
