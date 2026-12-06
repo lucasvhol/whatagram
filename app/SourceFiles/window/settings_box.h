@@ -145,6 +145,8 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool ScreenPrivacy();
 [[nodiscard]] bool ScreenPrivacyHides(PrivacyPart part);
 [[nodiscard]] bool FormatAsYouType();
+// Messages start with a capital letter as the first one is typed.
+[[nodiscard]] bool CapitalizeFirstLetter();
 [[nodiscard]] bool SyncGroupReadsWithoutReceipts();
 // zapfastX: remove media downloaded more than three months ago.
 [[nodiscard]] bool CleanOldMedia();

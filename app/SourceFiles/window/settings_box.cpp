@@ -589,6 +589,10 @@ bool ScreenPrivacyHides(PrivacyPart part) {
 	return PrivacyParts()[int(part)];
 }
 
+bool CapitalizeFirstLetter() {
+	return Flag(u"chats/capitalize_first"_q, false);
+}
+
 bool FormatAsYouType() {
 	return Flag(u"chats/format_as_you_type"_q, false);
 }
@@ -959,6 +963,7 @@ public:
 			.sliderValue = std::move(current),
 			.sliderSet = std::move(set),
 		});
+		_entries.back().animation = std::make_shared<Ui::Animations::Simple>();
 	}
 	// tdesktop's notification position: a screen with its four corners.
 	void addCorners(Fn<int()> current, Fn<void(int)> set) {
@@ -1471,12 +1476,15 @@ private:
 					oldIdx = i;
 				}
 			}
-			const auto from = _sliderAnim.animating() ? _sliderAnim.value(double(k)) : double(oldIdx);
+			// Each slider moves on its own; one shared animation made the
+			// other sliders on the page jump while one was moving.
+			const auto &animation = entry.animation;
+			const auto from = animation->animating() ? animation->value(double(k)) : double(oldIdx);
 			entry.sliderSet(entry.values[k]);
 			if (animated && !anim::Disabled()) {
-				_sliderAnim.start([=] { update(); }, from, double(k), 140, anim::easeOutCirc);
+				animation->start([=] { update(); }, from, double(k), 140, anim::easeOutCirc);
 			} else {
-				_sliderAnim.stop();
+				animation->stop();
 			}
 			update();
 		}
@@ -1492,7 +1500,9 @@ private:
 			}
 		}
 		const auto step = (count > 1) ? track.width() / double(count - 1) : 0.;
-		const auto pos = _sliderAnim.animating() ? _sliderAnim.value(double(index)) : double(index);
+		const auto pos = (entry.animation && entry.animation->animating())
+			? entry.animation->value(double(index))
+			: double(index);
 		const auto x = track.x() + step * pos;
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
@@ -1677,7 +1687,6 @@ private:
 	Fn<QByteArray()> _coverPicture;
 	std::unique_ptr<Ui::RippleAnimation> _ripple;
 	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Animations::Simple _sliderAnim;
 	Ui::Animations::Simple _cornerAnim;
 	int _cornerFrom = -1;
 	int _rippleIndex = -1;
@@ -2472,6 +2481,9 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		});
 		raw->addToggle(nullptr, u"Format as you type"_q, FormatAsYouType, [](bool on) {
 			SetBool(u"chats/format_as_you_type"_q, on);
+		});
+		raw->addToggle(nullptr, u"Capitalize first letter"_q, CapitalizeFirstLetter, [](bool on) {
+			SetBool(u"chats/capitalize_first"_q, on);
 		});
 		raw->addDivider();
 		raw->addHeader(u"Double-click a message to"_q);
