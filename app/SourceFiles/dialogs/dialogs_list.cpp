@@ -462,17 +462,8 @@ void List::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto id = rowId(row);
-	if (_rippleId != id) {
-		_ripple.reset();
-	}
-	_rippleId = id;
-	if (!_ripple) {
-		_ripple = std::make_unique<Ui::RippleAnimation>(
-			st::defaultRippleAnimation,
-			Ui::RippleAnimation::RectMask(QSize(width(), rowHeight(row))),
-			[=] { update(); });
-	}
-	_ripple->add(e->pos() - QPoint(0, rowTop(row) + rowOffset(row)));
+	// No press ripple: the row turns active at once, and repainting the
+	// whole list for every ripple frame made clicks feel slow.
 	if (id.isEmpty()) {
 		_archiveChosen.fire({});
 		return;
