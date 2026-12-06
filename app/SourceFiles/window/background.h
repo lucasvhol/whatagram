@@ -25,6 +25,9 @@ enum class PatternMode {
 	ForestDoodles,
 	OceanDoodles,
 	ChristmasDoodles,
+	// Only through Follow Theme, with the Valentine and Halloween themes.
+	ValentineDoodles,
+	HalloweenDoodles,
 };
 
 [[nodiscard]] Mode CurrentMode();

@@ -26,6 +26,8 @@ enum class Kind {
 	WhatsAppLight,// Forest Day (WhatsApp Web light palette)
 	OceanDusk,    // Ocean Dusk (slate-blue dusk)
 	Christmas,    // Christmas (Forest Dusk with red, gold and pine)
+	Valentine,    // Valentine (deep wine, rose and pink)
+	Halloween,    // Halloween (night purple and pumpkin orange)
 };
 
 [[nodiscard]] Kind Current();
@@ -41,9 +43,11 @@ void SetNightMode(bool night);
 // At startup, before the first window shows.
 void ApplySaved();
 void RefreshAppearance();
-// The Christmas theme stands in for the chosen one while the Christmas
-// season is on and the seasonal option asks for it; the choice is kept.
-[[nodiscard]] bool SeasonalThemeActive();
+// Christmas, Valentine or Halloween.
+[[nodiscard]] bool IsFestive(Kind kind);
+// The festive theme standing in for the chosen one while its season is on
+// and the seasonal option asks for it (the choice is kept); none otherwise.
+[[nodiscard]] std::optional<Kind> SeasonalKind();
 // Follows the season (started once, after the seasonal watcher).
 void StartSeasonalTheme();
 

@@ -2323,6 +2323,8 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			themeTile(Theme::Kind::OceanDusk),
 			themeTile(Theme::Kind::Night),
 			themeTile(Theme::Kind::Christmas),
+			themeTile(Theme::Kind::Valentine),
+			themeTile(Theme::Kind::Halloween),
 		});
 		raw->addToggle(&st::menuIconNightMode, u"Night mode"_q, [] { return Theme::NightMode(); }, [=](bool night) {
 			QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
@@ -3299,17 +3301,17 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 	}, [=](bool on) {
 		change([=](SeasonalPrefs &p) { p.chatEffects = on; }, false);
 	}, globallyAnimated && mode() != SeasonalMode::Disabled);
-	raw->addToggle(&st::menuIconPalette, u"Christmas theme"_q, [] {
-		return CurrentSeasonalPrefs().christmasTheme;
+	raw->addToggle(&st::menuIconPalette, u"Seasonal themes"_q, [] {
+		return CurrentSeasonalPrefs().seasonalThemes;
 	}, [=](bool on) {
-		change([=](SeasonalPrefs &p) { p.christmasTheme = on; }, false);
+		change([=](SeasonalPrefs &p) { p.seasonalThemes = on; }, false);
 	}, mode() != SeasonalMode::Disabled);
 	raw->addToggle(&st::menuIconStar, u"Festive menu icons"_q, [] {
 		return CurrentSeasonalPrefs().festiveMenuIcons;
 	}, [=](bool on) {
 		change([=](SeasonalPrefs &p) { p.festiveMenuIcons = on; }, false);
 	}, mode() != SeasonalMode::Disabled);
-	raw->addDescription(u"The Christmas theme replaces your theme from December 1 to January 1, then your own comes back. Picking another theme in that time turns it off."_q);
+	raw->addDescription(u"The Christmas theme replaces yours from December 1 to January 1, Valentine on February 14 and Halloween on October 31; then your own comes back. Picking another theme in that time turns this off."_q);
 	raw->addDescription(u"Seasonal effects (Christmas snow, New Year, Valentine's, Halloween and birthdays) can cover the whole side menu instead of only its top. At Christmas and New Year, the side menu's icons can wear a little snow cap."_q);
 	raw->addRow(&st::menuIconCalendar, u"Your birthday"_q, [] {
 		const auto birthday = CurrentSeasonalPrefs().birthday;

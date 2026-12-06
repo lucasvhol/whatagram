@@ -48,8 +48,8 @@ struct SeasonalPrefs {
 	bool chatListEffects = false;
 	bool chatEffects = false;
 	bool festiveMenuIcons = false;
-	// The Christmas theme while Christmas and New Year last.
-	bool christmasTheme = true;
+	// The season's theme (Christmas, Valentine, Halloween) while it lasts.
+	bool seasonalThemes = true;
 	// Month and day only (the year is ignored); invalid when not set.
 	QDate birthday;
 };

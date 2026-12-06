@@ -911,6 +911,201 @@ mainMenuBg: #0f1a16;
 mainMenuCoverBg: #3a1b22;
 )";
 
+// Valentine: the same dark base in deep wine, rose bubbles and pink accents.
+constexpr auto kValentine = R"(
+windowBg: #1a1015;
+windowBgOver: #27171f;
+windowBgRipple: #38202d;
+windowBgActive: #ff5c8a;
+windowFgActive: #ffffff;
+windowActiveTextFg: #ffadc6;
+activeButtonBg: #e0457a;
+activeButtonBgOver: #ff5c8a;
+activeButtonBgRipple: #c23d6a;
+activeButtonFg: #ffffff;
+activeButtonFgOver: #ffffff;
+activeLineFg: #ff5c8a;
+lightButtonBg: #21141b;
+lightButtonBgOver: #2c1a24;
+lightButtonBgRipple: #38202d;
+lightButtonFg: #ffadc6;
+lightButtonFgOver: #ffc2d4;
+menuBg: #21141b;
+menuBgOver: #301c27;
+menuBgRipple: #38202d;
+boxBg: #21141b;
+boxDividerBg: #2a1922;
+tooltipBg: #2c1a24;
+filterInputActiveBg: #21141b;
+filterInputInactiveBg: #21141b;
+filterInputBorderFg: #ff5c8a;
+titleBg: #1a1015;
+titleBgActive: #1a1015;
+titleButtonBgOver: #27171f;
+titleButtonBgActiveOver: #27171f;
+dialogsBg: #1a1015;
+dialogsBgOver: #27171f;
+dialogsBgActive: #4a1a2f;
+dialogsRippleBg: #38202d;
+dialogsRippleBgActive: #5c2038;
+dialogsDraftFg: #ffadc6;
+dialogsDraftFgOver: #ffadc6;
+dialogsDraftFgActive: #ffadc6;
+dialogsUnreadBg: #ff5c8a;
+dialogsUnreadBgOver: #ff5c8a;
+dialogsUnreadBgActive: #ffadc6;
+dialogsUnreadFg: #ffffff;
+dialogsUnreadFgOver: #ffffff;
+dialogsUnreadFgActive: #3a0f1f;
+dialogsUnreadBgMuted: #4a2e3b;
+dialogsUnreadBgMutedOver: #563545;
+dialogsUnreadBgMutedActive: #6a3a50;
+topBarBg: #1a1015;
+emojiPanBg: #21141b;
+emojiPanCategories: #1c1117;
+emojiPanHeaderBg: #21141b;
+historyLinkInFg: #ffadc6;
+historyLinkOutFg: #ffd0dd;
+historyOutIconFg: #f4bfd0;
+historyOutIconFgSelected: #ffadc6;
+historyUnreadBarBg: #21141b;
+msgInBg: #2b1a23;
+msgInBgSelected: #3d2331;
+msgOutBg: #8c2d55;
+msgOutBgSelected: #76244a;
+msgOutDateFg: #f4bfd0;
+msgOutDateFgSelected: #f9d5e0;
+msgInServiceFg: #ffadc6;
+msgOutServiceFg: #ffc2d4;
+msgInServiceFgSelected: #ffadc6;
+msgOutServiceFgSelected: #ffc2d4;
+msgServiceBg: #21141b;
+msgServiceBgSelected: #2a1922;
+msgInReplyBarColor: #ffadc6;
+msgOutReplyBarColor: #ffadc6;
+msgInReplyBarSelColor: #ffc2d4;
+msgOutReplyBarSelColor: #ffc2d4;
+msgFileInBg: #e0457a;
+msgFileInBgOver: #ff5c8a;
+msgFileOutBg: #ffadc6;
+msgFileOutBgOver: #ffc2d4;
+historyFileInIconFg: #ffffff;
+historyFileOutIconFg: #4a0f27;
+msgWaveformInActive: #ff5c8a;
+msgWaveformInInactive: #4a2e3b;
+msgWaveformOutActive: #ffadc6;
+msgWaveformOutInactive: #b0607f;
+historyToDownBg: #21141b;
+historyToDownBgOver: #301c27;
+historyComposeAreaBg: #1a1015;
+historySendIconFgOver: #ffadc6;
+historyPinnedBg: #21141b;
+historyReplyBg: #21141b;
+historyReplyIconFg: #ffadc6;
+historyComposeButtonBg: #2b1a23;
+historyComposeButtonBgOver: #3d2331;
+historyBg: #170d12;
+mainMenuBg: #1a1015;
+mainMenuCoverBg: #4a1a2f;
+)";
+// Halloween: night purple surfaces, purple bubbles, pumpkin orange and amber.
+constexpr auto kHalloween = R"(
+windowBg: #130e19;
+windowBgOver: #1f1626;
+windowBgRipple: #2f2139;
+windowBgActive: #f07c1e;
+windowFgActive: #ffffff;
+windowActiveTextFg: #ffae42;
+activeButtonBg: #e06d14;
+activeButtonBgOver: #f07c1e;
+activeButtonBgRipple: #c95c0e;
+activeButtonFg: #ffffff;
+activeButtonFgOver: #ffffff;
+activeLineFg: #f07c1e;
+lightButtonBg: #19121f;
+lightButtonBgOver: #241a2d;
+lightButtonBgRipple: #2f2139;
+lightButtonFg: #ffae42;
+lightButtonFgOver: #ffc06b;
+menuBg: #19121f;
+menuBgOver: #281c31;
+menuBgRipple: #2f2139;
+boxBg: #19121f;
+boxDividerBg: #22182a;
+tooltipBg: #241a2d;
+filterInputActiveBg: #19121f;
+filterInputInactiveBg: #19121f;
+filterInputBorderFg: #f07c1e;
+titleBg: #130e19;
+titleBgActive: #130e19;
+titleButtonBgOver: #1f1626;
+titleButtonBgActiveOver: #1f1626;
+dialogsBg: #130e19;
+dialogsBgOver: #1f1626;
+dialogsBgActive: #3a2150;
+dialogsRippleBg: #2f2139;
+dialogsRippleBgActive: #4a2a62;
+dialogsDraftFg: #ffae42;
+dialogsDraftFgOver: #ffae42;
+dialogsDraftFgActive: #ffae42;
+dialogsUnreadBg: #f07c1e;
+dialogsUnreadBgOver: #f07c1e;
+dialogsUnreadBgActive: #ffae42;
+dialogsUnreadFg: #ffffff;
+dialogsUnreadFgOver: #ffffff;
+dialogsUnreadFgActive: #2a1205;
+dialogsUnreadBgMuted: #3d2f48;
+dialogsUnreadBgMutedOver: #4a3a56;
+dialogsUnreadBgMutedActive: #5a4468;
+topBarBg: #130e19;
+emojiPanBg: #19121f;
+emojiPanCategories: #150f1c;
+emojiPanHeaderBg: #19121f;
+historyLinkInFg: #ffae42;
+historyLinkOutFg: #ffc982;
+historyOutIconFg: #cdb6e6;
+historyOutIconFgSelected: #ffae42;
+historyUnreadBarBg: #19121f;
+msgInBg: #23192b;
+msgInBgSelected: #33243e;
+msgOutBg: #4f2a73;
+msgOutBgSelected: #41235f;
+msgOutDateFg: #cdb6e6;
+msgOutDateFgSelected: #e2d3f2;
+msgInServiceFg: #ffae42;
+msgOutServiceFg: #ffc06b;
+msgInServiceFgSelected: #ffae42;
+msgOutServiceFgSelected: #ffc06b;
+msgServiceBg: #19121f;
+msgServiceBgSelected: #22182a;
+msgInReplyBarColor: #ffae42;
+msgOutReplyBarColor: #ffae42;
+msgInReplyBarSelColor: #ffc06b;
+msgOutReplyBarSelColor: #ffc06b;
+msgFileInBg: #e06d14;
+msgFileInBgOver: #f07c1e;
+msgFileOutBg: #ffae42;
+msgFileOutBgOver: #ffc06b;
+historyFileInIconFg: #ffffff;
+historyFileOutIconFg: #3b1a04;
+msgWaveformInActive: #f07c1e;
+msgWaveformInInactive: #3d2f48;
+msgWaveformOutActive: #ffae42;
+msgWaveformOutInactive: #8a64ad;
+historyToDownBg: #19121f;
+historyToDownBgOver: #281c31;
+historyComposeAreaBg: #130e19;
+historySendIconFgOver: #ffae42;
+historyPinnedBg: #19121f;
+historyReplyBg: #19121f;
+historyReplyIconFg: #ffae42;
+historyComposeButtonBg: #23192b;
+historyComposeButtonBgOver: #33243e;
+historyBg: #100c15;
+mainMenuBg: #130e19;
+mainMenuCoverBg: #3a2150;
+)";
+
 constexpr auto kMediaViewTokens = R"(
 mediaviewMenuBg: #383838;
 mediaviewMenuBgOver: #505050;
@@ -957,10 +1152,15 @@ bool Apply(Kind kind) {
 		if (!ApplyColors(QByteArray(kWhatsAppLight) + (ModernLook() ? kModernForestLight : "") + kMediaViewTokens, false)) {
 			return false;
 		}
-	} else if (kind == Kind::Christmas) {
+	} else if (IsFestive(kind)) {
+		const auto festive = (kind == Kind::Christmas)
+			? kChristmas
+			: (kind == Kind::Valentine)
+			? kValentine
+			: kHalloween;
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
 		if (!file.open(QIODevice::ReadOnly)
-			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kWhatsAppDark) + kChristmas + kMediaViewTokens), false)) {
+			|| !ApplyColors(Overlay(file.readAll(), QByteArray(kWhatsAppDark) + festive + kMediaViewTokens), false)) {
 			return false;
 		}
 	} else if (kind == Kind::OceanDusk) {
@@ -992,12 +1192,13 @@ Kind Saved() {
 		return Kind::WhatsAppDark;
 	}
 	const auto i = value.toInt();
-	return (i >= 0 && i <= int(Kind::Christmas)) ? Kind(i) : Kind::WhatsAppDark;
+	return (i >= 0 && i <= int(Kind::Halloween)) ? Kind(i) : Kind::WhatsAppDark;
 }
 
 // What to show now: the season's theme, or the user's own choice.
 Kind Effective() {
-	return SeasonalThemeActive() ? Kind::Christmas : Saved();
+	const auto seasonal = SeasonalKind();
+	return seasonal ? *seasonal : Saved();
 }
 
 } // namespace
@@ -1006,10 +1207,24 @@ Kind Current() {
 	return Theme;
 }
 
-bool SeasonalThemeActive() {
+bool IsFestive(Kind kind) {
+	return kind == Kind::Christmas
+		|| kind == Kind::Valentine
+		|| kind == Kind::Halloween;
+}
+
+std::optional<Kind> SeasonalKind() {
 	const auto prefs = CurrentSeasonalPrefs();
-	return prefs.christmasTheme
-		&& IsWinter(ResolveSeason(prefs, QDate::currentDate()));
+	if (!prefs.seasonalThemes) {
+		return std::nullopt;
+	}
+	switch (ResolveSeason(prefs, QDate::currentDate())) {
+	case Season::Christmas:
+	case Season::NewYear: return Kind::Christmas;
+	case Season::Valentine: return Kind::Valentine;
+	case Season::Halloween: return Kind::Halloween;
+	default: return std::nullopt;
+	}
 }
 
 void SetCurrent(Kind kind) {
@@ -1022,9 +1237,9 @@ void SetCurrent(Kind kind) {
 	}
 	// Another theme picked during the season: the user wants that one,
 	// so the season stops standing in for it.
-	if (kind != Kind::Christmas && SeasonalThemeActive()) {
+	if (const auto seasonal = SeasonalKind(); seasonal && kind != *seasonal) {
 		auto prefs = CurrentSeasonalPrefs();
-		prefs.christmasTheme = false;
+		prefs.seasonalThemes = false;
 		SetSeasonalPrefs(prefs); // StartSeasonalTheme applies `kind`
 	}
 	if (kind == Theme || !Apply(kind)) {
@@ -1076,7 +1291,7 @@ std::optional<QColor> ChatBackground() {
 void SetNightMode(bool night) {
 	if (!night) {
 		// WhatsApp's dark goes to WhatsApp's light; tdesktop's to Day.
-		SetCurrent((Theme == Kind::WhatsAppDark || Theme == Kind::Christmas) ? Kind::WhatsAppLight : Kind::Day);
+		SetCurrent((Theme == Kind::WhatsAppDark || IsFestive(Theme)) ? Kind::WhatsAppLight : Kind::Day);
 		return;
 	}
 	if (Theme == Kind::WhatsAppLight) {
@@ -1084,8 +1299,8 @@ void SetNightMode(bool night) {
 		return;
 	}
 	const auto dark = Settings().value(u"ui/dark_theme"_q, int(Kind::WhatsAppDark)).toInt();
-	SetCurrent((dark == int(Kind::Christmas))
-		? Kind::Christmas
+	SetCurrent(IsFestive(Kind(dark))
+		? Kind(dark)
 		: (dark == int(Kind::Night))
 		? Kind::Night
 		: (dark == int(Kind::Green))
@@ -1124,6 +1339,8 @@ QString ThemeName(Kind kind) {
 	case Kind::OceanDusk: return u"Ocean Dusk"_q;
 	case Kind::Night: return u"Ocean Night"_q;
 	case Kind::Christmas: return u"Christmas"_q;
+	case Kind::Valentine: return u"Valentine"_q;
+	case Kind::Halloween: return u"Halloween"_q;
 	}
 	return {};
 }
@@ -1146,6 +1363,10 @@ void PaintThemePreview(QPainter &p, QRect r, Kind kind) {
 			return Colors{ QColor(0x16, 0x17, 0x17), QColor(0x1d, 0x1f, 0x1f), QColor(0x16, 0x17, 0x17), QColor(0x24, 0x26, 0x26), QColor(0x14, 0x4d, 0x37), QColor(0x21, 0xc0, 0x63) };
 		case Kind::Christmas:
 			return Colors{ QColor(0x0b, 0x18, 0x13), QColor(0x1d, 0x10, 0x14), QColor(0x0f, 0x1a, 0x16), QColor(0x1a, 0x2b, 0x24), QColor(0x7a, 0x1f, 0x2b), QColor(0xf0, 0xc7, 0x5e) };
+		case Kind::Valentine:
+			return Colors{ QColor(0x16, 0x0c, 0x11), QColor(0x2b, 0x0f, 0x1b), QColor(0x1a, 0x10, 0x15), QColor(0x2b, 0x1a, 0x23), QColor(0x8c, 0x2d, 0x55), QColor(0xff, 0xad, 0xc6) };
+		case Kind::Halloween:
+			return Colors{ QColor(0x11, 0x0c, 0x16), QColor(0x24, 0x14, 0x0a), QColor(0x13, 0x0e, 0x19), QColor(0x23, 0x19, 0x2b), QColor(0x4f, 0x2a, 0x73), QColor(0xff, 0xae, 0x42) };
 		}
 		return Colors{};
 	}();
@@ -1169,9 +1390,13 @@ void PaintThemePreview(QPainter &p, QRect r, Kind kind) {
 	p.drawRoundedRect(QRectF(r.x() + w * 0.14, r.y() + h * 0.40, w * 0.46, h * 0.04), 2, 2);
 	p.drawRoundedRect(QRectF(r.x() + w * 0.35, r.y() + h * 0.63, w * 0.44, h * 0.045), 2, 2);
 	p.drawRoundedRect(QRectF(r.x() + w * 0.47, r.y() + h * 0.72, w * 0.32, h * 0.04), 2, 2);
-	if (kind == Kind::Christmas) {
-		// A little snow.
-		p.setBrush(QColor(255, 255, 255, 200));
+	if (IsFestive(kind)) {
+		// A little snow, pink confetti, or pumpkin-colored sparks.
+		p.setBrush((kind == Kind::Christmas)
+			? QColor(255, 255, 255, 200)
+			: (kind == Kind::Valentine)
+			? QColor(0xff, 0x8f, 0xb1, 220)
+			: QColor(0xff, 0x9a, 0x2e, 220));
 		const auto flakes = std::array<QPointF, 7>{ {
 			{ 0.06, 0.22 }, { 0.83, 0.24 }, { 0.92, 0.45 }, { 0.12, 0.6 },
 			{ 0.2, 0.9 }, { 0.6, 0.92 }, { 0.78, 0.5 } } };

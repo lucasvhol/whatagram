@@ -46,8 +46,11 @@ QString ImagePath() {
 	if (mode != PatternMode::FollowTheme) {
 		return mode;
 	}
-	if (Theme::Current() == Theme::Kind::Christmas) {
-		return PatternMode::ChristmasDoodles;
+	switch (Theme::Current()) {
+	case Theme::Kind::Christmas: return PatternMode::ChristmasDoodles;
+	case Theme::Kind::Valentine: return PatternMode::ValentineDoodles;
+	case Theme::Kind::Halloween: return PatternMode::HalloweenDoodles;
+	default: break;
 	}
 	return IsForestTheme(Theme::Current())
 		? PatternMode::ForestDoodles
@@ -59,6 +62,16 @@ QString ImagePath() {
 	const auto clamped = std::clamp(intensity, 10, 100);
 	// Subtle opacity: 10..34 alpha so message bubbles and timestamps stay crisp.
 	const auto alpha = int(std::lround(6 + (clamped / 100.) * (night ? 26. : 30.)));
+	if (effective == PatternMode::ValentineDoodles) {
+		return night
+			? QColor(0xff, 0xc2, 0xd4, alpha)
+			: QColor(0x9c, 0x1f, 0x4f, alpha);
+	}
+	if (effective == PatternMode::HalloweenDoodles) {
+		return night
+			? QColor(0xff, 0xb8, 0x6b, alpha)
+			: QColor(0x5a, 0x2a, 0x7a, alpha);
+	}
 	if (effective == PatternMode::ChristmasDoodles) {
 		// Warm gold on the dark pine, deep red on a light backdrop.
 		return night
@@ -216,6 +229,143 @@ void DrawDoodleMotif(QPainter &p, PatternMode pattern, int kind, QPointF center,
 			p.drawLine(QPointF(-r * 0.3, -r * 0.35), QPointF(r * 0.3, -r * 0.35));
 		} break;
 		}
+	} else if (pattern == PatternMode::ValentineDoodles) {
+		const auto heart = [&](QPointF c, qreal s) {
+			QPainterPath path;
+			path.moveTo(c.x(), c.y() + s * 0.75);
+			path.cubicTo(c.x() - s * 1.1, c.y() + s * 0.1, c.x() - s * 0.9, c.y() - s * 0.85, c.x(), c.y() - s * 0.25);
+			path.cubicTo(c.x() + s * 0.9, c.y() - s * 0.85, c.x() + s * 1.1, c.y() + s * 0.1, c.x(), c.y() + s * 0.75);
+			p.drawPath(path);
+		};
+		switch (kind % 8) {
+		case 0: heart(QPointF(0, 0), r); break;
+		case 1: { // Two hearts
+			heart(QPointF(-r * 0.3, -r * 0.15), r * 0.6);
+			heart(QPointF(r * 0.35, r * 0.25), r * 0.5);
+		} break;
+		case 2: { // Love letter
+			p.drawRect(QRectF(-r * 0.85, -r * 0.55, r * 1.7, r * 1.1));
+			p.drawLine(QPointF(-r * 0.85, -r * 0.55), QPointF(0, r * 0.1));
+			p.drawLine(QPointF(r * 0.85, -r * 0.55), QPointF(0, r * 0.1));
+			heart(QPointF(0, r * 0.25), r * 0.22);
+		} break;
+		case 3: { // Arrow through a heart
+			heart(QPointF(0, 0), r * 0.7);
+			p.drawLine(QPointF(-r * 0.9, r * 0.6), QPointF(r * 0.9, -r * 0.6));
+			p.drawLine(QPointF(r * 0.9, -r * 0.6), QPointF(r * 0.6, -r * 0.6));
+			p.drawLine(QPointF(r * 0.9, -r * 0.6), QPointF(r * 0.85, -r * 0.3));
+		} break;
+		case 4: { // Ring
+			p.drawEllipse(QPointF(0, r * 0.25), r * 0.6, r * 0.6);
+			QPainterPath gem;
+			gem.moveTo(0, -r * 0.35);
+			gem.lineTo(-r * 0.3, -r * 0.65);
+			gem.lineTo(-r * 0.15, -r * 0.85);
+			gem.lineTo(r * 0.15, -r * 0.85);
+			gem.lineTo(r * 0.3, -r * 0.65);
+			gem.closeSubpath();
+			p.drawPath(gem);
+		} break;
+		case 5: { // Sparkle
+			p.drawLine(QPointF(0, -r * 0.8), QPointF(0, r * 0.8));
+			p.drawLine(QPointF(-r * 0.8, 0), QPointF(r * 0.8, 0));
+			p.drawEllipse(QPointF(0, 0), r * 0.18, r * 0.18);
+		} break;
+		case 6: { // Rose: a spiral bloom on a stem
+			p.drawEllipse(QPointF(0, -r * 0.35), r * 0.45, r * 0.4);
+			p.drawArc(QRectF(-r * 0.22, -r * 0.55, r * 0.44, r * 0.4), 0, 270 * 16);
+			p.drawLine(QPointF(0, r * 0.05), QPointF(0, r * 0.9));
+			p.drawArc(QRectF(0, r * 0.25, r * 0.5, r * 0.35), 90 * 16, 180 * 16);
+		} break;
+		default: { // Balloon heart on a string
+			heart(QPointF(0, -r * 0.2), r * 0.6);
+			QPainterPath string;
+			string.moveTo(0, r * 0.25);
+			string.quadTo(r * 0.25, r * 0.55, 0, r * 0.9);
+			p.drawPath(string);
+		} break;
+		}
+	} else if (pattern == PatternMode::HalloweenDoodles) {
+		switch (kind % 8) {
+		case 0: { // Pumpkin
+			p.drawEllipse(QPointF(0, r * 0.15), r * 0.85, r * 0.65);
+			p.drawEllipse(QPointF(0, r * 0.15), r * 0.35, r * 0.65);
+			p.drawLine(QPointF(0, -r * 0.5), QPointF(r * 0.12, -r * 0.8));
+		} break;
+		case 1: { // Ghost
+			QPainterPath ghost;
+			ghost.moveTo(-r * 0.6, r * 0.8);
+			ghost.lineTo(-r * 0.6, -r * 0.2);
+			ghost.arcTo(QRectF(-r * 0.6, -r * 0.8, r * 1.2, r * 1.2), 180., -180.);
+			ghost.lineTo(r * 0.6, r * 0.8);
+			ghost.lineTo(r * 0.3, r * 0.6);
+			ghost.lineTo(0, r * 0.8);
+			ghost.lineTo(-r * 0.3, r * 0.6);
+			ghost.closeSubpath();
+			p.drawPath(ghost);
+			p.drawEllipse(QPointF(-r * 0.2, -r * 0.2), r * 0.08, r * 0.12);
+			p.drawEllipse(QPointF(r * 0.2, -r * 0.2), r * 0.08, r * 0.12);
+		} break;
+		case 2: { // Bat
+			QPainterPath bat;
+			bat.moveTo(0, -r * 0.15);
+			bat.quadTo(-r * 0.4, -r * 0.55, -r * 0.95, -r * 0.3);
+			bat.quadTo(-r * 0.7, -r * 0.1, -r * 0.75, r * 0.2);
+			bat.quadTo(-r * 0.45, 0, -r * 0.3, r * 0.25);
+			bat.quadTo(-r * 0.15, r * 0.05, 0, r * 0.3);
+			bat.quadTo(r * 0.15, r * 0.05, r * 0.3, r * 0.25);
+			bat.quadTo(r * 0.45, 0, r * 0.75, r * 0.2);
+			bat.quadTo(r * 0.7, -r * 0.1, r * 0.95, -r * 0.3);
+			bat.quadTo(r * 0.4, -r * 0.55, 0, -r * 0.15);
+			p.drawPath(bat);
+		} break;
+		case 3: { // Crescent moon
+			QPainterPath moon;
+			moon.addEllipse(QPointF(0, 0), r * 0.72, r * 0.72);
+			QPainterPath cut;
+			cut.addEllipse(QPointF(r * 0.35, -r * 0.2), r * 0.6, r * 0.6);
+			p.drawPath(moon.subtracted(cut));
+		} break;
+		case 4: { // Spider web corner
+			for (auto i = 0; i != 4; ++i) {
+				const auto a = i * M_PI / 6.;
+				p.drawLine(QPointF(-r * 0.8, -r * 0.8), QPointF(-r * 0.8 + std::cos(a) * r * 1.6, -r * 0.8 + std::sin(a) * r * 1.6));
+			}
+			for (const auto k : { 0.5, 0.9, 1.3 }) {
+				p.drawArc(QRectF(-r * 0.8 - r * k, -r * 0.8 - r * k, r * 2 * k, r * 2 * k), -90 * 16, 90 * 16);
+			}
+		} break;
+		case 5: { // Wrapped candy
+			p.drawEllipse(QPointF(0, 0), r * 0.4, r * 0.3);
+			QPainterPath ends;
+			ends.moveTo(-r * 0.4, 0);
+			ends.lineTo(-r * 0.85, -r * 0.3);
+			ends.lineTo(-r * 0.85, r * 0.3);
+			ends.closeSubpath();
+			ends.moveTo(r * 0.4, 0);
+			ends.lineTo(r * 0.85, -r * 0.3);
+			ends.lineTo(r * 0.85, r * 0.3);
+			ends.closeSubpath();
+			p.drawPath(ends);
+		} break;
+		case 6: { // Witch hat
+			QPainterPath hat;
+			hat.moveTo(-r * 0.35, r * 0.4);
+			hat.lineTo(r * 0.1, -r * 0.85);
+			hat.quadTo(r * 0.2, -r * 0.4, r * 0.35, r * 0.4);
+			p.drawPath(hat);
+			p.drawEllipse(QPointF(0, r * 0.45), r * 0.85, r * 0.18);
+		} break;
+		default: { // Spider on its thread
+			p.drawLine(QPointF(0, -r * 0.9), QPointF(0, -r * 0.1));
+			p.drawEllipse(QPointF(0, r * 0.2), r * 0.28, r * 0.3);
+			for (const auto side : { -1., 1. }) {
+				for (const auto y : { 0.05, 0.25, 0.45 }) {
+					p.drawLine(QPointF(side * r * 0.25, r * y), QPointF(side * r * 0.65, r * (y - 0.2)));
+				}
+			}
+		} break;
+		}
 	} else {
 		switch (kind % 8) {
 		case 0: { // Paper plane (Telegram)
@@ -295,6 +445,14 @@ void DrawBackdrop(QPainter &p, QRect rect, Mode mode, bool fullGlow) {
 	if (const auto plain = Theme::ChatBackground()) {
 		gradient.setColorAt(0., *plain);
 		gradient.setColorAt(1., *plain);
+	} else if (Theme::Current() == Theme::Kind::Valentine) {
+		gradient.setColorAt(0., QColor(0x16, 0x0c, 0x11));
+		gradient.setColorAt(0.55, QColor(0x22, 0x11, 0x1a));
+		gradient.setColorAt(1., QColor(0x2b, 0x0f, 0x1b));
+	} else if (Theme::Current() == Theme::Kind::Halloween) {
+		gradient.setColorAt(0., QColor(0x11, 0x0c, 0x16));
+		gradient.setColorAt(0.55, QColor(0x1a, 0x12, 0x22));
+		gradient.setColorAt(1., QColor(0x24, 0x14, 0x0a));
 	} else if (Theme::Current() == Theme::Kind::Christmas) {
 		// Deep pine to a hint of wine: the season without a busy backdrop.
 		gradient.setColorAt(0., QColor(0x0b, 0x18, 0x13));
