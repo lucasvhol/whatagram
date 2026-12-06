@@ -859,6 +859,7 @@ settingsCoverHeight: 190px;
 settingsCoverPhotoTop: 14px;
 settingsCoverNameSkip: 12px;
 settingsCoverNameFont: font(17px semibold);
+settingsTelegramCoverNameFont: font(16px semibold);
 settingsCoverPhoto: 100px;
 settingsRowHeight: 46px;
 settingsRowTextLeft: 38px;

@@ -83,6 +83,26 @@ QSettings Settings() {
 constexpr auto kScales = std::array{ 100, 125, 150, 175, 200 };
 constexpr auto kSlideDuration = crl::time(240);
 
+// Telegram style uses tdesktop's own Settings metrics (settings.style,
+// info.style): a 392px layer (infoDesiredWidth), 40px rows (settingsButton
+// padding 10/10 around a 20px line) and the 96px horizontal cover.
+bool TelegramLook() {
+	return Ui::Telezap::TelegramAnimationProfile();
+}
+
+int SettingsPanelWidth() {
+	return TelegramLook() ? 392 : st::settingsWidth;
+}
+
+int SettingsRowHeight() {
+	return TelegramLook() ? 40 : st::settingsRowHeight;
+}
+
+int SettingsCoverHeight() {
+	// settingsPhotoTop + infoProfilePhotoSize + settingsPhotoBottom.
+	return TelegramLook() ? (8 + 72 + 16) : st::settingsCoverHeight;
+}
+
 // tdesktop's ToggleView and RadioView run for st::universalDuration (120).
 crl::time ToggleDuration() {
 	return Ui::Telezap::TelegramAnimationProfile() ? 120 : 150;
@@ -833,15 +853,15 @@ protected:
 		for (auto &entry : _entries) {
 			entry.top = y;
 			switch (entry.type) {
-			case Type::Cover: entry.height = st::settingsCoverHeight; break;
+			case Type::Cover: entry.height = SettingsCoverHeight(); break;
 			case Type::Corners: entry.height = st::settingsCornersHeight; break;
 			case Type::Header: entry.height = st::settingsSectionHeight + 4; break;
-			case Type::Row: entry.height = st::settingsRowHeight; break;
+			case Type::Row: entry.height = SettingsRowHeight(); break;
 			case Type::Divider: entry.height = st::infoDividerHeight + 2 * 6; break;
 			case Type::Footer: entry.height = 44; break;
 			case Type::Toggle:
 			case Type::Radio:
-			case Type::Button: entry.height = st::settingsRowHeight; break;
+			case Type::Button: entry.height = SettingsRowHeight(); break;
 			case Type::Description: {
 				const auto w = newWidth - padding.left() - padding.right();
 				entry.height = QFontMetrics(st::normalFont->f).boundingRect(
@@ -938,9 +958,12 @@ protected:
 				// tdesktop's settings cover: the photo centered, the name
 				// and the number under it.
 				const auto profile = _profile ? _profile() : Bridge::Profile();
-				const auto size = st::settingsCoverPhoto;
-				const auto top = entry.top + st::settingsCoverPhotoTop;
-				const auto x = (width() - size) / 2;
+				const auto telegram = TelegramLook();
+				// Telegram style: Settings::Cover, the 72px photo at the
+				// left, name / phone / username to its right.
+				const auto size = telegram ? 72 : st::settingsCoverPhoto;
+				const auto top = entry.top + (telegram ? 8 : st::settingsCoverPhotoTop);
+				const auto x = telegram ? 22 : (width() - size) / 2;
 				const auto name = profile.name.isEmpty() ? u"My profile"_q : profile.name;
 				const auto picBytes = _coverPicture ? _coverPicture() : QByteArray();
 				auto pic = QImage();
@@ -963,6 +986,22 @@ protected:
 						size,
 						profile.jid.isEmpty() ? u"me"_q : profile.jid,
 						name);
+				}
+				if (telegram) {
+					const auto left = 112; // settingsNameLeft
+					const auto available = std::max(width() - left - padding.right(), 1);
+					const auto &nameFont = st::settingsTelegramCoverNameFont;
+					p.setFont(nameFont);
+					p.setPen(st::windowBoldFg);
+					p.drawText(left, entry.top + 12 + nameFont->ascent, nameFont->elided(name, available));
+					p.setFont(st::normalFont);
+					p.setPen(st::windowFg);
+					const auto phone = profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(profile.jid);
+					p.drawText(left, entry.top + 37 + st::normalFont->ascent, st::normalFont->elided(phone, available));
+					p.setPen(st::windowSubTextFg);
+					const auto about = profile.about.isEmpty() ? u"Add about"_q : profile.about;
+					p.drawText(left, entry.top + 58 + st::normalFont->ascent, st::normalFont->elided(about, available));
+					break;
 				}
 				const auto available = width() - padding.left() - padding.right();
 				const auto nameTop = top + size + st::settingsCoverNameSkip;
@@ -1859,6 +1898,9 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addCover([=] { return _profile; }, [=] {
 			return _profile.jid.isEmpty() ? QByteArray() : _core->pictureBytes(_profile.jid);
 		}, _callbacks.showProfile);
+		if (TelegramLook()) {
+			raw->addDivider(); // tdesktop: a divider under the cover.
+		}
 		raw->addRow(&st::menuIconProfile, u"My Account"_q, nullptr, [=] {
 			_callbacks.showProfile();
 		});
@@ -2851,7 +2893,7 @@ int SettingsBox::panelHeight() const {
 }
 
 QRect SettingsBox::panelRect() const {
-	const auto w = std::max(std::min(st::settingsWidth, width() - 2 * st::forwardMargin), 0);
+	const auto w = std::max(std::min(SettingsPanelWidth(), width() - 2 * st::forwardMargin), 0);
 	const auto h = panelHeight();
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
@@ -3045,7 +3087,7 @@ void SettingsBox::rebuild() {
 	// After the click that asked for it has finished.
 	QTimer::singleShot(0, this, [=] {
 		const auto top = _scroll->scrollTop();
-		const auto panelWidth = std::min(st::settingsWidth, width() - 2 * st::forwardMargin);
+		const auto panelWidth = std::min(SettingsPanelWidth(), width() - 2 * st::forwardMargin);
 		_content = _scroll->setOwnedWidget(buildPage(_page));
 		_content->show();
 		_content->resizeToWidth(panelWidth);
@@ -3189,7 +3231,7 @@ void SettingsBox::setSearchExpanded(bool expanded) {
 
 void SettingsBox::layout() {
 	if (_content) {
-		_content->resizeToWidth(std::max(0, std::min(st::settingsWidth, width() - 2 * st::forwardMargin)));
+		_content->resizeToWidth(std::max(0, std::min(SettingsPanelWidth(), width() - 2 * st::forwardMargin)));
 	}
 	const auto panel = panelRect();
 	auto top = panel.y() + st::forwardTitleHeight;
