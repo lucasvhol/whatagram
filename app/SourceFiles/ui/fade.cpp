@@ -23,6 +23,8 @@ constexpr auto kBoundProperty = "telezapGeometryBound";
 constexpr auto kTelegramLayerDuration = crl::time(200);
 
 bool TelegramProfile = false;
+// Layers (boxes, the dim behind them) show and close without a fade.
+constexpr auto kInstantLayers = true;
 
 // Telegram profile: tdesktop's LayerStackWidget fades a cached image of the
 // box, never the live widget. Shown: the box waits hidden under its image
@@ -234,7 +236,8 @@ bool TelegramAnimationProfile() {
 
 void FadeInLayer(not_null<QWidget*> layer) {
 	BindOverlayGeometry(layer);
-	if (anim::Disabled()) {
+	// Boxes appear at once: any fade read as a flash before the box.
+	if (anim::Disabled() || kInstantLayers) {
 		return;
 	}
 	if (TelegramProfile && layer->parentWidget()) {
@@ -251,7 +254,7 @@ void FadeOutLayer(not_null<QWidget*> layer) {
 	layer->setProperty(kClosingProperty, true);
 	layer->setAttribute(Qt::WA_TransparentForMouseEvents);
 	layer->clearFocus();
-	if (anim::Disabled()) {
+	if (anim::Disabled() || kInstantLayers) {
 		layer->hide();
 		layer->deleteLater();
 		return;
