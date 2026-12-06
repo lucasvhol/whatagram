@@ -2330,7 +2330,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			SetBool(u"appearance/modern"_q, on);
 			Theme::RefreshAppearance();
 		});
-		raw->addDescription(u"Flat, rounder bubbles with a fine edge, and the chat floating in a rounded card."_q);
+		raw->addDescription(u"Flat, rounder bubbles with a fine edge."_q);
 		raw->addDivider();
 		addSeasonalSection(raw);
 		raw->addDivider();

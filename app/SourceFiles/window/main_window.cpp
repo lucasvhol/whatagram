@@ -2456,10 +2456,11 @@ void MainWindow::updateGeometries() {
 		0,
 		width() - dialogsWidth - st::lineWidth - columnWidth,
 		contentHeight);
-	// Telegram style: the chat touches the list, as in Telegram Desktop.
-	const auto modern = ModernLook()
-		&& _mainShown
-		&& !Ui::Telezap::TelegramAnimationProfile();
+	// The chat touches the list, as in Telegram Desktop: the Modern look
+	// keeps its bubbles but no longer floats the chat in a card, whose
+	// margin read as a gap next to the chat list.
+	constexpr auto kFloatingCard = false;
+	const auto modern = kFloatingCard && ModernLook() && _mainShown;
 	if (modern) {
 		// zapfastX's Modern look: the chat floats in a rounded card.
 		const auto m = st::modernCardMargin;
@@ -2577,12 +2578,6 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	}
 	// Separator and empty history placeholder.
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);
-	if (ModernLook()
-		&& !Ui::Telezap::TelegramAnimationProfile()
-		&& !_history->isHidden()) {
-		// Around the chat's card.
-		p.fillRect(QRect(dialogsWidth + st::lineWidth, 0, width() - dialogsWidth - st::lineWidth, height()), st::dialogsBg);
-	}
 	if (_history->isHidden()) {
 		const auto r = QRect(dialogsWidth + st::lineWidth, 0, width() - dialogsWidth - st::lineWidth, height());
 		Background::Paint(p, r, r);
