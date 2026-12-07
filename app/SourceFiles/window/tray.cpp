@@ -11,6 +11,15 @@
 #include <QtCore/QSettings>
 #include <QtGui/QCursor>
 #include <QtWidgets/QSystemTrayIcon>
+#include <QtWidgets/QWidget>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 
 namespace Window {
 namespace {
@@ -58,12 +67,12 @@ QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false) {
 	}
 	p.setPen(Qt::NoPen);
 	if (unread > 0) {
-		// Telegram's style: a small dot at the bottom, not a count (green,
-		// or gray when everything unread is muted), with a ring that keeps
-		// it apart from the icon on any taskbar.
-		const auto d = std::max(size * 0.34, 5.);
+		// Telegram's style: a small dot centered below the plane, not a
+		// count (green, or gray when everything unread is muted), with a
+		// ring that keeps it apart from the icon on any taskbar.
+		const auto d = std::max(size * 0.30, 5.);
 		const auto ring = std::max(size * 0.06, 1.);
-		const auto r = QRectF(size - d - ring, size - d - ring, d, d);
+		const auto r = QRectF((size - d) / 2., size - d - ring, d, d);
 		p.setBrush(QColor(0x18, 0x18, 0x18));
 		p.drawEllipse(r.adjusted(-ring, -ring, ring, ring));
 		p.setBrush(muted ? QColor(0x8A, 0x8A, 0x8A) : QColor(0x2B, 0xC4, 0x6A));
@@ -72,7 +81,65 @@ QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false) {
 	return pixmap;
 }
 
+// tdesktop's taskbar counter: a red circle (gray when muted) with the
+// count in white, as large as the small icons Windows draws there.
+QImage TaskbarBadgeImage(int count, int size, bool muted) {
+	auto image = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::transparent);
+	auto p = QPainter(&image);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setRenderHint(QPainter::TextAntialiasing);
+	p.setPen(Qt::NoPen);
+	p.setBrush(muted ? QColor(0x8A, 0x8A, 0x8A) : QColor(0xF2, 0x3C, 0x34));
+	p.drawEllipse(QRectF(0, 0, size, size));
+	const auto text = (count > 99) ? u"99+"_q : QString::number(count);
+	auto font = QFont(u"Segoe UI"_q);
+	font.setBold(true);
+	font.setPixelSize(std::max(int(size * (text.size() == 1 ? 0.72 : text.size() == 2 ? 0.6 : 0.44)), 6));
+	p.setFont(font);
+	p.setPen(Qt::white);
+	p.drawText(QRect(0, 0, size, size), Qt::AlignCenter, text);
+	return image;
+}
+
 } // namespace
+
+void SetTaskbarBadge(QWidget *window, int count, bool muted) {
+#ifdef Q_OS_WIN
+	static ITaskbarList3 *list = nullptr;
+	static auto tried = false;
+	static auto shown = std::pair<int, bool>{ -1, false };
+	if (!tried) {
+		tried = true;
+		if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&list)))
+			&& FAILED(list->HrInit())) {
+			list->Release();
+			list = nullptr;
+		}
+	}
+	if (!list || !window) {
+		return;
+	}
+	count = std::max(count, 0);
+	if (shown == std::pair{ count, muted }) {
+		return;
+	}
+	const auto hwnd = reinterpret_cast<HWND>(window->winId());
+	auto result = S_OK;
+	if (!count) {
+		result = list->SetOverlayIcon(hwnd, nullptr, L"");
+	} else {
+		const auto size = std::max(GetSystemMetrics(SM_CXSMICON), 16);
+		const auto icon = TaskbarBadgeImage(count, size, muted).toHICON();
+		const auto description = u"%1 unread"_q.arg(count).toStdWString();
+		result = list->SetOverlayIcon(hwnd, icon, description.c_str());
+		DestroyIcon(icon);
+	}
+	// Before Windows made the taskbar button this fails: the next refresh
+	// tries again.
+	shown = SUCCEEDED(result) ? std::pair{ count, muted } : std::pair{ -1, false };
+#endif
+}
 
 void RefreshAppIconSource() {
 	BaseIconCache() = BaseIconState();
@@ -225,6 +292,10 @@ void Tray::WriteIconPngs(const QString &folder) {
 	QDir().mkpath(folder);
 	for (const auto size : { 16, 24, 32, 48, 64, 128, 256 }) {
 		Paint(BaseIcon(), size, 0).save(folder + u"/icon_%1.png"_q.arg(size));
+		Paint(BaseIcon(), size, 3).save(folder + u"/icon_%1_unread.png"_q.arg(size));
+		for (const auto count : { 3, 42, 120 }) {
+			TaskbarBadgeImage(count, size, false).save(folder + u"/taskbar_%1_%2.png"_q.arg(size).arg(count));
+		}
 	}
 }
 

@@ -416,6 +416,86 @@ private:
 	QString _subtitle;
 };
 
+// tdesktop: one "who reacted" row in the message menu, the reactor's
+// photo, their name and the reaction on the right.
+class ReactorItem final : public Ui::Menu::ItemBase {
+public:
+	ReactorItem(
+		not_null<Ui::Menu::Menu*> menu,
+		QString jid,
+		QString name,
+		QString emoji,
+		Fn<void()> onClick)
+	: ItemBase(menu, menu->st())
+	, _st(menu->st())
+	, _action(Ui::CreateChild<QAction>(menu.get()))
+	, _jid(std::move(jid))
+	, _name(std::move(name))
+	, _emojiText(std::move(emoji))
+	, _emoji(Ui::Emoji::Find(_emojiText)) {
+		enableMouseSelecting();
+		setActionTriggered(std::move(onClick));
+		setMinWidth(kLeft + kSize + kGap + _st.itemStyle.font->width(_name) + kGap + EmojiShown() + kRight);
+		fitToMenuWidth();
+		paintRequest() | rpl::on_next([=] { paint(); }, lifetime());
+	}
+
+	not_null<QAction*> action() const override {
+		return _action;
+	}
+	bool isEnabled() const override {
+		return true;
+	}
+
+protected:
+	int contentHeight() const override {
+		return kHeight;
+	}
+
+private:
+	static constexpr auto kHeight = 40;
+	static constexpr auto kSize = 28;
+	static constexpr auto kLeft = 14;
+	static constexpr auto kGap = 12;
+	static constexpr auto kRight = 16;
+
+	[[nodiscard]] static int EmojiShown() {
+		return Ui::Emoji::GetSizeNormal() / style::DevicePixelRatio();
+	}
+
+	void paint() {
+		auto p = QPainter(this);
+		const auto selected = isSelected();
+		p.fillRect(rect(), selected ? _st.itemBgOver : _st.itemBg);
+		paintRipple(p, 0, 0);
+		Ui::Telezap::PaintInitialsUserpic(p, kLeft, (height() - kSize) / 2, kSize, _jid, _name);
+		const auto shown = EmojiShown();
+		const auto emojiX = width() - kRight - shown;
+		if (_emoji) {
+			Ui::Emoji::Draw(p, _emoji, Ui::Emoji::GetSizeNormal(), emojiX, (height() - shown) / 2);
+		} else {
+			p.setFont(_st.itemStyle.font);
+			p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+			p.drawText(QRect(emojiX, 0, shown, height()), Qt::AlignCenter, _emojiText);
+		}
+		const auto left = kLeft + kSize + kGap;
+		const auto avail = std::max(emojiX - kGap - left, 0);
+		p.setFont(_st.itemStyle.font);
+		p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+		p.drawText(
+			left,
+			(height() - _st.itemStyle.font->height) / 2 + _st.itemStyle.font->ascent,
+			_st.itemStyle.font->elided(_name, avail));
+	}
+
+	const style::Menu &_st;
+	const not_null<QAction*> _action;
+	QString _jid;
+	QString _name;
+	QString _emojiText;
+	EmojiPtr _emoji = nullptr;
+};
+
 class DraftHighlighter final : public QSyntaxHighlighter {
 public:
 	explicit DraftHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
@@ -2144,7 +2224,17 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 						const auto title = _core->chatTitle(reactor.sender);
 						return title.isEmpty() ? Ui::Telezap::FallbackTitle(reactor.sender) : title;
 					}();
-				_menu->addAction(reactor.emoji + u"  "_q + name, [] {});
+				// Our own reactions come with our device jid; the photo is
+				// stored under the account's jid.
+				const auto jid = (reactor.me && !_core->myJid().isEmpty())
+					? _core->myJid()
+					: reactor.sender;
+				_menu->addAction(base::make_unique_q<ReactorItem>(
+					_menu->menu(),
+					jid,
+					name,
+					reactor.emoji,
+					[=] { _profileRequests.fire_copy(jid); }));
 			}
 			_menu->addSeparator();
 		}

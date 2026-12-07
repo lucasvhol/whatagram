@@ -70,6 +70,7 @@ struct SettingsCallbacks {
 	std::function<bool()> nativeNotifications;
 	std::function<void(bool)> setNativeNotifications;
 	std::function<bool()> hasTray;
+	std::function<void()> badgeChanged;
 	std::function<void()> showBlocked;
 	std::function<void()> showPrivacy;
 	std::function<void()> showProfile;
@@ -120,6 +121,7 @@ enum class ArchivePlace {
 [[nodiscard]] bool BadgeIncludesMuted();
 [[nodiscard]] bool BadgeCountsMessages(); // else chats
 [[nodiscard]] bool TitleCounter();
+[[nodiscard]] bool TaskbarCounter();
 // Advanced.
 [[nodiscard]] bool StartMinimized();
 [[nodiscard]] bool CloseToTray();

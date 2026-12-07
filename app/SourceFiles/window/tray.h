@@ -12,6 +12,7 @@
 #include <memory>
 
 class QSystemTrayIcon;
+class QWidget;
 class QMenu;
 
 namespace Window {
@@ -22,6 +23,9 @@ namespace Window {
 [[nodiscard]] QIcon AppIcon(int unread = 0, bool muted = false);
 // Picks the base again (the season or its preference changed).
 void RefreshAppIconSource();
+// tdesktop: the unread count over the window's taskbar button (Windows'
+// overlay icon); 0 removes it.
+void SetTaskbarBadge(QWidget *window, int count, bool muted = false);
 
 // The tray's own look (Settings > Advanced): the app icon, or one of the
 // dedicated tray icons, cleaner at tray size. Stored in settings.ini.

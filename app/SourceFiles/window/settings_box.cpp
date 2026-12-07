@@ -476,6 +476,7 @@ int NotifyMaxShown() { return std::clamp(Settings().value(u"notifications/count"
 bool BadgeIncludesMuted() { return Flag(u"badge/muted"_q, false); }
 bool BadgeCountsMessages() { return Flag(u"badge/messages"_q, true); }
 bool TitleCounter() { return Flag(u"badge/title"_q, true); }
+bool TaskbarCounter() { return Flag(u"badge/taskbar"_q, false); }
 bool StartMinimized() { return Flag(u"advanced/start_minimized"_q, false); }
 bool CloseToTray() { return Flag(u"advanced/close_to_tray"_q, true); }
 bool AnimationsEnabled() {
@@ -2245,14 +2246,26 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addDescription(u"Off: calls don't ring here; answer them on your phone."_q);
 		raw->addDivider();
 		raw->addHeader(u"Badge counter"_q);
-		raw->addToggle(nullptr, u"Include muted chats"_q, [] { return BadgeIncludesMuted(); }, [](bool on) {
+		const auto badgeChanged = [=] {
+			if (_callbacks.badgeChanged) {
+				_callbacks.badgeChanged();
+			}
+		};
+		raw->addToggle(nullptr, u"Include muted chats"_q, [] { return BadgeIncludesMuted(); }, [=](bool on) {
 			SetBool(u"badge/muted"_q, on);
+			badgeChanged();
 		});
-		raw->addToggle(nullptr, u"Count unread messages"_q, [] { return BadgeCountsMessages(); }, [](bool on) {
+		raw->addToggle(nullptr, u"Count unread messages"_q, [] { return BadgeCountsMessages(); }, [=](bool on) {
 			SetBool(u"badge/messages"_q, on);
+			badgeChanged();
 		});
-		raw->addToggle(nullptr, u"Show the count in the window title"_q, [] { return TitleCounter(); }, [](bool on) {
+		raw->addToggle(nullptr, u"Show the count in the window title"_q, [] { return TitleCounter(); }, [=](bool on) {
 			SetBool(u"badge/title"_q, on);
+			badgeChanged();
+		});
+		raw->addToggle(nullptr, u"Show the count on the taskbar icon"_q, [] { return TaskbarCounter(); }, [=](bool on) {
+			SetBool(u"badge/taskbar"_q, on);
+			badgeChanged();
 		});
 		raw->addDivider();
 		const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();

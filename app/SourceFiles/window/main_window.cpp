@@ -897,6 +897,7 @@ void MainWindow::showSettings() {
 			settings.setValue(u"notifications/native"_q, native);
 		},
 		.hasTray = [=] { return _tray != nullptr; },
+		.badgeChanged = [=] { updateUnread(); },
 		.showBlocked = [=] { showBlocked(); },
 		.showPrivacy = [=] { showPrivacy(); },
 		.showProfile = [=] { showProfile(); },
@@ -1163,6 +1164,7 @@ void MainWindow::updateUnread() {
 	if (_tray) {
 		_tray->setUnread(count);
 	}
+	SetTaskbarBadge(_shell.get(), TaskbarCounter() ? count : 0);
 }
 
 bool MainWindow::isNotificationReady(const Bridge::Incoming &one) const {
