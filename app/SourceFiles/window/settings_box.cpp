@@ -3345,7 +3345,7 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 				text = text.trimmed();
 				auto date = QDate();
 				if (!text.isEmpty()) {
-					const auto parts = text.split(QRegularExpression(u"[/.\-\s]+"_q), Qt::SkipEmptyParts);
+					const auto parts = text.split(QRegularExpression(uR"([/.\-\s]+)"_q), Qt::SkipEmptyParts);
 					if (parts.size() >= 2) {
 						date = QDate(2000, parts[1].toInt(), parts[0].toInt()); // 2000 keeps Feb 29
 					}

@@ -5,6 +5,7 @@
 #include "tz-ffi/src/lib.rs.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QDir>
 #include <QtCore/QDebug>
 #include <QtCore/QMutex>
 #include <QtCore/QMutexLocker>
@@ -907,6 +908,14 @@ std::vector<std::pair<int64_t, QString>> Core::editHistory(const QString &chat, 
 		}
 	}
 	return result;
+}
+
+bool IsExecutableName(const QString &name) {
+	return tz::is_executable_name(R(name.toUtf8()));
+}
+
+void MarkFromInternet(const QString &path) {
+	tz::mark_from_internet(R(QDir::toNativeSeparators(path).toUtf8()));
 }
 
 std::optional<QString> NewerReleaseTag(const QString &current, const QByteArray &json) {

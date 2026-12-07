@@ -21,6 +21,8 @@ use anyhow::Context as _;
 use tz_core::account::{self, Account, AccountConfig, Command, LinkState};
 use tz_core::store::{Anchor, MessageRow, Reader};
 
+mod files;
+
 #[cxx::bridge(namespace = "tz")]
 mod ffi {
     /// One event for the UI. Payloads are ids; the UI re-queries the store.
@@ -288,6 +290,10 @@ mod ffi {
         fn messages_before(self: &Core, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
         fn messages_after(self: &Core, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
         fn newer_release_tag(current: &str, json: &[u8]) -> Result<String>;
+        /// Would opening a file of this name run code (exe, lnk, js, …)?
+        fn is_executable_name(name: &str) -> bool;
+        /// Marks a file written from received media as from the Internet.
+        fn mark_from_internet(path: &str);
         fn active_statuses(self: &Core) -> Result<Vec<MessageDto>>;
         fn my_jid(self: &Core) -> Result<String>;
         fn status_muted(self: &Core) -> Result<Vec<String>>;
@@ -696,6 +702,14 @@ mod update_tests {
     }
 }
 
+fn is_executable_name(name: &str) -> bool {
+    files::is_executable_name(name)
+}
+
+fn mark_from_internet(path: &str) {
+    files::mark_from_internet(std::path::Path::new(path));
+}
+
 fn monotonic_ns() -> u64 {
     epoch().elapsed().as_nanos() as u64
 }
@@ -1040,7 +1054,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         media_duration: media.duration_secs,
         media_size: media.size,
         media_mime: media.mime,
-        media_file_name: media.file_name,
+        media_file_name: files::clean_file_name(&media.file_name),
         media_thumbnail: media.thumbnail,
         media_waveform: media.waveform,
         played: m.played,
@@ -1081,12 +1095,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
 /// A safe file name for an opened copy: the document's own name when it has
 /// one (sanitized), else the cache name plus an extension from the MIME type.
 fn open_file_name(meta: &tz_core::media::MediaMeta) -> String {
-    let clean: String = meta
-        .file_name
-        .chars()
-        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
-        .collect();
-    let clean = clean.trim().trim_start_matches('.');
+    let clean = files::clean_file_name(&meta.file_name);
     if !clean.is_empty() {
         return format!("{}-{clean}", &meta.cache_name[..8.min(meta.cache_name.len())]);
     }
@@ -1515,7 +1524,7 @@ impl Core {
                 id: row.id, ts: row.anchor.ts, seq: row.anchor.seq, kind: row.kind,
                 from_me: row.from_me, sender: row.sender, sender_name: row.sender_name.unwrap_or_default(),
                 text: row.text.unwrap_or_default(), link_title, link_url,
-                media_kind, media_size: meta.size, media_mime: meta.mime, media_file_name: meta.file_name,
+                media_kind, media_size: meta.size, media_mime: meta.mime, media_file_name: files::clean_file_name(&meta.file_name),
                 media_duration: meta.duration_secs, media_thumbnail: meta.thumbnail, media_cached,
             }
         }).collect())
@@ -1916,6 +1925,7 @@ impl Core {
             std::fs::create_dir_all(&self.open_dir)?;
             let path = self.open_dir.join(open_file_name(&meta));
             std::fs::write(&path, bytes)?;
+            files::mark_from_internet(&path);
             Ok(path.to_string_lossy().into_owned())
         })();
         result.unwrap_or_default()
@@ -2033,6 +2043,7 @@ impl Core {
         let name = open_file_name(&meta);
         let path = self.open_dir.join(&name);
         std::fs::write(&path, bytes)?;
+        files::mark_from_internet(&path);
         Ok(path.to_string_lossy().into_owned())
     }
 

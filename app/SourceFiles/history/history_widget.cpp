@@ -3348,11 +3348,28 @@ void Widget::openMedia(const QString &id) {
 		break;
 	}
 	// Documents open in their app from a plaintext copy (cleared on the
-	// next start).
-	const auto path = _core->openMedia(_chat, id);
-	if (!path.isEmpty()) {
-		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+	// next start), marked as downloaded from the Internet. Files that would
+	// run code ask first, as in Telegram Desktop.
+	const auto chat = _chat;
+	const auto open = crl::guard(this, [=] {
+		const auto path = _core->openMedia(chat, id);
+		if (!path.isEmpty()) {
+			QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+		}
+	});
+	const auto name = message->media->fileName;
+	if (Bridge::IsExecutableName(name)) {
+		Ui::CreateChild<Window::ConfirmBox>(
+			window(),
+			u"Open this file?"_q,
+			u"“"_q + name + u"” can run programs on this computer. "
+				"Open it only if you trust the sender and expected this file."_q,
+			u"Open"_q,
+			open,
+			true);
+		return;
 	}
+	open();
 }
 
 void Widget::toggleVoice(const QString &id) {

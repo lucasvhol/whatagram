@@ -127,7 +127,12 @@ bool CopyDeviceToFile(QIODevice &source, const QString &path) {
 			return false;
 		}
 		if (!read) {
-			return out.commit();
+			if (!out.commit()) {
+				return false;
+			}
+			// Saved copies of received media carry the Mark of the Web.
+			Bridge::MarkFromInternet(path);
+			return true;
 		}
 	}
 }

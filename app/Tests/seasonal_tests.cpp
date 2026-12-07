@@ -563,13 +563,33 @@ void SeasonalTests::unreadBadgeSurvivesSeasonalBase() {
 	const auto icon = AppIcon(7);
 	const auto pixmap = icon.pixmap(32, 32);
 	QVERIFY(!pixmap.isNull());
-	// The unread dot sits bottom right, over whichever base icon is used.
+	// Telegram's tray look (tray.cpp Paint): a dot below the plane's wing,
+	// bottom left, red; gray when every unread chat is muted.
 	const auto image = pixmap.toImage();
-	const auto pixel = image.pixelColor(image.width() - 6, image.height() - 4);
-	QVERIFY(pixel.green() > 150 && pixel.red() < 120); // the unread dot
+	const auto size = image.width();
+	const auto d = std::max(size * 0.27, 4.);
+	const auto center = QPoint(
+		int(size * 0.1 + d / 2),
+		int(size - size * 0.06 - d / 2));
+	const auto pixel = image.pixelColor(center);
+	QVERIFY2(pixel.red() > 200 && pixel.green() < 110 && pixel.alpha() > 240,
+		qPrintable(pixel.name(QColor::HexArgb)));
+	// The (seasonal) base icon is still drawn, up and to the right.
+	auto opaque = 0;
+	for (auto y = 0; y < size / 2; ++y) {
+		for (auto x = size / 2; x < size; ++x) {
+			opaque += (image.pixelColor(x, y).alpha() > 0) ? 1 : 0;
+		}
+	}
+	QVERIFY(opaque > size * size / 16);
 	const auto muted = AppIcon(7, true).pixmap(32, 32).toImage();
-	const auto gray = muted.pixelColor(muted.width() - 6, muted.height() - 4);
-	QVERIFY(std::abs(gray.red() - gray.green()) < 20);
+	const auto gray = muted.pixelColor(center);
+	QVERIFY2(std::abs(gray.red() - gray.green()) < 20 && gray.alpha() > 240,
+		qPrintable(gray.name(QColor::HexArgb)));
+	// No unread: no dot.
+	const auto plain = AppIcon(0).pixmap(32, 32).toImage();
+	const auto none = plain.pixelColor(center);
+	QVERIFY(!(none.red() > 200 && none.green() < 110 && none.alpha() > 240));
 }
 
 void SeasonalTests::frameCost() {

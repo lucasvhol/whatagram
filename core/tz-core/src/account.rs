@@ -3695,7 +3695,8 @@ impl Worker {
                 ts,
                 kind: crate::content::kind::CALL,
                 text: Some(&text),
-                status: status::READ,
+                // Delivery status describes our own messages only.
+                status: if outgoing { status::READ } else { status::NONE },
                 raw: None,
                 reply_id: None,
                 reply_sender: None,

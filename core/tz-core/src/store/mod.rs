@@ -1256,6 +1256,13 @@ impl Store {
                 conn.execute_batch("ALTER TABLE chats ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;")?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+            // Incoming call entries were once stored as read (status is only
+            // for our own messages). Idempotent, no schema bump, so older
+            // builds still open the archive.
+            conn.execute(
+                "UPDATE messages SET status = 0 WHERE kind = ?1 AND from_me = 0 AND status <> 0",
+                [crate::content::kind::CALL],
+            )?;
             // Operations whose target never arrived (e.g. receipts for
             // messages outside the synced history) are not kept forever.
             conn.execute("DELETE FROM pending_ops WHERE created < ?1", [now_secs() - PENDING_OP_TTL_SECS])?;
@@ -5953,6 +5960,36 @@ mod tests {
         assert_eq!(ids("fixed"), ["4"]);
         assert!(ids("secret").is_empty(), "revoked text is not searchable");
         assert!(ids("cafe").is_empty(), "deleted for me");
+    }
+
+    #[test]
+    fn incoming_call_rows_stored_as_read_are_repaired_on_open() {
+        let (_d, path, mut store) = open_tmp(18);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&NewMessage { kind: crate::content::kind::CALL, ..msg("c", "CALL-in", 5, "Voice call	0") })?;
+                b.upsert_message(&NewMessage {
+                    kind: crate::content::kind::CALL,
+                    from_me: true,
+                    status: status::READ,
+                    ..msg("c", "CALL-out", 6, "Voice call	9")
+                })?;
+                Ok(())
+            })
+            .unwrap();
+        // What builds before the fix wrote for an incoming call.
+        store.conn.execute_batch("UPDATE messages SET status = 4 WHERE id = 'CALL-in';").unwrap();
+        assert_eq!(Reader::open(&path, &key(18)).unwrap().integrity().unwrap().bad_status, 1);
+        drop(store);
+        let store = Store::open(&path, &key(18)).unwrap();
+        let repaired = Reader::open(&path, &key(18)).unwrap().integrity().unwrap();
+        assert_eq!(repaired.violations(), 0, "{repaired:?}");
+        let outgoing: i64 = store
+            .conn
+            .query_row("SELECT status FROM messages WHERE id = 'CALL-out'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(outgoing, status::READ, "our own call keeps its status");
     }
 
     #[test]

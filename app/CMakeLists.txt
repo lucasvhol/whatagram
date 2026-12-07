@@ -380,6 +380,8 @@ add_test(NAME FeedbackTests COMMAND TelezapFeedbackTests)
 add_executable(TelezapThemeTests
     SourceFiles/core/application.cpp
     SourceFiles/core/application.h
+    SourceFiles/window/seasonal.cpp
+    SourceFiles/window/seasonal.h
     SourceFiles/window/theme.cpp
     SourceFiles/window/theme.h
     Tests/theme_tests.cpp
