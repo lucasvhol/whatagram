@@ -242,8 +242,9 @@ Core::~Core() {
 }
 
 void Core::Wake(void *context) {
-	// Called on a core thread. The queued call is dropped if `this` is
-	// destroyed first; the core is shut down in ~Core before that.
+	// Called on a core thread. shutdown() in ~Core waits for a running
+	// call and blocks new ones, and a queued call is dropped if `this` is
+	// destroyed first.
 	const auto that = static_cast<Core*>(context);
 	QMetaObject::invokeMethod(that, [=] { that->drain(); }, Qt::QueuedConnection);
 }

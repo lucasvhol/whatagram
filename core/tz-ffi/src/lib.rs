@@ -752,25 +752,30 @@ fn monotonic_ns() -> u64 {
 struct Waker {
     func: WakeFn,
     ctx: usize,
-    alive: AtomicBool,
+    /// Read-held across each callback; `kill` takes it for writing, so once
+    /// it returns no callback is running or will start (`ctx` may go).
+    alive: std::sync::RwLock<bool>,
     pending: AtomicBool,
     sent: AtomicU64,
 }
 
 impl Waker {
     fn wake(&self) {
-        if !self.alive.load(Ordering::Acquire) {
+        let alive = self.alive.read().unwrap_or_else(|e| e.into_inner());
+        if !*alive {
             return;
         }
         if !self.pending.swap(true, Ordering::AcqRel) {
-            if !self.alive.load(Ordering::Acquire) {
-                return;
-            }
             self.sent.fetch_add(1, Ordering::Relaxed);
-            // SAFETY: `alive` is cleared in `Core::shutdown()` before `ctx` is
-            // destroyed, and the callback is thread-safe.
+            // SAFETY: the read lock is held, and `kill` (called before `ctx` is
+            // destroyed) waits for it. The callback only posts an event.
             unsafe { (self.func)(self.ctx as *mut c_void) }
         }
+    }
+
+    /// No callback after this returns, and none still running.
+    fn kill(&self) {
+        *self.alive.write().unwrap_or_else(|e| e.into_inner()) = false;
     }
 }
 
@@ -1028,7 +1033,7 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
             waker: Waker {
                 func,
                 ctx: wake_ctx,
-                alive: AtomicBool::new(true),
+                alive: std::sync::RwLock::new(true),
                 pending: AtomicBool::new(false),
                 sent: AtomicU64::new(0),
             },
@@ -2293,7 +2298,7 @@ impl Core {
     }
 
     fn shutdown(&mut self) {
-        self.shared.waker.alive.store(false, Ordering::Release);
+        self.shared.waker.kill();
         *self.reader.lock().unwrap() = None;
         if let Some(mut account) = self.account.take() {
             account.shutdown();
@@ -2326,15 +2331,48 @@ mod tests {
         let waker = Waker {
             func: count_wake,
             ctx: (&count as *const AtomicUsize) as usize,
-            alive: AtomicBool::new(true),
+            alive: std::sync::RwLock::new(true),
             pending: AtomicBool::new(false),
             sent: AtomicU64::new(0),
         };
         waker.wake();
         assert_eq!(count.load(Ordering::SeqCst), 1);
         waker.pending.store(false, Ordering::Release);
-        waker.alive.store(false, Ordering::Release);
+        waker.kill();
         waker.wake();
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    extern "C" fn slow_wake(ctx: *mut c_void) {
+        let state = unsafe { &*(ctx as *const (AtomicUsize, AtomicBool)) };
+        state.0.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(200));
+        // `kill` must not have returned while this ran.
+        state.1.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn shutdown_waits_for_a_running_wake() {
+        let state = Box::leak(Box::new((AtomicUsize::new(0), AtomicBool::new(false))));
+        let waker = std::sync::Arc::new(Waker {
+            func: slow_wake,
+            ctx: (state as *const (AtomicUsize, AtomicBool)) as usize,
+            alive: std::sync::RwLock::new(true),
+            pending: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+        });
+        let thread = {
+            let waker = waker.clone();
+            std::thread::spawn(move || waker.wake())
+        };
+        while state.0.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        waker.kill();
+        assert!(state.1.load(Ordering::SeqCst), "kill returned while the callback ran");
+        thread.join().unwrap();
+        waker.pending.store(false, Ordering::Release);
+        waker.wake();
+        assert_eq!(state.0.load(Ordering::SeqCst), 1, "no callback after kill");
     }
 }
