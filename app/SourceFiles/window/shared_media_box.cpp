@@ -57,7 +57,7 @@ QString DateSectionLabel(const QDate &date) {
 }
 
 QString DateText(int64_t ts) {
-	return QLocale().toString(QDateTime::fromSecsSinceEpoch(ts).date(), QLocale::ShortFormat);
+	return Ui::Telezap::DayTitle(ts); // as the chat's date headers
 }
 
 QString SizeText(int64_t bytes) {

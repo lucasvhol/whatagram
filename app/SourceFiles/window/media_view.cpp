@@ -936,7 +936,8 @@ void MediaView::paintEvent(QPaintEvent *e) {
 			? _message.senderName
 			: Ui::Telezap::FallbackTitle(_message.sender);
 		const auto avatarId = _message.fromMe ? _core->myJid() : _message.sender;
-		const auto when = QLocale().toString(QDateTime::fromSecsSinceEpoch(_message.ts), QLocale::ShortFormat);
+		// The chat's own formats (tdesktop: "December 7 at 7:16 AM").
+		const auto when = Ui::Telezap::DayTitle(_message.ts) + u" at "_q + Ui::Telezap::MessageTime(_message.ts);
 		auto parts = QStringList{ when };
 		if (_message.media && !_message.media->fileName.isEmpty()) {
 			parts.push_back(_message.media->fileName);
