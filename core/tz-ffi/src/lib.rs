@@ -1183,7 +1183,8 @@ fn init_logging(data_dir: &std::path::Path) {
                 let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,tz_core=info,tz_ffi=info"))
                     .target(env_logger::Target::Pipe(Box::new(file)))
                     .try_init();
-                log::info!("Telezap core {} starting", env!("CARGO_PKG_VERSION"));
+                // The app's version (set by CMake), so logs match a release.
+                log::info!("Whatagram {} core starting", option_env!("WHATAGRAM_VERSION").unwrap_or("dev"));
             }
             Err(e) => eprintln!("core log unavailable at {}: {e}", path.display()),
         }

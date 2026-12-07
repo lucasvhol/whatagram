@@ -30,6 +30,7 @@ fn main() {
         .compile("tz_ffi_bridge");
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-env-changed=TZ_CXX_INCLUDE_DIR");
+    println!("cargo:rerun-if-env-changed=WHATAGRAM_VERSION");
 
     if let Some(dest) = std::env::var_os("TZ_CXX_INCLUDE_DIR") {
         let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());

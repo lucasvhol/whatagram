@@ -105,7 +105,7 @@ FetchContent_MakeAvailable(Corrosion)
 corrosion_import_crate(MANIFEST_PATH core/Cargo.toml CRATES tz-ffi LOCKED)
 # tz-ffi's build.rs copies the generated cxx headers here.
 set(tz_cxx_include_dir "${CMAKE_BINARY_DIR}/tz_ffi_include")
-corrosion_set_env_vars(tz_ffi "TZ_CXX_INCLUDE_DIR=${tz_cxx_include_dir}")
+corrosion_set_env_vars(tz_ffi "TZ_CXX_INCLUDE_DIR=${tz_cxx_include_dir}" "WHATAGRAM_VERSION=${PROJECT_VERSION}")
 add_library(telezap_ffi INTERFACE)
 add_library(telezap::ffi ALIAS telezap_ffi)
 target_link_libraries(telezap_ffi INTERFACE tz_ffi)
