@@ -54,29 +54,29 @@ QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false) {
 	auto p = QPainter(&pixmap);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
-	const auto base = baseIcon.pixmap(size, size);
+	// Telegram's tray: with unread messages the plane moves up and right a
+	// little, and a small dot (green, or gray when everything unread is
+	// muted) sits in the free corner below its wing.
+	const auto badge = (unread > 0);
+	const auto inner = badge ? int(std::lround(size * 0.8)) : size;
+	const auto origin = QPoint(size - inner, 0);
+	const auto base = baseIcon.pixmap(inner, inner);
 	if (!base.isNull()) {
-		p.drawPixmap(0, 0, size, size, base);
+		p.drawPixmap(origin.x(), origin.y(), inner, inner, base);
 	} else {
 		p.setPen(Qt::NoPen);
 		auto gradient = QLinearGradient(0, 0, size, size);
 		gradient.setColorAt(0., QColor(0x3d, 0xd9, 0x8c));
 		gradient.setColorAt(1., QColor(0x0f, 0x9d, 0x80));
 		p.setBrush(gradient);
-		p.drawEllipse(QRectF(0, 0, size, size));
+		p.drawEllipse(QRectF(origin, QSizeF(inner, inner)));
 	}
-	p.setPen(Qt::NoPen);
-	if (unread > 0) {
-		// Telegram's style: a small dot centered below the plane, not a
-		// count (green, or gray when everything unread is muted), with a
-		// ring that keeps it apart from the icon on any taskbar.
-		const auto d = std::max(size * 0.30, 5.);
-		const auto ring = std::max(size * 0.06, 1.);
-		const auto r = QRectF((size - d) / 2., size - d - ring, d, d);
-		p.setBrush(QColor(0x18, 0x18, 0x18));
-		p.drawEllipse(r.adjusted(-ring, -ring, ring, ring));
+	if (badge) {
+		const auto d = std::max(size * 0.27, 4.);
+		const auto margin = size * 0.04;
+		p.setPen(Qt::NoPen);
 		p.setBrush(muted ? QColor(0x8A, 0x8A, 0x8A) : QColor(0x2B, 0xC4, 0x6A));
-		p.drawEllipse(r);
+		p.drawEllipse(QRectF(margin, size - d - margin, d, d));
 	}
 	return pixmap;
 }
@@ -293,6 +293,10 @@ void Tray::WriteIconPngs(const QString &folder) {
 	for (const auto size : { 16, 24, 32, 48, 64, 128, 256 }) {
 		Paint(BaseIcon(), size, 0).save(folder + u"/icon_%1.png"_q.arg(size));
 		Paint(BaseIcon(), size, 3).save(folder + u"/icon_%1_unread.png"_q.arg(size));
+		for (auto style = 0; style <= int(TrayIconStyle::Monochrome); ++style) {
+			Paint(TrayStyleIcon(TrayIconStyle(style)), size, 3)
+				.save(folder + u"/tray_%1_%2_unread.png"_q.arg(style).arg(size));
+		}
 		for (const auto count : { 3, 42, 120 }) {
 			TaskbarBadgeImage(count, size, false).save(folder + u"/taskbar_%1_%2.png"_q.arg(size).arg(count));
 		}
