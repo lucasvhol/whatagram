@@ -51,7 +51,8 @@ public:
 	~Tray();
 
 	[[nodiscard]] static bool Available();
-	void setUnread(int count);
+	// `muted`: everything unread is in muted chats (a gray dot).
+	void setUnread(int count, bool muted = false);
 	// The same count over a new base icon (a seasonal or style change).
 	void refreshIcon();
 	// `clicked` runs when the notification is clicked.
@@ -70,6 +71,7 @@ private:
 	std::function<void()> _open;
 	std::function<void()> _clicked;
 	int _unread = -1;
+	bool _muted = false;
 };
 
 } // namespace Window

@@ -48,17 +48,16 @@ const QIcon &BaseIcon() {
 	return cache.icon;
 }
 
-// `shrink`: the icon's share of the square while the dot shows; a bare
-// plane (no circle around it) shrinks more, so its tail clears the dot.
+// `shrink`: the icon's share of the square while the dot shows. A bare
+// plane keeps its full size and the dot is cut into it, as Telegram's.
 QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false, double shrink = 0.8) {
 	auto pixmap = QPixmap(size, size);
 	pixmap.fill(Qt::transparent);
 	auto p = QPainter(&pixmap);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
-	// Telegram's tray: with unread messages the plane moves up and right a
-	// little, and a small dot (green, or gray when everything unread is
-	// muted) sits in the free corner below its wing.
+	// Telegram's tray: a small dot below the plane's wing, tdesktop's
+	// counter red, or gray when everything unread is muted.
 	const auto badge = (unread > 0);
 	const auto inner = badge ? int(std::lround(size * shrink)) : size;
 	const auto origin = QPoint(size - inner, 0);
@@ -75,10 +74,16 @@ QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false, d
 	}
 	if (badge) {
 		const auto d = std::max(size * 0.27, 4.);
-		const auto margin = size * 0.04;
+		const auto dot = QRectF(size * 0.1, size - d - size * 0.06, d, d);
+		const auto gap = std::max(size * 0.07, 1.);
 		p.setPen(Qt::NoPen);
-		p.setBrush(muted ? QColor(0x8A, 0x8A, 0x8A) : QColor(0x2B, 0xC4, 0x6A));
-		p.drawEllipse(QRectF(margin, size - d - margin, d, d));
+		// A transparent ring cut into the icon keeps the dot apart from it.
+		p.setCompositionMode(QPainter::CompositionMode_Clear);
+		p.setBrush(Qt::black);
+		p.drawEllipse(dot.adjusted(-gap, -gap, gap, gap));
+		p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+		p.setBrush(muted ? QColor(0x88, 0x88, 0x88) : QColor(0xF2, 0x3C, 0x34));
+		p.drawEllipse(dot);
 	}
 	return pixmap;
 }
@@ -151,7 +156,7 @@ void RefreshAppIconSource() {
 	switch (style) {
 	case TrayIconStyle::GradientPlane:
 	case TrayIconStyle::WhitePlane:
-	case TrayIconStyle::Monochrome: return 0.7;
+	case TrayIconStyle::Monochrome: return 1.;
 	default: return 0.8;
 	}
 }
@@ -244,19 +249,20 @@ bool Tray::Available() {
 	return QSystemTrayIcon::isSystemTrayAvailable();
 }
 
-void Tray::setUnread(int count) {
-	if (_unread == count) {
+void Tray::setUnread(int count, bool muted) {
+	if (_unread == count && _muted == muted) {
 		return;
 	}
 	_unread = count;
-	_icon->setIcon(TrayIcon(count));
+	_muted = muted;
+	_icon->setIcon(TrayIcon(count, muted));
 	_icon->setToolTip(count > 0
 		? u"Whatagram \u2014 %1 unread"_q.arg(count)
 		: u"Whatagram"_q);
 }
 
 void Tray::refreshIcon() {
-	_icon->setIcon(TrayIcon(_unread));
+	_icon->setIcon(TrayIcon(_unread, _muted));
 }
 
 void Tray::notify(const QString &title, const QString &text, std::function<void()> clicked) {

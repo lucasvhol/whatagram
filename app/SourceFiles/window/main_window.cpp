@@ -1150,21 +1150,25 @@ void MainWindow::closeEvent(QCloseEvent *e) {
 void MainWindow::updateUnread() {
 	// Unread messages in chats that are not muted (tdesktop's counter).
 	// tdesktop's badge options: muted chats or not, messages or chats.
-	auto count = 0;
-	const auto muted = BadgeIncludesMuted();
+	// Muted unread shows as tdesktop's gray badge when nothing else is.
+	auto unmuted = 0;
+	auto mutedCount = 0;
+	const auto includeMuted = BadgeIncludesMuted();
 	const auto messages = BadgeCountsMessages();
 	for (const auto archived : { false, true }) {
 		for (const auto &chat : _core->chats(archived, 0, 100000)) {
-			if (muted || !chat.muted) {
-				count += messages ? int(chat.unread) : (chat.unread > 0 ? 1 : 0);
-			}
+			const auto add = messages ? int(chat.unread) : (chat.unread > 0 ? 1 : 0);
+			(chat.muted ? mutedCount : unmuted) += add;
 		}
 	}
+	const auto count = unmuted + (includeMuted ? mutedCount : 0);
+	const auto onlyMuted = !unmuted;
+	const auto badgeCount = count ? count : mutedCount;
 	_shell->setTitle((count > 0 && TitleCounter()) ? u"Whatagram (%1)"_q.arg(count) : u"Whatagram"_q);
 	if (_tray) {
-		_tray->setUnread(count);
+		_tray->setUnread(badgeCount, onlyMuted);
 	}
-	SetTaskbarBadge(_shell.get(), TaskbarCounter() ? count : 0);
+	SetTaskbarBadge(_shell.get(), TaskbarCounter() ? badgeCount : 0, onlyMuted);
 }
 
 bool MainWindow::isNotificationReady(const Bridge::Incoming &one) const {
