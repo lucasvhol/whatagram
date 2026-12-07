@@ -29,14 +29,7 @@ fn platform_store() -> Result<Arc<dyn CredentialStoreApi>> {
 /// Credential name for an account's archive: the account id plus a hash of
 /// the archive's folder, so separate data folders never share a key.
 fn credential_name(scope: &str, account: &str, database: &Path) -> String {
-    let folder = database.parent().unwrap_or(database);
-    let canonical = std::fs::canonicalize(folder).or_else(|_| {
-        // Removal renames the account directory before deleting its credentials.
-        let parent = folder.parent().ok_or(std::io::ErrorKind::NotFound)?;
-        let name = folder.file_name().ok_or(std::io::ErrorKind::NotFound)?;
-        Ok::<_, std::io::Error>(std::fs::canonicalize(parent)?.join(name))
-    });
-    let folder = canonical.unwrap_or_else(|_| folder.to_path_buf());
+    let folder = key_folder(database);
     let mut h: u64 = 0xcbf29ce484222325;
     for b in folder.to_string_lossy().to_lowercase().bytes() {
         h ^= b as u64;
@@ -69,6 +62,7 @@ fn database_key(scope: &str, account: &str, path: &Path, may_create: bool) -> Re
             ensure!(secret.len() == 32, "the {scope} key in the credential store is invalid");
             let mut key = [0u8; 32];
             key.copy_from_slice(&secret);
+            record_folder(&entry, path);
             Ok(StoreKey::from_bytes(key))
         }
         Err(keyring_core::Error::NoEntry) => {
@@ -81,10 +75,105 @@ fn database_key(scope: &str, account: &str, path: &Path, may_create: bool) -> Re
             entry.set_secret(key.as_ref()).map_err(|e| anyhow!("{e}")).with_context(|| format!("save {scope} key"))?;
             let saved = Zeroizing::new(entry.get_secret().map_err(|e| anyhow!("{e}"))?);
             ensure!(saved.as_slice() == key.as_ref(), "the credential store did not retain the archive key");
+            record_folder(&entry, path);
             Ok(StoreKey::from_bytes(*key))
         }
         Err(e) => Err(anyhow!("{e}")).context("read archive key (is the credential store locked?)"),
     }
+}
+
+/// The folder a database key belongs to, canonical (as hashed in its name).
+fn key_folder(database: &Path) -> std::path::PathBuf {
+    let folder = database.parent().unwrap_or(database);
+    let canonical = std::fs::canonicalize(folder).or_else(|_| {
+        // Removal renames the account directory before deleting its credentials.
+        let parent = folder.parent().ok_or(std::io::ErrorKind::NotFound)?;
+        let name = folder.file_name().ok_or(std::io::ErrorKind::NotFound)?;
+        Ok::<_, std::io::Error>(std::fs::canonicalize(parent)?.join(name))
+    });
+    canonical.unwrap_or_else(|_| folder.to_path_buf())
+}
+
+/// Credential comment naming the key's folder, so keys whose folder was
+/// deleted can be found later (`prune_keys`). Best effort; keys made before
+/// this get it on their next use.
+const FOLDER_PREFIX: &str = "folder=";
+
+fn record_folder(entry: &keyring_core::Entry, database: &Path) {
+    let comment = format!("{FOLDER_PREFIX}{}", key_folder(database).display());
+    let current = entry.get_attributes().ok().and_then(|mut a| a.remove("comment"));
+    if current.as_deref() != Some(comment.as_str()) {
+        let attributes = std::collections::HashMap::from([("comment", comment.as_str())]);
+        if let Err(e) = entry.update_attributes(&attributes) {
+            log::warn!("could not label a database key with its folder: {e}");
+        }
+    }
+}
+
+/// What a key's recorded folder says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyState {
+    /// Its folder exists.
+    InUse,
+    /// Its folder is gone from a drive that is present: safe to delete.
+    Orphaned,
+    /// Its drive is not present (an unplugged disk, a network share).
+    Unavailable,
+    /// Made before keys recorded their folder.
+    Unlabelled,
+}
+
+fn key_state(comment: Option<&str>) -> KeyState {
+    let Some(folder) = comment.and_then(|c| c.strip_prefix(FOLDER_PREFIX)) else {
+        return KeyState::Unlabelled;
+    };
+    let folder = Path::new(folder);
+    if folder.exists() {
+        return KeyState::InUse;
+    }
+    // The prefix and root (`C:\`, `\\?\C:\`, a share): is the drive there?
+    let root: std::path::PathBuf = folder
+        .components()
+        .take_while(|c| matches!(c, std::path::Component::Prefix(_) | std::path::Component::RootDir))
+        .collect();
+    if root.as_os_str().is_empty() || !root.exists() { KeyState::Unavailable } else { KeyState::Orphaned }
+}
+
+#[derive(Debug, Default)]
+pub struct KeyReport {
+    pub in_use: usize,
+    pub orphaned: usize,
+    pub unavailable: usize,
+    pub unlabelled: usize,
+    pub deleted: usize,
+}
+
+/// Counts Whatagram's database keys by `KeyState`; with `delete`, removes
+/// the orphaned ones (never the others).
+pub fn prune_keys(delete: bool) -> Result<KeyReport> {
+    let store = platform_store()?;
+    let pattern = format!(r"^(archive|session)-[0-9]+-[0-9a-f]{{16}}\.{SERVICE}$");
+    let spec = std::collections::HashMap::from([("pattern", pattern.as_str())]);
+    let entries = store.search(&spec).map_err(|e| anyhow!("{e}")).context("list database keys")?;
+    let mut report = KeyReport::default();
+    for entry in entries {
+        let comment = entry.get_attributes().ok().and_then(|mut a| a.remove("comment"));
+        match key_state(comment.as_deref()) {
+            KeyState::InUse => report.in_use += 1,
+            KeyState::Unavailable => report.unavailable += 1,
+            KeyState::Unlabelled => report.unlabelled += 1,
+            KeyState::Orphaned => {
+                report.orphaned += 1;
+                if delete {
+                    match entry.delete_credential() {
+                        Ok(()) | Err(keyring_core::Error::NoEntry) => report.deleted += 1,
+                        Err(e) => log::warn!("could not delete an orphaned key: {e}"),
+                    }
+                }
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// Removes the key (used when an account is unlinked and its data deleted).
@@ -104,5 +193,28 @@ fn delete_database_key(scope: &str, account: &str, path: &Path) -> Result<()> {
     match entry.delete_credential() {
         Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
         Err(e) => Err(anyhow!("{e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_keys_of_deleted_folders_on_present_drives_are_orphaned() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("accounts").join("1");
+        std::fs::create_dir_all(&live).unwrap();
+        let label = |p: &Path| format!("{FOLDER_PREFIX}{}", p.display());
+        assert_eq!(key_state(Some(&label(&live))), KeyState::InUse);
+        assert_eq!(key_state(Some(&label(&dir.path().join("gone")))), KeyState::Orphaned);
+        let canonical = std::fs::canonicalize(dir.path()).unwrap().join("gone");
+        assert_eq!(key_state(Some(&label(&canonical))), KeyState::Orphaned, "verbatim (canonical) paths too");
+        if let Some(letter) = ('D'..='Z').rev().find(|l| !Path::new(&format!("{l}:\\")).exists()) {
+            let unplugged = format!(r"{letter}:\Whatagram\accounts\1");
+            assert_eq!(key_state(Some(&label(Path::new(&unplugged)))), KeyState::Unavailable);
+        }
+        assert_eq!(key_state(None), KeyState::Unlabelled);
+        assert_eq!(key_state(Some("written by something else")), KeyState::Unlabelled);
     }
 }

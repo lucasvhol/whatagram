@@ -46,6 +46,9 @@ enum Cmd {
     MediaStats,
     Soak { jid: String, count: u32, interval: Duration },
     Echo { jid: String, secs: u64 },
+    /// Database keys in the credential store; with `prune`, delete those
+    /// whose folder was deleted.
+    Keys { prune: bool },
 }
 
 const SOAK_PREFIX: &str = "tz-soak ";
@@ -205,6 +208,7 @@ fn parse_args() -> Result<Opts> {
         }
         Some("check") => Cmd::Check,
         Some("media-stats") => Cmd::MediaStats,
+        Some("keys") => Cmd::Keys { prune: args.next().as_deref() == Some("--prune") },
         Some("soak") => {
             let jid = args.next().context("soak <jid> <count> [interval-ms]")?;
             let count = args.next().context("soak <jid> <count> [interval-ms]")?.parse()?;
@@ -216,7 +220,7 @@ fn parse_args() -> Result<Opts> {
             Cmd::Echo { jid, secs: args.next().map(|s| s.parse()).transpose()?.unwrap_or(600) }
         }
         _ => bail!(
-            "usage: tz-cli [--data DIR] [--show] pair|chats|check|listen [SECS]|send <jid> <text>|soak <jid> <N> [MS]|echo <jid> [SECS]"
+            "usage: tz-cli [--data DIR] [--show] pair|chats|check|keys [--prune]|listen [SECS]|send <jid> <text>|soak <jid> <N> [MS]|echo <jid> [SECS]"
         ),
     };
     Ok(Opts { data, show, cmd })
@@ -262,6 +266,19 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let t = |at: Instant| format!("[{:>7.3}s]", at.duration_since(start).as_secs_f64());
     let id = |s: &str| if opts.show { s.to_owned() } else { tag(s) };
+
+    if let Cmd::Keys { prune } = opts.cmd {
+        // Counts only: no folder names or key material.
+        let report = tz_core::keystore::prune_keys(prune)?;
+        println!("database keys: {} in use, {} orphaned (folder deleted), {} on a drive that is not present, {} unlabelled (made before keys recorded their folder)",
+            report.in_use, report.orphaned, report.unavailable, report.unlabelled);
+        if prune {
+            println!("deleted {} orphaned keys", report.deleted);
+        } else if report.orphaned > 0 {
+            println!("run `tz-cli keys --prune` to delete the orphaned ones");
+        }
+        return Ok(());
+    }
 
     let dirs = account::account_dirs(&opts.data, 1);
     // Read-only commands run beside the app (which holds the session lock)
