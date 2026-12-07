@@ -2,6 +2,7 @@
 #include "history/send_files.h"
 
 #include "ui/helpers.h"
+#include <QtCore/QCoreApplication>
 #include <QtCore/QBuffer>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -351,13 +352,13 @@ void PrepareBatchAsync(
 				}
 				items.push_back(std::move(media));
 			}
-			if (const auto ctx = shared->context) {
-				QMetaObject::invokeMethod(ctx, [shared, items = std::move(items), errors = std::move(errors)]() mutable {
-					if (shared->context) {
-						shared->done(std::move(items), errors);
-					}
-				}, Qt::QueuedConnection);
-			}
+			// QPointer is not thread-safe: post to qApp (it outlives the
+			// pool) and test the context on the main thread only.
+			QMetaObject::invokeMethod(qApp, [shared, items = std::move(items), errors = std::move(errors)]() mutable {
+				if (shared->context) {
+					shared->done(std::move(items), errors);
+				}
+			}, Qt::QueuedConnection);
 		});
 	};
 

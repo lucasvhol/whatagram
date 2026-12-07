@@ -16,6 +16,7 @@
 #include "styles/palette.h"
 
 #include <crl/crl.h>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
@@ -675,7 +676,9 @@ void SharedMediaBox::requestAudioTags(Item &item) {
 		if (!meta.cover.isNull()) {
 			meta.cover = meta.cover.scaled(96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 		}
-		QMetaObject::invokeMethod(guard, [guard, id, meta = std::move(meta)]() mutable {
+		// QPointer is not thread-safe: the worker posts to qApp (which outlives
+		// the pool) and the guard is tested on the main thread only.
+		QMetaObject::invokeMethod(qApp, [guard, id, meta = std::move(meta)]() mutable {
 			if (!guard) {
 				return;
 			}

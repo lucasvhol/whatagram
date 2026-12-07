@@ -2223,10 +2223,9 @@ void Inner::requestStickerPlayer(const QString &id, QRect rect) const {
 	const auto guard = QPointer<Inner>(const_cast<Inner*>(this));
 	QThreadPool::globalInstance()->start([=] {
 		auto player = std::make_shared<Ui::Telezap::StickerPlayer>(loader(id), size);
-		if (!guard) {
-			return;
-		}
-		QMetaObject::invokeMethod(guard, [guard, id, rect, player = std::move(player)]() mutable {
+		// QPointer is not thread-safe: the worker posts to qApp (which outlives
+		// the pool) and the guard is tested on the main thread only.
+		QMetaObject::invokeMethod(qApp, [guard, id, rect, player = std::move(player)]() mutable {
 			if (!guard) {
 				return;
 			}
@@ -2275,10 +2274,12 @@ void Inner::requestAudioMetadata(const QString &id, const QString &mime) const {
 		if (const auto stream = loader(id)) {
 			parsed = Ui::Telezap::ReadAudioMetadata(*stream, mime);
 		}
-		if (!guard || parsed.empty()) {
+		if (parsed.empty()) {
 			return;
 		}
-		QMetaObject::invokeMethod(guard, [guard, id, parsed = std::move(parsed)]() mutable {
+		// QPointer is not thread-safe: the worker posts to qApp (which outlives
+		// the pool) and the guard is tested on the main thread only.
+		QMetaObject::invokeMethod(qApp, [guard, id, parsed = std::move(parsed)]() mutable {
 			if (!guard) {
 				return;
 			}
