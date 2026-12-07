@@ -30,6 +30,8 @@
 #include <QtCore/QBuffer>
 #include <QtCore/QEventLoop>
 #include <QtCore/QFile>
+#include <QtCore/QDir>
+#include <QtCore/QSettings>
 #include "history/voice_recorder.h"
 #include <QtCore/QLockFile>
 #include <QtCore/QSysInfo>
@@ -77,6 +79,32 @@ std::vector<char*> ProductionArguments(int argc, char *argv[]) {
 	}
 	result.push_back(nullptr);
 	return result;
+}
+
+// After a logout the core removes the account's folder on this start. The
+// app's own traces of that account go with it: its JIDs in settings.ini
+// (profile, viewed statuses) and the logs, which name chats and contacts.
+// Preferences stay.
+void WipeLoggedOutAppData(const QString &dataDir) {
+	const auto account = dataDir + u"/accounts/1"_q;
+	if (!QFile::exists(account + u"/logged-out"_q)
+		&& !QFile::exists(account + u".logged-out"_q)) {
+		return;
+	}
+	{
+		auto settings = QSettings(dataDir + u"/settings.ini"_q, QSettings::IniFormat);
+		for (const auto &group : { u"profile"_q, u"status_viewed"_q, u"status_seen"_q }) {
+			settings.remove(group);
+		}
+		settings.sync();
+	}
+	const auto logs = QDir(dataDir + u"/logs"_q);
+	for (const auto &name : logs.entryList(QDir::Files)) {
+		auto file = QFile(logs.filePath(name));
+		if (!file.remove()) {
+			static_cast<void>(file.resize(0)); // already open for writing
+		}
+	}
 }
 
 } // namespace
@@ -220,6 +248,7 @@ int main(int argc, char *argv[]) {
 		QMessageBox::warning(nullptr, u"Whatagram"_q, u"Whatagram is already running."_q);
 		return 1;
 	}
+	WipeLoggedOutAppData(Core::DataDir());
 
 	Ui::MainQueueProcessor processor;
 	Core::UiIntegration uiIntegration;

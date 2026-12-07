@@ -908,7 +908,7 @@ void MainWindow::showSettings() {
 			Ui::CreateChild<ConfirmBox>(
 				this,
 				u"Log out"_q,
-				u"Log out of WhatsApp on this computer? Your chats stay on your phone; everything Whatagram stored here is deleted and you will need to link it again."_q,
+				u"Log out of WhatsApp on this computer? Your chats stay on your phone. Whatagram deletes its copy of your chats, media and account data here (your settings stay), and you will need to link it again."_q,
 				u"Log out"_q,
 				[=] {
 					_core->logout();
