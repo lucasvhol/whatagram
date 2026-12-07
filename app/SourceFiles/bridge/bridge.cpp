@@ -1226,6 +1226,10 @@ void Core::setEchoSuppression(bool on) {
 	(*_private->core)->set_echo_suppression(on);
 }
 
+void Core::setCallDevices(const QByteArray &input, const QByteArray &output) {
+	(*_private->core)->set_call_devices(R(input), R(output));
+}
+
 void Core::createCommunity(const QString &name) {
 	const auto n = name.toUtf8();
 	(*_private->core)->create_community(R(n));

@@ -37,6 +37,47 @@ pub fn set_echo_suppression(on: bool) {
     ECHO_SUPPRESSION.store(on, Ordering::Relaxed);
 }
 
+/// The microphone and speaker chosen in Settings: WASAPI endpoint ids (the
+/// same strings Qt's QAudioDevice::id() gives), empty for the default.
+static CALL_DEVICES: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+
+pub fn set_call_devices(input: &str, output: &str) {
+    *CALL_DEVICES.lock().unwrap() = (input.to_owned(), output.to_owned());
+}
+
+/// Which of `ids` is the chosen device; None means the system default
+/// (nothing chosen, or the chosen one is unplugged).
+fn chosen_index(ids: &[String], wanted: &str) -> Option<usize> {
+    if wanted.is_empty() {
+        return None;
+    }
+    ids.iter().position(|id| id == wanted)
+}
+
+fn call_device(host: &cpal::Host, input: bool) -> Option<cpal::Device> {
+    let wanted = {
+        let devices = CALL_DEVICES.lock().unwrap();
+        if input { devices.0.clone() } else { devices.1.clone() }
+    };
+    if !wanted.is_empty() {
+        let devices: Vec<cpal::Device> = match if input { host.input_devices() } else { host.output_devices() } {
+            Ok(list) => list.collect(),
+            Err(e) => {
+                log::warn!("listing audio devices failed: {e}");
+                Vec::new()
+            }
+        };
+        let ids: Vec<String> =
+            devices.iter().map(|d| d.id().map(|id| id.id().to_owned()).unwrap_or_default()).collect();
+        if let Some(i) = chosen_index(&ids, &wanted) {
+            log::info!("call {}: the device chosen in Settings", if input { "microphone" } else { "speaker" });
+            return devices.into_iter().nth(i);
+        }
+        log::warn!("call {}: the chosen device is not available, using the default", if input { "microphone" } else { "speaker" });
+    }
+    if input { host.default_input_device() } else { host.default_output_device() }
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -121,11 +162,11 @@ fn default_config(device: &cpal::Device, input: bool) -> Result<(cpal::StreamCon
     Ok((supported.into(), format))
 }
 
-/// The default microphone as 60 ms frames. Capture stops when the receiver
+/// The chosen (or default) microphone as 60 ms frames. Capture stops when the receiver
 /// is dropped (the call ended).
 pub fn spawn_mic(runtime: &tokio::runtime::Handle) -> Result<async_channel::Receiver<Vec<i16>>> {
     let host = cpal::default_host();
-    let device = host.default_input_device().ok_or_else(|| anyhow!("no microphone found"))?;
+    let device = call_device(&host, true).ok_or_else(|| anyhow!("no microphone found"))?;
     let (config, format) = default_config(&device, true)?;
     let src_rate = config.sample_rate;
     let channels = config.channels as usize;
@@ -238,11 +279,11 @@ where
     }
 }
 
-/// The default speaker, fed with 60 ms frames. Playout stops when the
+/// The chosen (or default) speaker, fed with 60 ms frames. Playout stops when the
 /// sender is dropped (the call ended).
 pub fn spawn_speaker(runtime: &tokio::runtime::Handle) -> Result<async_channel::Sender<Vec<i16>>> {
     let host = cpal::default_host();
-    let device = host.default_output_device().ok_or_else(|| anyhow!("no speaker found"))?;
+    let device = call_device(&host, false).ok_or_else(|| anyhow!("no speaker found"))?;
     let (config, format) = default_config(&device, false)?;
     let dst_rate = config.sample_rate;
     let channels = config.channels as usize;
@@ -338,6 +379,18 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_device_chosen_in_settings_is_used_when_present() {
+        // Qt's QAudioDevice::id() and cpal's WASAPI id are the same string.
+        let ids = vec![
+            "{0.0.1.00000000}.{00000000-0000-4000-8000-000000000001}".to_owned(),
+            "{0.0.1.00000000}.{00000000-0000-4000-8000-000000000002}".to_owned(),
+        ];
+        assert_eq!(chosen_index(&ids, &ids[1]), Some(1));
+        assert_eq!(chosen_index(&ids, ""), None, "nothing chosen: the default");
+        assert_eq!(chosen_index(&ids, "{0.0.1.00000000}.{unplugged}"), None, "unplugged: the default");
+    }
 
     #[test]
     fn echo_is_suppressed_but_talking_over_it_is_not() {

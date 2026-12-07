@@ -404,6 +404,7 @@ mod ffi {
         fn create_community(self: &Core, name: &str);
         /// Calls: turn the microphone down while the speaker plays speech.
         fn set_echo_suppression(self: &Core, on: bool);
+        fn set_call_devices(self: &Core, input: &str, output: &str);
         fn link_community_group(self: &Core, community: &str, group: &str, link: bool);
         /// Adds or removes a label on a chat (synced to the phone).
         fn set_chat_label(self: &Core, chat: &str, label: &str, on: bool);
@@ -1609,6 +1610,10 @@ impl Core {
 
     fn set_echo_suppression(&self, on: bool) {
         tz_core::calls::set_echo_suppression(on);
+    }
+
+    fn set_call_devices(&self, input: &str, output: &str) {
+        tz_core::calls::set_call_devices(input, output);
     }
 
     fn create_community(&self, name: &str) {
