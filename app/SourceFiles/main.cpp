@@ -73,7 +73,7 @@ std::vector<char*> ProductionArguments(int argc, char *argv[]) {
 	const auto debug = qEnvironmentVariable("WHATAGRAM_DEBUG_HOOKS") == u"1"_q;
 	for (auto i = 0; i != argc; ++i) {
 		const auto arg = std::string_view(argv[i]);
-		if (i == 0 || debug || arg == "--autostart" || arg == "--restarted") {
+		if (i == 0 || debug || arg == "--autostart" || arg == "--restarted" || arg == "--remove-data") {
 			result.push_back(argv[i]);
 		}
 	}
@@ -240,6 +240,23 @@ int main(int argc, char *argv[]) {
 	// keys disconnect each other (this includes tz-cli).
 	if (const auto i = app.arguments().indexOf(u"--write-icon"_q); i >= 0 && i + 1 < app.arguments().size()) {
 		Window::Tray::WriteIconPngs(app.arguments()[i + 1]);
+		return 0;
+	}
+	// The uninstaller's "remove my data": keys, then the data folder.
+	if (app.arguments().contains(u"--remove-data"_q)) {
+		const auto dir = Core::DataDir();
+		{
+			QLockFile running(dir + u"/instance.lock"_q);
+			if (!running.tryLock(3000)) {
+				std::fprintf(stderr, "Whatagram is running; close it first.\n");
+				return 2;
+			}
+		}
+		const auto error = Bridge::RemoveAllData(dir);
+		if (!error.isEmpty()) {
+			std::fprintf(stderr, "Could not remove the data: %s\n", error.toUtf8().constData());
+			return 1;
+		}
 		return 0;
 	}
 	QLockFile lock(Core::DataDir() + u"/instance.lock"_q);

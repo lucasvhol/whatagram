@@ -8565,6 +8565,30 @@ pub fn wipe_if_logged_out(dirs: &AccountDirs, account: u32) -> Result<bool> {
     Ok(true)
 }
 
+/// Removes everything Whatagram keeps for a data folder: each account's
+/// database keys in the credential store, then the folder itself. For
+/// "remove my data" on uninstall; the app must not be running.
+pub fn remove_all_data(base: &Path) -> Result<()> {
+    if let Ok(entries) = std::fs::read_dir(base.join("accounts")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // `<id>` or a logout's `<id>.logged-out` tombstone: keys are named
+            // after `<id>` either way.
+            let Ok(id) = name.strip_suffix(&format!(".{WIPE_MARKER}")).unwrap_or(&name).parse::<u32>() else {
+                continue;
+            };
+            let dirs = account_dirs(base, id);
+            crate::keystore::delete_session_key(id, &dirs.session_db())?;
+            crate::keystore::delete_archive_key(&id.to_string(), &dirs.archive_db())?;
+        }
+    }
+    match std::fs::remove_dir_all(base) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 pub fn account_dirs(base: &Path, id: u32) -> AccountDirs {
     AccountDirs { root: base.join("accounts").join(id.to_string()) }
 }

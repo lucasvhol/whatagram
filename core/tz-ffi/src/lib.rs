@@ -298,6 +298,8 @@ mod ffi {
         fn is_executable_name(name: &str) -> bool;
         /// Marks a file written from received media as from the Internet.
         fn mark_from_internet(path: &str);
+        /// Deletes a data folder and its accounts' keys (uninstall).
+        fn remove_all_data(data_dir: &str) -> Result<()>;
         fn active_statuses(self: &Core) -> Result<Vec<MessageDto>>;
         fn my_jid(self: &Core) -> Result<String>;
         fn status_muted(self: &Core) -> Result<Vec<String>>;
@@ -735,6 +737,10 @@ fn chat_dto(c: tz_core::store::ChatListRow, now: i64) -> ChatDto {
         archived: c.chat.archived,
         id: c.chat.id,
     }
+}
+
+fn remove_all_data(data_dir: &str) -> anyhow::Result<()> {
+    account::remove_all_data(std::path::Path::new(data_dir))
 }
 
 fn is_executable_name(name: &str) -> bool {

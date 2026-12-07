@@ -50,3 +50,34 @@ Name: "{autodesktop}\Whatagram"; Filename: "{app}\Whatagram.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\Whatagram.exe"; Description: "{cm:LaunchProgram,Whatagram}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// "Remove my data" on uninstall: asked, default No, never in silent mode.
+// Whatagram.exe --remove-data deletes each account's keys from Windows
+// Credential Manager and then %LOCALAPPDATA%\Whatagram (chats, media,
+// settings, logs); it runs while the exe is still installed.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+  RunEntry: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    // An autostart entry that starts this copy would point at nothing.
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Whatagram', RunEntry)
+      and (Pos(Lowercase(ExpandConstant('{app}')), Lowercase(RunEntry)) > 0) then
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Whatagram');
+    if (not UninstallSilent()) and
+      (MsgBox('Also delete your Whatagram data on this computer?' + #13#10#13#10 +
+        'This removes the chat archive, downloaded media, settings and logs, and the keys that protect them. ' +
+        'Your chats stay on your phone. Choose No to keep them for a later reinstall.',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+    begin
+      if not Exec(ExpandConstant('{app}\Whatagram.exe'), '--remove-data', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+        or (ResultCode <> 0) then
+        MsgBox('Whatagram could not delete all of its data (code ' + IntToStr(ResultCode) + '). ' +
+          'You can delete the folder ' + ExpandConstant('{localappdata}\Whatagram') + ' yourself.',
+          mbError, MB_OK);
+    end;
+  end;
+end;

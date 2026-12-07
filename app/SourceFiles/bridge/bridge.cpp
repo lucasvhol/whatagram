@@ -911,6 +911,15 @@ std::vector<std::pair<int64_t, QString>> Core::editHistory(const QString &chat, 
 	return result;
 }
 
+QString RemoveAllData(const QString &dataDir) {
+	try {
+		tz::remove_all_data(R(QDir::toNativeSeparators(dataDir).toUtf8()));
+		return QString();
+	} catch (const rust::Error &e) {
+		return QString::fromUtf8(e.what());
+	}
+}
+
 bool IsExecutableName(const QString &name) {
 	return tz::is_executable_name(R(name.toUtf8()));
 }

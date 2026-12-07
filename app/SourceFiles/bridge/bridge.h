@@ -26,6 +26,8 @@ namespace Bridge {
 [[nodiscard]] std::optional<QString> NewerReleaseTag(const QString &current, const QByteArray &json);
 // Would opening a file of this name run code (exe, lnk, js, ...)?
 [[nodiscard]] bool IsExecutableName(const QString &name);
+// Deletes a data folder and its accounts' keys (uninstall); error text.
+[[nodiscard]] QString RemoveAllData(const QString &dataDir);
 // Marks a file saved from received media as downloaded from the Internet.
 void MarkFromInternet(const QString &path);
 
