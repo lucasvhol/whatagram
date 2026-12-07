@@ -1873,7 +1873,11 @@ void StatusViewer::paintEvent(QPaintEvent *) {
 		filled.setWidth(bar.width() * (i < _index ? 1. : i == _index ? progress() : 0.));
 		p.fillRect(filled, st::mediaviewControlFg);
 	}
-	const auto title = item.fromMe ? u"My status"_q : _core->chatTitle(item.sender);
+	if (!item.fromMe && _titleSender != item.sender) {
+		_titleSender = item.sender;
+		_title = _core->chatTitle(item.sender);
+	}
+	const auto title = item.fromMe ? u"My status"_q : _title;
 	const auto name = !title.isEmpty() ? title : !item.senderName.isEmpty() ? item.senderName : Ui::Telezap::FallbackTitle(item.sender);
 	const auto rightReserved = hasAudio() ? 160 : 54;
 	p.setFont(st::semiboldFont);

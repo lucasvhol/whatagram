@@ -146,6 +146,9 @@ private:
 	QString _owner;
 	std::vector<Bridge::Message> _items;
 	int _index = 0;
+	// The sender title painted every frame: looked up once per sender.
+	mutable QString _titleSender;
+	mutable QString _title;
 	int _generation = 0;
 	int _viewerCount = 0;
 	QImage _image;
