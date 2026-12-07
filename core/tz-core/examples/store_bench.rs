@@ -59,6 +59,14 @@ fn main() -> anyhow::Result<()> {
     let mut store = Store::open(&path, &key)?;
     println!("open+schema: {:?}", t.elapsed());
     let t = Instant::now();
+    // Chat rows, so the chat list below has something to list.
+    store.batch(|b| {
+        b.ensure_chat(BIG_CHAT, 0)?;
+        for c in 0..SMALL_CHATS {
+            b.ensure_chat(&format!("chat{c}@s.whatsapp.net"), 0)?;
+        }
+        Ok(())
+    })?;
     let mut id = String::new();
     for chunk in 0..(BIG / 10_000) {
         store.batch(|b| {
@@ -131,6 +139,7 @@ fn main() -> anyhow::Result<()> {
     let t = Instant::now();
     let chats = reader.chat_list(false, 0, 100)?;
     println!("chat list first 100: {:?} ({} rows)", t.elapsed(), chats.len());
+    assert_eq!(chats.len(), 100, "the chat list is measured on real rows");
 
     // ---- concurrent writer: 100-message batches as fast as possible.
     let stop = Arc::new(AtomicBool::new(false));
