@@ -48,7 +48,9 @@ const QIcon &BaseIcon() {
 	return cache.icon;
 }
 
-QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false) {
+// `shrink`: the icon's share of the square while the dot shows; a bare
+// plane (no circle around it) shrinks more, so its tail clears the dot.
+QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false, double shrink = 0.8) {
 	auto pixmap = QPixmap(size, size);
 	pixmap.fill(Qt::transparent);
 	auto p = QPainter(&pixmap);
@@ -58,7 +60,7 @@ QPixmap Paint(const QIcon &baseIcon, int size, int unread, bool muted = false) {
 	// little, and a small dot (green, or gray when everything unread is
 	// muted) sits in the free corner below its wing.
 	const auto badge = (unread > 0);
-	const auto inner = badge ? int(std::lround(size * 0.8)) : size;
+	const auto inner = badge ? int(std::lround(size * shrink)) : size;
 	const auto origin = QPoint(size - inner, 0);
 	const auto base = baseIcon.pixmap(inner, inner);
 	if (!base.isNull()) {
@@ -145,13 +147,22 @@ void RefreshAppIconSource() {
 	BaseIconCache() = BaseIconState();
 }
 
-QIcon WithBadge(const QIcon &base, int unread, bool muted) {
+[[nodiscard]] double TrayShrink(TrayIconStyle style) {
+	switch (style) {
+	case TrayIconStyle::GradientPlane:
+	case TrayIconStyle::WhitePlane:
+	case TrayIconStyle::Monochrome: return 0.7;
+	default: return 0.8;
+	}
+}
+
+QIcon WithBadge(const QIcon &base, int unread, bool muted, double shrink = 0.8) {
 	if (unread <= 0 && !base.availableSizes().isEmpty()) {
 		return base;
 	}
 	auto icon = QIcon();
 	for (const auto size : { 16, 20, 24, 32, 48, 64, 256 }) {
-		icon.addPixmap(Paint(base, size, unread, muted));
+		icon.addPixmap(Paint(base, size, unread, muted, shrink));
 	}
 	return icon;
 }
@@ -201,7 +212,8 @@ QIcon TrayStyleIcon(TrayIconStyle style) {
 }
 
 QIcon TrayIcon(int unread, bool muted) {
-	return WithBadge(TrayStyleIcon(CurrentTrayIconStyle()), unread, muted);
+	const auto style = CurrentTrayIconStyle();
+	return WithBadge(TrayStyleIcon(style), unread, muted, TrayShrink(style));
 }
 
 Tray::Tray(std::function<void()> open, std::function<void(QPoint)> menu)
@@ -294,7 +306,7 @@ void Tray::WriteIconPngs(const QString &folder) {
 		Paint(BaseIcon(), size, 0).save(folder + u"/icon_%1.png"_q.arg(size));
 		Paint(BaseIcon(), size, 3).save(folder + u"/icon_%1_unread.png"_q.arg(size));
 		for (auto style = 0; style <= int(TrayIconStyle::Monochrome); ++style) {
-			Paint(TrayStyleIcon(TrayIconStyle(style)), size, 3)
+			Paint(TrayStyleIcon(TrayIconStyle(style)), size, 3, false, TrayShrink(TrayIconStyle(style)))
 				.save(folder + u"/tray_%1_%2_unread.png"_q.arg(style).arg(size));
 		}
 		for (const auto count : { 3, 42, 120 }) {
