@@ -23,6 +23,8 @@
 #include "ui/style/style_core_font.h"
 
 #include <QtCore/QElapsedTimer>
+#include <string_view>
+#include <vector>
 #include <QtMultimedia/QMediaFormat>
 #include <QtMultimedia/QMediaPlayer>
 #include <QtCore/QBuffer>
@@ -59,12 +61,34 @@ void InitDllSearchPath() {
 #endif // Q_OS_WIN
 }
 
+// The automation flags (--screenshot, --open-chat, --type, ...) drive the
+// UI for tests; outside a test run (WHATAGRAM_DEBUG_HOOKS=1) only the
+// arguments Whatagram passes itself are kept, so nothing else can steer
+// the app from its command line.
+std::vector<char*> ProductionArguments(int argc, char *argv[]) {
+	auto result = std::vector<char*>();
+	result.reserve(argc + 1);
+	const auto debug = qEnvironmentVariable("WHATAGRAM_DEBUG_HOOKS") == u"1"_q;
+	for (auto i = 0; i != argc; ++i) {
+		const auto arg = std::string_view(argv[i]);
+		if (i == 0 || debug || arg == "--autostart" || arg == "--restarted") {
+			result.push_back(argv[i]);
+		}
+	}
+	result.push_back(nullptr);
+	return result;
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
 	QElapsedTimer clock;
 	clock.start();
 	InitDllSearchPath();
+
+	auto arguments = ProductionArguments(argc, argv);
+	argc = int(arguments.size()) - 1;
+	argv = arguments.data();
 
 	Core::BaseIntegration baseIntegration(argc, argv);
 	base::Integration::Set(&baseIntegration);
@@ -425,14 +449,8 @@ int main(int argc, char *argv[]) {
 		const auto path = args[i + 1];
 		const auto delay = (i + 2 < args.size()) ? args[i + 2].toInt() : 4000;
 		QTimer::singleShot(delay, &window, [&window, path] {
-			// --grab-screen: the screen area under the window, to include
-			// popups (menus are separate windows). Only that area.
-			if (QCoreApplication::arguments().contains(u"--grab-screen"_q)) {
-				const auto g = window.shell()->frameGeometry();
-				window.shell()->screen()->grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(path);
-			} else {
-				window.shell()->grab().save(path);
-			}
+			// The window only: a screen grab could capture other apps.
+			window.shell()->grab().save(path);
 			window.quit();
 		});
 	}

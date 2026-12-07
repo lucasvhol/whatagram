@@ -4,7 +4,13 @@
 # it needs), a portable zip, and the Windows installer (Inno Setup 6 with
 # per-user / admin selection, or WiX Toolset v3 MSI fallback).
 #
+#   pwsh tools/release-check.ps1
 #   pwsh installer/build-installer.ps1 [-Build out\build\app\RelWithDebInfo]
+#
+# Only a build that passed tools/release-check.ps1 is packaged. Signing:
+# set WHATAGRAM_SIGN_THUMBPRINT (a code-signing certificate in the user's
+# store) and the app and installer are signed with signtool; without it
+# the release is unsigned and the script says so.
 
 param(
     [string]$Version,
@@ -65,6 +71,35 @@ foreach ($entry in $provenance.runtime) {
         throw "Runtime file differs from build provenance: $($entry.path)"
     }
 }
+# The release gate must have passed for this exact binary.
+$stampPath = Join-Path $buildDir "release-check.json"
+if (-not (Test-Path -LiteralPath $stampPath)) {
+    throw "No release check for this build. Run: pwsh tools/release-check.ps1"
+}
+$stamp = Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json
+if ($stamp.exe_sha256 -ne (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -or
+    $stamp.provenance_sha256 -ne (Get-FileHash -LiteralPath $provenancePath -Algorithm SHA256).Hash.ToLowerInvariant()) {
+    throw "Whatagram.exe changed after the release check. Run: pwsh tools/release-check.ps1"
+}
+
+function Find-SignTool {
+    $cmd = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+}
+function Invoke-Sign([string]$path) {
+    if (-not $env:WHATAGRAM_SIGN_THUMBPRINT) {
+        Write-Warning "UNSIGNED: $path (set WHATAGRAM_SIGN_THUMBPRINT to sign)."
+        return
+    }
+    $signtool = Find-SignTool
+    if (-not $signtool) { throw "signtool.exe was not found (Windows SDK)." }
+    & $signtool sign /sha1 $env:WHATAGRAM_SIGN_THUMBPRINT /fd SHA256 `
+        /tr "http://timestamp.digicert.com" /td SHA256 /d "Whatagram" $path
+    if ($LASTEXITCODE) { throw "signing failed: $path" }
+}
+
 foreach ($file in @("Qt6Core.dll", "platforms\qwindows.dll", "imageformats\qico.dll")) {
     if (($file.Replace('\', '/')) -notin $provenance.runtime.path) {
         throw "Missing deployed runtime file: $file"
@@ -95,6 +130,7 @@ foreach ($entry in $provenance.runtime) {
 Copy-Item -LiteralPath $provenancePath -Destination $dist
 Copy-Item LICENSE (Join-Path $dist "LICENSE.txt")
 Copy-Item docs\THIRD_PARTY.md (Join-Path $dist "THIRD_PARTY.md")
+Invoke-Sign (Join-Path $dist "Whatagram.exe")
 
 $zip = Join-Path $root "dist\Whatagram-$Version-x64.zip"
 Compress-Archive -LiteralPath $dist -DestinationPath $zip -CompressionLevel Optimal -Force
@@ -121,6 +157,7 @@ if ($iscc) {
     & $iscc "/DMyAppVersion=$Version" "/DMySourceDir=$dist" (Join-Path $PSScriptRoot "whatagram.iss")
     if ($LASTEXITCODE) { throw "ISCC failed" }
     $setup = Join-Path $root "dist\Whatagram-$Version-x64-Setup.exe"
+    Invoke-Sign $setup
     Write-ReleaseChecksums $setup
     Get-Item $setup, $zip | Select-Object Name, @{ n = "MB"; e = { "{0:N1}" -f ($_.Length / 1MB) } }
     exit 0
@@ -152,6 +189,7 @@ $msi = Join-Path $root "dist\Whatagram-$Version-x64.msi"
     -sice:ICE38 -sice:ICE64 -sice:ICE91 `
     -out $msi "$work\whatagram.wixobj" "$work\files.wixobj"
 if ($LASTEXITCODE) { throw "light failed" }
+Invoke-Sign $msi
 
 Write-ReleaseChecksums $msi
 Get-Item $msi, $zip | Select-Object Name, @{ n = "MB"; e = { "{0:N1}" -f ($_.Length / 1MB) } }
