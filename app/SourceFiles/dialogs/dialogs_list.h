@@ -24,6 +24,10 @@ class Core;
 
 namespace Dialogs {
 
+// A chat's last message as one line: "Sticker", "Photo, caption", a
+// call's title... (no sender or draft).
+[[nodiscard]] QString LastMessagePreview(const Bridge::Chat &chat);
+
 struct ChatContextRequest {
 	QString chatId;
 	QPoint globalPosition;

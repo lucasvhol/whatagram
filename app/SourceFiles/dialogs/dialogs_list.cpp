@@ -23,6 +23,19 @@ constexpr auto kCollapsedHeight = 36;
 
 } // namespace
 
+QString LastMessagePreview(const Bridge::Chat &chat) {
+	const auto kind = Bridge::Kind(chat.lastKind);
+	const auto label = Bridge::KindLabel(kind);
+	auto result = (kind == Bridge::Kind::Call)
+		? Bridge::ParseCallEntry(chat.lastText).title
+		: Ui::Telezap::WhatsAppPlain(chat.lastText);
+	if (!label.isEmpty()) {
+		result = result.isEmpty() ? label : (label + u", "_q + result);
+	}
+	result.replace(QChar('\n'), QChar(' '));
+	return result;
+}
+
 List::List(QWidget *parent, not_null<Bridge::Core*> core)
 : RpWidget(parent)
 , _core(core) {
@@ -887,13 +900,7 @@ void List::paintRow(
 
 	// Last message preview.
 	const auto label = Bridge::KindLabel(Bridge::Kind(chat.lastKind));
-	auto preview = (Bridge::Kind(chat.lastKind) == Bridge::Kind::Call)
-		? Bridge::ParseCallEntry(chat.lastText).title
-		: Ui::Telezap::WhatsAppPlain(chat.lastText);
-	if (!label.isEmpty()) {
-		preview = preview.isEmpty() ? label : (label + u", "_q + preview);
-	}
-	preview.replace(QChar('\n'), QChar(' '));
+	auto preview = LastMessagePreview(chat);
 	auto x = left;
 	const auto baseline = top + st::dialogsTextTop + st::dialogsDateFont->ascent;
 	p.setFont(st::dialogsDateFont);

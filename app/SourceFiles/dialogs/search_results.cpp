@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dialogs/search_results.h"
 
+#include "dialogs/dialogs_list.h"
+
 #include "ui/helpers.h"
 #include "ui/wa_markup.h"
 #include "ui/painter.h"
@@ -186,9 +188,11 @@ void SearchResults::paintChat(QPainter &p, const Row &row, const QColor &bg) con
 	p.setPen(st::dialogsNameFg);
 	p.drawText(left, row.top + st::dialogsNameTop + st::dialogsNameFont->ascent, st::dialogsNameFont->elided(title, available));
 	p.setFont(st::dialogsDateFont);
-	p.setPen(st::dialogsTextFg);
-	auto preview = row.chat.lastText;
-	preview.replace(u'\n', u' ');
+	// As in the chat list: a bare "Sticker" or "Location" in the service color.
+	const auto labelOnly = row.chat.lastText.isEmpty()
+		&& !Bridge::KindLabel(Bridge::Kind(row.chat.lastKind)).isEmpty();
+	p.setPen(labelOnly ? st::dialogsTextFgService : st::dialogsTextFg);
+	const auto preview = LastMessagePreview(row.chat);
 	p.drawText(left, row.top + st::dialogsTextTop + st::dialogsDateFont->ascent, st::dialogsDateFont->elided(preview, available));
 }
 
