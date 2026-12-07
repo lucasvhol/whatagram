@@ -6,6 +6,7 @@
 
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtCore/QFileInfo>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QSettings>
@@ -323,11 +324,22 @@ void Tray::WriteIconPngs(const QString &folder) {
 
 void Tray::RefreshAutostart() {
 	auto key = RunKey();
-	if (key.contains(u"Telezap"_q) || key.contains(u"Whatagram"_q)) {
-		// The former name's entry moves; either points at this exe.
-		key.remove(u"Telezap"_q);
-		key.setValue(u"Whatagram"_q, AutostartCommand());
+	const auto legacy = key.value(u"Telezap"_q).toString();
+	const auto current = key.value(u"Whatagram"_q).toString();
+	if (legacy.isEmpty() && current.isEmpty()) {
+		return;
 	}
+	// The entry follows this exe only when the one it names is gone (moved
+	// or uninstalled): running another copy (an old build, a portable zip)
+	// must not take over autostart.
+	const auto entry = current.isEmpty() ? legacy : current;
+	const auto quoted = entry.startsWith(u'"');
+	const auto end = quoted ? entry.indexOf(u'"', 1) : entry.indexOf(u' ');
+	const auto target = quoted
+		? entry.mid(1, std::max(int(end) - 1, 0))
+		: (end < 0 ? entry : entry.left(end));
+	key.remove(u"Telezap"_q);
+	key.setValue(u"Whatagram"_q, QFileInfo::exists(target) ? entry : AutostartCommand());
 }
 
 } // namespace Window
