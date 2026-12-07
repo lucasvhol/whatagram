@@ -40,11 +40,15 @@ Invoke-Step "C++ tests (ctest)" {
     # A test executable that is missing counts as a failure ("Not Run").
     ctest --test-dir $Build -C $Config --output-on-failure --no-tests=error
 }
+# Cargo reads core/.cargo/config.toml (OpenSSL for SQLCipher) from the
+# current directory, so it runs inside core/.
 Invoke-Step "Rust tests" {
-    cargo test --manifest-path core/Cargo.toml --workspace --release
+    Push-Location core
+    try { cargo test --workspace --release } finally { Pop-Location }
 }
 Invoke-Step "Rust lints (clippy errors)" {
-    cargo clippy --manifest-path core/Cargo.toml --workspace --release --all-targets --quiet
+    Push-Location core
+    try { cargo clippy --workspace --release --all-targets --quiet } finally { Pop-Location }
 }
 
 $appDir = Join-Path $Build "app\$Config"
