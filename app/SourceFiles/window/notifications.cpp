@@ -66,6 +66,16 @@ void Notifications::show(const NotificationData &data) {
 	relayout();
 }
 
+void Notifications::refresh(const NotificationData &data) {
+	for (const auto &popup : _popups) {
+		if (popup && popup->chat() == data.chat) {
+			popup->refresh(data);
+			relayout();
+			return;
+		}
+	}
+}
+
 QPixmap Notifications::grabNewest() const {
 	for (auto i = _popups.rbegin(); i != _popups.rend(); ++i) {
 		if (*i) {
@@ -149,6 +159,12 @@ QRect NotificationPopup::cardRect() const {
 
 int NotificationPopup::cardHeight() const {
 	return std::max(height() - 2 * kNotifyShadow, 0);
+}
+
+void NotificationPopup::refresh(const NotificationData &data) {
+	_data = data;
+	layoutHeight();
+	RpWidget::update();
 }
 
 void NotificationPopup::update(const NotificationData &data) {

@@ -11,6 +11,8 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 
+#include <deque>
+#include <map>
 #include <memory>
 
 namespace Ui {
@@ -55,6 +57,7 @@ class ForwardBox;
 
 class Tray;
 class Notifications;
+struct NotificationData;
 
 class MainWindow final : public Ui::RpWidget {
 public:
@@ -166,6 +169,10 @@ private:
 	void clearSearch();
 	void updateUnread();
 	void flushNotifications();
+	// A popup's title and text for a chat's newest message; `complete` is
+	// false while the title or the message itself has not arrived yet.
+	[[nodiscard]] NotificationData popupData(const QString &chat, const QString &id, bool *complete) const;
+	void refreshIncompletePopups(const QString &chat = QString());
 	void updateGeometries();
 	void refreshSeasonalOverlays();
 	void positionSeasonalOverlays();
@@ -195,6 +202,7 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _mainMenu;
 	std::unique_ptr<Tray> _tray;
 	std::unique_ptr<Notifications> _notifications;
+	std::map<QString, QString> _incompletePopups; // chat -> message id
 	bool _nativeNotifications = false;
 	bool _quitting = false;
 	bool _quitComplete = false;
@@ -211,7 +219,10 @@ private:
 	QTimer _notifyRetry;
 	std::vector<Bridge::Incoming> _pendingNotify;
 	std::vector<DeferredNotify> _deferredNotify;
+	// Notified messages, oldest first in the order: the oldest are forgotten
+	// one at a time, so a late duplicate never notifies twice.
 	std::set<QString> _dispatchedNotifyKeys;
+	std::deque<QString> _dispatchedNotifyOrder;
 	object_ptr<History::Widget> _history;
 	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::IconButton> _menuButton;

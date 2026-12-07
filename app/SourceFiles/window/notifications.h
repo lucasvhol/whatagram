@@ -45,6 +45,9 @@ public:
 	~Notifications();
 
 	void show(const NotificationData &data);
+	// New title or text for the chat's open popup, if any (nothing else
+	// changes: no new popup, its timer runs on).
+	void refresh(const NotificationData &data);
 	void clear();
 	// Debug: an image of the newest popup.
 	[[nodiscard]] QPixmap grabNewest() const;
@@ -66,6 +69,7 @@ public:
 	[[nodiscard]] QRect cardRect() const;
 	[[nodiscard]] int cardHeight() const;
 	void update(const NotificationData &data);
+	void refresh(const NotificationData &data);
 	void moveToSlot(QPoint bottomRight);
 	void fadeOut();
 

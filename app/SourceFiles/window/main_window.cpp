@@ -800,8 +800,14 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		if (!_refreshChats.isActive()) {
 			_refreshChats.start(kChatsRefreshDelay);
 		}
+		if (!_incompletePopups.empty()) {
+			refreshIncompletePopups();
+		}
 	}, lifetime());
 	_core->messagesChanged() | rpl::on_next([=](Bridge::MessagesChanged update) {
+		if (_incompletePopups.contains(update.chat)) {
+			refreshIncompletePopups(update.chat);
+		}
 		_history->messagesChanged(update);
 		QStringList failed;
 		for (const auto &id : update.ids) {
@@ -1167,6 +1173,50 @@ void MainWindow::updateUnread() {
 	SetTaskbarBadge(_shell.get(), TaskbarCounter() ? badgeCount : 0, onlyMuted);
 }
 
+NotificationData MainWindow::popupData(const QString &chat, const QString &id, bool *complete) const {
+	const auto info = _core->chat(chat);
+	const auto named = info && !info->title.isEmpty();
+	const auto title = named ? info->title : Ui::Telezap::FallbackTitle(chat);
+	auto text = QString();
+	const auto rows = _core->messagesById(chat, { id });
+	if (!rows.empty()) {
+		const auto &m = rows.front();
+		const auto label = Bridge::KindLabel(m.kind);
+		text = m.text.isEmpty()
+			? label
+			: label.isEmpty()
+			? m.text
+			: (label + u", "_q + m.text);
+		if (info && info->kind == 1 && NotifyShowName()) {
+			const auto name = m.senderName.isEmpty()
+				? Ui::Telezap::FallbackTitle(m.sender)
+				: m.senderName;
+			text = name + u": "_q + text;
+		}
+	}
+	*complete = (named || !NotifyShowName()) && (!rows.empty() || !NotificationPreview());
+	if (!NotificationPreview()) {
+		text = u"New message"_q;
+	}
+	return {
+		.chat = chat,
+		.title = NotifyShowName() ? title : u"Whatagram"_q,
+		.text = text,
+	};
+}
+
+void MainWindow::refreshIncompletePopups(const QString &chat) {
+	for (auto i = _incompletePopups.begin(); i != _incompletePopups.end();) {
+		if (!chat.isEmpty() && i->first != chat) {
+			++i;
+			continue;
+		}
+		auto complete = true;
+		_notifications->refresh(popupData(i->first, i->second, &complete));
+		i = complete ? _incompletePopups.erase(i) : std::next(i);
+	}
+}
+
 bool MainWindow::isNotificationReady(const Bridge::Incoming &one) const {
 	const auto needName = NotifyShowName();
 	const auto needPreview = NotificationPreview();
@@ -1221,10 +1271,13 @@ void MainWindow::flushNotifications() {
 	for (auto &d : combined) {
 		if (isNotificationReady(d.item) || (now - d.firstSeen >= kMaxNotifyDeferMs)) {
 			const auto key = d.item.chat + u':' + d.item.id;
-			if (_dispatchedNotifyKeys.size() >= 512) {
-				_dispatchedNotifyKeys.clear();
+			if (_dispatchedNotifyKeys.insert(key).second) {
+				_dispatchedNotifyOrder.push_back(key);
+				if (_dispatchedNotifyOrder.size() > 2048) {
+					_dispatchedNotifyKeys.erase(_dispatchedNotifyOrder.front());
+					_dispatchedNotifyOrder.pop_front();
+				}
 			}
-			_dispatchedNotifyKeys.insert(key);
 			pending.push_back(std::move(d.item));
 		} else {
 			_deferredNotify.push_back(std::move(d));
@@ -1332,35 +1385,15 @@ void MainWindow::flushNotifications() {
 			lastId[one.chat] = one.id;
 		}
 		for (const auto &chat : order) {
-			const auto info = _core->chat(chat);
-			const auto title = (info && !info->title.isEmpty())
-				? info->title
-				: Ui::Telezap::FallbackTitle(chat);
-			auto text = QString();
-			const auto rows = _core->messagesById(chat, { lastId[chat] });
-			if (!rows.empty()) {
-				const auto &m = rows.front();
-				const auto label = Bridge::KindLabel(m.kind);
-				text = m.text.isEmpty()
-					? label
-					: label.isEmpty()
-					? m.text
-					: (label + u", "_q + m.text);
-				if (info && info->kind == 1 && NotifyShowName()) {
-					const auto name = m.senderName.isEmpty()
-						? Ui::Telezap::FallbackTitle(m.sender)
-						: m.senderName;
-					text = name + u": "_q + text;
-				}
+			auto complete = true;
+			_notifications->show(popupData(chat, lastId[chat], &complete));
+			if (complete) {
+				_incompletePopups.erase(chat);
+			} else {
+				// Shown after the 800 ms wait without its name or preview:
+				// filled in when they arrive (refreshIncompletePopups).
+				_incompletePopups[chat] = lastId[chat];
 			}
-			if (!NotificationPreview()) {
-				text = u"New message"_q;
-			}
-			_notifications->show({
-				.chat = chat,
-				.title = NotifyShowName() ? title : u"Whatagram"_q,
-				.text = text,
-			});
 		}
 		return;
 	}
@@ -2201,7 +2234,7 @@ void MainWindow::debugNotify(const QString &path) {
 	});
 	QTimer::singleShot(800, this, [=] {
 		_notifications->grabNewest().save(path);
-		QCoreApplication::quit();
+		quit(); // through MainWindow::quit(): the tray refuses a bare quit
 	});
 }
 
