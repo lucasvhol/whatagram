@@ -159,6 +159,13 @@ struct Chat {
 	bool markedUnread = false; // marked unread by the user
 	bool localPinned = false; // pinned on this computer only
 	bool verified = false; // an official business account
+	bool archived = false; // in the archive folder
+};
+
+// Unread totals for badges: messages, or chats with unread messages.
+struct UnreadTotals {
+	int unmuted = 0;
+	int muted = 0;
 };
 
 struct Draft {
@@ -670,7 +677,9 @@ public:
 	};
 	[[nodiscard]] ArchiveSummary archiveSummary() const;
 	// A chat in either list, if it exists.
+	// One chat by id (a keyed query, not the list).
 	[[nodiscard]] std::optional<Chat> chat(const QString &id) const;
+	[[nodiscard]] UnreadTotals unreadTotals(bool messages) const;
 	[[nodiscard]] bool chatMuted(const QString &id) const;
 	[[nodiscard]] QString chatTitle(const QString &chat) const;
 	[[nodiscard]] std::vector<Message> messagesBefore(

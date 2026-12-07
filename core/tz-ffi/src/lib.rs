@@ -72,6 +72,8 @@ mod ffi {
         local_pinned: bool,
         /// An official business account (verified badge).
         verified: bool,
+        /// In the archive folder.
+        archived: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -281,6 +283,8 @@ mod ffi {
 
         /// The main list, or the archive folder's.
         fn chat_list(self: &Core, archived: bool, offset: i64, limit: i64) -> Result<Vec<ChatDto>>;
+        fn chat_by_id(self: &Core, chat: &str) -> Result<Vec<ChatDto>>;
+        fn unread_totals(self: &Core, messages: bool) -> Result<Vec<i64>>;
         fn chat_muted(self: &Core, chat: &str) -> Result<bool>;
         fn next_mute_expiry(self: &Core) -> Result<i64>;
         /// Archived chats: [count, how many have unread messages].
@@ -699,6 +703,36 @@ mod update_tests {
         assert!(newer_release_tag("1.2.0", json("../evil").as_bytes()).is_err());
         assert!(newer_release_tag("1.2.0", br#"{"draft":false,"prerelease":true,"tag_name":"v2.0.0"}"#).is_err());
         assert!(newer_release_tag("1.2.0", br#"{"message":"rate limit exceeded"}"#).is_err());
+    }
+}
+
+fn chat_dto(c: tz_core::store::ChatListRow, now: i64) -> ChatDto {
+    let mutes = tz_core::store::ChatMutes {
+        synced_until: c.chat.muted_until,
+        local_until: c.local_muted_until,
+    };
+    ChatDto {
+        title: c.title.unwrap_or_default(),
+        kind: c.chat.kind,
+        last_ts: c.chat.last_ts,
+        unread: c.chat.unread,
+        pinned: c.chat.pinned != 0,
+        muted: mutes.is_muted(now),
+        muted_until: mutes.effective_until(),
+        synced_muted_until: mutes.synced_until,
+        local_muted_until: mutes.local_until,
+        last_text: c.last_text.unwrap_or_default(),
+        last_kind: c.last_kind,
+        last_from_me: c.last_from_me,
+        last_status: c.last_status,
+        last_sender: c.last_sender_name.unwrap_or_default(),
+        draft: c.draft.unwrap_or_default(),
+        ephemeral: c.ephemeral,
+        marked_unread: c.marked_unread,
+        local_pinned: c.local_pinned,
+        verified: c.verified,
+        archived: c.chat.archived,
+        id: c.chat.id,
     }
 }
 
@@ -2073,38 +2107,24 @@ impl Core {
 
     fn chat_list(&self, archived: bool, offset: i64, limit: i64) -> anyhow::Result<Vec<ChatDto>> {
         let now = now_secs();
+        self.with_reader(|r| Ok(r.chat_list(archived, offset, limit)?.into_iter().map(|c| chat_dto(c, now)).collect()))
+    }
+
+    // Zero or one chat: the list row of `chat`, without loading the list.
+    fn chat_by_id(&self, chat: &str) -> anyhow::Result<Vec<ChatDto>> {
+        let now = now_secs();
+        self.with_reader(|r| Ok(r.chat_row(chat)?.into_iter().map(|c| chat_dto(c, now)).collect()))
+    }
+
+    // [unmuted, muted] unread: messages, or chats when `messages` is false.
+    fn unread_totals(&self, messages: bool) -> anyhow::Result<Vec<i64>> {
+        let now = now_secs();
         self.with_reader(|r| {
-            Ok(r.chat_list(archived, offset, limit)?
-                .into_iter()
-                .map(|c| {
-                    let mutes = tz_core::store::ChatMutes {
-                        synced_until: c.chat.muted_until,
-                        local_until: c.local_muted_until,
-                    };
-                    ChatDto {
-                        title: c.title.unwrap_or_default(),
-                        kind: c.chat.kind,
-                        last_ts: c.chat.last_ts,
-                        unread: c.chat.unread,
-                        pinned: c.chat.pinned != 0,
-                        muted: mutes.is_muted(now),
-                        muted_until: mutes.effective_until(),
-                        synced_muted_until: mutes.synced_until,
-                        local_muted_until: mutes.local_until,
-                        last_text: c.last_text.unwrap_or_default(),
-                        last_kind: c.last_kind,
-                        last_from_me: c.last_from_me,
-                        last_status: c.last_status,
-                        last_sender: c.last_sender_name.unwrap_or_default(),
-                        draft: c.draft.unwrap_or_default(),
-                        ephemeral: c.ephemeral,
-                        marked_unread: c.marked_unread,
-                        local_pinned: c.local_pinned,
-                        verified: c.verified,
-                        id: c.chat.id,
-                    }
-                })
-                .collect())
+            let mut totals = vec![0, 0];
+            for (unread, mutes) in r.unread_chats()? {
+                totals[usize::from(mutes.is_muted(now))] += if messages { unread } else { 1 };
+            }
+            Ok(totals)
         })
     }
 

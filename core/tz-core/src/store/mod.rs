@@ -101,6 +101,58 @@ pub struct OutboxRow {
     pub raw: Option<Vec<u8>>,
 }
 
+/// The chat list's columns (see `chat_list_row`).
+const CHAT_LIST_SELECT: &str = "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
+                    coalesce(ch.name, ct.full_name, ct.first_name, nullif(bn.name, ''), ct.push_name),
+                    -- A kept deletion shown covered stays covered here too.
+                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
+                         THEN NULL ELSE m.text END,
+                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
+                         THEN 10 ELSE m.kind END,
+                    m.from_me, m.status,
+                    coalesce(mc.full_name, mc.first_name, mc.push_name),
+                    d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL, coalesce(bn.verified, 0), ch.local_muted_until
+             FROM chats ch
+             LEFT JOIN local_pins lp ON lp.chat = ch.id
+             LEFT JOIN business_names bn ON bn.jid = ch.id
+             LEFT JOIN contacts ct ON ct.jid = ch.id
+             LEFT JOIN drafts d ON d.chat = ch.id
+             LEFT JOIN messages m ON m.seq = (
+                SELECT seq FROM messages WHERE chat = ch.id AND (expires_at IS NULL OR expires_at > unixepoch())
+                ORDER BY ts DESC, seq DESC LIMIT 1)
+             LEFT JOIN contacts mc ON mc.jid = m.sender";
+
+/// Chats the list shows: not communities' hidden parents, not status, not
+/// locked on the phone.
+const CHAT_LIST_VISIBLE: &str = "ch.kind != 4 AND ch.id != 'status@broadcast' AND ch.locked = 0";
+
+fn chat_list_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatListRow> {
+    Ok(ChatListRow {
+        chat: ChatRow {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            kind: r.get(2)?,
+            last_ts: r.get(3)?,
+            unread: r.get(4)?,
+            pinned: r.get(5)?,
+            muted_until: r.get(6)?,
+            archived: r.get(7)?,
+        },
+        title: r.get(8)?,
+        last_text: r.get(9)?,
+        last_kind: r.get::<_, Option<i64>>(10)?.unwrap_or(-1),
+        last_from_me: r.get::<_, Option<bool>>(11)?.unwrap_or(false),
+        last_status: r.get::<_, Option<i64>>(12)?.unwrap_or(0),
+        last_sender_name: r.get(13)?,
+        draft: r.get(14)?,
+        ephemeral: r.get(15)?,
+        marked_unread: r.get(16)?,
+        local_pinned: r.get(17)?,
+        verified: r.get(18)?,
+        local_muted_until: r.get(19)?,
+    })
+}
+
 /// 32-byte SQLCipher key. Passed as a raw key (`x'..'`), so no KDF runs on open.
 pub struct StoreKey(Zeroizing<[u8; 32]>);
 
@@ -4059,56 +4111,38 @@ impl Reader {
     }
 
     pub fn chat_list(&self, archived: bool, offset: i64, limit: i64) -> Result<Vec<ChatListRow>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
-                    coalesce(ch.name, ct.full_name, ct.first_name, nullif(bn.name, ''), ct.push_name),
-                    -- A kept deletion shown covered stays covered here too.
-                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
-                         THEN NULL ELSE m.text END,
-                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
-                         THEN 10 ELSE m.kind END,
-                    m.from_me, m.status,
-                    coalesce(mc.full_name, mc.first_name, mc.push_name),
-                    d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL, coalesce(bn.verified, 0), ch.local_muted_until
-             FROM chats ch
-             LEFT JOIN local_pins lp ON lp.chat = ch.id
-             LEFT JOIN business_names bn ON bn.jid = ch.id
-             LEFT JOIN contacts ct ON ct.jid = ch.id
-             LEFT JOIN drafts d ON d.chat = ch.id
-             LEFT JOIN messages m ON m.seq = (
-                SELECT seq FROM messages WHERE chat = ch.id AND (expires_at IS NULL OR expires_at > unixepoch())
-                ORDER BY ts DESC, seq DESC LIMIT 1)
-             LEFT JOIN contacts mc ON mc.jid = m.sender
-             WHERE ch.archived = ?1 AND ch.kind != 4 AND ch.id != 'status@broadcast' AND ch.locked = 0
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{CHAT_LIST_SELECT}
+             WHERE ch.archived = ?1 AND {CHAT_LIST_VISIBLE}
              -- A fresh draft lifts its chat, as in Telegram.
-             ORDER BY ch.pinned DESC, coalesce(lp.ts, 0) DESC, max(ch.last_ts, coalesce(d.updated, 0)) DESC LIMIT ?3 OFFSET ?2",
-        )?;
+             ORDER BY ch.pinned DESC, coalesce(lp.ts, 0) DESC, max(ch.last_ts, coalesce(d.updated, 0)) DESC LIMIT ?3 OFFSET ?2"
+        ))?;
         let rows = stmt
-            .query_map(params![archived, offset, limit], |r| {
-                Ok(ChatListRow {
-                    chat: ChatRow {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        kind: r.get(2)?,
-                        last_ts: r.get(3)?,
-                        unread: r.get(4)?,
-                        pinned: r.get(5)?,
-                        muted_until: r.get(6)?,
-                        archived: r.get(7)?,
-                    },
-                    title: r.get(8)?,
-                    last_text: r.get(9)?,
-                    last_kind: r.get::<_, Option<i64>>(10)?.unwrap_or(-1),
-                    last_from_me: r.get::<_, Option<bool>>(11)?.unwrap_or(false),
-                    last_status: r.get::<_, Option<i64>>(12)?.unwrap_or(0),
-                    last_sender_name: r.get(13)?,
-                    draft: r.get(14)?,
-                    ephemeral: r.get(15)?,
-                    marked_unread: r.get(16)?,
-                    local_pinned: r.get(17)?,
-                    verified: r.get(18)?,
-                    local_muted_until: r.get(19)?,
-                })
+            .query_map(params![archived, offset, limit], chat_list_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// One chat as the chat list shows it (None if it is not listed there:
+    /// locked, status, or unknown), without loading the list.
+    pub fn chat_row(&self, chat: &str) -> Result<Option<ChatListRow>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{CHAT_LIST_SELECT}
+             WHERE ch.id = ?1 AND {CHAT_LIST_VISIBLE}"
+        ))?;
+        Ok(stmt.query_row(params![chat], chat_list_row).optional()?)
+    }
+
+    /// Chats in the list with unread messages: (unread, synced mute,
+    /// local mute), for badge totals without loading the list.
+    pub fn unread_chats(&self) -> Result<Vec<(i64, ChatMutes)>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT ch.unread, ch.muted_until, ch.local_muted_until FROM chats ch
+             WHERE ch.unread > 0 AND {CHAT_LIST_VISIBLE}"
+        ))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get(0)?, ChatMutes { synced_until: r.get(1)?, local_until: r.get(2)? }))
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
@@ -5277,6 +5311,44 @@ mod tests {
         assert!(store.chat_locked("b@s.whatsapp.net"));
         store.batch(|b| b.set_chat_locked("b@s.whatsapp.net", false)).unwrap();
         assert_eq!(reader.chat_list(false, 0, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn keyed_chat_and_unread_queries_match_the_list() {
+        let (_d, path, mut store) = open_tmp(39);
+        store
+            .batch(|b| {
+                for id in ["a", "b", "c", "d"] {
+                    b.ensure_chat(id, chat_kind::USER)?;
+                }
+                b.upsert_message(&msg("a", "1", 5, "hi"))?;
+                b.set_archived("c", true)?;
+                b.set_muted("b", i64::MAX)?;
+                b.set_chat_locked("d", true)
+            })
+            .unwrap();
+        store
+            .conn
+            .execute_batch("UPDATE chats SET unread = 3 WHERE id = 'a'; UPDATE chats SET unread = 2 WHERE id IN ('b', 'c', 'd');")
+            .unwrap();
+        let reader = Reader::open(&path, &key(39)).unwrap();
+        let listed: Vec<ChatListRow> = [false, true]
+            .into_iter()
+            .flat_map(|archived| reader.chat_list(archived, 0, 100).unwrap())
+            .collect();
+        for row in &listed {
+            let one = reader.chat_row(&row.chat.id).unwrap().expect("listed chat found by id");
+            assert_eq!(&one, row);
+        }
+        assert!(reader.chat_row("d").unwrap().is_none(), "locked chats stay hidden");
+        assert!(reader.chat_row("missing").unwrap().is_none());
+        assert_eq!(reader.chat_row("a").unwrap().unwrap().last_text.as_deref(), Some("hi"));
+        let now = 1_000;
+        let mut unread: Vec<(i64, bool)> =
+            reader.unread_chats().unwrap().into_iter().map(|(n, m)| (n, m.is_muted(now))).collect();
+        unread.sort();
+        // a (3), b muted (2), c archived (2); d locked is not counted.
+        assert_eq!(unread, [(2, false), (2, true), (3, false)]);
     }
 
     #[test]

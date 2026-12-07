@@ -1151,16 +1151,10 @@ void MainWindow::updateUnread() {
 	// Unread messages in chats that are not muted (tdesktop's counter).
 	// tdesktop's badge options: muted chats or not, messages or chats.
 	// Muted unread shows as tdesktop's gray badge when nothing else is.
-	auto unmuted = 0;
-	auto mutedCount = 0;
 	const auto includeMuted = BadgeIncludesMuted();
-	const auto messages = BadgeCountsMessages();
-	for (const auto archived : { false, true }) {
-		for (const auto &chat : _core->chats(archived, 0, 100000)) {
-			const auto add = messages ? int(chat.unread) : (chat.unread > 0 ? 1 : 0);
-			(chat.muted ? mutedCount : unmuted) += add;
-		}
-	}
+	const auto totals = _core->unreadTotals(BadgeCountsMessages());
+	const auto unmuted = totals.unmuted;
+	const auto mutedCount = totals.muted;
 	const auto count = unmuted + (includeMuted ? mutedCount : 0);
 	const auto onlyMuted = !unmuted;
 	const auto badgeCount = count ? count : mutedCount;

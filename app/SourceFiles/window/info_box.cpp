@@ -353,14 +353,10 @@ private:
 	}
 
 	void refreshChat() {
-		for (const auto archived : { false, true }) {
-			for (const auto &chat : _core->chats(archived, 0, 100000)) {
-				if (chat.id == _chat) {
-					_info = chat;
-					_archived = archived;
-					return;
-				}
-			}
+		if (auto chat = _core->chat(_chat)) {
+			_archived = chat->archived;
+			_info = std::move(*chat);
+			return;
 		}
 		if (_info.id.isEmpty()) {
 			_info.id = _chat;

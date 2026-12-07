@@ -1325,34 +1325,39 @@ rpl::producer<QString> Core::errors() const {
 	return _errors.events();
 }
 
+[[nodiscard]] static Chat ToChat(const tz::ChatDto &c) {
+	return Chat{
+		.id = Q(c.id),
+		.title = Q(c.title),
+		.kind = c.kind,
+		.lastTs = c.last_ts,
+		.unread = c.unread,
+		.pinned = c.pinned,
+		.muted = c.muted,
+		.mutedUntil = c.muted_until,
+		.syncedMutedUntil = c.synced_muted_until,
+		.localMutedUntil = c.local_muted_until,
+		.lastText = Q(c.last_text),
+		.lastKind = c.last_kind,
+		.lastFromMe = c.last_from_me,
+		.lastStatus = c.last_status,
+		.lastSender = Q(c.last_sender),
+		.draft = Q(c.draft),
+		.ephemeral = c.ephemeral,
+		.markedUnread = c.marked_unread,
+		.localPinned = c.local_pinned,
+		.verified = c.verified,
+		.archived = c.archived,
+	};
+}
+
 std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 	auto result = std::vector<Chat>();
 	try {
 		const auto list = (*_private->core)->chat_list(archived, offset, limit);
 		result.reserve(list.size());
 		for (const auto &c : list) {
-			result.push_back(Chat{
-				.id = Q(c.id),
-				.title = Q(c.title),
-				.kind = c.kind,
-				.lastTs = c.last_ts,
-				.unread = c.unread,
-				.pinned = c.pinned,
-				.muted = c.muted,
-				.mutedUntil = c.muted_until,
-				.syncedMutedUntil = c.synced_muted_until,
-				.localMutedUntil = c.local_muted_until,
-				.lastText = Q(c.last_text),
-				.lastKind = c.last_kind,
-				.lastFromMe = c.last_from_me,
-				.lastStatus = c.last_status,
-				.lastSender = Q(c.last_sender),
-				.draft = Q(c.draft),
-				.ephemeral = c.ephemeral,
-				.markedUnread = c.marked_unread,
-				.localPinned = c.local_pinned,
-				.verified = c.verified,
-			});
+			result.push_back(ToChat(c));
 		}
 	} catch (const rust::Error &e) {
 		qWarning() << "chat_list:" << e.what();
@@ -1371,14 +1376,25 @@ Core::ArchiveSummary Core::archiveSummary() const {
 }
 
 std::optional<Chat> Core::chat(const QString &id) const {
-	for (const auto archived : { false, true }) {
-		const auto list = chats(archived, 0, 100000);
-		const auto i = ranges::find(list, id, &Chat::id);
-		if (i != end(list)) {
-			return *i;
+	try {
+		const auto list = (*_private->core)->chat_by_id(R(id.toUtf8()));
+		if (!list.empty()) {
+			return ToChat(list.front());
 		}
+	} catch (const rust::Error &e) {
+		qWarning() << "chat_by_id:" << e.what();
 	}
 	return std::nullopt;
+}
+
+UnreadTotals Core::unreadTotals(bool messages) const {
+	try {
+		const auto v = (*_private->core)->unread_totals(messages);
+		return { int(v[0]), int(v[1]) };
+	} catch (const rust::Error &e) {
+		qWarning() << "unread_totals:" << e.what();
+		return {};
+	}
 }
 
 bool Core::chatMuted(const QString &id) const {
