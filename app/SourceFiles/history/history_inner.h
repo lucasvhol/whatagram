@@ -251,6 +251,7 @@ private:
 	};
 
 	[[nodiscard]] static std::vector<Pill> makePills(const Bridge::Message &message);
+	[[nodiscard]] QString pillLabel(const Pill &pill) const;
 	[[nodiscard]] Item makeItem(Bridge::Message &&message) const;
 	void refreshNeighbours();
 	void layoutItem(Item &item, int width) const;

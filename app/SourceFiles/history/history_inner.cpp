@@ -91,12 +91,16 @@ int EmojiShownSize() {
 	return Ui::Emoji::GetSizeNormal() / style::DevicePixelRatio();
 }
 
-int PillWidth(const QString &count) {
+// An emoji-only pill (one reaction in a private chat) is as wide as tall.
+int PillWidth(const QString &label) {
 	const auto &padding = st::msgReactionPadding;
+	if (label.isEmpty()) {
+		return std::max(st::msgReactionHeight, EmojiShownSize() + 2 * (padding.left() - 2));
+	}
 	return padding.left()
 		+ EmojiShownSize()
 		+ st::msgReactionEmojiSkip
-		+ st::msgReactionFont->width(count)
+		+ st::msgReactionFont->width(label)
 		+ padding.right();
 }
 
@@ -675,6 +679,11 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	return item;
 }
 
+QString Inner::pillLabel(const Pill &pill) const {
+	// In a private chat a "1" says nothing: who reacted is obvious.
+	return (!_group && pill.count == u"1"_q) ? QString() : pill.count;
+}
+
 std::vector<Inner::Pill> Inner::makePills(const Bridge::Message &message) {
 	auto result = std::vector<Pill>();
 	for (const auto &reaction : message.reactions) {
@@ -1189,7 +1198,7 @@ void Inner::layoutItem(Item &item, int width) const {
 		: 0;
 	auto pillsWidth = 0;
 	for (const auto &pill : item.pills) {
-		pillsWidth += (pillsWidth ? st::msgReactionSkip : 0) + PillWidth(pill.count);
+		pillsWidth += (pillsWidth ? st::msgReactionSkip : 0) + PillWidth(pillLabel(pill));
 	}
 	const auto hasText = !item.text.isEmpty();
 	const auto textWidth = hasText ? item.text.maxWidth() : 0;
@@ -1333,7 +1342,7 @@ void Inner::layoutItem(Item &item, int width) const {
 		auto x = 0;
 		auto y = st::msgReactionTop;
 		for (auto &pill : item.pills) {
-			const auto w = PillWidth(pill.count);
+			const auto w = PillWidth(pillLabel(pill));
 			if (x > 0 && x + w > item.contentWidth) {
 				x = 0;
 				y += st::msgReactionHeight + st::msgReactionSkip;
@@ -1762,10 +1771,11 @@ void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 	const auto overItem = (_overTarget.item >= 0)
 		&& (_items[_overTarget.item].message.id == item.message.id);
 	const auto popT = _pillPopAnim.animating() ? _pillPopAnim.value(1.) : 0.;
+	const auto accent = out ? st::msgOutReplyBarColor->c : st::msgInReplyBarColor->c;
+	const auto textFg = out ? st::historyTextOutFg->c : st::historyTextInFg->c;
 	for (auto idx = 0; idx != int(item.pills.size()); ++idx) {
 		const auto &pill = item.pills[idx];
 		const auto rect = pill.rect.translated(bubble.topLeft());
-		const auto accent = out ? st::msgOutReplyBarColor->c : st::msgInReplyBarColor->c;
 		const auto hovered = overItem && (_overTarget.pill == idx);
 		const auto pop = (popT > 0. && item.message.id == _pillPopId && pill.emojiText == _pillPopEmoji)
 			? (1. + 0.14 * std::sin(popT * M_PI))
@@ -1776,30 +1786,49 @@ void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 			p.scale(pop, pop);
 			p.translate(-rect.center());
 		}
+		// Ours: a stronger accent tint with an accent ring, so the emoji
+		// stays readable on any accent (a solid gold fill hid a gold thumbs-up).
+		// Others': a soft tint that deepens on hover.
 		auto bg = accent;
-		bg.setAlphaF(pill.mine ? 1. : (hovered ? 0.22 : 0.12));
+		bg.setAlphaF(pill.mine ? (hovered ? 0.34 : 0.26) : (hovered ? 0.18 : 0.10));
 		{
 			auto hq = PainterHighQualityEnabler(p);
+			const auto radius = rect.height() / 2.;
 			p.setPen(Qt::NoPen);
 			p.setBrush(bg);
-			const auto radius = rect.height() / 2.;
 			p.drawRoundedRect(rect, radius, radius);
+			if (pill.mine) {
+				const auto ring = style::ConvertScaleExact(1.5);
+				auto pen = QPen(accent, ring);
+				p.setPen(pen);
+				p.setBrush(Qt::NoBrush);
+				const auto inner = QRectF(rect).marginsRemoved(
+					QMarginsF(ring / 2., ring / 2., ring / 2., ring / 2.));
+				const auto innerRadius = inner.height() / 2.;
+				p.drawRoundedRect(inner, innerRadius, innerRadius);
+			}
 		}
-		auto x = rect.x() + st::msgReactionPadding.left();
+		const auto label = pillLabel(pill);
+		auto x = label.isEmpty()
+			? (rect.x() + (rect.width() - shown) / 2)
+			: (rect.x() + st::msgReactionPadding.left());
 		const auto emojiTop = rect.y() + (rect.height() - shown) / 2;
 		if (pill.emoji) {
 			Ui::Emoji::Draw(p, pill.emoji, size, x, emojiTop);
 		} else {
 			p.setFont(st::msgReactionFont);
+			p.setPen(textFg);
 			p.drawText(QRect(x, rect.y(), shown, rect.height()), Qt::AlignCenter, pill.emojiText);
 		}
-		x += shown + st::msgReactionEmojiSkip;
-		p.setFont(st::msgReactionFont);
-		p.setPen(pill.mine ? st::windowFgActive->c : accent);
-		p.drawText(
-			x,
-			rect.y() + (rect.height() - st::msgReactionFont->height) / 2 + st::msgReactionFont->ascent,
-			pill.count);
+		if (!label.isEmpty()) {
+			x += shown + st::msgReactionEmojiSkip;
+			p.setFont(st::msgReactionFont);
+			p.setPen(pill.mine ? accent : textFg);
+			p.drawText(
+				x,
+				rect.y() + (rect.height() - st::msgReactionFont->height) / 2 + st::msgReactionFont->ascent,
+				label);
+		}
 		if (pop != 1.) {
 			p.restore();
 		}
