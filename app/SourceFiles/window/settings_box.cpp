@@ -3047,11 +3047,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				rebuild();
 			});
 		}
-		raw->addToggle(nullptr, u"Reduce echo in calls"_q, [] { return CallEchoSuppression(); }, [=](bool on) {
+		raw->addToggle(nullptr, u"Echo and noise cancellation"_q, [] { return CallEchoSuppression(); }, [=](bool on) {
 			SetBool(u"calls/echo_suppression"_q, on);
 			_core->setEchoSuppression(on);
 		});
-		raw->addDescription(u"Turns your microphone down while the other person is speaking through your speakers, so they don't hear themselves. Headphones need no help: you can turn it off."_q);
+		raw->addDescription(u"Removes the other person's voice coming back from your speakers, and steady background noise, from your microphone. You can both talk at the same time."_q);
 		raw->addHeader(u"Microphone test"_q);
 		raw->addWidgets({ new MicTestWidget(raw, activeInput) }, 280, 0);
 		raw->addDivider();

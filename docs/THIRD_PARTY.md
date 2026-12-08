@@ -22,6 +22,7 @@ Whatagram (formerly Telezap) is GPL-3.0-or-later (see `LICENSE`). Components it 
 | Corrosion | CMake FetchContent | MIT | Build tool |
 | OpenH264 (via the openh264 crate, built from source) | Cargo | BSD-2-Clause | Statically linked (video calls) |
 | cpal, ringbuf | Cargo | Apache-2.0 / MIT | Statically linked (call audio) |
+| sonora (pure Rust port of WebRTC audio processing: AEC3, noise suppression) | Cargo | BSD-3-Clause (WebRTC: BSD-3-Clause, Copyright The WebRTC project authors) | Statically linked (call echo and noise cancellation) |
 | Opus, Ogg | vcpkg | BSD-3-Clause | Statically linked (voice messages) |
 | Telegram Desktop's sound pack and night theme colors | `app/Resources/sounds/telegram/`, `third_party/Resources/themes/` | GPL-3.0-or-later | Bundled (see [resource provenance](#resource-provenance)) |
 | KDE Ocean sound samples and synthesized Whatagram tones | `app/Resources/sounds/whatagram-day/`, `app/Resources/sounds/whatagram-night/` | CC BY-SA 4.0 (KDE samples), GPL-3.0-or-later (Whatagram tones) | Bundled WAVs |

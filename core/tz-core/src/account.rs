@@ -3506,8 +3506,7 @@ impl Worker {
         let endpoints = video.then(|| self.video_endpoints());
         self.runtime.spawn(async move {
             let result = async {
-                let mic = crate::calls::spawn_mic(&runtime)?;
-                let speaker = crate::calls::spawn_speaker(&runtime)?;
+                let (mic, speaker) = crate::calls::spawn_audio(&runtime)?;
                 let voip = client.voip();
                 let mut builder = voip.call(&jid).audio(mic, speaker);
                 if let Some((source, sink)) = endpoints {
@@ -3540,8 +3539,7 @@ impl Worker {
         let endpoints = video.then(|| self.video_endpoints());
         self.runtime.spawn(async move {
             let result = async {
-                let mic = crate::calls::spawn_mic(&runtime)?;
-                let speaker = crate::calls::spawn_speaker(&runtime)?;
+                let (mic, speaker) = crate::calls::spawn_audio(&runtime)?;
                 let voip = client.voip();
                 let mut builder = voip.accept(&incoming).audio(mic, speaker);
                 if let Some((source, sink)) = endpoints {

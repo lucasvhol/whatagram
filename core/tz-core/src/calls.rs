@@ -9,7 +9,7 @@
 //! Copyright (c) the whatsapp-rust authors).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -20,18 +20,20 @@ use ringbuf::traits::{Consumer as _, Producer as _, Split as _};
 const WA_RATE: u32 = 16_000;
 const FRAME_SAMPLES: usize = 960;
 
-/// Echo suppression (Settings > Speakers and Camera, on by default).
+/// Echo and noise cancellation (Settings > Speakers and Camera, on by
+/// default).
 ///
 /// Without it, what the other person says comes out of the speakers, goes
-/// back into the microphone and returns to them, and a phone next to the
-/// computer brings our own voice back. While the speaker plays speech (and
-/// for a short room tail after it), the microphone is turned down, unless
-/// the local voice is clearly louder than an echo would be (talking over
-/// each other still works). The speaker side publishes its level, the mic
-/// side reads it; both are lock-free.
+/// back into the microphone and returns to them. WebRTC's audio processing
+/// (AEC3 echo canceller, noise suppression, high-pass filter, through the
+/// pure Rust port `sonora`) removes it while both sides can still talk at
+/// once. The speaker callback records what it actually plays into a
+/// lock-free ring; the microphone task feeds that to the canceller just
+/// before each microphone chunk, so the reference follows the real playout.
 static ECHO_SUPPRESSION: AtomicBool = AtomicBool::new(true);
-static PLAYBACK_LEVEL: AtomicU32 = AtomicU32::new(0); // f32 bits, RMS 0..1
-static PLAYBACK_AT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// The canceller works on 10 ms chunks.
+const APM_CHUNK: usize = (WA_RATE / 100) as usize;
 
 pub fn set_echo_suppression(on: bool) {
     ECHO_SUPPRESSION.store(on, Ordering::Relaxed);
@@ -78,62 +80,89 @@ fn call_device(host: &cpal::Host, input: bool) -> Option<cpal::Device> {
     if input { host.default_input_device() } else { host.default_output_device() }
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+/// WebRTC audio processing for one call, at the engine's 16 kHz mono.
+struct VoiceProcessing {
+    apm: sonora::AudioProcessing,
+    /// Played audio at 16 kHz, not yet given to the canceller.
+    render: Vec<i16>,
+    render_pos: f64,
+    /// Microphone audio at 16 kHz, not yet a full 10 ms chunk.
+    capture: Vec<i16>,
 }
 
-fn rms(frame: &[i16]) -> f32 {
-    if frame.is_empty() {
-        return 0.;
+impl VoiceProcessing {
+    fn new() -> Self {
+        use sonora::config::{EchoCanceller, HighPassFilter, NoiseSuppression};
+        let config = sonora::Config {
+            high_pass_filter: Some(HighPassFilter::default()),
+            echo_canceller: Some(EchoCanceller::default()),
+            noise_suppression: Some(NoiseSuppression::default()),
+            ..Default::default()
+        };
+        let stream = sonora::StreamConfig::new(WA_RATE, 1);
+        Self {
+            apm: sonora::AudioProcessing::builder()
+                .config(config)
+                .capture_config(stream)
+                .render_config(stream)
+                .build(),
+            render: Vec::with_capacity(APM_CHUNK * 8),
+            render_pos: 0.,
+            capture: Vec::with_capacity(APM_CHUNK * 2),
+        }
     }
-    let sum: f64 = frame.iter().map(|s| { let v = *s as f64 / 32768.; v * v }).sum();
-    (sum / frame.len() as f64).sqrt() as f32
+
+    /// Played samples at `rate` (the speaker's), as the reference.
+    fn push_render(&mut self, played: &[i16], rate: u32) {
+        resample_into(played, rate, WA_RATE, &mut self.render_pos, &mut self.render);
+        let full = self.render.len() / APM_CHUNK * APM_CHUNK;
+        let mut out = [0i16; APM_CHUNK];
+        for chunk in self.render[..full].as_chunks::<APM_CHUNK>().0 {
+            let _ = self.apm.process_render_i16(chunk, &mut out);
+        }
+        self.render.drain(..full);
+    }
+
+    /// Microphone samples at 16 kHz in, cleaned samples out (whole 10 ms
+    /// chunks only; the rest waits for the next call). With cancellation
+    /// off the audio passes through untouched.
+    fn process_capture(&mut self, mic: &[i16], out: &mut Vec<i16>) {
+        self.capture.extend_from_slice(mic);
+        let full = self.capture.len() / APM_CHUNK * APM_CHUNK;
+        let on = ECHO_SUPPRESSION.load(Ordering::Relaxed);
+        for chunk in self.capture[..full].as_chunks::<APM_CHUNK>().0 {
+            if !on {
+                out.extend_from_slice(chunk);
+                continue;
+            }
+            let mut cleaned = [0i16; APM_CHUNK];
+            if self.apm.process_capture_i16(chunk, &mut cleaned).is_ok() {
+                out.extend_from_slice(&cleaned);
+            } else {
+                out.extend_from_slice(chunk);
+            }
+        }
+        self.capture.drain(..full);
+    }
 }
 
-/// Below this the speaker is considered silent.
-const SPEECH_LEVEL: f32 = 0.006;
-/// How long after the speaker stops the room still echoes.
-const ECHO_TAIL_MS: u64 = 250;
-/// A local voice this many times the playback level is talking, not echo.
-const DOUBLE_TALK_RATIO: f32 = 2.2;
-/// The microphone's gain while it only carries echo.
-const SUPPRESSED_GAIN: f32 = 0.08;
+/// Frames from the microphone, frames to the speaker.
+pub type CallAudio = (async_channel::Receiver<Vec<i16>>, async_channel::Sender<Vec<i16>>);
 
-/// The gain the next mic frame should end at.
-fn echo_gain(mic: &[i16]) -> f32 {
-    if !ECHO_SUPPRESSION.load(Ordering::Relaxed) {
-        return 1.;
-    }
-    let playing = f32::from_bits(PLAYBACK_LEVEL.load(Ordering::Relaxed));
-    let recent = now_ms().saturating_sub(PLAYBACK_AT_MS.load(Ordering::Relaxed)) <= ECHO_TAIL_MS;
-    if !recent || playing < SPEECH_LEVEL {
-        return 1.;
-    }
-    if rms(mic) > playing * DOUBLE_TALK_RATIO {
-        1.
-    } else {
-        SUPPRESSED_GAIN
-    }
-}
-
-/// Applies a gain ramp from `from` to `to` over the frame (no clicks).
-fn apply_gain(frame: &mut [i16], from: f32, to: f32) {
-    let n = frame.len().max(1) as f32;
-    for (i, s) in frame.iter_mut().enumerate() {
-        let g = from + (to - from) * (i as f32 / n);
-        *s = (*s as f32 * g).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-    }
-}
-
-fn publish_playback(frame: &[i16]) {
-    let level = rms(frame);
-    if level >= SPEECH_LEVEL {
-        PLAYBACK_LEVEL.store(level.to_bits(), Ordering::Relaxed);
-        PLAYBACK_AT_MS.store(now_ms(), Ordering::Relaxed);
-    }
+/// The microphone and speaker for one call: frames from the mic, frames to
+/// the speaker. Both stop when the call drops its ends.
+pub fn spawn_audio(
+    runtime: &tokio::runtime::Handle,
+) -> Result<CallAudio> {
+    let host = cpal::default_host();
+    let speaker = call_device(&host, false).ok_or_else(|| anyhow!("no speaker found"))?;
+    let (speaker_config, _) = default_config(&speaker, false)?;
+    let played_rate = speaker_config.sample_rate;
+    // What the speaker played, for the canceller (1 s of slack).
+    let (played_prod, played_cons) = HeapRb::<i16>::new(played_rate as usize).split();
+    let mic = spawn_mic(runtime, played_cons, played_rate)?;
+    let speaker = spawn_speaker(runtime, speaker, played_prod)?;
+    Ok((mic, speaker))
 }
 
 /// Linear resampling from `src_rate` to `dst_rate`; `pos` carries the read
@@ -164,7 +193,14 @@ fn default_config(device: &cpal::Device, input: bool) -> Result<(cpal::StreamCon
 
 /// The chosen (or default) microphone as 60 ms frames. Capture stops when the receiver
 /// is dropped (the call ended).
-pub fn spawn_mic(runtime: &tokio::runtime::Handle) -> Result<async_channel::Receiver<Vec<i16>>> {
+fn spawn_mic<C>(
+    runtime: &tokio::runtime::Handle,
+    mut played: C,
+    played_rate: u32,
+) -> Result<async_channel::Receiver<Vec<i16>>>
+where
+    C: ringbuf::traits::Consumer<Item = i16> + Send + 'static,
+{
     let host = cpal::default_host();
     let device = call_device(&host, true).ok_or_else(|| anyhow!("no microphone found"))?;
     let (config, format) = default_config(&device, true)?;
@@ -183,29 +219,35 @@ pub fn spawn_mic(runtime: &tokio::runtime::Handle) -> Result<async_channel::Rece
         let tx = tx.clone();
         runtime.spawn(async move {
             let mut pop_buf = vec![0i16; (src_rate as usize / 4).max(FRAME_SAMPLES)];
+            let mut played_buf = vec![0i16; played_rate as usize / 4];
+            let mut resampled: Vec<i16> = Vec::with_capacity(FRAME_SAMPLES * 2);
             let mut acc: Vec<i16> = Vec::with_capacity(FRAME_SAMPLES * 2);
             let mut pos = 0.0f64;
-            let mut gain = 1.0f32;
+            let mut voice = VoiceProcessing::new();
             loop {
                 if !alive.load(Ordering::Relaxed) || tx.is_closed() {
                     break;
+                }
+                // The canceller sees what was played before the microphone
+                // audio that may carry it.
+                loop {
+                    let n = played.pop_slice(&mut played_buf);
+                    if n == 0 {
+                        break;
+                    }
+                    voice.push_render(&played_buf[..n], played_rate);
                 }
                 let n = cons.pop_slice(&mut pop_buf);
                 if n == 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                     continue;
                 }
-                resample_into(&pop_buf[..n], src_rate, WA_RATE, &mut pos, &mut acc);
+                resampled.clear();
+                resample_into(&pop_buf[..n], src_rate, WA_RATE, &mut pos, &mut resampled);
+                voice.process_capture(&resampled, &mut acc);
                 while acc.len() >= FRAME_SAMPLES {
                     let rest = acc.split_off(FRAME_SAMPLES);
-                    let mut frame = std::mem::replace(&mut acc, rest);
-                    let target = echo_gain(&frame);
-                    // Down fast (echo starts at once), back up gently.
-                    let next = if target < gain { target } else { (gain + 0.35).min(target) };
-                    if gain < 1. || next < 1. {
-                        apply_gain(&mut frame, gain, next);
-                    }
-                    gain = next;
+                    let frame = std::mem::replace(&mut acc, rest);
                     // Loss tolerant: a full channel drops the frame.
                     let _ = tx.try_send(frame);
                 }
@@ -281,9 +323,14 @@ where
 
 /// The chosen (or default) speaker, fed with 60 ms frames. Playout stops when the
 /// sender is dropped (the call ended).
-pub fn spawn_speaker(runtime: &tokio::runtime::Handle) -> Result<async_channel::Sender<Vec<i16>>> {
-    let host = cpal::default_host();
-    let device = call_device(&host, false).ok_or_else(|| anyhow!("no speaker found"))?;
+fn spawn_speaker<P>(
+    runtime: &tokio::runtime::Handle,
+    device: cpal::Device,
+    played: P,
+) -> Result<async_channel::Sender<Vec<i16>>>
+where
+    P: ringbuf::traits::Producer<Item = i16> + Send + 'static,
+{
     let (config, format) = default_config(&device, false)?;
     let dst_rate = config.sample_rate;
     let channels = config.channels as usize;
@@ -303,7 +350,6 @@ pub fn spawn_speaker(runtime: &tokio::runtime::Handle) -> Result<async_channel::
             let mut resampled: Vec<i16> = Vec::with_capacity(4096);
             let mut pos = 0.0f64;
             while let Ok(frame) = rx.recv().await {
-                publish_playback(&frame);
                 resampled.clear();
                 resample_into(&frame, WA_RATE, dst_rate, &mut pos, &mut resampled);
                 let _ = prod.push_slice(&resampled);
@@ -312,7 +358,7 @@ pub fn spawn_speaker(runtime: &tokio::runtime::Handle) -> Result<async_channel::
         });
     }
     std::thread::spawn(move || {
-        let stream = match build_output_stream(&device, &config, format, channels, cons) {
+        let stream = match build_output_stream(&device, &config, format, channels, cons, played) {
             Ok(s) => s,
             Err(e) => {
                 log::warn!("speaker open failed: {e}");
@@ -330,15 +376,17 @@ pub fn spawn_speaker(runtime: &tokio::runtime::Handle) -> Result<async_channel::
     Ok(tx)
 }
 
-fn build_output_stream<C>(
+fn build_output_stream<C, P>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     format: SampleFormat,
     channels: usize,
     mut cons: C,
+    mut played: P,
 ) -> Result<cpal::Stream>
 where
     C: ringbuf::traits::Consumer<Item = i16> + Send + 'static,
+    P: ringbuf::traits::Producer<Item = i16> + Send + 'static,
 {
     macro_rules! build {
         ($t:ty) => {{
@@ -349,6 +397,9 @@ where
                         for frame in data.chunks_mut(channels) {
                             // Silence when the ring runs dry.
                             let s = cons.try_pop().unwrap_or(0);
+                            // The echo reference (dropped if the mic task
+                            // is not draining it).
+                            let _ = played.try_push(s);
                             let v = <$t>::from_sample(s);
                             for out in frame.iter_mut() {
                                 *out = v;
@@ -392,25 +443,73 @@ mod tests {
         assert_eq!(chosen_index(&ids, "{0.0.1.00000000}.{unplugged}"), None, "unplugged: the default");
     }
 
+    /// A speech-like far-end signal: noise shaped by a slow syllable envelope.
+    fn far_end(n: usize, seed: &mut u32) -> Vec<i16> {
+        (0..n)
+            .map(|i| {
+                *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = ((*seed >> 16) as i32 - 32768) as f32 / 32768.;
+                let t = i as f32 / WA_RATE as f32;
+                let envelope = 0.5 + 0.5 * (t * 2. * std::f32::consts::PI * 3.).sin();
+                (noise * envelope * 8000.) as i16
+            })
+            .collect()
+    }
+
+    fn energy(s: &[i16]) -> f64 {
+        s.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>() / s.len().max(1) as f64
+    }
+
+    /// Runs `seconds` of the far end through a simulated room (echo = the
+    /// played audio 40 ms later at 40 %) plus `near`, returns the input and
+    /// output of the last second.
+    fn run_room(seconds: usize, near: impl Fn(usize) -> i16) -> (Vec<i16>, Vec<i16>) {
+        let mut voice = VoiceProcessing::new();
+        let mut seed = 7;
+        let total = WA_RATE as usize * seconds;
+        let played = far_end(total, &mut seed);
+        let delay = WA_RATE as usize * 40 / 1000;
+        let mic: Vec<i16> = (0..total)
+            .map(|i| {
+                let echo = if i >= delay { played[i - delay] as i32 * 2 / 5 } else { 0 };
+                (echo + near(i) as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16
+            })
+            .collect();
+        let mut out = Vec::new();
+        for (p, m) in played.chunks(APM_CHUNK).zip(mic.chunks(APM_CHUNK)) {
+            voice.push_render(p, WA_RATE);
+            voice.process_capture(m, &mut out);
+        }
+        let last = WA_RATE as usize;
+        (mic[total - last..].to_vec(), out[out.len() - last..].to_vec())
+    }
+
     #[test]
-    fn echo_is_suppressed_but_talking_over_it_is_not() {
+    fn echo_is_cancelled_but_the_local_voice_passes() {
         set_echo_suppression(true);
-        let loud = vec![6000i16; FRAME_SAMPLES];
-        publish_playback(&loud);
-        // The same speech coming back quieter through the mic: suppressed.
-        assert_eq!(echo_gain(&vec![2000i16; FRAME_SAMPLES]), SUPPRESSED_GAIN);
-        // A local voice well above the playback: passes.
-        assert_eq!(echo_gain(&vec![20000i16; FRAME_SAMPLES]), 1.);
-        // Off: always passes.
+        // Echo only: at least 20 dB quieter once the canceller converged.
+        let (input, output) = run_room(6, |_| 0);
+        let reduction_db = 10. * (energy(&input) / energy(&output).max(1.)).log10();
+        assert!(reduction_db > 20., "echo reduced by only {reduction_db:.1} dB");
+
+        // Talking over the far end (after convergence): the local voice
+        // keeps most of its level (within 3 dB).
+        let voice = |i: usize| {
+            let t = i as f32 / WA_RATE as f32;
+            let pi2 = 2. * std::f32::consts::PI;
+            ((t * pi2 * 220.).sin() * 3000. + (t * pi2 * 440.).sin() * 2000.) as i16
+        };
+        let start = WA_RATE as usize * 5;
+        let (_, output) = run_room(6, |i| if i >= start { voice(i) } else { 0 });
+        let near: Vec<i16> = (start..start + WA_RATE as usize).map(voice).collect();
+        let kept_db = 10. * (energy(&output) / energy(&near)).log10();
+        assert!(kept_db > -3., "local voice lost {kept_db:.1} dB while the far end talked");
+
+        // Off: the microphone passes untouched.
         set_echo_suppression(false);
-        assert_eq!(echo_gain(&vec![2000i16; FRAME_SAMPLES]), 1.);
+        let (input, output) = run_room(1, |_| 0);
         set_echo_suppression(true);
-        // Silence from the speaker: nothing to suppress.
-        PLAYBACK_AT_MS.store(0, Ordering::Relaxed);
-        assert_eq!(echo_gain(&vec![2000i16; FRAME_SAMPLES]), 1.);
-        let mut ramp = vec![1000i16; 10];
-        apply_gain(&mut ramp, 1., 0.);
-        assert!(ramp[0] == 1000 && ramp[9] < 200);
+        assert_eq!(input, output);
     }
 
     #[test]
@@ -425,3 +524,4 @@ mod tests {
         assert!(out.iter().all(|s| *s == 100));
     }
 }
+

@@ -33,6 +33,7 @@ time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
 # VoIP engine takes and gives.
 cpal = "0.18"
 ringbuf = "0.6"
+sonora = "0.3"
 async-channel = "2"
 # Video calls: H.264, which the VoIP engine carries (BSD; built from source).
 openh264 = "0.9"
