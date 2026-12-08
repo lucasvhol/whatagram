@@ -961,21 +961,24 @@ void Core::pushCameraFrame(const QImage &image) {
 		rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t*>(packed.constData()), size_t(packed.size())));
 }
 
-QImage Core::takeCallVideoFrame() {
-	const auto frame = (*_private->core)->take_call_video_frame();
-	const auto w = int(frame.width);
-	const auto h = int(frame.height);
-	if (!w || !h || frame.rgba.size() < size_t(w) * h * 4) {
-		return QImage();
+std::vector<std::pair<QString, QImage>> Core::takeCallVideoFrames() {
+	auto result = std::vector<std::pair<QString, QImage>>();
+	for (const auto &frame : (*_private->core)->take_call_video_frames()) {
+		const auto w = int(frame.width);
+		const auto h = int(frame.height);
+		if (!w || !h || frame.rgba.size() < size_t(w) * h * 4) {
+			continue;
+		}
+		auto image = QImage(w, h, QImage::Format_RGBA8888);
+		for (auto y = 0; y != h; ++y) {
+			memcpy(image.scanLine(y), frame.rgba.data() + size_t(y) * w * 4, size_t(w) * 4);
+		}
+		if (frame.orientation & 3) {
+			image = image.transformed(QTransform().rotate(90. * (frame.orientation & 3)));
+		}
+		result.emplace_back(Q(frame.sender), std::move(image));
 	}
-	auto image = QImage(w, h, QImage::Format_RGBA8888);
-	for (auto y = 0; y != h; ++y) {
-		memcpy(image.scanLine(y), frame.rgba.data() + size_t(y) * w * 4, size_t(w) * 4);
-	}
-	if (frame.orientation & 3) {
-		image = image.transformed(QTransform().rotate(90. * (frame.orientation & 3)));
-	}
-	return image;
+	return result;
 }
 
 std::vector<std::pair<int64_t, QString>> Core::editHistory(const QString &chat, const QString &id) const {

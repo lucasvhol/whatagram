@@ -253,6 +253,8 @@ mod ffi {
         /// Quarter turns clockwise to show it upright.
         orientation: u8,
         rgba: Vec<u8>,
+        /// Group calls: who sent it (empty on a 1:1 call).
+        sender: String,
     }
 
     struct StickerDto {
@@ -461,7 +463,8 @@ mod ffi {
         /// A camera picture, tightly packed RGBA (sent while our video is on).
         fn push_camera_frame(self: &Core, width: u32, height: u32, rgba: &[u8]);
         /// The newest picture of the peer's video, once (CallVideoFrame tells).
-        fn take_call_video_frame(self: &Core) -> VideoFrameDto;
+        /// The newest picture of each sender since the last call.
+        fn take_call_video_frames(self: &Core) -> Vec<VideoFrameDto>;
         /// The message @mentions us or replies to one of ours.
         fn mentions_me(self: &Core, chat: &str, id: &str) -> bool;
         /// A message's earlier texts, oldest first ("unix-seconds\ttext").
@@ -1781,12 +1784,15 @@ impl Core {
         self.with_reader(|r| r.mentions_me(chat, id)).unwrap_or(false)
     }
 
-    fn take_call_video_frame(&self) -> ffi::VideoFrameDto {
-        let frame = self.account.as_ref().and_then(|a| a.video().take_remote());
-        match frame {
-            Some(f) => ffi::VideoFrameDto { width: f.width, height: f.height, orientation: f.orientation, rgba: f.rgba },
-            None => ffi::VideoFrameDto { width: 0, height: 0, orientation: 0, rgba: Vec::new() },
-        }
+    fn take_call_video_frames(&self) -> Vec<ffi::VideoFrameDto> {
+        let Some(account) = self.account.as_ref() else { return Vec::new() };
+        account.video().take_remotes().into_iter().map(|(sender, f)| ffi::VideoFrameDto {
+            width: f.width,
+            height: f.height,
+            orientation: f.orientation,
+            rgba: f.rgba,
+            sender,
+        }).collect()
     }
 
     fn set_blocked(&self, jid: &str, blocked: bool) {

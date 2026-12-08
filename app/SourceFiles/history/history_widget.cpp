@@ -1412,7 +1412,7 @@ void Widget::updateSelectionBar() {
 	_infoButton->setVisible(!shown && !_chat.isEmpty());
 	_searchButton->setVisible(!shown && !_chat.isEmpty());
 	_callButton->setVisible(!shown && (_chat.endsWith(u"@s.whatsapp.net"_q) || _chat.endsWith(u"@g.us"_q)));
-	_videoCallButton->setVisible(!_callButton->isHidden() && _chat.endsWith(u"@s.whatsapp.net"_q));
+	_videoCallButton->setVisible(!_callButton->isHidden());
 	_moreButton->setVisible(!shown && !_chat.isEmpty());
 	repaintTopBar();
 }
@@ -3949,7 +3949,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	_searchButton->show();
 	// Groups: voice calls only (one remote picture here).
 	_callButton->setVisible(chat.endsWith(u"@s.whatsapp.net"_q) || chat.endsWith(u"@g.us"_q));
-	_videoCallButton->setVisible(chat.endsWith(u"@s.whatsapp.net"_q));
+	_videoCallButton->setVisible(chat.endsWith(u"@s.whatsapp.net"_q) || chat.endsWith(u"@g.us"_q));
 	_moreButton->show();
 	hideSearch();
 	_loadingOlder = _storeExhausted = _askedPhone = _hasNewer = false;

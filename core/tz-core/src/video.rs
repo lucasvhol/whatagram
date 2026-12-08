@@ -34,6 +34,9 @@ const SINK_QUEUE: usize = 4;
 /// Without a new camera picture for this long, stop sending.
 const CAMERA_STALE: Duration = Duration::from_secs(2);
 
+/// Group video calls: pictures decoded at once (WhatsApp shows a grid).
+pub const MAX_REMOTE_VIDEOS: usize = 8;
+
 /// A picture: tightly packed RGBA.
 #[derive(Clone)]
 pub struct Frame {
@@ -49,8 +52,9 @@ pub struct Frame {
 pub struct VideoShared {
     /// The newest camera picture and when it came.
     camera: Mutex<Option<(Arc<Frame>, Instant)>>,
-    /// The newest peer picture, until the UI takes it.
-    remote: Mutex<Option<Frame>>,
+    /// The newest picture of each sender ("" on a 1:1 call), until the UI
+    /// takes them.
+    remote: Mutex<std::collections::BTreeMap<String, Frame>>,
     /// An event announced `remote` and the UI has not taken it yet.
     remote_announced: AtomicBool,
     /// The next encoded picture is a keyframe.
@@ -69,11 +73,12 @@ impl VideoShared {
         *self.camera.lock().unwrap() = Some((Arc::new(frame), Instant::now()));
     }
 
-    /// The newest peer picture, once.
-    pub fn take_remote(&self) -> Option<Frame> {
-        let frame = self.remote.lock().unwrap().take();
+    /// The newest picture of each sender since the last call, once
+    /// (sender "" on a 1:1 call).
+    pub fn take_remotes(&self) -> Vec<(String, Frame)> {
+        let frames = std::mem::take(&mut *self.remote.lock().unwrap());
         self.remote_announced.store(false, Ordering::Release);
-        frame
+        frames.into_iter().collect()
     }
 
     /// The engine asked for a keyframe (a new receiver, or loss).
@@ -95,7 +100,7 @@ impl VideoShared {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.set_handle(None);
         self.camera_off();
-        *self.remote.lock().unwrap() = None;
+        self.remote.lock().unwrap().clear();
         self.remote_announced.store(false, Ordering::Release);
     }
 
@@ -205,22 +210,35 @@ fn crop_rgba(frame: &Frame, w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// The peer's video: decoded, the newest picture kept for the UI;
+/// The peers' video (one decoder per sender in a group call): decoded, the
+/// newest picture of each kept for the UI;
 /// `announce` is called when a picture waits and the UI was not told yet.
 pub fn sink(
     shared: &Arc<VideoShared>,
+    // LID user -> phone number: senders named as the roster names them.
+    lids: std::collections::HashMap<String, String>,
     announce: impl Fn() + Send + 'static,
 ) -> async_channel::Sender<VideoFrame> {
     let (tx, rx) = async_channel::bounded::<VideoFrame>(SINK_QUEUE);
     let shared = shared.clone();
     let generation = shared.generation.load(Ordering::Acquire);
     let spawned = std::thread::Builder::new().name("tz-video-dec".into()).spawn(move || {
-        let mut decoder: Option<Decoder> = None;
+        let mut decoders: std::collections::HashMap<String, Option<Decoder>> = Default::default();
         let mut shown = 0u64;
         while let Ok(unit) = rx.recv_blocking() {
             if shared.generation.load(Ordering::Acquire) != generation {
                 break;
             }
+            let sender = unit.sender.as_ref().map(|j| {
+                j.is_lid().then(|| lids.get(j.user_base())).flatten()
+                    .map(|pn| format!("{pn}@s.whatsapp.net"))
+                    .unwrap_or_else(|| j.to_non_ad_string())
+            }).unwrap_or_default();
+            // A group call: at most this many pictures decoded at once.
+            if !decoders.contains_key(&sender) && decoders.len() >= MAX_REMOTE_VIDEOS {
+                continue;
+            }
+            let decoder = decoders.entry(sender.clone()).or_default();
             if decoder.is_none() {
                 if !unit.keyframe {
                     // Nothing decodes before a keyframe.
@@ -228,7 +246,7 @@ pub fn sink(
                     continue;
                 }
                 match Decoder::new() {
-                    Ok(d) => decoder = Some(d),
+                    Ok(d) => *decoder = Some(d),
                     Err(e) => {
                         log::warn!("video decoder: {e}");
                         break;
@@ -241,7 +259,7 @@ pub fn sink(
                     let (w, h) = yuv.dimensions();
                     let mut rgba = vec![0u8; w * h * 4];
                     yuv.write_rgba8(&mut rgba);
-                    *shared.remote.lock().unwrap() = Some(Frame {
+                    shared.remote.lock().unwrap().insert(sender, Frame {
                         width: w as u32,
                         height: h as u32,
                         orientation: unit.orientation & 3,
@@ -255,7 +273,7 @@ pub fn sink(
                 Ok(None) => {}
                 Err(_) => {
                     // Start again from the next keyframe.
-                    decoder = None;
+                    *decoder = None;
                     shared.ask_peer_keyframe();
                 }
             }

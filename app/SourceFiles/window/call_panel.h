@@ -28,6 +28,8 @@ public:
 	void update(const Bridge::CallState &state);
 	// Screenshots: made-up pictures for both cameras (no real camera).
 	void debugVideo();
+	// Screenshots: a group video call with three pictures.
+	void debugGroupVideo();
 	[[nodiscard]] const Bridge::CallState &state() const {
 		return _state;
 	}
@@ -68,6 +70,8 @@ private:
 	[[nodiscard]] bool ended() const;
 	[[nodiscard]] const QImage &mainVideo() const;
 	void paintVideo(QPainter &p, const QImage &image, QRect target);
+	// Group video: the participants' newest pictures as one grid picture.
+	void composeGroupVideo();
 
 	const not_null<Bridge::Core*> _core;
 	Bridge::CallState _state;
@@ -89,7 +93,12 @@ private:
 	// Video.
 	class Camera;
 	std::unique_ptr<Camera> _camera;
-	QImage _remote; // the peer's newest picture
+	QImage _remote; // the peer's newest picture (a group call: the grid)
+	struct GroupPicture {
+		QImage image;
+		crl::time when = 0;
+	};
+	std::map<QString, GroupPicture> _groupPictures; // sender -> picture
 	QImage _local; // our camera's newest picture
 	QImage _lastVideo; // held briefly while fading back to audio-only view
 	crl::time _lastPush = 0;

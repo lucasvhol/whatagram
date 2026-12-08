@@ -135,12 +135,21 @@ CallPanel::CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge:
 	}, lifetime());
 	_core->fetchPicture(_state.peer);
 	_core->callVideoFrames() | rpl::on_next([=] {
-		auto image = _core->takeCallVideoFrame();
-		if (!image.isNull() && !_demo) {
-			_remote = std::move(image);
-			syncVideoTransition();
-			RpWidget::update();
+		auto frames = _core->takeCallVideoFrames();
+		if (frames.empty() || _demo) {
+			return;
 		}
+		if (_state.group()) {
+			const auto now = crl::now();
+			for (auto &[sender, image] : frames) {
+				_groupPictures[sender] = { std::move(image), now };
+			}
+			composeGroupVideo();
+		} else {
+			_remote = std::move(frames.back().second);
+		}
+		syncVideoTransition();
+		RpWidget::update();
 	}, lifetime());
 	refreshBackdrop();
 	setWindowOpacity(0.);
@@ -172,6 +181,96 @@ void CallPanel::debugVideo() {
 	_local = DemoPicture(QSize(320, 240), QColor(150, 120, 96), QColor(70, 52, 40), QPointF(0.5, 0.4));
 	syncVideoTransition();
 	RpWidget::update();
+}
+
+void CallPanel::debugGroupVideo() {
+	_demo = true;
+	_state.video = true;
+	_state.camera = true;
+	_state.peerVideo = true;
+	const auto now = crl::now();
+	_groupPictures[_state.participants.value(0)] = { DemoPicture(QSize(480, 640), QColor(64, 92, 120), QColor(30, 38, 52), QPointF(0.5, 0.36)), now };
+	_groupPictures[_state.participants.value(1)] = { DemoPicture(QSize(640, 480), QColor(120, 84, 110), QColor(48, 30, 44), QPointF(0.5, 0.4)), now };
+	_groupPictures[_state.participants.value(2)] = { DemoPicture(QSize(480, 640), QColor(90, 120, 80), QColor(34, 48, 30), QPointF(0.5, 0.38)), now };
+	_local = DemoPicture(QSize(320, 240), QColor(150, 120, 96), QColor(70, 52, 40), QPointF(0.5, 0.4));
+	composeGroupVideo();
+	syncVideoTransition();
+	RpWidget::update();
+}
+
+void CallPanel::composeGroupVideo() {
+	// Who stopped sending (left, or camera off) goes from the grid.
+	const auto now = crl::now();
+	for (auto i = _groupPictures.begin(); i != _groupPictures.end();) {
+		if (!_demo && now - i->second.when > 4000) {
+			i = _groupPictures.erase(i);
+		} else {
+			++i;
+		}
+	}
+	const auto count = int(_groupPictures.size());
+	if (!count) {
+		_remote = QImage();
+		return;
+	}
+	// WhatsApp's grid: one fills, then two columns, then three.
+	const auto columns = (count == 1) ? 1 : (count <= 4) ? 2 : 3;
+	const auto rows = (count + columns - 1) / columns;
+	const auto ratio = devicePixelRatioF();
+	auto result = QImage(size() * ratio, QImage::Format_ARGB32_Premultiplied);
+	result.setDevicePixelRatio(ratio);
+	result.fill(QColor(16, 20, 24));
+	auto p = QPainter(&result);
+	auto hq = PainterHighQualityEnabler(p);
+	constexpr auto kGap = 3;
+	// Above the buttons, so no name hides under them.
+	const auto area = (count > 1) ? (kButtonsTop - 12) : height();
+	const auto tileW = (width() - kGap * (columns - 1)) / columns;
+	const auto tileH = (area - kGap * (rows - 1)) / rows;
+	auto index = 0;
+	for (const auto &[sender, picture] : _groupPictures) {
+		const auto row = index / columns;
+		const auto inRow = std::min(columns, count - row * columns);
+		// A last row that is not full is centered.
+		const auto left = (width() - inRow * tileW - (inRow - 1) * kGap) / 2;
+		const auto tile = QRect(
+			left + (index % columns) * (tileW + kGap),
+			row * (tileH + kGap),
+			tileW,
+			tileH);
+		p.save();
+		p.setClipRect(tile);
+		const auto size = QSizeF(picture.image.size()).scaled(QSizeF(tile.size()), Qt::KeepAspectRatioByExpanding);
+		p.drawImage(QRectF(
+			tile.x() + (tile.width() - size.width()) / 2.,
+			tile.y() + (tile.height() - size.height()) / 2.,
+			size.width(),
+			size.height()), picture.image);
+		p.restore();
+		if (count > 1) {
+			// The name in the tile's corner.
+			auto name = sender.isEmpty() ? QString() : _core->chatTitle(sender);
+			if (name.isEmpty()) {
+				name = sender.isEmpty() ? u"Participant"_q : Ui::Telezap::FallbackTitle(sender);
+			}
+			p.setFont(st::callStatusFont);
+			name = st::callStatusFont->elided(name, tile.width() - 28);
+			const auto textW = st::callStatusFont->width(name);
+			const auto pill = QRect(
+				tile.x() + 8,
+				tile.bottom() - 8 - st::callStatusFont->height - 6,
+				textW + 14,
+				st::callStatusFont->height + 6);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0, 0, 0, 120));
+			p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
+			p.setPen(QColor(255, 255, 255));
+			p.drawText(pill, Qt::AlignCenter, name);
+		}
+		++index;
+	}
+	p.end();
+	_remote = std::move(result);
 }
 
 void CallPanel::syncVideoTransition() {
@@ -428,7 +527,7 @@ std::vector<CallPanel::ButtonGeometry> CallPanel::buttons() const {
 	if (s == u"incoming"_q) {
 		result.push_back({ Button::Decline, at(0.27) });
 		result.push_back({ Button::Accept, at(0.73) });
-	} else if (_state.group()) {
+	} else if (_state.group() && !_state.video) {
 		result.push_back({ Button::Mute, at(0.3) });
 		result.push_back({ Button::End, at(0.7) });
 	} else {

@@ -3626,8 +3626,8 @@ impl Worker {
                     group,
                     caller,
                     participants: Vec::new(),
-                    // Group calls are voice here (one remote picture only).
-                    video: *is_video && !group,
+                    // A group video call: everyone's pictures in a grid.
+                    video: *is_video,
                     state: "incoming",
                     muted: false,
                     since: 0,
@@ -3692,7 +3692,6 @@ impl Worker {
         };
         let Ok(jid) = peer.parse::<Jid>() else { return };
         let group = jid.server == Server::Group;
-        let video = video && !group;
         self.call = Some(ActiveCall {
             id: String::new(),
             caller: self.me(),
@@ -3707,7 +3706,8 @@ impl Worker {
             handle: None,
             outgoing: true,
             end_reason: None,
-            media: CallVideo { camera: video, peer: false, requested: false },
+            // In a group video call the others' pictures come as they join.
+            media: CallVideo { camera: video, peer: video && group, requested: false },
             created: now_secs(),
             declined: false,
             video_token: None,
@@ -3723,7 +3723,11 @@ impl Worker {
                 let voip = client.voip();
                 if group {
                     // Rings everyone in the group (but us).
-                    return voip.group_call_by_id(&jid).audio(mic, speaker).start().await.map_err(|e| {
+                    let mut builder = voip.group_call_by_id(&jid).audio(mic, speaker);
+                    if let Some((source, sink)) = endpoints {
+                        builder = builder.video(source, sink);
+                    }
+                    return builder.start().await.map_err(|e| {
                         let text = e.to_string();
                         if text.contains("remote users") {
                             anyhow!("Group calls can have up to 32 people, including you.")
@@ -4012,7 +4016,7 @@ impl Worker {
         let account = self.config.id;
         (
             crate::video::source(&self.video),
-            crate::video::sink(&self.video, move || sink.emit(account, Event::CallVideoFrame)),
+            crate::video::sink(&self.video, self.lids.clone(), move || sink.emit(account, Event::CallVideoFrame)),
         )
     }
 
