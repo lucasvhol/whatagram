@@ -659,6 +659,8 @@ public:
 	void sendLocation(const QString &chat, double latitude, double longitude, const QString &name, const QString &address);
 	[[nodiscard]] std::vector<ListRow> listRows(const QString &chat, const QString &id, int index) const;
 	void createPoll(const QString &chat, const QString &question, const QStringList &options, bool multiple);
+	// EVT-01: `start` in Unix seconds (0: none).
+	void createEvent(const QString &chat, const QString &name, const QString &description, const QString &location, int64_t start);
 	// Pin for `secs` (24 h, 7 or 30 days); 0 unpins.
 	void pinMessage(const QString &chat, const QString &id, int secs);
 	[[nodiscard]] std::vector<Message> pinnedMessages(const QString &chat) const;

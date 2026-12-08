@@ -302,6 +302,10 @@ private:
 	void businessButtonClicked(const QString &id, int index);
 	// Attach menu: share a contact, or a place by its coordinates.
 	void chooseContact();
+public:
+	// EVT-01: the New Event box (attach menu).
+	void showEventBox();
+private:
 	void saveMedia(const QString &chat, const QString &id, const Bridge::Media &media);
 	void saveAlbum(const QString &chat, const std::vector<QString> &ids);
 	void chooseLocation();

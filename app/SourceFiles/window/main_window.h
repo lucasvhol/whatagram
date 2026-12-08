@@ -119,6 +119,7 @@ public:
 	// "-": the Status list; a JID: that contact's statuses.
 	void debugStatus(const QString &sender);
 	void debugPollBox();
+	void debugEventBox();
 	void debugChatSearch(const QString &query);
 	void debugFilter(int filter);
 	void debugChatMenu(const QString &chat);

@@ -2530,6 +2530,12 @@ void MainWindow::debugPollBox() {
 	Ui::CreateChild<PollBox>(this);
 }
 
+void MainWindow::debugEventBox() {
+	if (_history) {
+		_history->showEventBox();
+	}
+}
+
 void MainWindow::debugStatus(const QString &sender) {
 	if (sender == u"-"_q) {
 		showStatus();

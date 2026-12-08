@@ -17,6 +17,7 @@
 #include "media/audio_player.h"
 #include "media/player_bar.h"
 #include "window/poll_box.h"
+#include "window/event_box.h"
 #include "window/forward_box.h"
 #include "window/confirm_box.h"
 #include "window/group_boxes.h"
@@ -821,6 +822,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 				_core->createPoll(_chat, poll.question, poll.options, poll.multiple);
 			}, box->lifetime());
 		}, &st::menuIconPoll);
+		_menu->addAction(u"Event"_q, [=] { showEventBox(); }, &st::menuIconCalendar);
 		_menu->addAction(u"Contact"_q, [=] { chooseContact(); }, &st::menuIconContact);
 		_menu->addAction(u"Location"_q, [=] { chooseLocation(); }, &st::menuIconLocation);
 		_menu->popup(_attachButton->mapToGlobal(QPoint(0, 0)) - QPoint(0, _menu->height()));
@@ -2558,6 +2560,14 @@ void Widget::saveAlbum(const QString &chat, const std::vector<QString> &ids) {
 			_core->downloadMedia(chat, id);
 		}
 	}
+}
+
+void Widget::showEventBox() {
+	const auto chat = _chat;
+	const auto box = Ui::CreateChild<Window::EventBox>(window());
+	box->created() | rpl::on_next([=](Window::NewEvent event) {
+		_core->createEvent(chat, event.name, event.description, event.location, event.start.toSecsSinceEpoch());
+	}, box->lifetime());
 }
 
 void Widget::chooseContact() {

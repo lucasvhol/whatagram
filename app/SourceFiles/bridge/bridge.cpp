@@ -1837,6 +1837,14 @@ void Core::createPoll(const QString &chat, const QString &question, const QStrin
 	(*_private->core)->create_poll(R(c), R(q), std::move(list), multiple);
 }
 
+void Core::createEvent(const QString &chat, const QString &name, const QString &description, const QString &location, int64_t start) {
+	const auto c = chat.toUtf8();
+	const auto n = name.toUtf8();
+	const auto d = description.toUtf8();
+	const auto l = location.toUtf8();
+	(*_private->core)->create_event(R(c), R(n), R(d), R(l), start);
+}
+
 void Core::markUnread(const QString &chat, bool unread) {
 	const auto c = chat.toUtf8();
 	(*_private->core)->mark_unread(R(c), unread);

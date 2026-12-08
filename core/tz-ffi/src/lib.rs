@@ -562,6 +562,7 @@ mod ffi {
         fn list_rows(self: &Core, chat: &str, id: &str, index: u32) -> Vec<String>;
         /// Create a poll (online only).
         fn create_poll(self: &Core, chat: &str, name: &str, options: Vec<String>, multiple: bool);
+        fn create_event(self: &Core, chat: &str, name: &str, description: &str, location: &str, start: i64);
         /// Pin a message for `secs` (86400, 604800 or 2592000; 0 unpins).
         fn pin_message(self: &Core, chat: &str, id: &str, secs: u32);
         /// Mark a chat unread (or read), clear its history, delete it.
@@ -1996,6 +1997,19 @@ impl Core {
 
     fn poll_vote(&self, chat: &str, id: &str, options: Vec<String>) {
         self.command(Command::PollVote { chat: chat.to_owned(), id: id.to_owned(), options });
+    }
+
+    fn create_event(&self, chat: &str, name: &str, description: &str, location: &str, start: i64) {
+        self.command(Command::CreateEvent {
+            chat: chat.to_owned(),
+            event: tz_core::account::NewEvent {
+                name: name.to_owned(),
+                description: description.to_owned(),
+                location: location.to_owned(),
+                start,
+                ..Default::default()
+            },
+        });
     }
 
     fn create_poll(&self, chat: &str, name: &str, options: Vec<String>, multiple: bool) {

@@ -350,6 +350,8 @@ pub enum Command {
     SendLocation { chat: String, latitude: f64, longitude: f64, name: String, address: String },
     /// Create a poll; `multiple` lets voters pick several options.
     CreatePoll { chat: String, name: String, options: Vec<String>, multiple: bool },
+    /// EVT-01: a WhatsApp event (start/end in Unix seconds, 0: none).
+    CreateEvent { chat: String, event: NewEvent },
     /// Pin a message for `secs` (24 h, 7 or 30 days; 0 unpins).
     PinMessage { chat: String, id: String, secs: u32 },
     /// Save (or, when empty, drop) the chat's unsent text.
@@ -470,6 +472,39 @@ pub enum Command {
 
 pub trait EventSink: Send + Sync + 'static {
     fn emit(&self, account: u32, event: Event);
+}
+
+/// A WhatsApp event to create (EVT-01).
+#[derive(Debug, Clone, Default)]
+pub struct NewEvent {
+    pub name: String,
+    pub description: String,
+    pub location: String,
+    /// Unix seconds; 0: none.
+    pub start: i64,
+    pub end: i64,
+    /// A video or voice call link in the event.
+    pub call_link: String,
+}
+
+impl NewEvent {
+    fn params(&self) -> whatsapp_rust::EventCreationParams {
+        let text = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+        let location = text(&self.location).map(|name| {
+            let mut l = wa::message::LocationMessage::default();
+            l.name = Some(name);
+            l
+        });
+        whatsapp_rust::EventCreationParams::builder()
+            .name(self.name.trim().to_owned())
+            .maybe_description(text(&self.description))
+            .maybe_start_time((self.start > 0).then_some(self.start))
+            .maybe_end_time((self.end > self.start && self.end > 0).then_some(self.end))
+            .maybe_join_link(text(&self.call_link))
+            .maybe_location(location)
+            .extra_guests_allowed(false)
+            .build()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1764,6 +1799,27 @@ mod sticker_key_tests {
     }
 
     #[test]
+    fn new_events_send_only_what_was_filled_in() {
+        let event = NewEvent {
+            name: "  Launch ".into(),
+            description: " ".into(),
+            location: "Lab".into(),
+            start: 1_900_000_000,
+            end: 0,
+            call_link: String::new(),
+        };
+        let params = event.params();
+        assert_eq!(params.name, "Launch");
+        assert_eq!(params.description, None);
+        assert_eq!(params.start_time, Some(1_900_000_000));
+        assert_eq!(params.end_time, None);
+        assert_eq!(params.join_link, None);
+        assert_eq!(params.location.as_ref().and_then(|l| l.name.as_deref()), Some("Lab"));
+        let none = NewEvent { name: "x".into(), ..Default::default() }.params();
+        assert_eq!((none.start_time, none.location.is_none()), (None, true));
+    }
+
+    #[test]
     fn view_once_sends_are_wrapped_as_phones_send_them() {
         let mut image = wa::message::ImageMessage::default();
         image.direct_path = Some("/p".into());
@@ -2818,6 +2874,14 @@ impl Worker {
                 }
                 Input::PollCreated { chat, id, raw, name } => {
                     let me = self.me();
+                    // Polls and events: stored as the phone would show them.
+                    let (kind, text) = wa::Message::decode_from_slice(&raw).ok()
+                        .and_then(|m| match content::classify(&m) {
+                            Classified::Show { kind, text } => Some((kind, text)),
+                            _ => None,
+                        })
+                        .unwrap_or((content::kind::POLL, Some(name.clone())));
+                    let text = text.unwrap_or(name);
                     let stored = self.store.batch(|b| {
                         b.upsert_message(&NewMessage {
                             chat: &chat,
@@ -2825,8 +2889,8 @@ impl Worker {
                             sender: &me,
                             from_me: true,
                             ts: now_secs(),
-                            kind: content::kind::POLL,
-                            text: Some(&name),
+                            kind,
+                            text: Some(&text),
                             status: status::SENT,
                             raw: Some(&raw),
                             ..Default::default()
@@ -7017,6 +7081,34 @@ impl Worker {
                         }
                         Err(e) => {
                             let _ = tx.send(Input::Emit(Event::Error(format!("Could not create the poll: {e}"))));
+                        }
+                    }
+                });
+            }
+            Command::CreateEvent { chat, event } => {
+                let client = self
+                    .client
+                    .clone()
+                    .filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Events are created online."))?;
+                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+                let params = event.params();
+                let name = event.name.clone();
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    match client.events().create(jid, params).await {
+                        Ok(created) => {
+                            use whatsapp_rust::waproto::protobuf::Message as _;
+                            let result = created.send_result();
+                            let _ = tx.send(Input::PollCreated {
+                                chat,
+                                id: result.message_id.to_string(),
+                                raw: result.message.encode_to_vec(),
+                                name,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Input::Emit(Event::Error(format!("Could not create the event: {e}"))));
                         }
                     }
                 });
