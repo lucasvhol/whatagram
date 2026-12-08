@@ -315,6 +315,16 @@ int main(int argc, char *argv[]) {
 		window.shell()->show();
 	}
 	std::fprintf(stderr, "[startup] window shown after %.1f ms\n", clock.nsecsElapsed() / 1e6);
+	// Other linked accounts: connected a little later, for notifications.
+	QTimer::singleShot(3000, &window, [&window] { window.startBackgroundAccounts(); });
+	// A notification of another account opened this one: its chat.
+	{
+		auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+		if (const auto chat = settings.value(u"accounts/open_chat"_q).toString(); !chat.isEmpty()) {
+			settings.remove(u"accounts/open_chat"_q);
+			QTimer::singleShot(800, &window, [&window, chat] { window.openChat(chat); });
+		}
+	}
 	if (Window::Tray::Available()) {
 		QTimer::singleShot(1500, &window, [] {
 			Window::Tray::RefreshAutostart();
@@ -326,6 +336,13 @@ int main(int argc, char *argv[]) {
 	const auto args = app.arguments();
 	if (const auto i = args.indexOf(u"--report-box"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(1500, &window, [&window, chat = args[i + 1]] { window.debugReportBox(chat); });
+	}
+	// --background-notify N JID ID FILE: background account N's
+	// notification, saved to FILE.
+	if (const auto i = args.indexOf(u"--background-notify"_q); i > 0 && i + 4 < args.size()) {
+		QTimer::singleShot(4500, &window, [&window, account = args[i + 1].toInt(), chat = args[i + 2], id = args[i + 3], path = args[i + 4]] {
+			window.debugBackgroundNotify(account, chat, id, path);
+		});
 	}
 	// --event-box: the New Event box in the open chat.
 	if (args.contains(u"--event-box"_q)) {
@@ -473,6 +490,10 @@ int main(int argc, char *argv[]) {
 	}
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showMainMenu(); });
+	}
+	// --main-menu-at MS: the main menu later (after background accounts).
+	if (const auto i = args.indexOf(u"--main-menu-at"_q); i > 0 && i + 1 < args.size()) {
+		QTimer::singleShot(args[i + 1].toInt(), &window, [&window] { window.showMainMenu(); });
 	}
 	if (args.contains(u"--shortcuts"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.showShortcuts(); });

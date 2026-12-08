@@ -79,6 +79,8 @@ public:
 	void debugInfoColumn();
 	// Quits for real (closing only hides to the tray).
 	void quit();
+	// The other linked accounts, connected for notifications.
+	void startBackgroundAccounts();
 	InfoBox *showInfo(const QString &chat);
 	[[nodiscard]] bool wideForInfo() const;
 	void toggleInfoColumn(const QString &chat);
@@ -120,6 +122,7 @@ public:
 	void debugStatus(const QString &sender);
 	void debugPollBox();
 	void debugEventBox();
+	void debugBackgroundNotify(int account, const QString &chat, const QString &id, const QString &path);
 	void debugChatSearch(const QString &query);
 	void debugFilter(int filter);
 	void debugChatMenu(const QString &chat);
@@ -159,7 +162,10 @@ private:
 	void showMain();
 	void setArchiveMode(bool archive);
 	void setFolder(Dialogs::Folder folder);
-	void switchAccount(int id);
+	// `chat`: opened once the account is shown (a notification's).
+	void switchAccount(int id, const QString &chat = QString());
+	void notifyBackground(const Bridge::BackgroundIncoming &incoming);
+	[[nodiscard]] QString accountLabel(int id) const;
 	void setupAccountBack();
 	void addAccount();
 	void confirmReportChat(const QString &id, const QString &title, bool group);

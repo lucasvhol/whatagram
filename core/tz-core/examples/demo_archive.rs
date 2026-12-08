@@ -54,10 +54,12 @@ fn scene(w: u32, h: u32) -> Vec<u8> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let base = PathBuf::from(std::env::args().nth(1).expect("usage: demo_archive DATA_DIR"));
-    let dirs = account_dirs(&base, 1);
+    let base = PathBuf::from(std::env::args().nth(1).expect("usage: demo_archive DATA_DIR [ACCOUNT]"));
+    // A second demo account tests multiple accounts.
+    let account: u32 = std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(1);
+    let dirs = account_dirs(&base, account);
     std::fs::create_dir_all(&dirs.root)?;
-    let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;
+    let key = tz_core::keystore::archive_key(&account.to_string(), &dirs.archive_db())?;
     let mut store = Store::open(&dirs.archive_db(), &key)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
     let status_expiry_override = std::env::var("WHATAGRAM_DEMO_STATUS_TTL")

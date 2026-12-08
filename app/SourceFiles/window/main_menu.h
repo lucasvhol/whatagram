@@ -46,8 +46,13 @@ protected:
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
 
 private:
+	// Rows scroll between the cover and the footer when they don't fit.
+	[[nodiscard]] int rowsTop() const;
+	[[nodiscard]] int rowsBottom() const;
+	[[nodiscard]] int maxScroll() const;
 	// Rows: -1 cover, 0..n-1 actions, n night mode, n+1 author, n+2 github.
 	[[nodiscard]] int rowAt(QPoint point) const;
 	[[nodiscard]] QRect rowRect(int row) const;
@@ -75,6 +80,7 @@ private:
 	bool _statusUnseen = false;
 	Ui::Telezap::HoverAnimator<int> _hover;
 	int _pressed = -2;
+	int _scroll = 0;
 	Ui::Telezap::RowRipple<int> _ripple;
 	Ui::SeasonalEffect *_seasonal = nullptr; // a child, gone with the menu
 	// The cover as the seasonal layer's background, drawn once per change

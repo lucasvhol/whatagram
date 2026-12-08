@@ -283,6 +283,18 @@ mod ffi {
         /// Links/opens account 1 under `data_dir` (PoC: single account).
         /// Opens account `id` (1..=3) of the data folder.
         fn open_account(self: &mut Core, data_dir: &str, device_name: &str, offline: bool, id: u32) -> Result<()>;
+        /// The other linked accounts, connected in the background (their
+        /// new messages and unread counts only). Returns their ids.
+        /// `offline`: not connected (tests).
+        fn open_background_accounts(self: &mut Core, data_dir: &str, device_name: &str, offline: bool) -> Vec<u32>;
+        /// A background account's unread chats: [unmuted, muted].
+        fn background_unread(self: &Core, id: u32) -> Result<Vec<i64>>;
+        /// A background account's new message, for a notification:
+        /// [chat title, sender (groups), preview]; empty when it should
+        /// not notify (muted, locked, ours, gone).
+        fn background_notification(self: &Core, id: u32, chat: &str, message: &str) -> Result<Vec<String>>;
+        /// A notification's reply from a background account (then read).
+        fn background_reply(self: &Core, id: u32, chat: &str, text: &str);
         /// Drains up to `max` pending events (UI thread).
         fn poll_events(self: &Core, max: usize) -> Vec<Event>;
 
@@ -1034,13 +1046,62 @@ impl account::EventSink for Shared {
     }
 }
 
+/// An account kept connected while another is shown.
+struct BackgroundAccount {
+    id: u32,
+    account: Account,
+    reader: Mutex<Reader>,
+}
+
+/// What a background account tells the UI: new messages, list changes
+/// (unread counts) and its link state; the rest is for the shown account.
+struct BackgroundSink(Arc<Shared>);
+
+impl account::EventSink for BackgroundSink {
+    fn emit(&self, account: u32, e: account::Event) {
+        use account::Event as A;
+        match e {
+            A::Incoming { .. } | A::ChatsChanged | A::Link(LinkState::LoggedOut | LinkState::Connected | LinkState::Disconnected) => {
+                self.0.emit(account, e);
+            }
+            _ => {}
+        }
+    }
+}
+
 pub struct Core {
+    background: Vec<BackgroundAccount>,
     shared: Arc<Shared>,
     runtime: Option<tokio::runtime::Runtime>,
     account: Option<Account>,
     reader: Mutex<Option<Reader>>,
     media: Option<Arc<tz_core::media::MediaCache>>,
     open_dir: PathBuf,
+}
+
+/// A notification's text for a message of a background account.
+fn background_preview(row: &MessageRow) -> String {
+    use tz_core::content::kind;
+    let text = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let label = match row.kind {
+        kind::IMAGE => "Photo",
+        kind::VIDEO => "Video",
+        kind::VOICE => "Voice message",
+        kind::AUDIO => "Audio",
+        kind::DOCUMENT => "File",
+        kind::STICKER => "Sticker",
+        kind::LOCATION => "Location",
+        kind::CONTACT => "Contact",
+        kind::POLL => "Poll",
+        kind::VIEW_ONCE => "View once message",
+        _ => "",
+    };
+    match (label, text) {
+        ("", Some(text)) => text.to_owned(),
+        ("", None) => "New message".to_owned(),
+        (label, Some(text)) if row.kind != kind::POLL => format!("{label}, {text}"),
+        (label, _) => label.to_owned(),
+    }
 }
 
 unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
@@ -1054,6 +1115,7 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
         .build()
         .expect("tokio runtime");
     Box::new(Core {
+        background: Vec::new(),
         shared: Arc::new(Shared {
             queue: SegQueue::new(),
             waker: Waker {
@@ -1358,6 +1420,98 @@ impl Core {
     /// call site, at most about once a second, with the number of slow reads
     /// since the last line (ARC-03).
     #[track_caller]
+    fn open_background_accounts(&mut self, data_dir: &str, device_name: &str, offline: bool) -> Vec<u32> {
+        let Some(runtime) = self.runtime.as_ref() else { return Vec::new() };
+        let shown = self.account.as_ref().map(|a| a.id());
+        for id in 1..=MAX_ACCOUNTS {
+            if Some(id) == shown || self.background.iter().any(|b| b.id == id) {
+                continue;
+            }
+            let dirs = account::account_dirs(&PathBuf::from(data_dir), id);
+            if !dirs.archive_db().exists() || dirs.root.with_extension(account::WIPE_MARKER).exists() {
+                continue;
+            }
+            let opened = (|| -> anyhow::Result<BackgroundAccount> {
+                let key = tz_core::keystore::archive_key(&id.to_string(), &dirs.archive_db())?;
+                let account = Account::start(
+                    runtime.handle().clone(),
+                    AccountConfig { id, dirs: dirs.clone(), device_name: device_name.to_owned(), offline },
+                    key,
+                    Arc::new(BackgroundSink(self.shared.clone())),
+                )?;
+                let reader = account.reader()?;
+                // Never linked (added, then the QR not scanned): not kept on.
+                if reader.my_jid()?.is_none() {
+                    let mut account = account;
+                    account.shutdown();
+                    anyhow::bail!("not linked");
+                }
+                Ok(BackgroundAccount { id, account, reader: Mutex::new(reader) })
+            })();
+            match opened {
+                Ok(background) => {
+                    log::info!("account {id} connected in the background");
+                    self.background.push(background);
+                }
+                Err(e) => log::info!("account {id} not kept in the background: {e:#}"),
+            }
+        }
+        self.background.iter().map(|b| b.id).collect()
+    }
+
+    fn background_reader<T>(&self, id: u32, f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let background = self.background.iter().find(|b| b.id == id)
+            .ok_or_else(|| anyhow::anyhow!("account {id} is not open"))?;
+        let reader = background.reader.lock().unwrap();
+        f(&reader)
+    }
+
+    fn background_reply(&self, id: u32, chat: &str, text: &str) {
+        if let Some(background) = self.background.iter().find(|b| b.id == id) {
+            background.account.send(Command::SendText {
+                chat: chat.to_owned(),
+                text: text.to_owned(),
+                reply_to: None,
+                mentions: Vec::new(),
+                preview: None,
+            });
+            background.account.send(Command::MarkRead { chat: chat.to_owned() });
+        }
+    }
+
+    fn background_unread(&self, id: u32) -> anyhow::Result<Vec<i64>> {
+        let now = now_secs();
+        self.background_reader(id, |r| {
+            let mut totals = vec![0, 0];
+            for (_, mutes) in r.unread_chats()? {
+                totals[usize::from(mutes.is_muted(now))] += 1;
+            }
+            Ok(totals)
+        })
+    }
+
+    fn background_notification(&self, id: u32, chat: &str, message: &str) -> anyhow::Result<Vec<String>> {
+        self.background_reader(id, |r| {
+            if r.chat_mutes(chat)?.is_muted(now_secs()) || r.locked_chat_row(chat)?.is_some() {
+                return Ok(Vec::new());
+            }
+            let Some(row) = r.messages_by_id(chat, &[message.to_owned()])?.into_iter().next() else {
+                return Ok(Vec::new());
+            };
+            if row.from_me {
+                return Ok(Vec::new());
+            }
+            let title = r.chat_title(chat)?.filter(|t| !t.is_empty())
+                .unwrap_or_else(|| chat.split('@').next().unwrap_or_default().to_owned());
+            let sender = if chat.ends_with("@g.us") {
+                row.sender_name.clone().or_else(|| r.contact_name(&row.sender).ok().flatten()).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            Ok(vec![title, sender, background_preview(&row)])
+        })
+    }
+
     fn with_reader<T>(&self, f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> anyhow::Result<T> {
         let started = std::time::Instant::now();
         let guard = self.reader.lock().unwrap();
@@ -2490,6 +2644,9 @@ impl Core {
 
     fn shutdown(&mut self) {
         self.shared.waker.kill();
+        for mut background in std::mem::take(&mut self.background) {
+            background.account.shutdown();
+        }
         *self.reader.lock().unwrap() = None;
         if let Some(mut account) = self.account.take() {
             account.shutdown();

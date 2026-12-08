@@ -218,6 +218,7 @@ struct Core::Private {
 	QTimer statusExpiry;
 	QString statusSettingsPath;
 	StatusSnapshot statuses;
+	int account = 1;
 };
 
 Core::Core() : _private(std::make_unique<Private>()) {
@@ -261,6 +262,7 @@ QString Core::open(
 		const auto dir = dataDir.toUtf8();
 		const auto name = deviceName.toUtf8();
 		(*_private->core)->open_account(R(dir), R(name), offline, uint32_t(account));
+		_private->account = account;
 		_private->statusSettingsPath = accountSettings.isEmpty()
 			? (dataDir + u"/settings.ini"_q)
 			: accountSettings;
@@ -269,6 +271,61 @@ QString Core::open(
 		return QString();
 	} catch (const rust::Error &e) {
 		return QString::fromUtf8(e.what());
+	}
+}
+
+void Core::backgroundReply(int account, const QString &chat, const QString &text) {
+	const auto c = chat.toUtf8();
+	const auto t = text.toUtf8();
+	(*_private->core)->background_reply(uint32_t(account), R(c), R(t));
+}
+
+int Core::account() const {
+	return _private->account;
+}
+
+std::vector<int> Core::openBackgroundAccounts(const QString &dataDir, const QString &deviceName, bool offline) {
+	auto result = std::vector<int>();
+	const auto dir = dataDir.toUtf8();
+	const auto name = deviceName.toUtf8();
+	for (const auto id : (*_private->core)->open_background_accounts(R(dir), R(name), offline)) {
+		result.push_back(int(id));
+	}
+	return result;
+}
+
+rpl::producer<BackgroundIncoming> Core::backgroundIncoming() const {
+	return _backgroundIncoming.events();
+}
+
+rpl::producer<int> Core::backgroundChanged() const {
+	return _backgroundChanged.events();
+}
+
+int Core::backgroundUnread(int account) const {
+	try {
+		const auto totals = (*_private->core)->background_unread(uint32_t(account));
+		return totals.empty() ? 0 : int(totals[0]);
+	} catch (const rust::Error &) {
+		return 0;
+	}
+}
+
+std::optional<BackgroundNotification> Core::backgroundNotification(
+		int account,
+		const QString &chat,
+		const QString &id) const {
+	try {
+		const auto c = chat.toUtf8();
+		const auto i = id.toUtf8();
+		const auto parts = (*_private->core)->background_notification(uint32_t(account), R(c), R(i));
+		if (parts.size() < 3) {
+			return std::nullopt;
+		}
+		return BackgroundNotification{ Q(parts[0]), Q(parts[1]), Q(parts[2]) };
+	} catch (const rust::Error &e) {
+		qWarning() << "background_notification:" << e.what();
+		return std::nullopt;
 	}
 }
 
@@ -292,6 +349,15 @@ void Core::drain() {
 	auto statusMetadataChanged = false;
 	auto statusItemsChanged = false;
 	for (const auto &e : events) {
+		if (e.account != 0 && int(e.account) != _private->account) {
+			// Another account, connected in the background.
+			if (e.kind == kEventIncoming && !e.ids.empty()) {
+				_backgroundIncoming.fire({ int(e.account), Q(e.chat), Q(e.ids[0]) });
+			} else if (e.kind == kEventChatsChanged || e.kind == kEventLink) {
+				_backgroundChanged.fire(int(e.account));
+			}
+			continue;
+		}
 		switch (e.kind) {
 		case kEventLink:
 			statusMetadataChanged = true;

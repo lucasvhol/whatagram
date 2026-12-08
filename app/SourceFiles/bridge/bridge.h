@@ -433,6 +433,20 @@ struct Incoming {
 	QString id;
 };
 
+// A new message in an account connected in the background.
+struct BackgroundIncoming {
+	int account = 0;
+	QString chat;
+	QString id;
+};
+
+// What a notification of a background account shows.
+struct BackgroundNotification {
+	QString title;
+	QString sender; // groups
+	QString preview;
+};
+
 struct OutgoingAck {
 	QString chat;
 	QString id;
@@ -479,6 +493,20 @@ public:
 	[[nodiscard]] rpl::producer<Presence> presence() const;
 	// New messages worth a notification (not muted, not a backlog).
 	[[nodiscard]] rpl::producer<Incoming> incoming() const;
+	// The other linked accounts, kept connected (after open()).
+	std::vector<int> openBackgroundAccounts(const QString &dataDir, const QString &deviceName, bool offline);
+	[[nodiscard]] rpl::producer<BackgroundIncoming> backgroundIncoming() const;
+	// A background account's unread chats changed (its id).
+	[[nodiscard]] rpl::producer<int> backgroundChanged() const;
+	// Unread chats, not muted, of a background account.
+	[[nodiscard]] int backgroundUnread(int account) const;
+	// Nothing to show (muted, locked, ours): std::nullopt.
+	[[nodiscard]] std::optional<BackgroundNotification> backgroundNotification(
+		int account,
+		const QString &chat,
+		const QString &id) const;
+	[[nodiscard]] int account() const;
+	void backgroundReply(int account, const QString &chat, const QString &text);
 	// Locally sent message acknowledged by the server (once per message).
 	[[nodiscard]] rpl::producer<OutgoingAck> outgoingAcks() const;
 	// A contact's or group's picture is now cached (jid).
@@ -832,6 +860,8 @@ private:
 	rpl::event_stream<Typing> _typing;
 	rpl::event_stream<Presence> _presence;
 	rpl::event_stream<Incoming> _incoming;
+	rpl::event_stream<BackgroundIncoming> _backgroundIncoming;
+	rpl::event_stream<int> _backgroundChanged;
 	rpl::event_stream<OutgoingAck> _outgoingAcks;
 	rpl::event_stream<bool> _sendActivity;
 	rpl::event_stream<> _statusesChanged;

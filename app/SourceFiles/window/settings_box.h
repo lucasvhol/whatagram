@@ -71,6 +71,7 @@ struct SettingsCallbacks {
 	std::function<void(bool)> setNativeNotifications;
 	std::function<bool()> hasTray;
 	std::function<void()> badgeChanged;
+	std::function<void(bool on)> allAccountsChanged;
 	std::function<void()> showBlocked;
 	std::function<void()> showPrivacy;
 	std::function<void()> showProfile;
@@ -109,6 +110,8 @@ enum class ArchivePlace {
 
 // tdesktop's notification options.
 [[nodiscard]] bool DesktopNotifications();
+// Other linked accounts stay connected and notify (Telegram's option).
+[[nodiscard]] bool NotifyAllAccounts();
 [[nodiscard]] bool NotifyPrivateChats();
 [[nodiscard]] bool NotifyGroups();
 [[nodiscard]] bool NotifyShowName();

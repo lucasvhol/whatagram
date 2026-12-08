@@ -247,12 +247,38 @@ QRect MainMenu::rowRect(int row) const {
 	if (row > int(_actions.size())) {
 		return footerRect(row - int(_actions.size()) - 1);
 	}
-	const auto top = st::mainMenuCoverHeight + st::mainMenuSkip + row * st::mainMenuRowHeight;
+	const auto top = rowsTop() + st::mainMenuSkip + row * st::mainMenuRowHeight - _scroll;
 	return QRect(left, top, panelWidth(), st::mainMenuRowHeight);
+}
+
+int MainMenu::rowsTop() const {
+	return st::mainMenuCoverHeight;
+}
+
+int MainMenu::rowsBottom() const {
+	return footerRect(-1).y() - st::mainMenuSkip;
+}
+
+int MainMenu::maxScroll() const {
+	const auto content = st::mainMenuSkip + (int(_actions.size()) + 1) * st::mainMenuRowHeight;
+	return std::max(content - (rowsBottom() - rowsTop()), 0);
+}
+
+void MainMenu::wheelEvent(QWheelEvent *e) {
+	const auto scroll = std::clamp(_scroll - e->angleDelta().y() / 2, 0, maxScroll());
+	if (_scroll != scroll) {
+		_scroll = scroll;
+		_hover = {};
+		update();
+	}
 }
 
 int MainMenu::rowAt(QPoint point) const {
 	for (auto row = -1; row <= int(_actions.size()) + 3; ++row) {
+		const auto list = (row >= 0 && row <= int(_actions.size()));
+		if (list && (point.y() < rowsTop() || point.y() >= rowsBottom())) {
+			continue;
+		}
 		if (rowRect(row).contains(point)) {
 			return row;
 		}
@@ -319,7 +345,9 @@ void MainMenu::paintCover(QPainter &p, int left) {
 }
 
 void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &padding) {
-	// Actions, then the night mode switch.
+	// Actions, then the night mode switch (clipped when scrolled).
+	p.save();
+	p.setClipRect(QRect(left, rowsTop(), w, rowsBottom() - rowsTop()));
 	for (auto row = 0; row <= int(_actions.size()); ++row) {
 		const auto r = rowRect(row);
 		if (const auto over = _hover.value(row); over > 0.) {
@@ -363,6 +391,7 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 			p.drawEllipse(QRectF(x, tr.center().y() - knob / 2., knob, knob));
 		}
 	}
+	p.restore();
 	// Shared version & attribution footer at the bottom.
 	const auto footerBounds = footerRect(-1);
 	const auto hoveredFooter = [&] {

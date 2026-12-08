@@ -466,6 +466,7 @@ bool Flag(const QString &key, bool fallback) {
 }
 
 bool DesktopNotifications() { return Flag(u"notifications/desktop"_q, true); }
+bool NotifyAllAccounts() { return Flag(u"notifications/all_accounts"_q, true); }
 bool NotifyPrivateChats() { return Flag(u"notifications/private"_q, true); }
 bool NotifyGroups() { return Flag(u"notifications/groups"_q, true); }
 bool NotifyShowName() { return Flag(u"notifications/show_name"_q, true); }
@@ -2137,6 +2138,17 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			SetBool(u"notifications/groups"_q, on);
 		});
 		raw->addDescription(u"Muted chats stay quiet either way; mute or unmute one from its menu."_q);
+		if (Core::Accounts().size() > 1) {
+			raw->addDivider();
+			raw->addHeader(u"Accounts"_q);
+			raw->addToggle(&st::menuIconAddAccount, u"Notifications from all accounts"_q, [] { return NotifyAllAccounts(); }, [=](bool on) {
+				SetBool(u"notifications/all_accounts"_q, on);
+				if (_callbacks.allAccountsChanged) {
+					_callbacks.allAccountsChanged(on);
+				}
+			});
+			raw->addDescription(u"Your other accounts stay connected, so their new messages notify you and show in the main menu. Turned off, from the next start they connect only when you switch to them."_q);
+		}
 		raw->addDivider();
 		raw->addHeader(u"Notifications"_q);
 		raw->addToggle(&st::menuIconNotifications, u"Desktop notifications"_q, [] { return DesktopNotifications(); }, [](bool on) {

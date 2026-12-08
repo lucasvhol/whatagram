@@ -76,6 +76,19 @@
 namespace Window {
 namespace {
 
+// A notification of another account: "account:N|jid".
+const auto kBackgroundChatPrefix = u"account:%1|"_q;
+
+[[nodiscard]] std::pair<int, QString> ParseBackgroundChat(const QString &chat) {
+	if (!chat.startsWith(u"account:"_q)) {
+		return { 0, QString() };
+	}
+	const auto bar = chat.indexOf(u'|');
+	const auto id = chat.mid(8, bar - 8).toInt();
+	return (bar > 8 && id > 0) ? std::pair{ id, chat.mid(bar + 1) } : std::pair{ 0, QString() };
+}
+
+
 // History sync can change the chat list many times a second; repaint at most
 // this often.
 constexpr auto kChatsRefreshDelay = 80;
@@ -405,10 +418,18 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		.value(u"notifications/native"_q, false).toBool();
 	_notifications = std::make_unique<Notifications>(Notifications::Callbacks{
 		.open = [=](const QString &chat) {
+			if (const auto [account, jid] = ParseBackgroundChat(chat); account) {
+				switchAccount(account, jid);
+				return;
+			}
 			showAndActivate();
 			openChat(chat);
 		},
 		.reply = [=](const QString &chat, const QString &text) {
+			if (const auto [account, jid] = ParseBackgroundChat(chat); account) {
+				_core->backgroundReply(account, jid, text);
+				return;
+			}
 			_core->sendText(chat, text);
 			_core->markRead(chat);
 		},
@@ -451,6 +472,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_dialogs->update();
 		_results->update();
 		_history->update();
+	}, lifetime());
+	_core->backgroundIncoming() | rpl::on_next([=](Bridge::BackgroundIncoming incoming) {
+		notifyBackground(incoming);
 	}, lifetime());
 	_core->incoming() | rpl::on_next([=](Bridge::Incoming incoming) {
 		_pendingNotify.push_back(incoming);
@@ -915,6 +939,11 @@ void MainWindow::showSettings() {
 		},
 		.hasTray = [=] { return _tray != nullptr; },
 		.badgeChanged = [=] { updateUnread(); },
+		.allAccountsChanged = [=](bool on) {
+			if (on) {
+				startBackgroundAccounts();
+			}
+		},
 		.showBlocked = [=] { showBlocked(); },
 		.showPrivacy = [=] { showPrivacy(); },
 		.showProfile = [=] { showProfile(); },
@@ -1919,8 +1948,10 @@ void MainWindow::showMainMenu() {
 			: !number.isEmpty()
 			? (u"+"_q + number)
 			: u"Account %1 (not logged in)"_q.arg(account.id);
+		const auto unread = _core->backgroundUnread(account.id);
+		const auto text = (unread > 0) ? u"%1 (%2)"_q.arg(label).arg(unread) : label;
 		if (MainMenuItemShown(u"accounts"_q)) {
-			accountRows.push_back({ label, &st::menuIconProfile, [=, id = account.id] { switchAccount(id); }, false, u"accounts"_q });
+			accountRows.push_back({ text, &st::menuIconProfile, [=, id = account.id] { switchAccount(id); }, false, u"accounts"_q });
 		}
 	}
 	if (Core::FreeAccountSlot() > 0 && MainMenuItemShown(u"add_account"_q)) {
@@ -1985,15 +2016,87 @@ void MainWindow::setupAccountBack() {
 	_accountBack->show();
 }
 
-void MainWindow::switchAccount(int id) {
+void MainWindow::switchAccount(int id, const QString &chat) {
 	// One account per run: restart into the other. A new account that
 	// never logged in is dropped when we leave it.
 	if (_core->myJid().isEmpty()) {
 		Core::DiscardAccount(Core::ActiveAccount());
 	}
 	Core::RememberActiveAccount(id);
+	{
+		auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+		if (chat.isEmpty()) {
+			settings.remove(u"accounts/open_chat"_q);
+		} else {
+			settings.setValue(u"accounts/open_chat"_q, chat);
+		}
+	}
 	_restartAfterQuit = true;
 	quit();
+}
+
+QString MainWindow::accountLabel(int id) const {
+	for (const auto &account : Core::Accounts()) {
+		if (account.id == id) {
+			const auto number = account.jid.section(u'@', 0, 0).section(u':', 0, 0);
+			return !account.name.isEmpty()
+				? account.name
+				: !number.isEmpty()
+				? (u"+"_q + number)
+				: u"Account %1"_q.arg(id);
+		}
+	}
+	return u"Account %1"_q.arg(id);
+}
+
+void MainWindow::startBackgroundAccounts() {
+	if (!NotifyAllAccounts()) {
+		return;
+	}
+	const auto device = u"Whatagram (%1)"_q.arg(QSysInfo::machineHostName());
+	_core->openBackgroundAccounts(Core::DataDir(), device, qEnvironmentVariableIsSet("TELEZAP_OFFLINE"));
+}
+
+void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
+	if (!NotifyAllAccounts() || !DesktopNotifications()) {
+		return;
+	}
+	const auto data = _core->backgroundNotification(incoming.account, incoming.chat, incoming.id);
+	if (!data) {
+		return;
+	}
+	const auto group = incoming.chat.endsWith(u"@g.us"_q);
+	if ((group && !NotifyGroups()) || (!group && !NotifyPrivateChats())) {
+		return;
+	}
+	Window::TriggerSoundEvent({
+		.event = Window::SoundEvent::MsgIncomingBackground,
+		.messageKind = Window::MessageAudioKind::Plain,
+		.isGroup = group,
+		.activeConversation = false,
+		.appFocused = isActiveWindow(),
+		.chatMuted = false,
+		.historySync = false,
+		.eventKey = u"msg:%1:"_q.arg(incoming.account) + incoming.chat + u':' + incoming.id,
+	});
+	// Which account it came to, as Telegram does with several.
+	const auto title = (NotifyShowName() ? data->title : u"Whatagram"_q)
+		+ u" → "_q + accountLabel(incoming.account);
+	auto text = data->preview;
+	if (!data->sender.isEmpty() && NotifyShowName()) {
+		text = data->sender + u": "_q + text;
+	}
+	if (!NotificationPreview()) {
+		text = u"New message"_q;
+	}
+	const auto key = kBackgroundChatPrefix.arg(incoming.account) + incoming.chat;
+	if (!_nativeNotifications || !_tray) {
+		_notifications->show({ .chat = key, .title = title, .text = text });
+	} else {
+		const auto account = incoming.account;
+		const auto chat = incoming.chat;
+		_tray->notify(title, text, [=] { switchAccount(account, chat); });
+	}
 }
 
 void MainWindow::addAccount() {
@@ -2477,6 +2580,15 @@ void MainWindow::debugNotify(const QString &path) {
 	QTimer::singleShot(800, this, [=] {
 		_notifications->grabNewest().save(path);
 		quit(); // through MainWindow::quit(): the tray refuses a bare quit
+	});
+}
+
+void MainWindow::debugBackgroundNotify(int account, const QString &chat, const QString &id, const QString &path) {
+	_nativeNotifications = false;
+	notifyBackground({ account, chat, id });
+	QTimer::singleShot(800, this, [=] {
+		_notifications->grabNewest().save(path);
+		quit();
 	});
 }
 
