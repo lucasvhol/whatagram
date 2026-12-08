@@ -658,6 +658,7 @@ mod tests {
             status,
             edited: false,
             forwarded: false,
+            forward: Default::default(),
             reply: None,
             reactions: Vec::new(),
             media: None,
