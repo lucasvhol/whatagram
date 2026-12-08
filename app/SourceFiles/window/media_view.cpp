@@ -12,6 +12,8 @@
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "window/feedback.h"
 #include "window/settings_box.h"
 #include "window/viewer_helpers.h"
@@ -1386,6 +1388,58 @@ void MediaView::copy() {
 		return;
 	}
 	Viewer::CopyImage(parentWidget(), _image);
+}
+
+void MediaView::contextMenuEvent(QContextMenuEvent *e) {
+	showContextMenu(e->globalPos());
+	e->accept();
+}
+
+void MediaView::showContextMenu(QPoint globalPosition) {
+	if (_closing) {
+		return;
+	}
+	wakeControls();
+	_contextMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto menu = _contextMenu.get();
+	const auto viewOnce = (_message.expiresAt > 0);
+	const auto photo = !isVideo();
+	const auto ready = !_loading && !_downloadFailed;
+	if (!viewOnce && ready) {
+		menu->addAction(u"Save As..."_q, [=] { save(); }, &st::menuIconDownload);
+	}
+	if (!viewOnce && photo && !_image.isNull()) {
+		menu->addAction(isSticker() ? u"Copy Sticker"_q : u"Copy Photo"_q, [=] { copy(); }, &st::menuIconCopy);
+	}
+	if (!viewOnce) {
+		menu->addAction(u"Forward"_q, [=] {
+			const auto id = _message.id;
+			close();
+			_forwardRequests.fire({ _chat, id });
+		}, &st::menuIconForward);
+	}
+	menu->addAction(u"Show in Chat"_q, [=] {
+		const auto id = _message.id;
+		close();
+		_showInChatRequests.fire({ _chat, id });
+	}, &st::menuIconShowInChat);
+	if (isSticker()) {
+		const auto favorite = _core->stickerIsFavorite(_chat, _message.id);
+		menu->addAction(
+			favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q,
+			[=] { toggleFavorite(); },
+			favorite ? &st::menuIconUnfave : &st::menuIconFave);
+	} else if (photo && !_image.isNull()) {
+		menu->addAction(u"Rotate"_q, [=] { rotate(); }, &st::menuIconRotate);
+	}
+	menu->addSeparator();
+	Ui::Menu::CreateAddActionCallback(menu)({
+		.text = u"Delete"_q,
+		.handler = [=] { deleteCurrent(); },
+		.icon = &st::menuIconDeleteAttention,
+		.isAttention = true,
+	});
+	menu->popup(globalPosition);
 }
 
 void MediaView::mousePressEvent(QMouseEvent *e) {

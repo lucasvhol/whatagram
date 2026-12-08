@@ -51,6 +51,8 @@ public:
 		uint32_t categoryMask = 0);
 	~MediaView();
 	[[nodiscard]] int feedbackBottomInset() const;
+	// Right click (tdesktop): the bottom bar's actions in one menu.
+	void showContextMenu(QPoint globalPosition);
 
 	// Forward was clicked: (chat, message id). The viewer closes.
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
@@ -63,6 +65,7 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
+	void contextMenuEvent(QContextMenuEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void mouseDoubleClickEvent(QMouseEvent *e) override;
@@ -204,6 +207,7 @@ private:
 	bool _adjustingVolume = false;
 	bool _overSeek = false;
 	base::unique_qptr<Ui::PopupMenu> _speedMenu;
+	base::unique_qptr<Ui::PopupMenu> _contextMenu;
 	QTimer _controlsHideTimer;
 	bool _controlsVisible = true;
 	Ui::Animations::Simple _controlsAnimation;

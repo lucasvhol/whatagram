@@ -671,6 +671,7 @@ mediaViewCopy: IconButton(mediaViewClose) {
 	icon: icon {{ "menu/copy", mediaViewFg }};
 	iconOver: icon {{ "menu/copy", mediaViewFg }};
 }
+menuIconRotate: icon {{ "mediaview/rotate", menuIconFg }};
 mediaViewRotate: IconButton(mediaViewClose) {
 	icon: icon {{ "mediaview/rotate", mediaViewFg }};
 	iconOver: icon {{ "mediaview/rotate", mediaViewFg }};

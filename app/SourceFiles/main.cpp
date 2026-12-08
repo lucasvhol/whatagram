@@ -9,6 +9,8 @@
 #include "bridge/bridge.h"
 #include "ui/widgets/rp_window.h"
 #include "window/main_window.h"
+#include "window/media_view.h"
+#include "ui/widgets/popup_menu.h"
 #include "ui/main_queue_processor.h"
 #include "ui/emoji_config.h"
 #include "ui/system_emoji.h"
@@ -383,6 +385,16 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--view-media"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(1000, &window, [&window, id = args[i + 1]] { window.debugViewMedia(id); });
 	}
+	// --viewer-menu: right-clicks the viewer that --view-media opened.
+	if (args.contains(u"--viewer-menu"_q)) {
+		QTimer::singleShot(2500, &window, [&window] {
+			for (const auto child : window.children()) {
+				if (const auto view = dynamic_cast<Window::MediaView*>(child)) {
+					view->showContextMenu(view->mapToGlobal(view->rect().center()));
+				}
+			}
+		});
+	}
 	if (const auto i = args.indexOf(u"--send-files"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(1000, &window, [&window, paths = args[i + 1].split(u';')] {
 			window.debugSendFiles(paths);
@@ -554,7 +566,22 @@ int main(int argc, char *argv[]) {
 		const auto delay = (i + 2 < args.size()) ? args[i + 2].toInt() : 4000;
 		QTimer::singleShot(delay, &window, [&window, path] {
 			// The window only: a screen grab could capture other apps.
-			window.shell()->grab().save(path);
+			// Our own popups (menus) are windows of their own: drawn over it.
+			const auto shell = window.shell();
+			auto image = shell->grab().toImage();
+			{
+				auto p = QPainter(&image);
+				const auto origin = shell->mapToGlobal(QPoint());
+				const auto ratio = image.devicePixelRatio();
+				for (const auto top : QApplication::topLevelWidgets()) {
+					if (top != shell && top->isVisible() && dynamic_cast<Ui::PopupMenu*>(top)) {
+						const auto shot = top->grab();
+						p.drawPixmap(QRectF(QPointF(top->mapToGlobal(QPoint()) - origin), QSizeF(shot.size()) / shot.devicePixelRatio()), shot, QRectF(shot.rect()));
+					}
+				}
+				Q_UNUSED(ratio);
+			}
+			image.save(path);
 			window.quit();
 		});
 	}
