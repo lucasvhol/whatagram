@@ -56,6 +56,8 @@ private:
 	[[nodiscard]] std::vector<ButtonGeometry> buttons() const;
 	[[nodiscard]] Button buttonAt(QPoint point) const;
 	[[nodiscard]] QString statusText() const;
+	// A group call: who started it, or who is in it.
+	[[nodiscard]] QString groupText() const;
 	[[nodiscard]] bool ringing() const;
 	void refreshBackdrop();
 	void paintButton(QPainter &p, const ButtonGeometry &button);

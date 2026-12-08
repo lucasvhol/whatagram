@@ -1593,6 +1593,19 @@ void MainWindow::startCall(const QString &chat, bool video) {
 		_callPanel->activateWindow();
 		return;
 	}
+	if (chat.endsWith(u"@g.us"_q)) {
+		// As WhatsApp: ringing a whole group is confirmed first.
+		const auto info = _core->chat(chat);
+		const auto title = info ? info->title : u"this group"_q;
+		Ui::CreateChild<ConfirmBox>(
+			this,
+			u"Start group call?"_q,
+			u"Everyone in %1 will be called."_q.arg(title),
+			u"Call"_q,
+			[=] { _core->startCall(chat, false); },
+			false);
+		return;
+	}
 	_core->startCall(chat, video);
 }
 
@@ -2131,6 +2144,23 @@ void MainWindow::showCall(const Bridge::CallState &state) {
 }
 
 void MainWindow::debugCall(const QString &state) {
+	if (state.startsWith(u"group-"_q)) {
+		showCall({
+			.id = u"DEMO"_q,
+			.peer = u"120363000000000001@g.us"_q,
+			.state = state.mid(6),
+			.since = QDateTime::currentSecsSinceEpoch() - 83,
+			.caller = u"15550000001@s.whatsapp.net"_q,
+			.participants = (state == u"group-active"_q)
+				? QStringList{
+					u"15550000001@s.whatsapp.net"_q,
+					u"15550000002@s.whatsapp.net"_q,
+					u"15550000003@s.whatsapp.net"_q,
+				}
+				: QStringList(),
+		});
+		return;
+	}
 	const auto video = (state == u"video"_q);
 	showCall({
 		.id = u"DEMO"_q,

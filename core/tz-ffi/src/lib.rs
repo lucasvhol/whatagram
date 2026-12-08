@@ -933,16 +933,18 @@ impl account::EventSink for Shared {
                 ev.payload = error.unwrap_or_default();
                 ev
             }
-            A::Call { id, peer, state, video, muted, since, reason, media } => {
+            A::Call { id, peer, state, video, muted, since, reason, media, caller, participants } => {
                 // chat: peer; text: state; payload: reason; ids: [call id,
                 // video bits: 1 our camera, 2 peer's video, 4 peer asks
-                // for video]; flag: video; value: since, negative when muted.
+                // for video, caller, group call participants...]; flag:
+                // video; value: since, negative when muted.
                 let mut ev = event(kind::CALL, account);
                 ev.chat = peer;
                 ev.text = state;
                 ev.payload = reason;
                 let bits = u8::from(media.camera) | (u8::from(media.peer) << 1) | (u8::from(media.requested) << 2);
-                ev.ids = vec![id, bits.to_string()];
+                ev.ids = vec![id, bits.to_string(), caller];
+                ev.ids.extend(participants);
                 ev.flag = video;
                 ev.value = if muted { -since - 1 } else { since };
                 ev

@@ -256,7 +256,9 @@ pub enum Event {
     /// The call changed: `state` is incoming, calling, ringing, connecting,
     /// active, ended or missed; `since` (unix seconds) when it became active;
     /// `reason` says why it ended.
-    Call { id: String, peer: String, state: String, video: bool, muted: bool, since: i64, reason: String, media: CallVideo },
+    /// `peer`: the person, or the group of a group call. `caller`: who
+    /// started a group call. `participants`: the others in a group call.
+    Call { id: String, peer: String, state: String, video: bool, muted: bool, since: i64, reason: String, media: CallVideo, caller: String, participants: Vec<String> },
     /// A picture of the peer's video waits (`Account::video().take_remote()`).
     CallVideoFrame,
     /// A chat's scheduled messages changed.
@@ -597,6 +599,8 @@ enum Input {
     CallFailed(String),
     /// The call's phase moved on (Debug name of the engine's phase).
     CallPhase { id: String, phase: String },
+    /// A group call's connected participants changed.
+    CallRoster { id: String, participants: Vec<String> },
     /// Time to send scheduled messages that came due.
     ScheduledTick,
     /// The peer's video changed (`token`: they ask us to switch to video).
@@ -723,6 +727,12 @@ struct ActiveCall {
     video_token: Option<whatsapp_rust::voip::VideoUpgradeToken>,
     /// Our video was on at some point (a re-add then is a resume).
     video_ever: bool,
+    /// A group call: `peer` is the group (or, ad hoc, the caller).
+    group: bool,
+    /// Who started it (for a group call; else the peer).
+    caller: String,
+    /// The others connected to a group call.
+    participants: Vec<String>,
 }
 
 /// Video in a call, as the UI shows it.
@@ -2514,6 +2524,20 @@ impl Worker {
                     self.end_call_state("failed", &reason);
                 }
                 Input::CallPhase { id, phase } => self.call_phase(&id, &phase),
+                Input::CallRoster { id, participants } => {
+                    let me = self.me();
+                    let mut people: Vec<String> = Vec::new();
+                    for jid in participants {
+                        let jid = jid.parse::<Jid>().map(|j| self.canonical(&j)).unwrap_or(jid);
+                        if jid != me && !people.contains(&jid) {
+                            people.push(jid);
+                        }
+                    }
+                    if let Some(call) = self.call.as_mut().filter(|c| c.id == id && c.participants != people) {
+                        call.participants = people;
+                        self.emit_call();
+                    }
+                }
                 Input::ScheduledTick => {
                     self.check_pending_sends();
                     self.sync_groups();
@@ -3452,6 +3476,8 @@ impl Worker {
                 since: call.since,
                 reason: String::new(),
                 media: call.media,
+                caller: call.caller.clone(),
+                participants: call.participants.clone(),
             });
         }
     }
@@ -3462,7 +3488,8 @@ impl Worker {
             let secs = if call.since > 0 { (now_secs() - call.since).max(1) } else { 0 };
             let id = if call.id.is_empty() { format!("{}", call.created) } else { call.id.clone() };
             let missed = !call.outgoing && secs == 0;
-            self.record_call(&call.peer, &id, call.outgoing, call.video, call.created, secs, missed && !call.declined, call.declined);
+            let sender = if call.group { call.caller.clone() } else { call.peer.clone() };
+            self.record_call(&call.peer, &sender, &id, call.outgoing, call.video, call.created, secs, missed && !call.declined, call.declined);
             self.emit(Event::Call {
                 id: call.id,
                 peer: call.peer,
@@ -3472,6 +3499,8 @@ impl Worker {
                 since: call.since,
                 reason: reason.into(),
                 media: CallVideo::default(),
+                caller: call.caller,
+                participants: Vec::new(),
             });
         }
     }
@@ -3480,20 +3509,22 @@ impl Worker {
         use whatsapp_rust::types::call::CallAction as C;
         match &call.action {
             C::Offer { call_id, call_creator, caller_pn, is_video, group_jid, .. } => {
-                if group_jid.is_some() {
-                    log::info!("group call offer ignored (not supported yet)");
-                    return;
-                }
                 if self.call.is_some() {
                     // Busy: let our other devices take it.
                     log::info!("call offer while in a call: not ringing here");
                     return;
                 }
-                let peer = self.canonical(caller_pn.as_ref().unwrap_or(call_creator));
+                let caller = self.canonical(caller_pn.as_ref().unwrap_or(call_creator));
+                let group = group_jid.is_some() || call.group.is_some();
+                let peer = group_jid.as_ref().map(|g| g.to_non_ad().to_string()).unwrap_or_else(|| caller.clone());
                 self.call = Some(ActiveCall {
                     id: call_id.clone(),
                     peer,
-                    video: *is_video,
+                    group,
+                    caller,
+                    participants: Vec::new(),
+                    // Group calls are voice here (one remote picture only).
+                    video: *is_video && !group,
                     state: "incoming",
                     muted: false,
                     since: 0,
@@ -3515,6 +3546,10 @@ impl Worker {
                     return;
                 }
                 let rejected = matches!(call.action, C::Reject { .. });
+                // In a group call one person declining ends nothing.
+                if rejected && current.group {
+                    return;
+                }
                 // A device of the callee that is busy or cannot decrypt is
                 // not the callee declining: the others keep ringing.
                 if rejected && reason.as_deref().is_some_and(|r| r == "busy" || r == "enc") {
@@ -3553,9 +3588,14 @@ impl Worker {
             return;
         };
         let Ok(jid) = peer.parse::<Jid>() else { return };
+        let group = jid.server == Server::Group;
+        let video = video && !group;
         self.call = Some(ActiveCall {
             id: String::new(),
+            caller: self.me(),
             peer,
+            group,
+            participants: Vec::new(),
             video,
             state: "calling",
             muted: false,
@@ -3578,6 +3618,17 @@ impl Worker {
             let result = async {
                 let (mic, speaker) = crate::calls::spawn_audio(&runtime)?;
                 let voip = client.voip();
+                if group {
+                    // Rings everyone in the group (but us).
+                    return voip.group_call_by_id(&jid).audio(mic, speaker).start().await.map_err(|e| {
+                        let text = e.to_string();
+                        if text.contains("remote users") {
+                            anyhow!("Group calls can have up to 32 people, including you.")
+                        } else {
+                            anyhow!("{text}")
+                        }
+                    });
+                }
                 let mut builder = voip.call(&jid).audio(mic, speaker);
                 if let Some((source, sink)) = endpoints {
                     builder = builder.video(source, sink);
@@ -3691,11 +3742,28 @@ impl Worker {
         let id = call.id.clone();
         self.runtime.spawn(async move {
             let mut last = String::new();
+            let mut roster: Vec<String> = Vec::new();
             loop {
                 let phase = handle.phase().map(|p| format!("{p:?}")).unwrap_or_default();
                 if phase != last && !phase.is_empty() {
                     let _ = tx.send(Input::CallPhase { id: id.clone(), phase: phase.clone() });
                     last = phase;
+                }
+                if let Some(state) = handle.group_state() {
+                    let now: Vec<String> = state
+                        .snapshot()
+                        .map(|s| {
+                            s.participants
+                                .iter()
+                                .filter(|p| p.state.as_deref() == Some("connected"))
+                                .map(|p| p.jid.to_non_ad().to_string())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if now != roster {
+                        roster = now.clone();
+                        let _ = tx.send(Input::CallRoster { id: id.clone(), participants: now });
+                    }
                 }
                 tokio::select! {
                     _ = handle.wait_ended() => break,
@@ -3727,7 +3795,8 @@ impl Worker {
         self.record_call_titled(&peer, &call_id, outgoing, ts, secs, &outcome.label(outgoing, video), missed, true);
     }
 
-    fn record_call(&mut self, peer: &str, call_id: &str, outgoing: bool, video: bool, ts: i64, secs: i64, missed: bool, declined: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn record_call(&mut self, peer: &str, caller: &str, call_id: &str, outgoing: bool, video: bool, ts: i64, secs: i64, missed: bool, declined: bool) {
         let what = if video { "video call" } else { "voice call" };
         let title = if missed {
             format!("Missed {what}")
@@ -3738,7 +3807,49 @@ impl Worker {
         } else {
             format!("Incoming {what}")
         };
-        self.record_call_titled(peer, call_id, outgoing, ts, secs, &title, missed, false);
+        if peer.ends_with("@g.us") {
+            self.record_group_call(peer, caller, call_id, outgoing, ts, secs, &title, missed);
+        } else {
+            self.record_call_titled(peer, call_id, outgoing, ts, secs, &title, missed, false);
+        }
+    }
+
+    /// A group call in its group, from whoever started it.
+    #[allow(clippy::too_many_arguments)]
+    fn record_group_call(&mut self, group: &str, caller: &str, call_id: &str, outgoing: bool, ts: i64, secs: i64, title: &str, missed: bool) {
+        if call_id.is_empty() {
+            return;
+        }
+        let title = title.replacen(" voice call", " group voice call", 1).replacen(" video call", " group video call", 1);
+        let text = format!("{title}\t{secs}");
+        let id = format!("CALL-{call_id}");
+        let sender = if outgoing { self.me() } else { caller.to_owned() };
+        let result = self.store.batch(|b| {
+            b.ensure_chat(group, chat_kind::GROUP)?;
+            let (_, inserted) = b.upsert_message(&NewMessage {
+                chat: group,
+                id: &id,
+                sender: &sender,
+                from_me: outgoing,
+                ts,
+                kind: crate::content::kind::CALL,
+                text: Some(&text),
+                status: if outgoing { status::READ } else { status::NONE },
+                raw: None,
+                ..Default::default()
+            })?;
+            if inserted && missed {
+                b.add_unread(group, 1)?;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.emit(Event::MessagesChanged { chat: group.to_owned(), ids: vec![id] });
+                self.emit(Event::ChatsChanged);
+            }
+            Err(e) => log::warn!("recording the group call failed: {e:#}"),
+        }
     }
 
     /// One call row per call id. `reconcile`: an outcome learned later
@@ -5576,9 +5687,10 @@ impl Worker {
                 let peer = self.canonical(&missed.from);
                 log::info!("missed call (delivered while offline)");
                 let ts = missed.timestamp.as_secs() as i64;
-                self.record_call(&peer, &missed.call_id, false, false, ts, 0, true, false);
+                self.record_call(&peer, &peer, &missed.call_id, false, false, ts, 0, true, false);
                 self.emit(Event::Call {
                     id: missed.call_id.clone(),
+                    caller: peer.clone(),
                     peer,
                     state: "missed".into(),
                     video: false,
@@ -5586,6 +5698,7 @@ impl Worker {
                     since: 0,
                     reason: String::new(),
                     media: CallVideo::default(),
+                    participants: Vec::new(),
                 });
             }
             E::GroupUpdate(u) => {

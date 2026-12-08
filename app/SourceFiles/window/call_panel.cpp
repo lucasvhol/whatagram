@@ -359,7 +359,9 @@ QString CallPanel::statusText() const {
 	const auto &s = _state.state;
 	const auto kind = _state.video ? u"video"_q : u"voice"_q;
 	if (s == u"incoming"_q) {
-		return u"Incoming %1 call"_q.arg(kind);
+		return _state.group()
+			? u"Incoming group call"_q
+			: u"Incoming %1 call"_q.arg(kind);
 	} else if (s == u"calling"_q) {
 		return u"Calling…"_q;
 	} else if (s == u"ringing"_q) {
@@ -385,6 +387,34 @@ QString CallPanel::statusText() const {
 		: (u"Call ended · "_q + _state.reason);
 }
 
+QString CallPanel::groupText() const {
+	if (!_state.group()) {
+		return QString();
+	}
+	const auto name = [&](const QString &jid) {
+		const auto title = _core->chatTitle(jid);
+		return title.isEmpty() ? Ui::Telezap::FallbackTitle(jid) : title;
+	};
+	const auto &s = _state.state;
+	if (s == u"incoming"_q) {
+		return _state.caller.isEmpty() ? QString() : (u"From "_q + name(_state.caller));
+	} else if (s != u"active"_q && s != u"reconnecting"_q) {
+		return QString();
+	}
+	const auto &people = _state.participants;
+	if (people.isEmpty()) {
+		return u"Waiting for others to join…"_q;
+	} else if (people.size() == 1) {
+		return name(people[0]);
+	} else if (people.size() == 2) {
+		return u"%1 and %2"_q.arg(name(people[0]), name(people[1]));
+	}
+	const auto more = int(people.size()) - 2;
+	return (more == 1)
+		? u"%1, %2 and %3"_q.arg(name(people[0]), name(people[1]), name(people[2]))
+		: u"%1, %2 and %3 others"_q.arg(name(people[0]), name(people[1])).arg(more);
+}
+
 std::vector<CallPanel::ButtonGeometry> CallPanel::buttons() const {
 	auto result = std::vector<ButtonGeometry>();
 	result.push_back({ Button::Minimize, QRect(width() - 44, 8, 36, 36) });
@@ -398,6 +428,9 @@ std::vector<CallPanel::ButtonGeometry> CallPanel::buttons() const {
 	if (s == u"incoming"_q) {
 		result.push_back({ Button::Decline, at(0.27) });
 		result.push_back({ Button::Accept, at(0.73) });
+	} else if (_state.group()) {
+		result.push_back({ Button::Mute, at(0.3) });
+		result.push_back({ Button::End, at(0.7) });
 	} else {
 		result.push_back({ Button::Camera, at(0.2) });
 		result.push_back({ Button::Mute, at(0.5) });
@@ -485,11 +518,20 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 			QRect(16, nameTop + st::callNameFont->height + 6, width() - 32, st::callStatusFont->height),
 			Qt::AlignHCenter | Qt::AlignTop,
 			statusText());
+		auto extra = nameTop + st::callNameFont->height + 30;
+		if (const auto group = groupText(); !group.isEmpty()) {
+			p.setPen(QColor(255, 255, 255, 170));
+			p.drawText(
+				QRect(16, extra, width() - 32, st::callStatusFont->height),
+				Qt::AlignHCenter | Qt::AlignTop,
+				st::callStatusFont->elided(group, width() - 32));
+			extra += 24;
+		}
 		if (_state.muted && _state.state == u"active"_q) {
 			p.setFont(st::callStatusFont);
 			p.setPen(QColor(255, 255, 255, 150));
 			p.drawText(
-				QRect(16, nameTop + st::callNameFont->height + 30, width() - 32, st::callStatusFont->height),
+				QRect(16, extra, width() - 32, st::callStatusFont->height),
 				Qt::AlignHCenter | Qt::AlignTop,
 				u"Your microphone is off"_q);
 		}

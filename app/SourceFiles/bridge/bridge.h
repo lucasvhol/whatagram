@@ -402,6 +402,11 @@ struct CallState {
 	bool camera = false; // our camera is sent
 	bool peerVideo = false; // the peer sends video
 	bool videoRequested = false; // the peer asks to switch to video
+	QString caller; // who started it (a group call)
+	QStringList participants; // the others in a group call
+	[[nodiscard]] bool group() const {
+		return peer.endsWith(u"@g.us"_q);
+	}
 };
 
 struct InviteLink {

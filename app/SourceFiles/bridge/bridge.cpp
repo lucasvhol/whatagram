@@ -389,6 +389,10 @@ void Core::drain() {
 		case kEventCall: {
 			const auto muted = (e.value < 0);
 			const auto bits = (e.ids.size() > 1) ? Q(e.ids[1]).toInt() : 0;
+			auto participants = QStringList();
+			for (auto i = size_t(3); i < e.ids.size(); ++i) {
+				participants.push_back(Q(e.ids[i]));
+			}
 			_calls.fire({
 				.id = e.ids.empty() ? QString() : Q(e.ids[0]),
 				.peer = Q(e.chat),
@@ -400,6 +404,8 @@ void Core::drain() {
 				.camera = (bits & 1) != 0,
 				.peerVideo = (bits & 2) != 0,
 				.videoRequested = (bits & 4) != 0,
+				.caller = (e.ids.size() > 2) ? Q(e.ids[2]) : QString(),
+				.participants = std::move(participants),
 			});
 		} break;
 		case kEventProfile: {
