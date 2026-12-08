@@ -4,6 +4,8 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QRegularExpression>
 
 #include <cstdio>
 #include <memory>
@@ -88,8 +90,17 @@ void BaseIntegration::logMessage(const QString &message) {
 	// lib_base/lib_ui messages, including assertion failures right before
 	// the crash they cause. qInfo() reaches only an attached debugger in a
 	// GUI app, so write them to stderr and <data>/logs/app.log.
+	// Mask phone numbers and JID user parts (as the core log does), keeping
+	// the last two digits and any ":device" suffix.
+	static const auto ids = QRegularExpression(
+		u"(?<![\\w])(\\+?)\\d[\\d\\-]{4,}(\\d\\d)((?::\\d+)?@)"_q);
+	static const auto phones = QRegularExpression(
+		u"(?<![\\w])\\+\\d[\\d\\-]{4,}(\\d\\d)(?![\\d@])"_q);
+	auto redacted = message;
+	redacted.replace(ids, u"\\1…\\2\\3"_q);
+	redacted.replace(phones, u"+…\\1"_q);
 	const auto line = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)
-		+ u' ' + message + u'\n';
+		+ u' ' + redacted + u'\n';
 	const auto utf8 = line.toUtf8();
 	// Called from any thread (Qt Multimedia warns from its decoder threads).
 	static QMutex mutex;
@@ -100,7 +111,11 @@ void BaseIntegration::logMessage(const QString &message) {
 		const auto dir = DataDir() + u"/logs"_q;
 		QDir().mkpath(dir);
 		auto result = std::make_unique<QFile>(dir + u"/app.log"_q);
-		if (result->size() > 4 * 1024 * 1024) {
+		// Rotate by size, and drop a log not written for a week.
+		const auto modified = QFileInfo(*result).lastModified();
+		if (result->size() > 4 * 1024 * 1024
+			|| (modified.isValid()
+				&& modified.daysTo(QDateTime::currentDateTime()) > 7)) {
 			static_cast<void>(result->remove());
 		}
 		static_cast<void>(result->open(QIODevice::WriteOnly | QIODevice::Append));

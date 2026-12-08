@@ -1168,9 +1168,53 @@ fn now_secs() -> i64 {
 }
 
 /// Core log: `<data>/logs/core.log`, the previous run's kept once it grows
-/// past `LOG_ROTATE_BYTES`. Same filter as tz-cli (overridable with
-/// `RUST_LOG`). The core logs counts, states and errors, never message text.
+/// past `LOG_ROTATE_BYTES` or gets older than `LOG_MAX_AGE`. Same filter as
+/// tz-cli (overridable with `RUST_LOG`). The core logs counts, states and
+/// errors, never message text; phone numbers and ids in JIDs that the SDK
+/// prints are masked by `redact_ids` before they reach the file.
 const LOG_ROTATE_BYTES: u64 = 4 * 1024 * 1024;
+const LOG_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 86400);
+
+/// Masks the user part of JIDs (`5511987654321@s.whatsapp.net`,
+/// `123…@lid`, `1203…@g.us`, with an optional `:device`) and `+digits` phone
+/// numbers, keeping the last two digits so lines can still be told apart.
+fn redact_ids(text: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let is_id = |b: u8| b.is_ascii_digit() || b == b':' || b == b'-';
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        // A run of digits (and ':'/'-') that ends in '@' or follows '+'.
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            let start = i;
+            let mut end = i;
+            while end < bytes.len() && is_id(bytes[end]) {
+                end += 1;
+            }
+            let digits = bytes[start..end].iter().filter(|b| b.is_ascii_digit()).count();
+            let jid = end < bytes.len() && bytes[end] == b'@';
+            let phone = start > 0 && bytes[start - 1] == b'+';
+            if digits >= 6 && (jid || phone) {
+                // Keep a device suffix (":12") visible, mask the number.
+                let number_end = bytes[start..end].iter().position(|&b| b == b':').map_or(end, |p| start + p);
+                let keep = number_end.saturating_sub(2).max(start);
+                out.push_str(&text[copied..start]);
+                out.push('…');
+                out.push_str(&text[keep..end]);
+                copied = end;
+            }
+            i = end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    if copied == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    std::borrow::Cow::Owned(out)
+}
 
 fn init_logging(data_dir: &std::path::Path) {
     static INIT: OnceLock<()> = OnceLock::new();
@@ -1179,14 +1223,39 @@ fn init_logging(data_dir: &std::path::Path) {
         let path = dir.join("core.log");
         let result = (|| -> std::io::Result<std::fs::File> {
             std::fs::create_dir_all(&dir)?;
-            if std::fs::metadata(&path).map(|m| m.len() > LOG_ROTATE_BYTES).unwrap_or(false) {
-                std::fs::rename(&path, dir.join("core.old.log"))?;
+            let old = dir.join("core.old.log");
+            let age = |p: &std::path::Path| {
+                std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+            };
+            if age(&old).is_some_and(|a| a > LOG_MAX_AGE) {
+                let _ = std::fs::remove_file(&old);
+            }
+            let too_big = std::fs::metadata(&path).map(|m| m.len() > LOG_ROTATE_BYTES).unwrap_or(false);
+            if too_big {
+                std::fs::rename(&path, &old)?;
+            } else if age(&path).is_some_and(|a| a > LOG_MAX_AGE) {
+                std::fs::remove_file(&path)?;
             }
             std::fs::OpenOptions::new().create(true).append(true).open(&path)
         })();
         match result {
             Ok(file) => {
+                use std::io::Write as _;
                 let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,tz_core=info,tz_ffi=info"))
+                    .format(|buf, record| {
+                        let message = record.args().to_string();
+                        writeln!(
+                            buf,
+                            "[{} {:<5} {}] {}",
+                            buf.timestamp(),
+                            record.level(),
+                            record.target(),
+                            redact_ids(&message)
+                        )
+                    })
                     .target(env_logger::Target::Pipe(Box::new(file)))
                     .try_init();
                 // The app's version (set by CMake), so logs match a release.
@@ -2326,6 +2395,17 @@ impl Drop for Core {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn log_lines_mask_phone_numbers_and_ids() {
+        assert_eq!(redact_ids("to 5511987654321@s.whatsapp.net ok"), "to …21@s.whatsapp.net ok");
+        assert_eq!(redact_ids("5511987654321:12@s.whatsapp.net"), "…21:12@s.whatsapp.net");
+        assert_eq!(redact_ids("lid 123456789012345@lid, group 120363041234567890@g.us"), "lid …45@lid, group …90@g.us");
+        assert_eq!(redact_ids("call +5511987654321 now"), "call +…21 now");
+        // Counts, sizes, short ids and hex message ids stay readable.
+        assert_eq!(redact_ids("36923 messages, 4194304 bytes, 3EB0123456789A, 1234@x"), "36923 messages, 4194304 bytes, 3EB0123456789A, 1234@x");
+        assert_eq!(redact_ids("status@broadcast"), "status@broadcast");
+    }
 
     extern "C" fn count_wake(ctx: *mut c_void) {
         let count = unsafe { &*(ctx as *const AtomicUsize) };
