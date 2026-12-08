@@ -172,9 +172,19 @@ impl Soak {
     }
 }
 
+/// Same resolution as the app (`DataDir()` in application.cpp):
+/// WHATAGRAM_DATA_DIR, then legacy TELEZAP_DATA_DIR, then
+/// %LOCALAPPDATA%/Whatagram (or legacy %LOCALAPPDATA%/Telezap if only it exists).
 fn default_data_dir() -> PathBuf {
+    for var in ["WHATAGRAM_DATA_DIR", "TELEZAP_DATA_DIR"] {
+        if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            return PathBuf::from(v);
+        }
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
-    base.join("Telezap")
+    let current = base.join("Whatagram");
+    let legacy = base.join("Telezap");
+    if !current.exists() && legacy.exists() { legacy } else { current }
 }
 
 fn parse_args() -> Result<Opts> {
