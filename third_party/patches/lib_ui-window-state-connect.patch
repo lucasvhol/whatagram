@@ -1,0 +1,35 @@
+diff --git a/ui/platform/win/ui_window_win.cpp b/ui/platform/win/ui_window_win.cpp
+index 6480227..0106b84 100644
+--- a/ui/platform/win/ui_window_win.cpp
++++ b/ui/platform/win/ui_window_win.cpp
+@@ -24,6 +24,7 @@
+ #include "styles/style_widgets.h"
+ 
+ #include <QtCore/QPoint>
++#include <QtCore/QPointer>
+ #include <QtGui/QScreen>
+ #include <QtGui/QWindow>
+ #include <QtWidgets/QStyleFactory>
+@@ -577,10 +578,18 @@ void WindowHelper::init() {
+ 			queueSizeConstraintsUpdate();
+ 		}
+ 	};
+-	Ui::Connect(
+-		window()->windowHandle(),
+-		&QWindow::windowStateChanged,
+-		handleStateChanged);
++	// RpWindow's constructor runs this before the native window exists, so
++	// windowHandle() is still null here: connect once it is created (and
++	// again if Qt recreates it).
++	const auto connectedTo = std::make_shared<QPointer<QWindow>>();
++	window()->winIdValue() | rpl::on_next([=](WId winId) {
++		const auto handle = window()->windowHandle();
++		if (!winId || !handle || connectedTo->data() == handle) {
++			return;
++		}
++		*connectedTo = handle;
++		Ui::Connect(handle, &QWindow::windowStateChanged, handleStateChanged);
++	}, window()->lifetime());
+ 
+ 	ActivateDirectManipulation(window());
+ 

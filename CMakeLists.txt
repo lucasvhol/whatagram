@@ -75,23 +75,48 @@ foreach (tool codegen_emoji codegen_lang codegen_style)
 endforeach()
 add_subdirectory(third_party/lib_ui)
 
-# Build the composer line-height fix against the pinned lib_ui revision
-# without modifying the submodule checkout.
+# Build fixes against the pinned lib_ui revision without modifying the
+# submodule checkout: each patched file is copied to the build tree, patched
+# there, and compiled in place of the original.
 find_package(Git REQUIRED)
-set(_lib_ui_input_field "${submodules_loc}/lib_ui/ui/widgets/fields/input_field.cpp")
-set(_input_field_patch "${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/lib_ui-input-field-line-height.patch")
 set(_patched_lib_ui "${CMAKE_CURRENT_BINARY_DIR}/patched_lib_ui")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_input_field_patch}")
-configure_file("${_lib_ui_input_field}" "${_patched_lib_ui}/input_field.cpp" COPYONLY)
-execute_process(
-    COMMAND "${GIT_EXECUTABLE}" apply --no-index -p4 "${_input_field_patch}"
-    WORKING_DIRECTORY "${_patched_lib_ui}"
-    COMMAND_ERROR_IS_FATAL ANY
-)
-get_target_property(_lib_ui_sources lib_ui SOURCES)
-list(REMOVE_ITEM _lib_ui_sources "${_lib_ui_input_field}")
-set_property(TARGET lib_ui PROPERTY SOURCES "${_lib_ui_sources}")
-target_sources(lib_ui PRIVATE "${_patched_lib_ui}/input_field.cpp")
+function(telezap_patch_lib_ui relative_path patch_name)
+    set(_original "${submodules_loc}/lib_ui/${relative_path}")
+    set(_patch "${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/${patch_name}")
+    get_filename_component(_name "${relative_path}" NAME)
+    # The patch names the file as a/<relative_path>: strip a/ and its folders.
+    string(REGEX MATCHALL "/" _slashes "${relative_path}")
+    list(LENGTH _slashes _depth)
+    math(EXPR _strip "${_depth} + 1")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_patch}")
+    configure_file("${_original}" "${_patched_lib_ui}/${_name}" COPYONLY)
+    # The build folder may sit inside this repository's work tree, where
+    # git apply treats the bare file name as outside the current folder,
+    # prints "Skipped patch" and still succeeds: stop it from finding the
+    # repository, and check the result.
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
+            "${GIT_EXECUTABLE}" apply --no-index -v -p${_strip} "${_patch}"
+        WORKING_DIRECTORY "${_patched_lib_ui}"
+        OUTPUT_VARIABLE _apply_output
+        ERROR_VARIABLE _apply_output
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    if (NOT _apply_output MATCHES "Applied patch ${_name} cleanly")
+        message(FATAL_ERROR "lib_ui patch ${patch_name} was not applied:\n${_apply_output}")
+    endif()
+    get_target_property(_sources lib_ui SOURCES)
+    list(REMOVE_ITEM _sources "${_original}")
+    set_property(TARGET lib_ui PROPERTY SOURCES "${_sources}")
+    target_sources(lib_ui PRIVATE "${_patched_lib_ui}/${_name}")
+endfunction()
+# Composer line height.
+telezap_patch_lib_ui(ui/widgets/fields/input_field.cpp lib_ui-input-field-line-height.patch)
+if (WIN32)
+    # Window state changes (maximize corners, size constraints) were never
+    # connected: "QObject::connect(QWindow, Unknown): invalid nullptr" (LOG-01).
+    telezap_patch_lib_ui(ui/platform/win/ui_window_win.cpp lib_ui-window-state-connect.patch)
+endif()
 
 add_subdirectory(third_party/lib_qr)
 
