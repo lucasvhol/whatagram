@@ -130,6 +130,8 @@ PRIVATE
     window/theme.h
     window/tray.cpp
     window/tray.h
+    window/user_verify.cpp
+    window/user_verify.h
     window/forward_box.cpp
     window/feedback.cpp
     window/feedback.h
@@ -168,6 +170,10 @@ PRIVATE
     rlottie::rlottie
     Qt6::CorePrivate
 )
+if (WIN32)
+    # Windows Hello (window/user_verify.cpp) through C++/WinRT.
+    target_link_libraries(Telezap PRIVATE WindowsApp)
+endif()
 
 qt_add_resources(Telezap "telezap_app_icon"
     PREFIX "/app"

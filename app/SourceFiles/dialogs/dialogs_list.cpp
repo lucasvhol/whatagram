@@ -131,19 +131,21 @@ rpl::producer<std::pair<QString, std::vector<History::PendingFile>>> List::fileD
 }
 
 void List::refresh() {
-	const auto sameView = (_shownMode == std::make_pair(_archiveMode, _filter)) && !_chats.empty();
+	const auto sameView = (_shownMode == std::make_pair(_folder, _filter)) && !_chats.empty();
 	if (!sameView) {
 		_ripple.reset();
 	}
-	_shownMode = { _archiveMode, _filter };
+	_shownMode = { _folder, _filter };
 	const auto oldFolderHeight = folderHeight();
-	auto next = _core->chats(_archiveMode, 0, kMaxChats);
+	auto next = (_folder == Folder::Locked)
+		? _core->lockedChats()
+		: _core->chats(_folder == Folder::Archive, 0, kMaxChats);
 	const auto labeled = IsLabel(_filter)
 		? _core->labelChats(_labelId)
 		: (_filter == Filter::Favorites)
 		? _core->favoriteChats()
 		: QStringList();
-	if (!_archiveMode) {
+	if (_folder == Folder::None) {
 		std::erase_if(next, [&](const Bridge::Chat &chat) {
 			if (IsLabel(_filter) || _filter == Filter::Favorites) {
 				return !labeled.contains(chat.id);
@@ -294,10 +296,18 @@ int List::count() const {
 }
 
 void List::setArchiveMode(bool archive) {
-	if (_archiveMode != archive) {
-		_archiveMode = archive;
+	setFolder(archive ? Folder::Archive : Folder::None);
+}
+
+void List::setFolder(Folder folder) {
+	if (_folder != folder) {
+		_folder = folder;
 		refresh();
 	}
+}
+
+Folder List::folder() const {
+	return _folder;
 }
 
 void List::setFilter(Filter filter, const QString &labelId) {
@@ -309,7 +319,7 @@ void List::setFilter(Filter filter, const QString &labelId) {
 }
 
 bool List::archiveMode() const {
-	return _archiveMode;
+	return _folder != Folder::None;
 }
 
 rpl::producer<> List::archiveChosen() const {
@@ -322,7 +332,7 @@ rpl::producer<ChatContextRequest> List::contextRequests() const {
 
 bool List::hasFolderRow() const {
 	const auto placed = !_archiveInMenu || (_narrow && _archiveTop);
-	return !_archiveMode && placed && _filter == Filter::All && _archive.count > 0;
+	return (_folder == Folder::None) && placed && _filter == Filter::All && _archive.count > 0;
 }
 
 int List::chatIndex(int row) const {

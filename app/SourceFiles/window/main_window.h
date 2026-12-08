@@ -25,6 +25,7 @@ class RpWindow;
 } // namespace Ui
 
 namespace Dialogs {
+enum class Folder;
 class List;
 class FilterTabs;
 class SearchResults;
@@ -108,6 +109,9 @@ public:
 	void debugShowEmojiPanel();
 	void debugShowMessageMenu();
 	void debugSelectLast(int count);
+	void debugLockChat(const QString &chat);
+	void debugMainMenu();
+	void debugOpenLocked(const QString &chat);
 	void debugSelectText(const QString &id);
 	void debugStarred();
 	// "-": the Status list; a JID: that contact's statuses.
@@ -140,6 +144,7 @@ protected:
 	void resizeEvent(QResizeEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void changeEvent(QEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
 	void closeEvent(QCloseEvent *e) override;
 	void dragEnterEvent(QDragEnterEvent *e) override;
 	void dragLeaveEvent(QDragLeaveEvent *e) override;
@@ -150,6 +155,11 @@ private:
 	void showIntro();
 	void showMain();
 	void setArchiveMode(bool archive);
+	void setFolder(Dialogs::Folder folder);
+	// Windows Hello, then the folder of chats locked on the phone.
+	void openLockedChats();
+	// Closes the open chat if it is locked and the folder is not open.
+	void closeHiddenLockedChat();
 	// `inChat`: from the open chat's top bar (adds its calls).
 	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat = false);
 	void showLabelMenu(const QString &chat, QPoint globalPosition);

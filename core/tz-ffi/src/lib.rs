@@ -289,6 +289,12 @@ mod ffi {
         fn next_mute_expiry(self: &Core) -> Result<i64>;
         /// Archived chats: [count, how many have unread messages].
         fn archive_summary(self: &Core) -> Result<Vec<i64>>;
+        /// Chats locked on the phone: [count, how many have unread messages].
+        fn locked_summary(self: &Core) -> Result<Vec<i64>>;
+        /// The locked folder (only shown after the user authenticated).
+        fn locked_chat_list(self: &Core, offset: i64, limit: i64) -> Result<Vec<ChatDto>>;
+        /// One locked chat by id (empty if it is not locked).
+        fn locked_chat_by_id(self: &Core, chat: &str) -> Result<Vec<ChatDto>>;
         fn chat_title(self: &Core, chat: &str) -> Result<String>;
         /// Messages older than (anchor_ts, anchor_seq), or the newest if `!has_anchor`; oldest first.
         fn messages_before(self: &Core, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
@@ -597,6 +603,8 @@ mod ffi {
         fn set_muted(self: &Core, chat: &str, until: i64);
         fn set_local_muted(self: &Core, chat: &str, until: i64);
         fn set_archived(self: &Core, chat: &str, archived: bool);
+        /// Chat lock, synced with the phone.
+        fn set_locked(self: &Core, chat: &str, locked: bool);
         /// Window focus: announce available only while focused.
         fn set_active(self: &Core, active: bool);
         /// Follow the open chat's online / last-seen state.
@@ -2229,6 +2237,27 @@ impl Core {
 
     fn set_archived(&self, chat: &str, archived: bool) {
         self.command(Command::Archive { chat: chat.to_owned(), archived });
+    }
+
+    fn set_locked(&self, chat: &str, locked: bool) {
+        self.command(Command::Lock { chat: chat.to_owned(), locked });
+    }
+
+    fn locked_summary(&self) -> anyhow::Result<Vec<i64>> {
+        self.with_reader(|r| {
+            let (count, unread) = r.locked_summary()?;
+            Ok(vec![count, unread])
+        })
+    }
+
+    fn locked_chat_list(&self, offset: i64, limit: i64) -> anyhow::Result<Vec<ChatDto>> {
+        let now = now_secs();
+        self.with_reader(|r| Ok(r.locked_chat_list(offset, limit)?.into_iter().map(|c| chat_dto(c, now)).collect()))
+    }
+
+    fn locked_chat_by_id(&self, chat: &str) -> anyhow::Result<Vec<ChatDto>> {
+        let now = now_secs();
+        self.with_reader(|r| Ok(r.locked_chat_row(chat)?.into_iter().map(|c| chat_dto(c, now)).collect()))
     }
 
     fn chat_list(&self, archived: bool, offset: i64, limit: i64) -> anyhow::Result<Vec<ChatDto>> {

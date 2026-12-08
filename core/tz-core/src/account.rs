@@ -419,6 +419,8 @@ pub enum Command {
     /// Uses the same expiry convention but only changes this archive.
     MuteLocally { chat: String, until: i64 },
     Archive { chat: String, archived: bool },
+    /// Lock or unlock a chat (synced with the phone).
+    Lock { chat: String, locked: bool },
     MarkRead { chat: String },
     /// Mark a chat unread (or read), synced to our other devices.
     MarkUnread { chat: String, unread: bool },
@@ -1543,6 +1545,9 @@ async fn run_action(client: &Client, chat: &str, target: &str, action: &Action) 
         Action::Archive { archived, .. } => {
             if *archived { actions.archive_chat(&jid, None).await } else { actions.unarchive_chat(&jid, None).await }
                 .map_err(|e| format!("{e:?}"))
+        }
+        Action::Lock { locked, .. } => {
+            if *locked { actions.lock_chat(&jid).await } else { actions.unlock_chat(&jid).await }.map_err(|e| format!("{e:?}"))
         }
         Action::MarkUnread { unread, newest, .. } => {
             let range = message_range_of(&jid, newest)?;
@@ -7307,6 +7312,12 @@ impl Worker {
                 let (_, _, was) = self.store.chat_state(&chat)?.unwrap_or_default();
                 self.queue_action(chat, String::new(), Action::Archive { archived, was })?;
             }
+            Command::Lock { chat, locked } => {
+                let was = self.store.chat_locked(&chat);
+                if was != locked {
+                    self.queue_action(chat, String::new(), Action::Lock { locked, was })?;
+                }
+            }
             Command::SetSyncGroupReads(on) => {
                 self.store.batch(|b| b.set_meta("sync_group_reads_without_receipts", if on { "1" } else { "0" }))?;
             }
@@ -7475,6 +7486,12 @@ impl Worker {
             self.store.batch(|b| if deleted { b.delete_chat(chat) } else { b.clear_chat(chat, false) })?;
             self.emit(Event::ChatsChanged);
             self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: Vec::new() });
+            return Ok(());
+        }
+        if let Action::Lock { locked, was } = action {
+            let value = if undo { *was } else { *locked };
+            self.store.batch(|b| b.set_chat_locked(chat, value))?;
+            self.emit(Event::ChatsChanged);
             return Ok(());
         }
         if let Action::Ephemeral { secs, was } = action {

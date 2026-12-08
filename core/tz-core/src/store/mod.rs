@@ -125,6 +125,8 @@ const CHAT_LIST_SELECT: &str = "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.u
 /// Chats the list shows: not communities' hidden parents, not status, not
 /// locked on the phone.
 const CHAT_LIST_VISIBLE: &str = "ch.kind != 4 AND ch.id != 'status@broadcast' AND ch.locked = 0";
+/// The same, for the locked folder (the caller adds `ch.locked = 1`).
+const CHAT_LIST_LOCKED: &str = "ch.kind != 4 AND ch.id != 'status@broadcast'";
 
 fn chat_list_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatListRow> {
     Ok(ChatListRow {
@@ -4110,6 +4112,38 @@ impl Reader {
         )?)
     }
 
+    /// The "Locked chats" folder row: (locked chats, of them with unread
+    /// messages).
+    pub fn locked_summary(&self) -> Result<(i64, i64)> {
+        Ok(self.conn.query_row(
+            &format!("SELECT count(*), coalesce(sum(ch.unread > 0 OR ch.marked_unread), 0) FROM chats ch
+                      WHERE ch.locked = 1 AND {CHAT_LIST_LOCKED}"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// Chats locked on the phone (archived or not), for the folder shown
+    /// once the user has authenticated.
+    pub fn locked_chat_list(&self, offset: i64, limit: i64) -> Result<Vec<ChatListRow>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{CHAT_LIST_SELECT}
+             WHERE ch.locked = 1 AND {CHAT_LIST_LOCKED}
+             ORDER BY ch.pinned DESC, coalesce(lp.ts, 0) DESC, max(ch.last_ts, coalesce(d.updated, 0)) DESC LIMIT ?2 OFFSET ?1"
+        ))?;
+        let rows = stmt.query_map(params![offset, limit], chat_list_row)?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// A locked chat as the locked folder shows it (None if not locked).
+    pub fn locked_chat_row(&self, chat: &str) -> Result<Option<ChatListRow>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{CHAT_LIST_SELECT}
+             WHERE ch.id = ?1 AND ch.locked = 1 AND {CHAT_LIST_LOCKED}"
+        ))?;
+        Ok(stmt.query_row(params![chat], chat_list_row).optional()?)
+    }
+
     pub fn chat_list(&self, archived: bool, offset: i64, limit: i64) -> Result<Vec<ChatListRow>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "{CHAT_LIST_SELECT}
@@ -4416,7 +4450,9 @@ impl Reader {
              LEFT JOIN chats ch ON ch.id = m.chat
              LEFT JOIN contacts cc ON cc.jid = m.chat
              WHERE messages_fts MATCH ?1 AND m.revoked = 0 AND (?3 = '' OR m.chat = ?3)
-               AND NOT EXISTS (SELECT 1 FROM chats lc WHERE lc.id = m.chat AND lc.locked = 1)
+               -- Locked chats stay out of global search; searching inside
+               -- one (the user unlocked it) works.
+               AND (?3 != '' OR NOT EXISTS (SELECT 1 FROM chats lc WHERE lc.id = m.chat AND lc.locked = 1))
                     AND m.chat != 'status@broadcast' AND m.kind != 12
                     AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?2",
@@ -4459,6 +4495,7 @@ impl Reader {
              LEFT JOIN chats ch ON ch.id = m.chat
              LEFT JOIN contacts cc ON cc.jid = m.chat
              WHERE m.starred = 1 AND m.revoked = 0 AND m.kind != 12 AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
+               AND coalesce(ch.locked, 0) = 0
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?1",
         )?;
         let rows = stmt
@@ -5309,8 +5346,36 @@ mod tests {
         let ids: Vec<String> = reader.chat_list(false, 0, 10).unwrap().into_iter().map(|c| c.chat.id).collect();
         assert_eq!(ids, ["a@s.whatsapp.net"]);
         assert!(store.chat_locked("b@s.whatsapp.net"));
+        // The locked folder shows it, and only it.
+        let locked: Vec<String> = reader.locked_chat_list(0, 10).unwrap().into_iter().map(|c| c.chat.id).collect();
+        assert_eq!(locked, ["b@s.whatsapp.net"]);
+        assert_eq!(reader.locked_summary().unwrap(), (1, 0));
+        assert!(reader.locked_chat_row("b@s.whatsapp.net").unwrap().is_some());
+        assert!(reader.locked_chat_row("a@s.whatsapp.net").unwrap().is_none());
         store.batch(|b| b.set_chat_locked("b@s.whatsapp.net", false)).unwrap();
         assert_eq!(reader.chat_list(false, 0, 10).unwrap().len(), 2);
+        assert_eq!(reader.locked_summary().unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn locked_chats_stay_out_of_search_and_starred() {
+        let (_d, path, mut store) = open_tmp(41);
+        store
+            .batch(|b| {
+                b.ensure_chat("open", chat_kind::USER)?;
+                b.ensure_chat("secret", chat_kind::USER)?;
+                b.upsert_message(&msg("open", "1", 5, "banana bread"))?;
+                b.upsert_message(&msg("secret", "2", 6, "banana split"))?;
+                b.set_chat_locked("secret", true)
+            })
+            .unwrap();
+        store.conn.execute_batch("UPDATE messages SET starred = 1;").unwrap();
+        let reader = Reader::open(&path, &key(41)).unwrap();
+        let global: Vec<String> = reader.search_messages("banana", 10).unwrap().into_iter().map(|h| h.chat).collect();
+        assert_eq!(global, ["open"], "global search skips locked chats");
+        assert_eq!(reader.search_in_chat("secret", "banana", 10).unwrap().len(), 1, "inside the unlocked chat it works");
+        let starred: Vec<String> = reader.starred_messages(10).unwrap().into_iter().map(|h| h.chat).collect();
+        assert_eq!(starred, ["open"], "starred messages skip locked chats");
     }
 
     #[test]

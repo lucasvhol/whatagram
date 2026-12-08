@@ -680,6 +680,16 @@ public:
 		int unread = 0; // chats with unread messages
 	};
 	[[nodiscard]] ArchiveSummary archiveSummary() const;
+	// Chats locked on the phone. They are listed (and found by chat())
+	// only while the user has unlocked the folder this session.
+	[[nodiscard]] ArchiveSummary lockedSummary() const;
+	[[nodiscard]] std::vector<Chat> lockedChats() const;
+	void setLockedVisible(bool visible);
+	[[nodiscard]] bool lockedVisible() const;
+	// Whether a chat is locked on the phone (whatever the folder state).
+	[[nodiscard]] bool chatLocked(const QString &chat) const;
+	// Lock or unlock a chat (synced with the phone).
+	void setLocked(const QString &chat, bool locked);
 	// A chat in either list, if it exists.
 	// One chat by id (a keyed query, not the list).
 	[[nodiscard]] std::optional<Chat> chat(const QString &id) const;
@@ -794,6 +804,7 @@ private:
 	void refreshStatuses(bool reloadItems);
 
 	std::unique_ptr<Private> _private;
+	bool _lockedVisible = false;
 	mutable Profile _cachedProfile;
 	int64_t _profileRevision = 0;
 	mutable std::map<QString, QByteArray> _fullPictureCache;

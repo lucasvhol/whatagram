@@ -1391,7 +1391,11 @@ Core::ArchiveSummary Core::archiveSummary() const {
 
 std::optional<Chat> Core::chat(const QString &id) const {
 	try {
-		const auto list = (*_private->core)->chat_by_id(R(id.toUtf8()));
+		const auto bytes = id.toUtf8();
+		auto list = (*_private->core)->chat_by_id(R(bytes));
+		if (list.empty() && _lockedVisible) {
+			list = (*_private->core)->locked_chat_by_id(R(bytes));
+		}
 		if (!list.empty()) {
 			return ToChat(list.front());
 		}
@@ -1399,6 +1403,58 @@ std::optional<Chat> Core::chat(const QString &id) const {
 		qWarning() << "chat_by_id:" << e.what();
 	}
 	return std::nullopt;
+}
+
+Core::ArchiveSummary Core::lockedSummary() const {
+	try {
+		const auto v = (*_private->core)->locked_summary();
+		return { int(v[0]), int(v[1]) };
+	} catch (const rust::Error &e) {
+		qWarning() << "locked_summary:" << e.what();
+		return {};
+	}
+}
+
+std::vector<Chat> Core::lockedChats() const {
+	auto result = std::vector<Chat>();
+	if (!_lockedVisible) {
+		return result;
+	}
+	try {
+		const auto list = (*_private->core)->locked_chat_list(0, 10000);
+		result.reserve(list.size());
+		for (const auto &c : list) {
+			result.push_back(ToChat(c));
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "locked_chat_list:" << e.what();
+	}
+	return result;
+}
+
+void Core::setLockedVisible(bool visible) {
+	_lockedVisible = visible;
+}
+
+bool Core::lockedVisible() const {
+	return _lockedVisible;
+}
+
+bool Core::chatLocked(const QString &chat) const {
+	if (chat.isEmpty()) {
+		return false;
+	}
+	try {
+		return !(*_private->core)->locked_chat_by_id(R(chat.toUtf8())).empty();
+	} catch (const rust::Error &e) {
+		qWarning() << "locked_chat_by_id:" << e.what();
+		return false;
+	}
+}
+
+void Core::setLocked(const QString &chat, bool locked) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_locked(R(c), locked);
 }
 
 UnreadTotals Core::unreadTotals(bool messages) const {

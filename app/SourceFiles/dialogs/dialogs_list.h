@@ -28,6 +28,14 @@ namespace Dialogs {
 // call's title... (no sender or draft).
 [[nodiscard]] QString LastMessagePreview(const Bridge::Chat &chat);
 
+// What the list shows: the main chats, or a folder's.
+enum class Folder {
+	None,
+	Archive,
+	// Chats locked on the phone, after Windows Hello.
+	Locked,
+};
+
 struct ChatContextRequest {
 	QString chatId;
 	QPoint globalPosition;
@@ -41,8 +49,11 @@ public:
 	void setActive(const QString &chat);
 	// Shows the archive folder's chats instead of the main list.
 	void setArchiveMode(bool archive);
+	void setFolder(Folder folder);
 	void setFilter(Filter filter, const QString &labelId = QString());
+	// Inside a folder (archive or locked chats): no search, a back button.
 	[[nodiscard]] bool archiveMode() const;
+	[[nodiscard]] Folder folder() const;
 	[[nodiscard]] rpl::producer<QString> chosen() const;
 	[[nodiscard]] rpl::producer<> archiveChosen() const;
 	[[nodiscard]] rpl::producer<ChatContextRequest> contextRequests() const;
@@ -102,7 +113,7 @@ private:
 	std::map<QString, std::vector<bool>> _statusRings;
 	std::vector<Bridge::Chat> _chats;
 	Bridge::Core::ArchiveSummary _archive;
-	bool _archiveMode = false;
+	Folder _folder = Folder::None;
 	QString _labelId;
 	Filter _filter = Filter::All;
 	QString _active;
@@ -116,7 +127,7 @@ private:
 	// tdesktop: rows slide to their new places when the order changes.
 	std::map<int, int> _shifts; // chat index -> starting offset (px)
 	Ui::Animations::Simple _moveAnimation;
-	std::pair<bool, Filter> _shownMode = { false, Filter::All };
+	std::pair<Folder, Filter> _shownMode = { Folder::None, Filter::All };
 	// Chat -> (who is typing, when it expires).
 	std::map<QString, std::pair<QString, crl::time>> _typing;
 	Ui::Animations::Basic _typingAnimation;

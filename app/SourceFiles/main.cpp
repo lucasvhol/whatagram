@@ -317,6 +317,21 @@ int main(int argc, char *argv[]) {
 	// Debug aid: --screenshot FILE [MS] grabs the window after MS (default
 	// 4000) milliseconds and quits.
 	const auto args = app.arguments();
+	// --main-menu: opens the side menu.
+	if (args.contains(u"--main-menu"_q)) {
+		QTimer::singleShot(1500, &window, [&window] { window.debugMainMenu(); });
+	}
+	// --lock-chat JID: locks it (offline: applied locally at once).
+	if (const auto i = args.indexOf(u"--lock-chat"_q); i > 0 && i + 1 < args.size()) {
+		QTimer::singleShot(300, &window, [&window, chat = args[i + 1]] { window.debugLockChat(chat); });
+	}
+	// --open-locked [JID]: the locked folder without Windows Hello (tests
+	// only), then that chat. Never combine with --open-chat of a locked
+	// chat: that asks for Windows Hello.
+	if (const auto i = args.indexOf(u"--open-locked"_q); i > 0) {
+		const auto chat = (i + 1 < args.size() && !args[i + 1].startsWith(u"--"_q)) ? args[i + 1] : QString();
+		QTimer::singleShot(900, &window, [&window, chat] { window.debugOpenLocked(chat); });
+	}
 	// --open-chat A[,B,…]: opens each in turn, 400 ms apart (switching).
 	if (const auto i = args.indexOf(u"--open-chat"_q); i > 0 && i + 1 < args.size()) {
 		const auto chats = args[i + 1].split(u',', Qt::SkipEmptyParts);

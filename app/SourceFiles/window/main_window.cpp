@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/main_window.h"
+#include "window/user_verify.h"
+
+#include <QtGui/QDesktopServices>
 #include "window/window_slide_animation.h"
 #include "window/auto_download.h"
 
@@ -701,6 +704,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 
 	_refreshChats.setSingleShot(true);
 	connect(&_refreshChats, &QTimer::timeout, [=] {
+		if (_dialogs->folder() == Dialogs::Folder::Locked && _core->lockedSummary().count == 0) {
+			setFolder(Dialogs::Folder::None);
+		}
 		_dialogs->refresh();
 		updateUnread();
 		updateArchiveButton();
@@ -1082,6 +1088,11 @@ void MainWindow::openChat(const QString &chat) {
 }
 
 void MainWindow::openConversation(const QString &chat, const QString &messageId) {
+	if (!_core->lockedVisible() && _core->chatLocked(chat)) {
+		// A locked chat opens only from the unlocked folder.
+		openLockedChats();
+		return;
+	}
 	const auto info = _core->chat(chat);
 	const auto title = (info && !info->title.isEmpty())
 		? info->title
@@ -1090,6 +1101,22 @@ void MainWindow::openConversation(const QString &chat, const QString &messageId)
 	_dialogs->setActive(chat);
 	_history->showChat(chat, title, group, messageId);
 	updateGeometries();
+}
+
+void MainWindow::debugMainMenu() {
+	showMainMenu();
+}
+
+void MainWindow::debugLockChat(const QString &chat) {
+	_core->setLocked(chat, true);
+}
+
+void MainWindow::debugOpenLocked(const QString &chat) {
+	_core->setLockedVisible(true);
+	setFolder(Dialogs::Folder::Locked);
+	if (!chat.isEmpty()) {
+		openChat(chat);
+	}
 }
 
 void MainWindow::debugReplyToLast() {
@@ -1439,8 +1466,64 @@ void MainWindow::flushNotifications() {
 }
 
 void MainWindow::setArchiveMode(bool archive) {
-	if (_dialogs->archiveMode() == archive) {
+	setFolder(archive ? Dialogs::Folder::Archive : Dialogs::Folder::None);
+}
+
+void MainWindow::openLockedChats() {
+	if (_dialogs->folder() == Dialogs::Folder::Locked) {
 		return;
+	}
+	VerifyUser(this, u"Open your locked chats in Whatagram"_q, crl::guard(this, [=](VerifyResult result) {
+		switch (result) {
+		case VerifyResult::Verified:
+			_core->setLockedVisible(true);
+			setFolder(Dialogs::Folder::Locked);
+			break;
+		case VerifyResult::Canceled:
+			break;
+		case VerifyResult::NotAvailable:
+			Ui::CreateChild<ConfirmBox>(
+				this,
+				u"Locked chats"_q,
+				u"Locked chats open with Windows Hello (PIN, fingerprint or face). Set up a PIN in Windows Settings › Accounts › Sign-in options, then try again."_q,
+				u"Open Settings"_q,
+				[] { QDesktopServices::openUrl(QUrl(u"ms-settings:signinoptions"_q)); });
+			break;
+		case VerifyResult::Failed:
+			_feedback.notify(
+				u"Could not check it's you. Try again."_q,
+				FeedbackCategory::Action,
+				FeedbackSeverity::RoutineInfo);
+			break;
+		}
+	}));
+}
+
+void MainWindow::closeHiddenLockedChat() {
+	const auto chat = _history->chat();
+	if (!chat.isEmpty() && !_core->lockedVisible() && _core->chatLocked(chat)) {
+		_history->showChat(QString(), QString(), false);
+		_dialogs->setActive(QString());
+		updateGeometries();
+	}
+}
+
+void MainWindow::hideEvent(QHideEvent *e) {
+	// Hidden to the tray: locked chats lock again.
+	if (_dialogs->folder() == Dialogs::Folder::Locked) {
+		setFolder(Dialogs::Folder::None);
+	}
+	RpWidget::hideEvent(e);
+}
+
+void MainWindow::setFolder(Dialogs::Folder folder) {
+	if (_dialogs->folder() == folder) {
+		return;
+	}
+	const auto archive = (folder != Dialogs::Folder::None);
+	if (folder != Dialogs::Folder::Locked && _core->lockedVisible()) {
+		_core->setLockedVisible(false);
+		closeHiddenLockedChat();
 	}
 	const auto sidebar = QRect(0, 0, dialogsWidth(), height() - feedbackStatusHeight());
 	const auto animate = _mainShown && isVisible() && !anim::Disabled();
@@ -1449,7 +1532,7 @@ void MainWindow::setArchiveMode(bool archive) {
 	clearSearch();
 	_search->setVisible(!archive && _mainShown);
 	_menuButton->setVisible(!archive && _mainShown);
-	_dialogs->setArchiveMode(archive);
+	_dialogs->setFolder(folder);
 	_dialogsScroll->scrollToY(0);
 	_back->setVisible(archive && _mainShown);
 	updateGeometries();
@@ -1516,7 +1599,10 @@ void MainWindow::startCall(const QString &chat, bool video) {
 void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat) {
 	_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto id = chat.id;
-	const auto archived = _dialogs->archiveMode();
+	const auto folder = _dialogs->folder();
+	const auto archived = (folder == Dialogs::Folder::Locked)
+		? chat.archived
+		: (folder == Dialogs::Folder::Archive);
 	if (!archived) {
 		if (chat.localPinned) {
 			_chatMenu->addAction(u"Unpin"_q, [=] {
@@ -1568,6 +1654,25 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 	_chatMenu->addAction(archived ? u"Unarchive"_q : u"Archive"_q, [=] {
 		_core->setArchived(id, !archived);
 	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
+	if (chat.kind == 0 || chat.kind == 1) {
+		// Chat lock (synced with the phone): the chat moves into the
+		// locked folder, which opens with Windows Hello.
+		const auto locked = (folder == Dialogs::Folder::Locked);
+		_chatMenu->addAction(locked ? u"Unlock chat"_q : u"Lock chat"_q, [=] {
+			_core->setLocked(id, !locked);
+			if (!locked) {
+				if (_history->chat() == id) {
+					_history->showChat(QString(), QString(), false);
+					_dialogs->setActive(QString());
+					updateGeometries();
+				}
+				_feedback.notify(
+					u"Chat locked. Open it from Locked Chats in the main menu."_q,
+					FeedbackCategory::Action,
+					FeedbackSeverity::RoutineInfo);
+			}
+		}, &st::menuIconLock);
+	}
 	if (!_core->labels().empty()) {
 		// WhatsApp labels (FOLD-01): checked ones are on this chat.
 		_chatMenu->addAction(u"Label chat"_q, [=] {
@@ -1743,6 +1848,13 @@ void MainWindow::showMainMenu() {
 	} });
 	add(QString(), { u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } });
 	add(u"shortcuts"_q, { u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } });
+	if (const auto locked = _core->lockedSummary(); locked.count > 0) {
+		actions.insert(actions.begin() + 1, MainMenu::Action{
+			locked.unread > 0 ? u"Locked Chats (%1)"_q.arg(locked.unread) : u"Locked Chats"_q,
+			&st::menuIconLock,
+			[=] { openLockedChats(); },
+		});
+	}
 	if (ArchiveDisplay() == ArchivePlace::MainMenu && _core->archiveSummary().count > 0) {
 		actions.insert(actions.begin() + 1, MainMenu::Action{
 			u"Archived Chats"_q,
@@ -1877,7 +1989,8 @@ void MainWindow::setupShortcuts() {
 	add(QKeySequence(u"Ctrl+E"_q), [=] {
 		const auto chat = _history->chat();
 		if (!chat.isEmpty()) {
-			_core->setArchived(chat, !_dialogs->archiveMode());
+			const auto info = _core->chat(chat);
+			_core->setArchived(chat, !(info && info->archived));
 		}
 	});
 	add(QKeySequence(u"Ctrl+J"_q), [=] {
@@ -2609,7 +2722,9 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 		p.drawText(
 			QRect(textLeft, 0, dialogsWidth - textLeft - st::dialogsPadding.left(), st::dialogsHeaderHeight),
 			Qt::AlignVCenter | Qt::AlignLeft,
-			u"Archived Chats"_q); // tdesktop: the folder's name
+			(_dialogs->folder() == Dialogs::Folder::Locked)
+				? u"Locked Chats"_q
+				: u"Archived Chats"_q); // tdesktop: the folder's name
 	}
 	// Separator and empty history placeholder.
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);
