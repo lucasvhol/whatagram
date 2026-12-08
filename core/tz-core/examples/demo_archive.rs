@@ -78,6 +78,12 @@ fn main() -> anyhow::Result<()> {
     ];
     store.batch(|b| {
         b.set_meta("me_pn", me)?;
+        // GRP-01/02: a community with its announcements, our group and one to join.
+        b.set_community("120363000000000099@g.us", "Engine Society", &[
+            ("120363000000000098@g.us".into(), "Announcements".into(), 1, Some(40)),
+            ("120363000000000001@g.us".into(), "Analytical Engine Club".into(), 0, Some(5)),
+            ("120363000000000097@g.us".into(), "Difference Engine Builders".into(), 0, Some(12)),
+        ])?;
         // CH-02: a channel we own (its role, followers and description).
         b.ensure_chat("120363000000000088@newsletter", chat_kind::NEWSLETTER)?;
         b.set_chat_name("120363000000000088@newsletter", "Engine Notes")?;

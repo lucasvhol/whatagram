@@ -375,6 +375,8 @@ pub enum Command {
     JoinCommunityGroup { community: String, group: String },
     /// GRP-02: creates a community (with its announcements group).
     CreateCommunity { name: String },
+    /// GRP-02 (community admins): a new group inside the community.
+    CreateCommunityGroup { community: String, name: String },
     /// GRP-02: links a group we admin to a community, or unlinks it.
     LinkCommunityGroup { community: String, group: String, link: bool },
     /// Adds or removes a WhatsApp label on a chat (synced to the phone).
@@ -7600,6 +7602,26 @@ impl Worker {
                             Input::Emit(Event::Error(format!("Could not create the community: {e}")))
                         }
                     });
+                });
+            }
+            Command::CreateCommunityGroup { community, name } => {
+                let client = self.client.clone().filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Groups are created online."))?;
+                let parent: Jid = community.parse().map_err(|e| anyhow!("bad community id: {e:?}"))?;
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    match client.community().create_subgroup(name.trim(), &[], parent).await {
+                        Ok(created) => {
+                            let group = created.metadata.id.to_non_ad_string();
+                            let _ = tx.send(Input::CommunityChanged { text: format!("Group created: {}", name.trim()) });
+                            // Opened as any new group.
+                            let _ = tx.send(Input::GroupDone { chat: group, outcome: GroupOutcome::Created { name: name.trim().to_owned() } });
+                        }
+                        Err(e) => {
+                            log::warn!("creating a community group failed: {e:?}");
+                            let _ = tx.send(Input::Emit(Event::Error(format!("Could not create the group: {e}. Only community admins can add groups."))));
+                        }
+                    }
                 });
             }
             Command::LinkCommunityGroup { community, group, link } => {

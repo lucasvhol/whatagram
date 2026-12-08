@@ -1372,6 +1372,12 @@ void Core::createCommunity(const QString &name) {
 	(*_private->core)->create_community(R(n));
 }
 
+void Core::createCommunityGroup(const QString &community, const QString &name) {
+	const auto c = community.toUtf8();
+	const auto n = name.toUtf8();
+	(*_private->core)->create_community_group(R(c), R(n));
+}
+
 void Core::linkCommunityGroup(const QString &community, const QString &group, bool link) {
 	const auto c = community.toUtf8();
 	const auto g = group.toUtf8();

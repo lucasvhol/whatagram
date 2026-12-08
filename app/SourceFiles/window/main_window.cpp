@@ -2176,6 +2176,19 @@ void MainWindow::showCommunities() {
 	box->opens() | rpl::on_next([=](QString group) {
 		openChat(group);
 	}, box->lifetime());
+	box->groupRequests() | rpl::on_next([=](std::pair<QString, QString> community) {
+		Ui::CreateChild<InputBox>(
+			this,
+			u"New group in %1"_q.arg(community.second),
+			u"Group name"_q,
+			QString(),
+			u"Create"_q,
+			[=](QString name) {
+				if (!name.trimmed().isEmpty()) {
+					_core->createCommunityGroup(community.first, name.trimmed());
+				}
+			});
+	}, box->lifetime());
 	box->createRequests() | rpl::on_next([=] {
 		Ui::CreateChild<InputBox>(
 			this,

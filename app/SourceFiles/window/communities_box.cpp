@@ -54,6 +54,10 @@ rpl::producer<> CommunitiesBox::createRequests() const {
 	return _createRequests.events();
 }
 
+rpl::producer<std::pair<QString, QString>> CommunitiesBox::groupRequests() const {
+	return _groupRequests.events();
+}
+
 int CommunitiesBox::preferredWidth() const {
 	return st::forwardWidth + 40;
 }
@@ -106,11 +110,8 @@ int CommunitiesBox::layoutContent(int left, int top, int width) {
 
 QRect CommunitiesBox::actionRect(int index) const {
 	const auto &row = _rows[index];
-	if (row.header) {
-		return {};
-	}
 	const auto panel = panelRect();
-	const auto text = row.joined ? u"Open"_q : u"Join"_q;
+	const auto text = row.header ? u"New group"_q : row.joined ? u"Open"_q : u"Join"_q;
 	const auto w = st::semiboldFont->width(text);
 	const auto top = _listTop + (index - _scroll) * st::forwardRowHeight;
 	return QRect(panel.right() + 1 - st::forwardPadding.right() - w, top, w, st::forwardRowHeight);
@@ -150,12 +151,19 @@ void CommunitiesBox::paintContent(QPainter &p, QRect panel) {
 			const auto size = st::forwardPhotoSize;
 			Ui::Telezap::PaintInitialsUserpic(p, left, top + (h - size) / 2, size, row.community, row.title);
 			const auto textLeft = left + size + st::forwardPhotoSkip;
+			const auto action = actionRect(i);
 			p.setFont(st::semiboldFont);
 			p.setPen(st::windowBoldFg);
 			p.drawText(
 				textLeft,
 				top + (h - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
-				st::semiboldFont->elided(row.title, panel.right() - 12 - textLeft));
+				st::semiboldFont->elided(row.title, action.x() - 12 - textLeft));
+			// GRP-02: community admins add groups here.
+			p.setPen(st::windowActiveTextFg);
+			p.drawText(
+				action.x(),
+				top + (h - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
+				u"New group"_q);
 			continue;
 		}
 		if (i == _over) {
@@ -190,7 +198,7 @@ void CommunitiesBox::paintContent(QPainter &p, QRect panel) {
 
 void CommunitiesBox::mouseMoveEvent(QMouseEvent *e) {
 	auto over = rowAt(e->pos());
-	if (over >= 0 && _rows[over].header) {
+	if (over >= 0 && _rows[over].header && !actionRect(over).contains(e->pos())) {
 		over = -1;
 	}
 	if (_over != over) {
@@ -207,6 +215,12 @@ void CommunitiesBox::leaveEventHook(QEvent *e) {
 
 void CommunitiesBox::mousePressEvent(QMouseEvent *e) {
 	const auto index = rowAt(e->pos());
+	if (index >= 0 && _rows[index].header && actionRect(index).contains(e->pos())) {
+		const auto row = _rows[index];
+		_groupRequests.fire({ row.community, row.title });
+		close();
+		return;
+	}
 	if (index >= 0 && !_rows[index].header) {
 		const auto row = _rows[index];
 		if (row.joined) {

@@ -665,6 +665,8 @@ public:
 	// Calls' microphone and speaker: Qt audio device ids, empty = default.
 	void setCallDevices(const QByteArray &input, const QByteArray &output);
 	void linkCommunityGroup(const QString &community, const QString &group, bool link);
+	// GRP-02: a new group inside a community.
+	void createCommunityGroup(const QString &community, const QString &name);
 	// {community, name} of a linked group; empty if it is in none.
 	[[nodiscard]] std::pair<QString, QString> communityOf(const QString &group) const;
 	void joinCommunityGroup(const QString &community, const QString &group);

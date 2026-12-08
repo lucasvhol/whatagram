@@ -1968,7 +1968,7 @@ impl Batch<'_> {
     }
 
     /// One community's name and its full list of visible linked groups.
-    pub(crate) fn set_community(&self, jid: &str, name: &str, groups: &[(String, String, i64, Option<i64>)]) -> Result<()> {
+    pub fn set_community(&self, jid: &str, name: &str, groups: &[(String, String, i64, Option<i64>)]) -> Result<()> {
         self.tx.prepare_cached(
             "INSERT INTO communities (jid, name, fetched) VALUES (?1, ?2, unixepoch())
              ON CONFLICT(jid) DO UPDATE SET name = excluded.name, fetched = excluded.fetched",

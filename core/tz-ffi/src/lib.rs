@@ -441,6 +441,8 @@ mod ffi {
         fn join_group(self: &Core, link: &str);
         fn join_community_group(self: &Core, community: &str, group: &str);
         fn create_community(self: &Core, name: &str);
+        /// GRP-02: a new group inside a community (its admins).
+        fn create_community_group(self: &Core, community: &str, name: &str);
         /// Calls: turn the microphone down while the speaker plays speech.
         fn set_echo_suppression(self: &Core, on: bool);
         fn set_call_devices(self: &Core, input: &str, output: &str);
@@ -1987,6 +1989,10 @@ impl Core {
 
     fn set_call_devices(&self, input: &str, output: &str) {
         tz_core::calls::set_call_devices(input, output);
+    }
+
+    fn create_community_group(&self, community: &str, name: &str) {
+        self.command(Command::CreateCommunityGroup { community: community.to_owned(), name: name.to_owned() });
     }
 
     fn create_community(&self, name: &str) {
