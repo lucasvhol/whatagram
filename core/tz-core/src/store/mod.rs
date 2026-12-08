@@ -2008,6 +2008,15 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// Our own view-once photo or video once sent: kept as received ones
+    /// are, a placeholder without its content.
+    pub fn make_view_once(&self, chat: &str, id: &str, text: &str) -> Result<()> {
+        self.tx
+            .prepare_cached("UPDATE messages SET kind = 12, raw = NULL, text = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1")?
+            .execute(params![chat, id, text])?;
+        Ok(())
+    }
+
     /// Replaces a message's protobuf (e.g. a refreshed media path).
     pub fn set_raw(&self, chat: &str, id: &str, raw: &[u8]) -> Result<()> {
         self.tx

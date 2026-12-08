@@ -492,6 +492,30 @@ pub struct OutgoingMedia {
     pub caption: String,
     pub mentions: Vec<String>,
     pub reply_to: Option<String>,
+    /// Photos and videos: "view once" (the recipient opens it once, on
+    /// the phone).
+    pub view_once: bool,
+}
+
+/// Meta key marking a queued photo or video as view once until the
+/// server has it (then the row keeps no content, as received ones).
+fn view_once_key(id: &str) -> String {
+    format!("view_once_send/{id}")
+}
+
+/// The view-once form of a photo or video, as phones send it.
+fn wrap_view_once(mut message: wa::Message) -> wa::Message {
+    if let Some(image) = message.image_message.as_option_mut() {
+        image.view_once = Some(true);
+    }
+    if let Some(video) = message.video_message.as_option_mut() {
+        video.view_once = Some(true);
+    }
+    let mut inner = wa::message::FutureProofMessage::default();
+    inner.message = Some(message).into();
+    let mut outer = wa::Message::default();
+    outer.view_once_message_v2 = Some(inner).into();
+    outer
 }
 
 struct QueuedMedia {
@@ -501,6 +525,7 @@ struct QueuedMedia {
     raw: Vec<u8>,
     quoted: Option<(String, store::MessageInfo)>,
     album: Option<String>,
+    view_once: bool,
 }
 
 /// A server-accepted action to mirror in the archive.
@@ -1736,6 +1761,19 @@ mod sticker_key_tests {
         assert_eq!(sticker_key32(Some(Vec::new())), None);
         assert_eq!(sticker_key32(Some(vec![1; 16])), None);
         assert_eq!(sticker_key32(None), None);
+    }
+
+    #[test]
+    fn view_once_sends_are_wrapped_as_phones_send_them() {
+        let mut image = wa::message::ImageMessage::default();
+        image.direct_path = Some("/p".into());
+        let mut message = wa::Message::default();
+        message.image_message = image.into();
+        let wrapped = super::wrap_view_once(message);
+        let inner = wrapped.view_once_message_v2.as_option().and_then(|w| w.message.as_option()).expect("wrapped");
+        assert_eq!(inner.image_message.as_option().and_then(|i| i.view_once), Some(true));
+        assert!(crate::privacy::phone_only(&wrapped), "never shown or uploaded again here");
+        assert!(!crate::media::needs_upload(&wrapped));
     }
 
     #[test]
@@ -3031,6 +3069,7 @@ impl Worker {
                     caption,
                     mentions,
                     reply_to: None,
+                    view_once: false,
                 };
                 if item.kind == content::kind::IMAGE || item.kind == content::kind::VIDEO {
                     visuals.push(item);
@@ -4512,6 +4551,7 @@ impl Worker {
             self.fail_send(&chat, id, SendFailure::nack(code));
         } else {
             let changed = self.store.batch(|b| b.advance_status(&chat, id, status::SENT))?;
+            self.finish_view_once_send(&chat, id);
             self.awaiting_ack.remove(id);
             self.ack_deadlines.remove(id);
             self.send_backoff.remove(id);
@@ -4524,6 +4564,36 @@ impl Worker {
             }
         }
         Ok(())
+    }
+
+    /// A view-once photo or video the server now has: the row keeps no
+    /// content and the plaintext copy leaves the cache (MSG-01).
+    fn finish_view_once_send(&mut self, chat: &str, id: &str) {
+        let key = view_once_key(id);
+        if self.store.meta(&key).ok().flatten().is_none() {
+            return;
+        }
+        let cache = self
+            .store
+            .message_info(chat, id)
+            .ok()
+            .flatten()
+            .and_then(|info| info.raw.and_then(|raw| media::meta(&raw, chat, id)).map(|m| (info.kind, m.cache_name)));
+        let text = match cache.as_ref().map(|c| c.0) {
+            Some(content::kind::VIDEO) => "Video",
+            _ => "Photo",
+        };
+        let result = self.store.batch(|b| {
+            b.make_view_once(chat, id, text)?;
+            b.delete_meta(&key)
+        });
+        if let Err(e) = result {
+            log::warn!("view once send cleanup failed: {e:#}");
+            return;
+        }
+        if let Some((_, name)) = cache {
+            let _ = self.media.discard(&name);
+        }
     }
 
     fn undecryptable(&mut self, event: &whatsapp_rust::types::events::UndecryptableMessage) -> Result<()> {
@@ -8214,6 +8284,9 @@ impl Worker {
 
     fn dispatch(&mut self, chat: String, id: String, mut message: wa::Message) {
         let chat = self.canonical_str(&chat);
+        if self.store.meta(&view_once_key(&id)).ok().flatten().is_some() && message.view_once_message_v2.as_option().is_none() {
+            message = wrap_view_once(message);
+        }
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
         match self.store.album_header_pending(&chat, &id) {
             Ok(false) => {}
@@ -8403,6 +8476,9 @@ impl Worker {
                 if let Some(album) = &item.album {
                     b.set_album(chat, &item.id, album)?;
                 }
+                if item.view_once {
+                    b.set_meta(&view_once_key(&item.id), "1")?;
+                }
             }
             b.set_unread(chat, 0)
         })?;
@@ -8512,7 +8588,9 @@ impl Worker {
             attach_album_association(&mut message, &m.chat, parent);
         }
         use whatsapp_rust::waproto::protobuf::Message as _;
-        Ok(QueuedMedia { id, kind: stored_kind, text, raw: message.encode_to_vec(), quoted, album: m.album })
+        // View once: single photos and videos only, as on the phone.
+        let view_once = m.view_once && m.album.is_none() && matches!(stored_kind, content::kind::IMAGE | content::kind::VIDEO);
+        Ok(QueuedMedia { id, kind: stored_kind, text, raw: message.encode_to_vec(), quoted, album: m.album, view_once })
     }
 
     fn send_sticker(&mut self, chat: String, from_chat: String, from_id: String, reply_to: Option<String>) -> Result<()> {

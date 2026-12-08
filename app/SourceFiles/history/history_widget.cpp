@@ -3248,7 +3248,7 @@ void Widget::showSendFiles(std::vector<PendingFile> files) {
 		if (result.scheduleAt > 0) {
 			scheduleFiles(box->files(), result.caption, result.compress, result.scheduleAt);
 		} else {
-			sendFiles(box->files(), result.caption, result.compress);
+			sendFiles(box->files(), result.caption, result.compress, result.viewOnce);
 		}
 		if (_editing.isEmpty()) {
 			_field->clear();
@@ -3258,7 +3258,7 @@ void Widget::showSendFiles(std::vector<PendingFile> files) {
 	}, box->lifetime());
 }
 
-void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress) {
+void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress, bool viewOnce) {
 	if (files.empty() || _chat.isEmpty()) {
 		return;
 	}
@@ -3293,6 +3293,7 @@ void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &cap
 				first = false;
 			}
 			for (auto &media : list) {
+				media.viewOnce = viewOnce && list.size() == 1;
 				_core->sendMedia(chat, media, first ? replyTo : QString());
 				first = false;
 			}

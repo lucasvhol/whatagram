@@ -207,7 +207,7 @@ private:
 	void updateSendButton();
 	[[nodiscard]] bool recordMode() const;
 	int _preparingAttachments = 0;
-	void sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress);
+	void sendFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress, bool viewOnce = false);
 	Ui::Animations::Simple _dropAnimation;
 	bool _dropActive = false;
 	void toggleVoice(const QString &id);

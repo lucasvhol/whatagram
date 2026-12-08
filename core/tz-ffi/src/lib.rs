@@ -362,6 +362,7 @@ mod ffi {
             waveform: &[u8],
             caption: &str,
             reply_to: &str,
+            view_once: bool,
         );
         /// Several photos / videos as one album; `reply_to` goes on the first.
         fn send_album(self: &Core, chat: &str, items: Vec<OutgoingMediaDto>, reply_to: &str);
@@ -1415,6 +1416,7 @@ impl Core {
         waveform: &[u8],
         caption: &str,
         reply_to: &str,
+        view_once: bool,
     ) {
         self.command(Command::SendMedia(Box::new(account::OutgoingMedia {
             chat: chat.to_owned(),
@@ -1431,6 +1433,7 @@ impl Core {
             caption: caption.to_owned(),
             mentions: Vec::new(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
+            view_once,
         })));
     }
 
@@ -1850,7 +1853,7 @@ impl Core {
                 album: None,
                 caption: m.caption,
                 mentions: Vec::new(),
-                reply_to: None,
+                reply_to: None, view_once: false,
             })
             .collect();
         self.command(Command::Schedule {
@@ -1914,7 +1917,7 @@ impl Core {
                 album: None,
                 caption: m.caption,
                 mentions: Vec::new(),
-                reply_to: None,
+                reply_to: None, view_once: false,
             })
             .collect();
         self.command(Command::SendAlbum {
@@ -2355,7 +2358,7 @@ impl Core {
         let media = items.into_iter().next().map(|m| Box::new(account::OutgoingMedia {
             chat: tz_core::store::STATUS_CHAT.to_owned(), kind: m.kind, bytes: m.bytes, file_name: m.file_name,
             mime: m.mime, width: m.width, height: m.height, thumbnail: m.thumbnail, duration_secs: m.duration_secs,
-            waveform: Vec::new(), album: None, caption: m.caption, mentions: Vec::new(), reply_to: None,
+            waveform: Vec::new(), album: None, caption: m.caption, mentions: Vec::new(), reply_to: None, view_once: false,
         }));
         self.command(Command::PublishStatus { text: text.to_owned(), color, font, media });
     }

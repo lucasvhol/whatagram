@@ -161,8 +161,10 @@ void SendFilesBox::updateControls() {
 	const auto audios = ranges::count_if(_files, &PendingFile::isAudio);
 	const auto wasChecked = _compress ? _compress->checked() : true;
 	const auto wasAudioAsFile = _audioAsFile && _audioAsFile->checked();
+	const auto wasViewOnce = _viewOnce && _viewOnce->checked();
 	_compress.destroy();
 	_audioAsFile.destroy();
+	_viewOnce.destroy();
 	if (visuals > 0) {
 		const auto label = (visuals >= 2)
 			? u"Group as album (compressed media)"_q
@@ -170,6 +172,21 @@ void SendFilesBox::updateControls() {
 		_compress.create(this, label, wasChecked);
 		_compress->show();
 		_compress->checkedChanges() | rpl::on_next([=] { update(); }, lifetime());
+	}
+	// WhatsApp's view once: one photo or video, sent as media.
+	if (_files.size() == 1 && visuals == 1) {
+		_viewOnce.create(this, u"View once (the recipient can open it once)"_q, wasViewOnce);
+		_viewOnce->show();
+		_viewOnce->checkedChanges() | rpl::on_next([=] { update(); }, lifetime());
+		if (_compress) {
+			_viewOnce->setDisabled(!_compress->checked());
+			_compress->checkedChanges() | rpl::on_next([=](bool media) {
+				_viewOnce->setDisabled(!media);
+				if (!media) {
+					_viewOnce->setChecked(false);
+				}
+			}, _viewOnce->lifetime());
+		}
 	}
 	if (audios > 0) {
 		_audioAsFile.create(this, u"Send audio as file"_q, wasAudioAsFile);
@@ -266,6 +283,7 @@ int SendFilesBox::maxPreviewHeight() const {
 		+ padding.bottom()
 		+ (_compress ? (_compress->heightNoMargins() + padding.bottom()) : 0)
 		+ (_audioAsFile ? (_audioAsFile->heightNoMargins() + padding.bottom()) : 0)
+		+ (_viewOnce ? (_viewOnce->heightNoMargins() + padding.bottom()) : 0)
 		+ _caption->height()
 		+ padding.bottom()
 		+ _send->height()
@@ -302,6 +320,7 @@ QRect SendFilesBox::panelRect() const {
 		+ padding.bottom()
 		+ (_compress ? (_compress->heightNoMargins() + padding.bottom()) : 0)
 		+ (_audioAsFile ? (_audioAsFile->heightNoMargins() + padding.bottom()) : 0)
+		+ (_viewOnce ? (_viewOnce->heightNoMargins() + padding.bottom()) : 0)
 		+ _caption->height()
 		+ padding.bottom()
 		+ _send->height()
@@ -356,6 +375,11 @@ void SendFilesBox::resizeEvent(QResizeEvent *e) {
 		_audioAsFile->resizeToNaturalWidth(inner);
 		_audioAsFile->moveToLeft(panel.x() + padding.left(), y);
 		y += _audioAsFile->heightNoMargins() + padding.bottom();
+	}
+	if (_viewOnce) {
+		_viewOnce->resizeToNaturalWidth(inner);
+		_viewOnce->moveToLeft(panel.x() + padding.left(), y);
+		y += _viewOnce->heightNoMargins() + padding.bottom();
 	}
 	_caption->resizeToWidth(inner);
 	_caption->moveToLeft(panel.x() + padding.left(), y);
@@ -730,6 +754,8 @@ void SendFilesBox::confirmAt(int64_t at) {
 		.caption = _caption->getLastText().trimmed(),
 		.compress = !_compress || _compress->checked(),
 		.scheduleAt = at,
+		// Scheduled sends are plain (as on the phone).
+		.viewOnce = !at && _viewOnce && _viewOnce->checked() && (!_compress || _compress->checked()),
 	});
 	close();
 }

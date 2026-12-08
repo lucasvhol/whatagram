@@ -28,6 +28,7 @@ struct SendFilesResult {
 	QString caption;
 	bool compress = true;
 	int64_t scheduleAt = 0; // unix seconds; 0: now
+	bool viewOnce = false; // one photo or video, opened once
 };
 
 class SendFilesBox final : public Ui::RpWidget {
@@ -109,6 +110,7 @@ private:
 	Ui::Telezap::RowRipple<int> _ripple;
 	object_ptr<Ui::Checkbox> _compress = { nullptr };
 	object_ptr<Ui::Checkbox> _audioAsFile = { nullptr };
+	object_ptr<Ui::Checkbox> _viewOnce = { nullptr };
 	object_ptr<Ui::InputField> _caption;
 	object_ptr<Ui::RoundButton> _send;
 	object_ptr<Ui::RoundButton> _cancel;

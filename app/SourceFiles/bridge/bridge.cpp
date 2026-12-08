@@ -1530,7 +1530,8 @@ void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QStr
 		uint32_t(media.duration),
 		slice(media.waveform),
 		R(caption),
-		R(reply));
+		R(reply),
+		media.viewOnce);
 }
 
 namespace {

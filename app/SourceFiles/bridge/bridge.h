@@ -760,6 +760,7 @@ public:
 		int duration = 0; // seconds (video, voice)
 		QByteArray waveform; // voice: loudness bars 0..100
 		QString caption;
+		bool viewOnce = false; // a single photo or video, opened once
 	};
 	[[nodiscard]] const StatusSnapshot &statuses() const;
 	[[nodiscard]] QString myJid() const;
