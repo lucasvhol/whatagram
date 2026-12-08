@@ -57,6 +57,7 @@ constexpr uint32_t kEventMediaFailed = 27;
 constexpr uint32_t kEventSyncStatus = 28;
 constexpr uint32_t kEventProfileUpdated = 29;
 constexpr uint32_t kEventIdentityChanged = 30;
+constexpr uint32_t kEventBusinessProfile = 31;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -446,6 +447,17 @@ void Core::drain() {
 		case kEventGroupChanged:
 			_groupChanged.fire(Q(e.chat));
 			break;
+		case kEventBusinessProfile: {
+			auto rows = std::vector<std::pair<QString, QString>>();
+			for (const auto &line : e.ids) {
+				const auto text = Q(line);
+				const auto tab = text.indexOf(u'\t');
+				if (tab > 0) {
+					rows.emplace_back(text.left(tab), text.mid(tab + 1));
+				}
+			}
+			_businessProfile.fire({ Q(e.chat), std::move(rows) });
+		} break;
 		case kEventIdentityChanged:
 			_identityChanged.fire({ Q(e.chat), Q(e.payload) });
 			break;
@@ -1057,6 +1069,15 @@ bool Core::mentionsMe(const QString &chat, const QString &id) const {
 	const auto c = chat.toUtf8();
 	const auto i = id.toUtf8();
 	return (*_private->core)->mentions_me(R(c), R(i));
+}
+
+void Core::fetchBusinessProfile(const QString &jid) {
+	const auto j = jid.toUtf8();
+	(*_private->core)->fetch_business_profile(R(j));
+}
+
+rpl::producer<BusinessProfile> Core::businessProfile() const {
+	return _businessProfile.events();
 }
 
 rpl::producer<> Core::callVideoFrames() const {

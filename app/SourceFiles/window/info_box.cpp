@@ -162,6 +162,15 @@ public:
 		}, lifetime());
 		_core->fetchChatInfo(_chat);
 		_core->fetchFullPicture(_chat);
+		if (!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) {
+			_core->businessProfile() | rpl::on_next([=](const Bridge::BusinessProfile &profile) {
+				if (profile.jid == _chat) {
+					_business = profile.rows;
+					relayout();
+				}
+			}, lifetime());
+			_core->fetchBusinessProfile(_chat);
+		}
 		if (!_group) {
 			_core->watchPresence(_chat);
 			_core->presence() | rpl::on_next([=](const Bridge::Presence &p) {
@@ -465,6 +474,9 @@ private:
 		}
 		if (!_about.isEmpty()) {
 			rows.push_back({ _about, _group ? u"Description"_q : u"Bio"_q });
+		}
+		for (const auto &[label, value] : _business) {
+			rows.push_back({ value, label });
 		}
 		if (!rows.empty()) {
 			_dividers.push_back(y);
@@ -961,6 +973,7 @@ private:
 	bool _archived = false;
 	bool _loaded = false;
 	QString _about;
+	std::vector<std::pair<QString, QString>> _business; // label, value
 	int _myRole = -1;
 	bool _blocked = false;
 	std::optional<Bridge::Presence> _presence;

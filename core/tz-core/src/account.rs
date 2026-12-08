@@ -218,6 +218,8 @@ pub enum Event {
     /// The chat list (order, previews, unread counts) changed.
     ChatsChanged,
     IdentityChanged { jid: String, alias: Option<String> },
+    /// BIZ-01: a business's profile, as (label, value) rows to show.
+    BusinessProfile { jid: String, rows: Vec<(String, String)> },
     /// Messages in `chat` were added or changed. Empty `ids` = reload the chat.
     MessagesChanged { chat: String, ids: Vec<String> },
     Typing { chat: String, sender: String, active: bool },
@@ -365,6 +367,8 @@ pub enum Command {
     CheckNumber { phone: String },
     /// Ask the server for a chat's details (ChatInfo follows).
     FetchChatInfo { chat: String },
+    /// BIZ-01: description, category, address, hours, email, websites.
+    FetchBusinessProfile { jid: String },
     /// A group request (online only): see `GroupOp`.
     Group { chat: String, op: GroupOp },
     /// GRP-01: join a group linked to a community we are in.
@@ -1181,6 +1185,52 @@ fn status_user_jid(s: &str) -> Result<Jid> {
     Ok(jid.to_non_ad_string().parse()?)
 }
 
+/// A business profile as the phone's business info shows it.
+fn business_profile_rows(profile: &whatsapp_rust::wacore::iq::business::BusinessProfile) -> Vec<(String, String)> {
+    use whatsapp_rust::wacore::iq::business::{BusinessHourMode as Mode, DayOfWeek as Day};
+    let mut rows = Vec::new();
+    let mut add = |label: &str, value: String| {
+        let value = value.trim().to_owned();
+        if !value.is_empty() {
+            rows.push((label.to_owned(), value));
+        }
+    };
+    add("Business description", profile.description.clone());
+    add("Category", profile.categories.iter().map(|c| c.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", "));
+    add("Address", profile.address.clone().unwrap_or_default());
+    let clock = |minutes: u32| format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60);
+    let mut hours: Vec<String> = Vec::new();
+    for day in profile.business_hours.business_config.iter().flatten() {
+        let name = match day.day_of_week {
+            Day::Sunday => "Sun",
+            Day::Monday => "Mon",
+            Day::Tuesday => "Tue",
+            Day::Wednesday => "Wed",
+            Day::Thursday => "Thu",
+            Day::Friday => "Fri",
+            Day::Saturday => "Sat",
+            #[allow(unreachable_patterns)]
+            _ => continue,
+        };
+        let when = match (&day.mode, day.open_time, day.close_time) {
+            (Mode::Open24H, ..) => "Open 24 hours".to_owned(),
+            (Mode::AppointmentOnly, ..) => "By appointment".to_owned(),
+            (_, Some(open), Some(close)) => format!("{} \u{2013} {}", clock(open), clock(close)),
+            _ => "Closed".to_owned(),
+        };
+        // Two ranges of one day share a line.
+        if let Some(last) = hours.last_mut().filter(|l| l.starts_with(name)) {
+            last.push_str(&format!(", {when}"));
+        } else {
+            hours.push(format!("{name}: {when}"));
+        }
+    }
+    add("Business hours", hours.join("\n"));
+    add("Email", profile.email.clone().unwrap_or_default());
+    add("Website", profile.website.join("\n"));
+    rows
+}
+
 fn status_audience_mode(audience: &wa::sync_action_value::StatusPrivacyAction) -> Option<(whatsapp_rust::StatusPrivacySetting, &'static str)> {
     use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
     use whatsapp_rust::StatusPrivacySetting as Privacy;
@@ -1796,6 +1846,27 @@ mod sticker_key_tests {
         assert_eq!(sticker_key32(Some(Vec::new())), None);
         assert_eq!(sticker_key32(Some(vec![1; 16])), None);
         assert_eq!(sticker_key32(None), None);
+    }
+
+    #[test]
+    fn business_profiles_show_as_the_phone_shows_them() {
+        use whatsapp_rust::wacore::iq::business::{BusinessHourMode as Mode, BusinessHoursConfig as Hours, BusinessProfile, DayOfWeek as Day};
+        let mut profile = BusinessProfile::default();
+        profile.description = " Bakery ".into();
+        profile.address = Some(String::new());
+        profile.email = Some("shop@example.org".into());
+        profile.website = vec!["https://example.org".into()];
+        profile.business_hours.business_config = Some(vec![
+            Hours::with_hours(Day::Monday, Mode::SpecificHours, 8 * 60, 12 * 60),
+            Hours::with_hours(Day::Monday, Mode::SpecificHours, 14 * 60, 18 * 60 + 30),
+            Hours::new(Day::Sunday, Mode::Open24H),
+        ]);
+        let rows = business_profile_rows(&profile);
+        let labels: Vec<&str> = rows.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, ["Business description", "Business hours", "Email", "Website"]);
+        assert_eq!(rows[0].1, "Bakery");
+        assert_eq!(rows[1].1, "Mon: 08:00 \u{2013} 12:00, 14:00 \u{2013} 18:30\nSun: Open 24 hours");
+        assert!(business_profile_rows(&BusinessProfile::default()).is_empty());
     }
 
     #[test]
@@ -7271,6 +7342,24 @@ impl Worker {
                         }
                     };
                     let _ = tx.send(Input::Emit(Event::NumberChecked { query: phone, jid: found }));
+                });
+            }
+            Command::FetchBusinessProfile { jid: chat } => {
+                let Some(client) = self.client.clone().filter(|_| self.connected) else { return Ok(()) };
+                let Ok(jid) = chat.parse::<Jid>() else { return Ok(()) };
+                let sink = self.sink.clone();
+                let account = self.config.id;
+                self.runtime.spawn(async move {
+                    match client.get_business_profile(&jid).await {
+                        Ok(Some(profile)) => {
+                            let rows = business_profile_rows(&profile);
+                            if !rows.is_empty() {
+                                sink.emit(account, Event::BusinessProfile { jid: chat, rows });
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => log::info!("business profile lookup failed: {e}"),
+                    }
                 });
             }
             Command::FetchChatInfo { chat } => {

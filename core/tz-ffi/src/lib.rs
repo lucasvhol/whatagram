@@ -409,6 +409,8 @@ mod ffi {
         fn search_in_chat(self: &Core, chat: &str, query: &str, limit: i64) -> Result<Vec<String>>;
         /// Ask for a chat's details for the info panel (ChatInfo follows).
         fn fetch_chat_info(self: &Core, chat: &str);
+        /// A business's profile (BusinessProfile follows, if it is one).
+        fn fetch_business_profile(self: &Core, jid: &str);
         /// Ask for a contact's or group's picture (PictureChanged follows).
         fn fetch_picture(self: &Core, jid: &str);
         /// Groups (online only; errors come as Error events). OpenChat
@@ -696,6 +698,7 @@ pub mod kind {
     pub const SYNC_STATUS: u32 = 28;
     pub const PROFILE_UPDATED: u32 = 29;
     pub const IDENTITY_CHANGED: u32 = 30;
+    pub const BUSINESS_PROFILE: u32 = 31;
     pub const STRESS: u32 = 100;
 }
 
@@ -868,6 +871,13 @@ impl account::EventSink for Shared {
                 ev
             }
             A::ChatsChanged => event(kind::CHATS_CHANGED, account),
+            A::BusinessProfile { jid, rows } => {
+                // ids: "label\tvalue" rows, in order.
+                let mut ev = event(kind::BUSINESS_PROFILE, account);
+                ev.chat = jid;
+                ev.ids = rows.into_iter().map(|(label, value)| format!("{label}\t{value}")).collect();
+                ev
+            }
             A::IdentityChanged { jid, alias } => {
                 let mut ev = event(kind::IDENTITY_CHANGED, account);
                 ev.chat = jid;
@@ -1616,6 +1626,10 @@ impl Core {
                 })
                 .collect())
         })
+    }
+
+    fn fetch_business_profile(&self, jid: &str) {
+        self.command(Command::FetchBusinessProfile { jid: jid.to_owned() });
     }
 
     fn fetch_chat_info(&self, chat: &str) {

@@ -411,6 +411,12 @@ struct CallState {
 	}
 };
 
+// BIZ-01: a business's profile rows (label, value).
+struct BusinessProfile {
+	QString jid;
+	std::vector<std::pair<QString, QString>> rows;
+};
+
 struct InviteLink {
 	QString chat;
 	QString link;
@@ -584,6 +590,8 @@ public:
 	[[nodiscard]] rpl::producer<bool> sendActivity() const;
 	// A picture of the peer's video waits.
 	[[nodiscard]] rpl::producer<> callVideoFrames() const;
+	void fetchBusinessProfile(const QString &jid);
+	[[nodiscard]] rpl::producer<BusinessProfile> businessProfile() const;
 	[[nodiscard]] rpl::producer<CallState> calls() const;
 	// Favorite stickers (from the phone), and when they or recents change.
 	[[nodiscard]] std::vector<Sticker> favoriteStickers() const;
@@ -879,6 +887,7 @@ private:
 	rpl::event_stream<CallState> _calls;
 	rpl::event_stream<> _stickersChanged;
 	rpl::event_stream<> _callVideoFrames;
+	rpl::event_stream<BusinessProfile> _businessProfile;
 	rpl::event_stream<QString> _scheduledChanges;
 	rpl::event_stream<std::map<QString, QString>> _privacy;
 	rpl::event_stream<NumberCheck> _numberChecked;
