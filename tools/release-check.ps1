@@ -51,6 +51,17 @@ Invoke-Step "Rust lints (clippy errors)" {
     try { cargo clippy --workspace --release --all-targets --quiet } finally { Pop-Location }
 }
 
+# TST-05: no dependency with a known vulnerability ships (RustSec database;
+# yanked crates only warn). Media, JSON and protobuf parsers read data from
+# strangers. Needs `cargo install --locked cargo-audit`.
+Invoke-Step "Rust dependency audit (cargo audit)" {
+    if (-not (Get-Command cargo-audit -ErrorAction SilentlyContinue)) {
+        throw "cargo-audit is not installed: cargo install --locked cargo-audit"
+    }
+    Push-Location core
+    try { cargo audit } finally { Pop-Location }
+}
+
 $appDir = Join-Path $Build "app\$Config"
 $exe = Join-Path $appDir "Whatagram.exe"
 $provenancePath = Join-Path $appDir "build-provenance.json"
