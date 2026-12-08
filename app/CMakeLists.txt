@@ -79,6 +79,8 @@ PRIVATE
     window/info_box.cpp
     window/group_boxes.cpp
     window/blocked_box.cpp
+    window/communities_box.cpp
+    window/communities_box.h
     window/join_requests_box.cpp
     window/status_box.cpp
     window/photo_view.cpp

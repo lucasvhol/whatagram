@@ -327,6 +327,10 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--report-box"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(1500, &window, [&window, chat = args[i + 1]] { window.debugReportBox(chat); });
 	}
+	// --communities: the Communities box.
+	if (args.contains(u"--communities"_q)) {
+		QTimer::singleShot(1500, &window, [&window] { window.showCommunities(); });
+	}
 	// --main-menu: opens the side menu.
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1500, &window, [&window] { window.debugMainMenu(); });

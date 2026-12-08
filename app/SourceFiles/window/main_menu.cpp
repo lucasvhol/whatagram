@@ -7,6 +7,7 @@
 #include "ui/effects/seasonal_effect.h"
 #include "ui/fade.h"
 #include "ui/qt_object_factory.h"
+#include "ui/widgets/popup_menu.h"
 #include "ui/widgets/shadow.h"
 #include "ui/effects/panel_animation.h"
 #include "styles/style_layers.h"
@@ -394,7 +395,37 @@ void MainMenu::leaveEventHook(QEvent *e) {
 	_hover.clear([=] { update(); });
 }
 
+void MainMenu::setCustomize(Fn<void(QString key)> hideItem, Fn<void()> customize) {
+	_hideItem = std::move(hideItem);
+	_customize = std::move(customize);
+}
+
 void MainMenu::mousePressEvent(QMouseEvent *e) {
+	if (e->button() == Qt::RightButton) {
+		const auto row = rowAt(e->pos());
+		if (row < 0 || row >= int(_actions.size()) || !_customize) {
+			return;
+		}
+		const auto key = _actions[row].key;
+		const auto text = _actions[row].text;
+		_contextMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		if (!key.isEmpty() && _hideItem) {
+			_contextMenu->addAction(u"Hide from menu"_q, [=] {
+				_hideItem(key);
+				// Every row with this key goes (accounts share one).
+				_actions.erase(ranges::remove(_actions, key, &Action::key), _actions.end());
+				_hover = {};
+				update();
+			}, &st::menuIconHide);
+		}
+		_contextMenu->addAction(u"Customize menu…"_q, [=] {
+			const auto customize = _customize;
+			hideAnimated();
+			customize();
+		}, &st::menuIconCustomize);
+		_contextMenu->popup(e->globalPosition().toPoint());
+		return;
+	}
 	if (e->button() != Qt::LeftButton) {
 		return;
 	}

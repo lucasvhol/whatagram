@@ -185,6 +185,7 @@ void SetCategoryShown(const QString &name, bool shown);
 [[nodiscard]] bool StickerSounds();
 // Whether a main menu entry is shown (each can be turned off).
 [[nodiscard]] bool MainMenuItemShown(const QString &key);
+void SetMainMenuItemShown(const QString &key, bool shown);
 // The tray's "Disable notifications" (tdesktop's): no popups, no sound.
 [[nodiscard]] bool NotificationsPaused();
 [[nodiscard]] int64_t NotificationsPausedUntil(); // 0 = indefinite or not paused
@@ -210,6 +211,8 @@ public:
 
 	// Screenshots: 0 main, 1 notifications, 2 chats, 3 data, 4 appearance.
 	void debugPage(int page);
+	// Settings > Chat Settings > Main menu.
+	void openMainMenuSettings();
 	// Screenshots: a real click at this height of the page.
 	void debugClick(int y);
 	void openPrivacy();
@@ -237,6 +240,7 @@ private:
 		SoundChoice, // _soundTarget selects which notification sound is edited
 		SpeakersAndCamera,
 		BatteryAndAnimations,
+		MainMenu, // which items the main menu shows
 	};
 	enum class SoundTarget {
 		IncomingMessage,

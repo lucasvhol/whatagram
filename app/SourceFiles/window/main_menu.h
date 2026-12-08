@@ -12,6 +12,7 @@
 #include "ui/style/style_core_icon.h"
 
 namespace Ui {
+class PopupMenu;
 class SeasonalEffect;
 class PanelAnimation;
 } // namespace Ui
@@ -25,6 +26,8 @@ public:
 		const style::icon *icon = nullptr;
 		Fn<void()> callback;
 		bool status = false;
+		// Settings key (menu/show_<key>); empty: always shown.
+		QString key;
 	};
 	MainMenu(
 		QWidget *parent,
@@ -33,6 +36,8 @@ public:
 		Fn<void()> showProfile);
 
 	void hideAnimated();
+	// Right-click on a row: hide that row, or open the menu's settings.
+	void setCustomize(Fn<void(QString key)> hideItem, Fn<void()> customize);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -60,6 +65,9 @@ private:
 	const not_null<Bridge::Core*> _core;
 	std::vector<Action> _actions;
 	Fn<void()> _showProfile;
+	Fn<void(QString)> _hideItem;
+	Fn<void()> _customize;
+	base::unique_qptr<Ui::PopupMenu> _contextMenu;
 	Bridge::Profile _profile;
 	Ui::Animations::Simple _shown;
 	Ui::Animations::Simple _nightToggle;

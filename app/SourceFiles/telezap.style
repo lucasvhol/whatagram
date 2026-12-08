@@ -960,6 +960,8 @@ menuIconNotifications: icon {{ "menu/info_notifications", menuIconFg }};
 menuIconLock: icon {{ "menu/lock", menuIconFg }};
 menuIconReport: icon {{ "menu/report", menuIconFg }};
 menuIconAddAccount: icon {{ "menu/add_account", menuIconFg }};
+menuIconHide: icon {{ "menu/stealth", menuIconFg }};
+menuIconCustomize: icon {{ "menu/customize", menuIconFg }};
 menuIconChatBubble: icon {{ "menu/chat_bubble", menuIconFg }};
 menuIconManage: icon {{ "menu/manage", menuIconFg }};
 menuIconShowInChat: icon {{ "menu/show_in_chat", menuIconFg }};

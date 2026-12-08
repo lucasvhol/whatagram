@@ -531,6 +531,9 @@ bool MainMenuItemShown(const QString &key) {
 	}
 	return Flag(u"menu/show_"_q + key, true);
 }
+void SetMainMenuItemShown(const QString &key, bool shown) {
+	SetBool(u"menu/show_"_q + key, shown);
+}
 bool NotificationsPaused() {
 	const auto s = Settings();
 	const auto paused = s.value(u"notifications/paused"_q, false).toBool();
@@ -2014,6 +2017,7 @@ QString SettingsBox::PageTitle(Page page) {
 	case Page::SoundChoice: return QString();
 	case Page::SpeakersAndCamera: return u"Speakers and Camera"_q;
 	case Page::BatteryAndAnimations: return u"Battery and Animations"_q;
+	case Page::MainMenu: return u"Main Menu"_q;
 	}
 	return QString();
 }
@@ -2045,6 +2049,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				{ u"Data and Storage"_q, u"Storage"_q, u"auto download cache media storage download folder path"_q, &st::menuIconDownload, [=] { showPage(Page::Data, true); } },
 				{ u"Speakers and Camera"_q, u"Audio & Video"_q, u"microphone audio input output speaker video webcam call device"_q, &st::menuIconVideoCall, [=] { showPage(Page::SpeakersAndCamera, true); } },
 				{ u"Battery and Animations"_q, u"Performance"_q, u"performance power saver stickers gifs chat effects animations"_q, &st::menuIconPowerUsage, [=] { showPage(Page::BatteryAndAnimations, true); } },
+				{ u"Main menu"_q, u"Chat Settings"_q, u"main menu side menu shortcuts hide communities status favorites locked chats accounts add account new group join keyboard"_q, &st::menuIconCustomize, [=] { showPage(Page::MainMenu, true); } },
 				{ u"Advanced"_q, u"System"_q, u"sync phone tray autostart minimized updates window title bar frame"_q, &st::menuIconManage, [=] { showPage(Page::Advanced, true); } },
 				{ u"Interface Scale"_q, u"Main"_q, u"scale dpi zoom 100% 125% 150%"_q, &st::menuIconShowInChat, [=] { setSearchExpanded(false); } },
 				{ u"Keyboard Shortcuts"_q, u"Help"_q, u"hotkeys keys shortcuts"_q, &st::menuIconShortcut, [=] { closeAnd(_callbacks.showShortcuts); } },
@@ -2389,21 +2394,9 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			raw->addDescription(u"Category tabs are hidden; All chats is shown."_q);
 		}
 		raw->addDivider();
-		raw->addHeader(u"Main menu shortcuts"_q);
-		raw->addDescription(u"Choose which shortcuts appear in the main menu."_q);
-		for (const auto &[key, label, icon] : {
-			std::tuple{ u"new_chat"_q, u"New Chat"_q, &st::menuIconNewChat },
-			std::tuple{ u"new_group"_q, u"New Group"_q, &st::menuIconGroups },
-			std::tuple{ u"join"_q, u"Join Group"_q, &st::menuIconLink },
-			std::tuple{ u"status"_q, u"Status"_q, &st::menuIconStatus },
-			std::tuple{ u"communities"_q, u"Communities"_q, &st::menuIconGroups },
-			std::tuple{ u"starred"_q, u"Favorites"_q, &st::menuIconStar },
-			std::tuple{ u"shortcuts"_q, u"Keyboard Shortcuts"_q, &st::menuIconShortcuts },
-		}) {
-			raw->addToggle(icon, label, [key] { return MainMenuItemShown(key); }, [key](bool on) {
-				SetBool(u"menu/show_"_q + key, on);
-			});
-		}
+		raw->addRow(&st::menuIconCustomize, u"Main menu"_q, nullptr, [=] {
+			showPage(Page::MainMenu, true);
+		});
 		raw->addDivider();
 		raw->addHeader(u"Status"_q);
 		raw->addToggle(&st::menuIconStatus, u"Use Status"_q, [] { return StatusEnabled(); }, [=](bool on) {
@@ -3005,6 +2998,26 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addButton(nullptr, u"Check for updates"_q, [=] { checkForUpdates(); });
 		raw->addWidgets({ new SettingsFooterWidget(raw) }, 340, 30);
 	} break;
+	case Page::MainMenu: {
+		raw->addHeader(u"Main menu shortcuts"_q);
+		raw->addDescription(u"Choose which shortcuts appear in the main menu. You can also right-click an item in the menu to hide it."_q);
+		for (const auto &[key, label, icon] : {
+			std::tuple{ u"accounts"_q, u"Other accounts"_q, &st::menuIconProfile },
+			std::tuple{ u"add_account"_q, u"Add Account"_q, &st::menuIconAddAccount },
+			std::tuple{ u"locked"_q, u"Locked Chats"_q, &st::menuIconLock },
+			std::tuple{ u"new_chat"_q, u"New Chat"_q, &st::menuIconNewChat },
+			std::tuple{ u"new_group"_q, u"New Group"_q, &st::menuIconGroups },
+			std::tuple{ u"join"_q, u"Join Group"_q, &st::menuIconLink },
+			std::tuple{ u"status"_q, u"Status"_q, &st::menuIconStatus },
+			std::tuple{ u"communities"_q, u"Communities"_q, &st::menuIconGroups },
+			std::tuple{ u"starred"_q, u"Favorites"_q, &st::menuIconStar },
+			std::tuple{ u"shortcuts"_q, u"Keyboard Shortcuts"_q, &st::menuIconShortcuts },
+		}) {
+			raw->addToggle(icon, label, [key] { return MainMenuItemShown(key); }, [key](bool on) {
+				SetBool(u"menu/show_"_q + key, on);
+			});
+		}
+	} break;
 	case Page::SpeakersAndCamera: {
 		const auto outputs = QMediaDevices::audioOutputs();
 		const auto savedOut = SelectedAudioOutputId();
@@ -3458,6 +3471,8 @@ SettingsBox::Page SettingsBox::parentPage() const {
 		? Page::Notifications
 		: (_page == Page::Data)
 		? Page::Main
+		: (_page == Page::MainMenu)
+		? Page::Chats
 		: Page::Main;
 }
 
@@ -3497,11 +3512,15 @@ void SettingsBox::debugClick(int y) {
 	QCoreApplication::sendEvent(_content.data(), &release);
 }
 
+void SettingsBox::openMainMenuSettings() {
+	showPage(Page::MainMenu, true);
+}
+
 void SettingsBox::debugPage(int page) {
 	if (page == 5) {
 		_core->fetchPrivacy();
 	}
-	showPage(Page(std::clamp(page, 0, int(Page::BatteryAndAnimations))), true);
+	showPage(Page(std::clamp(page, 0, int(Page::MainMenu))), true);
 }
 
 void SettingsBox::setSearchExpanded(bool expanded) {

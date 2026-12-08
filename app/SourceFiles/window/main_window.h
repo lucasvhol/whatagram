@@ -171,7 +171,6 @@ private:
 	void showLabelMenu(const QString &chat, QPoint globalPosition);
 	void showTrayMenu(QPoint position);
 	base::unique_qptr<Ui::PopupMenu> _trayMenu;
-	base::unique_qptr<Ui::PopupMenu> _communitiesMenu;
 	QPointer<QWidget> _sideMenu; // one at a time (and one seasonal layer)
 	void startCall(const QString &chat, bool video);
 	void forwardMessage(const QString &chat, const QString &id);

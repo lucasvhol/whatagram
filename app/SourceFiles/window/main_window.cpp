@@ -40,6 +40,7 @@
 #include "window/confirm_box.h"
 #include "window/group_boxes.h"
 #include "window/blocked_box.h"
+#include "window/communities_box.h"
 #include "window/account_boxes.h"
 #include "window/sound.h"
 #include "window/main_menu.h"
@@ -1885,6 +1886,7 @@ void MainWindow::showMainMenu() {
 	auto actions = std::vector<MainMenu::Action>();
 	const auto add = [&](const QString &key, MainMenu::Action action) {
 		if (key.isEmpty() || MainMenuItemShown(key)) {
+			action.key = key;
 			actions.push_back(std::move(action));
 		}
 	};
@@ -1917,18 +1919,22 @@ void MainWindow::showMainMenu() {
 			: !number.isEmpty()
 			? (u"+"_q + number)
 			: u"Account %1 (not logged in)"_q.arg(account.id);
-		accountRows.push_back({ label, &st::menuIconProfile, [=, id = account.id] { switchAccount(id); } });
+		if (MainMenuItemShown(u"accounts"_q)) {
+			accountRows.push_back({ label, &st::menuIconProfile, [=, id = account.id] { switchAccount(id); }, false, u"accounts"_q });
+		}
 	}
-	if (Core::FreeAccountSlot() > 0) {
-		accountRows.push_back({ u"Add Account"_q, &st::menuIconAddAccount, [=] { addAccount(); } });
+	if (Core::FreeAccountSlot() > 0 && MainMenuItemShown(u"add_account"_q)) {
+		accountRows.push_back({ u"Add Account"_q, &st::menuIconAddAccount, [=] { addAccount(); }, false, u"add_account"_q });
 	}
 	actions.insert(actions.begin() + 1, accountRows.begin(), accountRows.end());
 	const auto afterAccounts = 1 + int(accountRows.size());
-	if (const auto locked = _core->lockedSummary(); locked.count > 0) {
+	if (const auto locked = _core->lockedSummary(); locked.count > 0 && MainMenuItemShown(u"locked"_q)) {
 		actions.insert(actions.begin() + afterAccounts, MainMenu::Action{
 			locked.unread > 0 ? u"Locked Chats (%1)"_q.arg(locked.unread) : u"Locked Chats"_q,
 			&st::menuIconLock,
 			[=] { openLockedChats(); },
+			false,
+			u"locked"_q,
 		});
 	}
 	if (ArchiveDisplay() == ArchivePlace::MainMenu && _core->archiveSummary().count > 0) {
@@ -1938,7 +1944,16 @@ void MainWindow::showMainMenu() {
 			[=] { setArchiveMode(true); },
 		});
 	}
-	_sideMenu = Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });
+	const auto menu = Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });
+	_sideMenu = menu;
+	menu->setCustomize([](QString key) {
+		SetMainMenuItemShown(key, false);
+	}, [=] {
+		showSettings();
+		if (_debugSettings) {
+			_debugSettings->openMainMenuSettings();
+		}
+	});
 }
 
 void MainWindow::setupAccountBack() {
@@ -1997,9 +2012,12 @@ void MainWindow::addAccount() {
 }
 
 void MainWindow::showCommunities() {
-	const auto rows = _core->communityGroups();
-	_communitiesMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-	_communitiesMenu->addAction(u"New community…"_q, [=] {
+	// A box, as WhatsApp's Communities tab (it was a popup at the cursor).
+	const auto box = Ui::CreateChild<CommunitiesBox>(this, _core);
+	box->opens() | rpl::on_next([=](QString group) {
+		openChat(group);
+	}, box->lifetime());
+	box->createRequests() | rpl::on_next([=] {
 		Ui::CreateChild<InputBox>(
 			this,
 			u"New community"_q,
@@ -2011,44 +2029,7 @@ void MainWindow::showCommunities() {
 					_core->createCommunity(name.trimmed());
 				}
 			});
-	}, &st::menuIconGroups);
-	if (!rows.empty()) {
-		_communitiesMenu->addSeparator();
-	}
-	auto current = QString();
-	auto submenu = std::unique_ptr<Ui::PopupMenu>();
-	auto title = QString();
-	const auto flush = [&] {
-		if (submenu) {
-			_communitiesMenu->addAction(title, std::move(submenu), &st::menuIconGroups);
-		}
-	};
-	for (const auto &row : rows) {
-		if (row.community != current) {
-			flush();
-			current = row.community;
-			title = row.communityName.isEmpty() ? u"Community"_q : row.communityName;
-			submenu = std::make_unique<Ui::PopupMenu>(_communitiesMenu.get(), st::popupMenuWithIcons);
-		}
-		const auto name = row.announcements
-			? u"Announcements"_q
-			: row.subject.isEmpty() ? u"Group"_q : row.subject;
-		const auto group = row.group;
-		const auto community = row.community;
-		if (row.joined) {
-			submenu->addAction(name, [=] { openChat(group); }, &st::menuIconGroups);
-		} else {
-			const auto label = (row.members > 0)
-				? (name + u" · Join (%1 members)"_q.arg(row.members))
-				: (name + u" · Join"_q);
-			submenu->addAction(label, [=] {
-				_core->joinCommunityGroup(community, group);
-				ShowFeedbackToast(this, u"Joining “%1”…"_q.arg(name));
-			}, &st::menuIconInvite);
-		}
-	}
-	flush();
-	_communitiesMenu->popup(QCursor::pos());
+	}, box->lifetime());
 }
 
 ForwardBox *MainWindow::showNewChat() {
