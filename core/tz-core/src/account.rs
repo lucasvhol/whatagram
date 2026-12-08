@@ -890,6 +890,16 @@ pub enum GroupOp {
     Requests,
     /// Approve (or reject) requests to join; JoinRequests follows.
     AnswerRequests { members: Vec<String>, approve: bool },
+    /// CH-02: a new channel we own; `chat` is ignored, OpenChat follows.
+    CreateChannel { name: String, description: String },
+    /// CH-02 (admins): the channel's name and description.
+    EditChannel { name: String, description: String },
+    /// CH-02: stop following the channel (it leaves the list).
+    UnfollowChannel,
+    /// CH-02 (owner): delete the channel for everyone.
+    DeleteChannel,
+    /// CH-02: the channel's facts (ChatInfo follows).
+    ChannelInfo,
 }
 
 #[derive(Debug, Clone)]
@@ -903,6 +913,42 @@ pub enum GroupOutcome {
     Requests(Vec<(String, i64)>),
     /// Members the change did not apply to: (JID, server error code).
     Members { change: MemberChange, failed: Vec<(String, String)> },
+    /// The chat is gone from the list (a channel unfollowed or deleted).
+    Removed,
+    /// A channel's facts, kept for its info and menu.
+    Channel(ChannelFacts),
+}
+
+/// What a channel's info and menu show.
+#[derive(Debug, Clone, Default)]
+pub struct ChannelFacts {
+    pub name: String,
+    pub description: String,
+    pub followers: u64,
+    /// 2 owner, 1 admin, 0 follower, -1 not following.
+    pub role: i64,
+}
+
+impl ChannelFacts {
+    fn from_metadata(meta: &whatsapp_rust::features::NewsletterMetadata) -> Self {
+        use whatsapp_rust::features::NewsletterRole as R;
+        Self {
+            name: meta.name.trim().to_owned(),
+            description: meta.description.clone().unwrap_or_default().trim().to_owned(),
+            followers: meta.subscriber_count,
+            role: match meta.role {
+                Some(R::Owner) => 2,
+                Some(R::Admin) => 1,
+                Some(R::Subscriber) => 0,
+                _ => -1,
+            },
+        }
+    }
+}
+
+/// Meta keys of a channel's facts (no schema change).
+fn channel_meta_key(chat: &str) -> String {
+    format!("channel_facts/{chat}")
 }
 
 /// Handle owned by the UI side.
@@ -4606,13 +4652,46 @@ impl Worker {
         match outcome {
             GroupOutcome::Failed(error) => self.emit(Event::Error(error)),
             GroupOutcome::Changed => self.emit(Event::GroupChanged { chat }),
-            GroupOutcome::Created { name } => {
+            GroupOutcome::Created { name } if !chat.ends_with("@newsletter") => {
                 self.store.batch(|b| {
                     b.ensure_chat(&chat, chat_kind::GROUP)?;
                     b.set_chat_name(&chat, &name)
                 })?;
                 self.emit(Event::ChatsChanged);
                 self.emit(Event::OpenChat { chat });
+            }
+            GroupOutcome::Created { name } => {
+                self.store.batch(|b| {
+                    b.ensure_chat(&chat, chat_kind::NEWSLETTER)?;
+                    b.set_chat_name(&chat, &name)
+                })?;
+                self.refresh_channels();
+                self.emit(Event::ChatsChanged);
+                self.emit(Event::OpenChat { chat });
+            }
+            GroupOutcome::Removed => {
+                self.store.batch(|b| {
+                    b.delete_meta(&channel_meta_key(&chat))?;
+                    b.delete_chat(&chat).map(|_| ())
+                })?;
+                self.emit(Event::ChatsChanged);
+            }
+            GroupOutcome::Channel(facts) => {
+                self.store.batch(|b| {
+                    if !facts.name.is_empty() {
+                        b.set_chat_name(&chat, &facts.name)?;
+                    }
+                    b.set_meta(&channel_meta_key(&chat), &format!("{}\t{}\t{}", facts.role, facts.followers, facts.description))
+                })?;
+                self.emit(Event::ChatsChanged);
+                self.emit(Event::ChatInfo {
+                    chat,
+                    about: facts.description,
+                    members: Vec::new(),
+                    my_role: facts.role,
+                    settings: facts.followers as i64,
+                    me: self.me(),
+                });
             }
             GroupOutcome::Joined if chat.ends_with("@newsletter") => {
                 self.store.batch(|b| b.ensure_chat(&chat, chat_kind::NEWSLETTER))?;
@@ -5146,6 +5225,18 @@ impl Worker {
         });
     }
 
+    /// CH-02: a channel's facts as last fetched.
+    fn channel_facts(&self, chat: &str) -> Option<ChannelFacts> {
+        let value = self.store.meta(&channel_meta_key(chat)).ok().flatten()?;
+        let mut parts = value.splitn(3, '\t');
+        Some(ChannelFacts {
+            name: String::new(),
+            role: parts.next()?.parse().ok()?,
+            followers: parts.next()?.parse().ok()?,
+            description: parts.next().unwrap_or_default().to_owned(),
+        })
+    }
+
     /// CH-01: list followed channels, then fetch each one's newest posts.
     fn refresh_channels(&mut self) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
@@ -5186,6 +5277,9 @@ impl Worker {
                 if !c.name.trim().is_empty() {
                     b.set_chat_name(&chat, c.name.trim())?;
                 }
+                // CH-02: our role, followers and description, for the menu and info.
+                let facts = ChannelFacts::from_metadata(c);
+                b.set_meta(&channel_meta_key(&chat), &format!("{}\t{}\t{}", facts.role, facts.followers, facts.description))?;
                 if matches!(c.state, NewsletterState::Active) {
                     fetch.push(chat);
                 }
@@ -7362,6 +7456,22 @@ impl Worker {
                     }
                 });
             }
+            Command::FetchChatInfo { chat } if chat.ends_with("@newsletter") => {
+                // CH-02: a channel's description, followers and our role.
+                if let Some(facts) = self.channel_facts(&chat) {
+                    self.emit(Event::ChatInfo {
+                        chat: chat.clone(),
+                        about: facts.description,
+                        members: Vec::new(),
+                        my_role: facts.role,
+                        settings: facts.followers as i64,
+                        me: self.me(),
+                    });
+                }
+                if self.client.is_some() && self.connected {
+                    self.group_command(chat, GroupOp::ChannelInfo)?;
+                }
+            }
             Command::FetchChatInfo { chat } => {
                 // What we know at once (and all of it offline); the server's
                 // answer follows.
@@ -9090,6 +9200,44 @@ async fn run_group_op(
                 Err(e) => fail(chat, "join the group", e.to_string()),
             }
         }
+        GroupOp::CreateChannel { name, description } => {
+            let description = Some(description.trim()).filter(|d| !d.is_empty());
+            match client.newsletter().create(name.trim(), description).await {
+                Ok(meta) => (meta.jid.to_string(), GroupOutcome::Created { name: meta.name.trim().to_owned() }),
+                Err(e) => fail(chat, "create the channel", format!("{e:?}")),
+            }
+        }
+        GroupOp::EditChannel { name, description } => {
+            let Some(jid) = jid else { return fail(chat, "change the channel", "bad channel id".into()) };
+            match client.newsletter().update(&jid, Some(name.trim()), Some(description.trim())).await {
+                Ok(meta) => (chat, GroupOutcome::Channel(ChannelFacts::from_metadata(&meta))),
+                Err(e) => fail(chat, "change the channel", format!("{e:?}")),
+            }
+        }
+        GroupOp::ChannelInfo => {
+            let Some(jid) = jid else { return fail(chat, "load the channel", "bad channel id".into()) };
+            match client.newsletter().get_metadata(&jid).await {
+                Ok(meta) => (chat, GroupOutcome::Channel(ChannelFacts::from_metadata(&meta))),
+                Err(e) => {
+                    log::info!("channel info failed: {e:?}");
+                    (chat, GroupOutcome::Changed)
+                }
+            }
+        }
+        GroupOp::UnfollowChannel => {
+            let Some(jid) = jid else { return fail(chat, "unfollow the channel", "bad channel id".into()) };
+            match client.newsletter().leave(&jid).await {
+                Ok(()) => (chat, GroupOutcome::Removed),
+                Err(e) => fail(chat, "unfollow the channel", format!("{e:?}")),
+            }
+        }
+        GroupOp::DeleteChannel => {
+            let Some(jid) = jid else { return fail(chat, "delete the channel", "bad channel id".into()) };
+            match client.newsletter().delete(&jid).await {
+                Ok(()) => (chat, GroupOutcome::Removed),
+                Err(e) => fail(chat, "delete the channel", format!("{e:?}")),
+            }
+        }
         GroupOp::Join(link) if link.contains("whatsapp.com/channel/") => {
             // CH-02: follow a channel from its link (whatsapp.com/channel/CODE).
             let code = link.split("/channel/").nth(1).unwrap_or_default()
@@ -9231,7 +9379,9 @@ async fn run_group_op(
                             .collect();
                         GroupOutcome::Members { change, failed }
                     }
-                    GroupOp::Create { .. } | GroupOp::Join(_) | GroupOp::JoinInvite { .. } => unreachable!(),
+                    GroupOp::Create { .. } | GroupOp::Join(_) | GroupOp::JoinInvite { .. }
+                    | GroupOp::CreateChannel { .. } | GroupOp::EditChannel { .. } | GroupOp::ChannelInfo
+                    | GroupOp::UnfollowChannel | GroupOp::DeleteChannel => unreachable!(),
                 })
             }
             .await;

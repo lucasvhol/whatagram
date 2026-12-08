@@ -472,8 +472,20 @@ private:
 				});
 			}
 		}
+		const auto channel = _chat.endsWith(u"@newsletter"_q);
+		if (channel) {
+			// Kept by the core as last fetched (ChatInfo packs group bits).
+			const auto followers = _core->channelFollowers(_chat);
+			const auto role = _core->channelRole(_chat);
+			if (followers > 0 || role >= 0) {
+				rows.push_back({
+					(followers == 1) ? u"1 follower"_q : u"%1 followers"_q.arg(QLocale().toString(qlonglong(followers))),
+					role == 2 ? u"Your channel"_q : role == 1 ? u"You are an admin"_q : u"Channel"_q,
+				});
+			}
+		}
 		if (!_about.isEmpty()) {
-			rows.push_back({ _about, _group ? u"Description"_q : u"Bio"_q });
+			rows.push_back({ _about, (_group || channel) ? u"Description"_q : u"Bio"_q });
 		}
 		for (const auto &[label, value] : _business) {
 			rows.push_back({ value, label });
@@ -524,7 +536,8 @@ private:
 		_dividers.push_back(y);
 		y += st::infoDividerHeight + st::infoSectionPadding;
 		auto actions = std::vector<Action>();
-		if (!_group) {
+		const auto channelChat = _chat.endsWith(u"@newsletter"_q);
+		if (!_group && !channelChat) {
 			actions.push_back(Action::SendMessage);
 		}
 		actions.push_back(Action::Mute);
@@ -532,7 +545,9 @@ private:
 			actions.push_back(Action::Pin);
 		}
 		actions.push_back(Action::Archive);
-		actions.push_back(Action::Ephemeral);
+		if (!channelChat) {
+			actions.push_back(Action::Ephemeral);
+		}
 		if (_group && _myRole >= 0) {
 			if (canEditInfo()) {
 				actions.push_back(Action::EditGroup);
@@ -1203,7 +1218,7 @@ void InfoColumn::paintEvent(QPaintEvent *e) {
 	p.drawText(
 		titleLeft,
 		(st::historyTopBarHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		_group ? u"Group Info"_q : u"User Info"_q);
+		_group ? u"Group Info"_q : _chat.endsWith(u"@newsletter"_q) ? u"Channel Info"_q : u"User Info"_q);
 }
 
 rpl::producer<QString> InfoBox::openChatRequests() const {
@@ -1267,7 +1282,7 @@ void InfoBox::paintEvent(QPaintEvent *e) {
 	p.drawText(
 		panel.x() + titleLeft,
 		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		_group ? u"Group Info"_q : u"User Info"_q);
+		_group ? u"Group Info"_q : (!_stack.empty() && _stack.back().endsWith(u"@newsletter"_q)) ? u"Channel Info"_q : u"User Info"_q);
 }
 
 void InfoBox::mousePressEvent(QMouseEvent *e) {

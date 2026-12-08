@@ -535,6 +535,13 @@ public:
 	void answerJoinRequests(const QString &chat, const QStringList &members, bool approve);
 	[[nodiscard]] rpl::producer<JoinRequests> joinRequests() const;
 	void leaveGroup(const QString &chat);
+	// CH-02: channels.
+	enum class ChannelOp { Create = 0, Edit = 1, Unfollow = 2, Delete = 3 };
+	void channelOp(const QString &chat, ChannelOp op, const QString &name = QString(), const QString &description = QString());
+	// 2 owner, 1 admin, 0 follower, -1 unknown (as last fetched).
+	[[nodiscard]] int channelRole(const QString &chat) const;
+	[[nodiscard]] QString channelAbout(const QString &chat) const;
+	[[nodiscard]] int64_t channelFollowers(const QString &chat) const;
 	void joinGroup(const QString &link);
 	// A square JPEG; empty removes the photo.
 	void setGroupPhoto(const QString &chat, const QByteArray &jpeg);

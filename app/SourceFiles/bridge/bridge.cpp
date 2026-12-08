@@ -776,6 +776,28 @@ void Core::groupInviteLink(const QString &chat, bool reset) {
 	(*_private->core)->group_invite_link(R(c), reset);
 }
 
+void Core::channelOp(const QString &chat, ChannelOp op, const QString &name, const QString &description) {
+	const auto c = chat.toUtf8();
+	const auto n = name.toUtf8();
+	const auto d = description.toUtf8();
+	(*_private->core)->channel_op(R(c), uint8_t(op), R(n), R(d));
+}
+
+QString Core::channelAbout(const QString &chat) const {
+	const auto c = chat.toUtf8();
+	return Q((*_private->core)->channel_about(R(c)));
+}
+
+int64_t Core::channelFollowers(const QString &chat) const {
+	const auto c = chat.toUtf8();
+	return (*_private->core)->channel_followers(R(c));
+}
+
+int Core::channelRole(const QString &chat) const {
+	const auto c = chat.toUtf8();
+	return int((*_private->core)->channel_role(R(c)));
+}
+
 void Core::leaveGroup(const QString &chat) {
 	const auto c = chat.toUtf8();
 	(*_private->core)->leave_group(R(c));

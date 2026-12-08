@@ -429,6 +429,15 @@ mod ffi {
         /// Approve or reject requests to join (JoinRequests follows).
         fn answer_join_requests(self: &Core, chat: &str, members: Vec<String>, approve: bool);
         fn leave_group(self: &Core, chat: &str);
+        /// CH-02: 0 create (chat ignored), 1 edit, 2 unfollow, 3 delete.
+        fn channel_op(self: &Core, chat: &str, op: u8, name: &str, description: &str);
+        /// CH-02: our role in a channel as last fetched: 2 owner, 1 admin,
+        /// 0 follower, -1 unknown.
+        fn channel_role(self: &Core, chat: &str) -> i64;
+        /// CH-02: a channel's description as last fetched.
+        fn channel_about(self: &Core, chat: &str) -> String;
+        /// CH-02: a channel's followers as last fetched (0: unknown).
+        fn channel_followers(self: &Core, chat: &str) -> i64;
         fn join_group(self: &Core, link: &str);
         fn join_community_group(self: &Core, community: &str, group: &str);
         fn create_community(self: &Core, name: &str);
@@ -1673,6 +1682,38 @@ impl Core {
 
     fn group_invite_link(&self, chat: &str, reset: bool) {
         self.group(chat.to_owned(), account::GroupOp::Invite { reset });
+    }
+
+    fn channel_op(&self, chat: &str, op: u8, name: &str, description: &str) {
+        let op = match op {
+            0 => account::GroupOp::CreateChannel { name: name.to_owned(), description: description.to_owned() },
+            1 => account::GroupOp::EditChannel { name: name.to_owned(), description: description.to_owned() },
+            2 => account::GroupOp::UnfollowChannel,
+            3 => account::GroupOp::DeleteChannel,
+            _ => return,
+        };
+        self.group(chat.to_owned(), op);
+    }
+
+    fn channel_about(&self, chat: &str) -> String {
+        self.with_reader(|r| Ok(r.meta(&format!("channel_facts/{chat}"))?
+            .and_then(|v| v.splitn(3, '\t').nth(2).map(str::to_owned))
+            .unwrap_or_default()))
+            .unwrap_or_default()
+    }
+
+    fn channel_followers(&self, chat: &str) -> i64 {
+        self.with_reader(|r| Ok(r.meta(&format!("channel_facts/{chat}"))?
+            .and_then(|v| v.split('\t').nth(1).and_then(|n| n.parse().ok()))
+            .unwrap_or(0)))
+            .unwrap_or(0)
+    }
+
+    fn channel_role(&self, chat: &str) -> i64 {
+        self.with_reader(|r| Ok(r.meta(&format!("channel_facts/{chat}"))?
+            .and_then(|v| v.split('\t').next().and_then(|role| role.parse().ok()))
+            .unwrap_or(-1)))
+            .unwrap_or(-1)
     }
 
     fn leave_group(&self, chat: &str) {

@@ -1758,6 +1758,49 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			}
 		}
 	}
+	if (id.endsWith(u"@newsletter"_q)) {
+		// CH-02: what our role in the channel allows.
+		const auto role = _core->channelRole(id);
+		if (role >= 1) {
+			_chatMenu->addAction(u"Edit channel"_q, [=] {
+				Ui::CreateChild<ChannelBox>(
+					this,
+					u"Edit Channel"_q,
+					title,
+					_core->channelAbout(id),
+					u"Save"_q,
+					[=](QString name, QString description) {
+						_core->channelOp(id, Bridge::Core::ChannelOp::Edit, name, description);
+					});
+			}, &st::menuIconEdit);
+		}
+		if (role == 2) {
+			Ui::Menu::CreateAddActionCallback(_chatMenu)({
+				.text = u"Delete channel"_q,
+				.handler = [=] {
+					Ui::CreateChild<ConfirmBox>(
+						this,
+						u"Delete channel"_q,
+						u"Delete %1 for everyone? Its followers lose it and its updates. This can't be undone."_q.arg(title),
+						u"Delete"_q,
+						[=] { _core->channelOp(id, Bridge::Core::ChannelOp::Delete); },
+						true);
+				},
+				.icon = &st::menuIconDeleteAttention,
+				.isAttention = true,
+			});
+		} else {
+			_chatMenu->addAction(u"Unfollow channel"_q, [=] {
+				Ui::CreateChild<ConfirmBox>(
+					this,
+					u"Unfollow channel"_q,
+					u"Unfollow %1? You will stop getting its updates."_q.arg(title),
+					u"Unfollow"_q,
+					[=] { _core->channelOp(id, Bridge::Core::ChannelOp::Unfollow); },
+					true);
+			}, &st::menuIconLeave);
+		}
+	}
 	if (chat.kind == 0 || chat.kind == 1) {
 		const auto group = (chat.kind == 1);
 		_chatMenu->addAction(u"Report"_q, [=] {
@@ -1922,6 +1965,7 @@ void MainWindow::showMainMenu() {
 	add(QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
 	add(u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
 	add(u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
+	add(u"new_channel"_q, { u"New Channel"_q, &st::menuIconChannel, [=] { showNewChannel(); } });
 	add(u"join"_q, { u"Join Group or Channel"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
 	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { showStatus(); }, true });
 	add(u"communities"_q, { u"Communities"_q, &st::menuIconGroups, [=] { showCommunities(); } });
@@ -2097,6 +2141,18 @@ void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
 		const auto chat = incoming.chat;
 		_tray->notify(title, text, [=] { switchAccount(account, chat); });
 	}
+}
+
+void MainWindow::showNewChannel() {
+	Ui::CreateChild<ChannelBox>(
+		this,
+		u"New Channel"_q,
+		QString(),
+		QString(),
+		u"Create"_q,
+		[=](QString name, QString description) {
+			_core->channelOp(QString(), Bridge::Core::ChannelOp::Create, name, description);
+		});
 }
 
 void MainWindow::addAccount() {

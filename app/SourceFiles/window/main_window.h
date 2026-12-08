@@ -72,6 +72,8 @@ public:
 	// GRP-01: communities and their groups (open or join).
 	void showCommunities();
 	void showNewGroup();
+	// CH-02: a channel we own.
+	void showNewChannel();
 	void showMainMenu();
 	void showStatus();
 	// WhatsApp's Export chat (as text).

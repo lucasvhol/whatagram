@@ -3019,6 +3019,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			std::tuple{ u"locked"_q, u"Locked Chats"_q, &st::menuIconLock },
 			std::tuple{ u"new_chat"_q, u"New Chat"_q, &st::menuIconNewChat },
 			std::tuple{ u"new_group"_q, u"New Group"_q, &st::menuIconGroups },
+			std::tuple{ u"new_channel"_q, u"New Channel"_q, &st::menuIconChannel },
 			std::tuple{ u"join"_q, u"Join Group"_q, &st::menuIconLink },
 			std::tuple{ u"status"_q, u"Status"_q, &st::menuIconStatus },
 			std::tuple{ u"communities"_q, u"Communities"_q, &st::menuIconGroups },

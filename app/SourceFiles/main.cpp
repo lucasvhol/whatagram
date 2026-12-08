@@ -348,6 +348,10 @@ int main(int argc, char *argv[]) {
 	if (args.contains(u"--event-box"_q)) {
 		QTimer::singleShot(2000, &window, [&window] { window.debugEventBox(); });
 	}
+	// --new-channel: the New Channel box.
+	if (args.contains(u"--new-channel"_q)) {
+		QTimer::singleShot(1500, &window, [&window] { window.showNewChannel(); });
+	}
 	// --communities: the Communities box.
 	if (args.contains(u"--communities"_q)) {
 		QTimer::singleShot(1500, &window, [&window] { window.showCommunities(); });

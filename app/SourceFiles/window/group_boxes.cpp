@@ -191,6 +191,61 @@ void InputBox::submit() {
 	}
 }
 
+// ---- ChannelBox
+
+ChannelBox::ChannelBox(
+	QWidget *parent,
+	const QString &title,
+	const QString &name,
+	const QString &description,
+	const QString &confirm,
+	Fn<void(QString, QString)> submitted)
+: LayerPanel(parent, title)
+, _submitted(std::move(submitted))
+, _name(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Channel name"_q), name)
+, _description(this, st::pollBoxField, Ui::InputField::Mode::MultiLine, rpl::single(u"Description (optional)"_q), description)
+, _confirm(this, rpl::single(confirm), st::defaultBoxButton)
+, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+	_name->submits() | rpl::on_next([=] { _description->setFocus(); }, lifetime());
+	_name->cancelled() | rpl::on_next([=] { close(); }, lifetime());
+	_description->heightChanges() | rpl::on_next([=] { relayout(); }, lifetime());
+	_confirm->setClickedCallback([=] { submit(); });
+	_cancel->setClickedCallback([=] { close(); });
+	relayout();
+	show();
+	raise();
+	Ui::Telezap::FadeInLayer(this);
+	_name->setFocus();
+	_name->selectAll();
+}
+
+int ChannelBox::layoutContent(int left, int top, int width) {
+	_name->resizeToWidth(width);
+	_name->moveToLeft(left, top);
+	_description->resizeToWidth(width);
+	_description->moveToLeft(left, top + _name->height() + 8);
+	const auto fields = _name->height() + 8 + _description->height();
+	const auto buttons = top + fields + kButtonsSkip;
+	const auto right = left + width + st::forwardPadding.right();
+	_confirm->moveToLeft(right - 10 - _confirm->width(), buttons);
+	_cancel->moveToLeft(_confirm->x() - _cancel->width(), buttons);
+	return fields + kButtonsSkip + _confirm->height() + kButtonsBottom;
+}
+
+void ChannelBox::submit() {
+	const auto name = _name->getLastText().trimmed();
+	if (name.isEmpty()) {
+		_name->showError();
+		return;
+	}
+	const auto description = _description->getLastText().trimmed();
+	const auto callback = _submitted;
+	close();
+	if (callback) {
+		callback(name, description);
+	}
+}
+
 // ---- EditGroupBox
 
 EditGroupBox::EditGroupBox(

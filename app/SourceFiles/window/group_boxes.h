@@ -70,6 +70,28 @@ private:
 	object_ptr<Ui::RoundButton> _cancel;
 };
 
+// CH-02: a channel's name and description (new, or edited).
+class ChannelBox final : public LayerPanel {
+public:
+	ChannelBox(
+		QWidget *parent,
+		const QString &title,
+		const QString &name,
+		const QString &description,
+		const QString &confirm,
+		Fn<void(QString name, QString description)> submitted);
+
+private:
+	int layoutContent(int left, int top, int width) override;
+	void submit();
+
+	Fn<void(QString, QString)> _submitted;
+	object_ptr<Ui::InputField> _name;
+	object_ptr<Ui::InputField> _description;
+	object_ptr<Ui::RoundButton> _confirm;
+	object_ptr<Ui::RoundButton> _cancel;
+};
+
 class EditGroupBox final : public LayerPanel {
 public:
 	EditGroupBox(

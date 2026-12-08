@@ -439,6 +439,7 @@ menuIconForward: icon {{ "menu/forward", menuIconFg }};
 menuIconAddMembers: icon {{ "menu/add", menuIconFg }};
 menuIconLink: icon {{ "menu/links_profile", menuIconFg }};
 menuIconLeaveAttention: icon {{ "menu/leave", menuIconAttentionColor }};
+menuIconLeave: icon {{ "menu/leave", menuIconFg }};
 menuIconRemoveAttention: icon {{ "menu/remove", menuIconAttentionColor }};
 menuIconAdmin: icon {{ "menu/admin", menuIconFg }};
 menuIconProfile: icon {{ "menu/profile", menuIconFg }};

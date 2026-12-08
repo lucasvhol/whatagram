@@ -78,6 +78,10 @@ fn main() -> anyhow::Result<()> {
     ];
     store.batch(|b| {
         b.set_meta("me_pn", me)?;
+        // CH-02: a channel we own (its role, followers and description).
+        b.ensure_chat("120363000000000088@newsletter", chat_kind::NEWSLETTER)?;
+        b.set_chat_name("120363000000000088@newsletter", "Engine Notes")?;
+        b.set_meta("channel_facts/120363000000000088@newsletter", "2	1843	Updates from the Analytical Engine workshop.")?;
         for (i, (jid, name)) in people.iter().enumerate() {
             b.set_push_name(jid, name)?;
             b.upsert_chat(&ChatRow {
