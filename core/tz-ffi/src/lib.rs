@@ -1216,6 +1216,33 @@ fn redact_ids(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// A UI-thread read longer than this (one frame at 60 Hz) is logged.
+const SLOW_READ: std::time::Duration = std::time::Duration::from_millis(16);
+
+fn note_slow_read(at: &std::panic::Location<'_>, waited: std::time::Duration, total: std::time::Duration) {
+    static LAST_LOG_MS: AtomicU64 = AtomicU64::new(0);
+    static SUPPRESSED: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let last = LAST_LOG_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < 1000
+        || LAST_LOG_MS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err()
+    {
+        SUPPRESSED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let others = SUPPRESSED.swap(0, Ordering::Relaxed);
+    log::warn!(
+        "slow UI read at line {}: {} ms ({} ms waiting for the reader){}",
+        at.line(),
+        total.as_millis(),
+        waited.as_millis(),
+        if others > 0 { format!(", {others} more since the last report") } else { String::new() }
+    );
+}
+
 fn init_logging(data_dir: &std::path::Path) {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
@@ -1291,10 +1318,23 @@ impl Core {
         Ok(())
     }
 
+    /// Every UI read goes through here, on the UI thread. A read that takes
+    /// longer than a frame (a WAL checkpoint, a big chat) is logged with its
+    /// call site, at most about once a second, with the number of slow reads
+    /// since the last line (ARC-03).
+    #[track_caller]
     fn with_reader<T>(&self, f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let started = std::time::Instant::now();
         let guard = self.reader.lock().unwrap();
+        let waited = started.elapsed();
         let reader = guard.as_ref().ok_or_else(|| anyhow::anyhow!("no account open"))?;
-        f(reader)
+        let result = f(reader);
+        drop(guard);
+        let total = started.elapsed();
+        if total >= SLOW_READ {
+            note_slow_read(std::panic::Location::caller(), waited, total);
+        }
+        result
     }
 
     fn command(&self, command: Command) {
