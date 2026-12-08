@@ -757,6 +757,12 @@ forwardRowHeight: 56px;
 forwardPhotoSize: 42px;
 forwardPhotoSkip: 12px;
 
+// ---- schedule box
+
+scheduleMonthFont: font(15px semibold);
+scheduleTimeFont: font(20px semibold);
+scheduleSmallFont: font(12px);
+
 // ---- send files box (tdesktop SendFilesBox, reduced)
 
 sendFilesWidth: 400px;

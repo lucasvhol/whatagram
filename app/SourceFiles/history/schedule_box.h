@@ -16,7 +16,8 @@ class RoundButton;
 
 namespace History {
 
-// When to send: quick choices, or a day of the coming week and a time.
+// When to send: quick choices, or any future day on a month calendar
+// and a time that can be stepped, scrolled or typed.
 class ScheduleBox final : public Window::LayerPanel {
 public:
 	ScheduleBox(QWidget *parent, Fn<void(int64_t at)> chosen);
@@ -26,6 +27,8 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
 private:
@@ -33,22 +36,46 @@ private:
 		QString text;
 		QDateTime at;
 	};
+	enum class Segment {
+		None,
+		Hour,
+		Minute,
+	};
 	int layoutContent(int left, int top, int width) override;
+	[[nodiscard]] int calendarTop() const;
+	[[nodiscard]] int timeTop() const;
 	[[nodiscard]] QRect quickRect(int index) const;
-	[[nodiscard]] QRect dayRect(int index) const;
-	[[nodiscard]] QRect stepRect(int index) const; // hour -, hour +, minute -, minute +
+	[[nodiscard]] QRect monthArrowRect(int index) const; // 0 previous, 1 next
+	[[nodiscard]] QRect cellRect(int index) const; // 0..41
+	[[nodiscard]] QDate cellDate(int index) const;
+	[[nodiscard]] QRect segmentRect(Segment segment) const;
+	[[nodiscard]] QRect stepRect(int index) const; // hour up/down, minute up/down
+	[[nodiscard]] QRect periodRect(int index) const; // 0 AM, 1 PM
+	[[nodiscard]] int hitTest(QPoint point) const;
+	[[nodiscard]] bool canGoBack() const;
 	[[nodiscard]] QDateTime picked() const;
+	void showMonth(int delta);
+	void stepHour(int delta);
+	void stepMinute(int delta);
+	void typeDigit(int digit);
+	void focusSegment(Segment segment);
 	void choose(const QDateTime &at);
 
 	Fn<void(int64_t)> _chosen;
 	std::vector<Quick> _quick;
-	int _day = 0; // 0 today .. 6
+	QDate _month; // first day of the shown month
+	QDate _date;
 	int _hour = 0;
 	int _minute = 0;
+	bool _twelveHour = false;
+	Segment _segment = Segment::None;
+	QString _typed;
+	int _wheel = 0;
 	int _left = 0;
 	int _top = 0;
 	int _width = 0;
 	int _over = -1;
+	bool _tooSoon = false;
 	Ui::Telezap::HoverAnimator<int> _hover;
 	Ui::Telezap::RowRipple<int> _ripple;
 	int _pressedQuick = -1;
