@@ -277,7 +277,8 @@ mod ffi {
         /// whenever events become available after a drain.
         unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core>;
         /// Links/opens account 1 under `data_dir` (PoC: single account).
-        fn open_account(self: &mut Core, data_dir: &str, device_name: &str, offline: bool) -> Result<()>;
+        /// Opens account `id` (1..=3) of the data folder.
+        fn open_account(self: &mut Core, data_dir: &str, device_name: &str, offline: bool, id: u32) -> Result<()>;
         /// Drains up to `max` pending events (UI thread).
         fn poll_events(self: &Core, max: usize) -> Vec<Event>;
 
@@ -1306,19 +1307,32 @@ fn init_logging(data_dir: &std::path::Path) {
     });
 }
 
+/// Accounts one data folder can hold (as tdesktop).
+const MAX_ACCOUNTS: u32 = 3;
+
 impl Core {
-    fn open_account(&mut self, data_dir: &str, device_name: &str, offline: bool) -> anyhow::Result<()> {
+    fn open_account(&mut self, data_dir: &str, device_name: &str, offline: bool, id: u32) -> anyhow::Result<()> {
         anyhow::ensure!(self.account.is_none(), "account already open");
+        anyhow::ensure!((1..=MAX_ACCOUNTS).contains(&id), "no account {id}");
         init_logging(std::path::Path::new(data_dir));
         let runtime = self.runtime.as_ref().ok_or_else(|| anyhow::anyhow!("core is shut down"))?;
-        let dirs = account::account_dirs(&PathBuf::from(data_dir), 1);
-        if account::wipe_if_logged_out(&dirs, 1).context("removing the logged-out account")? {
-            log::info!("logged-out account data removed");
+        // Every account logged out since the last run is removed, not
+        // only the one opened now (switching may have left one behind).
+        for other in 1..=MAX_ACCOUNTS {
+            let dirs = account::account_dirs(&PathBuf::from(data_dir), other);
+            // Accounts never created are left alone (no lock files for them).
+            if other != id && !dirs.root.exists() && !dirs.root.with_extension(account::WIPE_MARKER).exists() {
+                continue;
+            }
+            if account::wipe_if_logged_out(&dirs, other).context("removing a logged-out account")? {
+                log::info!("logged-out account {other} data removed");
+            }
         }
-        let key = tz_core::keystore::archive_key("1", &dirs.archive_db())?;
+        let dirs = account::account_dirs(&PathBuf::from(data_dir), id);
+        let key = tz_core::keystore::archive_key(&id.to_string(), &dirs.archive_db())?;
         let account = Account::start(
             runtime.handle().clone(),
-            AccountConfig { id: 1, dirs, device_name: device_name.to_owned(), offline },
+            AccountConfig { id, dirs, device_name: device_name.to_owned(), offline },
             key,
             self.shared.clone(),
         )?;

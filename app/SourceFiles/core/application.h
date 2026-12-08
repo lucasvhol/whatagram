@@ -59,4 +59,32 @@ void SetUrlHandler(Fn<bool(const QString &url)> handler);
 [[nodiscard]] QString DataDir();
 [[nodiscard]] QString CacheDir();
 
+// Accounts: up to kMaxAccounts in one data folder (accounts/N), one open
+// per run; switching restarts into another.
+inline constexpr auto kMaxAccounts = 3;
+
+struct AccountEntry {
+	int id = 0;
+	QString jid; // empty until it has logged in
+	QString name;
+};
+
+// Picks the account to open (--account N, else the last one used, else
+// 1), skipping one that was logged out while another is still there.
+[[nodiscard]] int ChooseStartupAccount(const QStringList &arguments);
+// The account this run opened.
+[[nodiscard]] int ActiveAccount();
+// The next launch opens `id`.
+void RememberActiveAccount(int id);
+// Where an account's own state lives (profile, status views): account 1
+// keeps settings.ini, as before accounts; others a file in their folder.
+[[nodiscard]] QString AccountSettingsPath(int id);
+// Accounts present and not logged out, by id.
+[[nodiscard]] std::vector<AccountEntry> Accounts();
+// The lowest free account id, 0 when all are used.
+[[nodiscard]] int FreeAccountSlot();
+// Marks an account that never finished logging in for removal at the
+// next start (as a logout does).
+void DiscardAccount(int id);
+
 } // namespace Core

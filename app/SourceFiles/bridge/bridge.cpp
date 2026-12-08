@@ -249,12 +249,19 @@ void Core::Wake(void *context) {
 	QMetaObject::invokeMethod(that, [=] { that->drain(); }, Qt::QueuedConnection);
 }
 
-QString Core::open(const QString &dataDir, const QString &deviceName, bool offline) {
+QString Core::open(
+		const QString &dataDir,
+		const QString &deviceName,
+		bool offline,
+		int account,
+		const QString &accountSettings) {
 	try {
 		const auto dir = dataDir.toUtf8();
 		const auto name = deviceName.toUtf8();
-		(*_private->core)->open_account(R(dir), R(name), offline);
-		_private->statusSettingsPath = dataDir + u"/settings.ini"_q;
+		(*_private->core)->open_account(R(dir), R(name), offline, uint32_t(account));
+		_private->statusSettingsPath = accountSettings.isEmpty()
+			? (dataDir + u"/settings.ini"_q)
+			: accountSettings;
 		scheduleMuteExpiry();
 		refreshStatuses(true);
 		return QString();

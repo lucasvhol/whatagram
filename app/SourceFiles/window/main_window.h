@@ -18,6 +18,7 @@
 namespace Ui {
 class SeasonalEffect;
 class InputField;
+class LinkButton;
 class ElasticScroll;
 class IconButton;
 class PopupMenu;
@@ -157,6 +158,9 @@ private:
 	void showMain();
 	void setArchiveMode(bool archive);
 	void setFolder(Dialogs::Folder folder);
+	void switchAccount(int id);
+	void setupAccountBack();
+	void addAccount();
 	void confirmReportChat(const QString &id, const QString &title, bool group);
 	// Windows Hello, then the folder of chats locked on the phone.
 	void openLockedChats();
@@ -196,6 +200,7 @@ private:
 	const not_null<Bridge::Core*> _core;
 	std::unique_ptr<Ui::RpWindow> _shell;
 	object_ptr<Intro::Widget> _intro;
+	Ui::LinkButton *_accountBack = nullptr; // on the intro while adding an account
 	object_ptr<Dialogs::FilterTabs> _filterTabs;
 	// Dragging the chat list's edge (tdesktop): any width, or photos only.
 	object_ptr<Ui::RpWidget> _resizeHandle = { nullptr };

@@ -86,6 +86,7 @@ std::vector<char*> ProductionArguments(int argc, char *argv[]) {
 // (profile, viewed statuses) and the logs, which name chats and contacts.
 // Preferences stay.
 void WipeLoggedOutAppData(const QString &dataDir) {
+	// Other accounts keep their state in their own folder, removed with it.
 	const auto account = dataDir + u"/accounts/1"_q;
 	if (!QFile::exists(account + u"/logged-out"_q)
 		&& !QFile::exists(account + u".logged-out"_q)) {
@@ -292,7 +293,13 @@ int main(int argc, char *argv[]) {
 
 	Bridge::Core core;
 	const auto device = u"Whatagram (%1)"_q.arg(QSysInfo::machineHostName());
-	if (const auto error = core.open(Core::DataDir(), device, qEnvironmentVariableIsSet("TELEZAP_OFFLINE")); !error.isEmpty()) {
+	const auto accountId = Core::ChooseStartupAccount(app.arguments());
+	if (const auto error = core.open(
+			Core::DataDir(),
+			device,
+			qEnvironmentVariableIsSet("TELEZAP_OFFLINE"),
+			accountId,
+			Core::AccountSettingsPath(accountId)); !error.isEmpty()) {
 		QMessageBox::critical(nullptr, u"Whatagram"_q, u"Could not open your data:\n"_q + error);
 		return 1;
 	}

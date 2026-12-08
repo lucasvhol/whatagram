@@ -6,6 +6,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QSettings>
 
 #include <cstdio>
 #include <memory>
@@ -176,6 +177,97 @@ void UiIntegration::touchCounterIncrement() {
 
 int UiIntegration::touchCounterNow() {
 	return _touch;
+}
+
+namespace {
+
+int StartedAccount = 1;
+
+QString AccountDir(int id) {
+	return DataDir() + u"/accounts/%1"_q.arg(id);
+}
+
+bool AccountLoggedOut(int id) {
+	const auto dir = AccountDir(id);
+	return QFile::exists(dir + u"/logged-out"_q) || QFile::exists(dir + u".logged-out"_q);
+}
+
+bool AccountPresent(int id) {
+	return QDir(AccountDir(id)).exists() && !AccountLoggedOut(id);
+}
+
+} // namespace
+
+int ChooseStartupAccount(const QStringList &arguments) {
+	auto chosen = 0;
+	if (const auto i = arguments.indexOf(u"--account"_q); i >= 0 && i + 1 < arguments.size()) {
+		chosen = arguments[i + 1].toInt();
+	}
+	if (chosen < 1 || chosen > kMaxAccounts) {
+		const auto settings = QSettings(DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+		chosen = std::clamp(settings.value(u"accounts/active"_q, 1).toInt(), 1, kMaxAccounts);
+		// Logged out (or gone) while others remain: open one of those.
+		if (!AccountPresent(chosen)) {
+			for (auto id = 1; id <= kMaxAccounts; ++id) {
+				if (id != chosen && AccountPresent(id)) {
+					chosen = id;
+					break;
+				}
+			}
+		}
+	}
+	StartedAccount = chosen;
+	RememberActiveAccount(chosen);
+	return chosen;
+}
+
+int ActiveAccount() {
+	return StartedAccount;
+}
+
+void RememberActiveAccount(int id) {
+	auto settings = QSettings(DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	if (settings.value(u"accounts/active"_q, 1).toInt() != id) {
+		settings.setValue(u"accounts/active"_q, id);
+	}
+}
+
+QString AccountSettingsPath(int id) {
+	return (id == 1)
+		? (DataDir() + u"/settings.ini"_q)
+		: (AccountDir(id) + u"/account.ini"_q);
+}
+
+std::vector<AccountEntry> Accounts() {
+	auto result = std::vector<AccountEntry>();
+	for (auto id = 1; id <= kMaxAccounts; ++id) {
+		if (id != StartedAccount && !AccountPresent(id)) {
+			continue;
+		}
+		const auto settings = QSettings(AccountSettingsPath(id), QSettings::IniFormat);
+		result.push_back({
+			.id = id,
+			.jid = settings.value(u"profile/jid"_q).toString(),
+			.name = settings.value(u"profile/name"_q).toString(),
+		});
+	}
+	return result;
+}
+
+int FreeAccountSlot() {
+	for (auto id = 1; id <= kMaxAccounts; ++id) {
+		if (id != StartedAccount && !AccountPresent(id)) {
+			return id;
+		}
+	}
+	return 0;
+}
+
+void DiscardAccount(int id) {
+	if (QDir(AccountDir(id)).exists()) {
+		auto marker = QFile(AccountDir(id) + u"/logged-out"_q);
+		static_cast<void>(marker.open(QIODevice::WriteOnly));
+	}
 }
 
 QString DataDir() {

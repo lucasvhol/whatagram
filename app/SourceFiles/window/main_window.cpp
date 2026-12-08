@@ -862,12 +862,14 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_dialogsScroll->hide();
 		_history->hide();
 	}
+	setupAccountBack();
 }
 
 void MainWindow::showIntro() {
 	_mainShown = false;
 	_intro->show();
 	_intro->raise();
+	setupAccountBack();
 	_dialogsScroll->hide();
 	_searchScroll->hide();
 	_search->hide();
@@ -1903,21 +1905,95 @@ void MainWindow::showMainMenu() {
 	} });
 	add(QString(), { u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } });
 	add(u"shortcuts"_q, { u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } });
+	// Other accounts, then Add Account, under My Profile (as tdesktop).
+	auto accountRows = std::vector<MainMenu::Action>();
+	for (const auto &account : Core::Accounts()) {
+		if (account.id == Core::ActiveAccount()) {
+			continue;
+		}
+		const auto number = account.jid.section(u'@', 0, 0).section(u':', 0, 0);
+		const auto label = !account.name.isEmpty()
+			? account.name
+			: !number.isEmpty()
+			? (u"+"_q + number)
+			: u"Account %1 (not logged in)"_q.arg(account.id);
+		accountRows.push_back({ label, &st::menuIconProfile, [=, id = account.id] { switchAccount(id); } });
+	}
+	if (Core::FreeAccountSlot() > 0) {
+		accountRows.push_back({ u"Add Account"_q, &st::menuIconAddAccount, [=] { addAccount(); } });
+	}
+	actions.insert(actions.begin() + 1, accountRows.begin(), accountRows.end());
+	const auto afterAccounts = 1 + int(accountRows.size());
 	if (const auto locked = _core->lockedSummary(); locked.count > 0) {
-		actions.insert(actions.begin() + 1, MainMenu::Action{
+		actions.insert(actions.begin() + afterAccounts, MainMenu::Action{
 			locked.unread > 0 ? u"Locked Chats (%1)"_q.arg(locked.unread) : u"Locked Chats"_q,
 			&st::menuIconLock,
 			[=] { openLockedChats(); },
 		});
 	}
 	if (ArchiveDisplay() == ArchivePlace::MainMenu && _core->archiveSummary().count > 0) {
-		actions.insert(actions.begin() + 1, MainMenu::Action{
+		actions.insert(actions.begin() + afterAccounts, MainMenu::Action{
 			u"Archived Chats"_q,
 			&st::menuIconArchive,
 			[=] { setArchiveMode(true); },
 		});
 	}
 	_sideMenu = Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });
+}
+
+void MainWindow::setupAccountBack() {
+	// Adding an account: a way back to the others before it logs in.
+	if (_accountBack || !_core->myJid().isEmpty()) {
+		return;
+	}
+	auto back = std::optional<Core::AccountEntry>();
+	for (const auto &account : Core::Accounts()) {
+		if (account.id != Core::ActiveAccount() && !account.jid.isEmpty()) {
+			back = account;
+			break;
+		}
+	}
+	if (!back) {
+		return;
+	}
+	const auto number = back->jid.section(u'@', 0, 0).section(u':', 0, 0);
+	const auto name = back->name.isEmpty() ? (u"+"_q + number) : back->name;
+	_accountBack = Ui::CreateChild<Ui::LinkButton>(
+		_intro.data(),
+		u"‹ Back to %1"_q.arg(name),
+		st::defaultLinkButton);
+	_accountBack->setClickedCallback([=, id = back->id] { switchAccount(id); });
+	_intro->sizeValue() | rpl::on_next([=](QSize) {
+		_accountBack->moveToLeft(24, 20);
+		_accountBack->raise();
+	}, _accountBack->lifetime());
+	_accountBack->show();
+}
+
+void MainWindow::switchAccount(int id) {
+	// One account per run: restart into the other. A new account that
+	// never logged in is dropped when we leave it.
+	if (_core->myJid().isEmpty()) {
+		Core::DiscardAccount(Core::ActiveAccount());
+	}
+	Core::RememberActiveAccount(id);
+	_restartAfterQuit = true;
+	quit();
+}
+
+void MainWindow::addAccount() {
+	const auto slot = Core::FreeAccountSlot();
+	if (!slot) {
+		_feedback.reportError(u"You can add up to %1 accounts."_q.arg(Core::kMaxAccounts));
+		return;
+	}
+	Ui::CreateChild<ConfirmBox>(
+		this,
+		u"Add account"_q,
+		u"Whatagram will restart and show a QR code. Scan it with the phone of the account you want to add. You can switch between accounts from the main menu."_q,
+		u"Continue"_q,
+		[=] { switchAccount(slot); },
+		false);
 }
 
 void MainWindow::showCommunities() {

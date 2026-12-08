@@ -462,7 +462,13 @@ public:
 	~Core();
 
 	// Returns an error message, or empty on success.
-	QString open(const QString &dataDir, const QString &deviceName, bool offline);
+	// `account`: 1..3; `accountSettings`: where its own state is kept.
+	QString open(
+		const QString &dataDir,
+		const QString &deviceName,
+		bool offline,
+		int account = 1,
+		const QString &accountSettings = QString());
 
 	[[nodiscard]] rpl::producer<LinkUpdate> linkUpdates() const;
 	[[nodiscard]] rpl::producer<> chatsChanged() const;
