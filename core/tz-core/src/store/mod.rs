@@ -1412,6 +1412,27 @@ impl Store {
             .optional()?)
     }
 
+    /// A group's subject as stored (None if unnamed or unknown).
+    pub fn group_subject(&self, chat: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT name FROM chats WHERE id = ?1", [chat], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// Messages to send with a report: the chat's newest incoming ones
+    /// (or just `only`), as (id, sender, ts), newest first.
+    pub fn report_targets(&self, chat: &str, only: &str, limit: i64) -> Result<Vec<(String, String, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, sender, ts FROM messages
+             WHERE chat = ?1 AND from_me = 0 AND (?2 = '' OR id = ?2)
+             ORDER BY ts DESC, seq DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![chat, only, limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Whether the user marked the chat unread.
     pub fn marked_unread(&self, chat: &str) -> Result<bool> {
         Ok(self
@@ -5355,6 +5376,25 @@ mod tests {
         store.batch(|b| b.set_chat_locked("b@s.whatsapp.net", false)).unwrap();
         assert_eq!(reader.chat_list(false, 0, 10).unwrap().len(), 2);
         assert_eq!(reader.locked_summary().unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn reports_take_the_newest_incoming_messages() {
+        let (_d, _path, mut store) = open_tmp(43);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                for i in 0..8 {
+                    b.upsert_message(&msg("c", &format!("in{i}"), 10 + i, "x"))?;
+                }
+                b.upsert_message(&NewMessage { from_me: true, ..msg("c", "mine", 100, "y") })
+            })
+            .unwrap();
+        let ids: Vec<String> = store.report_targets("c", "", 5).unwrap().into_iter().map(|t| t.0).collect();
+        assert_eq!(ids, ["in7", "in6", "in5", "in4", "in3"], "our own messages are never reported");
+        let one = store.report_targets("c", "in2", 1).unwrap();
+        assert_eq!((one[0].0.as_str(), one[0].2), ("in2", 12));
+        assert!(store.report_targets("c", "mine", 1).unwrap().is_empty());
     }
 
     #[test]

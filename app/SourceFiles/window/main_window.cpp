@@ -1713,6 +1713,12 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			}
 		}
 	}
+	if (chat.kind == 0 || chat.kind == 1) {
+		const auto group = (chat.kind == 1);
+		_chatMenu->addAction(u"Report"_q, [=] {
+			confirmReportChat(id, title, group);
+		}, &st::menuIconReport);
+	}
 	_chatMenu->addAction(u"Export chat"_q, [=] { exportChat(id, title); }, &st::menuIconExport);
 	_chatMenu->addAction(u"Clear history"_q, [=] { confirmClearChat(id, title); }, &st::menuIconClear);
 	Ui::Menu::CreateAddActionCallback(_chatMenu)({
@@ -1744,6 +1750,42 @@ void MainWindow::confirmClearChat(const QString &chat, const QString &title) {
 		u"Delete all messages in the chat with %1? Starred messages are kept. This also clears it on your phone."_q.arg(title),
 		u"Clear history"_q,
 		[=] { _core->clearChat(chat); });
+}
+
+void MainWindow::confirmReportChat(const QString &id, const QString &title, bool group) {
+	// WhatsApp's report: the last messages go to WhatsApp; leaving (or
+	// blocking) and deleting the chat is offered and on by default.
+	Ui::CreateChild<ConfirmBox>(
+		this,
+		group ? u"Report this group?"_q : u"Report %1?"_q.arg(title),
+		group
+			? u"The last 5 messages in this group will be sent to WhatsApp. No one in the group will be notified."_q
+			: u"The last 5 messages from this contact will be sent to WhatsApp. They won't be notified."_q,
+		group ? u"Exit group and delete chat"_q : u"Block contact and delete chat"_q,
+		true,
+		u"Report"_q,
+		[=](bool andLeave) {
+			_core->report(id);
+			if (!andLeave) {
+				return;
+			}
+			if (group) {
+				_core->leaveGroup(id);
+			} else {
+				_core->setBlocked(id, true);
+			}
+			_core->deleteChat(id);
+			if (_history->chat() == id) {
+				_history->showChat(QString(), QString(), false);
+				_dialogs->setActive(QString());
+				updateGeometries();
+			}
+		});
+}
+
+void MainWindow::debugReportBox(const QString &chat) {
+	const auto info = _core->chat(chat);
+	confirmReportChat(chat, info ? info->title : chat, info && info->kind == 1);
 }
 
 void MainWindow::confirmDeleteChat(const QString &chat, const QString &title) {

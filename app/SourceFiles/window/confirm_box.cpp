@@ -5,6 +5,8 @@
 #include "ui/fade.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
+#include "ui/qt_object_factory.h"
 #include "styles/style_telezap.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
@@ -49,6 +51,29 @@ ConfirmBox::ConfirmBox(
 	setFocus();
 }
 
+ConfirmBox::ConfirmBox(
+	QWidget *parent,
+	const QString &title,
+	const QString &text,
+	const QString &checkbox,
+	bool checked,
+	const QString &confirm,
+	Fn<void(bool checked)> confirmed,
+	bool attention)
+: ConfirmBox(parent, title, text, confirm, nullptr, attention) {
+	_checkbox = Ui::CreateChild<Ui::Checkbox>(this, checkbox, checked, st::defaultCheckbox);
+	_checkbox->show();
+	_confirmed = [=, confirmed = std::move(confirmed)] {
+		confirmed(_checkbox && _checkbox->checked());
+	};
+	resizeEvent(nullptr);
+}
+
+int ConfirmBox::checkboxHeight() const {
+	// tdesktop: a box's checkbox sits a line under the text.
+	return _checkbox ? (st::boxTextStyle.font->height + _checkbox->heightNoMargins()) : 0;
+}
+
 int ConfirmBox::textWidth() const {
 	return std::min(st::forwardWidth, width() - 2 * st::forwardMargin) - st::forwardPadding.left() - st::forwardPadding.right();
 }
@@ -58,6 +83,7 @@ QRect ConfirmBox::panelRect() const {
 	const auto titleHeight = _title.isEmpty() ? st::forwardPadding.left() : st::forwardTitleHeight;
 	const auto h = titleHeight
 		+ _text.countHeight(textWidth())
+		+ checkboxHeight()
 		+ kButtonsSkip
 		+ _confirm->height()
 		+ kButtonsBottom;
@@ -69,6 +95,13 @@ void ConfirmBox::resizeEvent(QResizeEvent *e) {
 	const auto top = panel.bottom() + 1 - kButtonsBottom - _confirm->height();
 	_confirm->moveToLeft(panel.right() + 1 - 10 - _confirm->width(), top);
 	_cancel->moveToLeft(_confirm->x() - _cancel->width(), top);
+	if (_checkbox) {
+		const auto titleHeight = _title.isEmpty() ? st::forwardPadding.left() : st::forwardTitleHeight;
+		_checkbox->resizeToWidth(textWidth());
+		_checkbox->moveToLeft(
+			panel.x() + st::forwardPadding.left(),
+			panel.y() + titleHeight + _text.countHeight(textWidth()) + st::boxTextStyle.font->height);
+	}
 }
 
 void ConfirmBox::paintEvent(QPaintEvent *e) {

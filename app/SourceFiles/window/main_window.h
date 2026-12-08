@@ -111,6 +111,7 @@ public:
 	void debugSelectLast(int count);
 	void debugLockChat(const QString &chat);
 	void debugMainMenu();
+	void debugReportBox(const QString &chat);
 	void debugOpenLocked(const QString &chat);
 	void debugSelectText(const QString &id);
 	void debugStarred();
@@ -156,6 +157,7 @@ private:
 	void showMain();
 	void setArchiveMode(bool archive);
 	void setFolder(Dialogs::Folder folder);
+	void confirmReportChat(const QString &id, const QString &title, bool group);
 	// Windows Hello, then the folder of chats locked on the phone.
 	void openLockedChats();
 	// Closes the open chat if it is locked and the folder is not open.

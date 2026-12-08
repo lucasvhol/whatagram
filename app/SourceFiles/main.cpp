@@ -317,6 +317,9 @@ int main(int argc, char *argv[]) {
 	// Debug aid: --screenshot FILE [MS] grabs the window after MS (default
 	// 4000) milliseconds and quits.
 	const auto args = app.arguments();
+	if (const auto i = args.indexOf(u"--report-box"_q); i > 0 && i + 1 < args.size()) {
+		QTimer::singleShot(1500, &window, [&window, chat = args[i + 1]] { window.debugReportBox(chat); });
+	}
 	// --main-menu: opens the side menu.
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1500, &window, [&window] { window.debugMainMenu(); });

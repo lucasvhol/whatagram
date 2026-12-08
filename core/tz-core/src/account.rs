@@ -373,6 +373,9 @@ pub enum Command {
     SetChatLabel { chat: String, label: String, on: bool },
     /// Block or unblock a contact (online only).
     Block { jid: String, blocked: bool },
+    /// Report a chat (its newest incoming messages) or one message
+    /// (`message` not empty) to WhatsApp.
+    Report { chat: String, message: String },
     /// Our profile (Profile follows) and changes to it (online only).
     FetchProfile { revision: i64 },
     SetProfileName(String),
@@ -609,6 +612,7 @@ enum Input {
     PrivacyFetched { epoch: u64, values: Option<Vec<(String, String)>> },
     PrivacyInvalidated { epoch: u64, receipts: Option<String> },
     BlockDone { jid: String, blocked: bool, error: Option<String> },
+    ReportDone { sent: usize, error: Option<String> },
     /// The phone re-uploaded expired media: keep the new download path.
     MediaRefreshed { chat: String, id: String, raw: Vec<u8> },
     /// Throttled download progress for all consumers of `name`.
@@ -2495,6 +2499,15 @@ impl Worker {
                         self.emit(Event::BlockedChanged);
                     }
                 },
+                Input::ReportDone { sent, error } => match error {
+                    Some(e) if sent == 0 => self.emit(Event::Error(format!("Could not send the report: {e}"))),
+                    _ => self.emit(Event::SyncStatus {
+                        kind: "notice".into(),
+                        active: false,
+                        ok: true,
+                        text: "Reported to WhatsApp".into(),
+                    }),
+                },
                 Input::CallStarted(handle) => self.call_started(handle),
                 Input::CallFailed(reason) => {
                     log::warn!("call failed: {reason}");
@@ -3283,6 +3296,58 @@ impl Worker {
         if started > 0 {
             log::info!("prefetching {started} stickers");
         }
+    }
+
+    /// WhatsApp's report: the reported message, or the chat's last five
+    /// incoming messages, each as a spam_list IQ (what WA Web sends).
+    fn report(&mut self, chat: String, message: String) -> Result<()> {
+        use whatsapp_rust::spam_report::{SpamFlow, SpamReportRequest};
+        let Some(client) = self.client.clone().filter(|_| self.connected) else {
+            self.emit(Event::Error("You are offline. Try again when connected.".into()));
+            return Ok(());
+        };
+        let targets = self.store.report_targets(&chat, &message, if message.is_empty() { 5 } else { 1 })?;
+        if targets.is_empty() {
+            self.emit(Event::Error("There are no messages from them to report.".into()));
+            return Ok(());
+        }
+        let chat_jid: Jid = chat.parse().map_err(|e| anyhow!("bad id {chat}: {e:?}"))?;
+        let group = chat_jid.server == Server::Group;
+        let subject = if group { self.store.group_subject(&chat)? } else { None };
+        let flow = match (message.is_empty(), group) {
+            (false, _) => SpamFlow::MessageMenu,
+            (true, true) => SpamFlow::GroupInfoReport,
+            (true, false) => SpamFlow::ContactInfo,
+        };
+        let requests: Vec<SpamReportRequest> = targets
+            .into_iter()
+            .map(|(id, sender, ts)| SpamReportRequest {
+                message_id: id,
+                message_timestamp: u64::try_from(ts).unwrap_or(0),
+                from_jid: Some(chat_jid.clone()),
+                participant_jid: if group { sender.parse().ok() } else { None },
+                group_jid: group.then(|| chat_jid.clone()),
+                group_subject: subject.clone(),
+                spam_flow: flow.clone(),
+                ..Default::default()
+            })
+            .collect();
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let mut sent = 0;
+            let mut error = None;
+            for request in requests {
+                match client.send_spam_report(request).await {
+                    Ok(_) => sent += 1,
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
+            if let Some(e) = &error {
+                log::warn!("report: {sent} sent, last error: {}", short_error(e));
+            }
+            let _ = tx.send(Input::ReportDone { sent, error });
+        });
+        Ok(())
     }
 
     fn has_download_consumer(&self, chat: &str, id: &str) -> bool {
@@ -7162,6 +7227,7 @@ impl Worker {
                     let _ = tx.send(Input::BlockDone { jid, blocked, error });
                 });
             }
+            Command::Report { chat, message } => self.report(chat, message)?,
             Command::FetchPicture { jid } => {
                 let fresh = matches!(
                     self.store.picture(&jid)?,

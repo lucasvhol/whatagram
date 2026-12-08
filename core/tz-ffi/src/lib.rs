@@ -605,6 +605,9 @@ mod ffi {
         fn set_archived(self: &Core, chat: &str, archived: bool);
         /// Chat lock, synced with the phone.
         fn set_locked(self: &Core, chat: &str, locked: bool);
+        /// Report a chat (its last incoming messages) or, with `message`,
+        /// one message to WhatsApp.
+        fn report(self: &Core, chat: &str, message: &str);
         /// Window focus: announce available only while focused.
         fn set_active(self: &Core, active: bool);
         /// Follow the open chat's online / last-seen state.
@@ -2241,6 +2244,10 @@ impl Core {
 
     fn set_locked(&self, chat: &str, locked: bool) {
         self.command(Command::Lock { chat: chat.to_owned(), locked });
+    }
+
+    fn report(&self, chat: &str, message: &str) {
+        self.command(Command::Report { chat: chat.to_owned(), message: message.to_owned() });
     }
 
     fn locked_summary(&self) -> anyhow::Result<Vec<i64>> {

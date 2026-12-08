@@ -10,6 +10,7 @@
 
 namespace Ui {
 class RoundButton;
+class Checkbox;
 } // namespace Ui
 
 namespace Window {
@@ -23,6 +24,16 @@ public:
 		const QString &confirm,
 		Fn<void()> confirmed,
 		bool attention = true);
+	// With a checkbox under the text; `confirmed` gets its state.
+	ConfirmBox(
+		QWidget *parent,
+		const QString &title,
+		const QString &text,
+		const QString &checkbox,
+		bool checked,
+		const QString &confirm,
+		Fn<void(bool checked)> confirmed,
+		bool attention = true);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -33,11 +44,13 @@ protected:
 private:
 	[[nodiscard]] QRect panelRect() const;
 	[[nodiscard]] int textWidth() const;
+	[[nodiscard]] int checkboxHeight() const;
 	void close();
 
 	QString _title;
 	Ui::Text::String _text;
 	Fn<void()> _confirmed;
+	Ui::Checkbox *_checkbox = nullptr;
 	object_ptr<Ui::RoundButton> _confirm;
 	object_ptr<Ui::RoundButton> _cancel;
 };

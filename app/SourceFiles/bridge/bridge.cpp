@@ -1452,6 +1452,10 @@ bool Core::chatLocked(const QString &chat) const {
 	}
 }
 
+void Core::report(const QString &chat, const QString &message) {
+	(*_private->core)->report(R(chat.toUtf8()), R(message.toUtf8()));
+}
+
 void Core::setLocked(const QString &chat, bool locked) {
 	const auto c = chat.toUtf8();
 	(*_private->core)->set_locked(R(c), locked);

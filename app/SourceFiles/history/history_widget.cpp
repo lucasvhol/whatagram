@@ -2375,6 +2375,34 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			_inner->toggleSelected(id);
 		}
 	}, &st::menuIconSelect);
+	if (!message.fromMe && !revoked) {
+		_menu->addAction(u"Report"_q, [=] {
+			const auto group = chat.endsWith(u"@g.us"_q);
+			const auto report = [=] { _core->report(chat, id); };
+			if (group) {
+				Ui::CreateChild<Window::ConfirmBox>(
+					window(),
+					u"Report this message?"_q,
+					u"This message will be sent to WhatsApp. No one in the group will be notified."_q,
+					u"Report"_q,
+					report);
+			} else {
+				Ui::CreateChild<Window::ConfirmBox>(
+					window(),
+					u"Report this message?"_q,
+					u"This message will be sent to WhatsApp. The contact won't be notified."_q,
+					u"Block contact"_q,
+					false,
+					u"Report"_q,
+					[=](bool block) {
+						report();
+						if (block) {
+							_core->setBlocked(chat, true);
+						}
+					});
+			}
+		}, &st::menuIconReport);
+	}
 	_menu->addAction(u"Delete for Me"_q, [=] {
 		if (_replyTo == id || _editing == id) {
 			cancelReplyOrEdit();

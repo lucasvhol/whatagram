@@ -690,6 +690,8 @@ public:
 	[[nodiscard]] bool chatLocked(const QString &chat) const;
 	// Lock or unlock a chat (synced with the phone).
 	void setLocked(const QString &chat, bool locked);
+	// Report a chat (its last five incoming messages) or one message.
+	void report(const QString &chat, const QString &message = QString());
 	// A chat in either list, if it exists.
 	// One chat by id (a keyed query, not the list).
 	[[nodiscard]] std::optional<Chat> chat(const QString &id) const;
