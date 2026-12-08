@@ -182,6 +182,48 @@ print(bernoulli(n))```"),
             forwarded: true,
             ..Default::default()
         })?;
+        // Forwarded many times, and a channel post forwarded into the chat.
+        {
+            use tz_core::whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
+            use tz_core::whatsapp_rust::waproto::protobuf::Message as _;
+            use tz_core::whatsapp_rust::waproto::whatsapp as wa;
+            let mut many = wa::ContextInfo::default();
+            many.is_forwarded = Some(true);
+            many.forwarding_score = Some(7);
+            let many_text = "Free punch cards for everyone who visits the lab this week!";
+            let many_raw = wa::Message::text_with_context(many_text.to_owned(), many).encode_to_vec();
+            b.upsert_message(&NewMessage {
+                chat: ada,
+                id: "ADA_F2",
+                sender: ada,
+                ts: now - 2250,
+                kind: kind::TEXT,
+                text: Some(many_text),
+                raw: Some(&many_raw),
+                forwarded: true,
+                ..Default::default()
+            })?;
+            let mut channel = wa::ContextInfo::default();
+            channel.is_forwarded = Some(true);
+            channel.forwarding_score = Some(1);
+            let mut origin = wa::context_info::ForwardedNewsletterMessageInfo::default();
+            origin.newsletter_name = Some("Computing History".to_owned());
+            origin.newsletter_jid = Some("120363000000000077@newsletter".to_owned());
+            channel.forwarded_newsletter_message_info = Some(origin).into();
+            let channel_text = "On this day in 1843, Ada Lovelace published her Notes on the Analytical Engine.";
+            let channel_raw = wa::Message::text_with_context(channel_text.to_owned(), channel).encode_to_vec();
+            b.upsert_message(&NewMessage {
+                chat: ada,
+                id: "ADA_F3",
+                sender: ada,
+                ts: now - 2200,
+                kind: kind::TEXT,
+                text: Some(channel_text),
+                raw: Some(&channel_raw),
+                forwarded: true,
+                ..Default::default()
+            })?;
+        }
         b.set_reaction(ada, "ADA001", ada, "\u{2764}\u{FE0F}", 1)?;
         b.set_reaction(ada, "ADA_R1", me, "\u{1F44D}", 2)?;
         b.set_reaction(ada, "ADA_R1", people[1].0, "\u{1F44D}", 3)?;

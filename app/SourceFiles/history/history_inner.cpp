@@ -30,6 +30,78 @@
 namespace History {
 namespace {
 
+// The line over a forwarded message (Telegram's "Forwarded from" place).
+// WhatsApp never says who wrote a forward, only how far it travelled
+// and, for a channel post, the channel.
+struct ForwardHeader {
+	QString lead;
+	QString name; // semibold after the lead
+	bool many = false; // double arrow
+};
+
+ForwardHeader ForwardHeaderOf(const Bridge::Message &m) {
+	if (!m.forwardedFrom.isEmpty()) {
+		return { u"Forwarded from "_q, m.forwardedFrom };
+	} else if (m.forwardedMany) {
+		return { u"Forwarded many times"_q, QString(), true };
+	}
+	return { u"Forwarded"_q };
+}
+
+constexpr auto kForwardArrow = 14;
+
+int ForwardIconWidth(const ForwardHeader &h) {
+	return kForwardArrow + (h.many ? 6 : 0) + 5;
+}
+
+int ForwardHeaderWidth(const ForwardHeader &h) {
+	return ForwardIconWidth(h)
+		+ st::msgForwardedFont->width(h.lead)
+		+ (h.name.isEmpty() ? 0 : st::msgNameFont->width(h.name));
+}
+
+// A curved forward arrow, as WhatsApp's, in a kForwardArrow box.
+void PaintForwardArrow(QPainter &p, QPointF at, const QColor &color) {
+	auto hq = PainterHighQualityEnabler(p);
+	const auto u = kForwardArrow / 14.;
+	auto head = QPainterPath();
+	head.moveTo(at + QPointF(7.5 * u, 2. * u));
+	head.lineTo(at + QPointF(13.5 * u, 7. * u));
+	head.lineTo(at + QPointF(7.5 * u, 12. * u));
+	head.closeSubpath();
+	p.fillPath(head, color);
+	auto tail = QPainterPath();
+	tail.moveTo(at + QPointF(1.5 * u, 12.5 * u));
+	tail.quadTo(at + QPointF(1.5 * u, 7. * u), at + QPointF(8. * u, 7. * u));
+	p.strokePath(tail, QPen(color, 2.2 * u, Qt::SolidLine, Qt::RoundCap));
+}
+
+void PaintForwardHeader(QPainter &p, int x, int y, int width, const ForwardHeader &h, const QColor &color) {
+	const auto font = st::msgForwardedFont;
+	const auto iconTop = y + (font->height - kForwardArrow) / 2.;
+	if (h.many) {
+		auto faded = color;
+		faded.setAlphaF(color.alphaF() * 0.55);
+		PaintForwardArrow(p, QPointF(x, iconTop), faded);
+		PaintForwardArrow(p, QPointF(x + 6, iconTop), color);
+	} else {
+		PaintForwardArrow(p, QPointF(x, iconTop), color);
+	}
+	auto left = x + ForwardIconWidth(h);
+	auto available = std::max(width - ForwardIconWidth(h), 0);
+	p.setPen(color);
+	p.setFont(font);
+	const auto lead = font->elided(h.lead, available);
+	p.drawText(left, y + font->ascent, lead);
+	if (!h.name.isEmpty() && lead == h.lead) {
+		const auto used = font->width(h.lead);
+		left += used;
+		available -= used;
+		p.setFont(st::msgNameFont);
+		p.drawText(left, y + font->ascent, st::msgNameFont->elided(h.name, std::max(available, 0)));
+	}
+}
+
 // Consecutive messages from one sender within this window share a group
 // (smaller gaps, one tail, one name), as in tdesktop.
 constexpr auto kAttachWindow = 15 * 60;
@@ -1183,9 +1255,8 @@ void Inner::layoutItem(Item &item, int width) const {
 	const auto info = infoWidth(item);
 	const auto nameWidth = item.showName ? st::msgNameFont->width(item.name) : 0;
 	const auto labelWidth = item.label.isEmpty() ? 0 : st::msgServiceFont->width(item.label);
-	const auto forwardedText = u"Forwarded message"_q;
 	const auto forwardedWidth = item.message.forwarded
-		? st::msgForwardedFont->width(forwardedText)
+		? ForwardHeaderWidth(ForwardHeaderOf(item.message))
 		: 0;
 	const auto &quotedBy = item.albumQuote >= 0 ? _items[item.albumQuote] : item;
 	const auto hasQuote = quotedBy.message.reply.has_value();
@@ -1961,9 +2032,8 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		y += st::msgNameFont->height;
 	}
 	if (item.message.forwarded) {
-		p.setFont(st::msgForwardedFont);
-		p.setPen(out ? st::msgOutServiceFg : st::msgInServiceFg);
-		p.drawText(x, y + st::msgForwardedFont->ascent, u"Forwarded message"_q);
+		const auto color = (out ? st::msgOutServiceFg : st::msgInServiceFg)->c;
+		PaintForwardHeader(p, x, y, item.contentWidth, ForwardHeaderOf(item.message), color);
 		y += st::msgForwardedFont->height;
 	}
 	if (item.message.reply || item.albumQuote >= 0) {

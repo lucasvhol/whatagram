@@ -986,6 +986,31 @@ pub fn context(message: &wa::Message) -> Context {
     Context { quote, forwarded: info.is_forwarded.unwrap_or(false) }
 }
 
+/// Forwards a message went through to reach us (WhatsApp's score; the
+/// original sender is never sent), and the channel it came from, for a
+/// channel post forwarded into a chat.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ForwardInfo {
+    pub score: u32,
+    pub channel: Option<String>,
+}
+
+/// From 5 forwards on WhatsApp shows "Forwarded many times".
+pub const FORWARDED_MANY_TIMES: u32 = 5;
+
+pub fn forward_info(raw: &[u8]) -> ForwardInfo {
+    use whatsapp_rust::waproto::protobuf::Message as _;
+    let Ok(message) = wa::Message::decode_from_slice(raw) else { return ForwardInfo::default() };
+    let Some(info) = message.context_info() else { return ForwardInfo::default() };
+    let channel = info
+        .forwarded_newsletter_message_info
+        .as_option()
+        .and_then(|n| n.newsletter_name.clone())
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty());
+    ForwardInfo { score: info.forwarding_score.unwrap_or(0).max(0) as u32, channel }
+}
+
 /// JIDs a message @mentions.
 pub fn mentioned(message: &wa::Message) -> Vec<String> {
     use whatsapp_rust::wacore::proto_helpers::MessageExt as _;
@@ -1380,4 +1405,27 @@ pub fn status_text_style(raw: &[u8]) -> (u32, u32, i32) {
     let Ok(message) = wa::Message::decode_from_slice(raw) else { return (0, 0, 0) };
     let Some(text) = message.extended_text_message.as_option() else { return (0, 0, 0) };
     (text.background_argb.unwrap_or_default(), text.text_argb.unwrap_or_default(), text.font.map_or(0, |font| font as i32))
+}
+
+#[cfg(test)]
+mod forward_tests {
+    use super::*;
+    use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
+    use whatsapp_rust::waproto::protobuf::Message as _;
+
+    #[test]
+    fn forwards_carry_their_score_and_channel() {
+        let mut context = wa::ContextInfo::default();
+        context.is_forwarded = Some(true);
+        context.forwarding_score = Some(6);
+        let raw = wa::Message::text_with_context(String::from("x"), context.clone()).encode_to_vec();
+        assert_eq!(forward_info(&raw), ForwardInfo { score: 6, channel: None });
+
+        let mut origin = wa::context_info::ForwardedNewsletterMessageInfo::default();
+        origin.newsletter_name = Some(" News ".into());
+        context.forwarded_newsletter_message_info = Some(origin).into();
+        let raw = wa::Message::text_with_context(String::from("x"), context).encode_to_vec();
+        assert_eq!(forward_info(&raw).channel.as_deref(), Some("News"));
+        assert_eq!(forward_info(b"not a message"), ForwardInfo::default());
+    }
 }

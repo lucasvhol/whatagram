@@ -94,6 +94,10 @@ mod ffi {
         status: i64,
         edited: bool,
         forwarded: bool,
+        /// Forwarded 5 times or more ("Forwarded many times").
+        forwarded_many: bool,
+        /// The channel a forwarded channel post came from.
+        forwarded_from: String,
         /// Empty when not a reply.
         reply_id: String,
         reply_sender_name: String,
@@ -1097,6 +1101,8 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         status: m.status,
         edited: m.edited,
         forwarded: m.forwarded,
+        forwarded_many: m.forward.score >= tz_core::content::FORWARDED_MANY_TIMES,
+        forwarded_from: m.forward.channel.clone().unwrap_or_default(),
         reply_id: m.reply.as_ref().map(|r| r.id.clone()).unwrap_or_default(),
         reply_sender_name: m.reply.as_ref().and_then(|r| r.sender_name.clone()).unwrap_or_default(),
         reply_sender: m.reply.as_ref().and_then(|r| r.sender.clone()).unwrap_or_default(),

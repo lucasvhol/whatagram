@@ -93,6 +93,8 @@ Message Convert(const tz::MessageDto &m) {
 		.status = m.status,
 		.edited = m.edited,
 		.forwarded = m.forwarded,
+		.forwardedMany = m.forwarded_many,
+		.forwardedFrom = Q(m.forwarded_from),
 		.reply = m.reply_id.empty()
 			? std::nullopt
 			: std::make_optional(Quote{

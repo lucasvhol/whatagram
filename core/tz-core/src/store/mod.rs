@@ -779,6 +779,8 @@ pub struct MessageRow {
     pub status: i64,
     pub edited: bool,
     pub forwarded: bool,
+    /// A forward's score and source channel, from the protobuf.
+    pub forward: content::ForwardInfo,
     pub reply: Option<ReplyPreview>,
     /// Grouped by emoji, most used first.
     pub reactions: Vec<ReactionCount>,
@@ -3381,6 +3383,11 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         status: r.get(9)?,
         edited: r.get(10)?,
         forwarded: r.get(11)?,
+        forward: {
+            let forwarded: bool = r.get(11)?;
+            let raw: Option<Vec<u8>> = if forwarded { r.get(18)? } else { None };
+            raw.map(|raw| content::forward_info(&raw)).unwrap_or_default()
+        },
         reply: match reply_id {
             Some(id) => Some(ReplyPreview {
                 id,

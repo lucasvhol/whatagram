@@ -290,6 +290,8 @@ struct Message {
 	int64_t status = 0;
 	bool edited = false;
 	bool forwarded = false;
+	bool forwardedMany = false; // "Forwarded many times"
+	QString forwardedFrom; // the channel of a forwarded channel post
 	std::optional<Quote> reply;
 	std::vector<Reaction> reactions; // most used first
 	std::optional<Media> media;
