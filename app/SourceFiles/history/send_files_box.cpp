@@ -162,6 +162,8 @@ void SendFilesBox::updateControls() {
 	const auto wasChecked = _compress ? _compress->checked() : true;
 	const auto wasAudioAsFile = _audioAsFile && _audioAsFile->checked();
 	const auto wasViewOnce = _viewOnce && _viewOnce->checked();
+	const auto wasHd = _hd && _hd->checked();
+	_hd.destroy();
 	_compress.destroy();
 	_audioAsFile.destroy();
 	_viewOnce.destroy();
@@ -172,6 +174,19 @@ void SendFilesBox::updateControls() {
 		_compress.create(this, label, wasChecked);
 		_compress->show();
 		_compress->checkedChanges() | rpl::on_next([=] { update(); }, lifetime());
+	}
+	// WhatsApp's HD: photos sent larger and sharper (videos go as they are).
+	const auto photos = ranges::count_if(_files, &PendingFile::isImage);
+	if (photos > 0) {
+		_hd.create(this, u"HD quality"_q, wasHd);
+		_hd->show();
+		_hd->checkedChanges() | rpl::on_next([=] { update(); }, lifetime());
+		if (_compress) {
+			_hd->setDisabled(!_compress->checked());
+			_compress->checkedChanges() | rpl::on_next([=](bool media) {
+				_hd->setDisabled(!media);
+			}, _hd->lifetime());
+		}
 	}
 	// WhatsApp's view once: one photo or video, sent as media.
 	if (_files.size() == 1 && visuals == 1) {
@@ -284,6 +299,7 @@ int SendFilesBox::maxPreviewHeight() const {
 		+ (_compress ? (_compress->heightNoMargins() + padding.bottom()) : 0)
 		+ (_audioAsFile ? (_audioAsFile->heightNoMargins() + padding.bottom()) : 0)
 		+ (_viewOnce ? (_viewOnce->heightNoMargins() + padding.bottom()) : 0)
+		+ (_hd ? (_hd->heightNoMargins() + padding.bottom()) : 0)
 		+ _caption->height()
 		+ padding.bottom()
 		+ _send->height()
@@ -321,6 +337,7 @@ QRect SendFilesBox::panelRect() const {
 		+ (_compress ? (_compress->heightNoMargins() + padding.bottom()) : 0)
 		+ (_audioAsFile ? (_audioAsFile->heightNoMargins() + padding.bottom()) : 0)
 		+ (_viewOnce ? (_viewOnce->heightNoMargins() + padding.bottom()) : 0)
+		+ (_hd ? (_hd->heightNoMargins() + padding.bottom()) : 0)
 		+ _caption->height()
 		+ padding.bottom()
 		+ _send->height()
@@ -375,6 +392,11 @@ void SendFilesBox::resizeEvent(QResizeEvent *e) {
 		_audioAsFile->resizeToNaturalWidth(inner);
 		_audioAsFile->moveToLeft(panel.x() + padding.left(), y);
 		y += _audioAsFile->heightNoMargins() + padding.bottom();
+	}
+	if (_hd) {
+		_hd->resizeToNaturalWidth(inner);
+		_hd->moveToLeft(panel.x() + padding.left(), y);
+		y += _hd->heightNoMargins() + padding.bottom();
 	}
 	if (_viewOnce) {
 		_viewOnce->resizeToNaturalWidth(inner);
@@ -749,6 +771,7 @@ void SendFilesBox::confirm() {
 void SendFilesBox::confirmAt(int64_t at) {
 	for (auto &file : _files) {
 		file.audioAsFile = _audioAsFile && _audioAsFile->checked() && file.isAudio();
+		file.hd = _hd && _hd->checked() && file.isImage();
 	}
 	_confirmed.fire({
 		.caption = _caption->getLastText().trimmed(),

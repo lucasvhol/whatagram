@@ -22,6 +22,7 @@ struct PendingFile {
 	QString path;
 	QImage image;
 	bool audioAsFile = false;
+	bool hd = false; // photos: WhatsApp's HD quality (larger, sharper)
 
 	[[nodiscard]] bool isImage() const;
 	// Playable video formats (MP4, MOV, WebM, MKV, AVI).

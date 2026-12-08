@@ -111,6 +111,7 @@ private:
 	object_ptr<Ui::Checkbox> _compress = { nullptr };
 	object_ptr<Ui::Checkbox> _audioAsFile = { nullptr };
 	object_ptr<Ui::Checkbox> _viewOnce = { nullptr };
+	object_ptr<Ui::Checkbox> _hd = { nullptr };
 	object_ptr<Ui::InputField> _caption;
 	object_ptr<Ui::RoundButton> _send;
 	object_ptr<Ui::RoundButton> _cancel;

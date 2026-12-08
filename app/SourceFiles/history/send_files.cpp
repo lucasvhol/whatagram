@@ -26,6 +26,9 @@ namespace {
 // tdesktop's photo limits (Storage::kPhotoMaxSide-like) and WhatsApp's.
 constexpr auto kPhotoMaxSide = 1600;
 constexpr auto kPhotoQuality = 87;
+// HD: as WhatsApp's HD photos, near the original size.
+constexpr auto kPhotoMaxSideHd = 4096;
+constexpr auto kPhotoQualityHd = 92;
 constexpr auto kThumbnailSide = 100;
 constexpr auto kThumbnailQuality = 60;
 constexpr auto kMaxFileBytes = qint64(200) * 1024 * 1024;
@@ -202,11 +205,12 @@ Bridge::Core::OutgoingMedia Prepare(
 			*error = u"Could not read the image."_q;
 			return result;
 		}
-		if (std::max(image.width(), image.height()) > kPhotoMaxSide) {
-			image = image.scaled(kPhotoMaxSide, kPhotoMaxSide, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+		const auto side = file.hd ? kPhotoMaxSideHd : kPhotoMaxSide;
+		if (std::max(image.width(), image.height()) > side) {
+			image = image.scaled(side, side, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 		}
 		result.kind = Bridge::Kind::Image;
-		result.bytes = Jpeg(image, kPhotoQuality);
+		result.bytes = Jpeg(image, file.hd ? kPhotoQualityHd : kPhotoQuality);
 		result.mime = u"image/jpeg"_q;
 		result.width = image.width();
 		result.height = image.height();
