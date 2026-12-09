@@ -8,7 +8,7 @@
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 
 void PaintPanelShadow(QPainter &p, const QRect &panel, int radius) {
 	if (panel.isEmpty()) {
@@ -94,4 +94,4 @@ void PaintEdgeShadow(QPainter &p, const QRect &rect, bool fromLeft) {
 	p.fillRect(rect, gradient);
 }
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

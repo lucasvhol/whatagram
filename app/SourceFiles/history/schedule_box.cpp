@@ -6,7 +6,7 @@
 #include "ui/painter.h"
 #include "ui/wa_markup.h"
 #include "ui/widgets/buttons.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/style_layers.h"
 #include "styles/palette.h"
@@ -153,7 +153,7 @@ ScheduleBox::ScheduleBox(QWidget *parent, Fn<void(int64_t at)> chosen)
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -737,7 +737,7 @@ ScheduledListBox::ScheduledListBox(QWidget *parent, not_null<Bridge::Core*> core
 	refresh();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -779,7 +779,7 @@ void ScheduledListBox::paintContent(QPainter &p, QRect panel) {
 		p.setFont(st::semiboldFont);
 		p.setPen(st::windowActiveTextFg);
 		p.drawText(QRect(r.x(), r.y() + 8, r.width(), st::semiboldFont->height), Qt::AlignLeft, WhenText(when));
-		auto text = Ui::Telezap::WhatsAppPlain(entry.text).simplified();
+		auto text = Ui::Whatagram::WhatsAppPlain(entry.text).simplified();
 		if (entry.files > 0) {
 			const auto label = (entry.files > 1)
 				? u"%1 files"_q.arg(entry.files)

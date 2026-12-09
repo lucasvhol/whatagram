@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-add_executable(Telezap WIN32)
-init_target(Telezap)
+add_executable(Whatagram WIN32)
+init_target(Whatagram)
 # The product is Whatagram (the target keeps its old name in the build).
-set_target_properties(Telezap PROPERTIES OUTPUT_NAME Whatagram)
-target_compile_definitions(Telezap PRIVATE WHATAGRAM_VERSION="${PROJECT_VERSION}")
+set_target_properties(Whatagram PROPERTIES OUTPUT_NAME Whatagram)
+target_compile_definitions(Whatagram PRIVATE WHATAGRAM_VERSION="${PROJECT_VERSION}")
 if (WIN32)
     configure_file(Resources/whatagram.rc.in whatagram.rc @ONLY)
-    target_sources(Telezap PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/whatagram.rc")
+    target_sources(Whatagram PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/whatagram.rc")
 endif()
 
 get_filename_component(src_loc SourceFiles REALPATH)
 
-generate_styles(Telezap ${src_loc} "telezap.style" "${submodules_loc}/lib_ui/ui/colors.palette")
+generate_styles(Whatagram ${src_loc} "whatagram.style" "${submodules_loc}/lib_ui/ui/colors.palette")
 
-nice_target_sources(Telezap ${src_loc}
+nice_target_sources(Whatagram ${src_loc}
 PRIVATE
     main.cpp
     core/application.cpp
@@ -150,11 +150,11 @@ PRIVATE
     window/forward_box.h
     window/main_window.cpp
     window/main_window.h
-    telezap.style
+    whatagram.style
 )
 
-target_include_directories(Telezap PRIVATE ${src_loc})
-target_precompile_headers(Telezap PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_include_directories(Whatagram PRIVATE ${src_loc})
+target_precompile_headers(Whatagram PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
 
 # Voice/video playback (FFmpeg backend: Opus voice notes, H.264 video).
 find_package(Qt6 COMPONENTS Multimedia MultimediaWidgets Network REQUIRED)
@@ -165,11 +165,11 @@ find_package(Ogg CONFIG REQUIRED)
 find_package(RapidJSON CONFIG REQUIRED) # rlottie links it
 find_package(rlottie CONFIG REQUIRED)
 
-target_link_libraries(Telezap
+target_link_libraries(Whatagram
 PRIVATE
     desktop-app::lib_ui
     desktop-app::lib_qr
-    telezap::ffi
+    whatagram::ffi
     Qt6::Multimedia
     Qt6::MultimediaWidgets
     Qt6::Network
@@ -180,17 +180,17 @@ PRIVATE
 )
 if (WIN32)
     # Windows Hello (window/user_verify.cpp) through C++/WinRT.
-    target_link_libraries(Telezap PRIVATE WindowsApp)
+    target_link_libraries(Whatagram PRIVATE WindowsApp)
 endif()
 
-qt_add_resources(Telezap "telezap_app_icon"
+qt_add_resources(Whatagram "whatagram_app_icon"
     PREFIX "/app"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
     FILES "${CMAKE_CURRENT_SOURCE_DIR}/Resources/whatagram.ico"
 )
 
 # The tray's own icon (the plane alone, for tray sizes), at :/app/tray/.
-qt_add_resources(Telezap "telezap_tray_icon"
+qt_add_resources(Whatagram "whatagram_tray_icon"
     PREFIX "/app"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
     FILES "${CMAKE_CURRENT_SOURCE_DIR}/Resources/tray/whatagram_tray.ico"
@@ -201,20 +201,20 @@ qt_add_resources(Telezap "telezap_tray_icon"
 # icon at run time, so the set can grow without code changes.
 file(GLOB _whatagram_seasonal_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/seasonal/*.ico")
 if (_whatagram_seasonal_icons)
-    qt_add_resources(Telezap "telezap_seasonal_icons"
+    qt_add_resources(Whatagram "whatagram_seasonal_icons"
         PREFIX "/app"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
         FILES ${_whatagram_seasonal_icons}
     )
 endif()
 
-qt_add_resources(Telezap "telezap_themes"
+qt_add_resources(Whatagram "whatagram_themes"
     PREFIX "/themes"
     BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/themes"
     FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
 )
 
-qt_add_resources(Telezap "telezap_images"
+qt_add_resources(Whatagram "whatagram_images"
     PREFIX "/images"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/images"
     FILES
@@ -223,7 +223,7 @@ qt_add_resources(Telezap "telezap_images"
 )
 
 # Legacy sounds retained for backward compatibility (Pidgin migration).
-qt_add_resources(Telezap "telezap_sounds"
+qt_add_resources(Whatagram "whatagram_sounds"
     PREFIX "/sounds"
     BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds"
     FILES
@@ -231,7 +231,7 @@ qt_add_resources(Telezap "telezap_sounds"
         "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_alert.wav"
 )
 
-set(_telezap_pack_sounds
+set(_whatagram_pack_sounds
     "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/telegram/message_incoming.wav"
     "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/telegram/call_incoming.wav"
     "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/telegram/call_ringback.wav"
@@ -252,13 +252,13 @@ set(_telezap_pack_sounds
     "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds/whatagram-night/call_ended.wav"
 )
 
-qt_add_resources(Telezap "telezap_user_sounds"
+qt_add_resources(Whatagram "whatagram_user_sounds"
     PREFIX "/sounds"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds"
-    FILES ${_telezap_pack_sounds}
+    FILES ${_whatagram_pack_sounds}
 )
 
-set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Telezap)
+set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Whatagram)
 
 if (WIN32)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
@@ -276,25 +276,25 @@ if (WIN32)
                 --tool "qt=${Qt6_VERSION}" --tool "openssl=${OPENSSL_VERSION}"
         VERBATIM
     )
-    add_dependencies(Telezap whatagram_build_inputs)
+    add_dependencies(Whatagram whatagram_build_inputs)
     if (TARGET cargo-prebuild_tz_ffi)
         add_dependencies(cargo-prebuild_tz_ffi whatagram_build_inputs)
     endif()
-    target_link_options(Telezap PRIVATE "/PDBALTPATH:Whatagram.pdb")
+    target_link_options(Whatagram PRIVATE "/PDBALTPATH:Whatagram.pdb")
     get_target_property(_qmake Qt6::qmake IMPORTED_LOCATION)
     get_filename_component(_qt_bin "${_qmake}" DIRECTORY)
-    add_custom_command(TARGET Telezap POST_BUILD
+    add_custom_command(TARGET Whatagram POST_BUILD
         COMMAND "${_qt_bin}/windeployqt.exe" --no-translations --no-system-d3d-compiler
-                --no-opengl-sw --no-compiler-runtime "$<TARGET_FILE:Telezap>"
+                --no-opengl-sw --no-compiler-runtime "$<TARGET_FILE:Whatagram>"
         COMMAND "${Python3_EXECUTABLE}" "${_provenance_script}" finalize --root "${CMAKE_SOURCE_DIR}"
-                --snapshot "${_provenance_inputs}" --executable "$<TARGET_FILE:Telezap>"
+                --snapshot "${_provenance_inputs}" --executable "$<TARGET_FILE:Whatagram>"
         COMMENT "Deploy Whatagram and record release provenance"
         VERBATIM
     )
 endif()
 
 find_package(Qt6 COMPONENTS Test REQUIRED)
-add_executable(TelezapTests
+add_executable(WhatagramTests
     SourceFiles/core/application.cpp
     SourceFiles/core/application.h
     SourceFiles/window/link_preview.cpp
@@ -303,26 +303,26 @@ add_executable(TelezapTests
     SourceFiles/history/composer_preview.h
     Tests/link_preview_tests.cpp
 )
-init_target(TelezapTests)
-set_target_properties(TelezapTests PROPERTIES AUTOMOC ON)
-target_include_directories(TelezapTests PRIVATE ${src_loc})
-target_precompile_headers(TelezapTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
-target_link_libraries(TelezapTests
+init_target(WhatagramTests)
+set_target_properties(WhatagramTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramTests
 PRIVATE
     desktop-app::lib_ui
     Qt6::Network
     Qt6::Test
 )
 if (WIN32)
-    add_custom_command(TARGET TelezapTests POST_BUILD
+    add_custom_command(TARGET WhatagramTests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_RUNTIME_DLLS:TelezapTests> $<TARGET_FILE_DIR:TelezapTests>
+            $<TARGET_RUNTIME_DLLS:WhatagramTests> $<TARGET_FILE_DIR:WhatagramTests>
         COMMAND_EXPAND_LISTS
     )
 endif()
-add_test(NAME LinkPreviewTests COMMAND TelezapTests)
+add_test(NAME LinkPreviewTests COMMAND WhatagramTests)
 
-add_executable(TelezapSoundTests
+add_executable(WhatagramSoundTests
     SourceFiles/core/application.cpp
     SourceFiles/core/application.h
     SourceFiles/media/audio_output.cpp
@@ -331,63 +331,63 @@ add_executable(TelezapSoundTests
     SourceFiles/window/sound.h
     Tests/sound_tests.cpp
 )
-qt_add_resources(TelezapSoundTests "telezap_test_sounds"
+qt_add_resources(WhatagramSoundTests "whatagram_test_sounds"
     PREFIX "/sounds"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/sounds"
-    FILES ${_telezap_pack_sounds}
+    FILES ${_whatagram_pack_sounds}
 )
-qt_add_resources(TelezapSoundTests "telezap_test_legacy_sounds"
+qt_add_resources(WhatagramSoundTests "whatagram_test_legacy_sounds"
     PREFIX "/sounds"
     BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds"
     FILES
         "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_receive.wav"
         "${CMAKE_SOURCE_DIR}/third_party/Resources/sounds/pidgin_alert.wav"
 )
-init_target(TelezapSoundTests)
-set_target_properties(TelezapSoundTests PROPERTIES AUTOMOC ON)
-target_include_directories(TelezapSoundTests PRIVATE ${src_loc})
-target_precompile_headers(TelezapSoundTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
-target_link_libraries(TelezapSoundTests
+init_target(WhatagramSoundTests)
+set_target_properties(WhatagramSoundTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramSoundTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramSoundTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramSoundTests
 PRIVATE
     desktop-app::lib_ui
     Qt6::Multimedia
     Qt6::Test
 )
 if (WIN32)
-    add_custom_command(TARGET TelezapSoundTests POST_BUILD
+    add_custom_command(TARGET WhatagramSoundTests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_RUNTIME_DLLS:TelezapSoundTests> $<TARGET_FILE_DIR:TelezapSoundTests>
+            $<TARGET_RUNTIME_DLLS:WhatagramSoundTests> $<TARGET_FILE_DIR:WhatagramSoundTests>
         COMMAND_EXPAND_LISTS
     )
 endif()
-add_test(NAME SoundTests COMMAND TelezapSoundTests)
+add_test(NAME SoundTests COMMAND WhatagramSoundTests)
 
-add_executable(TelezapFeedbackTests
+add_executable(WhatagramFeedbackTests
     SourceFiles/core/application.cpp
     SourceFiles/core/application.h
     SourceFiles/window/feedback.cpp
     SourceFiles/window/feedback.h
     Tests/feedback_tests.cpp
 )
-init_target(TelezapFeedbackTests)
-set_target_properties(TelezapFeedbackTests PROPERTIES AUTOMOC ON)
-target_include_directories(TelezapFeedbackTests PRIVATE ${src_loc})
-target_precompile_headers(TelezapFeedbackTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
-target_link_libraries(TelezapFeedbackTests
+init_target(WhatagramFeedbackTests)
+set_target_properties(WhatagramFeedbackTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramFeedbackTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramFeedbackTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramFeedbackTests
 PRIVATE
     desktop-app::lib_ui
     Qt6::Test
 )
 if (WIN32)
-    add_custom_command(TARGET TelezapFeedbackTests POST_BUILD
+    add_custom_command(TARGET WhatagramFeedbackTests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_RUNTIME_DLLS:TelezapFeedbackTests> $<TARGET_FILE_DIR:TelezapFeedbackTests>
+            $<TARGET_RUNTIME_DLLS:WhatagramFeedbackTests> $<TARGET_FILE_DIR:WhatagramFeedbackTests>
         COMMAND_EXPAND_LISTS
     )
 endif()
-add_test(NAME FeedbackTests COMMAND TelezapFeedbackTests)
+add_test(NAME FeedbackTests COMMAND WhatagramFeedbackTests)
 
-add_executable(TelezapThemeTests
+add_executable(WhatagramThemeTests
     SourceFiles/core/application.cpp
     SourceFiles/core/application.h
     SourceFiles/window/seasonal.cpp
@@ -396,30 +396,30 @@ add_executable(TelezapThemeTests
     SourceFiles/window/theme.h
     Tests/theme_tests.cpp
 )
-init_target(TelezapThemeTests)
-set_target_properties(TelezapThemeTests PROPERTIES AUTOMOC ON)
-target_include_directories(TelezapThemeTests PRIVATE ${src_loc})
-target_precompile_headers(TelezapThemeTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
-target_link_libraries(TelezapThemeTests
+init_target(WhatagramThemeTests)
+set_target_properties(WhatagramThemeTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramThemeTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramThemeTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramThemeTests
 PRIVATE
     desktop-app::lib_ui
     Qt6::Test
 )
-qt_add_resources(TelezapThemeTests "telezap_themes"
+qt_add_resources(WhatagramThemeTests "whatagram_themes"
     PREFIX "/themes"
     BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/themes"
     FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
 )
 if (WIN32)
-    add_custom_command(TARGET TelezapThemeTests POST_BUILD
+    add_custom_command(TARGET WhatagramThemeTests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_RUNTIME_DLLS:TelezapThemeTests> $<TARGET_FILE_DIR:TelezapThemeTests>
+            $<TARGET_RUNTIME_DLLS:WhatagramThemeTests> $<TARGET_FILE_DIR:WhatagramThemeTests>
         COMMAND_EXPAND_LISTS
     )
 endif()
-add_test(NAME ThemeTests COMMAND TelezapThemeTests)
+add_test(NAME ThemeTests COMMAND WhatagramThemeTests)
 
-add_executable(TelezapSeasonalTests
+add_executable(WhatagramSeasonalTests
     SourceFiles/core/application.cpp
     SourceFiles/core/application.h
     SourceFiles/window/seasonal.cpp
@@ -438,35 +438,35 @@ add_executable(TelezapSeasonalTests
     SourceFiles/ui/effects/seasonal_effect.h
     Tests/seasonal_tests.cpp
 )
-init_target(TelezapSeasonalTests)
-set_target_properties(TelezapSeasonalTests PROPERTIES AUTOMOC ON)
-target_include_directories(TelezapSeasonalTests PRIVATE ${src_loc})
-target_precompile_headers(TelezapSeasonalTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
-target_link_libraries(TelezapSeasonalTests
+init_target(WhatagramSeasonalTests)
+set_target_properties(WhatagramSeasonalTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramSeasonalTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramSeasonalTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramSeasonalTests
 PRIVATE
     desktop-app::lib_ui
     Qt6::Test
 )
-qt_add_resources(TelezapSeasonalTests "seasonal_test_icon"
+qt_add_resources(WhatagramSeasonalTests "seasonal_test_icon"
     PREFIX "/app"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
     FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/Resources/whatagram.ico"
         "${CMAKE_CURRENT_SOURCE_DIR}/Resources/tray/whatagram_tray.ico"
 )
-qt_add_resources(TelezapSeasonalTests "seasonal_test_themes"
+qt_add_resources(WhatagramSeasonalTests "seasonal_test_themes"
     PREFIX "/themes"
     BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/themes"
     FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
 )
 if (WIN32)
-    add_custom_command(TARGET TelezapSeasonalTests POST_BUILD
+    add_custom_command(TARGET WhatagramSeasonalTests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_RUNTIME_DLLS:TelezapSeasonalTests> $<TARGET_FILE_DIR:TelezapSeasonalTests>
+            $<TARGET_RUNTIME_DLLS:WhatagramSeasonalTests> $<TARGET_FILE_DIR:WhatagramSeasonalTests>
         COMMAND_EXPAND_LISTS
     )
 endif()
-add_test(NAME SeasonalTests COMMAND TelezapSeasonalTests)
+add_test(NAME SeasonalTests COMMAND WhatagramSeasonalTests)
 # The suite runs offscreen (no windows pop up). The plugin is taken from
 # Qt itself, not copied next to the app: that folder is what ships.
 set_tests_properties(SeasonalTests PROPERTIES ENVIRONMENT

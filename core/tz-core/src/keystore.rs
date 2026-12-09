@@ -15,6 +15,8 @@ use zeroize::Zeroizing;
 
 use crate::store::StoreKey;
 
+// Kept from when the app was called Telezap: the archives' keys are stored
+// under this name, and renaming it would make them unreadable.
 const SERVICE: &str = "Telezap";
 
 fn platform_store() -> Result<Arc<dyn CredentialStoreApi>> {

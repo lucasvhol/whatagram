@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Telegram-style notifications: Telezap's own popups in the screen's
+// Telegram-style notifications: Whatagram's own popups in the screen's
 // bottom-right corner (tdesktop window/notifications_manager_default.cpp,
 // reduced): userpic, name, preview, a close button, and Reply which opens a
 // field to answer without switching to the app. Up to three stack upwards;

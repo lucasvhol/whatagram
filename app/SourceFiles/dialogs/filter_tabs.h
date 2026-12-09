@@ -113,8 +113,8 @@ private:
 	Ui::Animations::Simple _reveal;
 	int _revealFrom = 0;
 	int _pressed = -1;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	rpl::event_stream<Filter> _changes;
 };

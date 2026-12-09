@@ -22,9 +22,9 @@
 #include <map>
 #include <memory>
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 class StickerPlayer;
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram
 
 namespace History {
 
@@ -75,7 +75,7 @@ public:
 	// While a selection is dragged near an edge: scroll by this much.
 	[[nodiscard]] rpl::producer<int> autoScrollRequests() const;
 	// Resolves "@digits" in message text to a name and chat.
-	void setMentionResolver(Ui::Telezap::MentionResolver resolver);
+	void setMentionResolver(Ui::Whatagram::MentionResolver resolver);
 	// A sender's name for their photo (Telegram's layout shows ours too).
 	void setNameResolver(Fn<QString(const QString &jid)> resolver);
 	// A message's earlier texts (shown when pointing at "edited").
@@ -96,7 +96,7 @@ public:
 	void setPhotoStreamLoader(Fn<std::unique_ptr<QIODevice>(const QString &id)> loader);
 	// The voice/audio message being played and how far (0..1).
 	void setPlayback(const QString &id, double progress, bool playing, int durationSecs = 0);
-	void setAudioMeta(const QString &id, const Ui::Telezap::AudioMetadata &meta);
+	void setAudioMeta(const QString &id, const Ui::Whatagram::AudioMetadata &meta);
 	// Multi-select (tdesktop's selection mode): clicks toggle messages.
 	void toggleSelected(const QString &id);
 	void clearSelection();
@@ -344,8 +344,8 @@ private:
 	[[nodiscard]] QRect soundBadgeRect(const Item &item) const; // relative to the bubble
 	// The business button under the mouse: (message id, index).
 	std::pair<QString, int> _overButton = { QString(), -1 };
-	Ui::Telezap::HoverAnimator<std::pair<QString, int>> _buttonHover;
-	mutable Ui::Telezap::RowRipple<std::pair<QString, int>> _buttonRipple;
+	Ui::Whatagram::HoverAnimator<std::pair<QString, int>> _buttonHover;
+	mutable Ui::Whatagram::RowRipple<std::pair<QString, int>> _buttonRipple;
 	// Floating hover quick-action pill beside the hovered bubble.
 	QString _hoverRowId;
 	QString _pendingHoverId;
@@ -360,7 +360,7 @@ private:
 	// Where a voice note's waveform is drawn, relative to the bubble.
 	[[nodiscard]] QRect waveformRect(const Item &item) const;
 	void paintWaveform(QPainter &p, const Item &item, QRect rect) const;
-	Ui::Telezap::MentionResolver _mentions;
+	Ui::Whatagram::MentionResolver _mentions;
 	rpl::event_stream<QString> _mediaClicks;
 	mutable rpl::event_stream<QString> _downloadRequests;
 	mutable rpl::event_stream<QStringList> _prefetchRequests;
@@ -397,7 +397,7 @@ private:
 	// Animated stickers on screen (WebP and Lottie), by message id; ones
 	// not painted for a while stop and are dropped.
 	struct StickerSlot {
-		std::shared_ptr<Ui::Telezap::StickerPlayer> player;
+		std::shared_ptr<Ui::Whatagram::StickerPlayer> player;
 		int64_t painted = 0;
 		QRect rect;
 	};
@@ -433,7 +433,7 @@ private:
 	Fn<QByteArray(const QString &id)> _mediaLoader;
 	Fn<std::unique_ptr<QIODevice>(const QString &id)> _photoStreamLoader;
 	mutable std::set<QString> _decodingPreviews;
-	mutable std::map<QString, Ui::Telezap::AudioMetadata> _audioMeta;
+	mutable std::map<QString, Ui::Whatagram::AudioMetadata> _audioMeta;
 	mutable std::set<QString> _audioMetaChecked;
 	void requestAudioMetadata(const QString &id, const QString &mime) const;
 	QString _playingId;

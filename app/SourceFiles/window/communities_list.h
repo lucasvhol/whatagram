@@ -82,8 +82,8 @@ private:
 	int _minHeight = 0;
 	int _pressed = -1;
 	Part _pressedPart = Part::Row;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	rpl::event_stream<QString> _opens;
 	rpl::event_stream<> _createRequests;
 	rpl::event_stream<std::pair<QString, QString>> _groupRequests;

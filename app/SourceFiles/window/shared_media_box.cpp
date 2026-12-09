@@ -10,7 +10,7 @@
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/pill_tabs.h"
 #include "ui/widgets/popup_menu.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -57,7 +57,7 @@ QString DateSectionLabel(const QDate &date) {
 }
 
 QString DateText(int64_t ts) {
-	return Ui::Telezap::DayTitle(ts); // as the chat's date headers
+	return Ui::Whatagram::DayTitle(ts); // as the chat's date headers
 }
 
 QString SizeText(int64_t bytes) {
@@ -196,7 +196,7 @@ SharedMediaBox::SharedMediaBox(
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -408,7 +408,7 @@ void SharedMediaBox::loadMore(bool newer) {
 	if (_kind == SharedKind::CommonGroups) {
 		for (const auto &group : _core->commonGroups(_chat)) {
 			const auto title = _core->chatTitle(group);
-			_items.push_back({ .id = group, .title = title.isEmpty() ? Ui::Telezap::FallbackTitle(group) : title });
+			_items.push_back({ .id = group, .title = title.isEmpty() ? Ui::Whatagram::FallbackTitle(group) : title });
 		}
 		_exhausted = true;
 		rebuildSections();
@@ -477,7 +477,7 @@ SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
 	case SharedKind::Files:
 	case SharedKind::Audio:
 		item.audio = (_kind == SharedKind::Audio)
-			|| (m.media && Ui::Telezap::IsAudioMedia(*m.media));
+			|| (m.media && Ui::Whatagram::IsAudioMedia(*m.media));
 		item.title = (m.media && !m.media->fileName.isEmpty()) ? m.media->fileName
 			: item.audio ? u"Audio"_q : u"File"_q;
 		item.subtitle = (m.media ? SizeText(m.media->size) + u" · "_q : QString()) + DateText(ts);
@@ -489,7 +489,7 @@ SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
 	case SharedKind::Voice: {
 		item.audio = true;
 		item.title = m.fromMe ? u"You"_q
-			: m.senderName.isEmpty() ? Ui::Telezap::FallbackTitle(m.sender) : m.senderName;
+			: m.senderName.isEmpty() ? Ui::Whatagram::FallbackTitle(m.sender) : m.senderName;
 		const auto secs = m.media ? m.media->duration : 0;
 		item.subtitle = ((secs > 0)
 			? u"%1:%2 · "_q.arg(secs / 60).arg(secs % 60, 2, 10, QChar('0'))
@@ -501,7 +501,7 @@ SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
 			item.title = u"Poll"_q;
 		}
 		item.subtitle = (m.fromMe ? u"You"_q
-			: m.senderName.isEmpty() ? Ui::Telezap::FallbackTitle(m.sender) : m.senderName)
+			: m.senderName.isEmpty() ? Ui::Whatagram::FallbackTitle(m.sender) : m.senderName)
 			+ u" · "_q + DateText(ts);
 		break;
 	case SharedKind::CommonGroups:
@@ -672,7 +672,7 @@ void SharedMediaBox::requestAudioTags(Item &item) {
 	const auto rawStream = stream.release();
 	QThreadPool::globalInstance()->start([guard, id, mime, rawStream] {
 		auto owned = std::unique_ptr<QIODevice>(rawStream);
-		auto meta = Ui::Telezap::ReadAudioMetadata(*owned, mime);
+		auto meta = Ui::Whatagram::ReadAudioMetadata(*owned, mime);
 		if (!meta.cover.isNull()) {
 			meta.cover = meta.cover.scaled(96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 		}
@@ -770,9 +770,9 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 			update();
 		};
 		if (isVideo) {
-			Ui::Telezap::ReadVideoPreview(this, _core->openMediaStream(_chat, id), mime, QSize(side, side), std::move(finish));
+			Ui::Whatagram::ReadVideoPreview(this, _core->openMediaStream(_chat, id), mime, QSize(side, side), std::move(finish));
 		} else {
-			Ui::Telezap::ReadMediaPreview(this, _core->openMediaStream(_chat, id), QSize(side, side), false, std::move(finish));
+			Ui::Whatagram::ReadMediaPreview(this, _core->openMediaStream(_chat, id), QSize(side, side), false, std::move(finish));
 		}
 	});
 }
@@ -1146,7 +1146,7 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 			const auto failed = uncached && !gone && _failedDownloads.contains(item.id);
 			const auto &image = item.preview.isNull() ? item.thumb : item.preview;
 			if (gone) {
-				Ui::Telezap::PaintMediaUnavailable(p, rect, item.thumb, st::windowSubTextFg->c);
+				Ui::Whatagram::PaintMediaUnavailable(p, rect, item.thumb, st::windowSubTextFg->c);
 			} else if (image.isNull()) {
 				p.fillRect(rect, st::windowBgOver);
 				if (!item.video && uncached && !failed) {
@@ -1154,7 +1154,7 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 				}
 			} else {
 				auto hq = PainterHighQualityEnabler(p);
-				p.drawImage(rect, image, Ui::Telezap::CoverSourceRect(image.size(), rect.size()));
+				p.drawImage(rect, image, Ui::Whatagram::CoverSourceRect(image.size(), rect.size()));
 			}
 			if ((item.video && !gone) || failed) {
 				auto hq = PainterHighQualityEnabler(p);
@@ -1224,7 +1224,7 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 		}
 		const auto size = st::forwardPhotoSize;
 		if (_kind == SharedKind::CommonGroups) {
-			Ui::Telezap::PaintInitialsUserpic(p, left, rect.y() + (h - size) / 2, size, item.id, item.title);
+			Ui::Whatagram::PaintInitialsUserpic(p, left, rect.y() + (h - size) / 2, size, item.id, item.title);
 		} else {
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
@@ -1238,7 +1238,7 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 					p.save();
 					p.setClipPath(path);
 					p.setRenderHint(QPainter::SmoothPixmapTransform);
-					p.drawImage(shape, item.thumb, Ui::Telezap::CoverSourceRect(item.thumb.size(), shape.size()));
+					p.drawImage(shape, item.thumb, Ui::Whatagram::CoverSourceRect(item.thumb.size(), shape.size()));
 					p.fillRect(shape, st::mediaviewControlBg);
 					p.restore();
 				}

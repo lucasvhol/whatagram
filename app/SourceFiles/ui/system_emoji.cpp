@@ -23,7 +23,7 @@
 #include <thread>
 #include <vector>
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 namespace {
 
 // lib_ui's set format (ui/emoji_config.cpp): 72 px cells, 32 per row,
@@ -280,4 +280,4 @@ void InitEmoji(const QString &cache) {
 	}
 }
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

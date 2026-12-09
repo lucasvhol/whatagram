@@ -23,9 +23,9 @@ class InputField;
 class LinkButton;
 class RoundButton;
 
-namespace Telezap {
+namespace Whatagram {
 class MessageLayoutCards;
-} // namespace Telezap
+} // namespace Whatagram
 } // namespace Ui
 
 namespace Window {
@@ -157,7 +157,7 @@ private:
 	QPointer<Ui::RpWidget> _prefsInner;
 	QPointer<Window::Theme::ThemeFamilyCards> _themeCards;
 	QPointer<WallpaperPatternCards> _patternCards;
-	QPointer<Ui::Telezap::MessageLayoutCards> _layoutCards;
+	QPointer<Ui::Whatagram::MessageLayoutCards> _layoutCards;
 	QPointer<Ui::Checkbox> _seasonal;
 	QPointer<Ui::Checkbox> _categoryBar;
 	std::vector<std::pair<QString, QPointer<Ui::Checkbox>>> _menuItems;

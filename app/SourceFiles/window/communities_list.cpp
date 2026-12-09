@@ -5,7 +5,7 @@
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "window/feedback.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -283,7 +283,7 @@ void CommunitiesList::paintCommunity(QPainter &p, const Row &row, double hover, 
 	const auto size = st::dialogsPhotoSize;
 	const auto photoTop = row.top + (row.height - size) / 2;
 	// tdesktop's forum: the community's photo has rounded corners.
-	Ui::Telezap::PaintInitialsUserpic(p, padding.left(), photoTop, size, row.community, row.title);
+	Ui::Whatagram::PaintInitialsUserpic(p, padding.left(), photoTop, size, row.community, row.title);
 	const auto left = st::dialogsNameLeft;
 	const auto action = actionRect(int(&row - _rows.data()));
 	const auto available = std::max(action.x() - 8 - left, 1);
@@ -322,7 +322,7 @@ void CommunitiesList::paintGroup(QPainter &p, const Row &row, double hover, doub
 	const auto h = GroupHeight();
 	const auto &padding = st::dialogsPadding;
 	const auto photoLeft = padding.left() + kGroupIndent;
-	Ui::Telezap::PaintInitialsUserpic(p, photoLeft, top + (h - kGroupPhoto) / 2, kGroupPhoto, row.group, row.title);
+	Ui::Whatagram::PaintInitialsUserpic(p, photoLeft, top + (h - kGroupPhoto) / 2, kGroupPhoto, row.group, row.title);
 	const auto left = photoLeft + kGroupPhoto + 12;
 	auto right = w - padding.right();
 	if (!row.joined) {

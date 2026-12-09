@@ -106,8 +106,8 @@ private:
 	bool _videoMuted = false;
 	qint64 _videoPositionMs = 0;
 	qint64 _videoDurationMs = 0;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	object_ptr<Ui::Checkbox> _compress = { nullptr };
 	object_ptr<Ui::Checkbox> _audioAsFile = { nullptr };
 	object_ptr<Ui::Checkbox> _viewOnce = { nullptr };

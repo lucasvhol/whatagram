@@ -16,7 +16,7 @@
 #include "window/auto_download.h"
 #include "ui/painter.h"
 #include "ui/sticker_player.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_basic.h"
 #include "styles/palette.h"
 
@@ -144,7 +144,7 @@ bool SameAuthorGroup(const Bridge::Message &a, const Bridge::Message &b) {
 	return (a.fromMe == b.fromMe)
 		&& (a.sender == b.sender)
 		&& (std::abs(b.ts - a.ts) < kAttachWindow)
-		&& (Ui::Telezap::DayKey(a.ts) == Ui::Telezap::DayKey(b.ts));
+		&& (Ui::Whatagram::DayKey(a.ts) == Ui::Whatagram::DayKey(b.ts));
 }
 
 int QuoteHeight() {
@@ -249,7 +249,7 @@ Inner::Inner(QWidget *parent, bool group)
 			return;
 		}
 		_hoverRowId = _pendingHoverId;
-		_hoverPillAnim.start([=] { update(); }, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 140, anim::easeOutCirc);
+		_hoverPillAnim.start([=] { update(); }, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 140, anim::easeOutCirc);
 	});
 }
 
@@ -584,7 +584,7 @@ QRect Inner::avatarRect(const Item &item) const {
 	return QRect(st::msgMargin.left(), bubble.bottom() + 1 - size, size, size);
 }
 
-void Inner::setMentionResolver(Ui::Telezap::MentionResolver resolver) {
+void Inner::setMentionResolver(Ui::Whatagram::MentionResolver resolver) {
 	_mentions = std::move(resolver);
 }
 
@@ -633,7 +633,7 @@ void Inner::setPlayback(const QString &id, double progress, bool playing, int du
 	}
 }
 
-void Inner::setAudioMeta(const QString &id, const Ui::Telezap::AudioMetadata &meta) {
+void Inner::setAudioMeta(const QString &id, const Ui::Whatagram::AudioMetadata &meta) {
 	if (id.isEmpty() || meta.empty()) {
 		return;
 	}
@@ -670,7 +670,7 @@ void Inner::setAudioMeta(const QString &id, const Ui::Telezap::AudioMetadata &me
 	return (starred ? u"\u2605 "_q : QString())
 		+ (deleted ? u"deleted "_q : QString())
 		+ (edited ? u"edited "_q : QString())
-		+ Ui::Telezap::MessageTime(ts);
+		+ Ui::Whatagram::MessageTime(ts);
 }
 
 Inner::Item Inner::makeItem(Bridge::Message &&message) const {
@@ -686,33 +686,33 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	item.text = Ui::Text::String(st::msgMinWidth);
 	item.text.setMarkedText(
 		st::msgTextStyle,
-		Ui::Telezap::WhatsAppMarkup(message.text, _mentions),
+		Ui::Whatagram::WhatsAppMarkup(message.text, _mentions),
 		kMarkupTextOptions);
 	item.time = FormatItemTime(message.ts, message.starred, message.deleted, message.edited);
 	item.name = message.senderName.isEmpty()
-		? Ui::Telezap::FallbackTitle(message.sender)
+		? Ui::Whatagram::FallbackTitle(message.sender)
 		: message.senderName;
-	item.nameColor = Ui::Telezap::ColorIndex(message.sender);
+	item.nameColor = Ui::Whatagram::ColorIndex(message.sender);
 	if (const auto &quote = message.reply) {
 		item.quoteName = quote->fromMe
 			? u"You"_q
 			: !quote->senderName.isEmpty()
 			? quote->senderName
 			: !quote->sender.isEmpty()
-			? Ui::Telezap::FallbackTitle(quote->sender)
+			? Ui::Whatagram::FallbackTitle(quote->sender)
 			: u"Message"_q;
 		const auto label = Bridge::KindLabel(quote->kind);
 		// Through the markup so @mentions show names, as in the bubble.
 		const auto quoted = quote->text.isEmpty()
 			? QString()
-			: Ui::Telezap::WhatsAppMarkup(quote->text, _mentions).text;
+			: Ui::Whatagram::WhatsAppMarkup(quote->text, _mentions).text;
 		item.quoteText = quote->text.isEmpty()
 			? (label.isEmpty() ? u"Message"_q : label)
 			: (quote->kind == Bridge::Kind::Text)
 			? quoted
 			: (label + u", "_q + quoted);
 		item.quoteText.replace(u'\n', u' ');
-		item.quoteColor = Ui::Telezap::ColorIndex(quote->sender);
+		item.quoteColor = Ui::Whatagram::ColorIndex(quote->sender);
 	}
 	if (!message.fromMe && !message.preview && message.kind == Bridge::Kind::Text && Window::LinkPreviewsEnabled()) {
 		const auto link = Window::FirstLink(message.text);
@@ -959,7 +959,7 @@ void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
 			return std::make_pair(item.message.ts, item.message.seq);
 		});
 		// Telegram profile: tdesktop adds new messages without an appear effect.
-		if (animate && !anim::Disabled() && !Ui::Telezap::TelegramAnimationProfile() && where == end(_items) && !_items.empty()) {
+		if (animate && !anim::Disabled() && !Ui::Whatagram::TelegramAnimationProfile() && where == end(_items) && !_items.empty()) {
 			// A new message at the bottom (not history loading in).
 			_appearing[m.id] = crl::now();
 			if (!_appearAnimation.animating()) {
@@ -1121,7 +1121,7 @@ void Inner::refreshNeighbours() {
 			item.text = Ui::Text::String(st::msgMinWidth);
 			item.text.setMarkedText(
 				st::msgTextStyle,
-				Ui::Telezap::WhatsAppMarkup(item.message.text, _mentions),
+				Ui::Whatagram::WhatsAppMarkup(item.message.text, _mentions),
 				kMarkupTextOptions);
 		}
 	}
@@ -1199,7 +1199,7 @@ void Inner::refreshNeighbours() {
 				_items[i].text = Ui::Text::String(st::msgMinWidth);
 				_items[i].text.setMarkedText(
 					st::msgTextStyle,
-					Ui::Telezap::WhatsAppMarkup(_items[captionSource].message.text, _mentions),
+					Ui::Whatagram::WhatsAppMarkup(_items[captionSource].message.text, _mentions),
 					kMarkupTextOptions);
 				_items[i].albumInheritedText = true;
 			}
@@ -1229,7 +1229,7 @@ void Inner::refreshNeighbours() {
 		const auto prev = visibleBefore(i);
 		const auto next = visibleAfter(i);
 		item.showDate = !prev
-			|| Ui::Telezap::DayKey(prev->ts) != Ui::Telezap::DayKey(item.message.ts);
+			|| Ui::Whatagram::DayKey(prev->ts) != Ui::Whatagram::DayKey(item.message.ts);
 		item.attachedTop = prev && !item.showDate && SameAuthorGroup(*prev, item.message);
 		item.attachedBottom = next && SameAuthorGroup(item.message, *next);
 		item.showName = _group && !item.message.fromMe && !item.attachedTop;
@@ -1640,7 +1640,7 @@ void Inner::paintEvent(QPaintEvent *e) {
 				p.setBrush(shape);
 				p.drawEllipse(st::msgMargin.left(), bubble.bottom() + 1 - size, size, size);
 			} else {
-				Ui::Telezap::PaintInitialsUserpic(
+				Ui::Whatagram::PaintInitialsUserpic(
 					p,
 					st::msgMargin.left(),
 					bubble.bottom() + 1 - size,
@@ -1761,7 +1761,7 @@ QString Inner::dayTitleAt(int y) const {
 	const auto i = ranges::upper_bound(_items, y, std::less<>(), [](const Item &item) {
 		return item.top + item.height;
 	});
-	return (i == end(_items)) ? QString() : Ui::Telezap::DayTitle(i->message.ts);
+	return (i == end(_items)) ? QString() : Ui::Whatagram::DayTitle(i->message.ts);
 }
 
 bool Inner::dateChipWithin(int from, int till) const {
@@ -1779,7 +1779,7 @@ bool Inner::dateChipWithin(int from, int till) const {
 }
 
 void Inner::paintDate(QPainter &p, const Item &item) const {
-	const auto text = Ui::Telezap::DayTitle(item.message.ts);
+	const auto text = Ui::Whatagram::DayTitle(item.message.ts);
 	const auto font = st::msgServiceFont;
 	const auto &padding = st::msgServicePadding;
 	const auto w = font->width(text) + padding.left() + padding.right();
@@ -1828,7 +1828,7 @@ void Inner::paintQuote(QPainter &p, const Item &item, QRect bubble) const {
 		&& _overTarget.quote;
 	const auto color = out
 		? st::msgOutReplyBarColor->c
-		: Ui::Telezap::NameFg(quotedBy.quoteColor);
+		: Ui::Whatagram::NameFg(quotedBy.quoteColor);
 	{
 		// tdesktop: tinted background with a colored left bar.
 		auto hq = PainterHighQualityEnabler(p);
@@ -2028,7 +2028,7 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		auto name = item.message.revokedBy;
 		if (name.contains(u'@')) {
 			const auto resolved = _nameResolver ? _nameResolver(name) : QString();
-			name = resolved.isEmpty() ? Ui::Telezap::FallbackTitle(name) : resolved;
+			name = resolved.isEmpty() ? Ui::Whatagram::FallbackTitle(name) : resolved;
 		}
 		const auto text = name.isEmpty() ? u"Deleted message · point to show"_q
 			: u"Deleted by %1 · point to show"_q.arg(name);
@@ -2044,7 +2044,7 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 	const auto x = left + padding.left();
 	if (item.showName) {
 		p.setFont(st::msgNameFont);
-		p.setPen(Ui::Telezap::NameFg(item.nameColor));
+		p.setPen(Ui::Whatagram::NameFg(item.nameColor));
 		if (masked(Window::PrivacyPart::Names)) {
 			placeholder(QRectF(x, y + 3, std::min(item.contentWidth, 90), st::msgNameFont->height - 5));
 		} else {
@@ -2191,7 +2191,7 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 	if (out && itemFailed) {
 		const auto size = st::msgDateFont->height;
 		const auto iconLeft = right - size;
-		Ui::Telezap::PaintSendFailed(p, iconLeft, infoBaseline - st::msgDateFont->ascent, size);
+		Ui::Whatagram::PaintSendFailed(p, iconLeft, infoBaseline - st::msgDateFont->ascent, size);
 		timeRight = iconLeft - st::msgDateDelta.x();
 	} else if (out && !item.call) {
 		// A call has no delivery to show.
@@ -2318,7 +2318,7 @@ void Inner::requestStickerPlayer(const QString &id, QRect rect) const {
 	const auto loader = _mediaLoader;
 	const auto guard = QPointer<Inner>(const_cast<Inner*>(this));
 	QThreadPool::globalInstance()->start([=] {
-		auto player = std::make_shared<Ui::Telezap::StickerPlayer>(loader(id), size);
+		auto player = std::make_shared<Ui::Whatagram::StickerPlayer>(loader(id), size);
 		// QPointer is not thread-safe: the worker posts to qApp (which outlives
 		// the pool) and the guard is tested on the main thread only.
 		QMetaObject::invokeMethod(qApp, [guard, id, rect, player = std::move(player)]() mutable {
@@ -2366,9 +2366,9 @@ void Inner::requestAudioMetadata(const QString &id, const QString &mime) const {
 	const auto loader = _photoStreamLoader;
 	const auto guard = QPointer<Inner>(const_cast<Inner*>(this));
 	QThreadPool::globalInstance()->start([=] {
-		auto parsed = Ui::Telezap::AudioMetadata();
+		auto parsed = Ui::Whatagram::AudioMetadata();
 		if (const auto stream = loader(id)) {
-			parsed = Ui::Telezap::ReadAudioMetadata(*stream, mime);
+			parsed = Ui::Whatagram::ReadAudioMetadata(*stream, mime);
 		}
 		if (parsed.empty()) {
 			return;
@@ -2430,9 +2430,9 @@ void Inner::requestPhotoPreview(const Item &item, QSize target, qreal dpr) {
 			update();
 		};
 		if (isVideo) {
-			Ui::Telezap::ReadVideoPreview(this, _photoStreamLoader(id), mime, target, std::move(finish));
+			Ui::Whatagram::ReadVideoPreview(this, _photoStreamLoader(id), mime, target, std::move(finish));
 		} else {
-			Ui::Telezap::ReadMediaPreview(this, _photoStreamLoader(id), target, sticker, std::move(finish));
+			Ui::Whatagram::ReadMediaPreview(this, _photoStreamLoader(id), target, sticker, std::move(finish));
 		}
 	});
 }
@@ -2479,7 +2479,7 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 	if (gone) {
 		// The phone no longer has it: say so instead of a blank or a
 		// blurry box that looks like it is still coming.
-		Ui::Telezap::PaintMediaUnavailable(p, rect, item.thumbnail, st::msgInDateFg->c);
+		Ui::Whatagram::PaintMediaUnavailable(p, rect, item.thumbnail, st::msgInDateFg->c);
 	} else if (!item.full.isNull()) {
 		if (item.sticker) {
 			const auto size = item.full.deviceIndependentSize().toSize().scaled(rect.size(), Qt::KeepAspectRatio);
@@ -2490,7 +2490,7 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 		}
 	} else if (!item.thumbnail.isNull()) {
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
-		p.drawImage(rect, item.thumbnail, Ui::Telezap::CoverSourceRect(item.thumbnail.size(), rect.size()));
+		p.drawImage(rect, item.thumbnail, Ui::Whatagram::CoverSourceRect(item.thumbnail.size(), rect.size()));
 	} else if (!item.sticker) {
 		p.fillRect(rect, item.message.fromMe ? st::msgOutBgSelected : st::msgInBgSelected);
 	}
@@ -2553,9 +2553,9 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	const auto size = st::msgFileIconSize;
 	const auto icon = QRect(rect.x(), rect.y() + (rect.height() - size) / 2, size, size);
 	const auto accent = out ? st::msgOutReplyBarColor->c : st::msgInReplyBarColor->c;
-	const auto audio = Ui::Telezap::IsAudioMedia(media);
+	const auto audio = Ui::Whatagram::IsAudioMedia(media);
 	const auto music = (media.kind != Bridge::Kind::Voice) && audio;
-	auto meta = Ui::Telezap::AudioMetadata();
+	auto meta = Ui::Whatagram::AudioMetadata();
 	if (music) {
 		if (media.cached && !_audioMetaChecked.contains(item.message.id) && _photoStreamLoader) {
 			requestAudioMetadata(item.message.id, media.mime);
@@ -2575,7 +2575,7 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 			p.save();
 			p.setClipPath(path);
 			p.setRenderHint(QPainter::SmoothPixmapTransform);
-			p.drawImage(icon, meta.cover, Ui::Telezap::CoverSourceRect(meta.cover.size(), icon.size()));
+			p.drawImage(icon, meta.cover, Ui::Whatagram::CoverSourceRect(meta.cover.size(), icon.size()));
 			p.fillRect(icon, QColor(0, 0, 0, 90));
 			p.restore();
 		}
@@ -2610,7 +2610,7 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 			p.save();
 			p.setClipPath(path);
 			p.setRenderHint(QPainter::SmoothPixmapTransform);
-			p.drawImage(icon, item.thumbnail, Ui::Telezap::CoverSourceRect(item.thumbnail.size(), icon.size()));
+			p.drawImage(icon, item.thumbnail, Ui::Whatagram::CoverSourceRect(item.thumbnail.size(), icon.size()));
 			p.restore();
 		} else {
 			auto ext = QFileInfo(media.fileName).suffix().toUpper().left(4);
@@ -2888,7 +2888,7 @@ void Inner::paintCard(QPainter &p, const Item &item, QRect bubble) const {
 	auto textLeft = row.x();
 	if (!location) {
 		const auto size = st::msgCardPhotoSize;
-		Ui::Telezap::PaintInitialsUserpic(
+		Ui::Whatagram::PaintInitialsUserpic(
 			p,
 			row.x(),
 			row.y() + (row.height() - size) / 2,
@@ -2990,7 +2990,7 @@ void Inner::paintWebPage(QPainter &p, const Item &item, QRect bubble) const {
 		auto hq = PainterHighQualityEnabler(p);
 		p.setClipPath(path);
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
-		p.drawImage(thumb, item.webPageThumb, Ui::Telezap::CoverSourceRect(item.webPageThumb.size(), thumb.size()));
+		p.drawImage(thumb, item.webPageThumb, Ui::Whatagram::CoverSourceRect(item.webPageThumb.size(), thumb.size()));
 		p.restore();
 		right = thumb.x() - 8;
 	}
@@ -3055,7 +3055,7 @@ void Inner::paintInfoOver(QPainter &p, const Item &item, QRect media) const {
 	const auto itemStatus = (item.album.size() > 1) ? item.albumStatus : item.message.status;
 	if (out && itemFailed) {
 		const auto size = st::msgDateFont->height;
-		Ui::Telezap::PaintSendFailed(p, pill.right() + 1 - pad.right() - size, pill.y() + pad.top(), size);
+		Ui::Whatagram::PaintSendFailed(p, pill.right() + 1 - pad.right() - size, pill.y() + pad.top(), size);
 	} else if (out) {
 		// Over media every tick is white; "read" gets a light blue tint so
 		// it stays distinguishable from "delivered".
@@ -3195,7 +3195,7 @@ Inner::Target Inner::targetAt(QPoint point) const {
 				if (QRect(wave.x(), item.mediaRect.y(), wave.width(), item.mediaRect.height()).contains(local)) {
 					result.seek = std::clamp(double(local.x() - wave.x()) / std::max(wave.width(), 1), 0., 1.);
 				}
-			} else if (Ui::Telezap::IsAudioMedia(*item.message.media)
+			} else if (Ui::Whatagram::IsAudioMedia(*item.message.media)
 				&& item.message.media->kind != Bridge::Kind::Voice
 				&& item.message.id == _playingId) {
 				const auto trackLeft = item.mediaRect.x() + st::msgFileIconSize + 10;
@@ -3401,7 +3401,7 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 			if (historyFor != _historyShownFor) {
 				auto lines = QStringList();
 				for (const auto &[ts, text] : _editHistory(item.message.id)) {
-					lines.push_back(u"%1 \u2014 %2"_q.arg(Ui::Telezap::MessageTime(ts), Ui::Telezap::WhatsAppPlain(text)));
+					lines.push_back(u"%1 \u2014 %2"_q.arg(Ui::Whatagram::MessageTime(ts), Ui::Whatagram::WhatsAppPlain(text)));
 				}
 				if (!lines.isEmpty()) {
 					QToolTip::showText(
@@ -3497,7 +3497,7 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 	} else if (pressed.hoverAction == 1) {
 		_pillPopId = item.message.id;
 		_pillPopEmoji = u"\u2764\uFE0F"_q;
-		_pillPopAnim.start([=] { update(); }, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
+		_pillPopAnim.start([=] { update(); }, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
 		_reactRequests.fire_copy(item.message.id);
 	} else if (pressed.sound) {
 		_soundClicks.fire_copy(item.message.id);
@@ -3511,10 +3511,10 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		_seekRequests.fire({ item.message.id, released.seek >= 0. ? released.seek : pressed.seek });
 	} else if (pressed.link) {
 		const auto url = pressed.link->url();
-		if (url.startsWith(Ui::Telezap::kMentionScheme)) {
-			_chatClicks.fire(url.mid(Ui::Telezap::kMentionScheme.size()));
-		} else if (url.startsWith(Ui::Telezap::kPhoneScheme)) {
-			_phoneClicks.fire(url.mid(Ui::Telezap::kPhoneScheme.size()));
+		if (url.startsWith(Ui::Whatagram::kMentionScheme)) {
+			_chatClicks.fire(url.mid(Ui::Whatagram::kMentionScheme.size()));
+		} else if (url.startsWith(Ui::Whatagram::kPhoneScheme)) {
+			_phoneClicks.fire(url.mid(Ui::Whatagram::kPhoneScheme.size()));
 		} else {
 			ActivateClickHandler(this, pressed.link, Qt::LeftButton);
 		}
@@ -3522,7 +3522,7 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		const auto &pill = item.pills[pressed.pill];
 		_pillPopId = item.message.id;
 		_pillPopEmoji = pill.emojiText;
-		_pillPopAnim.start([=] { update(); }, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
+		_pillPopAnim.start([=] { update(); }, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
 		const auto &target = pill.member >= 0 ? _items[pill.member] : item;
 		_reactionClicks.fire({ target.message.id, pill.emojiText, pill.mine });
 	} else if (pressed.quote) {

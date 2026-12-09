@@ -4,7 +4,7 @@
 #include "window/sound.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtCore/QDateTime>
@@ -128,7 +128,7 @@ CallPanel::CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge:
 	connect(&_ticker, &QTimer::timeout, [=] { RpWidget::update(); });
 	_core->pictureChanged() | rpl::on_next([=](const QString &jid) {
 		if (jid == _state.peer) {
-			Ui::Telezap::ForgetUserpic(jid);
+			Ui::Whatagram::ForgetUserpic(jid);
 			refreshBackdrop();
 			RpWidget::update();
 		}
@@ -251,7 +251,7 @@ void CallPanel::composeGroupVideo() {
 			// The name in the tile's corner.
 			auto name = sender.isEmpty() ? QString() : _core->chatTitle(sender);
 			if (name.isEmpty()) {
-				name = sender.isEmpty() ? u"Participant"_q : Ui::Telezap::FallbackTitle(sender);
+				name = sender.isEmpty() ? u"Participant"_q : Ui::Whatagram::FallbackTitle(sender);
 			}
 			p.setFont(st::callStatusFont);
 			name = st::callStatusFont->elided(name, tile.width() - 28);
@@ -358,7 +358,7 @@ void CallPanel::paintVideo(QPainter &p, const QImage &image, QRect target) {
 void CallPanel::refreshBackdrop() {
 	_name = _core->chatTitle(_state.peer);
 	if (_name.isEmpty()) {
-		_name = Ui::Telezap::FallbackTitle(_state.peer);
+		_name = Ui::Whatagram::FallbackTitle(_state.peer);
 	}
 	const auto bytes = _core->pictureBytes(_state.peer);
 	_photo = bytes.isEmpty() ? QImage() : QImage::fromData(bytes);
@@ -368,7 +368,7 @@ void CallPanel::refreshBackdrop() {
 		// The peer's color, deepened from top to bottom.
 		_backdrop = QImage(size(), QImage::Format_ARGB32_Premultiplied);
 		auto p = QPainter(&_backdrop);
-		const auto base = Ui::Telezap::UserpicBg(Ui::Telezap::ColorIndex(_state.peer));
+		const auto base = Ui::Whatagram::UserpicBg(Ui::Whatagram::ColorIndex(_state.peer));
 		auto gradient = QLinearGradient(0, 0, 0, height());
 		gradient.setColorAt(0., base.darker(130));
 		gradient.setColorAt(1., base.darker(260));
@@ -492,7 +492,7 @@ QString CallPanel::groupText() const {
 	}
 	const auto name = [&](const QString &jid) {
 		const auto title = _core->chatTitle(jid);
-		return title.isEmpty() ? Ui::Telezap::FallbackTitle(jid) : title;
+		return title.isEmpty() ? Ui::Whatagram::FallbackTitle(jid) : title;
 	};
 	const auto &s = _state.state;
 	if (s == u"incoming"_q) {
@@ -600,7 +600,7 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 				p.drawImage(photoRect, _photo.scaled(photoRect.size() * devicePixelRatioF(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
 				p.restore();
 			} else {
-				Ui::Telezap::PaintInitialsUserpic(p, photoRect.x(), photoRect.y(), kPhoto, _state.peer, _name);
+				Ui::Whatagram::PaintInitialsUserpic(p, photoRect.x(), photoRect.y(), kPhoto, _state.peer, _name);
 			}
 		}
 		// Name and status.

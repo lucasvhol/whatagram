@@ -8,7 +8,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/fields/input_field.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/style_layers.h"
 #include "styles/palette.h"
@@ -138,7 +138,7 @@ protected:
 			_ripple.paint(p, row, 0, top, width());
 			const auto size = st::forwardPhotoSize;
 			const auto title = Title(chat);
-			Ui::Telezap::PaintInitialsUserpic(
+			Ui::Whatagram::PaintInitialsUserpic(
 				p,
 				st::forwardPadding.left(),
 				top + (h - size) / 2,
@@ -212,7 +212,7 @@ protected:
 
 private:
 	static QString Title(const Bridge::Chat &chat) {
-		return chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(chat.id) : chat.title;
+		return chat.title.isEmpty() ? Ui::Whatagram::FallbackTitle(chat.id) : chat.title;
 	}
 
 	int indexAt(QPoint point) const {
@@ -269,8 +269,8 @@ private:
 	QString _numberStatus;
 	rpl::event_stream<QString> _numberChosen;
 	std::vector<const Bridge::Chat*> _shown;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	int _pressed = -1;
 	rpl::event_stream<QString> _chosen;
 };
@@ -285,7 +285,7 @@ std::vector<Bridge::Chat> NewChatEntries(not_null<Bridge::Core*> core) {
 		result.push_back({ .id = contact.jid, .title = contact.name });
 	}
 	const auto title = [](const Bridge::Chat &chat) {
-		return chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(chat.id) : chat.title;
+		return chat.title.isEmpty() ? Ui::Whatagram::FallbackTitle(chat.id) : chat.title;
 	};
 	std::sort(result.begin(), result.end(), [&](const Bridge::Chat &a, const Bridge::Chat &b) {
 		return title(a).localeAwareCompare(title(b)) < 0;
@@ -393,7 +393,7 @@ void ForwardBox::init(not_null<Bridge::Core*> core, std::vector<Bridge::Chat> ch
 	setGeometry(parentWidget()->rect());
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	_search->setFocus();
 }
 
@@ -437,7 +437,7 @@ void ForwardBox::resizeEvent(QResizeEvent *e) {
 void ForwardBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(
@@ -476,7 +476,7 @@ void ForwardBox::keyPressEvent(QKeyEvent *e) {
 
 void ForwardBox::close() {
 	_closed.fire({});
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 } // namespace Window

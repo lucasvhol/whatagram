@@ -133,7 +133,7 @@ private:
 	QString _active;
 	std::optional<QPoint> _pointer;
 	std::optional<QString> _over;
-	Ui::Telezap::HoverAnimator<QString> _hover;
+	Ui::Whatagram::HoverAnimator<QString> _hover;
 	int _minHeight = 0;
 	// tdesktop: a ripple spreads from the click in the pressed row.
 	std::unique_ptr<Ui::RippleAnimation> _ripple;

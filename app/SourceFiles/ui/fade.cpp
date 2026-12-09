@@ -12,13 +12,13 @@
 #include <QtWidgets/QGraphicsOpacityEffect>
 #include <QtWidgets/QWidget>
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 namespace {
 
 constexpr auto kShowDuration = crl::time(180);
 constexpr auto kHideDuration = crl::time(140);
-constexpr auto kClosingProperty = "telezapClosing";
-constexpr auto kBoundProperty = "telezapGeometryBound";
+constexpr auto kClosingProperty = "whatagramClosing";
+constexpr auto kBoundProperty = "whatagramGeometryBound";
 // tdesktop st::boxDuration.
 constexpr auto kTelegramLayerDuration = crl::time(200);
 
@@ -280,4 +280,4 @@ void FadeOutLayer(not_null<QWidget*> layer) {
 	new Fader(layer, false, currentOpacity);
 }
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

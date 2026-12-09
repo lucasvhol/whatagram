@@ -2,7 +2,7 @@
 //! WhatsApp data, no network).
 //!
 //! cargo run -p tz-core --example demo_archive -- DATA_DIR
-//! then: set TELEZAP_DATA_DIR=DATA_DIR & set TELEZAP_OFFLINE=1 & Telezap.exe
+//! then: set WHATAGRAM_DATA_DIR=DATA_DIR & set WHATAGRAM_OFFLINE=1 & Whatagram.exe
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::path::PathBuf;

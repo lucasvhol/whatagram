@@ -18,7 +18,7 @@
 
 class QPainter;
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 
 // Soft Telegram-style rounded drop shadow behind a modal panel.
 void PaintPanelShadow(QPainter &p, const QRect &panel, int radius);
@@ -158,4 +158,4 @@ private:
 	std::unique_ptr<Ui::RippleAnimation> _ripple;
 };
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

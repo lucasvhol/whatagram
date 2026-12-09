@@ -146,7 +146,7 @@ void AudioPlayer::startSource(
 		: (_track->kind == Bridge::Kind::Voice)
 		? u"audio/ogg"_q
 		: u"audio/mp4"_q;
-	_player.setSourceDevice(device, Ui::Telezap::MediaHintUrl(hintMime, fileName));
+	_player.setSourceDevice(device, Ui::Whatagram::MediaHintUrl(hintMime, fileName));
 	_pendingSeek = (startAt > 0.) ? std::clamp(startAt, 0., 0.999) : -1.;
 	applySpeed();
 	_output.setVolume(float(_volume));

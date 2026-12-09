@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Chat wallpaper: a soft gradient (default; Telezap's own colors, darker in
+// Chat wallpaper: a soft gradient (default; Whatagram's own colors, darker in
 // night mode), plain, or an image the user picks, with optional theme-aware
 // doodle pattern overlays (Follow Theme, None, Forest Doodles, Ocean Doodles).
 // Drawn fixed behind the message list, as tdesktop draws its background.
@@ -33,7 +33,7 @@ enum class PatternMode {
 
 [[nodiscard]] Mode CurrentMode();
 void SetMode(Mode mode);
-// Copies the image into Telezap's data folder; false if unreadable.
+// Copies the image into Whatagram's data folder; false if unreadable.
 bool SetImage(const QString &path);
 
 [[nodiscard]] PatternMode CurrentPattern();

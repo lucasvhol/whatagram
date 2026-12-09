@@ -5,7 +5,7 @@
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -33,7 +33,7 @@ BlockedBox::BlockedBox(QWidget *parent, not_null<Bridge::Core*> core)
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -41,7 +41,7 @@ void BlockedBox::refresh() {
 	_rows.clear();
 	for (const auto &jid : _core->blocklist()) {
 		auto name = _core->chatTitle(jid);
-		_rows.push_back({ jid, name.isEmpty() ? Ui::Telezap::FallbackTitle(jid) : name });
+		_rows.push_back({ jid, name.isEmpty() ? Ui::Whatagram::FallbackTitle(jid) : name });
 	}
 	std::sort(_rows.begin(), _rows.end(), [](const Row &a, const Row &b) {
 		return a.name.localeAwareCompare(b.name) < 0;
@@ -106,7 +106,7 @@ void BlockedBox::paintContent(QPainter &p, QRect panel) {
 			p.fillRect(panel.x(), top, panel.width(), h, st::windowBgOver);
 		}
 		const auto size = st::forwardPhotoSize;
-		Ui::Telezap::PaintInitialsUserpic(p, left, top + (h - size) / 2, size, row.jid, row.name);
+		Ui::Whatagram::PaintInitialsUserpic(p, left, top + (h - size) / 2, size, row.jid, row.name);
 		const auto unblock = unblockRect(i);
 		const auto textLeft = left + size + st::forwardPhotoSkip;
 		p.setFont(st::semiboldFont);

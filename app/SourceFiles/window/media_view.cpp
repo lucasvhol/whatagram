@@ -17,7 +17,7 @@
 #include "window/feedback.h"
 #include "window/settings_box.h"
 #include "window/viewer_helpers.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtCore/QCoreApplication>
@@ -247,7 +247,7 @@ MediaView::MediaView(
 
 	refreshWindow();
 	setGeometry(parent->rect());
-	Ui::Telezap::BindOverlayGeometry(this);
+	Ui::Whatagram::BindOverlayGeometry(this);
 	showIndex(_index);
 	applyControlsOpacity(1.);
 	show();
@@ -443,7 +443,7 @@ void MediaView::loadCurrent() {
 		if (isSticker()) {
 			// Animated (and Lottie) stickers play, at a large size.
 			const auto side = 512;
-			auto player = std::make_unique<Ui::Telezap::StickerPlayer>(_bytes, QSize(side, side));
+			auto player = std::make_unique<Ui::Whatagram::StickerPlayer>(_bytes, QSize(side, side));
 			if (player->animated() || player->lottie()) {
 				_image = player->frame();
 				_image.setDevicePixelRatio(1.);
@@ -566,7 +566,7 @@ int MediaView::stripIndexAt(QPoint point) const {
 }
 
 QRect MediaView::captionRect() const {
-	const auto plain = Ui::Telezap::WhatsAppPlain(_message.text).trimmed();
+	const auto plain = Ui::Whatagram::WhatsAppPlain(_message.text).trimmed();
 	if (plain.isEmpty()) {
 		return QRect();
 	}
@@ -693,7 +693,7 @@ void MediaView::animateZoomTo(double targetZoom, QPointF targetPan) {
 			_animCurrentZoom = 0.;
 		}
 		update();
-	}, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 160, anim::easeOutCirc); // tdesktop zooms at once
+	}, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 160, anim::easeOutCirc); // tdesktop zooms at once
 }
 
 QRect MediaView::navRect(Nav nav) const {
@@ -868,7 +868,7 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		}
 	} else if (_downloadFailed) {
 		if (_goneDownloads.contains(_message.id)) {
-			Ui::Telezap::PaintMediaUnavailable(p, fitRect(), _thumbnail, st::mediaviewControlFg->c);
+			Ui::Whatagram::PaintMediaUnavailable(p, fitRect(), _thumbnail, st::mediaviewControlFg->c);
 		} else if (!_thumbnail.isNull()) {
 			auto hq = PainterHighQualityEnabler(p);
 			p.drawImage(fitRect(), _thumbnail);
@@ -936,10 +936,10 @@ void MediaView::paintEvent(QPaintEvent *e) {
 			? u"You"_q
 			: !_message.senderName.isEmpty()
 			? _message.senderName
-			: Ui::Telezap::FallbackTitle(_message.sender);
+			: Ui::Whatagram::FallbackTitle(_message.sender);
 		const auto avatarId = _message.fromMe ? _core->myJid() : _message.sender;
 		// The chat's own formats (tdesktop: "December 7 at 7:16 AM").
-		const auto when = Ui::Telezap::DayTitle(_message.ts) + u" at "_q + Ui::Telezap::MessageTime(_message.ts);
+		const auto when = Ui::Whatagram::DayTitle(_message.ts) + u" at "_q + Ui::Whatagram::MessageTime(_message.ts);
 		auto parts = QStringList{ when };
 		if (_message.media && !_message.media->fileName.isEmpty()) {
 			parts.push_back(_message.media->fileName);
@@ -1025,7 +1025,7 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(cap, 10, 10);
 		p.setFont(st::normalFont);
 		p.setPen(st::mediaviewCaptionFg);
-		p.drawText(cap.marginsRemoved({ 12, 6, 12, 6 }), Qt::AlignCenter | Qt::TextWordWrap, Ui::Telezap::WhatsAppPlain(_message.text).trimmed());
+		p.drawText(cap.marginsRemoved({ 12, 6, 12, 6 }), Qt::AlignCenter | Qt::TextWordWrap, Ui::Whatagram::WhatsAppPlain(_message.text).trimmed());
 		p.restore();
 	}
 
@@ -1048,13 +1048,13 @@ void MediaView::paintEvent(QPaintEvent *e) {
 			p.setClipPath(clip);
 			const auto it = _stripThumbs.find(_ids[i]);
 			if (_goneDownloads.contains(_ids[i]) && !_stripSharp.contains(_ids[i])) {
-				Ui::Telezap::PaintMediaUnavailable(
+				Ui::Whatagram::PaintMediaUnavailable(
 					p,
 					cell,
 					(it != _stripThumbs.end()) ? it->second : QImage(),
 					st::mediaviewControlFg->c);
 			} else if (it != _stripThumbs.end() && !it->second.isNull()) {
-				p.drawImage(cell, it->second, Ui::Telezap::CoverSourceRect(it->second.size(), cell.size()));
+				p.drawImage(cell, it->second, Ui::Whatagram::CoverSourceRect(it->second.size(), cell.size()));
 			} else {
 				auto placeholder = st::mediaviewControlFg->c;
 				placeholder.setAlpha(32);
@@ -1221,7 +1221,7 @@ void MediaView::startVideoPlayback() {
 		_player->setPitchCompensation(_speed != 1.);
 	}
 	_player->setPlaybackRate(_speed);
-	_player->setSourceDevice(_stream.get(), Ui::Telezap::MediaHintUrl(_message.media->mime));
+	_player->setSourceDevice(_stream.get(), Ui::Whatagram::MediaHintUrl(_message.media->mime));
 	_player->play();
 }
 
@@ -1237,7 +1237,7 @@ void MediaView::togglePlay() {
 		_player->pause();
 	}
 	_centerFeedbackPlaying = willPlay;
-	if (!Ui::Telezap::TelegramAnimationProfile()) { // tdesktop shows no play/pause bubble
+	if (!Ui::Whatagram::TelegramAnimationProfile()) { // tdesktop shows no play/pause bubble
 		_centerFeedbackAnimation.start([=] { update(); }, 0., 1., 340, anim::easeOutCirc);
 	}
 }
@@ -1380,7 +1380,7 @@ void MediaView::rotate() {
 	const auto nextFit = fitRect();
 	_rotateStartScale = prevFit.width() / double(std::max(nextFit.height(), 1));
 	_rotateStartAngle = (_rotateAnimation.animating() ? (1. - _rotateAnimation.value(1.)) * _rotateStartAngle : 0.) + 90.;
-	_rotateAnimation.start([=] { update(); }, 0., 1., Ui::Telezap::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
+	_rotateAnimation.start([=] { update(); }, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
 }
 
 void MediaView::copy() {
@@ -1709,9 +1709,9 @@ void MediaView::ensureStripThumbs() {
 				}
 			};
 			if (isVid) {
-				Ui::Telezap::ReadVideoPreview(this, _core->openMediaStream(_chat, id), mime, target, std::move(done));
+				Ui::Whatagram::ReadVideoPreview(this, _core->openMediaStream(_chat, id), mime, target, std::move(done));
 			} else {
-				Ui::Telezap::ReadMediaPreview(this, _core->openMediaStream(_chat, id), target, false, std::move(done));
+				Ui::Whatagram::ReadMediaPreview(this, _core->openMediaStream(_chat, id), target, false, std::move(done));
 			}
 		}
 	}
@@ -1770,7 +1770,7 @@ void MediaView::save() {
 		name,
 		isVideo(),
 		[sharedStream](const QString &path) {
-			return Ui::Telezap::CopyDeviceToFile(*sharedStream, path);
+			return Ui::Whatagram::CopyDeviceToFile(*sharedStream, path);
 		});
 }
 

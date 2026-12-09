@@ -1,4 +1,4 @@
-//! tz-cli: headless driver for Telezap's account runtime (feasibility E2 and
+//! tz-cli: headless driver for Whatagram's account runtime (feasibility E2 and
 //! a smoke-test tool afterwards). It runs the same `tz_core::account` code as
 //! the app and uses the same data folder and archive key, so linking here
 //! also links the app. Never run it while the app is running: two clients
@@ -420,7 +420,7 @@ fn main() -> Result<()> {
     let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
     let mut account = Account::start(
         runtime.handle().clone(),
-        AccountConfig { id: 1, dirs: dirs.clone(), device_name: format!("Telezap ({host})"), offline: false },
+        AccountConfig { id: 1, dirs: dirs.clone(), device_name: format!("Whatagram ({host})"), offline: false },
         key,
         Arc::new(Sink(tx)),
     )?;

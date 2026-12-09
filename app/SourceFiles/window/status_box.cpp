@@ -17,7 +17,7 @@
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/qt_object_factory.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -102,7 +102,7 @@ std::vector<StatusAuthor> CollectStatusAuthors(not_null<Bridge::Core*> core) {
 				auto name = core->chatTitle(status.sender);
 				if (name.isEmpty()) {
 					name = status.senderName.isEmpty()
-						? Ui::Telezap::FallbackTitle(status.sender)
+						? Ui::Whatagram::FallbackTitle(status.sender)
 						: status.senderName;
 				}
 				i = bySender.insert(status.sender, rows.size());
@@ -148,10 +148,10 @@ void PaintAuthor(QPainter &p, const QImage &image, const StatusAuthor &row, QRec
 		path.addEllipse(bounds);
 		p.save();
 		p.setClipPath(path);
-		p.drawImage(bounds, image, Ui::Telezap::CoverSourceRect(image.size(), bounds.size()));
+		p.drawImage(bounds, image, Ui::Whatagram::CoverSourceRect(image.size(), bounds.size()));
 		p.restore();
 	} else {
-		Ui::Telezap::PaintInitialsUserpic(p, bounds.x(), bounds.y(), bounds.width(), row.sender, row.name);
+		Ui::Whatagram::PaintInitialsUserpic(p, bounds.x(), bounds.y(), bounds.width(), row.sender, row.name);
 	}
 	const auto gap = st::statusRingGap;
 	PaintStatusRing(p, QRectF(bounds).adjusted(-gap, -gap, gap, gap), row.segments);
@@ -195,7 +195,7 @@ public:
 		relayout();
 		show();
 		raise();
-		Ui::Telezap::FadeInLayer(this);
+		Ui::Whatagram::FadeInLayer(this);
 		_field->setFocus();
 	}
 
@@ -430,7 +430,7 @@ private:
 		} else {
 			p.fillRect(_canvasRect, QColor(0x14, 0x1a, 0x20));
 			if (!_thumb.isNull()) {
-				p.drawImage(_canvasRect, _thumb, Ui::Telezap::CoverSourceRect(_thumb.size(), _canvasRect.size()));
+				p.drawImage(_canvasRect, _thumb, Ui::Whatagram::CoverSourceRect(_thumb.size(), _canvasRect.size()));
 			} else {
 				p.setFont(st::semiboldFont);
 				p.setPen(Qt::white);
@@ -828,8 +828,8 @@ void StatusList::activate(int index) {
 		const auto from = _disclosure.value(_showMuted ? 1. : 0.);
 		_showMuted = !_showMuted;
 		_disclosure.start([=] { update(); }, from, _showMuted ? 1. : 0.,
-			Ui::Telezap::TelegramAnimationProfile() ? 150 : 180, // tdesktop's SlideWrap: 150ms linear
-			Ui::Telezap::TelegramAnimationProfile() ? anim::linear : anim::easeOutCirc);
+			Ui::Whatagram::TelegramAnimationProfile() ? 150 : 180, // tdesktop's SlideWrap: 150ms linear
+			Ui::Whatagram::TelegramAnimationProfile() ? anim::linear : anim::easeOutCirc);
 		refresh();
 	} else if (row.section == StatusSection::Mine && !row.count) {
 		ShowStatusComposer(_overlayParent, _core);
@@ -874,7 +874,7 @@ StatusLayer::StatusLayer(QWidget *parent, not_null<Bridge::Core*> core)
 	connect(escape, &QShortcut::activated, this, [=] { dismiss(); });
 	relayout();
 	show();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	focusList();
 }
 
@@ -991,7 +991,7 @@ StatusViewer::StatusViewer(QWidget *parent, not_null<Bridge::Core*> core, const 
 	updateAudioControls();
 	RpWidget::show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 	setAuthor(sender == _owner ? QString() : sender);
 }
@@ -1514,7 +1514,7 @@ void StatusViewer::load() {
 				return;
 			}
 		}
-		Ui::Telezap::ReadMediaPreview(this, std::move(device), contentRect().size() * devicePixelRatioF(), true, [=](QImage image) {
+		Ui::Whatagram::ReadMediaPreview(this, std::move(device), contentRect().size() * devicePixelRatioF(), true, [=](QImage image) {
 			if (_generation == generation && !_closing) {
 				if (image.isNull()) {
 					failed();
@@ -1538,7 +1538,7 @@ void StatusViewer::load() {
 		// frame from the file right away (shown until real frames come),
 		// and count the status as loaded once it plays.
 		if (auto still = _core->openMediaStream(StatusChat(), item.id)) {
-			Ui::Telezap::ReadVideoPreview(this, std::move(still), item.media->mime, contentRect().size() * devicePixelRatioF(), [=](QImage image) {
+			Ui::Whatagram::ReadVideoPreview(this, std::move(still), item.media->mime, contentRect().size() * devicePixelRatioF(), [=](QImage image) {
 				if (_generation == generation && !_closing && !image.isNull() && !_videoFrame.isValid()) {
 					_image = std::move(image);
 					update(contentRect());
@@ -1576,7 +1576,7 @@ void StatusViewer::load() {
 			failed();
 		}
 	});
-	_player->setSourceDevice(_stream.get(), Ui::Telezap::MediaHintUrl(item.media->mime));
+	_player->setSourceDevice(_stream.get(), Ui::Whatagram::MediaHintUrl(item.media->mime));
 	if (!_failed) {
 		_player->play();
 	}
@@ -1698,7 +1698,7 @@ void StatusViewer::close() {
 	_popupMenu.reset();
 	closeEmojiPicker();
 	stopPlayback();
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 void StatusViewer::showMenu() {
@@ -1754,7 +1754,7 @@ void StatusViewer::showViewers() {
 		const auto when = receipt.read ? receipt.read : receipt.played;
 		if (when > 0) {
 			const auto name = _core->chatTitle(receipt.participant);
-			_popupMenu->addAction((name.isEmpty() ? Ui::Telezap::FallbackTitle(receipt.participant) : name) + u" \u00B7 "_q + Ago(when), [] {});
+			_popupMenu->addAction((name.isEmpty() ? Ui::Whatagram::FallbackTitle(receipt.participant) : name) + u" \u00B7 "_q + Ago(when), [] {});
 		}
 	}
 	if (_popupMenu->empty()) {
@@ -1787,7 +1787,7 @@ void StatusViewer::save() {
 	if (path.isEmpty()) {
 		return;
 	}
-	if (!Ui::Telezap::CopyDeviceToFile(*device, path)) {
+	if (!Ui::Whatagram::CopyDeviceToFile(*device, path)) {
 		ShowFeedbackToast(this, u"Could not save the status."_q, FeedbackCategory::Storage, FeedbackSeverity::Warning);
 	}
 }
@@ -1878,7 +1878,7 @@ void StatusViewer::paintEvent(QPaintEvent *) {
 		_title = _core->chatTitle(item.sender);
 	}
 	const auto title = item.fromMe ? u"My status"_q : _title;
-	const auto name = !title.isEmpty() ? title : !item.senderName.isEmpty() ? item.senderName : Ui::Telezap::FallbackTitle(item.sender);
+	const auto name = !title.isEmpty() ? title : !item.senderName.isEmpty() ? item.senderName : Ui::Whatagram::FallbackTitle(item.sender);
 	const auto rightReserved = hasAudio() ? 160 : 54;
 	p.setFont(st::semiboldFont);
 	p.setPen(st::mediaviewControlFg);

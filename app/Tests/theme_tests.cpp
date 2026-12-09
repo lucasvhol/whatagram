@@ -381,7 +381,7 @@ void ThemeTests::verifiesMediaViewContrastAcrossAllThemes() {
 }
 
 void ThemeTests::hoverResetCancelsAnimation() {
-	auto hover = Ui::Telezap::HoverAnimator<int>();
+	auto hover = Ui::Whatagram::HoverAnimator<int>();
 	auto repaints = 0;
 	const auto repaint = [&] { ++repaints; };
 	for (auto i = 0; i != 4; ++i) {

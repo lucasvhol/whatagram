@@ -6,7 +6,7 @@
 #include "ui/helpers.h"
 #include "ui/wa_markup.h"
 #include "ui/painter.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtGui/QtEvents>
@@ -18,7 +18,7 @@ constexpr auto kMaxChats = 20;
 constexpr auto kMaxMessages = 200;
 
 QString Title(const Bridge::Chat &chat) {
-	return chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(chat.id) : chat.title;
+	return chat.title.isEmpty() ? Ui::Whatagram::FallbackTitle(chat.id) : chat.title;
 }
 
 } // namespace
@@ -181,7 +181,7 @@ void SearchResults::paintChat(QPainter &p, const Row &row, const QColor &bg) con
 	const auto &padding = st::dialogsPadding;
 	p.fillRect(0, row.top, width(), row.height, bg);
 	const auto title = Title(row.chat);
-	Ui::Telezap::PaintInitialsUserpic(p, padding.left(), row.top + padding.top(), st::dialogsPhotoSize, row.chat.id, title);
+	Ui::Whatagram::PaintInitialsUserpic(p, padding.left(), row.top + padding.top(), st::dialogsPhotoSize, row.chat.id, title);
 	const auto left = st::dialogsNameLeft;
 	const auto available = width() - padding.right() - left;
 	p.setFont(st::dialogsNameFont);
@@ -200,11 +200,11 @@ void SearchResults::paintHit(QPainter &p, const Row &row, const QColor &bg) cons
 	const auto &padding = st::dialogsPadding;
 	const auto &hit = row.hit;
 	p.fillRect(0, row.top, width(), row.height, bg);
-	const auto title = hit.chatTitle.isEmpty() ? Ui::Telezap::FallbackTitle(hit.chat) : hit.chatTitle;
-	Ui::Telezap::PaintInitialsUserpic(p, padding.left(), row.top + padding.top(), st::dialogsPhotoSize, hit.chat, title);
+	const auto title = hit.chatTitle.isEmpty() ? Ui::Whatagram::FallbackTitle(hit.chat) : hit.chatTitle;
+	Ui::Whatagram::PaintInitialsUserpic(p, padding.left(), row.top + padding.top(), st::dialogsPhotoSize, hit.chat, title);
 	const auto left = st::dialogsNameLeft;
 	const auto right = width() - padding.right();
-	const auto date = Ui::Telezap::DialogDate(hit.ts);
+	const auto date = Ui::Whatagram::DialogDate(hit.ts);
 	const auto dateWidth = st::dialogsDateFont->width(date);
 	p.setFont(st::dialogsDateFont);
 	p.setPen(st::dialogsDateFg);
@@ -220,10 +220,10 @@ void SearchResults::paintHit(QPainter &p, const Row &row, const QColor &bg) cons
 	if (hit.fromMe) {
 		prefix = u"You: "_q;
 	} else if (hit.chat.endsWith(u"@g.us"_q)) {
-		const auto name = hit.senderName.isEmpty() ? Ui::Telezap::FallbackTitle(hit.sender) : hit.senderName;
+		const auto name = hit.senderName.isEmpty() ? Ui::Whatagram::FallbackTitle(hit.sender) : hit.senderName;
 		prefix = name.section(u' ', 0, 0) + u": "_q;
 	}
-	auto text = Ui::Telezap::WhatsAppPlain(hit.text);
+	auto text = Ui::Whatagram::WhatsAppPlain(hit.text);
 	text.replace(u'\n', u' ');
 	// Start near the first match, so the word is visible in long texts.
 	const auto first = _query.split(u' ', Qt::SkipEmptyParts).value(0);

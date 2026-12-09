@@ -78,10 +78,10 @@ private:
 	Ui::Animations::Simple _nightToggle;
 	bool _hiding = false;
 	bool _statusUnseen = false;
-	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Whatagram::HoverAnimator<int> _hover;
 	int _pressed = -2;
 	int _scroll = 0;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	Ui::SeasonalEffect *_seasonal = nullptr; // a child, gone with the menu
 	// The cover as the seasonal layer's background, drawn once per change
 	// (profile, photo, palette, size) instead of once per particle frame.

@@ -70,7 +70,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QStandardPaths>
 #include <QtWidgets/QFileDialog>
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -189,7 +189,7 @@ public:
 	: RpWidget(parent) {
 		setGeometry(rect);
 		setAttribute(Qt::WA_TransparentForMouseEvents);
-		if (Ui::Telezap::TelegramAnimationProfile()) {
+		if (Ui::Whatagram::TelegramAnimationProfile()) {
 			// Telegram Desktop opens the archive as a section slide.
 			_telegram = std::make_unique<Window::SlideAnimation>();
 			_telegram->setDirection(opening
@@ -433,7 +433,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_tray = std::make_unique<Tray>(
 			[=] { showAndActivate(); },
 			[=](QPoint position) { showTrayMenu(position); });
-		// Closing the window keeps Telezap in the tray (tdesktop's default).
+		// Closing the window keeps Whatagram in the tray (tdesktop's default).
 		qApp->setQuitOnLastWindowClosed(false);
 	}
 	_notifyBatch.setSingleShot(true);
@@ -458,12 +458,12 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			flushNotifications();
 		}
 	}, lifetime());
-	Ui::Telezap::SetUserpicSource({
+	Ui::Whatagram::SetUserpicSource({
 		.bytes = [=](const QString &jid) { return _core->pictureBytes(jid); },
 		.request = [=](const QString &jid) { _core->fetchPicture(jid); },
 	});
 	_core->pictureChanged() | rpl::on_next([=](QString jid) {
-		Ui::Telezap::ForgetUserpic(jid);
+		Ui::Whatagram::ForgetUserpic(jid);
 		_dialogs->update();
 		_results->update();
 		_history->update();
@@ -688,14 +688,14 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_core->fullPictures() | rpl::on_next([=](const Bridge::FullPicture &pic) {
 		if (!pic.bytes.isEmpty() && pic.jid == _core->myJid()) {
-			Ui::Telezap::ForgetUserpic(pic.jid);
-			Ui::Telezap::PrewarmUserpic(pic.jid, st::mainMenuPhotoSize, devicePixelRatioF());
+			Ui::Whatagram::ForgetUserpic(pic.jid);
+			Ui::Whatagram::PrewarmUserpic(pic.jid, st::mainMenuPhotoSize, devicePixelRatioF());
 		}
 	}, lifetime());
 	if (const auto me = _core->myJid(); !me.isEmpty()) {
 		_core->fetchProfile();
 		_core->fetchFullPicture(me);
-		Ui::Telezap::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
+		Ui::Whatagram::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
 	}
 	setupShortcuts();
 	// chat.whatsapp.com links in messages: offer to join.
@@ -807,7 +807,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			if (const auto me = _core->myJid(); !me.isEmpty()) {
 				_core->fetchPicture(me);
 				_core->fetchFullPicture(me);
-				Ui::Telezap::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
+				Ui::Whatagram::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
 			}
 			break;
 		case Link::Disconnected:
@@ -1166,7 +1166,7 @@ void MainWindow::openConversation(const QString &chat, const QString &messageId)
 	const auto info = _core->chat(chat);
 	const auto title = (info && !info->title.isEmpty())
 		? info->title
-		: Ui::Telezap::FallbackTitle(chat);
+		: Ui::Whatagram::FallbackTitle(chat);
 	const auto group = info && (info->kind == 1);
 	_dialogs->setActive(chat);
 	if (_communitiesList) {
@@ -1276,7 +1276,7 @@ void MainWindow::updateUnread() {
 NotificationData MainWindow::popupData(const QString &chat, const QString &id, bool *complete) const {
 	const auto info = _core->chat(chat);
 	const auto named = info && !info->title.isEmpty();
-	const auto title = named ? info->title : Ui::Telezap::FallbackTitle(chat);
+	const auto title = named ? info->title : Ui::Whatagram::FallbackTitle(chat);
 	auto text = QString();
 	const auto rows = _core->messagesById(chat, { id });
 	if (!rows.empty()) {
@@ -1289,7 +1289,7 @@ NotificationData MainWindow::popupData(const QString &chat, const QString &id, b
 			: (label + u", "_q + m.text);
 		if (info && info->kind == 1 && NotifyShowName()) {
 			const auto name = m.senderName.isEmpty()
-				? Ui::Telezap::FallbackTitle(m.sender)
+				? Ui::Whatagram::FallbackTitle(m.sender)
 				: m.senderName;
 			text = name + u": "_q + text;
 		}
@@ -1430,7 +1430,7 @@ void MainWindow::flushNotifications() {
 						video = true;
 					} else if (m.kind == Bridge::Kind::Voice
 						|| m.kind == Bridge::Kind::Audio
-						|| (m.media && Ui::Telezap::IsAudioMedia(*m.media))) {
+						|| (m.media && Ui::Whatagram::IsAudioMedia(*m.media))) {
 						audio = true;
 					}
 				}
@@ -1507,7 +1507,7 @@ void MainWindow::flushNotifications() {
 	const auto info = _core->chat(last.chat);
 	const auto title = (info && !info->title.isEmpty())
 		? info->title
-		: Ui::Telezap::FallbackTitle(last.chat);
+		: Ui::Whatagram::FallbackTitle(last.chat);
 	// The newest message, without counts (as Telegram).
 	auto text = QString();
 	{
@@ -1522,7 +1522,7 @@ void MainWindow::flushNotifications() {
 				: (label + u", "_q + m.text);
 			if (info && info->kind == 1 && NotifyShowName()) {
 				const auto name = m.senderName.isEmpty()
-					? Ui::Telezap::FallbackTitle(m.sender)
+					? Ui::Whatagram::FallbackTitle(m.sender)
 					: m.senderName;
 				text = name + u": "_q + text;
 			}
@@ -1765,7 +1765,7 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			crl::on_main(this, [=] { showLabelMenu(id, globalPosition); });
 		}, &st::menuIconTagFilter);
 	}
-	const auto title = chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(id) : chat.title;
+	const auto title = chat.title.isEmpty() ? Ui::Whatagram::FallbackTitle(id) : chat.title;
 	if (inChat && (chat.kind == 0 || chat.kind == 1)) {
 		_chatMenu->addAction(u"Load older messages from phone"_q, [=] {
 			if (_history->chat() == id) {
@@ -1955,7 +1955,7 @@ void MainWindow::exportChat(const QString &chat, const QString &title) {
 			? m.senderName
 			: !_core->chatTitle(m.sender).isEmpty()
 			? _core->chatTitle(m.sender)
-			: Ui::Telezap::FallbackTitle(m.sender);
+			: Ui::Whatagram::FallbackTitle(m.sender);
 		auto text = m.text;
 		if (m.media) {
 			text = text.isEmpty() ? u"<Media omitted>"_q : (u"<Media omitted> "_q + text);
@@ -2146,7 +2146,7 @@ void MainWindow::startBackgroundAccounts() {
 		return;
 	}
 	const auto device = u"Whatagram (%1)"_q.arg(QSysInfo::machineHostName());
-	_core->openBackgroundAccounts(Core::DataDir(), device, qEnvironmentVariableIsSet("TELEZAP_OFFLINE"));
+	_core->openBackgroundAccounts(Core::DataDir(), device, (qEnvironmentVariableIsSet("WHATAGRAM_OFFLINE") || qEnvironmentVariableIsSet("TELEZAP_OFFLINE")));
 }
 
 void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
@@ -2415,7 +2415,7 @@ void MainWindow::showCall(const Bridge::CallState &state) {
 		const auto info = _core->chat(state.peer);
 		const auto title = (info && !info->title.isEmpty())
 			? info->title
-			: Ui::Telezap::FallbackTitle(state.peer);
+			: Ui::Whatagram::FallbackTitle(state.peer);
 		_notifications->show({
 			.chat = state.peer,
 			.title = title,
@@ -3041,7 +3041,7 @@ void MainWindow::updateGeometries() {
 	// The raises above are for the chat area: an open overlay (Settings,
 	// the main menu, a box) stays above them, or the card's outline and
 	// the split handle showed through it after a theme or layout change.
-	Ui::Telezap::RaiseBoundOverlays(this);
+	Ui::Whatagram::RaiseBoundOverlays(this);
 	update();
 }
 
@@ -3097,7 +3097,7 @@ void MainWindow::positionSeasonalOverlays() {
 				// Raised only as it appears: never over an open box.
 				effect->show();
 				effect->raise();
-				Ui::Telezap::RaiseBoundOverlays(effect->parentWidget());
+				Ui::Whatagram::RaiseBoundOverlays(effect->parentWidget());
 			}
 		} else {
 			effect->hide();
@@ -3119,7 +3119,7 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	// Dialogs header: app name or connection state (tdesktop shows
 	// "Connecting..." / "Updating..." in the same place).
 	p.fillRect(0, 0, dialogsWidth, st::dialogsHeaderHeight, st::dialogsBg);
-	if (!Ui::Telezap::TelegramAnimationProfile() || _filterTabs->isVisible()) {
+	if (!Ui::Whatagram::TelegramAnimationProfile() || _filterTabs->isVisible()) {
 		// Telegram Desktop has no line between the search field and the
 		// chats: the list starts right under it.
 		p.fillRect(0, st::dialogsHeaderHeight - st::lineWidth, dialogsWidth, st::lineWidth, st::shadowFg);

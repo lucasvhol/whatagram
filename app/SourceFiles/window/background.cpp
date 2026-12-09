@@ -4,7 +4,7 @@
 #include "core/application.h"
 #include "window/theme.h"
 #include "ui/image/image_prepare.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtCore/QDateTime>

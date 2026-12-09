@@ -13,7 +13,7 @@
 #include "styles/style_layers.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -53,7 +53,7 @@ MainMenu::MainMenu(
 	refreshStatus();
 	setMouseTracking(true);
 	setGeometry(parent->rect());
-	Ui::Telezap::BindOverlayGeometry(this);
+	Ui::Whatagram::BindOverlayGeometry(this);
 	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
 		_profile = profile;
 		_coverCache = QImage();
@@ -71,7 +71,7 @@ MainMenu::MainMenu(
 	raise();
 	setFocus();
 	setupSeasonal();
-	const auto telegram = Ui::Telezap::TelegramAnimationProfile() && !anim::Disabled();
+	const auto telegram = Ui::Whatagram::TelegramAnimationProfile() && !anim::Disabled();
 	if (telegram) {
 		// LayerStackWidget::BackgroundWidget: the cached menu slides in
 		// from the left (_a_mainMenuShown, boxDuration, easeOutCirc) while
@@ -231,7 +231,7 @@ QRect MainMenu::footerRect(int index) const {
 	const auto w = panelWidth();
 	const auto padding = st::mainMenuCoverPadding;
 	const auto rowH = st::normalFont->height + 4;
-	const auto footerH = Ui::Telezap::AppFooterHeight();
+	const auto footerH = Ui::Whatagram::AppFooterHeight();
 	const auto top = height() - padding.bottom() - footerH;
 	if (index < 0) {
 		return QRect(left + padding.left(), top, std::max(w - padding.left() - padding.right(), 0), footerH);
@@ -291,7 +291,7 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	const auto shown = _shown.value(_hiding ? 0. : 1.);
 	const auto left = panelLeft();
 	const auto w = panelWidth();
-	if (Ui::Telezap::TelegramAnimationProfile()) {
+	if (Ui::Whatagram::TelegramAnimationProfile()) {
 		p.setOpacity(_dim.value(_hiding ? 0. : 1.));
 		p.fillRect(QRect(left + w, 0, width() - left - w, height()), st::layerBg);
 		p.setOpacity(1.);
@@ -307,7 +307,7 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 		dim.setAlphaF(dim.alphaF() * shown);
 		p.fillRect(rect(), dim);
 		// A soft shadow on the right of the panel.
-		Ui::Telezap::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
+		Ui::Whatagram::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
 	}
 	// Under the seasonal layer, if any.
 	paintPanel(p);
@@ -322,7 +322,7 @@ void MainMenu::paintCover(QPainter &p, int left) {
 		p.fillRect(cover, anim::color(st::windowBg, st::windowBgOver, over));
 	}
 	_ripple.paint(p, -1, cover.x(), cover.y(), w);
-	Ui::Telezap::PaintInitialsUserpic(
+	Ui::Whatagram::PaintInitialsUserpic(
 		p,
 		left + padding.left(),
 		padding.top(),
@@ -341,7 +341,7 @@ void MainMenu::paintCover(QPainter &p, int left) {
 	p.drawText(
 		left + padding.left(),
 		textTop + st::semiboldFont->height + 2 + st::normalFont->ascent,
-		_profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(_profile.jid));
+		_profile.jid.isEmpty() ? QString() : Ui::Whatagram::FallbackTitle(_profile.jid));
 }
 
 void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &padding) {
@@ -398,12 +398,12 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 		const auto base = int(_actions.size()) + 1;
 		for (int i = 0; i < 3; ++i) {
 			if (_hover.value(base + i) > 0.) {
-				return std::pair{ Ui::Telezap::FooterLink(i), _hover.value(base + i) };
+				return std::pair{ Ui::Whatagram::FooterLink(i), _hover.value(base + i) };
 			}
 		}
-		return std::pair{ Ui::Telezap::FooterLink::None, 0. };
+		return std::pair{ Ui::Whatagram::FooterLink::None, 0. };
 	}();
-	Ui::Telezap::PaintAppFooter(
+	Ui::Whatagram::PaintAppFooter(
 		p,
 		footerBounds,
 		st::windowBg->c,
@@ -488,7 +488,7 @@ void MainMenu::activate(int row) {
 	}
 	if (row >= int(_actions.size()) + 1 && row <= int(_actions.size()) + 3) {
 		hideAnimated();
-		Ui::Telezap::OpenAppFooterLink(Ui::Telezap::FooterLink(row - int(_actions.size()) - 1));
+		Ui::Whatagram::OpenAppFooterLink(Ui::Whatagram::FooterLink(row - int(_actions.size()) - 1));
 		return;
 	}
 	const auto callback = (row == -1) ? _showProfile : _actions[row].callback;
@@ -515,7 +515,7 @@ void MainMenu::hideAnimated() {
 		_seasonal->setPaused(true);
 	}
 	const auto from = _shown.value(1.);
-	const auto telegram = Ui::Telezap::TelegramAnimationProfile() && !anim::Disabled();
+	const auto telegram = Ui::Whatagram::TelegramAnimationProfile() && !anim::Disabled();
 	if (telegram) {
 		_panelImage = renderPanel();
 		_dim.start([=] { update(); }, _dim.value(1.), 0., st::boxDuration, anim::linear);

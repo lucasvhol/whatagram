@@ -761,6 +761,7 @@ fn short_error(e: &str) -> String {
 
 /// Favorite stickers are addressed as (this, hash) where a message would be
 /// (chat, id): to show, download and send them.
+// Stored under its Telezap-era name; kept so saved favorites are found.
 pub const FAVORITE_STICKERS: &str = "telezap:favorite-stickers";
 
 /// A synced sticker's file hash (base64) as the media cache names it (hex).
@@ -3254,7 +3255,7 @@ impl Worker {
     }
 
     /// Sends the scheduled messages that came due (while connected; one
-    /// that came due while Telezap was closed goes once it is back).
+    /// that came due while Whatagram was closed goes once it is back).
     fn send_due_scheduled(&mut self) {
         if !self.connected {
             return;
@@ -3494,7 +3495,7 @@ impl Worker {
 
     // ---- stickers
 
-    /// Favorite stickers came in the first sync, before Telezap kept them:
+    /// Favorite stickers came in the first sync, before Whatagram kept them:
     /// replay that sync collection once so they arrive again.
     /// Labels set before this version were applied and dropped: read the
     /// collection that holds them once more, one time.

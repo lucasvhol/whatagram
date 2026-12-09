@@ -57,8 +57,8 @@ private:
 	const not_null<Bridge::Core*> _core;
 	QString _query;
 	std::vector<Row> _rows;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	int _pressed = -1;
 	int _selected = -1;
 	int _minHeight = 0;

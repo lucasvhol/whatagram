@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Telezap core: protocol runtime, encrypted store, sync (UI-agnostic)"
+description = "Whatagram core: protocol runtime, encrypted store, sync (UI-agnostic)"
 
 [dependencies]
 anyhow = { workspace = true }

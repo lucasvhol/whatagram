@@ -54,8 +54,8 @@ private:
 	std::vector<Row> _rows;
 	std::map<QString, Ui::Animations::Simple> _toggles;
 	Ui::Animations::Simple _shiftAnimation;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	int _pressed = -1;
 	int _dragging = -1;
 	int _dragStartY = 0;

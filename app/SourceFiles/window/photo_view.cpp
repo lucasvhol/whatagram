@@ -6,7 +6,7 @@
 #include "ui/painter.h"
 #include "window/viewer_helpers.h"
 #include "ui/widgets/buttons.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtGui/QtEvents>
@@ -65,7 +65,7 @@ PhotoView::PhotoView(QWidget *parent, not_null<Bridge::Core*> core, const QStrin
 	setGeometry(parent->rect());
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -253,7 +253,7 @@ void PhotoView::save() {
 }
 
 void PhotoView::close() {
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 } // namespace Window

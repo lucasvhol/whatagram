@@ -28,7 +28,7 @@
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/popup_menu.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/style_basic.h"
 #include "styles/palette.h"
@@ -88,7 +88,7 @@ constexpr auto kSlideDuration = crl::time(240);
 // info.style): a 392px layer (infoDesiredWidth), 40px rows (settingsButton
 // padding 10/10 around a 20px line) and the 96px horizontal cover.
 bool TelegramLook() {
-	return Ui::Telezap::TelegramAnimationProfile();
+	return Ui::Whatagram::TelegramAnimationProfile();
 }
 
 int SettingsPanelWidth() {
@@ -106,7 +106,7 @@ int SettingsCoverHeight() {
 
 // tdesktop's ToggleView and RadioView run for st::universalDuration (120).
 crl::time ToggleDuration() {
-	return Ui::Telezap::TelegramAnimationProfile() ? 120 : 150;
+	return Ui::Whatagram::TelegramAnimationProfile() ? 120 : 150;
 }
 QWidget *CapturingSettingsPage = nullptr;
 
@@ -125,7 +125,7 @@ public:
 		show();
 		raise();
 		setFocus();
-		if (Ui::Telezap::TelegramAnimationProfile()) {
+		if (Ui::Whatagram::TelegramAnimationProfile()) {
 			// Info::LayerWidget: the layer's height follows the new
 			// section's over slideDuration (linear) while it slides.
 			_height.start([=] { update(); }, 0., 1., kSlideDuration, anim::linear);
@@ -179,7 +179,7 @@ protected:
 			w,
 			h);
 		auto p = QPainter(this);
-		Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
+		Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
 		auto clip = QPainterPath();
 		clip.addRoundedRect(QRectF(panel), st::forwardRadius, st::forwardRadius);
@@ -987,7 +987,7 @@ protected:
 			return;
 		}
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
-		p.drawImage(rect(), _frame, Ui::Telezap::CoverSourceRect(_frame.size(), size()));
+		p.drawImage(rect(), _frame, Ui::Whatagram::CoverSourceRect(_frame.size(), size()));
 	}
 
 private:
@@ -1002,29 +1002,29 @@ public:
 	explicit SettingsFooterWidget(QWidget *parent)
 	: RpWidget(parent) {
 		setMouseTracking(true);
-		resize(340, 8 + Ui::Telezap::AppFooterHeight() + 8);
+		resize(340, 8 + Ui::Whatagram::AppFooterHeight() + 8);
 	}
 
 protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = QPainter(this);
-		const auto bounds = QRect(0, 8, width(), Ui::Telezap::AppFooterHeight());
-		Ui::Telezap::PaintAppFooter(p, bounds, st::boxBg->c, _hover, 1.);
+		const auto bounds = QRect(0, 8, width(), Ui::Whatagram::AppFooterHeight());
+		Ui::Whatagram::PaintAppFooter(p, bounds, st::boxBg->c, _hover, 1.);
 	}
 
 	void mouseMoveEvent(QMouseEvent *e) override {
-		const auto bounds = QRect(0, 8, width(), Ui::Telezap::AppFooterHeight());
-		const auto over = Ui::Telezap::AppFooterHitTest(bounds, e->pos());
+		const auto bounds = QRect(0, 8, width(), Ui::Whatagram::AppFooterHeight());
+		const auto over = Ui::Whatagram::AppFooterHitTest(bounds, e->pos());
 		if (_hover != over) {
 			_hover = over;
-			setCursor(over != Ui::Telezap::FooterLink::None ? style::cur_pointer : style::cur_default);
+			setCursor(over != Ui::Whatagram::FooterLink::None ? style::cur_pointer : style::cur_default);
 			update();
 		}
 	}
 
 	void leaveEventHook(QEvent *) override {
-		if (_hover != Ui::Telezap::FooterLink::None) {
-			_hover = Ui::Telezap::FooterLink::None;
+		if (_hover != Ui::Whatagram::FooterLink::None) {
+			_hover = Ui::Whatagram::FooterLink::None;
 			update();
 		}
 	}
@@ -1033,13 +1033,13 @@ protected:
 		if (e->button() != Qt::LeftButton) {
 			return;
 		}
-		const auto bounds = QRect(0, 8, width(), Ui::Telezap::AppFooterHeight());
-		const auto hit = Ui::Telezap::AppFooterHitTest(bounds, e->pos());
-		Ui::Telezap::OpenAppFooterLink(hit);
+		const auto bounds = QRect(0, 8, width(), Ui::Whatagram::AppFooterHeight());
+		const auto hit = Ui::Whatagram::AppFooterHitTest(bounds, e->pos());
+		Ui::Whatagram::OpenAppFooterLink(hit);
 	}
 
 private:
-	Ui::Telezap::FooterLink _hover = Ui::Telezap::FooterLink::None;
+	Ui::Whatagram::FooterLink _hover = Ui::Whatagram::FooterLink::None;
 };
 
 } // namespace
@@ -1201,7 +1201,7 @@ protected:
 						fullWidthEntry = true;
 						break;
 					}
-					if (const auto cards = dynamic_cast<Ui::Telezap::MessageLayoutCards*>(widget.data())) {
+					if (const auto cards = dynamic_cast<Ui::Whatagram::MessageLayoutCards*>(widget.data())) {
 						// The two layout cards span the row, like the tiles above.
 						const auto w = std::max(newWidth - padding.left() - padding.right(), 1);
 						cards->resize(w, cards->height()); // its height follows the width
@@ -1295,7 +1295,7 @@ protected:
 					p.drawImage(QRect(x, top, size, size), pic);
 					p.restore();
 				} else {
-					Ui::Telezap::PaintInitialsUserpic(
+					Ui::Whatagram::PaintInitialsUserpic(
 						p,
 						x,
 						top,
@@ -1312,7 +1312,7 @@ protected:
 					p.drawText(left, entry.top + style::ConvertScale(12) + nameFont->ascent, nameFont->elided(name, available));
 					p.setFont(st::normalFont);
 					p.setPen(st::windowFg);
-					const auto phone = profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(profile.jid);
+					const auto phone = profile.jid.isEmpty() ? QString() : Ui::Whatagram::FallbackTitle(profile.jid);
 					p.drawText(left, entry.top + style::ConvertScale(37) + st::normalFont->ascent, st::normalFont->elided(phone, available));
 					p.setPen(st::windowSubTextFg);
 					const auto about = profile.about.isEmpty() ? u"Add about"_q : profile.about;
@@ -1329,7 +1329,7 @@ protected:
 					st::settingsCoverNameFont->elided(name, available));
 				p.setFont(st::normalFont);
 				p.setPen(st::windowSubTextFg);
-				const auto phone = profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(profile.jid);
+				const auto phone = profile.jid.isEmpty() ? QString() : Ui::Whatagram::FallbackTitle(profile.jid);
 				p.drawText(
 					QRect(padding.left(), nameTop + st::settingsCoverNameFont->height + 2, available, st::normalFont->height),
 					Qt::AlignHCenter | Qt::AlignTop,
@@ -1849,7 +1849,7 @@ private:
 	Fn<Bridge::Profile()> _profile;
 	Fn<QByteArray()> _coverPicture;
 	std::unique_ptr<Ui::RippleAnimation> _ripple;
-	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Whatagram::HoverAnimator<int> _hover;
 	Ui::Animations::Simple _cornerAnim;
 	int _cornerFrom = -1;
 	int _rippleIndex = -1;
@@ -2162,7 +2162,7 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 	showPage(Page::Main, true);
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -2666,7 +2666,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addHeader(u"Message layout"_q);
 		raw->addDescription(u"Choose how messages are arranged in chats."_q);
 		raw->addWidgets({
-			new Ui::Telezap::MessageLayoutCards(
+			new Ui::Whatagram::MessageLayoutCards(
 				raw,
 				[] { return MessagesOnLeft(); },
 				[](bool allLeft) { SetBool(u"chats/all_left"_q, allLeft); },
@@ -2819,7 +2819,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				if (i == _privacy.end()) {
 					return u"\u2026"_q;
 				} else if (category == u"timer"_q) {
-					return Ui::Telezap::TtlText(i->second.toInt());
+					return Ui::Whatagram::TtlText(i->second.toInt());
 				} else if (category == u"readreceipts"_q) {
 					return (i->second == u"all"_q) ? u"On"_q : u"Off"_q;
 				} else if (category == u"calladd"_q) {
@@ -3003,7 +3003,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		if (category == u"timer"_q) {
 			header = u"Default message timer"_q;
 			for (const auto secs : { 0, 86400, 7 * 86400, 90 * 86400 }) {
-				options.push_back({ QString::number(secs), Ui::Telezap::TtlText(secs) });
+				options.push_back({ QString::number(secs), Ui::Whatagram::TtlText(secs) });
 			}
 			about = u"New chats you start will have disappearing messages on, for this long."_q;
 		} else if (category == u"online"_q) {
@@ -3356,7 +3356,7 @@ void SettingsBox::PaintPageSurface(QPainter &p, QWidget *page, QRect panel) {
 		p.fillRect(panel.x(), panel.y() + st::forwardTitleHeight - st::lineWidth,
 			panel.width(), st::lineWidth, st::shadowFg);
 	} else {
-		Ui::Telezap::PaintBoxSurface(p, page->rect(), panel, st::forwardRadius, st::forwardTitleHeight);
+		Ui::Whatagram::PaintBoxSurface(p, page->rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	}
 }
 
@@ -3828,7 +3828,7 @@ void SettingsBox::keyPressEvent(QKeyEvent *e) {
 
 void SettingsBox::close() {
 	StopSoundPreview();
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 void SettingsBox::closeAnd(Fn<void()> callback) {

@@ -77,6 +77,6 @@ These packs also include synthesized Whatagram call tones under GPL-3.0-or-later
 message and alert sounds (`share/sounds/receive.wav` and `alert.wav` in the
 Pidgin 2.14.14 source release, <https://pidgin.im>), unmodified. Pidgin
 distributes them under the GNU General Public License (version 2, as
-ZapFast records it); they are separate data files Telezap plays.
+ZapFast records it); they are separate data files Whatagram plays.
 They were taken from ZapFast's `assets/sounds/`, which copies them from that
 release unmodified.

@@ -10,7 +10,7 @@
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/popup_menu.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtCore/QDateTime>
@@ -213,7 +213,7 @@ protected:
 
 			const auto avatarSize = 42;
 			const auto avatarRect = QRect(x, r.y() + (r.height() - avatarSize) / 2, avatarSize, avatarSize);
-			Ui::Telezap::PaintInitialsUserpic(p, avatarRect.x(), avatarRect.y(), avatarSize, entry.hit.chat, entry.chatTitle);
+			Ui::Whatagram::PaintInitialsUserpic(p, avatarRect.x(), avatarRect.y(), avatarSize, entry.hit.chat, entry.chatTitle);
 			x += avatarSize + 12;
 
 			auto rightEdge = w - st::forwardPadding.right();
@@ -227,7 +227,7 @@ protected:
 				path.addRoundedRect(thumbRect, 6, 6);
 				p.save();
 				p.setClipPath(path);
-				p.drawImage(thumbRect, entry.thumbnail, Ui::Telezap::CoverSourceRect(entry.thumbnail.size(), thumbRect.size()));
+				p.drawImage(thumbRect, entry.thumbnail, Ui::Whatagram::CoverSourceRect(entry.thumbnail.size(), thumbRect.size()));
 				p.restore();
 				rightEdge -= kThumbSize + 10;
 			}
@@ -504,7 +504,7 @@ StarredBox::StarredBox(QWidget *parent, not_null<Bridge::Core*> core)
 	setGeometry(parent->rect());
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -539,7 +539,7 @@ void StarredBox::reload() {
 			? entry.hit.chatTitle
 			: (chatInfo && !chatInfo->title.isEmpty()
 				? chatInfo->title
-				: Ui::Telezap::FallbackTitle(entry.hit.chat));
+				: Ui::Whatagram::FallbackTitle(entry.hit.chat));
 		if (const auto it = msgByKey.find(EntryKey(entry.hit)); it != msgByKey.end()) {
 			entry.message = it->second;
 			entry.hasMessage = true;
@@ -547,14 +547,14 @@ void StarredBox::reload() {
 		const auto rawText = entry.hasMessage && !entry.message.text.isEmpty()
 			? entry.message.text
 			: entry.hit.text;
-		entry.previewText = Ui::Telezap::WhatsAppPlain(rawText).trimmed();
+		entry.previewText = Ui::Whatagram::WhatsAppPlain(rawText).trimmed();
 		entry.dateLabel = FormatDateGroup(entry.hit.ts);
 		if (entry.hit.fromMe) {
 			entry.senderLabel = u"You"_q;
 		} else if (entry.isGroup) {
 			entry.senderLabel = !entry.hit.senderName.isEmpty()
 				? entry.hit.senderName
-				: Ui::Telezap::FallbackTitle(entry.hit.sender);
+				: Ui::Whatagram::FallbackTitle(entry.hit.sender);
 		}
 		if (entry.hasMessage) {
 			entry.typeLabel = MediaTypeBadge(entry.message);
@@ -679,7 +679,7 @@ void StarredBox::paintEvent(QPaintEvent *e) {
 	Q_UNUSED(e);
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	const auto title = _list && _list->selecting()
@@ -794,7 +794,7 @@ void StarredBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void StarredBox::close() {
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 } // namespace Window

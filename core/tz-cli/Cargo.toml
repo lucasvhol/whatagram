@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Headless driver for the Telezap account runtime (pair, sync, send, listen)"
+description = "Headless driver for the Whatagram account runtime (pair, sync, send, listen)"
 
 [dependencies]
 tz-core = { path = "../tz-core" }

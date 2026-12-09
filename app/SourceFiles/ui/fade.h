@@ -8,7 +8,7 @@
 
 class QWidget;
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 
 // Keeps an overlay widget locked to its parent's rect across resize, maximize,
 // restore, and DPI changes. Called automatically by FadeInLayer().
@@ -33,4 +33,4 @@ void FadeInLayer(not_null<QWidget*> layer);
 // Fades the box out, then hides and deletes it. A second call is ignored.
 void FadeOutLayer(not_null<QWidget*> layer);
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

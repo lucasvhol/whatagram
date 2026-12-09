@@ -1,4 +1,4 @@
-# Telezap: native WhatsApp desktop client with a Telegram Desktop-style UI.
+# Whatagram: native WhatsApp desktop client with a Telegram Desktop-style UI.
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Builds against stock (shared, prebuilt) Qt 6 and vcpkg-provided native libs,
@@ -13,7 +13,7 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL" CACHE STRING "")
 set(VCPKG_TARGET_TRIPLET "x64-windows-static-md" CACHE STRING "")
 
-project(Telezap
+project(Whatagram
     LANGUAGES C CXX
     VERSION 1.7.5
     DESCRIPTION "Native WhatsApp desktop client"
@@ -80,7 +80,7 @@ add_subdirectory(third_party/lib_ui)
 # there, and compiled in place of the original.
 find_package(Git REQUIRED)
 set(_patched_lib_ui "${CMAKE_CURRENT_BINARY_DIR}/patched_lib_ui")
-function(telezap_patch_lib_ui relative_path patch_name)
+function(whatagram_patch_lib_ui relative_path patch_name)
     set(_original "${submodules_loc}/lib_ui/${relative_path}")
     set(_patch "${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/${patch_name}")
     get_filename_component(_name "${relative_path}" NAME)
@@ -111,11 +111,11 @@ function(telezap_patch_lib_ui relative_path patch_name)
     target_sources(lib_ui PRIVATE "${_patched_lib_ui}/${_name}")
 endfunction()
 # Composer line height.
-telezap_patch_lib_ui(ui/widgets/fields/input_field.cpp lib_ui-input-field-line-height.patch)
+whatagram_patch_lib_ui(ui/widgets/fields/input_field.cpp lib_ui-input-field-line-height.patch)
 if (WIN32)
     # Window state changes (maximize corners, size constraints) were never
     # connected: "QObject::connect(QWindow, Unknown): invalid nullptr" (LOG-01).
-    telezap_patch_lib_ui(ui/platform/win/ui_window_win.cpp lib_ui-window-state-connect.patch)
+    whatagram_patch_lib_ui(ui/platform/win/ui_window_win.cpp lib_ui-window-state-connect.patch)
 endif()
 
 add_subdirectory(third_party/lib_qr)
@@ -131,16 +131,16 @@ corrosion_import_crate(MANIFEST_PATH core/Cargo.toml CRATES tz-ffi LOCKED)
 # tz-ffi's build.rs copies the generated cxx headers here.
 set(tz_cxx_include_dir "${CMAKE_BINARY_DIR}/tz_ffi_include")
 corrosion_set_env_vars(tz_ffi "TZ_CXX_INCLUDE_DIR=${tz_cxx_include_dir}" "WHATAGRAM_VERSION=${PROJECT_VERSION}")
-add_library(telezap_ffi INTERFACE)
-add_library(telezap::ffi ALIAS telezap_ffi)
-target_link_libraries(telezap_ffi INTERFACE tz_ffi)
+add_library(whatagram_ffi INTERFACE)
+add_library(whatagram::ffi ALIAS whatagram_ffi)
+target_link_libraries(whatagram_ffi INTERFACE tz_ffi)
 # SQLCipher inside tz-ffi uses libcrypto; the Rust static library does not bundle it.
 find_package(OpenSSL REQUIRED)
-target_link_libraries(telezap_ffi INTERFACE OpenSSL::Crypto)
-target_include_directories(telezap_ffi INTERFACE "${tz_cxx_include_dir}")
+target_link_libraries(whatagram_ffi INTERFACE OpenSSL::Crypto)
+target_include_directories(whatagram_ffi INTERFACE "${tz_cxx_include_dir}")
 if (WIN32)
     # std/tokio/OpenSSL system deps of the Rust static library.
-    target_link_libraries(telezap_ffi INTERFACE
+    target_link_libraries(whatagram_ffi INTERFACE
         ws2_32 userenv ntdll bcrypt advapi32 crypt32 user32 kernel32 synchronization)
 endif()
 

@@ -19,7 +19,7 @@
 #include "window/settings_box.h"
 #include "window/sound.h"
 #include "window/theme.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -174,7 +174,7 @@ public:
 	, _forward(forward) {
 		setGeometry(area);
 		setAttribute(Qt::WA_TransparentForMouseEvents);
-		if (Ui::Telezap::TelegramAnimationProfile()) {
+		if (Ui::Whatagram::TelegramAnimationProfile()) {
 			_telegram = std::make_unique<Window::SlideAnimation>();
 			_telegram->setDirection(forward
 				? Window::SlideDirection::FromRight
@@ -533,7 +533,7 @@ void Widget::buildPreferencesScroll() {
 		st::defaultCheckbox);
 
 	// Step 2: Chat your way (Layout + Enter).
-	_layoutCards = Ui::CreateChild<Ui::Telezap::MessageLayoutCards>(
+	_layoutCards = Ui::CreateChild<Ui::Whatagram::MessageLayoutCards>(
 		_prefsInner,
 		[] { return Window::MessagesOnLeft(); },
 		[](bool allLeft) { SetIniBool(u"chats/all_left"_q, allLeft); },

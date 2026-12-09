@@ -8,7 +8,7 @@
 #include "ui/painter.h"
 #include "window/settings_box.h"
 #include "window/theme.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -87,7 +87,7 @@ QString LastMessagePreview(const Bridge::Chat &chat) {
 	const auto label = Bridge::KindLabel(kind);
 	auto result = (kind == Bridge::Kind::Call)
 		? Bridge::ParseCallEntry(chat.lastText).title
-		: Ui::Telezap::WhatsAppPlain(chat.lastText);
+		: Ui::Whatagram::WhatsAppPlain(chat.lastText);
 	if (!label.isEmpty()) {
 		result = result.isEmpty() ? label : (label + u", "_q + result);
 	}
@@ -218,7 +218,7 @@ void List::refresh() {
 	auto was = std::map<QString, int>();
 	const auto firstChat = hasFolderRow() ? 1 : 0;
 	// Telegram profile: rows take their new place at once, as in tdesktop.
-	if (sameView && !anim::Disabled() && !Ui::Telezap::TelegramAnimationProfile()) {
+	if (sameView && !anim::Disabled() && !Ui::Whatagram::TelegramAnimationProfile()) {
 		for (auto i = 0; i != int(_chats.size()); ++i) {
 			const auto top = oldFolderHeight + i * st::dialogsRowHeight;
 			was.emplace(_chats[i].id, top + rowOffset(i + firstChat));
@@ -293,7 +293,7 @@ void List::typing(const Bridge::Typing &data) {
 		auto who = QString();
 		if (data.chat.endsWith(u"@g.us"_q)) {
 			const auto name = _core->chatTitle(data.sender);
-			who = (name.isEmpty() ? Ui::Telezap::FallbackTitle(data.sender) : name).section(u' ', 0, 0);
+			who = (name.isEmpty() ? Ui::Whatagram::FallbackTitle(data.sender) : name).section(u' ', 0, 0);
 		}
 		_typing[data.chat] = { who, crl::now() + 6000 };
 		if (!_typingAnimation.animating()) {
@@ -459,7 +459,7 @@ void List::updateHover() {
 	if (_narrow) {
 		const auto index = (row >= 0) ? chatIndex(row) : -2;
 		setToolTip((index >= 0)
-			? (_chats[index].title.isEmpty() ? Ui::Telezap::FallbackTitle(_chats[index].id) : _chats[index].title)
+			? (_chats[index].title.isEmpty() ? Ui::Whatagram::FallbackTitle(_chats[index].id) : _chats[index].title)
 			: (index == -1) ? u"Archived chats"_q : QString());
 	}
 	setCursor(over ? style::cur_pointer : style::cur_default);
@@ -717,7 +717,7 @@ void List::paintArchiveRow(QPainter &p, int top, double hover) {
 }
 
 void List::paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, double hover) {
-	using namespace Ui::Telezap;
+	using namespace Ui::Whatagram;
 	const auto w = width();
 	const auto size = st::dialogsPhotoSize;
 	const auto rowBg = active ? st::dialogsBgActive->c : anim::color(st::dialogsBg, st::dialogsBgOver, hover);
@@ -760,7 +760,7 @@ void List::paintRow(
 		int top,
 		bool active,
 		double hover) {
-	using namespace Ui::Telezap;
+	using namespace Ui::Whatagram;
 	if (_narrow) {
 		paintNarrowRow(p, chat, top, active, hover);
 		return;
@@ -832,7 +832,7 @@ void List::paintRow(
 	if (chat.lastFromMe && chat.lastKind >= 0 && chat.lastStatus == Bridge::Status::Failed) {
 		const auto size = st::dialogsDateFont->height;
 		nameRight -= size + st::dialogsDateSkip;
-		Ui::Telezap::PaintSendFailed(p, nameRight, top + st::dialogsNameTop, size);
+		Ui::Whatagram::PaintSendFailed(p, nameRight, top + st::dialogsNameTop, size);
 	} else if (chat.lastFromMe && chat.lastKind >= 0) {
 		const style::icon *icon = nullptr;
 		if (chat.lastStatus <= Bridge::Status::Pending) {
@@ -957,7 +957,7 @@ void List::paintRow(
 	const auto draft = !active && !chat.draft.trimmed().isEmpty();
 	if (draft) {
 		sender = u"Draft: "_q;
-		preview = Ui::Telezap::WhatsAppPlain(chat.draft).simplified();
+		preview = Ui::Whatagram::WhatsAppPlain(chat.draft).simplified();
 	} else if (chat.lastFromMe && chat.kind == 1) {
 		sender = u"You: "_q;
 	} else if (!chat.lastFromMe && chat.kind == 1 && !chat.lastSender.isEmpty()) {

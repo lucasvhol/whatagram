@@ -18,7 +18,7 @@
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -154,7 +154,7 @@ ProfileBox::ProfileBox(
 	}
 	_loadFailed = !_core->fetchProfile();
 	setGeometry(parent->rect());
-	Ui::Telezap::BindOverlayGeometry(this);
+	Ui::Whatagram::BindOverlayGeometry(this);
 	layout();
 	refreshActions();
 	show();
@@ -167,7 +167,7 @@ QRect ProfileBox::panelRect() const {
 	// takes the Settings layer's place: same width, pinned at the same top
 	// (Info::LayerWidget) instead of centered, or the card jumps when the
 	// slide ends.
-	const auto telegram = Ui::Telezap::TelegramAnimationProfile();
+	const auto telegram = Ui::Whatagram::TelegramAnimationProfile();
 	const auto wanted = telegram ? SettingsLayerWidth() : st::profileWidth;
 	const auto w = std::max(0, std::min(wanted, width() - 2 * st::forwardMargin));
 	const auto margin = telegram ? TelegramLayerTop(height()) : st::profileVerticalMargin;
@@ -237,7 +237,7 @@ void ProfileBox::paintBody() {
 	const auto photo = _avatar->geometry();
 	const auto name = _nameField->getLastText().trimmed();
 	const auto displayName = name.isEmpty() ? _profile.name : name;
-	Ui::Telezap::PaintInitialsUserpic(
+	Ui::Whatagram::PaintInitialsUserpic(
 		p,
 		photo.x(),
 		photo.y(),
@@ -523,7 +523,7 @@ ShortcutsBox::ShortcutsBox(QWidget *parent)
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 

@@ -77,7 +77,7 @@ public:
 		refresh(chat);
 		show();
 		raise();
-		Ui::Telezap::FadeInLayer(this);
+		Ui::Whatagram::FadeInLayer(this);
 		_local->setFocus();
 	}
 

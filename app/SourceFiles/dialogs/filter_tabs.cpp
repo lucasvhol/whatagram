@@ -3,7 +3,7 @@
 
 #include "ui/painter.h"
 #include "ui/widgets/popup_menu.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
