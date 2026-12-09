@@ -5,6 +5,7 @@
 #include "window/theme.h"
 #include "window/seasonal.h"
 #include "ui/effects/seasonal_effect.h"
+#include "ui/effects/festive_icons.h"
 #include "ui/fade.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/popup_menu.h"
@@ -18,6 +19,7 @@
 #include "styles/palette.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QFile>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
@@ -64,8 +66,13 @@ MainMenu::MainMenu(
 		update();
 	}, lifetime());
 	style::PaletteChanged() | rpl::on_next([=] {
-		_coverCache = QImage();
+		// A theme switch can bring or take away a festive pack.
+		refreshFestiveIcons();
 	}, lifetime());
+	SeasonalChanges() | rpl::on_next([=] {
+		refreshFestiveIcons();
+	}, lifetime());
+	refreshFestiveIcons();
 	_core->fetchProfile();
 	show();
 	raise();
@@ -112,8 +119,7 @@ QImage MainMenu::renderPanel() {
 void MainMenu::setupSeasonal() {
 	const auto prefs = CurrentSeasonalPrefs();
 	const auto season = ResolveSeason(prefs, QDate::currentDate());
-	// Static icons: they stay even with animations off.
-	_festiveIcons = IsWinter(season) && prefs.festiveMenuIcons;
+	// (The festive icons are static: refreshFestiveIcons, animations or not.)
 	if (season == Season::None || !prefs.animations || anim::Disabled()) {
 		return;
 	}
@@ -191,6 +197,27 @@ void MainMenu::updateSeasonalGeometry() {
 			0,
 			panelWidth(),
 			_fullSnow ? height() : st::mainMenuCoverHeight);
+	}
+}
+
+void MainMenu::refreshFestiveIcons() {
+	const auto pack = Theme::CurrentMenuIconPack();
+	const auto exists = [](const QString &path) { return QFile::exists(path); };
+	for (auto &action : _actions) {
+		const auto id = action.id.isEmpty() ? action.key : action.id;
+		action.festiveIcon = FestiveMenuIconResource(pack, id, exists);
+	}
+	_nightFestiveIcon = FestiveMenuIconResource(pack, u"night"_q, exists);
+	_coverCache = QImage(); // the whole-menu cache holds the rows
+	update();
+}
+
+void MainMenu::paintRowIcon(QPainter &p, const style::icon &icon, const QString &festive, int x, int y, int outerw) {
+	// Same box and color as the standard icon; the standard one if the
+	// festive artwork can't be loaded.
+	const auto box = QRect(x, y, icon.width(), icon.height());
+	if (festive.isEmpty() || !Ui::PaintFestiveIcon(p, festive, box, st::menuIconFg->c)) {
+		icon.paint(p, x, y, outerw);
 	}
 }
 
@@ -357,10 +384,13 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 		const auto night = (row == int(_actions.size()));
 		const auto &icon = night ? st::menuIconNight : *_actions[row].icon;
 		const auto iconTop = r.y() + (r.height() - icon.height()) / 2;
-		icon.paint(p, r.x() + st::mainMenuIconLeft, iconTop, w);
-		if (_festiveIcons) {
-			Ui::PaintSnowCap(p, icon, r.x() + st::mainMenuIconLeft, iconTop);
-		}
+		paintRowIcon(
+			p,
+			icon,
+			night ? _nightFestiveIcon : _actions[row].festiveIcon,
+			r.x() + st::mainMenuIconLeft,
+			iconTop,
+			w);
 		p.setFont(st::mainMenuFont);
 		p.setPen(st::windowBoldFg);
 		p.drawText(

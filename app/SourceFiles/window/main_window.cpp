@@ -1997,20 +1997,23 @@ void MainWindow::showMainMenu() {
 	// Each entry but My Profile and Settings can be turned off
 	// (Settings > Chat Settings > Chat list and main menu).
 	auto actions = std::vector<MainMenu::Action>();
-	const auto add = [&](const QString &key, MainMenu::Action action) {
+	// `id` names the action for the festive icon manifest; `key` is its
+	// show/hide setting (empty: always shown).
+	const auto add = [&](const QString &id, const QString &key, MainMenu::Action action) {
 		if (key.isEmpty() || MainMenuItemShown(key)) {
 			action.key = key;
+			action.id = id;
 			actions.push_back(std::move(action));
 		}
 	};
-	add(QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
-	add(u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
-	add(u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
-	add(u"new_channel"_q, { u"New Channel"_q, &st::menuIconChannel, [=] { showNewChannel(); } });
-	add(u"join"_q, { u"Join Group or Channel"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
-	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { showStatus(); }, true });
-	add(u"communities"_q, { u"Communities"_q, &st::menuIconGroups, [=] { showCommunities(); } });
-	add(u"starred"_q, { u"Favorites"_q, &st::menuIconStar, [=] {
+	add(u"profile"_q, QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
+	add(u"new_chat"_q, u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
+	add(u"new_group"_q, u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
+	add(u"new_channel"_q, u"new_channel"_q, { u"New Channel"_q, &st::menuIconChannel, [=] { showNewChannel(); } });
+	add(u"join"_q, u"join"_q, { u"Join Group or Channel"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
+	add(u"status"_q, u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { showStatus(); }, true });
+	add(u"communities"_q, u"communities"_q, { u"Communities"_q, &st::menuIconGroups, [=] { showCommunities(); } });
+	add(u"starred"_q, u"starred"_q, { u"Favorites"_q, &st::menuIconStar, [=] {
 		const auto box = Ui::CreateChild<StarredBox>(this, _core);
 		box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
 			openChatAt(target.first, target.second);
@@ -2019,8 +2022,8 @@ void MainWindow::showMainMenu() {
 			forwardMessage(target.first, target.second);
 		}, box->lifetime());
 	} });
-	add(QString(), { u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } });
-	add(u"shortcuts"_q, { u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } });
+	add(u"settings"_q, QString(), { u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } });
+	add(u"shortcuts"_q, u"shortcuts"_q, { u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } });
 	// Other accounts, then Add Account, under My Profile (as tdesktop).
 	auto accountRows = std::vector<MainMenu::Action>();
 	for (const auto &account : Core::Accounts()) {
@@ -2058,6 +2061,9 @@ void MainWindow::showMainMenu() {
 			u"Archived Chats"_q,
 			&st::menuIconArchive,
 			[=] { setArchiveMode(true); },
+			false,
+			QString(),
+			u"archived"_q,
 		});
 	}
 	const auto menu = Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });

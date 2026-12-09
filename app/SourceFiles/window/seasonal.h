@@ -40,13 +40,14 @@ struct SeasonalPrefs {
 	Season custom = Season::Christmas;
 	bool animations = true;
 	bool icons = true;
-	// Main menu extras: the season's effect over the whole side menu instead
-	// of only its cover (any season), and snow-capped menu icons (Christmas,
-	// New Year).
+	// Main menu extra: the season's effect over the whole side menu instead
+	// of only its cover (any season).
 	bool menuSnow = false;
 	// The same effect over the chat list and over an open conversation.
 	bool chatListEffects = false;
 	bool chatEffects = false;
+	// Telegram Android's festive drawer icons on the side menu's rows
+	// (static: kept with animations off). See ResolveMenuIconPack.
 	bool festiveMenuIcons = false;
 	// The season's theme (Christmas, Valentine, Halloween) while it lasts.
 	bool seasonalThemes = true;
@@ -91,6 +92,45 @@ inline constexpr auto kStandardIconResource = ":/app/whatagram.ico";
 	Season season,
 	bool iconsEnabled,
 	const std::function<bool(const QString&)> &exists);
+
+// Festive main-menu icon packs (Telegram Android 11.5.3's drawer icons and
+// Whatagram variants drawn to match; app/Resources/icons/seasonal/). The
+// pack is independent of the color palette: the icons are alpha masks,
+// tinted with the menu's icon color when painted.
+enum class MenuIconPack {
+	Standard,
+	Winter, // Christmas and New Year share Telegram's winter pack
+	Valentine,
+	Halloween,
+};
+[[nodiscard]] const std::vector<MenuIconPack> &AllFestiveMenuIconPacks();
+// The pack a season brings (Birthday and None have none).
+[[nodiscard]] MenuIconPack MenuIconPackForSeason(Season season);
+// Folder name under :/menu_icons/seasonal/; empty for Standard.
+[[nodiscard]] QString MenuIconPackKey(MenuIconPack pack);
+// The one policy, in order: the option off, or seasonal mode Disabled, gives
+// the standard icons; then a festive theme in use brings its own pack
+// (`themeSeason`, the season that theme belongs to, None for the regular
+// themes), whatever the date; then today's experience (ResolveSeason).
+// Animations and the seasonal-theme option don't take part.
+[[nodiscard]] MenuIconPack ResolveMenuIconPack(
+	const SeasonalPrefs &prefs,
+	QDate date,
+	Season themeSeason);
+
+// The manifest: a menu action's stable id (main_window.cpp: "profile",
+// "new_chat", "settings", ..., and "night" for the night mode switch) to its
+// asset name in a pack; empty when the action keeps its standard icon.
+[[nodiscard]] QString FestiveMenuIconName(MenuIconPack pack, const QString &actionId);
+// The asset's resource path without the scale suffix (":/.../groups", with
+// "@2x.png" / "@3x.png" / ".png" files), or empty when the pack, the action
+// or the bundled file (checked with `exists` on the "@3x.png" file) is
+// missing: the caller then paints the standard icon.
+[[nodiscard]] QString FestiveMenuIconResource(
+	MenuIconPack pack,
+	const QString &actionId,
+	const std::function<bool(const QString&)> &exists);
+inline constexpr auto kFestiveMenuIconRoot = ":/menu_icons/seasonal/";
 
 // Stored in the app's QSettings under seasonal/*.
 [[nodiscard]] SeasonalPrefs ReadSeasonalPrefs(QSettings &settings);

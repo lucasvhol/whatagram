@@ -4,6 +4,7 @@
 #include "core/application.h"
 
 #include <QtCore/QFile>
+#include <QtCore/QHash>
 #include <QtCore/QSettings>
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
@@ -165,6 +166,91 @@ QString ResolveIconResource(
 	return (exists && exists(seasonal))
 		? seasonal
 		: QString::fromLatin1(kStandardIconResource);
+}
+
+const std::vector<MenuIconPack> &AllFestiveMenuIconPacks() {
+	static const auto result = std::vector<MenuIconPack>{
+		MenuIconPack::Winter,
+		MenuIconPack::Valentine,
+		MenuIconPack::Halloween,
+	};
+	return result;
+}
+
+MenuIconPack MenuIconPackForSeason(Season season) {
+	switch (season) {
+	case Season::Christmas:
+	case Season::NewYear: return MenuIconPack::Winter;
+	case Season::Valentine: return MenuIconPack::Valentine;
+	case Season::Halloween: return MenuIconPack::Halloween;
+	case Season::Birthday:
+	case Season::None: return MenuIconPack::Standard;
+	}
+	return MenuIconPack::Standard;
+}
+
+QString MenuIconPackKey(MenuIconPack pack) {
+	switch (pack) {
+	case MenuIconPack::Winter: return u"christmas"_q;
+	case MenuIconPack::Valentine: return u"valentine"_q;
+	case MenuIconPack::Halloween: return u"halloween"_q;
+	case MenuIconPack::Standard: return QString();
+	}
+	return QString();
+}
+
+MenuIconPack ResolveMenuIconPack(
+		const SeasonalPrefs &prefs,
+		QDate date,
+		Season themeSeason) {
+	if (!prefs.festiveMenuIcons || prefs.mode == SeasonalMode::Disabled) {
+		return MenuIconPack::Standard;
+	}
+	if (const auto pack = MenuIconPackForSeason(themeSeason); pack != MenuIconPack::Standard) {
+		return pack;
+	}
+	return MenuIconPackForSeason(ResolveSeason(prefs, date));
+}
+
+QString FestiveMenuIconName(MenuIconPack pack, const QString &actionId) {
+	if (pack == MenuIconPack::Standard) {
+		return QString();
+	}
+	// Telegram Android's drawer icons where the action matches one, and the
+	// Whatagram variants (the standard symbol with the pack's badge) for the
+	// rest. Locked Chats and Add Account keep theirs: a badge there would
+	// cut the shackle or the head and change what the icon says.
+	static const auto map = QHash<QString, QString>{
+		{ u"profile"_q, u"contacts"_q },
+		{ u"accounts"_q, u"contacts"_q },
+		{ u"new_chat"_q, u"new_chat"_q },
+		{ u"new_group"_q, u"groups"_q },
+		{ u"communities"_q, u"groups"_q },
+		{ u"new_channel"_q, u"new_channel"_q },
+		{ u"join"_q, u"join"_q },
+		{ u"status"_q, u"status"_q },
+		{ u"starred"_q, u"saved"_q },
+		{ u"settings"_q, u"settings"_q },
+		{ u"shortcuts"_q, u"shortcuts"_q },
+		{ u"archived"_q, u"archive"_q },
+		{ u"night"_q, u"night"_q },
+	};
+	return map.value(actionId);
+}
+
+QString FestiveMenuIconResource(
+		MenuIconPack pack,
+		const QString &actionId,
+		const std::function<bool(const QString&)> &exists) {
+	const auto name = FestiveMenuIconName(pack, actionId);
+	if (name.isEmpty()) {
+		return QString();
+	}
+	const auto base = QString::fromLatin1(kFestiveMenuIconRoot)
+		+ MenuIconPackKey(pack)
+		+ u'/'
+		+ name;
+	return (exists && exists(base + u"@3x.png"_q)) ? base : QString();
 }
 
 SeasonalPrefs ReadSeasonalPrefs(QSettings &settings) {

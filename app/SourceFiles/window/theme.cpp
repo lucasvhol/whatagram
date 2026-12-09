@@ -1436,6 +1436,23 @@ bool IsFestive(Kind kind) {
 		|| kind == Kind::Halloween;
 }
 
+Season FestiveSeason(Kind kind) {
+	switch (kind) {
+	case Kind::Christmas: return Season::Christmas;
+	case Kind::NewYear: return Season::NewYear;
+	case Kind::Valentine: return Season::Valentine;
+	case Kind::Halloween: return Season::Halloween;
+	default: return Season::None;
+	}
+}
+
+MenuIconPack CurrentMenuIconPack() {
+	return ResolveMenuIconPack(
+		CurrentSeasonalPrefs(),
+		QDate::currentDate(),
+		FestiveSeason(Current()));
+}
+
 std::optional<Kind> SeasonalKind() {
 	const auto prefs = CurrentSeasonalPrefs();
 	if (!prefs.seasonalThemes) {
