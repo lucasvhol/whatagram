@@ -10,9 +10,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucasvhol/whatagram/releases/latest"><strong>Download for Windows</strong></a> ·
+  <a href="#about">About</a> ·
   <a href="#features">Features</a> ·
   <a href="#getting-started">Getting started</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/lucasvhol/whatagram/releases/latest"><strong>⬇ Download for Windows</strong></a>
 </p>
 
 <p align="center">
