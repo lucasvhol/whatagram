@@ -29,6 +29,7 @@ private Q_SLOTS:
 	void roundTripsAllThemesAndEmitsPaletteChanged();
 	void enforcesWcagContrastAcrossAllThemes();
 	void forwardedHeaderColorsAreReadableAndMuted();
+	void settingsSearchStandsOutInEveryTheme();
 	void enforcesSemanticDialogServiceAndComposerContrast();
 	void resolvesModernAliasesAfterOverlay();
 	void verifiesForestWdsAlignmentAndAlphaContracts();
@@ -164,6 +165,53 @@ void ThemeTests::forwardedHeaderColorsAreReadableAndMuted() {
 	QVERIFY(derived.in.isValid() && derived.out.isValid());
 	QVERIFY(derived.in.hsvSaturationF() < QColor(u"#21c063"_q).hsvSaturationF());
 	QCOMPARE(derived.inSelected, derived.in);
+}
+
+void ThemeTests::settingsSearchStandsOutInEveryTheme() {
+	for (const auto modern : { false, true }) {
+		gModernLook = modern;
+		for (const auto kind : {
+			Theme::Kind::Day,
+			Theme::Kind::Night,
+			Theme::Kind::Green,
+			Theme::Kind::WhatsAppDark,
+			Theme::Kind::WhatsAppLight,
+			Theme::Kind::OceanDusk,
+			Theme::Kind::Christmas,
+			Theme::Kind::Valentine,
+			Theme::Kind::Halloween,
+			Theme::Kind::NewYear,
+		}) {
+			Theme::SetCurrent(kind);
+			const auto tag = QString("kind=%1 modern=%2").arg(int(kind)).arg(modern ? 1 : 0);
+			const auto &search = Theme::SettingsSearch();
+			const auto panel = st::boxBg->c;
+			// Its own surface, seen against the panel (Forest Night's was
+			// the panel's own color) but not glaring.
+			const auto lift = Theme::ContrastRatio(search.bg, panel);
+			QVERIFY2(lift >= 1.1 && lift <= 1.6, qPrintable(tag + u" lift="_q + QString::number(lift)));
+			QVERIFY2(search.bgOver != search.bg, qPrintable(tag));
+			QVERIFY2(
+				Theme::ContrastRatio(search.borderActive, panel)
+					> Theme::ContrastRatio(search.border, panel),
+				qPrintable(tag));
+			// What is typed in it stays readable in every state.
+			for (const auto &bg : { search.bg, search.bgOver, search.bgActive }) {
+				QVERIFY2(Theme::ContrastRatio(st::boxTextFg->c, bg) >= 4.5, qPrintable(tag));
+			}
+			// Resolved when the theme changes: the same as derived now.
+			const auto derived = Theme::DeriveSettingsSearchColors(
+				panel,
+				st::boxTextFg->c,
+				st::windowActiveTextFg->c);
+			QCOMPARE(search.bg, derived.bg);
+			QCOMPARE(search.borderActive, derived.borderActive);
+		}
+	}
+	gModernLook = false;
+	// Not the chat list's search field (it matched the panel in Forest Night).
+	Theme::SetCurrent(Theme::Kind::Green);
+	QVERIFY(Theme::SettingsSearch().bg != st::filterInputInactiveBg->c);
 }
 
 void ThemeTests::enforcesSemanticDialogServiceAndComposerContrast() {

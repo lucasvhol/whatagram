@@ -52,6 +52,23 @@ struct ForwardedColors {
 	QColor outText);
 // The current theme's, resolved once when the palette changes.
 [[nodiscard]] const QColor &ForwardedFg(bool out, bool selected);
+
+// The settings search field's surface (settingsSearchBg, ...Over,
+// ...Active and its border), raised a little from the settings panel
+// (boxBg) toward its text, with a trace of the theme's accent.
+struct SettingsSearchColors {
+	QColor bg;
+	QColor bgOver;
+	QColor bgActive;
+	QColor border; // when not focused
+	QColor borderActive;
+};
+[[nodiscard]] SettingsSearchColors DeriveSettingsSearchColors(
+	QColor panel,
+	QColor text,
+	QColor accent);
+// The current theme's, resolved once when the palette changes.
+[[nodiscard]] const SettingsSearchColors &SettingsSearch();
 // Applies and remembers the choice; repaints every window.
 void SetCurrent(Kind kind);
 

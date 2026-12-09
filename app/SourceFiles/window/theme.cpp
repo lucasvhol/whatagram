@@ -1235,6 +1235,7 @@ mediaviewPipPlaybackInactive: #ffffff26;
 
 // Resolved when a theme is applied, read for every forwarded message.
 ForwardedColors CurrentForwarded;
+SettingsSearchColors CurrentSettingsSearch;
 
 void RefreshForwarded(Kind kind) {
 	CurrentForwarded = ForwardedColorsFor(kind);
@@ -1294,6 +1295,10 @@ bool Apply(Kind kind) {
 	}
 	Theme = kind;
 	RefreshForwarded(kind);
+	CurrentSettingsSearch = DeriveSettingsSearchColors(
+		st::boxBg->c,
+		st::boxTextFg->c,
+		st::windowActiveTextFg->c);
 	return true;
 }
 
@@ -1376,6 +1381,43 @@ ForwardedColors DerivedForwardedColors(
 	const auto in = mix(inService, inText);
 	const auto out = mix(outService, outText);
 	return { in, out, in, out };
+}
+
+SettingsSearchColors DeriveSettingsSearchColors(
+		QColor panel,
+		QColor text,
+		QColor accent) {
+	const auto mix = [](const QColor &a, const QColor &b, double t) {
+		return QColor::fromRgbF(
+			float(a.redF() + (b.redF() - a.redF()) * t),
+			float(a.greenF() + (b.greenF() - a.greenF()) * t),
+			float(a.blueF() + (b.blueF() - a.blueF()) * t));
+	};
+	// A light panel needs less to show a surface than a dark one.
+	const auto dark = (panel.lightnessF() < 0.5);
+	const auto raise = dark ? 0.075 : 0.05;
+	const auto tint = [&](double t) {
+		// The theme's own hue, faintly: charcoal stays charcoal, a green
+		// or blue panel keeps its color.
+		return mix(mix(panel, text, t), accent, dark ? 0.035 : 0.025);
+	};
+	return {
+		.bg = tint(raise),
+		.bgOver = tint(raise + 0.03),
+		.bgActive = tint(raise + 0.015),
+		.border = tint(raise + 0.015),
+		.borderActive = tint(raise + 0.14),
+	};
+}
+
+const SettingsSearchColors &SettingsSearch() {
+	if (!CurrentSettingsSearch.bg.isValid()) {
+		CurrentSettingsSearch = DeriveSettingsSearchColors(
+			st::boxBg->c,
+			st::boxTextFg->c,
+			st::windowActiveTextFg->c);
+	}
+	return CurrentSettingsSearch;
 }
 
 const QColor &ForwardedFg(bool out, bool selected) {

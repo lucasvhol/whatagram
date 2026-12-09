@@ -2057,7 +2057,7 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 , _core(core)
 , _callbacks(std::move(callbacks))
 , _scroll(this)
-, _search(this, st::forwardSearchField, Ui::InputField::Mode::SingleLine, rpl::single(u"Search settings\u2026"_q))
+, _search(this, st::settingsSearchField, Ui::InputField::Mode::SingleLine, rpl::single(u"Search settings\u2026"_q))
 , _searchClear(this, st::dialogsSearchClear)
 , _back(this, st::settingsBack)
 , _searchToggle(this, st::settingsSearch)
@@ -2077,6 +2077,20 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 	});
 	_searchClear->hide();
 	_search->hide();
+	// Its surface follows the pointer and the caret (120ms, as tdesktop's
+	// fields).
+	_search->installEventFilter(this);
+	_search->focusedChanges() | rpl::on_next([=](bool focused) {
+		if (_searchFocused != focused) {
+			_searchFocused = focused;
+			_searchFocusAnimation.start(
+				[=] { update(_searchBand); },
+				focused ? 0. : 1.,
+				focused ? 1. : 0.,
+				120,
+				anim::easeOutCirc);
+		}
+	}, lifetime());
 	_search->changes() | rpl::on_next([=] {
 		_searchClear->setVisible(_searchExpanded && !_search->getLastText().isEmpty());
 		if (_page == Page::Main) {
@@ -3659,6 +3673,10 @@ void SettingsBox::setSearchExpanded(bool expanded) {
 	if (!expanded && _search && !_search->getLastText().isEmpty()) {
 		_search->setText(QString());
 	}
+	if (!expanded && _searchFocused) {
+		// Keys go back to the box (Escape closes it, Ctrl+F reopens).
+		setFocus();
+	}
 	_searchAnim.start(
 		[=] { layout(); },
 		expanded ? 0. : 1.,
@@ -3685,8 +3703,13 @@ void SettingsBox::layout() {
 		? _searchAnim.value(_searchExpanded ? 1. : 0.)
 		: 0.;
 	const auto searchHeight = int(std::round(kSearchBarHeight * searchProgress));
+	_searchBand = QRect(panel.x(), top, panel.width(), searchHeight);
 	if (_search) {
-		if (_page == Page::Main && searchHeight > 0) {
+		// While it opens the field stays shown, even on the first frame
+		// (no height yet): hiding it would take away the focus it was just
+		// given, and the first key typed would be lost.
+		const auto opening = _searchExpanded && _page == Page::Main;
+		if (_page == Page::Main && (searchHeight > 0 || opening)) {
 			const auto pad = st::settingsPadding.left();
 			const auto searchW = std::max(panel.width() - 2 * pad, 60);
 			_search->resizeToWidth(searchW);
@@ -3721,10 +3744,50 @@ void SettingsBox::resizeEvent(QResizeEvent *e) {
 	layout();
 }
 
+bool SettingsBox::eventFilter(QObject *object, QEvent *event) {
+	if (object == _search.data()
+		&& (event->type() == QEvent::Enter || event->type() == QEvent::Leave)) {
+		const auto over = (event->type() == QEvent::Enter);
+		if (_searchOver != over) {
+			_searchOver = over;
+			_searchOverAnimation.start(
+				[=] { update(_searchBand); },
+				over ? 0. : 1.,
+				over ? 1. : 0.,
+				120,
+				anim::easeOutCirc);
+		}
+	}
+	return RpWidget::eventFilter(object, event);
+}
+
+void SettingsBox::paintSearchSurface(QPainter &p) {
+	if (!_search || _search->isHidden() || _searchBand.isEmpty()) {
+		return;
+	}
+	const auto &colors = Theme::SettingsSearch();
+	const auto over = _searchOverAnimation.value(_searchOver ? 1. : 0.);
+	const auto focus = _searchFocusAnimation.value(_searchFocused ? 1. : 0.);
+	const auto bg = anim::color(anim::color(colors.bg, colors.bgOver, over), colors.bgActive, focus);
+	const auto border = anim::color(colors.border, colors.borderActive, focus);
+	const auto rect = QRectF(_search->geometry()).adjusted(0.5, 0.5, -0.5, -0.5);
+	const auto radius = rect.height() / 2.;
+	p.save();
+	p.setClipRect(_searchBand);
+	// Fades in with the bar as it opens.
+	p.setOpacity(std::clamp(_searchBand.height() / double(kSearchBarHeight), 0., 1.));
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(QPen(border, st::settingsSearchBorder));
+	p.setBrush(bg);
+	p.drawRoundedRect(rect, radius, radius);
+	p.restore();
+}
+
 void SettingsBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
 	PaintPageSurface(p, this, panel);
+	paintSearchSurface(p);
 	const auto backShown = (_page != Page::Main);
 	const auto titleBaseline = panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent;
 	p.setFont(st::forwardTitleFont);

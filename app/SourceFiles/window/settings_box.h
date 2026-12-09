@@ -245,6 +245,7 @@ protected:
 	void resizeEvent(QResizeEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
+	bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
 	enum class Page {
@@ -306,6 +307,14 @@ private:
 	object_ptr<Ui::IconButton> _more;
 	Ui::Animations::Simple _searchAnim;
 	bool _searchExpanded = false;
+	// The search field's surface: where it shows (clipped while the bar
+	// opens) and its hover and focus states.
+	void paintSearchSurface(QPainter &p);
+	QRect _searchBand;
+	bool _searchOver = false;
+	bool _searchFocused = false;
+	Ui::Animations::Simple _searchOverAnimation;
+	Ui::Animations::Simple _searchFocusAnimation;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	std::shared_ptr<Ui::RadiobuttonGroup> _scaleGroup;
 	std::shared_ptr<Ui::RadiobuttonGroup> _backgroundGroup;

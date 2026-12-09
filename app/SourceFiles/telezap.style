@@ -846,6 +846,21 @@ dialogsSearchClear: IconButton(defaultIconButton) {
 
 forwardSearchField: InputField(dialogsSearchField) {
 }
+// Settings search: the field draws only its text; the settings box paints
+// its rounded surface in the theme's settings search colors
+// (Window::Theme::SettingsSearch), not the chat list's.
+settingsSearchField: InputField(dialogsSearchField) {
+	textFg: boxTextFg;
+	textBg: transparent;
+	textBgActive: transparent;
+	placeholderFg: placeholderFg;
+	placeholderFgActive: placeholderFgActive;
+	border: 0px;
+	borderActive: 0px;
+	borderFg: transparent;
+	borderFgActive: transparent;
+}
+settingsSearchBorder: 1px;
 newChatNumberIcon: icon {{ "menu/add", activeButtonFg }};
 menuIconNewChat: icon {{ "menu/add", menuIconFg }};
 menuIconNight: icon {{ "menu/night_mode", menuIconFg }};
