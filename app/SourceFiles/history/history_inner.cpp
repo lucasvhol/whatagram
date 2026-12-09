@@ -178,18 +178,36 @@ int EmojiShownSize() {
 	return Ui::Emoji::GetSizeNormal() / style::DevicePixelRatio();
 }
 
-// An emoji-only pill (one reaction in a private chat) is as wide as tall.
-int PillWidth(const QString &label) {
+// Telegram Desktop's InlineList::countOptimalSize: the emoji, then either
+// the reactors' userpics (overlapping) or the count.
+int PillUserpicsWidth(int count) {
+	const auto single = st::msgReactionUserpicSize;
+	return single + (count - 1) * (single - st::msgReactionUserpicShift);
+}
+
+int PillWidth(const QString &label, int userpics) {
 	const auto &padding = st::msgReactionPadding;
-	if (label.isEmpty()) {
-		return std::max(st::msgReactionHeight, EmojiShownSize() + 2 * (padding.left() - 2));
+	if (userpics > 0) {
+		// tdesktop's widthBaseUserpics: no right padding, the userpics'
+		// own padding instead.
+		return padding.left()
+			+ st::msgReactionSize
+			+ st::msgReactionUserpicsPadding.left()
+			+ PillUserpicsWidth(userpics)
+			+ st::msgReactionUserpicsPadding.right();
 	}
 	return padding.left()
-		+ EmojiShownSize()
+		+ st::msgReactionSize
 		+ st::msgReactionEmojiSkip
 		+ st::msgReactionFont->width(label)
 		+ padding.right();
 }
+
+// tdesktop (Reactions::InlineListDataFromMessage): userpics stand in for
+// the counts when every reactor is known: always in a private chat, and in
+// a group while there are no more than three reactions in all.
+constexpr auto kMaxReactionUserpics = 3;
+
 
 } // namespace
 
@@ -772,21 +790,48 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	return item;
 }
 
-QString Inner::pillLabel(const Pill &pill) const {
-	// In a private chat a "1" says nothing: who reacted is obvious.
-	return (!_group && pill.count == u"1"_q) ? QString() : pill.count;
+void Inner::ResolvePillUserpics(std::vector<Pill> &pills, bool group) {
+	auto sum = int64_t(0);
+	auto known = true;
+	for (const auto &pill : pills) {
+		sum += pill.total;
+		known = known && (int64_t(pill.senders.size()) == pill.total);
+	}
+	const auto show = known && (!group || sum <= kMaxReactionUserpics);
+	for (auto &pill : pills) {
+		pill.userpics = show && !pill.senders.empty();
+	}
 }
 
-std::vector<Inner::Pill> Inner::makePills(const Bridge::Message &message) {
+QString Inner::pillLabel(const Pill &pill) const {
+	// The count, unless the reactors' userpics show who it is.
+	return pill.userpics ? QString() : pill.count;
+}
+
+QString Inner::reactorName(const QString &jid) const {
+	const auto name = _nameResolver ? _nameResolver(jid) : QString();
+	return name.isEmpty() ? Ui::Whatagram::FallbackTitle(jid) : name;
+}
+
+std::vector<Inner::Pill> Inner::makePills(const Bridge::Message &message) const {
 	auto result = std::vector<Pill>();
+	result.reserve(message.reactions.size());
 	for (const auto &reaction : message.reactions) {
+		auto senders = std::vector<std::pair<QString, QString>>();
+		senders.reserve(reaction.senders.size());
+		for (const auto &jid : reaction.senders) {
+			senders.emplace_back(jid, reactorName(jid));
+		}
 		result.push_back(Pill{
 			.emojiText = reaction.emoji,
 			.emoji = Ui::Emoji::Find(reaction.emoji),
 			.count = QString::number(reaction.count),
 			.mine = reaction.mine,
+			.total = reaction.count,
+			.senders = std::move(senders),
 		});
 	}
+	ResolvePillUserpics(result, _group);
 	return result;
 }
 
@@ -1152,13 +1197,30 @@ void Inner::refreshNeighbours() {
 			const auto appendReactions = [&](int index) {
 				for (const auto &reaction : _items[index].message.reactions) {
 					const auto existing = ranges::find(leader.pills, reaction.emoji, &Pill::emojiText);
+					auto senders = std::vector<std::pair<QString, QString>>();
+					for (const auto &jid : reaction.senders) {
+						senders.emplace_back(jid, reactorName(jid));
+					}
 					if (existing == leader.pills.end()) {
 						leader.pills.push_back({
 							.emojiText = reaction.emoji, .emoji = Ui::Emoji::Find(reaction.emoji),
 							.count = QString::number(reaction.count), .mine = reaction.mine, .member = index,
+							.total = reaction.count, .senders = std::move(senders),
 						});
 					} else {
-						existing->count = QString::number(existing->count.toInt() + reaction.count);
+						existing->total += reaction.count;
+						existing->count = QString::number(existing->total);
+						// One person reacting to two photos counts twice,
+						// as WhatsApp shows it; the userpics show them once.
+						for (auto &sender : senders) {
+							const auto known = ranges::find(
+								existing->senders,
+								sender.first,
+								&std::pair<QString, QString>::first);
+							if (known == existing->senders.end()) {
+								existing->senders.push_back(std::move(sender));
+							}
+						}
 						if (reaction.mine && !existing->mine) {
 							existing->mine = true;
 							existing->member = index;
@@ -1176,6 +1238,7 @@ void Inner::refreshNeighbours() {
 				}
 				const auto &m = _items[k].message;
 				appendReactions(k);
+				ResolvePillUserpics(leader.pills, _group);
 				if (leader.albumQuote < 0 && m.reply) {
 					leader.albumQuote = k;
 				}
@@ -1290,7 +1353,8 @@ void Inner::layoutItem(Item &item, int width) const {
 		: 0;
 	auto pillsWidth = 0;
 	for (const auto &pill : item.pills) {
-		pillsWidth += (pillsWidth ? st::msgReactionSkip : 0) + PillWidth(pillLabel(pill));
+		pillsWidth += (pillsWidth ? st::msgReactionSkip : 0)
+			+ PillWidth(pillLabel(pill), pill.userpics ? int(pill.senders.size()) : 0);
 	}
 	const auto hasText = !item.text.isEmpty();
 	const auto textWidth = hasText ? item.text.maxWidth() : 0;
@@ -1434,7 +1498,7 @@ void Inner::layoutItem(Item &item, int width) const {
 		auto x = 0;
 		auto y = st::msgReactionTop;
 		for (auto &pill : item.pills) {
-			const auto w = PillWidth(pillLabel(pill));
+			const auto w = PillWidth(pillLabel(pill), pill.userpics ? int(pill.senders.size()) : 0);
 			if (x > 0 && x + w > item.contentWidth) {
 				x = 0;
 				y += st::msgReactionHeight + st::msgReactionSkip;
@@ -1857,72 +1921,79 @@ void Inner::paintQuote(QPainter &p, const Item &item, QRect bubble) const {
 }
 
 void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
+	// Telegram Desktop's in-bubble InlineList::paint: a pill in the
+	// bubble's file color, faint when not ours and solid when ours, the
+	// emoji, then the userpics or the count. No flying or effect
+	// animations: hover only deepens the faint fill.
 	const auto out = item.message.fromMe;
 	const auto size = Ui::Emoji::GetSizeNormal();
 	const auto shown = EmojiShownSize();
 	const auto overItem = (_overTarget.item >= 0)
 		&& (_items[_overTarget.item].message.id == item.message.id);
-	const auto popT = _pillPopAnim.animating() ? _pillPopAnim.value(1.) : 0.;
-	const auto accent = out ? st::msgOutReplyBarColor->c : st::msgInReplyBarColor->c;
-	const auto textFg = out ? st::historyTextOutFg->c : st::historyTextInFg->c;
+	const auto fill = (out ? st::msgFileOutBg : st::msgFileInBg)->c;
+	const auto bubbleBg = (out ? st::msgOutBg : st::msgInBg)->c;
+	// tdesktop's kIn/kOutNonChosenOpacity.
+	const auto faint = out ? 0.18 : 0.12;
+	const auto chosenFg = (out ? st::historyFileOutIconFg : st::historyFileInIconFg)->c;
+	const auto otherFg = (out ? st::msgOutServiceFg : st::msgInServiceFg)->c;
+	const auto &padding = st::msgReactionPadding;
+	const auto box = st::msgReactionSize;
+	auto hq = PainterHighQualityEnabler(p);
 	for (auto idx = 0; idx != int(item.pills.size()); ++idx) {
 		const auto &pill = item.pills[idx];
 		const auto rect = pill.rect.translated(bubble.topLeft());
 		const auto hovered = overItem && (_overTarget.pill == idx);
-		const auto pop = (popT > 0. && item.message.id == _pillPopId && pill.emojiText == _pillPopEmoji)
-			? (1. + 0.14 * std::sin(popT * M_PI))
-			: 1.;
-		if (pop != 1.) {
-			p.save();
-			p.translate(rect.center());
-			p.scale(pop, pop);
-			p.translate(-rect.center());
-		}
-		// Ours: a stronger accent tint with an accent ring, so the emoji
-		// stays readable on any accent (a solid gold fill hid a gold thumbs-up).
-		// Others': a soft tint that deepens on hover.
-		auto bg = accent;
-		bg.setAlphaF(pill.mine ? (hovered ? 0.34 : 0.26) : (hovered ? 0.18 : 0.10));
-		{
-			auto hq = PainterHighQualityEnabler(p);
-			const auto radius = rect.height() / 2.;
-			p.setPen(Qt::NoPen);
-			p.setBrush(bg);
-			p.drawRoundedRect(rect, radius, radius);
-			if (pill.mine) {
-				const auto ring = style::ConvertScaleExact(1.5);
-				auto pen = QPen(accent, ring);
-				p.setPen(pen);
-				p.setBrush(Qt::NoBrush);
-				const auto inner = QRectF(rect).marginsRemoved(
-					QMarginsF(ring / 2., ring / 2., ring / 2., ring / 2.));
-				const auto innerRadius = inner.height() / 2.;
-				p.drawRoundedRect(inner, innerRadius, innerRadius);
-			}
-		}
-		const auto label = pillLabel(pill);
-		auto x = label.isEmpty()
-			? (rect.x() + (rect.width() - shown) / 2)
-			: (rect.x() + st::msgReactionPadding.left());
-		const auto emojiTop = rect.y() + (rect.height() - shown) / 2;
+		const auto opacity = pill.mine ? 1. : hovered ? std::min(faint * 1.75, 1.) : faint;
+		const auto radius = rect.height() / 2.;
+		p.setPen(Qt::NoPen);
+		p.setOpacity(opacity);
+		p.setBrush(fill);
+		p.drawRoundedRect(rect, radius, radius);
+		p.setOpacity(1.);
+		// The emoji centered in its 18px box (the text emoji size, as
+		// tdesktop's reaction images).
+		const auto boxLeft = rect.x() + padding.left();
+		const auto boxTop = rect.y() + padding.top();
+		const auto textFg = pill.mine ? chosenFg : otherFg;
 		if (pill.emoji) {
-			Ui::Emoji::Draw(p, pill.emoji, size, x, emojiTop);
+			Ui::Emoji::Draw(
+				p,
+				pill.emoji,
+				size,
+				boxLeft + (box - shown) / 2,
+				boxTop + (box - shown) / 2);
 		} else {
 			p.setFont(st::msgReactionFont);
 			p.setPen(textFg);
-			p.drawText(QRect(x, rect.y(), shown, rect.height()), Qt::AlignCenter, pill.emojiText);
+			p.drawText(QRect(boxLeft, boxTop, box, box), Qt::AlignCenter, pill.emojiText);
 		}
-		if (!label.isEmpty()) {
-			x += shown + st::msgReactionEmojiSkip;
+		const auto left = boxLeft + box;
+		if (pill.userpics) {
+			// GroupCallUserpics: left to right, each later one under the
+			// previous, with a stroke-wide gap in the pill's own color.
+			const auto single = st::msgReactionUserpicSize;
+			const auto stroke = st::msgReactionUserpicStroke;
+			const auto step = single - st::msgReactionUserpicShift;
+			const auto x0 = left + st::msgReactionUserpicsPadding.left();
+			const auto y = rect.y() + st::msgReactionUserpicsPadding.top();
+			const auto gap = anim::color(bubbleBg, fill, opacity);
+			for (auto k = int(pill.senders.size()) - 1; k >= 0; --k) {
+				const auto x = x0 + k * step;
+				if (k > 0 || pill.senders.size() > 1) {
+					p.setPen(Qt::NoPen);
+					p.setBrush(gap);
+					p.drawEllipse(QRect(x - stroke, y - stroke, single + 2 * stroke, single + 2 * stroke));
+				}
+				const auto &[jid, name] = pill.senders[k];
+				Ui::Whatagram::PaintInitialsUserpic(p, x, y, single, jid, name);
+			}
+		} else {
 			p.setFont(st::msgReactionFont);
-			p.setPen(pill.mine ? accent : textFg);
+			p.setPen(textFg);
 			p.drawText(
-				x,
+				left + st::msgReactionEmojiSkip,
 				rect.y() + (rect.height() - st::msgReactionFont->height) / 2 + st::msgReactionFont->ascent,
-				label);
-		}
-		if (pop != 1.) {
-			p.restore();
+				pillLabel(pill));
 		}
 	}
 }
@@ -3495,9 +3566,6 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 			_avatarClicks.fire_copy(jid);
 		}
 	} else if (pressed.hoverAction == 1) {
-		_pillPopId = item.message.id;
-		_pillPopEmoji = u"\u2764\uFE0F"_q;
-		_pillPopAnim.start([=] { update(); }, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
 		_reactRequests.fire_copy(item.message.id);
 	} else if (pressed.sound) {
 		_soundClicks.fire_copy(item.message.id);
@@ -3520,9 +3588,6 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		}
 	} else if (pressed.pill >= 0) {
 		const auto &pill = item.pills[pressed.pill];
-		_pillPopId = item.message.id;
-		_pillPopEmoji = pill.emojiText;
-		_pillPopAnim.start([=] { update(); }, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
 		const auto &target = pill.member >= 0 ? _items[pill.member] : item;
 		_reactionClicks.fire({ target.message.id, pill.emojiText, pill.mine });
 	} else if (pressed.quote) {

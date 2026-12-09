@@ -178,6 +178,12 @@ private:
 		bool mine = false;
 		QRect rect; // relative to the bubble
 		int member = -1;
+		int64_t total = 0;
+		// Newest reactors (JID, name), from the core; shown as userpics in
+		// place of the count when everyone is known (tdesktop's rule, see
+		// ResolvePillUserpics), else empty.
+		std::vector<std::pair<QString, QString>> senders;
+		bool userpics = false;
 	};
 	struct Item {
 		// tdesktop: photos and videos fill the bubble to its edges; the
@@ -250,7 +256,9 @@ private:
 		bool albumInheritedText = false;
 	};
 
-	[[nodiscard]] static std::vector<Pill> makePills(const Bridge::Message &message);
+	[[nodiscard]] std::vector<Pill> makePills(const Bridge::Message &message) const;
+	[[nodiscard]] QString reactorName(const QString &jid) const;
+	static void ResolvePillUserpics(std::vector<Pill> &pills, bool group);
 	[[nodiscard]] QString pillLabel(const Pill &pill) const;
 	[[nodiscard]] Item makeItem(Bridge::Message &&message) const;
 	void refreshNeighbours();
@@ -352,10 +360,6 @@ private:
 	QTimer _hoverPillTimer;
 	Ui::Animations::Simple _hoverPillAnim;
 	int _hoverPillButton = -1;
-	// Reaction pill click pop animation.
-	QString _pillPopId;
-	QString _pillPopEmoji;
-	Ui::Animations::Simple _pillPopAnim;
 	rpl::event_stream<std::pair<QString, double>> _seekRequests;
 	// Where a voice note's waveform is drawn, relative to the bubble.
 	[[nodiscard]] QRect waveformRect(const Item &item) const;

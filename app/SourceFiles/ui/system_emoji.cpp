@@ -17,7 +17,9 @@
 #include <QtGui/QImageWriter>
 #include <QtGui/QPainter>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <thread>
@@ -36,8 +38,14 @@ constexpr auto kCell = 72;
 constexpr auto kPerRow = 32;
 constexpr auto kRowsPerSheet = 16;
 // Bump to regenerate existing sets (e.g. after changing the rendering).
-constexpr auto kGeneratorVersion = 2;
-constexpr auto kCellPadding = 4;
+// 3: sized and centered by the glyphs' ink, not the font's line box.
+constexpr auto kGeneratorVersion = 3;
+// Telegram's sets fill their 72 px cells nearly edge to edge; lib_ui then
+// draws the cell into an emojiSize (18 px) box, so this margin is what is
+// left around the artwork in text (2 px at 72 = 0.5 px at 18).
+constexpr auto kCellPadding = 2;
+// Glyphs are rasterized at this size before being measured and scaled.
+constexpr auto kRasterSize = 128;
 constexpr auto kGenerateTimeoutMs = 120 * 1000;
 // 100 = lossless in Qt's WebP plugin, several times slower to encode; the
 // sheets are downscaled to 18-24 px before display, so lossy is invisible.
@@ -109,9 +117,51 @@ int Generate(const QString &folder) {
 	if (!QDir().mkpath(folder)) {
 		return 3;
 	}
+	// Why not the font metrics: QFontMetricsF::boundingRect is the line box
+	// (ascent + descent, about 1.33 em for Segoe UI Emoji), not the drawn
+	// glyph, so fitting and centering by it left every emoji at roughly 60%
+	// of the cell and off its vertical center. That shows up wherever the
+	// sheets are used: in the composer, in messages and in reactions.
+	// Instead each glyph is drawn once at kRasterSize. One scale for the
+	// whole set comes from a reference face's ink, so emoji keep their
+	// relative sizes. Each glyph is centered by its own ink and shrunk only
+	// when it would overflow the cell (wide flags, ZWJ families).
 	auto font = QFont(u"Segoe UI Emoji"_q);
-	font.setPixelSize(kCell * 3 / 4);
+	font.setPixelSize(kRasterSize);
 	font.setStyleStrategy(QFont::PreferAntialias);
+	const auto inkOf = [](const QImage &image) {
+		auto left = image.width(), top = image.height(), right = -1, bottom = -1;
+		for (auto y = 0; y != image.height(); ++y) {
+			const auto line = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+			for (auto x = 0; x != image.width(); ++x) {
+				if (qAlpha(line[x]) > 8) {
+					left = std::min(left, x);
+					right = std::max(right, x);
+					top = std::min(top, y);
+					bottom = std::max(bottom, y);
+				}
+			}
+		}
+		return (right < left) ? QRect() : QRect(QPoint(left, top), QPoint(right, bottom));
+	};
+	// A canvas with room for any glyph: twice the size, baseline centered.
+	const auto canvasSize = 2 * kRasterSize;
+	const auto rasterize = [&](const QString &text) {
+		auto image = QImage(canvasSize, canvasSize, QImage::Format_ARGB32_Premultiplied);
+		image.fill(Qt::transparent);
+		auto q = QPainter(&image);
+		q.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+		q.setFont(font);
+		q.setPen(Qt::black); // Only for glyphs the font has no color for.
+		q.drawText(QPointF(canvasSize / 4., canvasSize * 0.7), text);
+		q.end();
+		return image;
+	};
+	const auto available = double(kCell - 2 * kCellPadding);
+	const auto reference = inkOf(rasterize(QString::fromUtf8("ð"))); // 😀
+	const auto baseScale = reference.isEmpty()
+		? (available / kRasterSize)
+		: (available / std::max(reference.width(), reference.height()));
 	// The app's first start waits for this, and rasterizing color glyphs is
 	// the cost (about 4 ms each), so spread it over all cores: workers take
 	// sprite rows (32 emoji) from a shared counter, each into its own strip.
@@ -165,23 +215,31 @@ int Generate(const QString &folder) {
 			QImage::Format_ARGB32_Premultiplied);
 		strip.image.fill(Qt::transparent);
 		auto p = QPainter(&strip.image);
-		p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
-		p.setFont(font);
-		p.setPen(Qt::black); // Only for glyphs the font has no color for.
-		const auto metrics = QFontMetricsF(font);
-		const auto available = kCell - 2 * kCellPadding;
+		p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
 		for (const auto emoji : byCell.at({ strip.sheet, strip.row })) {
-			const auto text = emoji->text();
-			const auto bounds = metrics.boundingRect(text);
-			const auto width = std::max(bounds.width(), metrics.horizontalAdvance(text));
-			const auto scale = std::min({ 1., available / std::max(width, 1.), available / std::max(bounds.height(), 1.) });
+			const auto glyph = rasterize(emoji->text());
+			const auto ink = inkOf(glyph);
+			if (ink.isEmpty()) {
+				continue;
+			}
+			const auto scale = std::min({
+				baseScale,
+				available / ink.width(),
+				available / ink.height(),
+			});
+			const auto size = QSizeF(ink.size()) * scale;
 			const auto cell = QRectF(emoji->column() * kCell, 0, kCell, kCell);
-			p.save();
-			p.setClipRect(cell.adjusted(1, 1, -1, -1));
-			p.translate(cell.center());
-			p.scale(scale, scale);
-			p.drawText(-bounds.center(), text);
-			p.restore();
+			// Area-averaged down to the cell, not bilinear sampling.
+			const auto scaled = glyph.copy(ink).scaled(
+				std::max(int(std::lround(size.width())), 1),
+				std::max(int(std::lround(size.height())), 1),
+				Qt::IgnoreAspectRatio,
+				Qt::SmoothTransformation);
+			p.drawImage(
+				QPointF(
+					cell.x() + std::round((kCell - scaled.width()) / 2.),
+					cell.y() + std::round((kCell - scaled.height()) / 2.)),
+				scaled);
 		}
 	});
 	const auto rendered = timer.elapsed();

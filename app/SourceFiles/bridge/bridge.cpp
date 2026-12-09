@@ -110,7 +110,12 @@ Message Convert(const tz::MessageDto &m) {
 			auto result = std::vector<Reaction>();
 			result.reserve(m.reactions.size());
 			for (const auto &r : m.reactions) {
-				result.push_back({ Q(r.emoji), r.count, r.mine });
+				auto senders = std::vector<QString>();
+				senders.reserve(r.senders.size());
+				for (const auto &sender : r.senders) {
+					senders.push_back(Q(sender));
+				}
+				result.push_back({ Q(r.emoji), r.count, r.mine, std::move(senders) });
 			}
 			return result;
 		}(),

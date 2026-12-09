@@ -224,12 +224,19 @@ msgReplyRadius: 5px;
 msgReplyNameFont: font(13px semibold);
 msgReplyTextFont: font(13px);
 msgReplySkip: 5px;
-msgReactionHeight: 26px;
-msgReactionPadding: margins(7px, 0px, 9px, 0px);
-msgReactionEmojiSkip: 4px;
-msgReactionSkip: 4px;
+// Reaction pills: tdesktop's inline reactions (chat.style reactionInline*),
+// height = padding top + emoji + padding bottom = userpics + their padding.
+msgReactionPadding: margins(5px, 2px, 7px, 2px); // reactionInlinePadding
+msgReactionSize: 18px; // reactionInlineSize: the emoji's box
+msgReactionHeight: 22px; // 2 + 18 + 2
+msgReactionEmojiSkip: 3px; // reactionInlineSkip: emoji to count
+msgReactionSkip: 4px; // reactionInlineBetween: pill to pill, row to row
 msgReactionTop: 6px;
-msgReactionFont: font(12px semibold);
+msgReactionFont: semiboldFont; // as tdesktop's count
+msgReactionUserpicsPadding: margins(1px, 1px, 1px, 1px); // reactionInlineUserpicsPadding
+msgReactionUserpicSize: 20px; // reactionInlineUserpics.size
+msgReactionUserpicShift: 7px; // .shift: overlap
+msgReactionUserpicStroke: 1px; // .stroke: the gap around an overlapping one
 historyQuickReactionSize: 36px;
 historyQuickReactionPadding: margins(8px, 6px, 8px, 6px);
 

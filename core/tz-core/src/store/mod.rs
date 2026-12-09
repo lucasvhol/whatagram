@@ -831,7 +831,14 @@ pub struct ReactionCount {
     pub count: i64,
     /// One of them is ours.
     pub mine: bool,
+    /// Who reacted with it, newest first, at most `REACTION_SENDERS_MAX`
+    /// (the UI shows their userpics in the pill, as Telegram Desktop).
+    pub senders: Vec<String>,
 }
+
+/// How many reactors a grouped reaction carries (tdesktop's
+/// kMaxRecentUserpics).
+pub const REACTION_SENDERS_MAX: usize = 3;
 
 /// What the account needs to act on a stored message (reply, edit, react…).
 #[derive(Debug, Clone, PartialEq)]
@@ -4450,12 +4457,26 @@ impl Reader {
              FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND emoji <> ''
              GROUP BY emoji ORDER BY count(*) DESC, min(ts) ASC",
         )?;
+        // The newest reactors of one emoji (JIDs hold no newlines).
+        let mut senders = self.conn.prepare_cached(
+            "SELECT sender FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND emoji = ?3
+             ORDER BY ts DESC, sender LIMIT ?4",
+        )?;
         for row in rows.iter_mut() {
-            row.reactions = stmt
+            let mut list: Vec<ReactionCount> = stmt
                 .query_map(params![row.chat, row.id], |r| {
-                    Ok(ReactionCount { emoji: r.get(0)?, count: r.get(1)?, mine: r.get(2)? })
+                    Ok(ReactionCount { emoji: r.get(0)?, count: r.get(1)?, mine: r.get(2)?, senders: Vec::new() })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
+            for reaction in &mut list {
+                reaction.senders = senders
+                    .query_map(
+                        params![row.chat, row.id, reaction.emoji, REACTION_SENDERS_MAX as i64],
+                        |r| r.get(0),
+                    )?
+                    .collect::<rusqlite::Result<_>>()?;
+            }
+            row.reactions = list;
         }
         self.fill_polls(rows)
     }
@@ -5967,6 +5988,31 @@ mod tests {
     }
 
     #[test]
+    fn reaction_senders_are_newest_first_and_capped() {
+        // The pill's userpics: who reacted, newest first, at most three.
+        let (_d, path, mut store) = open_tmp(21);
+        let people = ["a@s.whatsapp.net", "b@s.whatsapp.net", "c@s.whatsapp.net", "d@s.whatsapp.net"];
+        store
+            .batch(|b| {
+                b.ensure_chat("g@g.us", chat_kind::GROUP)?;
+                b.upsert_message(&msg("g@g.us", "m", 1, "hi"))?;
+                for (i, who) in people.iter().enumerate() {
+                    b.set_reaction("g@g.us", "m", who, "👍", 10 + i as i64)?;
+                }
+                b.set_reaction("g@g.us", "m", ALICE, "❤️", 5)?;
+                Ok(())
+            })
+            .unwrap();
+        let m = row(&path, 21, "g@g.us", "m");
+        assert_eq!(m.reactions.len(), 2);
+        assert_eq!(m.reactions[0].emoji, "👍");
+        assert_eq!(m.reactions[0].count, 4);
+        assert_eq!(m.reactions[0].senders, vec![people[3], people[2], people[1]]);
+        assert_eq!(m.reactions[1].senders, vec![ALICE]);
+        assert!(m.reactions.iter().all(|r| r.senders.len() <= REACTION_SENDERS_MAX));
+    }
+
+    #[test]
     fn reactions_converge_in_any_order() {
         let (_d, path, mut store) = open_tmp(20);
         let bob = "b@s.whatsapp.net";
@@ -5989,7 +6035,12 @@ mod tests {
             let m = row(&path, 20, &chat, "m");
             assert_eq!(
                 m.reactions,
-                vec![ReactionCount { emoji: "😂".into(), count: 1, mine: false }],
+                vec![ReactionCount {
+                    emoji: "😂".into(),
+                    count: 1,
+                    mine: false,
+                    senders: vec![ALICE.to_string()],
+                }],
                 "order {order:?}"
             );
         }

@@ -180,6 +180,8 @@ struct Reaction {
 	QString emoji;
 	int64_t count = 0;
 	bool mine = false;
+	// The newest reactors' JIDs (at most 3, ours included), for userpics.
+	std::vector<QString> senders;
 };
 
 // The message a reply quotes (the stored original when available).
