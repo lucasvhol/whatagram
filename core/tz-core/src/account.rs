@@ -4552,18 +4552,19 @@ impl Worker {
                             verified = merge_verification(verified, levels.get(&address.to_non_ad()).copied());
                         }
                     }
-                    if name.is_some() || verified.is_some() {
+                    let has_name = name.is_some();
+                    if has_name || verified.is_some() {
                         names.push((jid.to_non_ad_string(), name, verified));
                     }
                     let level_found = levels.as_ref().is_some_and(|levels| {
                         std::iter::once(jid).chain(alternate).any(|a| levels.contains_key(&a.to_non_ad()))
                     });
-                    match business_check_outcome(verified, level_found, info.is_some() && levels.is_some(), name.is_some()) {
+                    match business_check_outcome(verified, level_found, info.is_some() && levels.is_some(), has_name) {
                         BusinessCheck::Done => checked.push(jid.to_non_ad_string()),
                         BusinessCheck::Retry => retry.push(jid.to_non_ad_string()),
                         BusinessCheck::Unanswered => {}
                     }
-                    log::debug!("business lookup {jid}: name={} verified={verified:?} level={level_found}", name.is_some());
+                    log::debug!("business lookup {jid}: name={has_name} verified={verified:?} level={level_found}");
                 }
             }
             let has_more = more && !checked.is_empty();

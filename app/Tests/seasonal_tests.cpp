@@ -948,6 +948,13 @@ void SeasonalTests::festiveIconRendersInEveryThemeAndScale() {
 				auto p = QPainter(&image);
 				QVERIFY(Ui::PaintFestiveIcon(p, resource, QRect(pad, pad, logical, logical), fg));
 				p.end();
+				auto expectedImg = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
+				expectedImg.fill(bg);
+				{
+					auto ep = QPainter(&expectedImg);
+					ep.fillRect(0, 0, 1, 1, fg);
+				}
+				const auto expectedRgb = expectedImg.pixel(0, 0);
 				auto inside = 0, outside = 0, exact = 0, blended = 0;
 				for (auto y = 0; y != image.height(); ++y) {
 					for (auto x = 0; x != image.width(); ++x) {
@@ -957,7 +964,7 @@ void SeasonalTests::festiveIconRendersInEveryThemeAndScale() {
 						}
 						const auto in = QRect(QPoint(pad, pad) * ratio, QSize(logical, logical) * ratio).contains(x, y);
 						(in ? inside : outside) += 1;
-						(c == fg.rgb() ? exact : blended) += 1;
+						(c == expectedRgb ? exact : blended) += 1;
 					}
 				}
 				const auto what = Theme::ThemeName(kind) + u" "_q + MenuIconPackKey(pack) + u" "_q + QString::number(logical) + u"@"_q + QString::number(ratio);
@@ -974,7 +981,7 @@ void SeasonalTests::festiveIconRendersInEveryThemeAndScale() {
 
 void SeasonalTests::festiveIconPaintIsCached() {
 	Ui::ClearFestiveIconCache();
-	const auto resource = FestiveMenuIconResource(MenuIconPack::Winter, u"groups"_q, Bundled);
+	const auto resource = FestiveMenuIconResource(MenuIconPack::Winter, u"new_group"_q, Bundled);
 	auto image = QImage(64, 64, QImage::Format_ARGB32_Premultiplied);
 	image.fill(Qt::white);
 	auto p = QPainter(&image);

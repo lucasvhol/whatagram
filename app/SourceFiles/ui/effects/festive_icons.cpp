@@ -140,12 +140,16 @@ bool PaintFestiveIcon(QPainter &p, const QString &resource, QRect target, QColor
 		image.setDevicePixelRatio(ratio);
 		i = Tinted().insert(key, std::move(image));
 	}
-	// Square artwork, centered in the standard icon's box.
+	// Square artwork, centered in the standard icon's box. Draw into an
+	// explicit logical rect so a mask cached at the same device pixel size
+	// works across monitors with different devicePixelRatio values.
 	const auto side = size / double(ratio);
 	p.drawImage(
-		QPointF(
+		QRectF(
 			target.x() + (target.width() - side) / 2.,
-			target.y() + (target.height() - side) / 2.),
+			target.y() + (target.height() - side) / 2.,
+			side,
+			side),
 		*i);
 	return true;
 }
