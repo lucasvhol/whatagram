@@ -143,6 +143,7 @@ private:
 	int _totalContentHeight = 0;
 	int _layoutWidth = 0;
 	bool _exhausted = false;
+	bool _askedPhone = false;
 	std::optional<Bridge::Anchor> _olderCursor;
 	std::optional<Bridge::Anchor> _newerCursor;
 	std::set<QString> _decodingPreviews;

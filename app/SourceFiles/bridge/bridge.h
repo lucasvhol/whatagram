@@ -474,6 +474,20 @@ struct SyncStatus {
 	QString text;
 };
 
+enum class RemoteHistoryState : int64_t {
+	Unknown = 0,
+	MoreAvailable = 1,
+	NoMore = 2,
+	NoAccess = 3,
+};
+
+struct OlderHistoryFinished {
+	QString chat;
+	int64_t added = 0;
+	RemoteHistoryState remoteState = RemoteHistoryState::Unknown;
+	bool timedOut = false;
+};
+
 struct Presence {
 	QString chat;
 	bool online = false;
@@ -745,6 +759,7 @@ public:
 	[[nodiscard]] rpl::producer<int> syncProgress() const;
 	[[nodiscard]] rpl::producer<MediaFailed> mediaFailed() const;
 	[[nodiscard]] rpl::producer<SyncStatus> syncStatus() const;
+	[[nodiscard]] rpl::producer<OlderHistoryFinished> olderHistoryFinished() const;
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
 	// The main list, or the archive folder's.
@@ -870,6 +885,9 @@ public:
 	void deleteChat(const QString &chat);
 	void setComposing(const QString &chat, bool composing);
 	void loadOlder(const QString &chat);
+	void reloadHistory(const QString &chat, const QString &id, bool fromMe, int64_t ts);
+	void setBackgroundHistorySync(bool enabled);
+	[[nodiscard]] RemoteHistoryState chatHistoryState(const QString &chat) const;
 	void setActive(bool active);
 	void watchPresence(const QString &chat);
 
@@ -917,6 +935,7 @@ private:
 	rpl::event_stream<int> _syncProgress;
 	rpl::event_stream<MediaFailed> _mediaFailed;
 	rpl::event_stream<SyncStatus> _syncStatus;
+	rpl::event_stream<OlderHistoryFinished> _olderHistoryFinished;
 	rpl::event_stream<std::pair<QString, QString>> _identityChanged;
 	rpl::event_stream<QString> _errors;
 };

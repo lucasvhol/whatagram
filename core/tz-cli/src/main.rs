@@ -46,6 +46,7 @@ enum Cmd {
     MediaStats,
     Soak { jid: String, count: u32, interval: Duration },
     Echo { jid: String, secs: u64 },
+    LoadOlder { jid: String, secs: u64 },
     /// Database keys in the credential store; with `prune`, delete those
     /// whose folder was deleted.
     Keys { prune: bool },
@@ -229,8 +230,12 @@ fn parse_args() -> Result<Opts> {
             let jid = args.next().context("echo <jid> [SECS]")?;
             Cmd::Echo { jid, secs: args.next().map(|s| s.parse()).transpose()?.unwrap_or(600) }
         }
+        Some("load-older") => {
+            let jid = args.next().context("load-older <jid> [SECS]")?;
+            Cmd::LoadOlder { jid, secs: args.next().map(|s| s.parse()).transpose()?.unwrap_or(30) }
+        }
         _ => bail!(
-            "usage: tz-cli [--data DIR] [--show] pair|chats|check|keys [--prune]|listen [SECS]|send <jid> <text>|soak <jid> <N> [MS]|echo <jid> [SECS]"
+            "usage: tz-cli [--data DIR] [--show] pair|chats|check|keys [--prune]|listen [SECS]|send <jid> <text>|load-older <jid> [SECS]|soak <jid> <N> [MS]|echo <jid> [SECS]"
         ),
     };
     Ok(Opts { data, show, cmd })
@@ -435,6 +440,7 @@ fn main() -> Result<()> {
         + match &opts.cmd {
             Cmd::Pair => Duration::from_secs(300),
             Cmd::Listen(s) => Duration::from_secs(*s),
+            Cmd::LoadOlder { secs, .. } => Duration::from_secs(*secs),
             Cmd::Echo { secs, .. } => Duration::from_secs(*secs),
             // Room for a network outage or a sleep in the middle of the run.
             Cmd::Soak { count, interval, .. } => *interval * *count + Duration::from_secs(300),
@@ -527,6 +533,14 @@ fn main() -> Result<()> {
                     account.send(Command::SendText { chat: jid.clone(), text: text.clone(), reply_to: None, mentions: Vec::new(), preview: None });
                     sent_id = Some((jid.clone(), String::new(), Instant::now()));
                 }
+                if let Cmd::LoadOlder { jid, .. } = &opts.cmd
+                    && sent_id.is_none()
+                {
+                    let before_count = reader.message_count(jid)?;
+                    println!("{} requesting older history for {} (current msgs={before_count})", t(at), id(jid));
+                    account.send(Command::LoadOlder { chat: jid.clone() });
+                    sent_id = Some((jid.clone(), String::new(), Instant::now()));
+                }
             }
             Event::Link(LinkState::Connecting) => {
                 paired = true;
@@ -546,6 +560,13 @@ fn main() -> Result<()> {
             Event::MessagesChanged { chat, ids } => {
                 last_activity = at;
                 message_events += 1;
+                if let Cmd::LoadOlder { jid, .. } = &opts.cmd
+                    && chat == *jid
+                    && ids.is_empty()
+                {
+                    let count = reader.message_count(jid)?;
+                    println!("{} history update for {}: msgs={count}", t(at), id(jid));
+                }
                 if let Some(s) = &mut soak {
                     if chat == s.jid && !ids.is_empty() {
                         for row in reader.messages_by_id(&chat, &ids)? {
@@ -620,6 +641,12 @@ fn main() -> Result<()> {
             }
             Event::SendActivity(_) => {},
             Event::Error(e) => println!("{} error: {e}", t(at)),
+            Event::OlderHistoryFinished { chat, added, remote_state, timed_out } => {
+                println!(
+                    "{} older_history_finished chat={} added={} remote_state={} timed_out={}",
+                    t(at), id(&chat), added, remote_state, timed_out
+                );
+            }
         }
     };
 

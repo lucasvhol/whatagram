@@ -47,6 +47,30 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Remote history availability for a chat, derived from WhatsApp's
+/// `EndOfHistoryTransferType` without conflating empty responses or timeouts
+/// with remote exhaustion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i64)]
+pub enum RemoteHistoryState {
+    #[default]
+    Unknown = 0,
+    MoreAvailable = 1,
+    NoMore = 2,
+    NoAccess = 3,
+}
+
+impl RemoteHistoryState {
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            1 => Self::MoreAvailable,
+            2 => Self::NoMore,
+            3 => Self::NoAccess,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// Result of `Reader::integrity`. The first four fields are sizes; the
 /// rest count invariant violations and must be zero.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -235,7 +259,7 @@ pub struct SharedMediaRow {
     pub raw: Option<Vec<u8>>,
 }
 
-const SCHEMA_VERSION: i64 = 38;
+const SCHEMA_VERSION: i64 = 39;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -282,7 +306,13 @@ CREATE TABLE IF NOT EXISTS sync_inbox (
     retry_after INTEGER NOT NULL DEFAULT 0, applied INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     dead INTEGER NOT NULL DEFAULT 0,       -- a history notification that never replayed: kept, not retried
+    session_id TEXT,                       -- peer_data_request_session_id for on-demand history correlation
     UNIQUE(kind, chat, sender, id)
+);
+CREATE TABLE IF NOT EXISTS chat_history_state (
+    chat TEXT PRIMARY KEY,
+    remote_state INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
 );
 -- Media the phone no longer has: not asked for again automatically.
 CREATE TABLE IF NOT EXISTS media_unavailable (
@@ -974,15 +1004,41 @@ impl Store {
 
     pub(crate) fn inbox_next(&self, notification: bool) -> Result<Option<crate::inbox::Record>> {
         Ok(self.conn.query_row(
-            "SELECT seq, kind, chat, sender, id, payload, applied FROM sync_inbox
+            "SELECT seq, kind, chat, sender, id, payload, applied, session_id FROM sync_inbox
              WHERE (kind = 2) = ?1 AND dead = 0 AND retry_after <= unixepoch()
              ORDER BY seq LIMIT 1", [notification], |r| Ok(crate::inbox::Record {
                  seq: r.get(0)?, kind: r.get(1)?,
                  key: whatsapp_rust::HistorySyncKey::new(r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?),
                  payload: r.get(5)?,
                  applied: r.get(6)?,
+                 session_id: r.get(7)?,
              }),
         ).optional()?)
+    }
+
+    pub fn chat_history_state(&self, chat: &str) -> Result<RemoteHistoryState> {
+        Ok(self.conn.query_row(
+            "SELECT remote_state FROM chat_history_state WHERE chat = ?1",
+            [chat],
+            |r| Ok(RemoteHistoryState::from_i64(r.get(0)?)),
+        ).optional()?.unwrap_or(RemoteHistoryState::Unknown))
+    }
+
+    pub fn recent_prefetch_chats(&self, limit: i64) -> Result<Vec<(String, RemoteHistoryState)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT c.id, coalesce(h.remote_state, 0)
+             FROM chats c
+             LEFT JOIN chat_history_state h ON h.chat = c.id
+             WHERE c.archived = 0 AND c.locked = 0 AND c.id <> ?1 AND c.id NOT LIKE '%@newsletter'
+             ORDER BY c.last_ts DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![STATUS_CHAT, limit], |r| {
+                Ok((r.get::<_, String>(0)?, RemoteHistoryState::from_i64(r.get(1)?)))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub(crate) fn inbox_pending(&self) -> Result<bool> {
@@ -1327,6 +1383,9 @@ impl Store {
             // v37 (PRIV-02): chats locked on the phone stay out of sight here.
             if !conn.prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'locked'")?.exists([])? {
                 conn.execute_batch("ALTER TABLE chats ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;")?;
+            }
+            if !conn.prepare("SELECT 1 FROM pragma_table_info('sync_inbox') WHERE name = 'session_id'")?.exists([])? {
+                conn.execute_batch("ALTER TABLE sync_inbox ADD COLUMN session_id TEXT;")?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Incoming call entries were once stored as read (status is only
@@ -1923,6 +1982,18 @@ impl Batch<'_> {
     }
 
     /// Creates the chat if it does not exist yet (a message from a new contact).
+    pub fn set_chat_history_state(&self, chat: &str, state: RemoteHistoryState, now: i64) -> Result<()> {
+        if state == RemoteHistoryState::Unknown {
+            return Ok(());
+        }
+        self.tx.execute(
+            "INSERT INTO chat_history_state (chat, remote_state, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(chat) DO UPDATE SET remote_state = excluded.remote_state, updated_at = excluded.updated_at",
+            params![chat, state as i64, now],
+        )?;
+        Ok(())
+    }
+
     pub fn ensure_chat(&self, id: &str, kind: i64) -> Result<()> {
         self.tx
             .prepare_cached("INSERT INTO chats (id, kind) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING")?
@@ -3228,6 +3299,14 @@ impl Batch<'_> {
                 .execute(params![from, to])?;
             self.tx.prepare_cached("DELETE FROM messages WHERE chat = ?1")?.execute([&from])?;
             self.tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?.execute([&from])?;
+            self.tx.prepare_cached(
+                "INSERT INTO chat_history_state (chat, remote_state, updated_at)
+                 SELECT ?2, remote_state, updated_at FROM chat_history_state WHERE chat = ?1
+                 ON CONFLICT(chat) DO UPDATE SET
+                    remote_state = CASE WHEN chat_history_state.remote_state = 0 THEN excluded.remote_state ELSE chat_history_state.remote_state END,
+                    updated_at = max(chat_history_state.updated_at, excluded.updated_at)",
+            )?.execute(params![from, to])?;
+            self.tx.prepare_cached("DELETE FROM chat_history_state WHERE chat = ?1")?.execute([&from])?;
             for table in ["reactions", "deleted"] {
                 self.tx
                     .prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
@@ -4712,6 +4791,31 @@ impl Reader {
         ])
     }
 
+    pub fn chat_history_state(&self, chat: &str) -> Result<RemoteHistoryState> {
+        Ok(self.conn.query_row(
+            "SELECT remote_state FROM chat_history_state WHERE chat = ?1",
+            [chat],
+            |r| Ok(RemoteHistoryState::from_i64(r.get(0)?)),
+        ).optional()?.unwrap_or(RemoteHistoryState::Unknown))
+    }
+
+    pub fn recent_prefetch_chats(&self, limit: i64) -> Result<Vec<(String, RemoteHistoryState)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT c.id, coalesce(h.remote_state, 0)
+             FROM chats c
+             LEFT JOIN chat_history_state h ON h.chat = c.id
+             WHERE c.archived = 0 AND c.locked = 0 AND c.id <> ?1 AND c.id NOT LIKE '%@newsletter'
+             ORDER BY c.last_ts DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![STATUS_CHAT, limit], |r| {
+                Ok((r.get::<_, String>(0)?, RemoteHistoryState::from_i64(r.get(1)?)))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn message_count(&self, chat: &str) -> Result<i64> {
         Ok(self
             .conn
@@ -5827,6 +5931,25 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.oldest_message("c").unwrap().map(|(id, _, ts)| (id, ts)), Some(("real".to_owned(), 3)));
+    }
+
+    #[test]
+    fn chat_history_state_persists_and_reconciles_on_lid_merge() {
+        let (_d, path, mut store) = open_tmp(28);
+        let lid = "999@lid";
+        let pn = "15551234567@s.whatsapp.net";
+        store
+            .batch(|b| {
+                b.ensure_chat(lid, chat_kind::USER)?;
+                b.set_chat_history_state(lid, RemoteHistoryState::NoMore, 1_700_000_000)?;
+                b.merge_lid("999", "15551234567")?;
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        let reader = Reader::open(&path, &key(28)).unwrap();
+        assert_eq!(reader.chat_history_state(pn).unwrap(), RemoteHistoryState::NoMore);
+        assert_eq!(reader.chat_history_state(lid).unwrap(), RemoteHistoryState::Unknown);
     }
 
     #[test]

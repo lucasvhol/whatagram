@@ -326,6 +326,8 @@ pub enum Event {
     MediaFailed { chat: String, id: String, permanent: bool },
     /// Background sync / resync progress (`kind`, `active`, `ok`, user-facing `text`).
     SyncStatus { kind: String, active: bool, ok: bool, text: String },
+    /// An on-demand older-history request finished (or timed out).
+    OlderHistoryFinished { chat: String, added: usize, remote_state: i64, timed_out: bool },
     /// A non-fatal problem worth showing.
     Error(String),
 }
@@ -487,6 +489,10 @@ pub enum Command {
     SetComposing { chat: String, composing: bool },
     /// Ask the phone for messages older than the oldest stored one.
     LoadOlder { chat: String },
+    /// Ask the phone for messages before a specific archived anchor (gap repair).
+    ReloadHistory { chat: String, id: String, from_me: bool, ts: i64 },
+    /// Enable or disable conservative background historical prefetch.
+    SetBackgroundHistorySync(bool),
     /// The window gained or lost focus. While inactive we announce
     /// `unavailable`, so the phone keeps notifying the user (the server
     /// treats an available device as the one being read).
@@ -666,6 +672,7 @@ enum Input {
     /// A phone re-upload that went unanswered: ask again (backoff).
     RetryDownload { chat: String, id: String },
     HistoryReplayFinished,
+    OlderSent { request_id: String, result: std::result::Result<(), String> },
     /// The one-time favorite-sticker resync failed: try it on the next connect.
     StickerReplayFailed,
     PhoneSyncFinished { generation: u64, ok: bool, synced: Vec<String> },
@@ -769,12 +776,6 @@ fn sticker_hash_hex(filehash: &str) -> Option<String> {
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::STANDARD.decode(filehash).ok()?;
     (!bytes.is_empty()).then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// The archive keeps message times in seconds; the on-demand history request
-/// wants the anchor's in milliseconds (seconds made it ask for 1970).
-fn history_anchor_ms(ts_secs: i64) -> i64 {
-    ts_secs.saturating_mul(1000)
 }
 
 /// A 32-byte key or hash from a synced sticker action. Phones have sent it
@@ -1194,6 +1195,7 @@ struct Worker {
     video: Arc<crate::video::VideoShared>,
     /// Ids of our media messages being uploaded.
     uploading: HashSet<String>,
+    history: crate::history::HistoryCoordinator,
     /// Profile pictures: waiting and in-flight lookups (a few at a time).
     picture_queue: std::collections::VecDeque<String>,
     picture_pending: HashSet<String>,
@@ -2011,8 +2013,56 @@ mod sticker_key_tests {
     }
 
     #[test]
-    fn history_anchor_is_sent_in_milliseconds() {
-        assert_eq!(history_anchor_ms(1_700_000_000), 1_700_000_000_000);
+    fn history_on_demand_request_uses_unix_seconds_not_milliseconds() {
+        use whatsapp_rust::waproto::protobuf::Message as _;
+        use whatsapp_rust::waproto::whatsapp as wa;
+
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let mut store = crate::store::Store::open(
+            db.path(),
+            &crate::store::StoreKey::from_bytes([7u8; 32]),
+        ).unwrap();
+        let chat = "15551234567@s.whatsapp.net";
+        let realistic_ts_secs: i64 = 1_733_700_000;
+        store.batch(|b| {
+            b.ensure_chat(chat, crate::store::chat_kind::USER)?;
+            b.upsert_message(&crate::store::NewMessage {
+                chat,
+                id: "ANCHOR1",
+                sender: chat,
+                from_me: false,
+                ts: realistic_ts_secs,
+                kind: crate::content::kind::TEXT,
+                text: Some("oldest"),
+                status: crate::store::status::NONE,
+                raw: None,
+                reply_id: None,
+                reply_sender: None,
+                reply_kind: 0,
+                reply_text: None,
+                forwarded: false,
+            })?;
+            Ok(())
+        }).unwrap();
+
+        let (id, from_me, anchor_ts) = store.oldest_message(chat).unwrap().unwrap();
+        assert_eq!(id, "ANCHOR1");
+        assert!(!from_me);
+        // `oldest_msg_timestamp_ms` in WhatsApp's PDO proto expects Unix seconds
+        // despite the `_ms` suffix (never `ts * 1000`).
+        assert_eq!(anchor_ts, realistic_ts_secs);
+        assert!(anchor_ts < 10_000_000_000, "anchor must be Unix seconds, not milliseconds");
+
+        let mut req = wa::message::peer_data_operation_request_message::HistorySyncOnDemandRequest::default();
+        req.chat_jid = Some(chat.to_owned());
+        req.oldest_msg_id = Some(id);
+        req.oldest_msg_from_me = Some(from_me);
+        req.oldest_msg_timestamp_ms = Some(anchor_ts);
+        req.on_demand_msg_count = Some(OLDER_BATCH);
+        let encoded = req.encode_to_vec();
+        let mut slice = encoded.as_slice();
+        let decoded = wa::message::peer_data_operation_request_message::HistorySyncOnDemandRequest::decode(&mut slice).unwrap();
+        assert_eq!(decoded.oldest_msg_timestamp_ms, Some(realistic_ts_secs));
     }
 
     #[test]
@@ -2560,6 +2610,7 @@ impl Worker {
             media,
             video: Arc::new(crate::video::VideoShared::default()),
             uploading: HashSet::new(),
+            history: crate::history::HistoryCoordinator::default(),
             picture_queue: std::collections::VecDeque::new(),
             picture_pending: HashSet::new(),
             pictures_in_flight: 0,
@@ -2650,6 +2701,24 @@ impl Worker {
                 Input::HistoryReplayFinished => {
                     self.replaying_history = false;
                     self.report_sync();
+                }
+                Input::OlderSent { request_id, result } => {
+                    match result {
+                        Ok(()) => self.history.older_sent(&request_id),
+                        Err(e) => {
+                            log::warn!("fetch_message_history_with_id failed ({request_id}): {e}");
+                            if let Some(done) = self.history.older_failed(&request_id, Instant::now())
+                                && done.foreground
+                            {
+                                self.emit(Event::OlderHistoryFinished {
+                                    chat: done.chat,
+                                    added: done.added,
+                                    remote_state: done.remote_state as i64,
+                                    timed_out: done.timed_out,
+                                });
+                            }
+                        }
+                    }
                 }
                 Input::StatusPublished { id, message } => {
                     if let Err(e) = self.store_published_status(&id, &message) {
@@ -2819,6 +2888,8 @@ impl Worker {
                     self.replay_history();
                     self.send_due_scheduled();
                     self.fetch_business_names();
+                    self.expire_older_requests();
+                    self.pump_prefetch();
                 }
                 Input::PeerVideo { id, on, token, ended } => {
                     if let Some(call) = self.call.as_mut().filter(|c| c.id == id) {
@@ -3184,7 +3255,7 @@ impl Worker {
                 if record.kind == inbox::MESSAGE {
                     self.project_messages(&[inbox::decode_message(&record)?], Some(record.seq))?;
                 } else {
-                    self.project_history(&record.payload, Some((record.seq, record.applied)))?;
+                    self.project_history(&record.payload, Some((record.seq, record.applied)), record.session_id.as_deref())?;
                 }
             }
             if !self.inbox_wake.swap(true, Ordering::AcqRel) {
@@ -5726,7 +5797,11 @@ impl Worker {
             }
             E::HistorySync(lazy) => {
                 if !self.store.history_captured(lazy.compressed_bytes())? {
-                    self.project_history(lazy.compressed_bytes(), None)?;
+                    self.project_history(
+                        lazy.compressed_bytes(),
+                        None,
+                        lazy.peer_data_request_session_id().as_deref(),
+                    )?;
                 }
             }
             E::Messages(batch) => self.messages(batch)?,
@@ -6158,7 +6233,94 @@ impl Worker {
         Ok(())
     }
 
-    fn project_history(&mut self, compressed: &[u8], checkpoint: Option<(i64, i64)>) -> Result<()> {
+    fn fetch_older(&mut self, chat: &str, foreground: bool) -> Result<()> {
+        let Some(anchor) = self.store.oldest_message(chat)? else {
+            return Ok(());
+        };
+        self.request_history(chat, anchor, foreground, false)
+    }
+
+    fn reload_history(&mut self, chat: &str, id: String, from_me: bool, ts: i64) -> Result<()> {
+        self.request_history(chat, (id, from_me, ts), true, true)
+    }
+
+    fn request_history(
+        &mut self,
+        chat: &str,
+        anchor: (String, bool, i64),
+        foreground: bool,
+        gap_repair: bool,
+    ) -> Result<()> {
+        let Some(client) = self.client.clone().filter(|_| self.connected) else {
+            log::debug!("load older skipped: offline");
+            return Ok(());
+        };
+        if self.history.has_pending_for_chat(chat) {
+            return Ok(());
+        }
+        let (id, from_me, ts) = anchor;
+        let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+        let msg_id = client.generate_message_id();
+        let request_id = msg_id.to_string();
+        self.history.register_request(
+            request_id.clone(),
+            chat.to_owned(),
+            id.clone(),
+            ts,
+            from_me,
+            OLDER_BATCH,
+            foreground,
+            gap_repair,
+            Instant::now(),
+        );
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            // WhatsApp's `oldest_msg_timestamp_ms` field expects Unix seconds despite its name.
+            let res = client
+                .fetch_message_history_with_id(&jid, &id, from_me, ts, OLDER_BATCH, &msg_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(Input::OlderSent { request_id, result: res });
+        });
+        Ok(())
+    }
+
+    fn expire_older_requests(&mut self) {
+        let expired = self.history.expire_older_requests(Instant::now());
+        for done in expired {
+            if done.foreground {
+                self.emit(Event::OlderHistoryFinished {
+                    chat: done.chat,
+                    added: done.added,
+                    remote_state: done.remote_state as i64,
+                    timed_out: done.timed_out,
+                });
+            }
+        }
+    }
+
+    fn pump_prefetch(&mut self) {
+        if !self.connected || !self.offline_drained {
+            return;
+        }
+        let now = Instant::now();
+        if !self.history.can_prefetch_now(now) {
+            return;
+        }
+        let Ok(chats) = self.store.recent_prefetch_chats(self.history.prefetch.recent_chat_limit as i64) else {
+            return;
+        };
+        for (id, remote_state) in chats {
+            if !self.history.can_prefetch_chat(&id, remote_state, now) {
+                continue;
+            }
+            if self.fetch_older(&id, false).is_ok() {
+                break;
+            }
+        }
+    }
+
+    fn project_history(&mut self, compressed: &[u8], checkpoint: Option<(i64, i64)>, session_id: Option<&str>) -> Result<()> {
         let started = std::time::Instant::now();
         let mut stream = HistorySyncStream::new(compressed, MAX_HISTORY_DECOMPRESSED);
         while stream.next_conversation_bytes().map_err(|_| anyhow!("invalid history conversation"))?.is_some() {}
@@ -6186,6 +6348,8 @@ impl Worker {
         }
         let on_demand = matches!(rest.sync_type as i32, SYNC_PUSH_NAME | SYNC_NON_BLOCKING_DATA | SYNC_ON_DEMAND | SYNC_RECENT_ON_DEMAND);
         let mut touched = BTreeSet::new();
+        let mut added_messages = 0usize;
+        let mut remote_states = HashMap::new();
         let mut step = 0;
         if !rest.status_v3_messages.is_empty() {
             let mut status = wa::Conversation::default();
@@ -6198,16 +6362,33 @@ impl Worker {
                     history
                 })
                 .collect();
-            self.project_history_conversation(status, true, checkpoint, &mut step, &mut touched)?;
+            self.project_history_conversation(status, true, checkpoint, &mut step, &mut touched, &mut added_messages, &mut remote_states)?;
         }
         let mut stream = HistorySyncStream::new(compressed, MAX_HISTORY_DECOMPRESSED);
         while let Some(conversation) = stream.next_conversation().map_err(|_| anyhow!("invalid history conversation"))? {
-            self.project_history_conversation(conversation, on_demand, checkpoint, &mut step, &mut touched)?;
+            self.project_history_conversation(conversation, on_demand, checkpoint, &mut step, &mut touched, &mut added_messages, &mut remote_states)?;
         }
         if let Some((seq, _)) = checkpoint {
             self.store.batch(|b| b.finish_history(seq))?;
         }
-        log::info!("history chunk projected for {} chats in {:?}", touched.len(), started.elapsed());
+        log::info!("history chunk projected for {} chats in {:?} (+{added_messages} msgs)", touched.len(), started.elapsed());
+        let touched_vec: Vec<String> = touched.iter().cloned().collect();
+        if let Some(done) = self.history.answer_older(
+            session_id,
+            &touched_vec,
+            added_messages,
+            &remote_states,
+            on_demand,
+            Instant::now(),
+        ) && done.foreground
+        {
+            self.emit(Event::OlderHistoryFinished {
+                chat: done.chat,
+                added: done.added,
+                remote_state: done.remote_state as i64,
+                timed_out: done.timed_out,
+            });
+        }
         if let Some(progress) = rest.progress {
             self.emit(Event::SyncProgress(progress.min(99)));
         }
@@ -6227,9 +6408,11 @@ impl Worker {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_history_conversation(
         &mut self, mut conversation: wa::Conversation, on_demand: bool, checkpoint: Option<(i64, i64)>,
         step: &mut i64, touched: &mut BTreeSet<String>,
+        added_messages: &mut usize, remote_states: &mut HashMap<String, store::RemoteHistoryState>,
     ) -> Result<()> {
         let mut messages = std::mem::take(&mut conversation.messages).into_iter();
         conversation.messages.extend(messages.by_ref().take(256));
@@ -6237,7 +6420,14 @@ impl Worker {
         loop {
             *step += 1;
             if checkpoint.is_none_or(|(_, applied)| *step > applied) {
-                self.project_history_rows(&conversation, on_demand, checkpoint.map(|(seq, _)| (seq, *step)), touched)?;
+                self.project_history_rows(
+                    &conversation,
+                    on_demand,
+                    checkpoint.map(|(seq, _)| (seq, *step)),
+                    touched,
+                    added_messages,
+                    remote_states,
+                )?;
             }
             on_demand = true;
             conversation.messages.clear();
@@ -6247,7 +6437,8 @@ impl Worker {
     }
 
     fn project_history_rows(&mut self, conversation: &wa::Conversation, on_demand: bool,
-        checkpoint: Option<(i64, i64)>, touched: &mut BTreeSet<String>) -> Result<()> {
+        checkpoint: Option<(i64, i64)>, touched: &mut BTreeSet<String>,
+        added_messages: &mut usize, remote_states: &mut HashMap<String, store::RemoteHistoryState>) -> Result<()> {
         let me = self.me();
         // Resolve ids before entering the transaction (canonical() borrows self).
         struct Row {
@@ -6279,6 +6470,7 @@ impl Worker {
             synced_until: Option<i64>,
             archived: Option<bool>,
             unread: Option<i64>,
+            remote_state: store::RemoteHistoryState,
         }
         let mut chats = Vec::new();
         let mut rows = Vec::new();
@@ -6297,6 +6489,22 @@ impl Worker {
             let pinned = c.pinned.map(i64::from);
             let archived = c.archived;
             let unread = c.unread_count.map(i64::from);
+            let remote_state = match c.end_of_history_transfer_type {
+                Some(wa::conversation::EndOfHistoryTransferType::COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY) => {
+                    store::RemoteHistoryState::NoMore
+                }
+                Some(
+                    wa::conversation::EndOfHistoryTransferType::COMPLETE_BUT_MORE_MESSAGES_REMAIN_ON_PRIMARY
+                    | wa::conversation::EndOfHistoryTransferType::COMPLETE_ON_DEMAND_SYNC_BUT_MORE_MSG_REMAIN_ON_PRIMARY,
+                ) => store::RemoteHistoryState::MoreAvailable,
+                Some(wa::conversation::EndOfHistoryTransferType::COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS) => {
+                    store::RemoteHistoryState::NoAccess
+                }
+                None | Some(_) => store::RemoteHistoryState::Unknown,
+            };
+            if remote_state != store::RemoteHistoryState::Unknown {
+                remote_states.insert(chat.clone(), remote_state);
+            }
             chats.push(HistoryChat {
                 row: store::ChatRow {
                     id: chat.clone(),
@@ -6312,6 +6520,7 @@ impl Worker {
                 synced_until,
                 archived,
                 unread,
+                remote_state,
             });
             for hm in &c.messages {
                 let Some(info) = hm.message.as_option() else { continue };
@@ -6394,6 +6603,8 @@ impl Worker {
             }
             touched.insert(chat);
         }
+        let mut newly_inserted = 0usize;
+        let now = now_secs();
         self.store.batch(|b| {
             for hc in &chats {
                 if on_demand || hc.row.id == store::STATUS_CHAT {
@@ -6401,6 +6612,9 @@ impl Worker {
                     b.ensure_chat(&hc.row.id, hc.row.kind)?;
                 } else {
                     b.upsert_chat_from_history(&hc.row, hc.pinned, hc.synced_until, hc.archived, hc.unread)?;
+                }
+                if hc.remote_state != store::RemoteHistoryState::Unknown {
+                    b.set_chat_history_state(&hc.row.id, hc.remote_state, now)?;
                 }
             }
             if !on_demand {
@@ -6418,7 +6632,11 @@ impl Worker {
                 }
                 match &r.classified {
                     Classified::Show { kind, text } => {
-                        let mark_unplayed = r.unplayed && !b.message_exists(&r.chat, &r.id)?;
+                        let existed = b.message_exists(&r.chat, &r.id)?;
+                        if !existed {
+                            newly_inserted += 1;
+                        }
+                        let mark_unplayed = r.unplayed && !existed;
                         b.upsert_message(&r.context.apply(NewMessage {
                             chat: &r.chat,
                             id: &r.id,
@@ -6476,6 +6694,7 @@ impl Worker {
             if let Some((seq, step)) = checkpoint { b.advance_history(seq, step)?; }
             Ok(())
         })?;
+        *added_messages += newly_inserted;
         if let Some(at) = rows.iter().filter(|r| !r.expired).filter_map(|r| r.expires).min() {
             self.arm_expiry(at);
         }
@@ -7317,18 +7536,13 @@ impl Worker {
                 self.fetch_channel_page(chat, before);
             }
             Command::LoadOlder { chat } => {
-                let Some(client) = self.client.clone().filter(|_| self.connected) else {
-                    log::debug!("load older skipped: offline");
-                    return Ok(());
-                };
-                let Some((id, from_me, ts)) = self.store.oldest_message(&chat)? else { return Ok(()) };
-                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-                self.runtime.spawn(async move {
-                    // The phone answers with an on-demand HistorySync event.
-                    if let Err(e) = client.fetch_message_history(&jid, &id, from_me, history_anchor_ms(ts), OLDER_BATCH).await {
-                        log::warn!("fetch_message_history failed: {e}");
-                    }
-                });
+                self.fetch_older(&chat, true)?;
+            }
+            Command::ReloadHistory { chat, id, from_me, ts } => {
+                self.reload_history(&chat, id, from_me, ts)?;
+            }
+            Command::SetBackgroundHistorySync(enabled) => {
+                self.history.prefetch.enabled = enabled;
             }
             Command::SendMedia(media) => self.send_media(*media)?,
             Command::SendAlbum { chat, items, reply_to } => {

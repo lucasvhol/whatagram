@@ -58,6 +58,7 @@ constexpr uint32_t kEventSyncStatus = 28;
 constexpr uint32_t kEventProfileUpdated = 29;
 constexpr uint32_t kEventIdentityChanged = 30;
 constexpr uint32_t kEventBusinessProfile = 31;
+constexpr uint32_t kEventOlderHistoryFinished = 32;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -572,6 +573,14 @@ void Core::drain() {
 			break;
 		case kEventSyncStatus:
 			_syncStatus.fire({ Q(e.payload), e.flag, e.value != 0, Q(e.text) });
+			break;
+		case kEventOlderHistoryFinished:
+			_olderHistoryFinished.fire({
+				Q(e.chat),
+				Q(e.payload).toLongLong(),
+				static_cast<RemoteHistoryState>(e.value),
+				e.flag,
+			});
 			break;
 		case kEventError:
 			_errors.fire(Q(e.text));
@@ -1477,6 +1486,10 @@ rpl::producer<MediaFailed> Core::mediaFailed() const {
 
 rpl::producer<SyncStatus> Core::syncStatus() const {
 	return _syncStatus.events();
+}
+
+rpl::producer<OlderHistoryFinished> Core::olderHistoryFinished() const {
+	return _olderHistoryFinished.events();
 }
 
 rpl::producer<QString> Core::errors() const {
@@ -2445,6 +2458,25 @@ void Core::setComposing(const QString &chat, bool composing) {
 void Core::loadOlder(const QString &chat) {
 	const auto c = chat.toUtf8();
 	(*_private->core)->load_older(R(c));
+}
+
+void Core::reloadHistory(const QString &chat, const QString &id, bool fromMe, int64_t ts) {
+	const auto c = chat.toUtf8();
+	const auto m = id.toUtf8();
+	(*_private->core)->reload_history(R(c), R(m), fromMe, ts);
+}
+
+void Core::setBackgroundHistorySync(bool enabled) {
+	(*_private->core)->set_background_history_sync(enabled);
+}
+
+RemoteHistoryState Core::chatHistoryState(const QString &chat) const {
+	try {
+		const auto c = chat.toUtf8();
+		return static_cast<RemoteHistoryState>((*_private->core)->chat_history_state(R(c)));
+	} catch (...) {
+		return RemoteHistoryState::Unknown;
+	}
 }
 
 void Core::setActive(bool active) {

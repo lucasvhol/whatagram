@@ -633,6 +633,9 @@ mod ffi {
         fn mark_read(self: &Core, chat: &str);
         fn set_composing(self: &Core, chat: &str, composing: bool);
         fn load_older(self: &Core, chat: &str);
+        fn reload_history(self: &Core, chat: &str, id: &str, from_me: bool, ts: i64);
+        fn set_background_history_sync(self: &Core, enabled: bool);
+        fn chat_history_state(self: &Core, chat: &str) -> Result<i64>;
         fn forward(self: &Core, chat: &str, id: &str, to: Vec<String>);
         fn forward_album(self: &Core, chat: &str, ids: Vec<String>, to: Vec<String>);
         fn set_pinned(self: &Core, chat: &str, pinned: bool);
@@ -712,6 +715,7 @@ pub mod kind {
     pub const PROFILE_UPDATED: u32 = 29;
     pub const IDENTITY_CHANGED: u32 = 30;
     pub const BUSINESS_PROFILE: u32 = 31;
+    pub const OLDER_HISTORY_FINISHED: u32 = 32;
     pub const STRESS: u32 = 100;
 }
 
@@ -1060,6 +1064,14 @@ impl account::EventSink for Shared {
                 ev.flag = active;
                 ev.value = if ok { 1 } else { 0 };
                 ev.text = text;
+                ev
+            }
+            A::OlderHistoryFinished { chat, added, remote_state, timed_out } => {
+                let mut ev = event(kind::OLDER_HISTORY_FINISHED, account);
+                ev.chat = chat;
+                ev.value = remote_state;
+                ev.flag = timed_out;
+                ev.payload = added.to_string();
                 ev
             }
             A::Error(text) => {
@@ -2678,6 +2690,23 @@ impl Core {
 
     fn load_older(&self, chat: &str) {
         self.command(Command::LoadOlder { chat: chat.to_owned() });
+    }
+
+    fn reload_history(&self, chat: &str, id: &str, from_me: bool, ts: i64) {
+        self.command(Command::ReloadHistory {
+            chat: chat.to_owned(),
+            id: id.to_owned(),
+            from_me,
+            ts,
+        });
+    }
+
+    fn set_background_history_sync(&self, enabled: bool) {
+        self.command(Command::SetBackgroundHistorySync(enabled));
+    }
+
+    fn chat_history_state(&self, chat: &str) -> anyhow::Result<i64> {
+        self.with_reader(|r| r.chat_history_state(chat).map(|s| s as i64))
     }
 
     fn set_active(&self, active: bool) {

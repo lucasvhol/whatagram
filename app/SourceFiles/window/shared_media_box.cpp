@@ -192,6 +192,16 @@ SharedMediaBox::SharedMediaBox(
 			}
 			change.ids.isEmpty() ? refreshItems() : applyChanges(change.ids);
 		}, lifetime());
+		_core->olderHistoryFinished() | rpl::on_next([=](const Bridge::OlderHistoryFinished &done) {
+			if (done.chat != _chat) {
+				return;
+			}
+			_askedPhone = false;
+			if (done.added > 0 && hasDates()) {
+				_exhausted = false;
+				loadMore(false);
+			}
+		}, lifetime());
 	}
 	relayout();
 	show();
@@ -269,6 +279,7 @@ void SharedMediaBox::switchKind(SharedKind kind) {
 		_search->setText(QString());
 	}
 	_selectedIds.clear();
+	_askedPhone = false;
 	_requestedDownloads.clear();
 	_failedDownloads.clear();
 	_decodingPreviews.clear();
@@ -423,6 +434,14 @@ void SharedMediaBox::loadMore(bool newer) {
 	} else {
 		_exhausted = !page.hasMore;
 		_olderCursor = page.nextCursor;
+		if (_exhausted && !_askedPhone && _query.isEmpty() && hasDates()) {
+			const auto state = _core->chatHistoryState(_chat);
+			if (state != Bridge::RemoteHistoryState::NoMore
+				&& state != Bridge::RemoteHistoryState::NoAccess) {
+				_askedPhone = true;
+				_core->loadOlder(_chat);
+			}
+		}
 	}
 	auto rows = _core->sharedMediaItems(_chat, category, page.ids);
 	if (newer) {

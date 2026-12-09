@@ -1245,6 +1245,18 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			Window::FeedbackSeverity::Warning);
 		clearOlderPhoneRequest();
 	});
+	_core->olderHistoryFinished() | rpl::on_next([=](const Bridge::OlderHistoryFinished &done) {
+		if (done.chat != _chat || !_askedPhone) {
+			return;
+		}
+		clearOlderPhoneRequest();
+		if (done.added == 0 && done.remoteState == Bridge::RemoteHistoryState::NoAccess) {
+			Window::ShowFeedbackToast(
+				window(),
+				u"Older messages are on your phone, but this linked device does not have access to them."_q,
+				Window::FeedbackCategory::Sync);
+		}
+	}, lifetime());
 	_toMention->setClickedCallback([=] {
 		if (_unreadMentions.empty()) {
 			return;

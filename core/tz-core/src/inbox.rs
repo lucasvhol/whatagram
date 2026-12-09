@@ -37,6 +37,7 @@ pub(crate) struct Record {
     pub key: HistorySyncKey,
     pub payload: Vec<u8>,
     pub applied: i64,
+    pub session_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -153,14 +154,14 @@ impl Inbox {
                 if let Some(existing) = existing {
                     ensure!(existing.as_slice() == digest.as_slice(), "history notification changed for a pending key");
                 } else {
-                    insert(tx, NOTIFICATION, key, digest.as_slice(), payload)?;
+                    insert(tx, NOTIFICATION, key, digest.as_slice(), payload, None)?;
                 }
             }
             Ok(())
         })
     }
 
-    fn save_history(&self, key: &HistorySyncKey, compressed: &[u8], now: i64) -> Result<()> {
+    fn save_history(&self, key: &HistorySyncKey, compressed: &[u8], session_id: Option<&str>, now: i64) -> Result<()> {
         ensure!(compressed.len() <= MAX_HISTORY_COMPRESSED, "history chunk exceeds the archive limit");
         let digest = Sha256::digest(compressed);
         {
@@ -175,7 +176,7 @@ impl Inbox {
             if let Some(existing) = history_digest(tx, key)? {
                 ensure!(existing.as_slice() == digest.as_slice(), "history chunk changed for an existing key");
             } else {
-                insert(tx, HISTORY, key, digest.as_slice(), &safe)?;
+                insert(tx, HISTORY, key, digest.as_slice(), &safe, session_id)?;
             }
             tx.execute("DELETE FROM sync_inbox WHERE kind = 2 AND chat = ?1 AND sender = ?2 AND id = ?3",
                 params![key.chat, key.sender, key.id])?;
@@ -192,10 +193,10 @@ fn history_digest(conn: &Connection, key: &HistorySyncKey) -> Result<Option<Vec<
         params![key.chat, key.sender, key.id], |r| r.get(0)).optional()?)
 }
 
-fn insert(tx: &Transaction<'_>, kind: i64, key: &HistorySyncKey, digest: &[u8], payload: &[u8]) -> Result<()> {
-    tx.execute("INSERT INTO sync_inbox (kind, chat, sender, id, digest, payload, retry_after)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?1 = 2 THEN unixepoch() + 90 ELSE 0 END)",
-        params![kind, key.chat, key.sender, key.id, digest, payload])?;
+fn insert(tx: &Transaction<'_>, kind: i64, key: &HistorySyncKey, digest: &[u8], payload: &[u8], session_id: Option<&str>) -> Result<()> {
+    tx.execute("INSERT INTO sync_inbox (kind, chat, sender, id, digest, payload, session_id, retry_after)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CASE WHEN ?1 = 2 THEN unixepoch() + 90 ELSE 0 END)",
+        params![kind, key.chat, key.sender, key.id, digest, payload, session_id])?;
     Ok(())
 }
 
@@ -216,12 +217,13 @@ impl HistorySyncDurabilityHook for Inbox {
         let inbox = self.clone();
         let key = key.clone();
         let inline = metadata.inline_payload_len.is_some();
+        let session_id = metadata.peer_data_request_session_id.map(str::to_owned);
         let notification = notification.to_vec();
         tokio::task::spawn_blocking(move || {
             if inline {
                 let parsed = codec::history_sync_notification_decode(&notification)?;
                 let bytes = parsed.initial_hist_bootstrap_inline_payload.context("missing inline history")?;
-                inbox.save_history(&key, &bytes, crate::account::now_secs())
+                inbox.save_history(&key, &bytes, session_id.as_deref(), crate::account::now_secs())
             } else {
                 inbox.save_notification(&key, &notification)
             }
@@ -229,12 +231,13 @@ impl HistorySyncDurabilityHook for Inbox {
         Ok(())
     }
 
-    async fn on_compressed_chunk(&self, key: &HistorySyncKey, _metadata: &HistorySyncMetadata<'_>, compressed: &[u8]) -> HookResult {
+    async fn on_compressed_chunk(&self, key: &HistorySyncKey, metadata: &HistorySyncMetadata<'_>, compressed: &[u8]) -> HookResult {
         check_history_size(compressed)?;
         let inbox = self.clone();
         let key = key.clone();
+        let session_id = metadata.peer_data_request_session_id.map(str::to_owned);
         let compressed = compressed.to_vec();
-        tokio::task::spawn_blocking(move || inbox.save_history(&key, &compressed, crate::account::now_secs())).await??;
+        tokio::task::spawn_blocking(move || inbox.save_history(&key, &compressed, session_id.as_deref(), crate::account::now_secs())).await??;
         Ok(())
     }
 }
@@ -465,9 +468,10 @@ mod tests {
         let key = HistorySyncKey::new("1@s.whatsapp.net", "1@s.whatsapp.net", "chunk");
         inbox.save_notification(&key, b"synthetic remote reference")?;
         assert!(inbox.save_notification(&key, b"different reference").is_err());
-        assert!(inbox.save_history(&key, b"corrupt history", now).is_err());
-        inbox.save_history(&key, &bytes, now)?;
+        assert!(inbox.save_history(&key, b"corrupt history", None, now).is_err());
+        inbox.save_history(&key, &bytes, Some("req-1"), now)?;
         let row = store.inbox_next(false)?.unwrap();
+        assert_eq!(row.session_id.as_deref(), Some("req-1"));
         let mut stream = HistorySyncStream::new(&row.payload, MAX_HISTORY_DECOMPRESSED);
         let mut count = 0;
         while let Some(conversation) = stream.next_conversation()? {
@@ -488,7 +492,7 @@ mod tests {
         assert_eq!(store.inbox_next(false)?.unwrap().applied, 8);
         store.batch(|b| b.finish_history(row.seq))?;
         assert!(store.history_captured(&bytes)?);
-        inbox.save_history(&key, &bytes, now)?;
+        inbox.save_history(&key, &bytes, Some("req-1"), now)?;
         assert!(!store.inbox_pending()?);
         Ok(())
     }
