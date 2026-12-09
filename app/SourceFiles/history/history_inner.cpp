@@ -3,6 +3,7 @@
 #include "ui/fade.h"
 #include "window/link_preview.h"
 #include "window/settings_box.h"
+#include "window/theme.h"
 #include <QtWidgets/QToolTip>
 
 #include <QtGui/QCursor>
@@ -48,42 +49,55 @@ ForwardHeader ForwardHeaderOf(const Bridge::Message &m) {
 	return { u"Forwarded"_q };
 }
 
-constexpr auto kForwardArrow = 14;
-
+// The arrow(s) and the gap to the label: what measuring and painting
+// both use.
 int ForwardIconWidth(const ForwardHeader &h) {
-	return kForwardArrow + (h.many ? 6 : 0) + 5;
+	return st::msgForwardedIcon
+		+ (h.many ? st::msgForwardedManyShift : 0)
+		+ st::msgForwardedIconSkip;
 }
 
 int ForwardHeaderWidth(const ForwardHeader &h) {
 	return ForwardIconWidth(h)
 		+ st::msgForwardedFont->width(h.lead)
-		+ (h.name.isEmpty() ? 0 : st::msgNameFont->width(h.name));
+		+ (h.name.isEmpty() ? 0 : st::msgForwardedNameFont->width(h.name));
 }
 
-// A curved forward arrow, as WhatsApp's, in a kForwardArrow box.
+// The line's height, with its gap to what is under it.
+int ForwardHeaderHeight() {
+	return st::msgForwardedFont->height + st::msgForwardedSkip;
+}
+
+// A curved forward arrow, outlined with rounded ends and joins, in an
+// msgForwardedIcon box. Drawn from a 13 unit grid:
+// M1.5 11 Q1.5 6 7 6 H12 M7.5 2 L12 6 L7.5 10.
 void PaintForwardArrow(QPainter &p, QPointF at, const QColor &color) {
 	auto hq = PainterHighQualityEnabler(p);
-	const auto u = kForwardArrow / 14.;
-	auto head = QPainterPath();
-	head.moveTo(at + QPointF(7.5 * u, 2. * u));
-	head.lineTo(at + QPointF(13.5 * u, 7. * u));
-	head.lineTo(at + QPointF(7.5 * u, 12. * u));
-	head.closeSubpath();
-	p.fillPath(head, color);
-	auto tail = QPainterPath();
-	tail.moveTo(at + QPointF(1.5 * u, 12.5 * u));
-	tail.quadTo(at + QPointF(1.5 * u, 7. * u), at + QPointF(8. * u, 7. * u));
-	p.strokePath(tail, QPen(color, 2.2 * u, Qt::SolidLine, Qt::RoundCap));
+	const auto u = st::msgForwardedIcon / 13.;
+	const auto point = [&](double x, double y) {
+		return at + QPointF(x * u, y * u);
+	};
+	auto path = QPainterPath();
+	path.moveTo(point(1.5, 11.));
+	path.quadTo(point(1.5, 6.), point(7., 6.));
+	path.lineTo(point(12., 6.));
+	path.moveTo(point(7.5, 2.));
+	path.lineTo(point(12., 6.));
+	path.lineTo(point(7.5, 10.));
+	p.strokePath(path, QPen(color, 1.5 * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 }
 
 void PaintForwardHeader(QPainter &p, int x, int y, int width, const ForwardHeader &h, const QColor &color) {
 	const auto font = st::msgForwardedFont;
-	const auto iconTop = y + (font->height - kForwardArrow) / 2.;
+	// The arrow's strokes span the middle of its box (2..11 of 13), so
+	// centering the box on the line centers the arrow on the label.
+	const auto iconTop = y + (font->height - st::msgForwardedIcon) / 2.;
 	if (h.many) {
+		// The arrow behind, fainter, so the two outlines stay apart.
 		auto faded = color;
-		faded.setAlphaF(color.alphaF() * 0.55);
+		faded.setAlphaF(color.alphaF() * 0.5);
 		PaintForwardArrow(p, QPointF(x, iconTop), faded);
-		PaintForwardArrow(p, QPointF(x + 6, iconTop), color);
+		PaintForwardArrow(p, QPointF(x + st::msgForwardedManyShift, iconTop), color);
 	} else {
 		PaintForwardArrow(p, QPointF(x, iconTop), color);
 	}
@@ -97,8 +111,9 @@ void PaintForwardHeader(QPainter &p, int x, int y, int width, const ForwardHeade
 		const auto used = font->width(h.lead);
 		left += used;
 		available -= used;
-		p.setFont(st::msgNameFont);
-		p.drawText(left, y + font->ascent, st::msgNameFont->elided(h.name, std::max(available, 0)));
+		const auto nameFont = st::msgForwardedNameFont;
+		p.setFont(nameFont);
+		p.drawText(left, y + font->ascent, nameFont->elided(h.name, std::max(available, 0)));
 	}
 }
 
@@ -1442,7 +1457,7 @@ void Inner::layoutItem(Item &item, int width) const {
 		y += st::msgNameFont->height;
 	}
 	if (item.message.forwarded) {
-		y += st::msgForwardedFont->height;
+		y += ForwardHeaderHeight();
 	}
 	if (hasQuote) {
 		item.quoteRect = QRect(padding.left(), y + st::msgReplySkip / 2, item.contentWidth, QuoteHeight());
@@ -2038,9 +2053,14 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		y += st::msgNameFont->height;
 	}
 	if (item.message.forwarded) {
-		const auto color = (out ? st::msgOutServiceFg : st::msgInServiceFg)->c;
+		// Its own muted color, following the bubble into its selected
+		// color (msgIn/OutBgSelected) when the message is highlighted.
+		const auto color = anim::color(
+			Window::Theme::ForwardedFg(out, false),
+			Window::Theme::ForwardedFg(out, true),
+			highlight);
 		PaintForwardHeader(p, x, y, item.contentWidth, ForwardHeaderOf(item.message), color);
-		y += st::msgForwardedFont->height;
+		y += ForwardHeaderHeight();
 	}
 	if (item.message.reply || item.albumQuote >= 0) {
 		if (hideMessage || masked(Window::PrivacyPart::Names)) {

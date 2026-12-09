@@ -7,6 +7,7 @@
 #include "ui/painter.h"
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_palette.h"
+#include "styles/palette.h"
 
 #include <QtCore/QFile>
 #include <set>
@@ -1232,6 +1233,20 @@ mediaviewPipPlaybackActive: #ffffffda;
 mediaviewPipPlaybackInactive: #ffffff26;
 )";
 
+// Resolved when a theme is applied, read for every forwarded message.
+ForwardedColors CurrentForwarded;
+
+void RefreshForwarded(Kind kind) {
+	CurrentForwarded = ForwardedColorsFor(kind);
+	if (!CurrentForwarded.in.isValid()) {
+		CurrentForwarded = DerivedForwardedColors(
+			st::msgInServiceFg->c,
+			st::msgOutServiceFg->c,
+			st::historyTextInFg->c,
+			st::historyTextOutFg->c);
+	}
+}
+
 bool Apply(Kind kind) {
 	if (kind == Kind::WhatsAppDark) {
 		auto file = QFile(u":/themes/night.tdesktop-theme-colors"_q);
@@ -1278,6 +1293,7 @@ bool Apply(Kind kind) {
 		style::main_palette::reset();
 	}
 	Theme = kind;
+	RefreshForwarded(kind);
 	return true;
 }
 
@@ -1305,6 +1321,70 @@ Kind Effective() {
 
 Kind Current() {
 	return Theme;
+}
+
+ForwardedColors ForwardedColorsFor(Kind kind) {
+	// WCAG AA (4.5:1) against each bubble and its selected color; checked
+	// by the theme tests.
+	const auto c = [](const char *in, const char *out, const char *inSelected, const char *outSelected) {
+		return ForwardedColors{
+			QColor(QLatin1String(in)),
+			QColor(QLatin1String(out)),
+			QColor(QLatin1String(inSelected)),
+			QColor(QLatin1String(outSelected)),
+		};
+	};
+	switch (kind) {
+	case Kind::Green: // Forest Night: muted sage
+		return c("#86b69a", "#a1b8af", "#8fbfa3", "#a9c2b8");
+	case Kind::WhatsAppDark: // Forest Dusk
+		return c("#7db3a4", "#b2cfc8", "#86bbac", "#accbc3");
+	case Kind::WhatsAppLight: // Forest Day: darker botanical green
+		return c("#527a65", "#4e7662", "#4c7360", "#3f6652");
+	case Kind::Night: // Ocean Night
+		return c("#7fa9cf", "#a9c6e0", "#eaf2fa", "#eaf2fa");
+	case Kind::Day: // Ocean Day
+		return c("#4a7397", "#4c7590", "#3b5f7e", "#3b5f79");
+	case Kind::OceanDusk:
+		return c("#8cb3d6", "#b0cde6", "#97bcdd", "#d6e6f4");
+	case Kind::Christmas: // softened champagne gold
+		return c("#c9b67d", "#e0bd92", "#d0be88", "#e6c59c");
+	case Kind::Valentine:
+		return c("#d7a3b6", "#f2ccda", "#deadbf", "#f2ccda");
+	case Kind::Halloween:
+		return c("#d9a66a", "#e8c49a", "#dfaf77", "#e8c49a");
+	case Kind::NewYear:
+		return c("#c9b67d", "#dccfa6", "#d0be88", "#dccfa6");
+	}
+	return {};
+}
+
+ForwardedColors DerivedForwardedColors(
+		QColor inService,
+		QColor outService,
+		QColor inText,
+		QColor outText) {
+	// A third of the way from the accent to the text: the accent's hue,
+	// with less of its saturation.
+	const auto mix = [](const QColor &a, const QColor &b) {
+		const auto t = 1. / 3.;
+		return QColor::fromRgbF(
+			float(a.redF() + (b.redF() - a.redF()) * t),
+			float(a.greenF() + (b.greenF() - a.greenF()) * t),
+			float(a.blueF() + (b.blueF() - a.blueF()) * t));
+	};
+	const auto in = mix(inService, inText);
+	const auto out = mix(outService, outText);
+	return { in, out, in, out };
+}
+
+const QColor &ForwardedFg(bool out, bool selected) {
+	if (!CurrentForwarded.in.isValid()) {
+		RefreshForwarded(Theme);
+	}
+	return out
+		? (selected ? CurrentForwarded.outSelected : CurrentForwarded.out)
+		: (selected ? CurrentForwarded.inSelected : CurrentForwarded.in);
 }
 
 bool IsFestive(Kind kind) {

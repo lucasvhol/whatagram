@@ -28,6 +28,7 @@ class ThemeTests final : public QObject {
 private Q_SLOTS:
 	void roundTripsAllThemesAndEmitsPaletteChanged();
 	void enforcesWcagContrastAcrossAllThemes();
+	void forwardedHeaderColorsAreReadableAndMuted();
 	void enforcesSemanticDialogServiceAndComposerContrast();
 	void resolvesModernAliasesAfterOverlay();
 	void verifiesForestWdsAlignmentAndAlphaContracts();
@@ -87,6 +88,82 @@ void ThemeTests::enforcesWcagContrastAcrossAllThemes() {
 			: 2.5;
 		QVERIFY2(Theme::ContrastRatio(st::activeButtonFg->c, st::activeButtonBg->c) >= btnMin, qPrintable(QString::number(int(kind))));
 	}
+}
+
+void ThemeTests::forwardedHeaderColorsAreReadableAndMuted() {
+	const auto opaque = [](QColor fg, QColor bg) {
+		const auto a = fg.alphaF();
+		return QColor::fromRgbF(
+			fg.redF() * a + bg.redF() * (1.0 - a),
+			fg.greenF() * a + bg.greenF() * (1.0 - a),
+			fg.blueF() * a + bg.blueF() * (1.0 - a));
+	};
+	const auto kinds = {
+		Theme::Kind::Day,
+		Theme::Kind::Night,
+		Theme::Kind::Green,
+		Theme::Kind::WhatsAppDark,
+		Theme::Kind::WhatsAppLight,
+		Theme::Kind::OceanDusk,
+		Theme::Kind::Christmas,
+		Theme::Kind::Valentine,
+		Theme::Kind::Halloween,
+		Theme::Kind::NewYear,
+	};
+	for (const auto modern : { false, true }) {
+		gModernLook = modern;
+		for (const auto kind : kinds) {
+			Theme::SetCurrent(kind);
+			const auto tag = QString("kind=%1 modern=%2").arg(int(kind)).arg(modern ? 1 : 0);
+			// Every theme has its own, and the current one is applied.
+			const auto table = Theme::ForwardedColorsFor(kind);
+			QVERIFY2(table.in.isValid() && table.outSelected.isValid(), qPrintable(tag));
+			QCOMPARE(Theme::ForwardedFg(false, false), table.in);
+			QCOMPARE(Theme::ForwardedFg(true, true), table.outSelected);
+			const auto check = [&](bool out, bool selected, QColor bg) {
+				const auto bubble = opaque(bg, st::windowBg->c);
+				const auto fg = Theme::ForwardedFg(out, selected);
+				const auto ratio = Theme::ContrastRatio(opaque(fg, bubble), bubble);
+				QVERIFY2(ratio >= 4.5, qPrintable(QString("%1 out=%2 selected=%3 ratio=%4")
+					.arg(tag).arg(out).arg(selected).arg(ratio)));
+			};
+			check(false, false, st::msgInBg->c);
+			check(true, false, st::msgOutBg->c);
+			check(false, true, st::msgInBgSelected->c);
+			check(true, true, st::msgOutBgSelected->c);
+			// Metadata, not an accent: its own color, never brighter in
+			// saturation than the service (accent) color it replaces.
+			QVERIFY2(Theme::ForwardedFg(false, false) != st::msgInServiceFg->c, qPrintable(tag));
+			QVERIFY2(
+				Theme::ForwardedFg(false, false).hsvSaturationF()
+					<= st::msgInServiceFg->c.hsvSaturationF() + 0.01,
+				qPrintable(tag));
+		}
+	}
+	gModernLook = false;
+
+	// The approved references.
+	QCOMPARE(Theme::ForwardedColorsFor(Theme::Kind::Green).in, QColor(u"#86b69a"_q));
+	QCOMPARE(Theme::ForwardedColorsFor(Theme::Kind::Green).out, QColor(u"#a1b8af"_q));
+	QCOMPARE(Theme::ForwardedColorsFor(Theme::Kind::WhatsAppLight).in, QColor(u"#527a65"_q));
+	QCOMPARE(Theme::ForwardedColorsFor(Theme::Kind::Christmas).in, QColor(u"#c9b67d"_q));
+	QCOMPARE(Theme::ForwardedColorsFor(Theme::Kind::Christmas).out, QColor(u"#e0bd92"_q));
+
+	// Switching themes switches the color at once.
+	Theme::SetCurrent(Theme::Kind::Green);
+	QCOMPARE(Theme::ForwardedFg(false, false), QColor(u"#86b69a"_q));
+	Theme::SetCurrent(Theme::Kind::Christmas);
+	QCOMPARE(Theme::ForwardedFg(false, false), QColor(u"#c9b67d"_q));
+
+	// A palette without forwarding colors: the accent, muted toward the text.
+	const auto derived = Theme::DerivedForwardedColors(
+		QColor(u"#21c063"_q),
+		QColor(u"#a1b8af"_q),
+		QColor(u"#fafafa"_q),
+		QColor(u"#fafafa"_q));
+	QVERIFY(derived.in.isValid() && derived.out.isValid());
+	QVERIFY(derived.in.hsvSaturationF() < QColor(u"#21c063"_q).hsvSaturationF());
+	QCOMPARE(derived.inSelected, derived.in);
 }
 
 void ThemeTests::enforcesSemanticDialogServiceAndComposerContrast() {

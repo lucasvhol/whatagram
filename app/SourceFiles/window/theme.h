@@ -32,6 +32,26 @@ enum class Kind {
 };
 
 [[nodiscard]] Kind Current();
+
+// The "Forwarded" line's color in a bubble: each theme's accent, muted
+// (msgIn/OutForwardedFg and their Selected states, kept here because the
+// palette's tokens come from lib_ui).
+struct ForwardedColors {
+	QColor in;
+	QColor out;
+	QColor inSelected; // over msgInBgSelected
+	QColor outSelected; // over msgOutBgSelected
+};
+[[nodiscard]] ForwardedColors ForwardedColorsFor(Kind kind);
+// Derived from the palette's service colors, for a palette with no
+// forwarding colors of its own: muted toward the message text.
+[[nodiscard]] ForwardedColors DerivedForwardedColors(
+	QColor inService,
+	QColor outService,
+	QColor inText,
+	QColor outText);
+// The current theme's, resolved once when the palette changes.
+[[nodiscard]] const QColor &ForwardedFg(bool out, bool selected);
 // Applies and remembers the choice; repaints every window.
 void SetCurrent(Kind kind);
 

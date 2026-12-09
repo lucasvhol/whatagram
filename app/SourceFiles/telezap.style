@@ -211,7 +211,13 @@ msgServicePadding: margins(12px, 3px, 12px, 4px);
 msgServiceMargin: margins(10px, 10px, 10px, 2px);
 // Forwarded label, reply quote and reactions inside a bubble (tdesktop
 // history_view_reply.cpp / history_view_reactions.cpp metrics).
-msgForwardedFont: font(13px);
+// The "Forwarded" line: secondary metadata, smaller than the message.
+msgForwardedFont: font(12px);
+msgForwardedNameFont: font(12px semibold); // "Forwarded from <channel>"
+msgForwardedIcon: 13px; // the outlined arrow's box
+msgForwardedIconSkip: 4px; // arrow to label
+msgForwardedManyShift: 5px; // the second arrow of "Forwarded many times"
+msgForwardedSkip: 2px; // the line to what's under it
 msgReplyPadding: margins(10px, 3px, 8px, 4px);
 msgReplyBarWidth: 3px;
 msgReplyRadius: 5px;
