@@ -30,7 +30,7 @@
 #include <QtWidgets/QFileDialog>
 #include <QtCore/QDateTime>
 #include "base/unique_qptr.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -390,7 +390,7 @@ private:
 			}
 			auto name = isSelf ? u"You"_q : _core->chatTitle(jid);
 			if (name.isEmpty()) {
-				name = Ui::Telezap::FallbackTitle(jid);
+				name = Ui::Whatagram::FallbackTitle(jid);
 			}
 			seen.emplace(key, int(_members.size()));
 			_members.push_back({ jid, name, role, isSelf });
@@ -434,7 +434,7 @@ private:
 	}
 
 	[[nodiscard]] QString title() const {
-		return _info.title.isEmpty() ? Ui::Telezap::FallbackTitle(_chat) : _info.title;
+		return _info.title.isEmpty() ? Ui::Whatagram::FallbackTitle(_chat) : _info.title;
 	}
 
 	[[nodiscard]] QString status() const {
@@ -460,8 +460,10 @@ private:
 
 		// Info rows: phone and bio, or the group description.
 		auto rows = std::vector<std::pair<QString, QString>>();
-		if (!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) {
-			rows.push_back({ Ui::Telezap::FallbackTitle(_chat), u"Mobile"_q });
+		if (!_group
+			&& _chat.endsWith(u"@s.whatsapp.net"_q)
+			&& _chat != u"0@s.whatsapp.net"_q) { // The official account has no number.
+			rows.push_back({ Ui::Whatagram::FallbackTitle(_chat), u"Mobile"_q });
 		}
 		if (_group) {
 			// GRP-01: the community this group is linked to.
@@ -599,7 +601,7 @@ private:
 
 	void paintCover(QPainter &p) {
 		const auto size = st::infoCoverPhotoSize;
-		Ui::Telezap::PaintInitialsUserpic(
+		Ui::Whatagram::PaintInitialsUserpic(
 			p,
 			st::infoCoverPhotoLeft,
 			st::infoCoverPhotoTop,
@@ -709,7 +711,7 @@ private:
 		if (row.kind == Action::Ephemeral || row.kind == Action::Mute) {
 			// The current setting on the right, as tdesktop's value rows.
 			const auto value = (row.kind == Action::Ephemeral)
-				? Ui::Telezap::TtlText(_info.ephemeral)
+				? Ui::Whatagram::TtlText(_info.ephemeral)
 				: !_info.muted
 				? u"On"_q
 				: (_info.mutedUntil < 0)
@@ -761,7 +763,7 @@ private:
 			}
 			_ripple.paint(p, key, 0, y, width());
 			const auto size = st::infoMemberPhotoSize;
-			Ui::Telezap::PaintInitialsUserpic(p, st::infoMemberPhotoLeft, y + (h - size) / 2, size, m.jid, m.name);
+			Ui::Whatagram::PaintInitialsUserpic(p, st::infoMemberPhotoLeft, y + (h - size) / 2, size, m.jid, m.name);
 			auto right = width() - st::infoRowRight;
 			if (m.role > 0 || m.isSelf) {
 				const auto role = m.isSelf
@@ -972,7 +974,7 @@ private:
 		case Action::Ephemeral: {
 			_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 			for (const auto secs : { 0, 86400, 7 * 86400, 90 * 86400 }) {
-				const auto text = Ui::Telezap::TtlText(secs)
+				const auto text = Ui::Whatagram::TtlText(secs)
 					+ ((secs == _info.ephemeral) ? u"  \u2713"_q : QString());
 				_menu->addAction(text, [=] { _core->setEphemeral(_chat, secs); });
 			}
@@ -1008,8 +1010,8 @@ private:
 	int _height = 0;
 	int _over = -1;
 	int _pressed = -1;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	rpl::event_stream<QString> _openChat;
 	rpl::event_stream<QString> _viewProfile;
@@ -1029,9 +1031,9 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 	setGeometry(parent->rect());
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	// Telegram Desktop's layers only fade; the panel does not move.
-	if (!anim::Disabled() && !Ui::Telezap::TelegramAnimationProfile()) {
+	if (!anim::Disabled() && !Ui::Whatagram::TelegramAnimationProfile()) {
 		_slide.start([=] {
 			positionPanel();
 		}, 0., 1., 180, anim::easeOutCubic);
@@ -1062,7 +1064,7 @@ void InfoBox::popChat() {
 
 QPixmap InfoBox::capturePanel() {
 	// Telegram Desktop slides Info sections like Settings pages.
-	if (!Ui::Telezap::TelegramAnimationProfile() || anim::Disabled() || !isVisible()) {
+	if (!Ui::Whatagram::TelegramAnimationProfile() || anim::Disabled() || !isVisible()) {
 		return {};
 	}
 	return SettingsBox::CapturePage(this, panelRect());
@@ -1178,7 +1180,7 @@ void InfoColumn::animateSlide(bool closing) {
 		}
 	};
 	// Telegram profile: tdesktop's third column appears and goes at once.
-	if (anim::Disabled() || Ui::Telezap::TelegramAnimationProfile()) {
+	if (anim::Disabled() || Ui::Whatagram::TelegramAnimationProfile()) {
 		_slide.stop();
 	} else {
 		_slide.start(updatePosition, from, closing ? 0. : 1., closing ? 180 : 220,
@@ -1236,7 +1238,7 @@ void InfoBox::debugAction(const QString &name) {
 }
 
 QRect InfoBox::panelRect() const {
-	const auto telegram = Ui::Telezap::TelegramAnimationProfile();
+	const auto telegram = Ui::Whatagram::TelegramAnimationProfile();
 	const auto w = std::min(st::infoWidth, width() - 2 * st::forwardMargin);
 	const auto content = _content ? _content->height() : 0;
 	const auto margin = telegram ? TelegramLayerTop(height()) : st::forwardMargin;
@@ -1247,7 +1249,7 @@ QRect InfoBox::panelRect() const {
 		// Info::LayerWidget: a fixed top, growing down.
 		return QRect((width() - w) / 2, margin, w, h);
 	}
-	const auto progress = Ui::Telezap::TelegramAnimationProfile()
+	const auto progress = Ui::Whatagram::TelegramAnimationProfile()
 		? 1.
 		: _slide.value(_closing ? 0. : 1.);
 	return QRect((width() - w) / 2, (height() - h) / 2 + qRound(16 * (1. - progress)), w, h);
@@ -1272,7 +1274,7 @@ void InfoBox::positionPanel() {
 void InfoBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	// tdesktop: "User Info" / "Group Info" in the layer's title.
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
@@ -1305,10 +1307,10 @@ void InfoBox::close() {
 	if (std::exchange(_closing, true)) {
 		return;
 	}
-	if (!anim::Disabled() && !Ui::Telezap::TelegramAnimationProfile()) {
+	if (!anim::Disabled() && !Ui::Whatagram::TelegramAnimationProfile()) {
 		_slide.start([=] { positionPanel(); }, _slide.value(1.), 0., 140, anim::easeInCubic);
 	}
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 } // namespace Window

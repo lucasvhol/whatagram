@@ -5,7 +5,7 @@
 
 #include <QtCore/QRegularExpression>
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 namespace {
 
 struct Span {
@@ -427,4 +427,4 @@ QString WhatsAppPlain(const QString &raw) {
 	return result;
 }
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

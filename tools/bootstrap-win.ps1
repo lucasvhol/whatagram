@@ -1,4 +1,4 @@
-# Telezap Windows bootstrap: fetches Qt and vcpkg into a tools folder (nothing
+# Whatagram Windows bootstrap: fetches Qt and vcpkg into a tools folder (nothing
 # system-wide), installs native deps, and configures the CMake build.
 # SPDX-License-Identifier: GPL-3.0-or-later
 #

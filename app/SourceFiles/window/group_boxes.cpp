@@ -11,7 +11,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -116,7 +116,7 @@ void LayerPanel::resizeEvent(QResizeEvent *e) {
 void LayerPanel::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(
@@ -139,7 +139,7 @@ void LayerPanel::keyPressEvent(QKeyEvent *e) {
 }
 
 void LayerPanel::close() {
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 // ---- InputBox
@@ -163,7 +163,7 @@ InputBox::InputBox(
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	_field->setFocus();
 	_field->selectAll();
 }
@@ -214,7 +214,7 @@ ChannelBox::ChannelBox(
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	_name->setFocus();
 	_name->selectAll();
 }
@@ -292,7 +292,7 @@ EditGroupBox::EditGroupBox(
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	// The description grows with its text (once laid out and shown).
 	_descriptionField->setMinHeight(st::groupDescriptionField.heightMin);
 	_descriptionField->setMaxHeight(st::groupDescriptionField.heightMax);
@@ -410,7 +410,7 @@ InviteLinkBox::InviteLinkBox(
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 

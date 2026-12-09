@@ -9,15 +9,15 @@
 
 #include <functional>
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 
 // Formatting ranges in the original draft, with markers left in place.
 [[nodiscard]] EntitiesInText WhatsAppDraftSpans(const QString &raw);
 
 // Mentions link here; the chat view opens the chat instead of a browser.
-inline constexpr auto kMentionScheme = QLatin1String("telezap-chat://");
+inline constexpr auto kMentionScheme = QLatin1String("whatagram-chat://");
 // Phone numbers in text link here (WhatsApp: tap a number to chat).
-inline constexpr auto kPhoneScheme = QLatin1String("telezap-phone://");
+inline constexpr auto kPhoneScheme = QLatin1String("whatagram-phone://");
 
 // Maps the digits after '@' to a display name (empty: leave as typed)
 // and the JID to open.
@@ -40,4 +40,4 @@ using MentionResolver = std::function<MentionTarget(const QString &digits)>;
 [[nodiscard]] QString WhatsAppFromTags(const TextWithTags &text);
 [[nodiscard]] TextWithTags TagsFromWhatsApp(const QString &raw);
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

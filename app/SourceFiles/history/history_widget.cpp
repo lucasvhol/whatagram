@@ -46,7 +46,7 @@
 #include "ui/widgets/menu/menu_item_base.h"
 #include "ui/qt_object_factory.h"
 #include "ui/toast/toast.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -239,7 +239,7 @@ private:
 [[nodiscard]] QString FormatReceiptTime(int64_t ts) {
 	const auto date = QDateTime::fromSecsSinceEpoch(ts);
 	const auto today = QDate::currentDate();
-	const auto time = Ui::Telezap::MessageTime(ts);
+	const auto time = Ui::Whatagram::MessageTime(ts);
 	if (date.date() == today) {
 		return time;
 	} else if (date.date() == today.addDays(-1)) {
@@ -333,7 +333,7 @@ private:
 				p.setPen(Qt::NoPen);
 				p.setBrush(selected ? _st.itemBgOver : _st.itemBg);
 				p.drawEllipse(x - 1, y - 1, kAvSize + 2, kAvSize + 2);
-				Ui::Telezap::PaintInitialsUserpic(p, x, y, kAvSize, _avatars[i].jid, _avatars[i].name);
+				Ui::Whatagram::PaintInitialsUserpic(p, x, y, kAvSize, _avatars[i].jid, _avatars[i].name);
 			}
 			right = startX - 8;
 		}
@@ -399,7 +399,7 @@ private:
 		p.fillRect(rect(), selected ? _st.itemBgOver : _st.itemBg);
 		paintRipple(p, 0, 0);
 		constexpr auto kSize = 28;
-		Ui::Telezap::PaintInitialsUserpic(p, 12, (height() - kSize) / 2, kSize, _row.jid, _row.name);
+		Ui::Whatagram::PaintInitialsUserpic(p, 12, (height() - kSize) / 2, kSize, _row.jid, _row.name);
 		const auto left = 12 + kSize + 10;
 		const auto avail = std::max(width() - left - 14, 0);
 		const auto top = (height() - st::semiboldFont->height - st::normalFont->height) / 2;
@@ -469,7 +469,7 @@ private:
 		const auto selected = isSelected();
 		p.fillRect(rect(), selected ? _st.itemBgOver : _st.itemBg);
 		paintRipple(p, 0, 0);
-		Ui::Telezap::PaintInitialsUserpic(p, kLeft, (height() - kSize) / 2, kSize, _jid, _name);
+		Ui::Whatagram::PaintInitialsUserpic(p, kLeft, (height() - kSize) / 2, kSize, _jid, _name);
 		const auto shown = EmojiShown();
 		const auto emojiX = width() - kRight - shown;
 		if (_emoji) {
@@ -510,7 +510,7 @@ public:
 			const auto text = this->document()->toPlainText();
 			if (_enabled && text != _raw) {
 				_raw = text;
-				_spans = Ui::Telezap::WhatsAppDraftSpans(_raw);
+				_spans = Ui::Whatagram::WhatsAppDraftSpans(_raw);
 				rehighlight();
 			}
 		});
@@ -521,7 +521,7 @@ public:
 			_enabled = enabled;
 			if (enabled) {
 				_raw = document()->toPlainText();
-				_spans = Ui::Telezap::WhatsAppDraftSpans(_raw);
+				_spans = Ui::Whatagram::WhatsAppDraftSpans(_raw);
 			}
 			rehighlight();
 		}
@@ -1114,7 +1114,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 				p.fillRect(0, top, _mentionList->width(), h, st::windowBgOver);
 			}
 			const auto size = st::mentionPhotoSize;
-			Ui::Telezap::PaintInitialsUserpic(p, 12, top + (h - size) / 2, size, jid, name);
+			Ui::Whatagram::PaintInitialsUserpic(p, 12, top + (h - size) / 2, size, jid, name);
 			const auto left = 12 + size + 10;
 			p.setFont(st::semiboldFont);
 			p.setPen(st::windowBoldFg);
@@ -1263,7 +1263,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			_groupMembers.clear();
 			for (const auto &[jid, role] : info.members) {
 				auto name = _core->chatTitle(jid);
-				_groupMembers.push_back({ jid, name.isEmpty() ? Ui::Telezap::FallbackTitle(jid) : name });
+				_groupMembers.push_back({ jid, name.isEmpty() ? Ui::Whatagram::FallbackTitle(jid) : name });
 			}
 		}
 		if (_group && info.chat == _chat && !info.members.empty()) {
@@ -1347,7 +1347,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 }
 
 void Widget::debugType(const QString &text) {
-	_field->setTextWithTags(Ui::Telezap::TagsFromWhatsApp(text));
+	_field->setTextWithTags(Ui::Whatagram::TagsFromWhatsApp(text));
 	auto cursor = _field->textCursor();
 	cursor.movePosition(QTextCursor::End);
 	_field->setTextCursor(cursor);
@@ -1429,11 +1429,11 @@ void Widget::copySelected() {
 			? u"You"_q
 			: !message.senderName.isEmpty()
 			? message.senderName
-			: _group ? Ui::Telezap::FallbackTitle(message.sender) : _title;
+			: _group ? Ui::Whatagram::FallbackTitle(message.sender) : _title;
 		const auto label = Bridge::KindLabel(message.kind);
 		const auto text = message.text.isEmpty() ? label : message.text;
 		lines.push_back(u"[%1, %2] %3: %4"_q
-			.arg(Ui::Telezap::MessageTime(message.ts))
+			.arg(Ui::Whatagram::MessageTime(message.ts))
 			.arg(QLocale().toString(when.date(), QLocale::ShortFormat))
 			.arg(name)
 			.arg(text));
@@ -1704,7 +1704,7 @@ void Widget::paintPinnedBar(QPainter &p) {
 	p.setPen(st::windowActiveTextFg);
 	p.drawText(left, padding.top() + st::semiboldFont->ascent, st::semiboldFont->elided(title, available));
 	const auto label = Bridge::KindLabel(pin.kind);
-	auto text = Ui::Telezap::WhatsAppPlain(pin.text).simplified();
+	auto text = Ui::Whatagram::WhatsAppPlain(pin.text).simplified();
 	if (!label.isEmpty()) {
 		text = text.isEmpty() ? label : (label + u", "_q + text);
 	}
@@ -1759,7 +1759,7 @@ void Widget::updateToDown() {
 		st::historyToDownPosition.x(),
 		shown ? (downTop - _toMention->height() + st::historyToDownPaddingTop - st::historyMentionsSkip) : downTop);
 	const auto mentionShown = !_unreadMentions.empty();
-	const auto telegram = Ui::Telezap::TelegramAnimationProfile();
+	const auto telegram = Ui::Whatagram::TelegramAnimationProfile();
 	if (_toMentionShown != mentionShown) {
 		_toMentionShown = mentionShown;
 		const auto button = static_cast<ToDownButton*>(_toMention.data());
@@ -1901,7 +1901,7 @@ void Widget::mouseMoveEvent(QMouseEvent *e) {
 	if (_headerOver != over) {
 		_headerOver = over;
 		const auto from = _headerHoverAnimation.value(over ? 0. : 1.);
-		const auto duration = Ui::Telezap::TelegramAnimationProfile() ? 1 : 120;
+		const auto duration = Ui::Whatagram::TelegramAnimationProfile() ? 1 : 120;
 		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, over ? 1. : 0., duration, anim::easeOutCirc);
 	}
 }
@@ -1910,7 +1910,7 @@ void Widget::leaveEventHook(QEvent *e) {
 	if (_headerOver) {
 		_headerOver = false;
 		const auto from = _headerHoverAnimation.value(1.);
-		const auto duration = Ui::Telezap::TelegramAnimationProfile() ? 1 : 120;
+		const auto duration = Ui::Whatagram::TelegramAnimationProfile() ? 1 : 120;
 		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, 0., duration, anim::easeOutCirc);
 	}
 }
@@ -2026,10 +2026,10 @@ void Widget::setupInner() {
 			const auto jid = digits + server;
 			const auto name = _core->chatTitle(jid);
 			if (!name.isEmpty()) {
-				return Ui::Telezap::MentionTarget{ name, jid };
+				return Ui::Whatagram::MentionTarget{ name, jid };
 			}
 		}
-		return Ui::Telezap::MentionTarget();
+		return Ui::Whatagram::MentionTarget();
 	});
 	_inner->setMediaLoader([=](const QString &id) {
 		return _core->mediaBytes(_chat, id);
@@ -2069,15 +2069,15 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 	const auto age = QDateTime::currentSecsSinceEpoch() - message.ts;
 	// Right click on a link: open or copy it first (tdesktop).
 	if (const auto link = std::exchange(_menuLink, QString()); !link.isEmpty()) {
-		if (link.startsWith(Ui::Telezap::kPhoneScheme)) {
-			const auto digits = link.mid(Ui::Telezap::kPhoneScheme.size());
+		if (link.startsWith(Ui::Whatagram::kPhoneScheme)) {
+			const auto digits = link.mid(Ui::Whatagram::kPhoneScheme.size());
 			_menu->addAction(u"Message +"_q + digits, [=] {
 				_phoneRequests.fire_copy(digits);
 			}, &st::menuIconChats);
 			_menu->addAction(u"Copy Phone Number"_q, [=] {
 				QGuiApplication::clipboard()->setText(u"+"_q + digits);
 			}, &st::menuIconCopy);
-		} else if (!link.startsWith(Ui::Telezap::kMentionScheme)) {
+		} else if (!link.startsWith(Ui::Whatagram::kMentionScheme)) {
 			_menu->addAction(u"Open Link"_q, [=] {
 				UrlClickHandler::Open(link);
 			}, &st::menuIconLink);
@@ -2105,7 +2105,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			if (r.read > 0 || r.played > 0) {
 				auto name = _core->chatTitle(r.participant);
 				if (name.isEmpty()) {
-					name = Ui::Telezap::FallbackTitle(r.participant);
+					name = Ui::Whatagram::FallbackTitle(r.participant);
 				}
 				viewers.push_back({ r.participant, name, r.read, r.played, r.delivered });
 				latestRead = std::max({ latestRead, r.read, r.played });
@@ -2224,7 +2224,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 					? u"You"_q
 					: [&] {
 						const auto title = _core->chatTitle(reactor.sender);
-						return title.isEmpty() ? Ui::Telezap::FallbackTitle(reactor.sender) : title;
+						return title.isEmpty() ? Ui::Whatagram::FallbackTitle(reactor.sender) : title;
 					}();
 				// Our own reactions come with our device jid; the photo is
 				// stored under the account's jid.
@@ -2417,8 +2417,8 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}, &st::menuIconDelete);
 	}
 	_menu->popup(globalPosition);
-	// Tests: a picture of the menu (TELEZAP_MENU_SHOT=file).
-	if (const auto shot = qEnvironmentVariable("TELEZAP_MENU_SHOT"); !shot.isEmpty()) {
+	// Tests: a picture of the menu (WHATAGRAM_MENU_SHOT=file).
+	if (const auto shot = qEnvironmentVariable("WHATAGRAM_MENU_SHOT"); !shot.isEmpty()) {
 		QTimer::singleShot(600, this, [=] {
 			if (_menu) {
 				_menu->grab().save(shot);
@@ -2467,7 +2467,7 @@ void Widget::saveMedia(const QString &chat, const QString &id, const Bridge::Med
 	if (path.isEmpty()) {
 		return;
 	}
-	if (!Ui::Telezap::CopyDeviceToFile(*source, path)) {
+	if (!Ui::Whatagram::CopyDeviceToFile(*source, path)) {
 		Window::ShowFeedbackToast(window(), u"Could not save the file."_q, Window::FeedbackCategory::Storage, Window::FeedbackSeverity::Warning);
 		return;
 	}
@@ -2534,7 +2534,7 @@ void Widget::saveAlbum(const QString &chat, const std::vector<QString> &ids) {
 			for (auto copy = 1; QFileInfo::exists(dir.filePath(name)); ++copy) {
 				name = u"%1 (%2)%3"_q.arg(base).arg(copy).arg(ext);
 			}
-			if (Ui::Telezap::CopyDeviceToFile(*stream, dir.filePath(name))) {
+			if (Ui::Whatagram::CopyDeviceToFile(*stream, dir.filePath(name))) {
 				++transfer->saved;
 			}
 		}
@@ -2727,7 +2727,7 @@ void Widget::syncPreviewBar(bool animate) {
 	if (_previewBarShown != shown) {
 		const auto from = previewBarHeight();
 		_previewBarShown = shown;
-		if (animate && isVisible() && !Ui::Telezap::TelegramAnimationProfile()) {
+		if (animate && isVisible() && !Ui::Whatagram::TelegramAnimationProfile()) {
 			_previewBarAnimation.start([=] {
 				updateControlsGeometry();
 				update();
@@ -2858,7 +2858,7 @@ void Widget::setBar(bool edit, const QString &id, const QString &title, const QS
 		const auto from = replyBarHeight();
 		_replyBarShown = shown;
 		// Telegram profile: tdesktop shows the reply bar at once.
-		if (isVisible() && !Ui::Telezap::TelegramAnimationProfile()) {
+		if (isVisible() && !Ui::Whatagram::TelegramAnimationProfile()) {
 			_replyBarAnimation.start([=] {
 				updateControlsGeometry();
 				update();
@@ -2930,7 +2930,7 @@ void Widget::startReply(const Bridge::Message &message) {
 		? u"You"_q
 		: !message.senderName.isEmpty()
 		? message.senderName
-		: Ui::Telezap::FallbackTitle(message.sender);
+		: Ui::Whatagram::FallbackTitle(message.sender);
 	const auto label = Bridge::KindLabel(message.kind);
 	const auto text = message.text.isEmpty() ? label : message.text;
 	if (!_editing.isEmpty()) {
@@ -2949,7 +2949,7 @@ void Widget::startEdit(const Bridge::Message &message) {
 	_previewController.onStartEdit();
 	syncPreviewBar(true);
 	setBar(true, message.id, u"Edit message"_q, message.text);
-	_field->setTextWithTags(Ui::Telezap::TagsFromWhatsApp(message.text));
+	_field->setTextWithTags(Ui::Whatagram::TagsFromWhatsApp(message.text));
 	_field->setFocus();
 	auto cursor = _field->textCursor();
 	cursor.movePosition(QTextCursor::End);
@@ -3378,7 +3378,7 @@ void Widget::openMedia(const QString &id) {
 		toggleVoice(id);
 		return;
 	case Bridge::Kind::Document:
-		if (Ui::Telezap::IsAudioMedia(*message->media)) {
+		if (Ui::Whatagram::IsAudioMedia(*message->media)) {
 			toggleVoice(id);
 			return;
 		}
@@ -3452,10 +3452,10 @@ void Widget::playVoice(const Bridge::Message &message, double startAt, const QSt
 	if (targetChat.isEmpty()) {
 		return;
 	}
-	auto meta = Ui::Telezap::AudioMetadata();
+	auto meta = Ui::Whatagram::AudioMetadata();
 	if (message.media->kind != Bridge::Kind::Voice) {
 		if (auto probe = _core->openMediaStream(targetChat, message.id)) {
-			meta = Ui::Telezap::ReadAudioMetadata(*probe, message.media->mime);
+			meta = Ui::Whatagram::ReadAudioMetadata(*probe, message.media->mime);
 		}
 	}
 	auto stream = _core->openMediaStream(targetChat, message.id);
@@ -3483,7 +3483,7 @@ void Widget::playVoice(const Bridge::Message &message, double startAt, const QSt
 		? u"You"_q
 		: !message.senderName.isEmpty()
 		? message.senderName
-		: _group ? Ui::Telezap::FallbackTitle(message.sender) : _title;
+		: _group ? Ui::Whatagram::FallbackTitle(message.sender) : _title;
 	if (_inner && targetChat == _chat && !meta.empty()) {
 		_inner->setAudioMeta(message.id, meta);
 	}
@@ -3530,7 +3530,7 @@ void Widget::playNextAfter(const Media::Track &track) {
 			&& !message.fromMe
 			&& !message.played
 			&& (message.media->kind == Bridge::Kind::Voice);
-		const auto isAudioMsg = Ui::Telezap::IsAudioMedia(*message.media)
+		const auto isAudioMsg = Ui::Whatagram::IsAudioMedia(*message.media)
 			&& (message.media->kind != Bridge::Kind::Voice);
 		const auto matchesAudio = (track.kind == Bridge::Kind::Audio) && isAudioMsg;
 		if (matchesVoice || matchesAudio) {
@@ -3574,7 +3574,7 @@ void Widget::playAdjacentAudio(int delta) {
 		if (!message.media || message.id == track->id) {
 			continue;
 		}
-		const auto isAudio = Ui::Telezap::IsAudioMedia(*message.media);
+		const auto isAudio = Ui::Whatagram::IsAudioMedia(*message.media);
 		if (!isAudio) {
 			continue;
 		}
@@ -3854,7 +3854,7 @@ void Widget::saveDraft() {
 	}
 	_core->setDraft(
 		_chat,
-		Ui::Telezap::WhatsAppFromTags(_field->getTextWithTags()),
+		Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()),
 		_replyTo,
 		_previewController.draftSuppressedToSave(_chat));
 }
@@ -3869,7 +3869,7 @@ void Widget::loadDraft() {
 		}
 	}
 	if (!draft.text.isEmpty()) {
-		_field->setTextWithTags(Ui::Telezap::TagsFromWhatsApp(draft.text));
+		_field->setTextWithTags(Ui::Whatagram::TagsFromWhatsApp(draft.text));
 		auto cursor = _field->textCursor();
 		cursor.movePosition(QTextCursor::End);
 		_field->setTextCursor(cursor);
@@ -4364,7 +4364,7 @@ void Widget::typing(const Bridge::Typing &update) {
 	if (update.active) {
 		if (_group) {
 			const auto name = _core->chatTitle(update.sender);
-			_typingText = (name.isEmpty() ? Ui::Telezap::FallbackTitle(update.sender) : name)
+			_typingText = (name.isEmpty() ? Ui::Whatagram::FallbackTitle(update.sender) : name)
 				+ u" is typing"_q;
 		} else {
 			_typingText = u"typing"_q;
@@ -4465,7 +4465,7 @@ void Widget::showSendMenu() {
 	if (_chat.isEmpty() || _recording || _recorded || !_editing.isEmpty()) {
 		return;
 	}
-	const auto text = Ui::Telezap::WhatsAppFromTags(_field->getTextWithTags()).trimmed();
+	const auto text = Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()).trimmed();
 	_sendMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	if (!text.isEmpty()) {
 		_sendMenu->addAction(u"Schedule message"_q, [=] {
@@ -4540,7 +4540,7 @@ void Widget::send(int64_t scheduleAt) {
 		}
 		return;
 	}
-	const auto text = Ui::Telezap::WhatsAppFromTags(_field->getTextWithTags()).trimmed();
+	const auto text = Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()).trimmed();
 	if (text.isEmpty() || _chat.isEmpty()) {
 		return;
 	}
@@ -4679,14 +4679,14 @@ void Widget::paintEvent(QPaintEvent *e) {
 	p.fillRect(0, 0, width(), st::historyTopBarHeight, header);
 	p.fillRect(0, st::historyTopBarHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
 	const auto photo = st::historyTopBarPhotoSize;
-	Ui::Telezap::PaintInitialsUserpic(
+	Ui::Whatagram::PaintInitialsUserpic(
 		p,
 		padding.left(),
 		(st::historyTopBarHeight - photo) / 2,
 		photo,
 		_chat,
 		_title);
-	Ui::Telezap::PaintTtlBadge(
+	Ui::Whatagram::PaintTtlBadge(
 		p,
 		QRect(padding.left(), (st::historyTopBarHeight - photo) / 2, photo, photo),
 		_ephemeral);

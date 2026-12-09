@@ -35,7 +35,7 @@
 #include <crl/crl_async.h>
 #include <crl/crl_on_main.h>
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 
 QRectF CoverSourceRect(QSize source, QSize target) {
 	const auto scale = std::max(target.width() / double(source.width()), target.height() / double(source.height()));
@@ -109,7 +109,7 @@ QUrl MediaHintUrl(const QString &mime, const QString &fileName) {
 		const auto suffix = QMimeDatabase().mimeTypeForName(base).preferredSuffix();
 		ext = suffix.isEmpty() ? u"bin"_q : suffix;
 	}
-	return QUrl(u"telezap:media."_q + ext);
+	return QUrl(u"whatagram:media."_q + ext);
 }
 
 bool CopyDeviceToFile(QIODevice &source, const QString &path) {
@@ -847,6 +847,9 @@ void PaintInitialsUserpic(
 }
 
 QString FallbackTitle(const QString &jid) {
+	if (jid == u"0@s.whatsapp.net"_q) {
+		return u"WhatsApp"_q; // The official account, not a phone number.
+	}
 	const auto user = jid.section('@', 0, 0);
 	return (jid.endsWith(u"@s.whatsapp.net"_q) && !user.isEmpty())
 		? ('+' + user)
@@ -1237,4 +1240,4 @@ void MessageLayoutCards::selectCard(int index) {
 	update();
 }
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

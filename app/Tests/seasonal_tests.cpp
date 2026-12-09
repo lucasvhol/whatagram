@@ -9,6 +9,7 @@
 #include "window/tray.h"
 #include "core/application.h"
 #include "ui/effects/seasonal_effect.h"
+#include "ui/effects/festive_icons.h"
 #include "ui/effects/animations.h"
 #include "ui/main_queue_processor.h"
 #include "ui/style/style_core.h"
@@ -17,6 +18,11 @@
 #include "styles/style_widgets.h"
 
 #include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QRandomGenerator>
+#include <algorithm>
+#include <cmath>
+#include <map>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
@@ -89,6 +95,15 @@ private Q_SLOTS:
 	void celebrationsAreRateLimited();
 	void iconFallsBackToStandard();
 	void menuExtras();
+	void festiveIconPackPolicy();
+	void festiveIconPackCalendar();
+	void festiveIconPackFollowsThemeAndPrefsAtRuntime();
+	void festiveIconManifestUsesStableIds();
+	void festiveIconAssetsAreBundled();
+	void festiveIconMissingResourceFallsBack();
+	void festiveIconRendersInEveryThemeAndScale();
+	void festiveIconPaintIsCached();
+	void festivePreviewShowsIcons();
 
 	// Effects.
 	void globalAnimationSwitchStopsParticles();
@@ -99,7 +114,8 @@ private Q_SLOTS:
 	void repeatedOpenCloseKeepsOneLayer();
 	void everyThemeRenders();
 	void highDpiSprites();
-	void unreadBadgeSurvivesSeasonalBase();
+	void trayBadgeSitsApartInTheBottomRight();
+	void trayIconStyleSettingIsForgotten();
 	void frameCost();
 
 private:
@@ -332,44 +348,6 @@ void SeasonalTests::menuExtras() {
 	snow.hide();
 	QVERIFY(!snow.hasSnow());
 
-	// Snow rests on the icon's own top, in light and dark menus: it adds
-	// pixels at and above the shape's top, and leaves most of it visible.
-	for (const auto kind : { Theme::Kind::WhatsAppLight, Theme::Kind::WhatsAppDark }) {
-		Theme::SetCurrent(kind);
-		const auto &icon = st::menuToggleIcon;
-		const auto canvas = QSize(icon.width() + 16, icon.height() + 16);
-		const auto render = [&](bool snow) {
-			auto image = QImage(canvas, QImage::Format_ARGB32_Premultiplied);
-			image.fill(st::windowBg->c);
-			auto p = QPainter(&image);
-			icon.paint(p, 8, 8, canvas.width());
-			if (snow) {
-				Ui::PaintSnowCap(p, icon, 8, 8);
-			}
-			p.end();
-			return image;
-		};
-		const auto plain = render(false);
-		const auto capped = render(true);
-		auto changed = 0;
-		auto topmost = canvas.height();
-		auto iconTop = canvas.height();
-		for (auto y = 0; y != canvas.height(); ++y) {
-			for (auto x = 0; x != canvas.width(); ++x) {
-				if (plain.pixel(x, y) != st::windowBg->c.rgb()) {
-					iconTop = std::min(iconTop, y);
-				}
-				if (capped.pixel(x, y) != plain.pixel(x, y)) {
-					++changed;
-					topmost = std::min(topmost, y);
-				}
-			}
-		}
-		QVERIFY(changed > 4);
-		QVERIFY(topmost < iconTop); // on top of the shape, not inside it
-		QVERIFY(changed < canvas.width() * canvas.height() / 3);
-	}
-	Theme::SetCurrent(Theme::Kind::WhatsAppDark);
 }
 
 void SeasonalTests::globalAnimationSwitchStopsParticles() {
@@ -557,39 +535,68 @@ void SeasonalTests::highDpiSprites() {
 	style::SetDevicePixelRatio(1);
 }
 
-void SeasonalTests::unreadBadgeSurvivesSeasonalBase() {
+void SeasonalTests::trayBadgeSitsApartInTheBottomRight() {
+	// The app's identity icon follows the season and carries no badge.
 	SetSeasonalPrefs(SeasonalPrefs{ .mode = SeasonalMode::Custom, .custom = Season::Christmas, .icons = true });
 	RefreshAppIconSource();
-	const auto icon = AppIcon(7);
-	const auto pixmap = icon.pixmap(32, 32);
-	QVERIFY(!pixmap.isNull());
-	// Telegram's tray look (tray.cpp Paint): a dot below the plane's wing,
-	// bottom left, red; gray when every unread chat is muted.
-	const auto image = pixmap.toImage();
-	const auto size = image.width();
-	const auto d = std::max(size * 0.27, 4.);
-	const auto center = QPoint(
-		int(size * 0.1 + d / 2),
-		int(size - size * 0.06 - d / 2));
-	const auto pixel = image.pixelColor(center);
-	QVERIFY2(pixel.red() > 200 && pixel.green() < 110 && pixel.alpha() > 240,
-		qPrintable(pixel.name(QColor::HexArgb)));
-	// The (seasonal) base icon is still drawn, up and to the right.
-	auto opaque = 0;
-	for (auto y = 0; y < size / 2; ++y) {
-		for (auto x = size / 2; x < size; ++x) {
-			opaque += (image.pixelColor(x, y).alpha() > 0) ? 1 : 0;
+	QVERIFY(!AppIcon().availableSizes().isEmpty());
+	QVERIFY(!TrayIcon(7).availableSizes().isEmpty());
+
+	for (const auto size : { 16, 20, 24, 32, 48 }) {
+		const auto tag = QString::number(size);
+		const auto plain = TrayIconImage(size, 0);
+		const auto unread = TrayIconImage(size, 7);
+		const auto muted = TrayIconImage(size, 7, true);
+		QCOMPARE(plain.size(), QSize(size, size));
+		const auto center = QPointF(size * kTrayBadgeCenter, size * kTrayBadgeCenter);
+		const auto radius = size * kTrayBadgeDiameter / 2.;
+		const auto distance = [&](int x, int y) {
+			return std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y());
+		};
+		const auto at = QPoint(int(center.x()), int(center.y()));
+
+		// Red for unread, gray when it's all muted, nothing without.
+		const auto red = unread.pixelColor(at);
+		QVERIFY2(red.red() > 200 && red.green() < 110 && red.alpha() > 240,
+			qPrintable(tag + u" "_q + red.name(QColor::HexArgb)));
+		const auto gray = muted.pixelColor(at);
+		QVERIFY2(std::abs(gray.red() - gray.green()) < 20 && gray.alpha() > 240,
+			qPrintable(tag + u" "_q + gray.name(QColor::HexArgb)));
+		QVERIFY2(plain.pixelColor(at).alpha() < 40, qPrintable(tag));
+
+		auto plane = 0;
+		for (auto y = 0; y != size; ++y) {
+			for (auto x = 0; x != size; ++x) {
+				const auto d = distance(x, y);
+				// Away from the dot the plane is untouched: not shrunk,
+				// moved or cut into.
+				if (d > radius + 1.) {
+					QVERIFY2(unread.pixel(x, y) == plain.pixel(x, y),
+						qPrintable(u"%1 at %2,%3"_q.arg(tag).arg(x).arg(y)));
+				}
+				// A transparent gap around the dot: the plane keeps clear.
+				if (d <= radius + size * 0.04) {
+					QVERIFY2(qAlpha(plain.pixel(x, y)) < 64,
+						qPrintable(u"%1 plane at %2,%3"_q.arg(tag).arg(x).arg(y)));
+				}
+				plane += (qAlpha(plain.pixel(x, y)) > 128) ? 1 : 0;
+			}
 		}
+		// The plane itself is there, filling most of the canvas.
+		QVERIFY2(plane > size * size / 4, qPrintable(tag));
 	}
-	QVERIFY(opaque > size * size / 16);
-	const auto muted = AppIcon(7, true).pixmap(32, 32).toImage();
-	const auto gray = muted.pixelColor(center);
-	QVERIFY2(std::abs(gray.red() - gray.green()) < 20 && gray.alpha() > 240,
-		qPrintable(gray.name(QColor::HexArgb)));
-	// No unread: no dot.
-	const auto plain = AppIcon(0).pixmap(32, 32).toImage();
-	const auto none = plain.pixelColor(center);
-	QVERIFY(!(none.red() > 200 && none.green() < 110 && none.alpha() > 240));
+}
+
+void SeasonalTests::trayIconStyleSettingIsForgotten() {
+	{
+		auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+		settings.setValue(u"tray/icon_style"_q, 3);
+	}
+	ForgetTrayIconStyle();
+	const auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	QVERIFY(!settings.contains(u"tray/icon_style"_q));
+	// And the tray's icon is the one icon there is.
+	QVERIFY(!TrayIconImage(16, 3).isNull());
 }
 
 void SeasonalTests::frameCost() {
@@ -661,6 +668,357 @@ int main(int argc, char **argv) {
 	const auto result = QTest::qExec(&tests, argc, argv);
 	style::StopManager();
 	return result;
+}
+
+namespace {
+
+const auto kAllThemes = {
+	Theme::Kind::WhatsAppLight, // Forest Day
+	Theme::Kind::WhatsAppDark, // Forest Dusk
+	Theme::Kind::Green, // Forest Night
+	Theme::Kind::Day, // Ocean Day
+	Theme::Kind::OceanDusk,
+	Theme::Kind::Night, // Ocean Night
+	Theme::Kind::Christmas,
+	Theme::Kind::NewYear,
+	Theme::Kind::Valentine,
+	Theme::Kind::Halloween,
+};
+
+// Every action id main_window.cpp gives the side menu, and the switch.
+const auto kMenuIds = {
+	u"profile"_q, u"accounts"_q, u"add_account"_q, u"locked"_q,
+	u"archived"_q, u"new_chat"_q, u"new_group"_q, u"new_channel"_q,
+	u"join"_q, u"status"_q, u"communities"_q, u"starred"_q,
+	u"settings"_q, u"shortcuts"_q, u"night"_q,
+};
+
+bool Bundled(const QString &path) {
+	return QFile::exists(path);
+}
+
+SeasonalPrefs Festive(SeasonalMode mode, Season custom = Season::Christmas) {
+	auto result = SeasonalPrefs();
+	result.mode = mode;
+	result.custom = custom;
+	result.festiveMenuIcons = true;
+	return result;
+}
+
+} // namespace
+
+void SeasonalTests::festiveIconPackPolicy() {
+	const auto plain = D(2027, 6, 1); // no season
+	const auto christmas = D(2026, 12, 15);
+
+	// 1. The option off: standard, whatever the date, mode or theme.
+	auto off = Festive(SeasonalMode::Automatic);
+	off.festiveMenuIcons = false;
+	QCOMPARE(ResolveMenuIconPack(off, christmas, Season::None), MenuIconPack::Standard);
+	QCOMPARE(ResolveMenuIconPack(off, plain, Season::Halloween), MenuIconPack::Standard);
+
+	// 2. Seasonal mode Disabled: standard, even with a festive theme.
+	const auto disabled = Festive(SeasonalMode::Disabled);
+	QCOMPARE(ResolveMenuIconPack(disabled, christmas, Season::None), MenuIconPack::Standard);
+	for (const auto season : AllSeasons()) {
+		QCOMPARE(ResolveMenuIconPack(disabled, plain, season), MenuIconPack::Standard);
+	}
+
+	// 3. A festive theme brings its pack, any day, over the calendar's.
+	const auto automatic = Festive(SeasonalMode::Automatic);
+	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::Christmas), MenuIconPack::Winter);
+	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::NewYear), MenuIconPack::Winter);
+	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::Valentine), MenuIconPack::Valentine);
+	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::Halloween), MenuIconPack::Halloween);
+	QCOMPARE(ResolveMenuIconPack(automatic, christmas, Season::Halloween), MenuIconPack::Halloween);
+
+	// 4. Otherwise the experience of the day (Automatic or Custom).
+	QCOMPARE(ResolveMenuIconPack(automatic, christmas, Season::None), MenuIconPack::Winter);
+	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::None), MenuIconPack::Standard);
+	const auto expected = std::map<Season, MenuIconPack>{
+		{ Season::Christmas, MenuIconPack::Winter },
+		{ Season::NewYear, MenuIconPack::Winter },
+		{ Season::Valentine, MenuIconPack::Valentine },
+		{ Season::Halloween, MenuIconPack::Halloween },
+		{ Season::Birthday, MenuIconPack::Standard }, // 5. no birthday pack
+	};
+	for (const auto &[season, pack] : expected) {
+		QCOMPARE(MenuIconPackForSeason(season), pack);
+		QCOMPARE(ResolveMenuIconPack(Festive(SeasonalMode::Custom, season), plain, Season::None), pack);
+	}
+	QCOMPARE(MenuIconPackForSeason(Season::None), MenuIconPack::Standard);
+
+	// Independent of the other seasonal options.
+	auto quiet = Festive(SeasonalMode::Automatic);
+	quiet.animations = false;
+	quiet.seasonalThemes = false;
+	quiet.icons = false;
+	quiet.menuSnow = false;
+	quiet.chatEffects = quiet.chatListEffects = false;
+	QCOMPARE(ResolveMenuIconPack(quiet, christmas, Season::None), MenuIconPack::Winter);
+	quiet.menuSnow = quiet.chatEffects = quiet.chatListEffects = true;
+	QCOMPARE(ResolveMenuIconPack(quiet, christmas, Season::None), MenuIconPack::Winter);
+
+	// Birthday on a Christmas day: the birthday wins the day, and has no
+	// pack, so the icons are standard (unless a festive theme is in use).
+	auto birthday = Festive(SeasonalMode::Automatic);
+	birthday.birthday = D(2000, 12, 15);
+	QCOMPARE(ResolveMenuIconPack(birthday, christmas, Season::None), MenuIconPack::Standard);
+	QCOMPARE(ResolveMenuIconPack(birthday, christmas, Season::Christmas), MenuIconPack::Winter);
+}
+
+void SeasonalTests::festiveIconPackCalendar() {
+	// Whatagram's own calendar, not Telegram Android's.
+	const auto prefs = Festive(SeasonalMode::Automatic);
+	const auto at = [&](int y, int m, int d) {
+		return ResolveMenuIconPack(prefs, D(y, m, d), Season::None);
+	};
+	QCOMPARE(at(2026, 11, 30), MenuIconPack::Standard);
+	QCOMPARE(at(2026, 12, 1), MenuIconPack::Winter);
+	QCOMPARE(at(2026, 12, 30), MenuIconPack::Winter); // Christmas
+	QCOMPARE(at(2026, 12, 31), MenuIconPack::Winter); // New Year
+	QCOMPARE(at(2027, 1, 1), MenuIconPack::Winter);
+	QCOMPARE(at(2027, 1, 2), MenuIconPack::Standard);
+	QCOMPARE(at(2027, 2, 13), MenuIconPack::Standard);
+	QCOMPARE(at(2027, 2, 14), MenuIconPack::Valentine);
+	QCOMPARE(at(2027, 2, 15), MenuIconPack::Standard);
+	QCOMPARE(at(2027, 10, 30), MenuIconPack::Standard);
+	QCOMPARE(at(2027, 10, 31), MenuIconPack::Halloween);
+	QCOMPARE(at(2027, 11, 1), MenuIconPack::Standard);
+	QCOMPARE(at(2028, 12, 1), MenuIconPack::Winter); // leap year
+}
+
+void SeasonalTests::festiveIconPackFollowsThemeAndPrefsAtRuntime() {
+	// Custom mode pins the season so the real date doesn't matter.
+	SetSeasonalPrefs(Festive(SeasonalMode::Custom, Season::Halloween));
+	auto changes = 0;
+	auto life = rpl::lifetime();
+	SeasonalChanges() | rpl::on_next([&] { ++changes; }, life);
+
+	// Every regular theme takes the season's pack; colors are the theme's.
+	for (const auto kind : { Theme::Kind::WhatsAppLight, Theme::Kind::WhatsAppDark, Theme::Kind::Green, Theme::Kind::Day, Theme::Kind::OceanDusk, Theme::Kind::Night }) {
+		Theme::SetCurrent(kind);
+		QCOMPARE(Theme::FestiveSeason(kind), Season::None);
+		QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Halloween);
+	}
+	// A festive theme picked by hand brings its own, outside its season.
+	auto prefs = CurrentSeasonalPrefs();
+	prefs.seasonalThemes = false;
+	SetSeasonalPrefs(prefs);
+	Theme::SetCurrent(Theme::Kind::Valentine);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Valentine);
+	Theme::SetCurrent(Theme::Kind::NewYear);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Winter);
+	Theme::SetCurrent(Theme::Kind::Christmas);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Winter);
+	Theme::SetCurrent(Theme::Kind::Halloween);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Halloween);
+
+	// Preference changes apply at once, and notify the open menu.
+	const auto before = changes;
+	prefs = CurrentSeasonalPrefs();
+	prefs.festiveMenuIcons = false;
+	SetSeasonalPrefs(prefs);
+	QVERIFY(changes > before);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Standard);
+	prefs.festiveMenuIcons = true;
+	prefs.mode = SeasonalMode::Disabled;
+	SetSeasonalPrefs(prefs);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Standard);
+	// Animations off keep the static icons.
+	prefs.mode = SeasonalMode::Custom;
+	prefs.animations = false;
+	SetSeasonalPrefs(prefs);
+	anim::SetDisabled(true);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Halloween);
+	anim::SetDisabled(false);
+
+	// Persisted (read back from the settings file, as after a restart).
+	QVERIFY(CurrentSeasonalPrefs().festiveMenuIcons);
+	Theme::SetCurrent(Theme::Kind::WhatsAppDark);
+}
+
+void SeasonalTests::festiveIconManifestUsesStableIds() {
+	// By id, so reordering, hiding or renaming rows changes nothing.
+	auto ids = std::vector<QString>(kMenuIds.begin(), kMenuIds.end());
+	for (const auto pack : AllFestiveMenuIconPacks()) {
+		auto first = std::map<QString, QString>();
+		for (const auto &id : ids) {
+			first[id] = FestiveMenuIconResource(pack, id, Bundled);
+		}
+		std::shuffle(ids.begin(), ids.end(), *QRandomGenerator::global());
+		ids.erase(ids.begin() + 3); // a hidden entry
+		for (const auto &id : ids) {
+			QCOMPARE(FestiveMenuIconResource(pack, id, Bundled), first[id]);
+		}
+		ids.assign(kMenuIds.begin(), kMenuIds.end());
+
+		// Upstream artwork where Telegram Android has the action.
+		const auto key = MenuIconPackKey(pack);
+		const auto root = QString::fromLatin1(kFestiveMenuIconRoot) + key + u'/';
+		QCOMPARE(first[u"profile"_q], root + u"contacts"_q);
+		QCOMPARE(first[u"accounts"_q], root + u"contacts"_q);
+		QCOMPARE(first[u"new_group"_q], root + u"groups"_q);
+		QCOMPARE(first[u"communities"_q], root + u"groups"_q);
+		QCOMPARE(first[u"starred"_q], root + u"saved"_q);
+		QCOMPARE(first[u"settings"_q], root + u"settings"_q);
+		// Whatagram's variants for the rest.
+		for (const auto &id : { u"new_chat"_q, u"new_channel"_q, u"join"_q, u"status"_q, u"shortcuts"_q, u"night"_q }) {
+			QCOMPARE(first[id], root + id);
+		}
+		QCOMPARE(first[u"archived"_q], root + u"archive"_q);
+		// Kept standard on purpose.
+		QVERIFY(first[u"locked"_q].isEmpty());
+		QVERIFY(first[u"add_account"_q].isEmpty());
+		// Text is never an id.
+		QVERIFY(FestiveMenuIconResource(pack, u"Settings"_q, Bundled).isEmpty());
+		QVERIFY(FestiveMenuIconResource(pack, u"My Profile"_q, Bundled).isEmpty());
+	}
+	for (const auto &id : kMenuIds) {
+		QVERIFY(FestiveMenuIconName(MenuIconPack::Standard, id).isEmpty());
+	}
+	QVERIFY(MenuIconPackKey(MenuIconPack::Standard).isEmpty());
+}
+
+void SeasonalTests::festiveIconAssetsAreBundled() {
+	// Every manifest entry has its three scales, square, white, with a
+	// real antialiased alpha mask (not a hard 1-bit edge).
+	for (const auto pack : AllFestiveMenuIconPacks()) {
+		for (const auto &id : kMenuIds) {
+			const auto name = FestiveMenuIconName(pack, id);
+			if (name.isEmpty()) {
+				continue;
+			}
+			const auto base = QString::fromLatin1(kFestiveMenuIconRoot) + MenuIconPackKey(pack) + u'/' + name;
+			for (const auto &[suffix, size] : std::vector<std::pair<QString, int>>{
+					{ u".png"_q, 24 }, { u"@2x.png"_q, 48 }, { u"@3x.png"_q, 72 } }) {
+				const auto image = QImage(base + suffix).convertToFormat(QImage::Format_ARGB32);
+				QVERIFY2(!image.isNull(), qPrintable(base + suffix));
+				QCOMPARE(image.size(), QSize(size, size));
+				auto partial = 0, solid = 0;
+				for (auto y = 0; y != size; ++y) {
+					for (auto x = 0; x != size; ++x) {
+						const auto a = qAlpha(image.pixel(x, y));
+						partial += (a > 0 && a < 255) ? 1 : 0;
+						solid += (a == 255) ? 1 : 0;
+					}
+				}
+				QVERIFY2(partial > 0 && solid > 0, qPrintable(base + suffix));
+			}
+		}
+	}
+}
+
+void SeasonalTests::festiveIconMissingResourceFallsBack() {
+	const auto none = [](const QString&) { return false; };
+	QVERIFY(FestiveMenuIconResource(MenuIconPack::Winter, u"settings"_q, none).isEmpty());
+	QVERIFY(FestiveMenuIconResource(MenuIconPack::Winter, u"settings"_q, nullptr).isEmpty());
+	// A bad path paints nothing and says so; the menu then paints the
+	// standard icon.
+	auto image = QImage(48, 48, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::transparent);
+	auto p = QPainter(&image);
+	QVERIFY(!Ui::PaintFestiveIcon(p, u":/menu_icons/seasonal/none/missing"_q, QRect(0, 0, 24, 24), Qt::black));
+	QVERIFY(!Ui::PaintFestiveIcon(p, QString(), QRect(0, 0, 24, 24), Qt::black));
+	p.end();
+	QCOMPARE(image.pixel(12, 12), QColor(Qt::transparent).rgba());
+	QVERIFY(Ui::FestiveIconMask(u":/menu_icons/seasonal/none/missing"_q, 24).isNull());
+}
+
+void SeasonalTests::festiveIconRendersInEveryThemeAndScale() {
+	// 100%, 125%, 150%, 175% and 200%: lib_ui scales the logical size, the
+	// device pixel ratio stays 1 below 200%; and a 2x screen at 100%.
+	struct Case { int logical; int ratio; };
+	const auto cases = { Case{ 24, 1 }, Case{ 30, 1 }, Case{ 36, 1 }, Case{ 42, 1 }, Case{ 48, 1 }, Case{ 24, 2 } };
+	for (const auto kind : kAllThemes) {
+		Theme::SetCurrent(kind);
+		const auto fg = st::menuIconFg->c;
+		const auto bg = st::windowBg->c;
+		// Visible on the menu, in light and dark palettes alike.
+		QVERIFY2(Theme::ContrastRatio(fg, bg) > 1.5, qPrintable(Theme::ThemeName(kind)));
+		for (const auto pack : AllFestiveMenuIconPacks()) {
+			const auto resource = FestiveMenuIconResource(pack, u"settings"_q, Bundled);
+			QVERIFY(!resource.isEmpty());
+			for (const auto [logical, ratio] : cases) {
+				style::SetDevicePixelRatio(ratio);
+				const auto pad = 4;
+				auto image = QImage(QSize(logical + 2 * pad, logical + 2 * pad) * ratio, QImage::Format_ARGB32_Premultiplied);
+				image.setDevicePixelRatio(ratio);
+				image.fill(bg);
+				auto p = QPainter(&image);
+				QVERIFY(Ui::PaintFestiveIcon(p, resource, QRect(pad, pad, logical, logical), fg));
+				p.end();
+				auto expectedImg = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
+				expectedImg.fill(bg);
+				{
+					auto ep = QPainter(&expectedImg);
+					ep.fillRect(0, 0, 1, 1, fg);
+				}
+				const auto expectedRgb = expectedImg.pixel(0, 0);
+				auto inside = 0, outside = 0, exact = 0, blended = 0;
+				for (auto y = 0; y != image.height(); ++y) {
+					for (auto x = 0; x != image.width(); ++x) {
+						const auto c = image.pixel(x, y);
+						if (c == bg.rgb()) {
+							continue;
+						}
+						const auto in = QRect(QPoint(pad, pad) * ratio, QSize(logical, logical) * ratio).contains(x, y);
+						(in ? inside : outside) += 1;
+						(c == expectedRgb ? exact : blended) += 1;
+					}
+				}
+				const auto what = Theme::ThemeName(kind) + u" "_q + MenuIconPackKey(pack) + u" "_q + QString::number(logical) + u"@"_q + QString::number(ratio);
+				QVERIFY2(outside == 0, qPrintable(what)); // no bleeding past the icon's box
+				QVERIFY2(inside > logical * ratio, qPrintable(what));
+				QVERIFY2(exact > 0, qPrintable(what)); // the palette's own icon color
+				QVERIFY2(blended > 0, qPrintable(what)); // antialiased edges kept
+			}
+			style::SetDevicePixelRatio(1);
+		}
+	}
+	Theme::SetCurrent(Theme::Kind::WhatsAppDark);
+}
+
+void SeasonalTests::festiveIconPaintIsCached() {
+	Ui::ClearFestiveIconCache();
+	const auto resource = FestiveMenuIconResource(MenuIconPack::Winter, u"new_group"_q, Bundled);
+	auto image = QImage(64, 64, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::white);
+	auto p = QPainter(&image);
+	QVERIFY(Ui::PaintFestiveIcon(p, resource, QRect(4, 4, 24, 24), Qt::black));
+	const auto cached = Ui::FestiveIconCacheSize();
+	QVERIFY(cached > 0);
+	// A side menu's worth of rows, many frames: no decoding, no growth.
+	auto timer = QElapsedTimer();
+	timer.start();
+	for (auto i = 0; i != 2000; ++i) {
+		Ui::PaintFestiveIcon(p, resource, QRect(4, 4, 24, 24), Qt::black);
+	}
+	const auto elapsed = timer.elapsed();
+	p.end();
+	QCOMPARE(Ui::FestiveIconCacheSize(), cached);
+	QVERIFY2(elapsed < 200, qPrintable(QString::number(elapsed) + u" ms for 2000 paints"_q));
+	qInfo("festive icon: 2000 cached paints in %lld ms", qint64(elapsed));
+	// A new color adds one tinted image, not a new mask.
+	p.begin(&image);
+	Ui::PaintFestiveIcon(p, resource, QRect(4, 4, 24, 24), Qt::red);
+	p.end();
+	QCOMPARE(Ui::FestiveIconCacheSize(), cached + 1);
+}
+
+void SeasonalTests::festivePreviewShowsIcons() {
+	SetSeasonalPrefs(Festive(SeasonalMode::Custom, Season::Valentine));
+	auto host = QWidget();
+	host.resize(320, 140);
+	host.show();
+	auto preview = Ui::SeasonalPreview(&host);
+	preview.resize(300, preview.height());
+	preview.show();
+	const auto with = PaintedPixels(&preview);
+	// Birthday has no pack: the card without icons.
+	SetSeasonalPrefs(Festive(SeasonalMode::Custom, Season::Birthday));
+	const auto without = PaintedPixels(&preview);
+	QVERIFY(with > without);
 }
 
 #include "seasonal_tests.moc"

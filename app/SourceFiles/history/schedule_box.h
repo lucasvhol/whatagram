@@ -76,8 +76,8 @@ private:
 	int _width = 0;
 	int _over = -1;
 	bool _tooSoon = false;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	int _pressedQuick = -1;
 	object_ptr<Ui::RoundButton> _schedule;
 	object_ptr<Ui::RoundButton> _cancel;

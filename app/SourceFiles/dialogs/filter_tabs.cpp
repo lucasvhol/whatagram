@@ -2,12 +2,23 @@
 #include "dialogs/filter_tabs.h"
 
 #include "ui/painter.h"
-#include "styles/style_telezap.h"
+#include "ui/widgets/popup_menu.h"
+#include "styles/style_whatagram.h"
+#include "styles/style_widgets.h"
 #include "styles/palette.h"
 
 #include <QtGui/QtEvents>
 
 namespace Dialogs {
+namespace {
+
+constexpr auto kRevealDuration = crl::time(150);
+
+[[nodiscard]] QString MoreText() {
+	return QString(QChar(0x22EF)); // ⋯
+}
+
+} // namespace
 
 FilterTabs::FilterTabs(QWidget *parent)
 : RpWidget(parent) {
@@ -15,97 +26,169 @@ FilterTabs::FilterTabs(QWidget *parent)
 	setCategories({});
 }
 
-void FilterTabs::setCategories(CategoryOptions options) {
-	_options = options;
+Filter FilterTabs::FilterForKey(const QString &key) {
+	if (key == u"unread"_q) {
+		return Filter::Unread;
+	} else if (key == u"personal"_q) {
+		return Filter::Personal;
+	} else if (key == u"groups"_q) {
+		return Filter::Groups;
+	} else if (key == u"communities"_q) {
+		return Filter::Communities;
+	} else if (key == u"favorites"_q) {
+		return Filter::Favorites;
+	} else if (key == u"channels"_q) {
+		return Filter::Channels;
+	} else if (key == u"status"_q) {
+		return Filter::Status;
+	}
+	return Filter::All;
+}
+
+void FilterTabs::setCategories(std::vector<Category> categories) {
+	if (!_tabs.empty() && categories == _categories) {
+		return;
+	}
+	// The active tab is kept by its key: a label's index may change.
+	const auto activeIndex = indexOf(_active);
+	const auto activeKey = (activeIndex >= 0) ? _tabs[activeIndex].key : QString();
+	_categories = std::move(categories);
 	_tabs.clear();
-	auto left = st::dialogsFilterSkip;
-	auto list = std::vector<std::pair<Filter, QString>>{
-		{ Filter::All, u"All chats"_q },
-	};
-	if (options.unread) {
-		list.push_back({ Filter::Unread, u"Unread"_q });
-	}
-	if (options.personal) {
-		list.push_back({ Filter::Personal, u"Personal"_q });
-	}
-	if (options.groups) {
-		list.push_back({ Filter::Groups, u"Groups"_q });
-	}
-	if (_favorites && options.favorites) {
-		list.push_back({ Filter::Favorites, u"Favorites"_q });
-	}
-	if (options.channels) {
-		list.push_back({ Filter::Channels, u"Channels"_q });
-	}
-	for (auto i = 0; options.labels && i != int(_labels.size()); ++i) {
-		list.push_back({ Filter(int(Filter::LabelFirst) + i), _labels[i].second });
-	}
-	if (options.status) {
-		list.push_back({ Filter::Status, u"Status"_q });
-	}
-	for (const auto &[filter, text] : list) {
+	_labelIds.clear();
+	const auto add = [&](Filter filter, const QString &key, const QString &text) {
 		const auto w = st::dialogsFilterFont->width(text) + 2 * st::dialogsFilterPadding;
-		_tabs.push_back({ filter, text, left, w });
-		left += w;
+		_tabs.push_back({ .filter = filter, .key = key, .text = text, .width = w });
+	};
+	add(Filter::All, QString(), u"All chats"_q);
+	for (const auto &category : _categories) {
+		if (category.key.startsWith(u"label:"_q)) {
+			_labelIds.push_back(category.key.mid(6));
+			add(Filter(int(Filter::LabelFirst) + int(_labelIds.size()) - 1), category.key, category.text);
+		} else if (const auto filter = FilterForKey(category.key); filter != Filter::All) {
+			add(filter, category.key, category.text);
+		}
 	}
-	const auto activeVisible = ranges::any_of(_tabs, [&](const Tab &tab) {
-		return tab.filter == _active;
-	});
-	if (!activeVisible) {
-		setActive(Filter::All);
-	}
+	const auto kept = ranges::find(_tabs, activeKey, &Tab::key);
+	const auto was = _active;
+	_active = (kept != end(_tabs)) ? kept->filter : Filter::All;
 	_hover.reset();
 	_ripple.reset();
 	_pressed = -1;
-	_scrollOffset = std::clamp(_scrollOffset, 0, maxScroll());
+	_visibleCount = int(_tabs.size());
+	relayout();
+	if (_active == Filter::All && activeKey != QString()) {
+		_changes.fire_copy(Filter::All);
+	} else if (_active != was) {
+		// The same list moved to another index: the list shows it again.
+		_changes.fire_copy(_active);
+	}
 	update();
-}
-
-void FilterTabs::setStatusTab(bool shown) {
-	auto options = _options;
-	options.status = shown;
-	setCategories(options);
-}
-
-void FilterTabs::setLabels(std::vector<std::pair<QString, QString>> labels) {
-	if (labels == _labels) {
-		return;
-	}
-	const auto activeId = labelId(_active);
-	_labels = std::move(labels);
-	if (IsLabel(_active)) {
-		// Keep the same label selected if it is still there.
-		const auto i = ranges::find(_labels, activeId, &std::pair<QString, QString>::first);
-		_active = (i != end(_labels))
-			? Filter(int(Filter::LabelFirst) + int(i - begin(_labels)))
-			: Filter::All;
-		if (_active == Filter::All) {
-			_changes.fire_copy(Filter::All);
-		}
-	}
-	setCategories(_options);
-}
-
-void FilterTabs::setFavorites(bool any) {
-	if (_favorites != any) {
-		_favorites = any;
-		if (!any && _active == Filter::Favorites) {
-			_changes.fire_copy(Filter::All);
-		}
-		setCategories(_options);
-	}
 }
 
 QString FilterTabs::labelId(Filter filter) const {
 	const auto index = int(filter) - int(Filter::LabelFirst);
-	return (IsLabel(filter) && index < int(_labels.size())) ? _labels[index].first : QString();
+	return (IsLabel(filter) && index < int(_labelIds.size())) ? _labelIds[index] : QString();
 }
 
 int FilterTabs::requiredWidth() const {
-	if (_tabs.empty()) {
-		return 0;
+	auto result = 2 * st::dialogsFilterSkip;
+	for (const auto &tab : _tabs) {
+		result += tab.width;
 	}
-	return _tabs.back().left + _tabs.back().width + st::dialogsFilterSkip;
+	return _tabs.empty() ? 0 : result;
+}
+
+int FilterTabs::moreWidth() const {
+	return st::dialogsFilterFont->width(MoreText()) + 2 * st::dialogsFilterPadding;
+}
+
+QRect FilterTabs::moreRect() const {
+	if (!_more) {
+		return QRect();
+	}
+	auto left = st::dialogsFilterSkip;
+	for (const auto &tab : _tabs) {
+		if (tab.visible) {
+			left = std::max(left, tab.left + tab.width);
+		}
+	}
+	return QRect(left, 0, moreWidth(), height());
+}
+
+void FilterTabs::relayout() {
+	const auto wasVisible = _visibleCount;
+	const auto available = width() - 2 * st::dialogsFilterSkip;
+	_more = (requiredWidth() > width()) && (_tabs.size() > 1);
+	for (auto &tab : _tabs) {
+		tab.visible = !_more;
+	}
+	if (_more) {
+		// Tabs in order while they fit next to the "more" chip; the active
+		// one always takes the last place if it would be left out.
+		const auto room = available - moreWidth();
+		const auto active = std::max(indexOf(_active), 0);
+		auto used = 0;
+		auto count = 0;
+		for (; count != int(_tabs.size()); ++count) {
+			if (used + _tabs[count].width > room && count > 0) {
+				break;
+			}
+			used += _tabs[count].width;
+		}
+		if (active >= count) {
+			while (count > 1 && used + _tabs[active].width > room) {
+				used -= _tabs[--count].width;
+			}
+			for (auto i = 0; i != count; ++i) {
+				_tabs[i].visible = true;
+			}
+			_tabs[active].visible = true;
+		} else {
+			for (auto i = 0; i != count; ++i) {
+				_tabs[i].visible = true;
+			}
+		}
+	}
+	auto left = st::dialogsFilterSkip;
+	_visibleCount = 0;
+	for (auto &tab : _tabs) {
+		if (tab.visible) {
+			tab.left = left;
+			left += tab.width;
+			++_visibleCount;
+		}
+	}
+	if (_visibleCount > wasVisible && !anim::Disabled()) {
+		// The sidebar grew: the tabs coming back fade in.
+		_revealFrom = wasVisible;
+		_reveal.stop();
+		_reveal.start([=] { update(); }, 0., 1., kRevealDuration, anim::linear);
+	}
+	if (_menu && !_more) {
+		_menu = nullptr;
+	}
+}
+
+int FilterTabs::indexOf(Filter filter) const {
+	for (auto i = 0; i != int(_tabs.size()); ++i) {
+		if (_tabs[i].filter == filter) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+std::pair<double, double> FilterTabs::barOf(Filter filter) const {
+	const auto index = indexOf(filter);
+	if (index < 0 || !_tabs[index].visible) {
+		const auto more = moreRect();
+		return { more.x() + st::dialogsFilterPadding - 2., more.width() - 2. * st::dialogsFilterPadding + 4. };
+	}
+	const auto &tab = _tabs[index];
+	return {
+		tab.left + st::dialogsFilterPadding - 2.,
+		tab.width - 2. * st::dialogsFilterPadding + 4.,
+	};
 }
 
 void FilterTabs::setStatusUnseen(bool unseen) {
@@ -115,19 +198,17 @@ void FilterTabs::setStatusUnseen(bool unseen) {
 	}
 }
 
+void FilterTabs::setUnreadCounter(Fn<int(Filter, QString)> counter) {
+	_unreadCounter = std::move(counter);
+}
+
 void FilterTabs::setActive(Filter filter) {
 	if (_active != filter) {
-		const auto was = _active;
-		_barFrom = 0;
-		for (auto i = 0; i != int(_tabs.size()); ++i) {
-			if (_tabs[i].filter == was) {
-				_barFrom = i;
-			}
-		}
+		_barFrom = barOf(_active);
 		_active = filter;
+		relayout();
 		_barAnimation.stop();
 		_barAnimation.start([=] { update(); }, 0., 1., 220, anim::easeOutCirc);
-		scrollToActive();
 		update();
 		_changes.fire_copy(filter);
 	}
@@ -141,74 +222,73 @@ rpl::producer<Filter> FilterTabs::changes() const {
 	return _changes.events();
 }
 
-int FilterTabs::maxScroll() const {
-	if (_tabs.empty()) {
-		return 0;
-	}
-	const auto total = _tabs.back().left + _tabs.back().width + st::dialogsFilterSkip;
-	return std::max(total - width(), 0);
-}
-
-void FilterTabs::scrollToActive() {
-	const auto max = maxScroll();
-	if (max <= 0) {
-		_scrollOffset = 0;
-		return;
-	}
-	for (const auto &tab : _tabs) {
-		if (tab.filter != _active) {
-			continue;
-		}
-		const auto margin = 24;
-		auto target = _scrollOffset;
-		if (tab.left - target < margin) {
-			target = std::max(tab.left - margin, 0);
-		} else if (tab.left + tab.width - target > width() - margin) {
-			target = std::min(tab.left + tab.width - width() + margin, max);
-		}
-		if (target != _scrollOffset) {
-			_scrollFrom = _scrollOffset;
-			_scrollTarget = target;
-			_scrollAnimation.start([=] {
-				_scrollOffset = int(std::round(_scrollFrom + (_scrollTarget - _scrollFrom) * _scrollAnimation.value(1.)));
-				update();
-			}, 0., 1., 180, anim::easeOutCirc);
-		}
-		break;
-	}
-}
-
 int FilterTabs::tabAt(QPoint point) const {
-	const auto x = point.x() + _scrollOffset;
 	for (auto i = 0; i != int(_tabs.size()); ++i) {
-		if (x >= _tabs[i].left && x < _tabs[i].left + _tabs[i].width) {
+		const auto &tab = _tabs[i];
+		if (tab.visible && point.x() >= tab.left && point.x() < tab.left + tab.width) {
 			return i;
 		}
+	}
+	if (moreRect().contains(point)) {
+		return kMore;
 	}
 	return -1;
 }
 
+void FilterTabs::showMore() {
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	for (const auto &tab : _tabs) {
+		if (tab.visible) {
+			continue;
+		}
+		const auto filter = tab.filter;
+		auto text = tab.text;
+		if (filter == Filter::Status && _statusUnseen) {
+			text += QString::fromUtf8(" \xE2\x80\xA2"); // •
+		} else if (_unreadCounter && filter != Filter::Status) {
+			if (const auto count = _unreadCounter(filter, labelId(filter)); count > 0) {
+				text += u"  (%1)"_q.arg(count);
+			}
+		}
+		_menu->addAction(text, [=] { setActive(filter); });
+	}
+	const auto more = moreRect();
+	_menu->popup(mapToGlobal(QPoint(more.x(), height())));
+}
+
 void FilterTabs::resizeEvent(QResizeEvent *e) {
-	_scrollOffset = std::clamp(_scrollOffset, 0, maxScroll());
+	relayout();
 }
 
 void FilterTabs::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	p.fillRect(rect(), st::dialogsBg);
 	p.setFont(st::dialogsFilterFont);
-	p.save();
-	p.translate(-_scrollOffset, 0);
-	for (auto i = 0; i != int(_tabs.size()); ++i) {
-		const auto &tab = _tabs[i];
-		const auto active = (tab.filter == _active);
-		const auto pill = QRect(tab.left + 2, 4, tab.width - 4, height() - st::lineWidth - 8);
-		if (const auto over = _hover.value(i); over > 0. && !active) {
+	const auto pillOf = [&](int left, int width) {
+		return QRect(left + 2, 4, width - 4, height() - st::lineWidth - 8);
+	};
+	const auto paintHover = [&](int key, QRect pill) {
+		if (const auto over = _hover.value(key); over > 0.) {
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
 			p.setBrush(anim::color(st::dialogsBg, st::windowBgOver, over));
 			p.drawRoundedRect(pill, 6, 6);
 		}
-		_ripple.paint(p, i, tab.left, 0, width() + _scrollOffset);
+	};
+	const auto reveal = _reveal.value(1.);
+	auto shown = 0;
+	for (auto i = 0; i != int(_tabs.size()); ++i) {
+		const auto &tab = _tabs[i];
+		if (!tab.visible) {
+			continue;
+		}
+		const auto fresh = (shown++ >= _revealFrom) && (reveal < 1.);
+		p.setOpacity(fresh ? reveal : 1.);
+		const auto active = (tab.filter == _active);
+		if (!active) {
+			paintHover(i, pillOf(tab.left, tab.width));
+		}
+		_ripple.paint(p, i, tab.left, 0, width());
 		p.setPen(active ? st::windowActiveTextFg : st::windowSubTextFg);
 		p.drawText(QRect(tab.left, 0, tab.width, height()), Qt::AlignCenter, tab.text);
 		if (tab.filter == Filter::Status && _statusUnseen) {
@@ -217,55 +297,47 @@ void FilterTabs::paintEvent(QPaintEvent *e) {
 			p.setBrush(st::windowActiveTextFg);
 			p.drawEllipse(QPointF(tab.left + tab.width - 7., 8.), 3., 3.);
 		}
-		if (active) {
-			// tdesktop: a rounded bar under the active tab's text,
-			// sliding over from the previous tab.
-			const auto barOf = [&](const Tab &t) {
-				return std::pair<double, double>(
-					t.left + st::dialogsFilterPadding - 2,
-					t.width - 2 * st::dialogsFilterPadding + 4);
-			};
-			const auto progress = _barAnimation.value(1.);
-			const auto [toLeft, toWidth] = barOf(tab);
-			const auto [fromLeft, fromWidth] = barOf(_tabs[std::clamp(_barFrom, 0, int(_tabs.size()) - 1)]);
-			const auto left = fromLeft + (toLeft - fromLeft) * progress;
-			const auto w = fromWidth + (toWidth - fromWidth) * progress;
+	}
+	p.setOpacity(1.);
+	if (_more) {
+		const auto more = moreRect();
+		paintHover(kMore, pillOf(more.x(), more.width()));
+		_ripple.paint(p, kMore, more.x(), 0, width());
+		p.setPen(st::windowSubTextFg);
+		p.drawText(more, Qt::AlignCenter, MoreText());
+		const auto statusHidden = ranges::any_of(_tabs, [](const Tab &tab) {
+			return !tab.visible && tab.filter == Filter::Status;
+		});
+		if (statusHidden && _statusUnseen) {
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::windowActiveTextFg);
-			const auto bar = QRectF(left, height() - st::dialogsFilterBar, w, st::dialogsFilterBar * 2);
-			p.drawRoundedRect(bar, st::dialogsFilterBar, st::dialogsFilterBar);
+			p.drawEllipse(QPointF(more.x() + more.width() - 7., 8.), 3., 3.);
 		}
 	}
-	p.restore();
-	// Soft edge fades when tabs overflow horizontally.
-	const auto max = maxScroll();
-	if (max > 0) {
-		const auto bg = st::dialogsBg->c;
-		auto transparent = bg;
-		transparent.setAlpha(0);
-		if (_scrollOffset > 0) {
-			auto g = QLinearGradient(0, 0, 20, 0);
-			g.setColorAt(0., bg);
-			g.setColorAt(1., transparent);
-			p.fillRect(0, 0, 20, height() - st::lineWidth, g);
-		}
-		if (_scrollOffset < max) {
-			auto g = QLinearGradient(width() - 20, 0, width(), 0);
-			g.setColorAt(0., transparent);
-			g.setColorAt(1., bg);
-			p.fillRect(width() - 20, 0, 20, height() - st::lineWidth, g);
-		}
+	{
+		// tdesktop: a rounded bar under the active tab's text, sliding
+		// over from the previous tab.
+		const auto progress = _barAnimation.value(1.);
+		const auto [toLeft, toWidth] = barOf(_active);
+		const auto [fromLeft, fromWidth] = (progress < 1.) ? _barFrom : barOf(_active);
+		const auto left = fromLeft + (toLeft - fromLeft) * progress;
+		const auto w = fromWidth + (toWidth - fromWidth) * progress;
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowActiveTextFg);
+		const auto bar = QRectF(left, height() - st::dialogsFilterBar, w, st::dialogsFilterBar * 2);
+		p.drawRoundedRect(bar, st::dialogsFilterBar, st::dialogsFilterBar);
 	}
 	p.fillRect(0, height() - st::lineWidth, width(), st::lineWidth, st::shadowFg);
 }
 
 void FilterTabs::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = tabAt(e->pos());
-	const auto key = (over >= 0) ? std::optional{ over } : std::nullopt;
+	const auto key = (over != -1) ? std::optional{ over } : std::nullopt;
 	if (_hover.current() != key) {
 		_hover.setOver(key, [=] { update(); });
-		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+		setCursor(over != -1 ? style::cur_pointer : style::cur_default);
 	}
 }
 
@@ -274,38 +346,34 @@ void FilterTabs::leaveEventHook(QEvent *e) {
 }
 
 void FilterTabs::mousePressEvent(QMouseEvent *e) {
-	if (e->button() == Qt::LeftButton) {
-		if (const auto index = tabAt(e->pos()); index >= 0) {
-			_pressed = index;
-			const auto &tab = _tabs[index];
-			_ripple.start(
-				index,
-				QSize(tab.width, height() - st::lineWidth),
-				e->pos() + QPoint(_scrollOffset - tab.left, 0),
-				[=] { update(); });
-		}
+	if (e->button() != Qt::LeftButton) {
+		return;
 	}
+	const auto index = tabAt(e->pos());
+	if (index == -1) {
+		return;
+	}
+	_pressed = index;
+	const auto area = (index == kMore)
+		? moreRect()
+		: QRect(_tabs[index].left, 0, _tabs[index].width, height());
+	_ripple.start(
+		index,
+		QSize(area.width(), height() - st::lineWidth),
+		e->pos() - QPoint(area.x(), 0),
+		[=] { update(); });
 }
 
 void FilterTabs::mouseReleaseEvent(QMouseEvent *e) {
 	_ripple.stop();
 	const auto pressed = std::exchange(_pressed, -1);
-	if (e->button() == Qt::LeftButton && pressed >= 0 && pressed == tabAt(e->pos())) {
-		setActive(_tabs[pressed].filter);
-	}
-}
-
-void FilterTabs::wheelEvent(QWheelEvent *e) {
-	const auto max = maxScroll();
-	if (max <= 0) {
+	if (e->button() != Qt::LeftButton || pressed == -1 || pressed != tabAt(e->pos())) {
 		return;
 	}
-	const auto delta = e->angleDelta().x() ? e->angleDelta().x() : e->angleDelta().y();
-	if (delta) {
-		_scrollAnimation.stop();
-		_scrollOffset = std::clamp(_scrollOffset - delta / 3, 0, max);
-		update();
-		e->accept();
+	if (pressed == kMore) {
+		showMore();
+	} else {
+		setActive(_tabs[pressed].filter);
 	}
 }
 

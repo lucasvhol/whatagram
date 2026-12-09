@@ -2,6 +2,11 @@
 #include "intro/intro_widget.h"
 
 #include "core/application.h"
+#include "dialogs/category_editor.h"
+#include "ui/fade.h"
+#include "ui/ui_utility.h"
+#include "window/seasonal.h"
+#include "window/window_slide_animation.h"
 #include "qrcodegen.hpp" // nayuki QR-Code-generator (MIT)
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -14,7 +19,7 @@
 #include "window/settings_box.h"
 #include "window/sound.h"
 #include "window/theme.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -25,6 +30,7 @@
 #include <QtGui/QtEvents>
 
 #include <algorithm>
+#include <map>
 #include <array>
 
 namespace Intro {
@@ -38,6 +44,187 @@ constexpr auto kPrefsWideBreakpoint = 860;
 constexpr auto kPrefsHeaderHeight = 88;
 constexpr auto kFooterBarHeight = 66;
 constexpr auto kQrExpirySecs = 60;
+constexpr auto kSectionSkip = 42; // between sections of a step
+constexpr auto kHeaderSkip = 24; // a section's header above it
+constexpr auto kRowSkip = 10; // between checkboxes
+constexpr auto kSlideDuration = crl::time(240);
+// "Step N of 4" counts the steps between Sync and Complete.
+constexpr auto kPersonalizationSteps = 4;
+// The stage saved since the Layout step (5) was added; "onboarding/step"
+// holds one saved before.
+constexpr auto kOnboardingStageKey = "onboarding/stage";
+
+// The side menu's optional entries, as Settings > Main menu lists them.
+const auto kMenuItems = std::array{
+	std::pair{ "new_group", "New Group" },
+	std::pair{ "new_channel", "New Channel" },
+	std::pair{ "join", "Join Group or Channel" },
+	std::pair{ "status", "Status" },
+	std::pair{ "communities", "Communities" },
+	std::pair{ "starred", "Favorites" },
+	std::pair{ "locked", "Locked Chats" },
+	std::pair{ "shortcuts", "Keyboard Shortcuts" },
+};
+
+// A small copy of the side menu showing the entries chosen beside it:
+// rows come and go (folding, 150ms) as they're switched.
+class MenuPreview final : public Ui::RpWidget {
+public:
+	explicit MenuPreview(QWidget *parent) : RpWidget(parent) {
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+		for (const auto &[key, text] : kMenuItems) {
+			const auto id = QString::fromLatin1(key);
+			_shown[id] = Window::MainMenuItemShown(id) ? 1. : 0.;
+		}
+		Window::SettingsChanges() | rpl::on_next([=] {
+			for (auto &[id, value] : _shown) {
+				const auto now = Window::MainMenuItemShown(id) ? 1. : 0.;
+				if (_animations[id].animating() || value != now) {
+					const auto from = _animations[id].value(value);
+					value = now;
+					_animations[id].start([=] { update(); }, from, now, 150, anim::easeOutCirc);
+				}
+			}
+			update();
+		}, lifetime());
+		resize(220, naturalHeight());
+	}
+
+	[[nodiscard]] static int naturalHeight() {
+		return kCover + (int(kMenuItems.size()) + 3) * kRow + 12;
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto card = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+		auto clip = QPainterPath();
+		clip.addRoundedRect(card, 12, 12);
+		p.setClipPath(clip);
+		p.fillRect(rect(), st::windowBg);
+		// The cover: a photo and two lines (name, number).
+		p.fillRect(QRect(0, 0, width(), kCover), st::windowBgOver);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowBgActive);
+		p.drawEllipse(QRectF(16, 14, 36, 36));
+		p.setBrush(st::windowSubTextFg);
+		p.setOpacity(0.35);
+		p.drawRoundedRect(QRectF(16, 58, 96, 7), 3.5, 3.5);
+		p.drawRoundedRect(QRectF(16, 70, 64, 6), 3, 3);
+		p.setOpacity(1.);
+		auto y = double(kCover + 6);
+		const auto row = [&](const style::icon &icon, const QString &text, double shown) {
+			if (shown <= 0.) {
+				return;
+			}
+			const auto h = kRow * shown;
+			p.save();
+			p.setClipRect(QRectF(0, y, width(), h), Qt::IntersectClip);
+			p.setOpacity(shown);
+			const auto top = int(y + (h - kRow) / 2.);
+			icon.paint(p, 12, top + (kRow - icon.height()) / 2, width());
+			p.setFont(st::normalFont);
+			p.setPen(st::windowFg);
+			p.drawText(QRect(52, top, width() - 60, kRow), Qt::AlignVCenter | Qt::AlignLeft, text);
+			p.restore();
+			y += h;
+		};
+		row(st::menuIconProfile, u"My Profile"_q, 1.);
+		row(st::menuIconNewChat, u"New Chat"_q, Window::MainMenuItemShown(u"new_chat"_q) ? 1. : 0.);
+		for (const auto &[key, text] : kMenuItems) {
+			const auto id = QString::fromLatin1(key);
+			row(IconFor(id), QString::fromLatin1(text), _animations[id].value(_shown[id]));
+		}
+		row(st::menuIconSettings, u"Settings"_q, 1.);
+		p.setClipping(false);
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(st::shadowFg->c, 1.));
+		p.drawRoundedRect(card, 12, 12);
+	}
+
+private:
+	static constexpr auto kCover = 88;
+	static constexpr auto kRow = 30;
+
+	[[nodiscard]] static const style::icon &IconFor(const QString &id) {
+		if (id == u"new_channel"_q) return st::menuIconChannel;
+		if (id == u"join"_q) return st::menuIconLink;
+		if (id == u"status"_q) return st::menuIconStatus;
+		if (id == u"starred"_q) return st::menuIconStar;
+		if (id == u"locked"_q) return st::menuIconLock;
+		if (id == u"shortcuts"_q) return st::menuIconShortcuts;
+		return st::menuIconGroups; // new_group, communities
+	}
+
+	std::map<QString, double> _shown;
+	std::map<QString, Ui::Animations::Simple> _animations;
+};
+
+// One page sliding over to the next, over the part of the wizard that
+// changes. Telegram style: tdesktop's Window::SlideAnimation, with a fade
+// (as its intro steps); otherwise Whatagram's: the new page comes in a
+// third of the way while fading in, the old one drifting the other way.
+class StageSlide final : public Ui::RpWidget {
+public:
+	StageSlide(QWidget *parent, QRect area, QPixmap from, QPixmap to, bool forward)
+	: RpWidget(parent)
+	, _from(std::move(from))
+	, _to(std::move(to))
+	, _forward(forward) {
+		setGeometry(area);
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+		if (Ui::Whatagram::TelegramAnimationProfile()) {
+			_telegram = std::make_unique<Window::SlideAnimation>();
+			_telegram->setDirection(forward
+				? Window::SlideDirection::FromRight
+				: Window::SlideDirection::FromLeft);
+			_telegram->setPixmaps(_from, _to);
+			_telegram->setWithFade(true);
+			_telegram->setRepaintCallback([=] { update(); });
+			_telegram->setFinishedCallback([=] { finish(); });
+			_telegram->start();
+		} else {
+			_progress.start([=] {
+				update();
+				if (!_progress.animating()) {
+					finish();
+				}
+			}, 0., 1., kSlideDuration, anim::easeOutCirc);
+		}
+		show();
+		raise();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		if (_telegram) {
+			_telegram->paintContents(p);
+			return;
+		}
+		const auto t = _progress.value(1.);
+		const auto direction = _forward ? 1 : -1;
+		const auto shift = width() / 3.;
+		p.fillRect(rect(), st::windowBg);
+		p.setOpacity(1. - t);
+		p.drawPixmap(QPointF(-direction * shift * t / 2., 0.), _from);
+		p.setOpacity(t);
+		p.drawPixmap(QPointF(direction * shift * (1. - t), 0.), _to);
+	}
+
+private:
+	void finish() {
+		hide();
+		deleteLater();
+	}
+
+	QPixmap _from;
+	QPixmap _to;
+	bool _forward = true;
+	std::unique_ptr<Window::SlideAnimation> _telegram;
+	Ui::Animations::Simple _progress;
+};
 
 QSettings OnboardingSettings() {
 	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
@@ -177,17 +364,28 @@ void SetOnboardingCompleted(bool completed) {
 	s.setValue(QLatin1String(kOnboardingCompletedKey), completed);
 	if (completed) {
 		s.remove(QLatin1String(kOnboardingStepKey));
+		s.remove(QLatin1String(kOnboardingStageKey));
 	}
 }
 
 Stage SavedOnboardingStage() {
-	const auto raw = OnboardingSettings().value(QLatin1String(kOnboardingStepKey), 0).toInt();
+	const auto s = OnboardingSettings();
+	if (s.contains(QLatin1String(kOnboardingStageKey))) {
+		const auto raw = s.value(QLatin1String(kOnboardingStageKey), 0).toInt();
+		return Stage(std::clamp(raw, 0, int(Stage::Complete)));
+	}
+	// Saved before the Layout step: Stay connected was 5, Complete 6.
+	auto raw = s.value(QLatin1String(kOnboardingStepKey), 0).toInt();
+	if (raw >= int(Stage::Layout)) {
+		++raw;
+	}
 	return Stage(std::clamp(raw, 0, int(Stage::Complete)));
 }
 
 void SetSavedOnboardingStage(Stage stage) {
 	auto s = OnboardingSettings();
-	s.setValue(QLatin1String(kOnboardingStepKey), int(stage));
+	s.setValue(QLatin1String(kOnboardingStageKey), int(stage));
+	s.remove(QLatin1String(kOnboardingStepKey));
 }
 
 Widget::Widget(QWidget *parent)
@@ -258,6 +456,9 @@ Widget::Widget(QWidget *parent)
 			setStage(Stage::ChatYourWay);
 			break;
 		case Stage::ChatYourWay:
+			setStage(Stage::Layout);
+			break;
+		case Stage::Layout:
 			setStage(Stage::StayConnected);
 			break;
 		case Stage::StayConnected:
@@ -285,8 +486,10 @@ Widget::Widget(QWidget *parent)
 			setStage(Stage::Sync);
 		} else if (_stage == Stage::ChatYourWay) {
 			setStage(Stage::MakeItYours);
-		} else if (_stage == Stage::StayConnected) {
+		} else if (_stage == Stage::Layout) {
 			setStage(Stage::ChatYourWay);
+		} else if (_stage == Stage::StayConnected) {
+			setStage(Stage::Layout);
 		} else if (_stage == Stage::Complete) {
 			setStage(Stage::StayConnected);
 		}
@@ -312,6 +515,7 @@ Widget::~Widget() {
 bool Widget::isPersonalizationStage() const {
 	return _stage == Stage::MakeItYours
 		|| _stage == Stage::ChatYourWay
+		|| _stage == Stage::Layout
 		|| _stage == Stage::StayConnected;
 }
 
@@ -322,25 +526,50 @@ void Widget::buildPreferencesScroll() {
 	// Step 1: Make it yours (Theme + Wallpaper Pattern).
 	_themeCards = Ui::CreateChild<Window::Theme::ThemeFamilyCards>(_prefsInner);
 	_patternCards = Ui::CreateChild<WallpaperPatternCards>(_prefsInner);
+	_seasonal = Ui::CreateChild<Ui::Checkbox>(
+		_prefsInner,
+		u"Festive themes and effects around holidays"_q,
+		Window::CurrentSeasonalPrefs().mode != Window::SeasonalMode::Disabled,
+		st::defaultCheckbox);
 
-	// Step 2: Chat your way (Layout + Category Bar + Enter).
-	_layoutCards = Ui::CreateChild<Ui::Telezap::MessageLayoutCards>(
+	// Step 2: Chat your way (Layout + Enter).
+	_layoutCards = Ui::CreateChild<Ui::Whatagram::MessageLayoutCards>(
 		_prefsInner,
 		[] { return Window::MessagesOnLeft(); },
 		[](bool allLeft) { SetIniBool(u"chats/all_left"_q, allLeft); },
 		Window::SettingsChanges());
-	_categoryBar = Ui::CreateChild<Ui::Checkbox>(
-		_prefsInner,
-		u"Show chat category tabs (Unread, Personal, Groups, Status)"_q,
-		Window::CategoryBarShown(),
-		st::defaultCheckbox);
 	_sendWithEnter = Ui::CreateChild<Ui::Checkbox>(
 		_prefsInner,
 		u"Send messages with Enter"_q,
 		Window::SendWithEnter(),
 		st::defaultCheckbox);
 
-	// Step 3: Stay connected (SoundPackSelector + Alerts).
+	// Step 3: Layout (the side menu's items, the chat categories).
+	for (const auto &[key, text] : kMenuItems) {
+		const auto id = QString::fromLatin1(key);
+		const auto box = Ui::CreateChild<Ui::Checkbox>(
+			_prefsInner,
+			QString::fromLatin1(text),
+			Window::MainMenuItemShown(id),
+			st::defaultCheckbox);
+		box->checkedChanges() | rpl::on_next([=](bool on) {
+			Window::SetMainMenuItemShown(id, on);
+		}, box->lifetime());
+		_menuItems.emplace_back(id, box);
+	}
+	_menuPreview = Ui::CreateChild<MenuPreview>(_prefsInner);
+	_categoryBar = Ui::CreateChild<Ui::Checkbox>(
+		_prefsInner,
+		u"Show the category tabs over the chat list"_q,
+		Window::CategoryBarShown(),
+		st::defaultCheckbox);
+	// The phone's own lists aren't known yet: they join later, at the end.
+	_categoryEditor = Ui::CreateChild<Dialogs::CategoryEditor>(
+		_prefsInner,
+		[] { return Window::Categories({}, true); },
+		QMargins(6, 0, 0, 0)); // the handles line up with the checkboxes
+
+	// Step 4: Stay connected (SoundPackSelector + Alerts).
 	_soundSelector = Ui::CreateChild<Window::SoundPackSelector>(_prefsInner, false, [=] {
 		update();
 	});
@@ -355,8 +584,18 @@ void Widget::buildPreferencesScroll() {
 		Window::NotificationSound(),
 		st::defaultCheckbox);
 
-	_categoryBar->checkedChanges() | rpl::on_next([](bool on) {
+	_seasonal->checkedChanges() | rpl::on_next([](bool on) {
+		auto prefs = Window::CurrentSeasonalPrefs();
+		prefs.mode = on ? Window::SeasonalMode::Automatic : Window::SeasonalMode::Disabled;
+		prefs.seasonalThemes = on;
+		Window::SetSeasonalPrefs(prefs);
+	}, lifetime());
+	_categoryBar->checkedChanges() | rpl::on_next([=](bool on) {
 		SetIniBool(u"dialogs/category_bar"_q, on);
+		if (_categoryEditor) {
+			_categoryEditor->setVisible(on && _stage == Stage::Layout);
+		}
+		layoutControls();
 	}, lifetime());
 	_sendWithEnter->checkedChanges() | rpl::on_next([](bool on) {
 		SetIniBool(u"chats/send_enter"_q, on);
@@ -384,14 +623,33 @@ void Widget::buildPreferencesScroll() {
 				drawHeader(_themeCards->x(), _themeCards->y() - 24, u"Theme"_q);
 			}
 			if (_patternCards && _patternCards->isVisible()) {
-				drawHeader(_patternCards->x(), _patternCards->y() - 24, u"Wallpaper pattern"_q);
+				drawHeader(_patternCards->x(), _patternCards->y() - kHeaderSkip, u"Wallpaper pattern"_q);
+			}
+			if (_seasonal && _seasonal->isVisible()) {
+				drawHeader(_seasonal->x(), _seasonal->y() - kHeaderSkip, u"Holidays"_q);
 			}
 		} else if (_stage == Stage::ChatYourWay) {
 			if (_layoutCards && _layoutCards->isVisible()) {
 				drawHeader(_layoutCards->x(), _layoutCards->y() - 24, u"Message layout"_q);
 			}
+			if (_sendWithEnter && _sendWithEnter->isVisible()) {
+				drawHeader(_sendWithEnter->x(), _sendWithEnter->y() - kHeaderSkip, u"Sending"_q);
+			}
+		} else if (_stage == Stage::Layout) {
+			if (!_menuItems.empty() && _menuItems.front().second) {
+				const auto first = _menuItems.front().second;
+				drawHeader(first->x(), first->y() - kHeaderSkip, u"Side menu"_q);
+			}
 			if (_categoryBar && _categoryBar->isVisible()) {
-				drawHeader(_categoryBar->x(), _categoryBar->y() - 24, u"Chat list & sending"_q);
+				drawHeader(_categoryBar->x(), _categoryBar->y() - kHeaderSkip, u"Chat categories"_q);
+			}
+			if (_categoryEditor && _categoryEditor->isVisible()) {
+				p.setFont(st::normalFont);
+				p.setPen(st::windowSubTextFg);
+				p.drawText(
+					_categoryEditor->x(),
+					_categoryEditor->y() - 8,
+					u"Switch tabs on or off; drag a handle to reorder them."_q);
 			}
 		} else if (_stage == Stage::StayConnected) {
 			if (_soundSelector && _soundSelector->isVisible()) {
@@ -411,6 +669,10 @@ void Widget::setStage(Stage stage) {
 	if (_stage == stage) {
 		return;
 	}
+	if (!_slide && isVisible() && !anim::Disabled() && !size().isEmpty()) {
+		slideToStage(stage);
+		return;
+	}
 	if (_stage == Stage::StayConnected) {
 		Window::StopSoundPreview();
 	}
@@ -428,10 +690,47 @@ void Widget::setStage(Stage stage) {
 	update();
 }
 
+QRect Widget::slideArea(Stage from, Stage to) const {
+	const auto personal = [](Stage stage) {
+		return stage >= Stage::MakeItYours && stage <= Stage::StayConnected;
+	};
+	// Between the steps their footer (Back, Skip, Continue) stays put.
+	return (personal(from) && personal(to))
+		? QRect(0, 0, width(), height() - kFooterBarHeight)
+		: rect();
+}
+
+void Widget::slideToStage(Stage stage) {
+	const auto forward = (int(stage) > int(_stage));
+	const auto area = slideArea(_stage, stage);
+	auto from = Ui::GrabWidget(this, area, st::windowBg->c);
+	_slide = this; // marks the switch below as instant
+	setStage(stage);
+	_slide = nullptr;
+	if (from.isNull() || area.isEmpty()) {
+		return;
+	}
+	auto to = Ui::GrabWidget(this, area, st::windowBg->c);
+	_slide = Ui::CreateChild<StageSlide>(this, area, std::move(from), std::move(to), forward);
+}
+
 void Widget::refreshPreferencesUi() {
 	if (_themeCards) _themeCards->update();
 	if (_patternCards) _patternCards->update();
 	if (_layoutCards) _layoutCards->update();
+	if (_seasonal) {
+		_seasonal->setChecked(
+			Window::CurrentSeasonalPrefs().mode != Window::SeasonalMode::Disabled,
+			Ui::Checkbox::NotifyAboutChange::DontNotify);
+	}
+	for (const auto &[key, box] : _menuItems) {
+		if (box) {
+			box->setChecked(Window::MainMenuItemShown(key), Ui::Checkbox::NotifyAboutChange::DontNotify);
+		}
+	}
+	if (_categoryEditor) {
+		_categoryEditor->refresh();
+	}
 	if (_categoryBar) {
 		_categoryBar->setChecked(Window::CategoryBarShown(), Ui::Checkbox::NotifyAboutChange::DontNotify);
 	}
@@ -477,8 +776,16 @@ void Widget::updateControlsVisibility() {
 
 	if (_themeCards) _themeCards->setVisible(_stage == Stage::MakeItYours);
 	if (_patternCards) _patternCards->setVisible(_stage == Stage::MakeItYours);
+	if (_seasonal) _seasonal->setVisible(_stage == Stage::MakeItYours);
 	if (_layoutCards) _layoutCards->setVisible(_stage == Stage::ChatYourWay);
-	if (_categoryBar) _categoryBar->setVisible(_stage == Stage::ChatYourWay);
+	for (const auto &[key, box] : _menuItems) {
+		if (box) box->setVisible(_stage == Stage::Layout);
+	}
+	if (_categoryBar) _categoryBar->setVisible(_stage == Stage::Layout);
+	if (_menuPreview) _menuPreview->setVisible(_stage == Stage::Layout);
+	if (_categoryEditor) {
+		_categoryEditor->setVisible(_stage == Stage::Layout && Window::CategoryBarShown());
+	}
 	if (_sendWithEnter) _sendWithEnter->setVisible(_stage == Stage::ChatYourWay);
 	if (_soundSelector) _soundSelector->setVisible(_stage == Stage::StayConnected);
 	if (_desktopNotify) _desktopNotify->setVisible(_stage == Stage::StayConnected);
@@ -575,24 +882,70 @@ void Widget::layoutControls() {
 			if (_patternCards) {
 				_patternCards->resizeToWidth(containerW);
 				_patternCards->moveToLeft(cLeft, y);
-				y += _patternCards->height() + 24;
+				y += _patternCards->height() + kSectionSkip;
+			}
+			if (_seasonal) {
+				_seasonal->resizeToWidth(containerW);
+				_seasonal->moveToLeft(cLeft, y);
+				y += _seasonal->height() + 24;
 			}
 		} else if (_stage == Stage::ChatYourWay) {
 			if (_layoutCards) {
 				_layoutCards->resizeToWidth(containerW);
 				_layoutCards->moveToLeft(cLeft, y);
-				y += _layoutCards->height() + 44;
-			}
-			if (_categoryBar) {
-				_categoryBar->resizeToWidth(containerW);
-				_categoryBar->moveToLeft(cLeft, y);
-				y += _categoryBar->height() + 12;
+				y += _layoutCards->height() + kSectionSkip;
 			}
 			if (_sendWithEnter) {
 				_sendWithEnter->resizeToWidth(containerW);
 				_sendWithEnter->moveToLeft(cLeft, y);
 				y += _sendWithEnter->height() + 24;
 			}
+		} else if (_stage == Stage::Layout) {
+			// The side menu's entries, with a preview of the menu beside
+			// them when there's room (then one column), else two columns.
+			const auto preview = _menuPreview && (containerW >= 600);
+			const auto listW = preview
+				? (containerW - _menuPreview->width() - 32)
+				: containerW;
+			if (_menuPreview) {
+				_menuPreview->setVisible(preview && _stage == Stage::Layout);
+				if (preview) {
+					_menuPreview->moveToLeft(cLeft + containerW - _menuPreview->width(), y);
+				}
+			}
+			const auto columns = (!preview && listW >= 440) ? 2 : 1;
+			const auto columnW = (listW - (columns - 1) * 24) / columns;
+			auto rowTop = y;
+			auto index = 0;
+			for (const auto &[key, box] : _menuItems) {
+				if (!box) {
+					continue;
+				}
+				const auto column = index % columns;
+				box->resizeToWidth(columnW);
+				box->moveToLeft(cLeft + column * (columnW + 24), rowTop);
+				if (column == columns - 1 || index + 1 == int(_menuItems.size())) {
+					rowTop += box->height() + kRowSkip;
+				}
+				++index;
+			}
+			y = rowTop - kRowSkip;
+			if (preview) {
+				y = std::max(y, _menuPreview->y() + _menuPreview->height());
+			}
+			y += kSectionSkip;
+			if (_categoryBar) {
+				_categoryBar->resizeToWidth(containerW);
+				_categoryBar->moveToLeft(cLeft, y);
+				y += _categoryBar->height() + kRowSkip;
+			}
+			if (_categoryEditor && Window::CategoryBarShown()) {
+				y += st::normalFont->height + 4; // its hint, painted above it
+				_categoryEditor->resizeToWidth(containerW);
+				_categoryEditor->moveToLeft(cLeft, y);
+				y += _categoryEditor->height();
+			}
+			y += 24;
 		} else if (_stage == Stage::StayConnected) {
 			if (_soundSelector) {
 				_soundSelector->resizeToWidth(containerW);
@@ -612,11 +965,16 @@ void Widget::layoutControls() {
 		}
 		_prefsInner->resize(innerW, std::max(y, scrollH));
 
+		// Footer: Back on the left; Skip and Continue on the right, all
+		// centered in the bar on one line.
+		const auto footerTop = height() - kFooterBarHeight;
 		_backButton->resizeToWidth(92);
-		_backButton->moveToLeft(24, height() - kFooterBarHeight + 16);
+		_backButton->moveToLeft(24, footerTop + (kFooterBarHeight - _backButton->height()) / 2);
 		_primaryButton->resizeToWidth(148);
-		_primaryButton->moveToRight(24, height() - kFooterBarHeight + 16);
-		_skipLink->moveToLeft(_primaryButton->x() - _skipLink->width() - 20, height() - kFooterBarHeight + 24);
+		_primaryButton->moveToRight(24, footerTop + (kFooterBarHeight - _primaryButton->height()) / 2);
+		_skipLink->moveToLeft(
+			_primaryButton->x() - _skipLink->width() - 20,
+			footerTop + (kFooterBarHeight - _skipLink->height()) / 2);
 	} else if (_stage == Stage::Complete) {
 		const auto centerY = std::max(height() / 2 - 110, 48);
 		_primaryButton->resizeToWidth(std::min(220, columnWidth));
@@ -628,6 +986,9 @@ void Widget::layoutControls() {
 
 void Widget::resizeEvent(QResizeEvent *e) {
 	Q_UNUSED(e);
+	if (_slide && _slide != this) {
+		delete _slide.data(); // its snapshots no longer fit
+	}
 	layoutControls();
 }
 
@@ -1131,25 +1492,25 @@ void Widget::paintPersonalizationChrome(QPainter &p) {
 	const auto columnWidth = std::min(kPrefsMaxWidth, std::max(width() - 48, 280));
 	const auto left = (width() - columnWidth) / 2;
 
-	const auto stepIndex = (_stage == Stage::MakeItYours)
-		? 1
-		: (_stage == Stage::ChatYourWay)
-		? 2
-		: 3;
+	const auto stepIndex = int(_stage) - int(Stage::MakeItYours) + 1;
 	const auto title = (_stage == Stage::MakeItYours)
 		? u"Make it yours"_q
 		: (_stage == Stage::ChatYourWay)
 		? u"Chat your way"_q
+		: (_stage == Stage::Layout)
+		? u"Your layout"_q
 		: u"Stay connected"_q;
 	const auto subtitle = (_stage == Stage::MakeItYours)
-		? u"Choose a theme and chat wallpaper pattern."_q
+		? u"Choose a theme, a wallpaper pattern and holiday extras."_q
 		: (_stage == Stage::ChatYourWay)
-		? u"Pick your message layout, chat categories, and sending style."_q
+		? u"Pick your message layout and how messages are sent."_q
+		: (_stage == Stage::Layout)
+		? u"Choose what the side menu offers and which tabs sort your chats."_q
 		: u"Select your notification sound pack and alert preferences."_q;
 
 	p.setFont(st::semiboldFont);
 	p.setPen(st::windowActiveTextFg);
-	p.drawText(QRect(left, 12, columnWidth, st::semiboldFont->height), Qt::AlignCenter, u"Step %1 of 3"_q.arg(stepIndex));
+	p.drawText(QRect(left, 12, columnWidth, st::semiboldFont->height), Qt::AlignCenter, u"Step %1 of %2"_q.arg(stepIndex).arg(kPersonalizationSteps));
 
 	p.setFont(st::introTitleFont);
 	p.setPen(st::windowBoldFg);
@@ -1214,6 +1575,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 	case Stage::Sync: paintSync(p); break;
 	case Stage::MakeItYours:
 	case Stage::ChatYourWay:
+	case Stage::Layout:
 	case Stage::StayConnected:
 		paintPersonalizationChrome(p);
 		break;

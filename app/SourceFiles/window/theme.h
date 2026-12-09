@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "window/seasonal.h"
 
 #include <QtCore/QRect>
 #include <QtCore/QString>
@@ -32,6 +33,43 @@ enum class Kind {
 };
 
 [[nodiscard]] Kind Current();
+
+// The "Forwarded" line's color in a bubble: each theme's accent, muted
+// (msgIn/OutForwardedFg and their Selected states, kept here because the
+// palette's tokens come from lib_ui).
+struct ForwardedColors {
+	QColor in;
+	QColor out;
+	QColor inSelected; // over msgInBgSelected
+	QColor outSelected; // over msgOutBgSelected
+};
+[[nodiscard]] ForwardedColors ForwardedColorsFor(Kind kind);
+// Derived from the palette's service colors, for a palette with no
+// forwarding colors of its own: muted toward the message text.
+[[nodiscard]] ForwardedColors DerivedForwardedColors(
+	QColor inService,
+	QColor outService,
+	QColor inText,
+	QColor outText);
+// The current theme's, resolved once when the palette changes.
+[[nodiscard]] const QColor &ForwardedFg(bool out, bool selected);
+
+// The settings search field's surface (settingsSearchBg, ...Over,
+// ...Active and its border), raised a little from the settings panel
+// (boxBg) toward its text, with a trace of the theme's accent.
+struct SettingsSearchColors {
+	QColor bg;
+	QColor bgOver;
+	QColor bgActive;
+	QColor border; // when not focused
+	QColor borderActive;
+};
+[[nodiscard]] SettingsSearchColors DeriveSettingsSearchColors(
+	QColor panel,
+	QColor text,
+	QColor accent);
+// The current theme's, resolved once when the palette changes.
+[[nodiscard]] const SettingsSearchColors &SettingsSearch();
 // Applies and remembers the choice; repaints every window.
 void SetCurrent(Kind kind);
 
@@ -49,6 +87,13 @@ void RefreshAppearance();
 // The festive theme standing in for the chosen one while its season is on
 // and the seasonal option asks for it (the choice is kept); none otherwise.
 [[nodiscard]] std::optional<Kind> SeasonalKind();
+// The season a festive theme belongs to (Christmas, New Year, Valentine,
+// Halloween); None for the six regular themes.
+[[nodiscard]] Season FestiveSeason(Kind kind);
+// The festive menu icon pack for now: ResolveMenuIconPack with the theme in
+// use (a festive one chosen by hand, or standing in for the season). The
+// pack only picks artwork; colors stay the palette's.
+[[nodiscard]] MenuIconPack CurrentMenuIconPack();
 // Follows the season (started once, after the seasonal watcher).
 void StartSeasonalTheme();
 

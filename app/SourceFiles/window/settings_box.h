@@ -169,15 +169,28 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool TelegramAnimationStyle();
 // Telegram style: the top of a settings/info layer in a window this tall.
 [[nodiscard]] int TelegramLayerTop(int windowHeight);
-[[nodiscard]] bool CategoryFavoritesShown();
-[[nodiscard]] bool CategoryChannelsShown();
-[[nodiscard]] bool CategoryLabelsShown();
-// Shows or hides a chat list category ("unread", "personal", "groups",
-// "favorites", "channels", "labels", "status").
-void SetCategoryShown(const QString &name, bool shown);
-[[nodiscard]] bool CategoryUnreadShown();
-[[nodiscard]] bool CategoryPersonalShown();
-[[nodiscard]] bool CategoryGroupsShown();
+// The Settings layer's width, which pages that slide in from Settings
+// (My Account) share so the card doesn't jump at the end of the slide.
+[[nodiscard]] int SettingsLayerWidth();
+// Chat list categories, by key: "unread", "personal", "groups",
+// "communities", "favorites", "channels", "status", and "label:<id>" for
+// each of the phone's custom lists. All chats is always first.
+// The order of every category, with the phone's lists (ids) placed in it.
+[[nodiscard]] QStringList CategoryOrder(const QStringList &labels);
+void SetCategoryOrder(const QStringList &order);
+[[nodiscard]] bool CategoryShown(const QString &key);
+void SetCategoryShown(const QString &key, bool shown);
+struct CategoryInfo {
+	QString key;
+	QString title;
+	bool shown = true; // chosen to show
+	bool available = true; // has anything to show (Favorites needs some)
+};
+// Every category after All chats in the chosen order, given the phone's
+// custom lists as (id, name).
+[[nodiscard]] std::vector<CategoryInfo> Categories(
+	const std::vector<std::pair<QString, QString>> &labels,
+	bool favorites);
 [[nodiscard]] bool StatusTabShown();
 // Status turned off as a whole: no tab, menu item or rings.
 [[nodiscard]] bool StatusEnabled();
@@ -216,6 +229,8 @@ public:
 	void debugPage(int page);
 	// Settings > Chat Settings > Main menu.
 	void openMainMenuSettings();
+	// Settings > Chat Settings > Chat categories.
+	void openCategorySettings();
 	// Screenshots: a real click at this height of the page.
 	void debugClick(int y);
 	void openPrivacy();
@@ -230,6 +245,7 @@ protected:
 	void resizeEvent(QResizeEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
+	bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
 	enum class Page {
@@ -244,6 +260,7 @@ private:
 		SpeakersAndCamera,
 		BatteryAndAnimations,
 		MainMenu, // which items the main menu shows
+		Categories, // the chat list's category tabs: which, in what order
 	};
 	enum class SoundTarget {
 		IncomingMessage,
@@ -290,6 +307,14 @@ private:
 	object_ptr<Ui::IconButton> _more;
 	Ui::Animations::Simple _searchAnim;
 	bool _searchExpanded = false;
+	// The search field's surface: where it shows (clipped while the bar
+	// opens) and its hover and focus states.
+	void paintSearchSurface(QPainter &p);
+	QRect _searchBand;
+	bool _searchOver = false;
+	bool _searchFocused = false;
+	Ui::Animations::Simple _searchOverAnimation;
+	Ui::Animations::Simple _searchFocusAnimation;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	std::shared_ptr<Ui::RadiobuttonGroup> _scaleGroup;
 	std::shared_ptr<Ui::RadiobuttonGroup> _backgroundGroup;

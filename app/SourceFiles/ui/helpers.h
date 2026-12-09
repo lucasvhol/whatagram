@@ -22,7 +22,7 @@ namespace Bridge {
 struct Media;
 } // namespace Bridge
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 
 // Stable 0..7 color index for an id (like tdesktop's peer color index).
 [[nodiscard]] int ColorIndex(const QString &id);
@@ -165,4 +165,4 @@ private:
 	int _pressed = -1;
 };
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

@@ -110,7 +110,12 @@ Message Convert(const tz::MessageDto &m) {
 			auto result = std::vector<Reaction>();
 			result.reserve(m.reactions.size());
 			for (const auto &r : m.reactions) {
-				result.push_back({ Q(r.emoji), r.count, r.mine });
+				auto senders = std::vector<QString>();
+				senders.reserve(r.senders.size());
+				for (const auto &sender : r.senders) {
+					senders.push_back(Q(sender));
+				}
+				result.push_back({ Q(r.emoji), r.count, r.mine, std::move(senders) });
 			}
 			return result;
 		}(),
@@ -1308,7 +1313,13 @@ std::vector<Core::Label> Core::labels() const {
 		for (const auto &row : (*_private->core)->labels()) {
 			const auto f = Q(row).split(QChar(0x1f));
 			if (f.size() >= 4) {
-				result.push_back({ f[0], f[1], f[2].toInt(), f[3].toInt() });
+				result.push_back({
+					f[0],
+					f[1],
+					f[2].toInt(),
+					f[3].toInt(),
+					(f.size() >= 5) ? f[4].toInt() : 0,
+				});
 			}
 		}
 	} catch (const rust::Error &e) {

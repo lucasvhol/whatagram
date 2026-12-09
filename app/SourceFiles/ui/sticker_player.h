@@ -17,7 +17,7 @@ namespace rlottie {
 class Animation;
 } // namespace rlottie
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 
 class StickerPlayer final {
 public:
@@ -56,4 +56,4 @@ private:
 	bool _animated = false;
 };
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

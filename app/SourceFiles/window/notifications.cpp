@@ -7,7 +7,7 @@
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -21,11 +21,11 @@ namespace {
 
 // tdesktop: notifications fade and move over st::notifyFastAnim (150), linearly.
 crl::time NotifyAnimDuration(crl::time ours) {
-	return Ui::Telezap::TelegramAnimationProfile() ? 150 : ours;
+	return Ui::Whatagram::TelegramAnimationProfile() ? 150 : ours;
 }
 
 anim::transition NotifyAnimEase(anim::transition ours) {
-	return Ui::Telezap::TelegramAnimationProfile() ? anim::transition(anim::linear) : ours;
+	return Ui::Whatagram::TelegramAnimationProfile() ? anim::transition(anim::linear) : ours;
 }
 
 
@@ -210,7 +210,7 @@ void NotificationPopup::moveToSlot(QPoint bottomRight) {
 		const auto corner = NotifyCorner();
 		const auto left = (corner == 1 || corner == 3);
 		// Telegram profile: tdesktop fades notifications in place.
-		_slideX = Ui::Telezap::TelegramAnimationProfile() ? 0. : (left ? -kSlideOffset : kSlideOffset);
+		_slideX = Ui::Whatagram::TelegramAnimationProfile() ? 0. : (left ? -kSlideOffset : kSlideOffset);
 		if (anim::Disabled()) {
 			_slideX = 0.;
 			move(_targetPos);
@@ -354,7 +354,7 @@ void NotificationPopup::paintEvent(QPaintEvent *e) {
 	}
 	const auto &padding = st::notifyPadding;
 	const auto size = st::notifyPhotoSize;
-	Ui::Telezap::PaintInitialsUserpic(p, card.x() + padding.left(), card.y() + padding.top(), size, _data.chat, _data.title);
+	Ui::Whatagram::PaintInitialsUserpic(p, card.x() + padding.left(), card.y() + padding.top(), size, _data.chat, _data.title);
 	const auto left = card.x() + padding.left() + size + padding.left();
 	const auto right = card.x() + card.width() - _close->width();
 	p.setFont(st::semiboldFont);

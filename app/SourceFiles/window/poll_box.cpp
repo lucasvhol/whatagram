@@ -8,7 +8,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -35,7 +35,7 @@ PollBox::PollBox(QWidget *parent)
 	setGeometry(parent->rect());
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	_question->setFocus();
 }
 
@@ -140,7 +140,7 @@ void PollBox::resizeEvent(QResizeEvent *e) {
 void PollBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	const auto &padding = st::forwardPadding;
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
@@ -170,7 +170,7 @@ void PollBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void PollBox::close() {
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 } // namespace Window

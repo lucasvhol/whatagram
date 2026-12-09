@@ -5,7 +5,7 @@
 
 #include <rlottie.h>
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 namespace {
 
 constexpr auto kMinDelay = 20; // ms; WebP frames claiming 0 play at ~50 fps
@@ -124,4 +124,4 @@ bool StickerPlayer::advance(int64_t now) {
 	return true;
 }
 
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram

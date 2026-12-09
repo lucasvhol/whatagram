@@ -86,7 +86,7 @@ bool PendingFile::isAudio() const {
 		return false;
 	}
 	const auto mime = QMimeDatabase().mimeTypeForFile(path).name();
-	return Ui::Telezap::IsAudioFile(mime, path);
+	return Ui::Whatagram::IsAudioFile(mime, path);
 }
 
 QString PendingFile::displayName() const {

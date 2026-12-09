@@ -3,6 +3,7 @@
 
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
 #include "base/weak_ptr.h"
@@ -48,6 +49,7 @@ class ArchiveSlide;
 class InfoBox;
 class StatusList;
 class StatusLayer;
+class CommunitiesList;
 class InfoColumn;
 class SharedMediaBox;
 enum class SharedKind;
@@ -188,6 +190,11 @@ private:
 	void updateSearchVisibility();
 	void openConversation(const QString &chat, const QString &messageId);
 	void showSettings();
+	// The sidebar width that shows every category tab.
+	[[nodiscard]] int categoriesFitWidth() const;
+	void animateDialogsWidth(int wanted);
+	// Settings > Chat Settings > Chat categories.
+	void showCategoryEditor();
 	void openSharedMedia(const QString &chat, SharedKind kind, InfoBox *profile = nullptr);
 	ForwardBox *showNewChat();
 	void clearSearch();
@@ -215,6 +222,8 @@ private:
 	// Modern look: rounds the chat's card (paints the corners outside it).
 	object_ptr<Ui::RpWidget> _cardCorners = { nullptr };
 	int _dialogsWidthWanted = 0;
+	Ui::Animations::Simple _dialogsWidthAnimation;
+	int _dialogsWidthAnimationFrom = 0;
 	[[nodiscard]] int dialogsWidth() const;
 	[[nodiscard]] bool narrowDialogs() const;
 	void setupResizeHandle();
@@ -223,6 +232,11 @@ private:
 	object_ptr<Ui::ElasticScroll> _statusScroll;
 	QPointer<StatusList> _statusList;
 	QPointer<StatusLayer> _statusLayer;
+	object_ptr<Ui::ElasticScroll> _communitiesScroll;
+	QPointer<CommunitiesList> _communitiesList;
+	void setupCommunities();
+	void requestNewCommunity();
+	void requestNewCommunityGroup(const QString &community, const QString &name);
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;
 	base::unique_qptr<Ui::PopupMenu> _mainMenu;
 	std::unique_ptr<Tray> _tray;

@@ -1,5 +1,5 @@
 /*
-Telezap application styles.
+Whatagram application styles.
 SPDX-License-Identifier: GPL-3.0-or-later
 
 Metrics adapted from Telegram Desktop (GPL-3.0-or-later):
@@ -211,19 +211,32 @@ msgServicePadding: margins(12px, 3px, 12px, 4px);
 msgServiceMargin: margins(10px, 10px, 10px, 2px);
 // Forwarded label, reply quote and reactions inside a bubble (tdesktop
 // history_view_reply.cpp / history_view_reactions.cpp metrics).
-msgForwardedFont: font(13px);
+// The "Forwarded" line: secondary metadata, smaller than the message.
+msgForwardedFont: font(12px);
+msgForwardedNameFont: font(12px semibold); // "Forwarded from <channel>"
+msgForwardedIcon: 13px; // the outlined arrow's box
+msgForwardedIconSkip: 4px; // arrow to label
+msgForwardedManyShift: 5px; // the second arrow of "Forwarded many times"
+msgForwardedSkip: 2px; // the line to what's under it
 msgReplyPadding: margins(10px, 3px, 8px, 4px);
 msgReplyBarWidth: 3px;
 msgReplyRadius: 5px;
 msgReplyNameFont: font(13px semibold);
 msgReplyTextFont: font(13px);
 msgReplySkip: 5px;
-msgReactionHeight: 26px;
-msgReactionPadding: margins(7px, 0px, 9px, 0px);
-msgReactionEmojiSkip: 4px;
-msgReactionSkip: 4px;
+// Reaction pills: tdesktop's inline reactions (chat.style reactionInline*),
+// height = padding top + emoji + padding bottom = userpics + their padding.
+msgReactionPadding: margins(5px, 2px, 7px, 2px); // reactionInlinePadding
+msgReactionSize: 18px; // reactionInlineSize: the emoji's box
+msgReactionHeight: 22px; // 2 + 18 + 2
+msgReactionEmojiSkip: 3px; // reactionInlineSkip: emoji to count
+msgReactionSkip: 4px; // reactionInlineBetween: pill to pill, row to row
 msgReactionTop: 6px;
-msgReactionFont: font(12px semibold);
+msgReactionFont: semiboldFont; // as tdesktop's count
+msgReactionUserpicsPadding: margins(1px, 1px, 1px, 1px); // reactionInlineUserpicsPadding
+msgReactionUserpicSize: 20px; // reactionInlineUserpics.size
+msgReactionUserpicShift: 7px; // .shift: overlap
+msgReactionUserpicStroke: 1px; // .stroke: the gap around an overlapping one
 historyQuickReactionSize: 36px;
 historyQuickReactionPadding: margins(8px, 6px, 8px, 6px);
 
@@ -840,6 +853,21 @@ dialogsSearchClear: IconButton(defaultIconButton) {
 
 forwardSearchField: InputField(dialogsSearchField) {
 }
+// Settings search: the field draws only its text; the settings box paints
+// its rounded surface in the theme's settings search colors
+// (Window::Theme::SettingsSearch), not the chat list's.
+settingsSearchField: InputField(dialogsSearchField) {
+	textFg: boxTextFg;
+	textBg: transparent;
+	textBgActive: transparent;
+	placeholderFg: placeholderFg;
+	placeholderFgActive: placeholderFgActive;
+	border: 0px;
+	borderActive: 0px;
+	borderFg: transparent;
+	borderFgActive: transparent;
+}
+settingsSearchBorder: 1px;
 newChatNumberIcon: icon {{ "menu/add", activeButtonFg }};
 menuIconNewChat: icon {{ "menu/add", menuIconFg }};
 menuIconNight: icon {{ "menu/night_mode", menuIconFg }};

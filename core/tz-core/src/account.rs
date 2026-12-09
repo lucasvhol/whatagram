@@ -140,6 +140,35 @@ fn business_alternate<'a>(info: &'a UserInfo, jid: &Jid) -> Option<&'a Jid> {
         .or_else(|| info.pn_jid.as_ref().filter(|alt| *alt != jid))
 }
 
+/// How long a business whose verification level didn't come back waits
+/// before it is asked again (instead of the usual week).
+const BUSINESS_RETRY_SECS: i64 = 10 * 60;
+
+#[derive(Debug, PartialEq, Eq)]
+enum BusinessCheck {
+    /// The answer is final: stamp the chat as checked for a week.
+    Done,
+    /// A business, but its level is unknown: ask again soon.
+    Retry,
+    /// Nothing came back: leave it for the next pass.
+    Unanswered,
+}
+
+/// Whether a lookup settled a chat's badge. A business (it has a verified
+/// name) is only settled once its level is known; stamping it earlier
+/// left fresh installs without badges for a week.
+fn business_check_outcome(verified: Option<bool>, level_found: bool, answered: bool, is_business: bool) -> BusinessCheck {
+    if verified == Some(true) || level_found {
+        BusinessCheck::Done
+    } else if !answered {
+        BusinessCheck::Unanswered
+    } else if is_business {
+        BusinessCheck::Retry
+    } else {
+        BusinessCheck::Done
+    }
+}
+
 fn merge_verification(first: Option<bool>, second: Option<bool>) -> Option<bool> {
     if first == Some(true) || second == Some(true) {
         Some(true)
@@ -152,6 +181,21 @@ fn merge_verification(first: Option<bool>, second: Option<bool>) -> Option<bool>
 mod business_verification_tests {
     use super::*;
     use whatsapp_rust::NodeBuilder;
+
+    #[test]
+    fn only_conclusive_lookups_stamp_a_chat_for_a_week() {
+        use BusinessCheck::*;
+        // Verified, or the level came back: settled.
+        assert_eq!(business_check_outcome(Some(true), false, true, true), Done);
+        assert_eq!(business_check_outcome(Some(false), true, true, true), Done);
+        // Not a business at all: settled.
+        assert_eq!(business_check_outcome(None, false, true, false), Done);
+        // A business whose level is missing: asked again soon.
+        assert_eq!(business_check_outcome(None, false, true, true), Retry);
+        assert_eq!(business_check_outcome(Some(false), false, true, true), Retry);
+        // No answer: left for the next pass.
+        assert_eq!(business_check_outcome(None, false, false, true), Unanswered);
+    }
 
     #[test]
     fn lookup_keeps_explicit_verification_and_maps_the_alternate_address() {
@@ -635,6 +679,9 @@ enum Input {
     BusinessRefreshDone {
         names: Vec<(String, Option<String>, Option<bool>)>,
         checked: Vec<String>,
+        /// Businesses whose verification level didn't come back: asked
+        /// again soon instead of in a week.
+        retry: Vec<String>,
         more: bool,
     },
     Cmd(Command),
@@ -714,6 +761,7 @@ fn short_error(e: &str) -> String {
 
 /// Favorite stickers are addressed as (this, hash) where a message would be
 /// (chat, id): to show, download and send them.
+// Stored under its Telezap-era name; kept so saved favorites are found.
 pub const FAVORITE_STICKERS: &str = "telezap:favorite-stickers";
 
 /// A synced sticker's file hash (base64) as the media cache names it (hex).
@@ -1129,6 +1177,7 @@ struct Worker {
     refresh_updates: u32,
     refresh_peak_group_bytes: usize,
     business_refresh_running: bool,
+    business_refresh_pending: bool,
     business_refresh_at: Option<Instant>,
     phone_sync_generation: u64,
     phone_sync_task: Option<tokio::task::AbortHandle>,
@@ -2490,6 +2539,7 @@ impl Worker {
             refresh_updates: 0,
             refresh_peak_group_bytes: 0,
             business_refresh_running: false,
+            business_refresh_pending: false,
             business_refresh_at: None,
             phone_sync_generation: 0,
             phone_sync_task: None,
@@ -2546,6 +2596,14 @@ impl Worker {
                 }
                 Err(e) => log::warn!("reclassifying business messages failed: {e:#}"),
             }
+        }
+        // The official WhatsApp account (0@s.whatsapp.net) has no contact card,
+        // push name or user info, so without this it is titled "+0".
+        if let Err(e) = self.store.batch(|b| {
+            b.set_business_name(crate::store::OFFICIAL_WHATSAPP_JID, Some("WhatsApp"), Some(true))
+                .map(|_| ())
+        }) {
+            log::warn!("naming the official WhatsApp account failed: {e:#}");
         }
         // Older builds stamped business_checks before alternate/level lookups resolved.
         if self.store.meta("business_check_v2").ok().flatten().is_none() {
@@ -2643,10 +2701,11 @@ impl Worker {
                 Input::BusinessNames(names) => {
                     self.save_business_names(names, Vec::new());
                 }
-                Input::BusinessRefreshDone { names, checked, more } => {
+                Input::BusinessRefreshDone { names, checked, retry, more } => {
                     self.business_refresh_running = false;
                     self.save_business_names(names, checked);
-                    if more {
+                    self.retry_business_checks(retry);
+                    if more || std::mem::take(&mut self.business_refresh_pending) {
                         self.business_refresh_at = None;
                         self.fetch_business_names();
                     }
@@ -3196,7 +3255,7 @@ impl Worker {
     }
 
     /// Sends the scheduled messages that came due (while connected; one
-    /// that came due while Telezap was closed goes once it is back).
+    /// that came due while Whatagram was closed goes once it is back).
     fn send_due_scheduled(&mut self) {
         if !self.connected {
             return;
@@ -3436,7 +3495,7 @@ impl Worker {
 
     // ---- stickers
 
-    /// Favorite stickers came in the first sync, before Telezap kept them:
+    /// Favorite stickers came in the first sync, before Whatagram kept them:
     /// replay that sync collection once so they arrive again.
     /// Labels set before this version were applied and dropped: read the
     /// collection that holds them once more, one time.
@@ -4436,11 +4495,11 @@ impl Worker {
             return;
         }
         let Some(client) = self.client.clone() else { return };
-        self.business_refresh_at = Some(Instant::now());
         let Ok(chats) = self.store.business_lookup_chats(300) else { return };
         if chats.is_empty() {
             return;
         }
+        self.business_refresh_at = Some(Instant::now());
         let more = chats.len() >= 300;
         self.business_refresh_running = true;
         let tx = self.tx.clone();
@@ -4448,6 +4507,7 @@ impl Worker {
             let jids: Vec<Jid> = chats.iter().filter_map(|c| c.parse().ok()).collect();
             let mut names = Vec::new();
             let mut checked = Vec::new();
+            let mut retry = Vec::new();
             for chunk in jids.chunks(50) {
                 let primary = Self::fetch_user_info_resilient(&client, chunk).await;
                 if primary.is_empty() {
@@ -4492,17 +4552,63 @@ impl Worker {
                             verified = merge_verification(verified, levels.get(&address.to_non_ad()).copied());
                         }
                     }
-                    if name.is_some() || verified.is_some() {
+                    let has_name = name.is_some();
+                    if has_name || verified.is_some() {
                         names.push((jid.to_non_ad_string(), name, verified));
                     }
-                    if verified == Some(true) || (info.is_some() && levels.is_some()) {
-                        checked.push(jid.to_non_ad_string());
+                    let level_found = levels.as_ref().is_some_and(|levels| {
+                        std::iter::once(jid).chain(alternate).any(|a| levels.contains_key(&a.to_non_ad()))
+                    });
+                    match business_check_outcome(verified, level_found, info.is_some() && levels.is_some(), has_name) {
+                        BusinessCheck::Done => checked.push(jid.to_non_ad_string()),
+                        BusinessCheck::Retry => retry.push(jid.to_non_ad_string()),
+                        BusinessCheck::Unanswered => {}
                     }
+                    log::debug!("business lookup {jid}: name={has_name} verified={verified:?} level={level_found}");
                 }
             }
             let has_more = more && !checked.is_empty();
-            let _ = tx.send(Input::BusinessRefreshDone { names, checked, more: has_more });
+            let _ = tx.send(Input::BusinessRefreshDone { names, checked, retry, more: has_more });
         });
+    }
+
+    fn retry_business_checks(&mut self, retry: Vec<String>) {
+        if retry.is_empty() {
+            return;
+        }
+        let retry: Vec<_> = retry.iter().map(|jid| self.canonical_str(jid)).collect();
+        if let Err(e) = self.store.batch(|b| {
+            for jid in &retry {
+                b.set_business_retry(jid, BUSINESS_RETRY_SECS)?;
+            }
+            Ok(())
+        }) {
+            log::warn!("scheduling business re-checks failed: {e:#}");
+        }
+    }
+
+    /// Once per login, after the first offline sync: every chat that is not
+    /// yet a verified business is looked up again, so a fresh install gets its
+    /// badges without opening each profile (history carries no levels).
+    fn initial_business_sync(&mut self) {
+        let key = format!("business_initial_sync:{}", self.me());
+        if self.store.meta(&key).ok().flatten().is_some() {
+            return;
+        }
+        if let Err(e) = self.store.batch(|b| {
+            b.reset_unverified_business_checks()?;
+            b.set_meta(&key, "1")
+        }) {
+            log::warn!("starting the first business sync failed: {e:#}");
+            return;
+        }
+        log::info!("looking up business badges after the first sync");
+        if self.business_refresh_running {
+            self.business_refresh_pending = true;
+        } else {
+            self.business_refresh_at = None;
+            self.fetch_business_names();
+        }
     }
 
     fn save_business_names(&mut self, names: Vec<(String, Option<String>, Option<bool>)>, checked: Vec<String>) {
@@ -5638,6 +5744,7 @@ impl Worker {
             E::OfflineSyncCompleted(_) => {
                 self.offline_drained = true;
                 self.report_sync();
+                self.initial_business_sync();
             }
             E::OfflineSyncInterrupted(_) => {
                 self.offline_drained = false;
@@ -5902,9 +6009,12 @@ impl Worker {
             E::LabelEditUpdate(update) => {
                 // FOLD-01: labels are read from the phone, never written.
                 let a = &update.action;
+                // The list type tells the phone's own lists (Unread, Groups,
+                // Communities...) from custom ones; those carry no members.
+                let kind = a.r#type.map_or(0, |t| t as i64);
                 let label = (!a.deleted.unwrap_or(false))
                     .then(|| (a.name.clone().unwrap_or_default(), i64::from(a.color.unwrap_or(0)), i64::from(a.order_index.unwrap_or(0))));
-                self.store.batch(|b| b.set_label(&update.label_id, label.as_ref().map(|(n, c, o)| (n.as_str(), *c, *o))))?;
+                self.store.batch(|b| b.set_label(&update.label_id, label.as_ref().map(|(n, c, o)| (n.as_str(), *c, *o, kind))))?;
                 self.emit(Event::ChatsChanged);
             }
             E::BusinessStatusUpdate(update) => {
@@ -6105,9 +6215,14 @@ impl Worker {
         for chat in &touched {
             self.emit(Event::MessagesChanged { chat: chat.clone(), ids: Vec::new() });
         }
-        if !touched.is_empty() && !self.business_refresh_running {
-            self.business_refresh_at = None;
-            self.fetch_business_names();
+        if !touched.is_empty() {
+            if self.business_refresh_running {
+                // New chats arrived mid-lookup: look them up when it ends.
+                self.business_refresh_pending = true;
+            } else {
+                self.business_refresh_at = None;
+                self.fetch_business_names();
+            }
         }
         Ok(())
     }
@@ -6168,6 +6283,9 @@ impl Worker {
         let mut chats = Vec::new();
         let mut rows = Vec::new();
         let mut timers = Vec::new();
+        // Business names carried by history records (no verification level:
+        // the badge still comes from the business lookup).
+        let mut business_names: Vec<(String, String)> = Vec::new();
         for c in std::iter::once(conversation) {
             let Ok(jid) = c.id.parse::<Jid>() else { continue };
             let chat = self.canonical(&jid);
@@ -6230,6 +6348,12 @@ impl Worker {
                     Retention::PhoneOnly => Classified::Show { kind: content::kind::VIEW_ONCE, text: None },
                     Retention::Message => content::classify(safe.as_deref().unwrap_or(message)),
                 };
+                if !from_me && jid.server == Server::Pn
+                    && let Some(name) = info.verified_biz_name.as_deref().filter(|n| !n.is_empty())
+                    && !business_names.iter().any(|(c, _)| *c == chat)
+                {
+                    business_names.push((chat.clone(), name.to_owned()));
+                }
                 let unplayed = !from_me
                     && matches!(classified, Classified::Show { kind: content::kind::VOICE, .. })
                     && info.status != Some(wa::web_message_info::Status::PLAYED);
@@ -6345,6 +6469,9 @@ impl Worker {
                     }
                     Classified::Ignore => {}
                 }
+            }
+            for (chat, name) in &business_names {
+                b.set_business_name(chat, Some(name), None)?;
             }
             if let Some((seq, step)) = checkpoint { b.advance_history(seq, step)?; }
             Ok(())

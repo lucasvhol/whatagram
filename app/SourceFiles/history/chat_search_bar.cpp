@@ -4,7 +4,7 @@
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtGui/QtEvents>

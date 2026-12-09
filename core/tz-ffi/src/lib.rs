@@ -269,6 +269,8 @@ mod ffi {
         emoji: String,
         count: i64,
         mine: bool,
+        /// The newest reactors (at most 3), for the pill's userpics.
+        senders: Vec<String>,
     }
 
     extern "Rust" {
@@ -1200,7 +1202,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         reactions: m
             .reactions
             .into_iter()
-            .map(|r| ReactionDto { emoji: r.emoji, count: r.count, mine: r.mine })
+            .map(|r| ReactionDto { emoji: r.emoji, count: r.count, mine: r.mine, senders: r.senders })
             .collect(),
         media_kind: if has_media { media.kind } else { -1 },
         media_width: media.width,
@@ -1967,7 +1969,9 @@ impl Core {
 
     fn labels(&self) -> anyhow::Result<Vec<String>> {
         self.with_reader(|r| Ok(r.labels()?.into_iter()
-            .map(|(id, name, color, count)| [id, name, color.to_string(), count.to_string()].join("\u{1f}"))
+            .map(|(id, name, color, count, kind)| {
+                [id, name, color.to_string(), count.to_string(), kind.to_string()].join("\u{1f}")
+            })
             .collect()))
     }
 

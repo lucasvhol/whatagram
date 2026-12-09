@@ -23,14 +23,18 @@ class InputField;
 class LinkButton;
 class RoundButton;
 
-namespace Telezap {
+namespace Whatagram {
 class MessageLayoutCards;
-} // namespace Telezap
+} // namespace Whatagram
 } // namespace Ui
 
 namespace Window {
 class SoundPackSelector;
 } // namespace Window
+
+namespace Dialogs {
+class CategoryEditor;
+} // namespace Dialogs
 
 namespace Window::Theme {
 class ThemeFamilyCards;
@@ -44,8 +48,9 @@ enum class Stage {
 	Sync = 2,
 	MakeItYours = 3,
 	ChatYourWay = 4,
-	StayConnected = 5,
-	Complete = 6,
+	Layout = 5, // the side menu's items and the chat categories
+	StayConnected = 6,
+	Complete = 7,
 };
 
 [[nodiscard]] bool OnboardingCompleted();
@@ -106,6 +111,10 @@ private:
 	void paintSync(QPainter &p);
 	void paintPersonalizationChrome(QPainter &p);
 	void paintComplete(QPainter &p);
+	// The page under the header slides over to the next one (the
+	// animation style's own slide), Back sliding the other way.
+	void slideToStage(Stage stage);
+	[[nodiscard]] QRect slideArea(Stage from, Stage to) const;
 
 	Stage _stage = Stage::Welcome;
 	QImage _qr;
@@ -148,8 +157,13 @@ private:
 	QPointer<Ui::RpWidget> _prefsInner;
 	QPointer<Window::Theme::ThemeFamilyCards> _themeCards;
 	QPointer<WallpaperPatternCards> _patternCards;
-	QPointer<Ui::Telezap::MessageLayoutCards> _layoutCards;
+	QPointer<Ui::Whatagram::MessageLayoutCards> _layoutCards;
+	QPointer<Ui::Checkbox> _seasonal;
 	QPointer<Ui::Checkbox> _categoryBar;
+	std::vector<std::pair<QString, QPointer<Ui::Checkbox>>> _menuItems;
+	QPointer<Dialogs::CategoryEditor> _categoryEditor;
+	QPointer<Ui::RpWidget> _menuPreview;
+	QPointer<Ui::RpWidget> _slide;
 	QPointer<Ui::Checkbox> _sendWithEnter;
 	QPointer<Window::SoundPackSelector> _soundSelector;
 	QPointer<Ui::Checkbox> _desktopNotify;

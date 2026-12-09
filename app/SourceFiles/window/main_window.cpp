@@ -41,6 +41,7 @@
 #include "window/group_boxes.h"
 #include "window/blocked_box.h"
 #include "window/communities_box.h"
+#include "window/communities_list.h"
 #include "window/account_boxes.h"
 #include "window/sound.h"
 #include "window/main_menu.h"
@@ -69,7 +70,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QStandardPaths>
 #include <QtWidgets/QFileDialog>
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -188,7 +189,7 @@ public:
 	: RpWidget(parent) {
 		setGeometry(rect);
 		setAttribute(Qt::WA_TransparentForMouseEvents);
-		if (Ui::Telezap::TelegramAnimationProfile()) {
+		if (Ui::Whatagram::TelegramAnimationProfile()) {
 			// Telegram Desktop opens the archive as a section slide.
 			_telegram = std::make_unique<Window::SlideAnimation>();
 			_telegram->setDirection(opening
@@ -242,6 +243,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 , _filterTabs(this)
 , _dialogsScroll(this, st::dialogsScrollArea)
 , _statusScroll(this, st::dialogsScrollArea)
+, _communitiesScroll(this, st::dialogsScrollArea)
 , _history(this, core)
 , _back(this, st::dialogsBack)
 , _menuButton(this, st::dialogsMenu)
@@ -395,11 +397,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_shell->setWindowIcon(AppIcon());
 	_core->setEchoSuppression(CallEchoSuppression());
 	_core->setCallDevices(SelectedAudioInputId(), SelectedAudioOutputId());
-	// The tray's style is a setting; the badge count is kept.
 	SettingsChanges() | rpl::on_next([=] {
-		if (_tray) {
-			_tray->refreshIcon();
-		}
 		_core->setCallDevices(SelectedAudioInputId(), SelectedAudioOutputId());
 	}, lifetime());
 	// Phase 10G: the seasonal icon follows the date and its preference.
@@ -409,9 +407,6 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		const auto icon = AppIcon();
 		qApp->setWindowIcon(icon);
 		_shell->setWindowIcon(icon);
-		if (_tray) {
-			_tray->refreshIcon();
-		}
 	}, lifetime());
 	refreshSeasonalOverlays();
 	_nativeNotifications = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat)
@@ -438,7 +433,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_tray = std::make_unique<Tray>(
 			[=] { showAndActivate(); },
 			[=](QPoint position) { showTrayMenu(position); });
-		// Closing the window keeps Telezap in the tray (tdesktop's default).
+		// Closing the window keeps Whatagram in the tray (tdesktop's default).
 		qApp->setQuitOnLastWindowClosed(false);
 	}
 	_notifyBatch.setSingleShot(true);
@@ -463,12 +458,12 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			flushNotifications();
 		}
 	}, lifetime());
-	Ui::Telezap::SetUserpicSource({
+	Ui::Whatagram::SetUserpicSource({
 		.bytes = [=](const QString &jid) { return _core->pictureBytes(jid); },
 		.request = [=](const QString &jid) { _core->fetchPicture(jid); },
 	});
 	_core->pictureChanged() | rpl::on_next([=](QString jid) {
-		Ui::Telezap::ForgetUserpic(jid);
+		Ui::Whatagram::ForgetUserpic(jid);
 		_dialogs->update();
 		_results->update();
 		_history->update();
@@ -488,54 +483,62 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 
 	_dialogs = _dialogsScroll->setOwnedWidget(
 		object_ptr<Dialogs::List>(_dialogsScroll.data(), core));
+	// The phone's custom lists, as (id, name): its own lists (Unread,
+	// Groups, Communities...) are the built-in categories instead.
+	const auto customLabels = [=] {
+		auto labels = std::vector<std::pair<QString, QString>>();
+		for (const auto &label : _core->labels()) {
+			if (label.custom()) {
+				labels.emplace_back(label.id, label.name);
+			}
+		}
+		return labels;
+	};
 	const auto applyCategories = [=] {
-		_filterTabs->setCategories({
-			.unread = CategoryUnreadShown(),
-			.personal = CategoryPersonalShown(),
-			.groups = CategoryGroupsShown(),
-			.favorites = CategoryFavoritesShown(),
-			.channels = CategoryChannelsShown(),
-			.labels = CategoryLabelsShown(),
-			.status = StatusTabShown(),
-		});
+		auto tabs = std::vector<Dialogs::FilterTabs::Category>();
+		const auto favorites = !_core->favoriteChats().isEmpty();
+		for (const auto &info : Categories(customLabels(), favorites)) {
+			if (info.shown && info.available) {
+				tabs.push_back({ info.key, info.title });
+			}
+		}
+		_filterTabs->setCategories(std::move(tabs));
 		if (!CategoryBarShown() && _filterTabs->active() != Dialogs::Filter::All) {
 			_filterTabs->setActive(Dialogs::Filter::All);
 		}
-	};
- 	applyCategories();
-	const auto refreshLabels = [=] {
-		auto labels = std::vector<std::pair<QString, QString>>();
-		for (const auto &label : _core->labels()) {
-			labels.emplace_back(label.id, label.name);
-		}
-		_filterTabs->setLabels(std::move(labels));
-		_filterTabs->setFavorites(!_core->favoriteChats().isEmpty());
 		updateGeometries();
 	};
-	_core->chatsChanged() | rpl::on_next(refreshLabels, lifetime());
+	_core->chatsChanged() | rpl::on_next(applyCategories, lifetime());
+	_filterTabs->setUnreadCounter([=](Dialogs::Filter filter, QString labelId) {
+		return Dialogs::UnreadChatsIn(_core, filter, labelId);
+	});
 	_filterTabs->menuRequests() | rpl::on_next([=](QPoint position) {
 		// Choose the tabs right here (also in Settings > Chat list).
 		_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-		const auto add = [&](const QString &key, const QString &text, bool shown) {
+		const auto favorites = !_core->favoriteChats().isEmpty();
+		for (const auto &info : Categories(customLabels(), favorites)) {
+			if (!info.available) {
+				continue;
+			}
+			const auto key = info.key;
+			const auto shown = info.shown;
 			_chatMenu->addAction(
-				text,
+				info.title,
 				[=] { SetCategoryShown(key, !shown); },
 				shown ? &st::menuIconChecked : nullptr);
-		};
-		add(u"unread"_q, u"Unread"_q, CategoryUnreadShown());
-		add(u"personal"_q, u"Personal"_q, CategoryPersonalShown());
-		add(u"groups"_q, u"Groups"_q, CategoryGroupsShown());
-		add(u"favorites"_q, u"Favorites"_q, CategoryFavoritesShown());
-		add(u"channels"_q, u"Channels"_q, CategoryChannelsShown());
-		add(u"labels"_q, u"Labels from your phone"_q, CategoryLabelsShown());
-		add(u"status"_q, u"Status"_q, StatusTabShown());
+		}
+		_chatMenu->addSeparator();
+		_chatMenu->addAction(u"Edit categories..."_q, [=] {
+			showCategoryEditor();
+		}, &st::menuIconCustomize);
 		_chatMenu->popup(position);
 	}, lifetime());
-	refreshLabels();
+	applyCategories();
 	_statusList = _statusScroll->setOwnedWidget(
 		object_ptr<StatusList>(_statusScroll.data(), this, core));
 	_statusList->show();
 	_statusScroll->hide();
+	setupCommunities();
 	const auto refreshStatusDot = [=] { _filterTabs->setStatusUnseen(HasUnseenStatuses(_core)); };
 	_core->statusesChanged() | rpl::on_next(refreshStatusDot, lifetime());
 	refreshStatusDot();
@@ -685,14 +688,14 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_core->fullPictures() | rpl::on_next([=](const Bridge::FullPicture &pic) {
 		if (!pic.bytes.isEmpty() && pic.jid == _core->myJid()) {
-			Ui::Telezap::ForgetUserpic(pic.jid);
-			Ui::Telezap::PrewarmUserpic(pic.jid, st::mainMenuPhotoSize, devicePixelRatioF());
+			Ui::Whatagram::ForgetUserpic(pic.jid);
+			Ui::Whatagram::PrewarmUserpic(pic.jid, st::mainMenuPhotoSize, devicePixelRatioF());
 		}
 	}, lifetime());
 	if (const auto me = _core->myJid(); !me.isEmpty()) {
 		_core->fetchProfile();
 		_core->fetchFullPicture(me);
-		Ui::Telezap::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
+		Ui::Whatagram::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
 	}
 	setupShortcuts();
 	// chat.whatsapp.com links in messages: offer to join.
@@ -804,7 +807,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			if (const auto me = _core->myJid(); !me.isEmpty()) {
 				_core->fetchPicture(me);
 				_core->fetchFullPicture(me);
-				Ui::Telezap::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
+				Ui::Whatagram::PrewarmUserpic(me, st::mainMenuPhotoSize, devicePixelRatioF());
 			}
 			break;
 		case Link::Disconnected:
@@ -986,8 +989,11 @@ void MainWindow::updateSearchVisibility() {
 	_searchingShown = searching;
 	_statusShown = status;
 	_searchScroll->setVisible(searching);
-	_dialogsScroll->setVisible(!searching && !status && _mainShown);
+	_dialogsScroll->setVisible(!searching && !status && _mainShown
+		&& _dialogs->folder() != Dialogs::Folder::Communities);
 	_statusScroll->setVisible(!searching && status);
+	_communitiesScroll->setVisible(
+		_mainShown && _dialogs->folder() == Dialogs::Folder::Communities);
 	if (!from.isNull()) {
 		auto to = Ui::GrabWidget(this, area, st::dialogsBg->c);
 		// Cross-fade via an ephemeral fade overlay over the sidebar list area.
@@ -1064,15 +1070,45 @@ int MainWindow::dialogsWidth() const {
 		std::max(width() / 3, categoryMin),
 		st::dialogsMinWidth,
 		std::min(std::max(st::dialogsWidth, categoryMin), most));
+	if (_dialogsWidthAnimation.animating()) {
+		// Double-click on the edge: easing to the width that fits.
+		const auto target = (_dialogsWidthWanted > 0)
+			? std::clamp(_dialogsWidthWanted, st::dialogsMinWidth, most)
+			: automatic;
+		return anim::interpolate(
+			_dialogsWidthAnimationFrom,
+			target,
+			_dialogsWidthAnimation.value(1.));
+	}
 	if (_dialogsWidthWanted <= 0) {
 		return automatic;
 	} else if (_dialogsWidthWanted <= st::dialogsNarrowWidth) {
 		return st::dialogsNarrowWidth;
 	}
-	const auto wanted = AutoSidebarResize()
-		? std::max(_dialogsWidthWanted, categoryMin)
-		: _dialogsWidthWanted;
-	return std::clamp(wanted, st::dialogsMinWidth, most);
+	// A width dragged by hand is kept even if the tabs don't all fit:
+	// the rest go into the tabs' "more" menu.
+	return std::clamp(_dialogsWidthWanted, st::dialogsMinWidth, most);
+}
+
+int MainWindow::categoriesFitWidth() const {
+	const auto most = std::max(width() - st::dialogsChatMinWidth, st::dialogsMinWidth);
+	const auto wanted = (CategoryBarShown() && _filterTabs) ? _filterTabs->requiredWidth() : 0;
+	return std::clamp(std::max(wanted, st::dialogsWidth), st::dialogsMinWidth, most);
+}
+
+void MainWindow::animateDialogsWidth(int wanted) {
+	const auto from = dialogsWidth();
+	_dialogsWidthWanted = wanted;
+	SaveDialogsWidth(wanted);
+	_dialogsWidthAnimation.stop();
+	_dialogsWidthAnimationFrom = from;
+	_dialogsWidthAnimation.start(
+		[=] { updateGeometries(); update(); },
+		0.,
+		1.,
+		200,
+		anim::easeOutCirc);
+	updateGeometries();
 }
 
 bool MainWindow::narrowDialogs() const {
@@ -1094,6 +1130,7 @@ void MainWindow::setupResizeHandle() {
 		if (type == QEvent::MouseButtonPress) {
 			const auto m = static_cast<QMouseEvent*>(e.get());
 			if (m->button() == Qt::LeftButton) {
+				_dialogsWidthAnimation.stop();
 				*drag = { true, int(m->globalPosition().x()), dialogsWidth() };
 			}
 		} else if (type == QEvent::MouseMove && drag->active) {
@@ -1107,10 +1144,11 @@ void MainWindow::setupResizeHandle() {
 			drag->active = false;
 			SaveDialogsWidth(_dialogsWidthWanted);
 		} else if (type == QEvent::MouseButtonDblClick) {
-			// Back to the automatic width.
-			_dialogsWidthWanted = 0;
-			SaveDialogsWidth(0);
-			updateGeometries();
+			// Fit every category tab; again, back to the automatic width.
+			const auto fit = categoriesFitWidth();
+			const auto fitted = (_dialogsWidthWanted > 0)
+				&& (std::abs(dialogsWidth() - fit) <= 1);
+			animateDialogsWidth(fitted ? 0 : fit);
 		}
 	}, _resizeHandle->lifetime());
 }
@@ -1128,9 +1166,12 @@ void MainWindow::openConversation(const QString &chat, const QString &messageId)
 	const auto info = _core->chat(chat);
 	const auto title = (info && !info->title.isEmpty())
 		? info->title
-		: Ui::Telezap::FallbackTitle(chat);
+		: Ui::Whatagram::FallbackTitle(chat);
 	const auto group = info && (info->kind == 1);
 	_dialogs->setActive(chat);
+	if (_communitiesList) {
+		_communitiesList->setActive(chat);
+	}
 	_history->showChat(chat, title, group, messageId);
 	updateGeometries();
 }
@@ -1235,7 +1276,7 @@ void MainWindow::updateUnread() {
 NotificationData MainWindow::popupData(const QString &chat, const QString &id, bool *complete) const {
 	const auto info = _core->chat(chat);
 	const auto named = info && !info->title.isEmpty();
-	const auto title = named ? info->title : Ui::Telezap::FallbackTitle(chat);
+	const auto title = named ? info->title : Ui::Whatagram::FallbackTitle(chat);
 	auto text = QString();
 	const auto rows = _core->messagesById(chat, { id });
 	if (!rows.empty()) {
@@ -1248,7 +1289,7 @@ NotificationData MainWindow::popupData(const QString &chat, const QString &id, b
 			: (label + u", "_q + m.text);
 		if (info && info->kind == 1 && NotifyShowName()) {
 			const auto name = m.senderName.isEmpty()
-				? Ui::Telezap::FallbackTitle(m.sender)
+				? Ui::Whatagram::FallbackTitle(m.sender)
 				: m.senderName;
 			text = name + u": "_q + text;
 		}
@@ -1389,7 +1430,7 @@ void MainWindow::flushNotifications() {
 						video = true;
 					} else if (m.kind == Bridge::Kind::Voice
 						|| m.kind == Bridge::Kind::Audio
-						|| (m.media && Ui::Telezap::IsAudioMedia(*m.media))) {
+						|| (m.media && Ui::Whatagram::IsAudioMedia(*m.media))) {
 						audio = true;
 					}
 				}
@@ -1466,7 +1507,7 @@ void MainWindow::flushNotifications() {
 	const auto info = _core->chat(last.chat);
 	const auto title = (info && !info->title.isEmpty())
 		? info->title
-		: Ui::Telezap::FallbackTitle(last.chat);
+		: Ui::Whatagram::FallbackTitle(last.chat);
 	// The newest message, without counts (as Telegram).
 	auto text = QString();
 	{
@@ -1481,7 +1522,7 @@ void MainWindow::flushNotifications() {
 				: (label + u", "_q + m.text);
 			if (info && info->kind == 1 && NotifyShowName()) {
 				const auto name = m.senderName.isEmpty()
-					? Ui::Telezap::FallbackTitle(m.sender)
+					? Ui::Whatagram::FallbackTitle(m.sender)
 					: m.senderName;
 				text = name + u": "_q + text;
 			}
@@ -1724,7 +1765,7 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			crl::on_main(this, [=] { showLabelMenu(id, globalPosition); });
 		}, &st::menuIconTagFilter);
 	}
-	const auto title = chat.title.isEmpty() ? Ui::Telezap::FallbackTitle(id) : chat.title;
+	const auto title = chat.title.isEmpty() ? Ui::Whatagram::FallbackTitle(id) : chat.title;
 	if (inChat && (chat.kind == 0 || chat.kind == 1)) {
 		_chatMenu->addAction(u"Load older messages from phone"_q, [=] {
 			if (_history->chat() == id) {
@@ -1914,7 +1955,7 @@ void MainWindow::exportChat(const QString &chat, const QString &title) {
 			? m.senderName
 			: !_core->chatTitle(m.sender).isEmpty()
 			? _core->chatTitle(m.sender)
-			: Ui::Telezap::FallbackTitle(m.sender);
+			: Ui::Whatagram::FallbackTitle(m.sender);
 		auto text = m.text;
 		if (m.media) {
 			text = text.isEmpty() ? u"<Media omitted>"_q : (u"<Media omitted> "_q + text);
@@ -1956,20 +1997,23 @@ void MainWindow::showMainMenu() {
 	// Each entry but My Profile and Settings can be turned off
 	// (Settings > Chat Settings > Chat list and main menu).
 	auto actions = std::vector<MainMenu::Action>();
-	const auto add = [&](const QString &key, MainMenu::Action action) {
+	// `id` names the action for the festive icon manifest; `key` is its
+	// show/hide setting (empty: always shown).
+	const auto add = [&](const QString &id, const QString &key, MainMenu::Action action) {
 		if (key.isEmpty() || MainMenuItemShown(key)) {
 			action.key = key;
+			action.id = id;
 			actions.push_back(std::move(action));
 		}
 	};
-	add(QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
-	add(u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
-	add(u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
-	add(u"new_channel"_q, { u"New Channel"_q, &st::menuIconChannel, [=] { showNewChannel(); } });
-	add(u"join"_q, { u"Join Group or Channel"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
-	add(u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { showStatus(); }, true });
-	add(u"communities"_q, { u"Communities"_q, &st::menuIconGroups, [=] { showCommunities(); } });
-	add(u"starred"_q, { u"Favorites"_q, &st::menuIconStar, [=] {
+	add(u"profile"_q, QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
+	add(u"new_chat"_q, u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
+	add(u"new_group"_q, u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
+	add(u"new_channel"_q, u"new_channel"_q, { u"New Channel"_q, &st::menuIconChannel, [=] { showNewChannel(); } });
+	add(u"join"_q, u"join"_q, { u"Join Group or Channel"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
+	add(u"status"_q, u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { showStatus(); }, true });
+	add(u"communities"_q, u"communities"_q, { u"Communities"_q, &st::menuIconGroups, [=] { showCommunities(); } });
+	add(u"starred"_q, u"starred"_q, { u"Favorites"_q, &st::menuIconStar, [=] {
 		const auto box = Ui::CreateChild<StarredBox>(this, _core);
 		box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
 			openChatAt(target.first, target.second);
@@ -1978,8 +2022,8 @@ void MainWindow::showMainMenu() {
 			forwardMessage(target.first, target.second);
 		}, box->lifetime());
 	} });
-	add(QString(), { u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } });
-	add(u"shortcuts"_q, { u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } });
+	add(u"settings"_q, QString(), { u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } });
+	add(u"shortcuts"_q, u"shortcuts"_q, { u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } });
 	// Other accounts, then Add Account, under My Profile (as tdesktop).
 	auto accountRows = std::vector<MainMenu::Action>();
 	for (const auto &account : Core::Accounts()) {
@@ -2017,6 +2061,9 @@ void MainWindow::showMainMenu() {
 			u"Archived Chats"_q,
 			&st::menuIconArchive,
 			[=] { setArchiveMode(true); },
+			false,
+			QString(),
+			u"archived"_q,
 		});
 	}
 	const auto menu = Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });
@@ -2029,6 +2076,13 @@ void MainWindow::showMainMenu() {
 			_debugSettings->openMainMenuSettings();
 		}
 	});
+}
+
+void MainWindow::showCategoryEditor() {
+	showSettings();
+	if (_debugSettings) {
+		_debugSettings->openCategorySettings();
+	}
 }
 
 void MainWindow::setupAccountBack() {
@@ -2098,7 +2152,7 @@ void MainWindow::startBackgroundAccounts() {
 		return;
 	}
 	const auto device = u"Whatagram (%1)"_q.arg(QSysInfo::machineHostName());
-	_core->openBackgroundAccounts(Core::DataDir(), device, qEnvironmentVariableIsSet("TELEZAP_OFFLINE"));
+	_core->openBackgroundAccounts(Core::DataDir(), device, (qEnvironmentVariableIsSet("WHATAGRAM_OFFLINE") || qEnvironmentVariableIsSet("TELEZAP_OFFLINE")));
 }
 
 void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
@@ -2170,37 +2224,73 @@ void MainWindow::addAccount() {
 		false);
 }
 
+void MainWindow::setupCommunities() {
+	_communitiesList = _communitiesScroll->setOwnedWidget(
+		object_ptr<CommunitiesList>(_communitiesScroll.data(), _core));
+	_communitiesList->show();
+	_communitiesScroll->hide();
+	_communitiesList->opens() | rpl::on_next([=](QString group) {
+		// The folder stays open beside the chat (Telegram's forum).
+		openChat(group);
+	}, lifetime());
+	_communitiesList->groupRequests() | rpl::on_next([=](std::pair<QString, QString> community) {
+		requestNewCommunityGroup(community.first, community.second);
+	}, lifetime());
+	_communitiesList->createRequests() | rpl::on_next([=] {
+		requestNewCommunity();
+	}, lifetime());
+	_communitiesList->closeRequests() | rpl::on_next([=] {
+		setFolder(Dialogs::Folder::None);
+	}, lifetime());
+}
+
+void MainWindow::requestNewCommunityGroup(const QString &community, const QString &name) {
+	Ui::CreateChild<InputBox>(
+		this,
+		u"New group in %1"_q.arg(name),
+		u"Group name"_q,
+		QString(),
+		u"Create"_q,
+		[=](QString group) {
+			if (!group.trimmed().isEmpty()) {
+				_core->createCommunityGroup(community, group.trimmed());
+			}
+		});
+}
+
+void MainWindow::requestNewCommunity() {
+	Ui::CreateChild<InputBox>(
+		this,
+		u"New community"_q,
+		u"Community name"_q,
+		QString(),
+		u"Create"_q,
+		[=](QString name) {
+			if (!name.trimmed().isEmpty()) {
+				_core->createCommunity(name.trimmed());
+			}
+		});
+}
+
 void MainWindow::showCommunities() {
-	// A box, as WhatsApp's Communities tab (it was a popup at the cursor).
+	if (!narrowDialogs()) {
+		// A folder of the chat list, like the archive: the list slides
+		// over to the communities and back.
+		_communitiesList->setActive(_history->chat());
+		setFolder(Dialogs::Folder::Communities);
+		_communitiesList->setFocus();
+		return;
+	}
+	// The sidebar shows photos only: the communities open as a box.
 	const auto box = Ui::CreateChild<CommunitiesBox>(this, _core);
 	box->opens() | rpl::on_next([=](QString group) {
 		openChat(group);
 	}, box->lifetime());
 	box->groupRequests() | rpl::on_next([=](std::pair<QString, QString> community) {
-		Ui::CreateChild<InputBox>(
-			this,
-			u"New group in %1"_q.arg(community.second),
-			u"Group name"_q,
-			QString(),
-			u"Create"_q,
-			[=](QString name) {
-				if (!name.trimmed().isEmpty()) {
-					_core->createCommunityGroup(community.first, name.trimmed());
-				}
-			});
+		requestNewCommunityGroup(community.first, community.second);
 	}, box->lifetime());
 	box->createRequests() | rpl::on_next([=] {
-		Ui::CreateChild<InputBox>(
-			this,
-			u"New community"_q,
-			u"Community name"_q,
-			QString(),
-			u"Create"_q,
-			[=](QString name) {
-				if (!name.trimmed().isEmpty()) {
-					_core->createCommunity(name.trimmed());
-				}
-			});
+		requestNewCommunity();
 	}, box->lifetime());
 }
 
@@ -2331,7 +2421,7 @@ void MainWindow::showCall(const Bridge::CallState &state) {
 		const auto info = _core->chat(state.peer);
 		const auto title = (info && !info->title.isEmpty())
 			? info->title
-			: Ui::Telezap::FallbackTitle(state.peer);
+			: Ui::Whatagram::FallbackTitle(state.peer);
 		_notifications->show({
 			.chat = state.peer,
 			.title = title,
@@ -2874,6 +2964,11 @@ void MainWindow::updateGeometries() {
 	const auto listWidth = dialogsWidth;
 	_dialogsScroll->setGeometry(0, listTop, listWidth, std::max(0, listHeight - listTop));
 	_statusScroll->setGeometry(_dialogsScroll->geometry());
+	_communitiesScroll->setGeometry(_dialogsScroll->geometry());
+	if (_communitiesList) {
+		_communitiesList->setMinHeight(_communitiesScroll->height());
+		_communitiesList->resizeToWidth(listWidth);
+	}
 	_dialogs->setMinHeight(_dialogsScroll->height());
 	_dialogs->resizeToWidth(listWidth);
 	_searchScroll->setGeometry(_dialogsScroll->geometry());
@@ -2952,7 +3047,7 @@ void MainWindow::updateGeometries() {
 	// The raises above are for the chat area: an open overlay (Settings,
 	// the main menu, a box) stays above them, or the card's outline and
 	// the split handle showed through it after a theme or layout change.
-	Ui::Telezap::RaiseBoundOverlays(this);
+	Ui::Whatagram::RaiseBoundOverlays(this);
 	update();
 }
 
@@ -3008,7 +3103,7 @@ void MainWindow::positionSeasonalOverlays() {
 				// Raised only as it appears: never over an open box.
 				effect->show();
 				effect->raise();
-				Ui::Telezap::RaiseBoundOverlays(effect->parentWidget());
+				Ui::Whatagram::RaiseBoundOverlays(effect->parentWidget());
 			}
 		} else {
 			effect->hide();
@@ -3030,7 +3125,7 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	// Dialogs header: app name or connection state (tdesktop shows
 	// "Connecting..." / "Updating..." in the same place).
 	p.fillRect(0, 0, dialogsWidth, st::dialogsHeaderHeight, st::dialogsBg);
-	if (!Ui::Telezap::TelegramAnimationProfile() || _filterTabs->isVisible()) {
+	if (!Ui::Whatagram::TelegramAnimationProfile() || _filterTabs->isVisible()) {
 		// Telegram Desktop has no line between the search field and the
 		// chats: the list starts right under it.
 		p.fillRect(0, st::dialogsHeaderHeight - st::lineWidth, dialogsWidth, st::lineWidth, st::shadowFg);
@@ -3045,6 +3140,8 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 			Qt::AlignVCenter | Qt::AlignLeft,
 			(_dialogs->folder() == Dialogs::Folder::Locked)
 				? u"Locked Chats"_q
+				: (_dialogs->folder() == Dialogs::Folder::Communities)
+				? u"Communities"_q
 				: u"Archived Chats"_q); // tdesktop: the folder's name
 	}
 	// Separator and empty history placeholder.

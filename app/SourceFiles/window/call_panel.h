@@ -80,7 +80,7 @@ private:
 	QImage _photo;
 	Button _over = Button::None;
 	Button _pressed = Button::None;
-	Ui::Telezap::HoverAnimator<Button> _buttonHover;
+	Ui::Whatagram::HoverAnimator<Button> _buttonHover;
 	QPoint _dragFrom;
 	bool _dragging = false;
 	Ui::Animations::Basic _pulse;

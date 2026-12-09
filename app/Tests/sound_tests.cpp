@@ -46,7 +46,7 @@ private Q_SLOTS:
 	void initTestCase() {
 		_tempDir = std::make_unique<QTemporaryDir>();
 		QVERIFY(_tempDir->isValid());
-		qputenv("TELEZAP_DATA_DIR", _tempDir->path().toUtf8());
+		qputenv("WHATAGRAM_DATA_DIR", _tempDir->path().toUtf8());
 	}
 
 	void init() {

@@ -236,14 +236,14 @@ int main(int argc, char *argv[]) {
 			}
 		});
 		QTimer::singleShot(4000, &loop, [&] { loop.quit(); });
-		player.setSourceDevice(&buffer, QUrl(u"telezap:voice.ogg"_q));
+		player.setSourceDevice(&buffer, QUrl(u"whatagram:voice.ogg"_q));
 		loop.exec();
 		std::fprintf(stderr, "[record] decode: %s, duration %lld ms\n", status.toUtf8().constData(), qlonglong(player.duration()));
 		return 0;
 	}
 
 	// Child process that renders the system emoji set (see system_emoji.h).
-	if (const auto code = Ui::Telezap::MaybeRunEmojiGenerator(app.arguments()); code >= 0) {
+	if (const auto code = Ui::Whatagram::MaybeRunEmojiGenerator(app.arguments()); code >= 0) {
 		return code;
 	}
 
@@ -288,8 +288,8 @@ int main(int argc, char *argv[]) {
 	}
 	Window::Theme::ApplySaved();
 	// Fixed for the process: a change in Settings asks for a restart.
-	Ui::Telezap::SetTelegramAnimationProfile(Window::TelegramAnimationStyle());
-	Ui::Telezap::InitEmoji(uiIntegration.emojiCacheFolder());
+	Ui::Whatagram::SetTelegramAnimationProfile(Window::TelegramAnimationStyle());
+	Ui::Whatagram::InitEmoji(uiIntegration.emojiCacheFolder());
 	Ui::Animations::Manager animations;
 	const auto updateMotionPreference = [] { anim::SetDisabled(!Window::AnimationsEnabled()); };
 	updateMotionPreference();
@@ -307,7 +307,7 @@ int main(int argc, char *argv[]) {
 	if (const auto error = core.open(
 			Core::DataDir(),
 			device,
-			qEnvironmentVariableIsSet("TELEZAP_OFFLINE"),
+			(qEnvironmentVariableIsSet("WHATAGRAM_OFFLINE") || qEnvironmentVariableIsSet("TELEZAP_OFFLINE")),
 			accountId,
 			Core::AccountSettingsPath(accountId)); !error.isEmpty()) {
 		QMessageBox::critical(nullptr, u"Whatagram"_q, u"Could not open your data:\n"_q + error);

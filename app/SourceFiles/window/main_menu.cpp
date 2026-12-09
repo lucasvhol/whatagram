@@ -5,6 +5,7 @@
 #include "window/theme.h"
 #include "window/seasonal.h"
 #include "ui/effects/seasonal_effect.h"
+#include "ui/effects/festive_icons.h"
 #include "ui/fade.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/popup_menu.h"
@@ -13,11 +14,12 @@
 #include "styles/style_layers.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QFile>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
@@ -53,7 +55,7 @@ MainMenu::MainMenu(
 	refreshStatus();
 	setMouseTracking(true);
 	setGeometry(parent->rect());
-	Ui::Telezap::BindOverlayGeometry(this);
+	Ui::Whatagram::BindOverlayGeometry(this);
 	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
 		_profile = profile;
 		_coverCache = QImage();
@@ -64,14 +66,19 @@ MainMenu::MainMenu(
 		update();
 	}, lifetime());
 	style::PaletteChanged() | rpl::on_next([=] {
-		_coverCache = QImage();
+		// A theme switch can bring or take away a festive pack.
+		refreshFestiveIcons();
 	}, lifetime());
+	SeasonalChanges() | rpl::on_next([=] {
+		refreshFestiveIcons();
+	}, lifetime());
+	refreshFestiveIcons();
 	_core->fetchProfile();
 	show();
 	raise();
 	setFocus();
 	setupSeasonal();
-	const auto telegram = Ui::Telezap::TelegramAnimationProfile() && !anim::Disabled();
+	const auto telegram = Ui::Whatagram::TelegramAnimationProfile() && !anim::Disabled();
 	if (telegram) {
 		// LayerStackWidget::BackgroundWidget: the cached menu slides in
 		// from the left (_a_mainMenuShown, boxDuration, easeOutCirc) while
@@ -112,8 +119,7 @@ QImage MainMenu::renderPanel() {
 void MainMenu::setupSeasonal() {
 	const auto prefs = CurrentSeasonalPrefs();
 	const auto season = ResolveSeason(prefs, QDate::currentDate());
-	// Static icons: they stay even with animations off.
-	_festiveIcons = IsWinter(season) && prefs.festiveMenuIcons;
+	// (The festive icons are static: refreshFestiveIcons, animations or not.)
 	if (season == Season::None || !prefs.animations || anim::Disabled()) {
 		return;
 	}
@@ -194,6 +200,27 @@ void MainMenu::updateSeasonalGeometry() {
 	}
 }
 
+void MainMenu::refreshFestiveIcons() {
+	const auto pack = Theme::CurrentMenuIconPack();
+	const auto exists = [](const QString &path) { return QFile::exists(path); };
+	for (auto &action : _actions) {
+		const auto id = action.id.isEmpty() ? action.key : action.id;
+		action.festiveIcon = FestiveMenuIconResource(pack, id, exists);
+	}
+	_nightFestiveIcon = FestiveMenuIconResource(pack, u"night"_q, exists);
+	_coverCache = QImage(); // the whole-menu cache holds the rows
+	update();
+}
+
+void MainMenu::paintRowIcon(QPainter &p, const style::icon &icon, const QString &festive, int x, int y, int outerw) {
+	// Same box and color as the standard icon; the standard one if the
+	// festive artwork can't be loaded.
+	const auto box = QRect(x, y, icon.width(), icon.height());
+	if (festive.isEmpty() || !Ui::PaintFestiveIcon(p, festive, box, st::menuIconFg->c)) {
+		icon.paint(p, x, y, outerw);
+	}
+}
+
 bool MainMenu::panelIdle() const {
 	if (_nightToggle.animating()) {
 		return false;
@@ -231,7 +258,7 @@ QRect MainMenu::footerRect(int index) const {
 	const auto w = panelWidth();
 	const auto padding = st::mainMenuCoverPadding;
 	const auto rowH = st::normalFont->height + 4;
-	const auto footerH = Ui::Telezap::AppFooterHeight();
+	const auto footerH = Ui::Whatagram::AppFooterHeight();
 	const auto top = height() - padding.bottom() - footerH;
 	if (index < 0) {
 		return QRect(left + padding.left(), top, std::max(w - padding.left() - padding.right(), 0), footerH);
@@ -291,7 +318,7 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	const auto shown = _shown.value(_hiding ? 0. : 1.);
 	const auto left = panelLeft();
 	const auto w = panelWidth();
-	if (Ui::Telezap::TelegramAnimationProfile()) {
+	if (Ui::Whatagram::TelegramAnimationProfile()) {
 		p.setOpacity(_dim.value(_hiding ? 0. : 1.));
 		p.fillRect(QRect(left + w, 0, width() - left - w, height()), st::layerBg);
 		p.setOpacity(1.);
@@ -307,7 +334,7 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 		dim.setAlphaF(dim.alphaF() * shown);
 		p.fillRect(rect(), dim);
 		// A soft shadow on the right of the panel.
-		Ui::Telezap::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
+		Ui::Whatagram::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
 	}
 	// Under the seasonal layer, if any.
 	paintPanel(p);
@@ -322,7 +349,7 @@ void MainMenu::paintCover(QPainter &p, int left) {
 		p.fillRect(cover, anim::color(st::windowBg, st::windowBgOver, over));
 	}
 	_ripple.paint(p, -1, cover.x(), cover.y(), w);
-	Ui::Telezap::PaintInitialsUserpic(
+	Ui::Whatagram::PaintInitialsUserpic(
 		p,
 		left + padding.left(),
 		padding.top(),
@@ -341,7 +368,7 @@ void MainMenu::paintCover(QPainter &p, int left) {
 	p.drawText(
 		left + padding.left(),
 		textTop + st::semiboldFont->height + 2 + st::normalFont->ascent,
-		_profile.jid.isEmpty() ? QString() : Ui::Telezap::FallbackTitle(_profile.jid));
+		_profile.jid.isEmpty() ? QString() : Ui::Whatagram::FallbackTitle(_profile.jid));
 }
 
 void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &padding) {
@@ -357,10 +384,13 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 		const auto night = (row == int(_actions.size()));
 		const auto &icon = night ? st::menuIconNight : *_actions[row].icon;
 		const auto iconTop = r.y() + (r.height() - icon.height()) / 2;
-		icon.paint(p, r.x() + st::mainMenuIconLeft, iconTop, w);
-		if (_festiveIcons) {
-			Ui::PaintSnowCap(p, icon, r.x() + st::mainMenuIconLeft, iconTop);
-		}
+		paintRowIcon(
+			p,
+			icon,
+			night ? _nightFestiveIcon : _actions[row].festiveIcon,
+			r.x() + st::mainMenuIconLeft,
+			iconTop,
+			w);
 		p.setFont(st::mainMenuFont);
 		p.setPen(st::windowBoldFg);
 		p.drawText(
@@ -398,12 +428,12 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 		const auto base = int(_actions.size()) + 1;
 		for (int i = 0; i < 3; ++i) {
 			if (_hover.value(base + i) > 0.) {
-				return std::pair{ Ui::Telezap::FooterLink(i), _hover.value(base + i) };
+				return std::pair{ Ui::Whatagram::FooterLink(i), _hover.value(base + i) };
 			}
 		}
-		return std::pair{ Ui::Telezap::FooterLink::None, 0. };
+		return std::pair{ Ui::Whatagram::FooterLink::None, 0. };
 	}();
-	Ui::Telezap::PaintAppFooter(
+	Ui::Whatagram::PaintAppFooter(
 		p,
 		footerBounds,
 		st::windowBg->c,
@@ -488,7 +518,7 @@ void MainMenu::activate(int row) {
 	}
 	if (row >= int(_actions.size()) + 1 && row <= int(_actions.size()) + 3) {
 		hideAnimated();
-		Ui::Telezap::OpenAppFooterLink(Ui::Telezap::FooterLink(row - int(_actions.size()) - 1));
+		Ui::Whatagram::OpenAppFooterLink(Ui::Whatagram::FooterLink(row - int(_actions.size()) - 1));
 		return;
 	}
 	const auto callback = (row == -1) ? _showProfile : _actions[row].callback;
@@ -515,7 +545,7 @@ void MainMenu::hideAnimated() {
 		_seasonal->setPaused(true);
 	}
 	const auto from = _shown.value(1.);
-	const auto telegram = Ui::Telezap::TelegramAnimationProfile() && !anim::Disabled();
+	const auto telegram = Ui::Whatagram::TelegramAnimationProfile() && !anim::Disabled();
 	if (telegram) {
 		_panelImage = renderPanel();
 		_dim.start([=] { update(); }, _dim.value(1.), 0., st::boxDuration, anim::linear);

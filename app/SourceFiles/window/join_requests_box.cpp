@@ -5,7 +5,7 @@
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -56,7 +56,7 @@ JoinRequestsBox::JoinRequestsBox(QWidget *parent, not_null<Bridge::Core*> core, 
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -67,7 +67,7 @@ void JoinRequestsBox::apply(const Bridge::JoinRequests &requests) {
 		auto name = _core->chatTitle(jid);
 		_rows.push_back({
 			jid,
-			name.isEmpty() ? Ui::Telezap::FallbackTitle(jid) : name,
+			name.isEmpty() ? Ui::Whatagram::FallbackTitle(jid) : name,
 			AskedWhen(at),
 		});
 	}
@@ -151,7 +151,7 @@ void JoinRequestsBox::paintContent(QPainter &p, QRect panel) {
 			p.fillRect(panel.x(), top, panel.width(), h, st::windowBgOver);
 		}
 		const auto size = st::forwardPhotoSize;
-		Ui::Telezap::PaintInitialsUserpic(p, left, top + (h - size) / 2, size, row.jid, row.name);
+		Ui::Whatagram::PaintInitialsUserpic(p, left, top + (h - size) / 2, size, row.jid, row.name);
 		const auto dismiss = dismissRect(i);
 		const auto approve = approveRect(i);
 		const auto textLeft = left + size + st::forwardPhotoSkip;

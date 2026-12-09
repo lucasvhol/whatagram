@@ -9,7 +9,7 @@
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -112,7 +112,7 @@ private:
 	std::vector<Block> _blocks;
 	Cell _selected;
 	Cell _pressed;
-	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Whatagram::HoverAnimator<int> _hover;
 	rpl::event_stream<EmojiPtr> _chosen;
 };
 
@@ -432,7 +432,7 @@ protected:
 			const auto inner = int((size - 8) * ratio);
 			if (sticker.cached && _source.bytes && !_players.contains(i) && !_staticStickers.contains(i)) {
 				const auto bytes = _source.bytes(sticker);
-				auto player = std::make_unique<Ui::Telezap::StickerPlayer>(bytes, QSize(inner, inner));
+				auto player = std::make_unique<Ui::Whatagram::StickerPlayer>(bytes, QSize(inner, inner));
 				if (player->animated()) {
 					_players.emplace(i, std::move(player));
 				} else {
@@ -457,7 +457,7 @@ protected:
 				auto decoded = QImage();
 				decoded.loadFromData(bytes);
 				if (decoded.isNull()) {
-					decoded = Ui::Telezap::StickerPlayer(bytes, QSize(inner, inner)).frame();
+					decoded = Ui::Whatagram::StickerPlayer(bytes, QSize(inner, inner)).frame();
 				}
 				if (!decoded.isNull()) {
 					image = QPixmap::fromImage(decoded.scaled(
@@ -603,11 +603,11 @@ private:
 	std::vector<QRect> _rects;
 	std::vector<std::pair<int, QString>> _headers;
 	std::set<QString> _requested;
-	std::map<int, std::unique_ptr<Ui::Telezap::StickerPlayer>> _players;
+	std::map<int, std::unique_ptr<Ui::Whatagram::StickerPlayer>> _players;
 	std::set<int> _staticStickers;
 	std::map<int, crl::time> _painted;
 	QTimer _animTimer;
-	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Whatagram::HoverAnimator<int> _hover;
 	int _over = -1;
 	rpl::event_stream<Bridge::Sticker> _chosen;
 	rpl::event_stream<Bridge::Sticker> _favoriteToggles;

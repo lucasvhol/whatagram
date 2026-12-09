@@ -15,7 +15,10 @@ use zeroize::Zeroizing;
 
 use crate::store::StoreKey;
 
-const SERVICE: &str = "Telezap";
+const SERVICE: &str = "Whatagram";
+// Where keys lived when the app was called Telezap: read once, copied to
+// SERVICE, then removed (see `migrate_legacy_key`).
+const LEGACY_SERVICE: &str = "Telezap";
 
 fn platform_store() -> Result<Arc<dyn CredentialStoreApi>> {
     #[cfg(windows)]
@@ -51,12 +54,51 @@ pub(crate) fn session_key(account: u32, path: &Path, may_create: bool) -> Result
     database_key("session", &account.to_string(), path, may_create)
 }
 
+/// A key saved under the Telezap name: copied to the Whatagram name, read
+/// back, and only then removed from the old one. `Ok(None)` if there is
+/// none; if copying fails the old key is left as it was and used.
+fn migrate_legacy_key(
+    store: &Arc<dyn CredentialStoreApi>,
+    entry: &keyring_core::Entry,
+    name: &str,
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    let legacy = store.build(LEGACY_SERVICE, name, None).map_err(|e| anyhow!("{e}"))?;
+    let secret = match legacy.get_secret() {
+        Ok(secret) => Zeroizing::new(secret),
+        Err(keyring_core::Error::NoEntry) => return Ok(None),
+        Err(e) => return Err(anyhow!("{e}")).context("read the key saved under the old name"),
+    };
+    ensure!(secret.len() == 32, "the key saved under the old name is invalid");
+    let copied = entry.set_secret(&secret).map_err(|e| anyhow!("{e}")).and_then(|()| {
+        let saved = Zeroizing::new(entry.get_secret().map_err(|e| anyhow!("{e}"))?);
+        ensure!(saved.as_slice() == secret.as_slice(), "the credential store did not keep the copied key");
+        Ok(())
+    });
+    match copied {
+        Ok(()) => {
+            if let Err(e) = legacy.delete_credential() {
+                log::warn!("a database key was copied to its new name; the old one stays: {e}");
+            } else {
+                log::info!("moved a database key to the Whatagram name");
+            }
+        }
+        Err(e) => log::warn!("could not move a database key to its new name, using the old one: {e:#}"),
+    }
+    Ok(Some(secret))
+}
+
 fn database_key(scope: &str, account: &str, path: &Path, may_create: bool) -> Result<StoreKey> {
     let store = platform_store()?;
-    let entry = store
-        .build(SERVICE, &credential_name(scope, account, path), None)
-        .map_err(|e| anyhow!("{e}"))?;
-    match entry.get_secret() {
+    let name = credential_name(scope, account, path);
+    let entry = store.build(SERVICE, &name, None).map_err(|e| anyhow!("{e}"))?;
+    let found = match entry.get_secret() {
+        Err(keyring_core::Error::NoEntry) => match migrate_legacy_key(&store, &entry, &name)? {
+            Some(secret) => Ok(secret.to_vec()),
+            None => Err(keyring_core::Error::NoEntry),
+        },
+        other => other,
+    };
+    match found {
         Ok(secret) => {
             let secret = Zeroizing::new(secret);
             ensure!(secret.len() == 32, "the {scope} key in the credential store is invalid");
@@ -152,7 +194,7 @@ pub struct KeyReport {
 /// the orphaned ones (never the others).
 pub fn prune_keys(delete: bool) -> Result<KeyReport> {
     let store = platform_store()?;
-    let pattern = format!(r"^(archive|session)-[0-9]+-[0-9a-f]{{16}}\.{SERVICE}$");
+    let pattern = format!(r"^(archive|session)-[0-9]+-[0-9a-f]{{16}}\.({SERVICE}|{LEGACY_SERVICE})$");
     let spec = std::collections::HashMap::from([("pattern", pattern.as_str())]);
     let entries = store.search(&spec).map_err(|e| anyhow!("{e}")).context("list database keys")?;
     let mut report = KeyReport::default();
@@ -187,13 +229,16 @@ pub(crate) fn delete_session_key(account: u32, path: &Path) -> Result<()> {
 
 fn delete_database_key(scope: &str, account: &str, path: &Path) -> Result<()> {
     let store = platform_store()?;
-    let entry = store
-        .build(SERVICE, &credential_name(scope, account, path), None)
-        .map_err(|e| anyhow!("{e}"))?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-        Err(e) => Err(anyhow!("{e}")),
+    let name = credential_name(scope, account, path);
+    // Under either name: one not yet moved from Telezap's goes too.
+    for service in [SERVICE, LEGACY_SERVICE] {
+        let entry = store.build(service, &name, None).map_err(|e| anyhow!("{e}"))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => {}
+            Err(e) => return Err(anyhow!("{e}")),
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]

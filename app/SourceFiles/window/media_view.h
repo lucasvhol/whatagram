@@ -35,9 +35,9 @@ class IconButton;
 class PopupMenu;
 } // namespace Ui
 
-namespace Ui::Telezap {
+namespace Ui::Whatagram {
 class StickerPlayer;
-} // namespace Ui::Telezap
+} // namespace Ui::Whatagram
 
 namespace Window {
 
@@ -150,7 +150,7 @@ private:
 	QVideoFrame _videoFrame;
 	QImage _thumbnail; // shown blurred while the full media downloads
 	// Animated stickers (WebP or Lottie) play here too.
-	std::unique_ptr<Ui::Telezap::StickerPlayer> _sticker;
+	std::unique_ptr<Ui::Whatagram::StickerPlayer> _sticker;
 	QTimer _stickerTimer;
 	bool _loading = false;
 	bool _videoBuffering = false;
@@ -166,7 +166,7 @@ private:
 	QPointF _panFrom;
 	Nav _overNav = Nav::None;
 	Nav _pressedNav = Nav::None;
-	Ui::Telezap::HoverAnimator<int> _navHover;
+	Ui::Whatagram::HoverAnimator<int> _navHover;
 	QTimer _loadingTimer;
 	int _bottomActionsLeft = 0;
 	int _wheelAccumulated = 0; // plain wheel: one item per notch

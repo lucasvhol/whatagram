@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Chat filter tabs over the chat list (tdesktop's folder tabs strip):
-// All, Unread, Personal, Groups; the active tab is underlined.
+// All, Unread, Personal, Groups...; the active tab is underlined. Tabs
+// that don't fit the sidebar's width move into a "more" chip at the end.
 #pragma once
 
+#include "base/unique_qptr.h"
 #include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
+
+namespace Ui {
+class PopupMenu;
+} // namespace Ui
 
 namespace Dialogs {
 
@@ -18,6 +24,7 @@ enum class Filter {
 	Favorites, // WhatsApp's Favorites list from the phone
 	Channels, // followed channels (read-only), kept out of the chats
 	Status, // contacts' statuses instead of chats (can be hidden)
+	Communities, // the groups of the communities you're in
 	// WhatsApp labels from the phone (FOLD-01): LabelFirst + their index.
 	LabelFirst = 100,
 };
@@ -28,29 +35,27 @@ enum class Filter {
 
 class FilterTabs final : public Ui::RpWidget {
 public:
-	struct CategoryOptions {
-		bool unread = true;
-		bool personal = true;
-		bool groups = true;
-		bool favorites = true;
-		bool channels = true;
-		bool labels = true;
-		bool status = true;
+	// A tab after All chats: its key ("unread", "communities", "label:<id>"
+	// as in Window::CategoryOrder) and its title.
+	struct Category {
+		QString key;
+		QString text;
+
+		friend inline bool operator==(const Category &, const Category &) = default;
 	};
 
 	explicit FilterTabs(QWidget *parent);
 
+	// The tabs after All chats, in order. The active one stays selected
+	// while it is still there; otherwise All chats is.
+	void setCategories(std::vector<Category> categories);
 	void setActive(Filter filter);
 	void setStatusUnseen(bool unseen);
-	void setCategories(CategoryOptions options);
-	// The Status tab is optional (Settings > Chat Settings).
-	void setStatusTab(bool shown);
-	// Labels synced from the phone, as (id, name), in the phone's order.
-	void setLabels(std::vector<std::pair<QString, QString>> labels);
-	// The Favorites tab shows once the phone has any favorites.
-	void setFavorites(bool any);
+	// Unread chats in a category, shown beside it in the "more" menu.
+	void setUnreadCounter(Fn<int(Filter, QString)> counter);
 	// The label id behind a label filter; empty for the other filters.
 	[[nodiscard]] QString labelId(Filter filter) const;
+	// The width that shows every tab without the "more" chip.
 	[[nodiscard]] int requiredWidth() const;
 	[[nodiscard]] Filter active() const;
 	[[nodiscard]] rpl::producer<Filter> changes() const;
@@ -59,13 +64,14 @@ public:
 		return _menuRequests.events();
 	}
 
+	[[nodiscard]] static Filter FilterForKey(const QString &key);
+
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
-	void wheelEvent(QWheelEvent *e) override;
 	void contextMenuEvent(QContextMenuEvent *e) override {
 		_menuRequests.fire_copy(e->globalPos());
 	}
@@ -73,31 +79,43 @@ protected:
 
 private:
 	struct Tab {
-		Filter filter;
+		Filter filter = Filter::All;
+		QString key;
 		QString text;
-		int left = 0;
-		int width = 0;
+		int width = 0; // its natural width
+		int left = 0; // where it is laid out, when visible
+		bool visible = true;
 	};
+	// The "more" chip's index in hover / ripple keys.
+	static constexpr auto kMore = -2;
+
+	void relayout();
+	void showMore();
 	[[nodiscard]] int tabAt(QPoint point) const;
-	[[nodiscard]] int maxScroll() const;
-	void scrollToActive();
+	[[nodiscard]] int moreWidth() const;
+	[[nodiscard]] QRect moreRect() const;
+	[[nodiscard]] std::pair<double, double> barOf(Filter filter) const;
+	[[nodiscard]] int indexOf(Filter filter) const;
 
 	std::vector<Tab> _tabs;
-	CategoryOptions _options;
-	std::vector<std::pair<QString, QString>> _labels;
+	std::vector<Category> _categories;
+	// Label filters are LabelFirst + an index into this.
+	std::vector<QString> _labelIds;
+	bool _more = false; // some tabs don't fit
+	int _visibleCount = 0;
 	bool _statusUnseen = false;
-	bool _favorites = false;
+	Fn<int(Filter, QString)> _unreadCounter;
 	rpl::event_stream<QPoint> _menuRequests;
 	Filter _active = Filter::All;
 	Ui::Animations::Simple _barAnimation;
-	Ui::Animations::Simple _scrollAnimation;
-	int _barFrom = 0;
-	int _scrollOffset = 0;
-	int _scrollFrom = 0;
-	int _scrollTarget = 0;
+	std::pair<double, double> _barFrom;
+	// Tabs coming back from the "more" chip as the sidebar grows.
+	Ui::Animations::Simple _reveal;
+	int _revealFrom = 0;
 	int _pressed = -1;
-	Ui::Telezap::HoverAnimator<int> _hover;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	Ui::Whatagram::RowRipple<int> _ripple;
+	base::unique_qptr<Ui::PopupMenu> _menu;
 	rpl::event_stream<Filter> _changes;
 };
 

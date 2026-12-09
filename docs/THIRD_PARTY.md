@@ -7,6 +7,7 @@ Whatagram (formerly Telezap) is GPL-3.0-or-later (see `LICENSE`). Components it 
 | desktop-app lib_ui, lib_base, lib_rpl, lib_crl, lib_qr, codegen, cmake_helpers | `third_party/*`, `cmake/` (git submodules, pinned to tdesktop `1fdd0ea`'s commits) | GPL-3.0-or-later with OpenSSL exception (desktop-app/legal) | Linked |
 | Telegram Desktop icons | `third_party/Resources/icons` | GPL-3.0-or-later with OpenSSL exception | Copied (see [resource provenance](#resource-provenance)) |
 | Telegram Desktop particle effects (`Ui::Snowflakes`, `Ui::FireworksAnimation`, `Ui::DriftingParticles`) | `app/SourceFiles/ui/effects/` | GPL-3.0-or-later with OpenSSL exception | Copied (seasonal effects; each file notes its origin) |
+| Telegram Android festive drawer icons | `app/Resources/icons/seasonal/` | GPL-2.0-or-later (used under GPL-3.0) | Copied and adapted (see [festive menu icons](#festive-menu-icons)) |
 | GSL | `third_party/GSL` | MIT | Header-only |
 | range-v3 | `third_party/range-v3` | BSL-1.0 | Header-only |
 | tl-expected | `third_party/expected` | CC0-1.0 | Header-only |
@@ -77,6 +78,42 @@ These packs also include synthesized Whatagram call tones under GPL-3.0-or-later
 message and alert sounds (`share/sounds/receive.wav` and `alert.wav` in the
 Pidgin 2.14.14 source release, <https://pidgin.im>), unmodified. Pidgin
 distributes them under the GNU General Public License (version 2, as
-ZapFast records it); they are separate data files Telezap plays.
+ZapFast records it); they are separate data files Whatagram plays.
 They were taken from ZapFast's `assets/sounds/`, which copies them from that
 release unmodified.
+
+### Festive menu icons
+
+`app/Resources/icons/seasonal/{christmas,valentine,halloween}/` holds the side
+menu's festive icon packs, built by `tools/festive-menu-icons.py`. The source
+is Telegram Android
+([TelegramMessenger/Telegram-Android](https://github.com/TelegramMessenger/Telegram-Android)),
+commit `9dcd88b8c12b2ef8eaa05ffe5f89e096a738d735` (Telegram Android 11.5.3),
+`TMessagesProj/src/main/res/drawable-xxhdpi/`. Telegram Android is licensed
+"GNU GPL v. 2 or later" (its `LICENSE` and source headers), which allows its
+use under GPL-3.0-or-later. Copyright Nikolai Kudashov and the Telegram
+Android authors. Which icon goes with which action follows that revision's
+`org/telegram/ui/Adapters/DrawerLayoutAdapter.java`. The tinting follows
+`Cells/DrawerActionCell.java` (one menu color, `PorterDuff.Mode.SRC_IN`).
+
+Each icon ships as `name.png` (24 px), `name@2x.png` (48 px) and
+`name@3x.png` (72 px). The glyphs are white, and the alpha channel holds the
+shape.
+
+Imported unchanged (the `@3x` file is the upstream file byte for byte, and
+the 1x and 2x files are box-filtered from it):
+
+| Pack | Files (upstream name) |
+|---|---|
+| `christmas` (Christmas and New Year) | `groups`, `contacts`, `calls`, `saved`, `settings`, `invite`, `help`, `secret` (`msg_*_ny`) |
+| `valentine` | `groups`, `contacts`, `calls`, `saved`, `settings` (`msg_*_14`; upstream has no Valentine invite or help icon) |
+| `halloween` | `groups`, `contacts`, `calls`, `saved`, `settings`, `invite`, `help` (`msg_*_hw`) |
+
+Created for Whatagram in each pack: `new_chat`, `new_channel`, `join`,
+`status`, `shortcuts`, `night` and `archive`. Each one is Whatagram's
+standard menu icon (Telegram Desktop's, see above) with the pack's motif in
+the top-right corner: a snowflake, a heart or a pumpkin, drawn after the
+upstream artwork at its stroke weight. A gap is cut around the motif. Locked
+Chats and Add Account keep their standard icons. Calls, invite, help and
+secret are bundled for completeness, and the current menu does not use them.
+

@@ -7,7 +7,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "styles/style_widgets.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtCore/QDateTime>
@@ -154,7 +154,7 @@ void PlayerBar::paintEvent(QPaintEvent *e) {
 		p.save();
 		p.setClipPath(clip);
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
-		p.drawImage(art, track->coverArt, Ui::Telezap::CoverSourceRect(track->coverArt.size(), art.size()));
+		p.drawImage(art, track->coverArt, Ui::Whatagram::CoverSourceRect(track->coverArt.size(), art.size()));
 		p.restore();
 		textLeft += artSize + 8;
 	}
@@ -178,7 +178,7 @@ void PlayerBar::paintEvent(QPaintEvent *e) {
 		}
 	} else {
 		const auto date = QDateTime::fromSecsSinceEpoch(track->ts);
-		subtitle = Ui::Telezap::MessageTime(track->ts) + u", "_q + QLocale().toString(date.date(), QLocale::ShortFormat);
+		subtitle = Ui::Whatagram::MessageTime(track->ts) + u", "_q + QLocale().toString(date.date(), QLocale::ShortFormat);
 	}
 	p.setFont(st::normalFont);
 	p.setPen(st::windowSubTextFg);

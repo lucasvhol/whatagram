@@ -7,7 +7,7 @@
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtCore/QDateTime>
@@ -19,7 +19,7 @@ namespace {
 QString When(int64_t ts) {
 	const auto date = QDateTime::fromSecsSinceEpoch(ts);
 	const auto today = QDate::currentDate();
-	const auto time = Ui::Telezap::MessageTime(ts);
+	const auto time = Ui::Whatagram::MessageTime(ts);
 	if (date.date() == today) {
 		return u"Today, "_q + time;
 	} else if (date.date() == today.addDays(-1)) {
@@ -38,7 +38,7 @@ public:
 		for (const auto &receipt : core->messageReceipts(chat, id)) {
 			auto name = core->chatTitle(receipt.participant);
 			if (name.isEmpty()) {
-				name = Ui::Telezap::FallbackTitle(receipt.participant);
+				name = Ui::Whatagram::FallbackTitle(receipt.participant);
 			}
 			if (receipt.played > 0) {
 				_played.push_back({ receipt.participant, name, receipt.played });
@@ -91,7 +91,7 @@ protected:
 			for (const auto &row : *rows) {
 				const auto h = st::forwardRowHeight;
 				const auto size = st::forwardPhotoSize;
-				Ui::Telezap::PaintInitialsUserpic(p, padding.left(), y + (h - size) / 2, size, row.jid, row.name);
+				Ui::Whatagram::PaintInitialsUserpic(p, padding.left(), y + (h - size) / 2, size, row.jid, row.name);
 				const auto left = padding.left() + size + st::forwardPhotoSkip;
 				const auto available = width() - left - padding.right();
 				p.setFont(st::semiboldFont);
@@ -126,7 +126,7 @@ MessageInfoBox::MessageInfoBox(QWidget *parent, not_null<Bridge::Core*> core, co
 	setGeometry(parent->rect());
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -150,7 +150,7 @@ void MessageInfoBox::resizeEvent(QResizeEvent *e) {
 void MessageInfoBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(
@@ -172,7 +172,7 @@ void MessageInfoBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void MessageInfoBox::close() {
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 } // namespace Window

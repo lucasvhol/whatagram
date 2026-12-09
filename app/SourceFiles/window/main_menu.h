@@ -28,6 +28,12 @@ public:
 		bool status = false;
 		// Settings key (menu/show_<key>); empty: always shown.
 		QString key;
+		// Stable action id for the festive icon manifest (FestiveMenuIconName):
+		// never the text or the row, which change with accounts, translations
+		// and the user's customization. Defaults to `key`.
+		QString id;
+		// Resolved by the menu: the festive icon resource, or empty.
+		QString festiveIcon;
 	};
 	MainMenu(
 		QWidget *parent,
@@ -78,24 +84,28 @@ private:
 	Ui::Animations::Simple _nightToggle;
 	bool _hiding = false;
 	bool _statusUnseen = false;
-	Ui::Telezap::HoverAnimator<int> _hover;
+	Ui::Whatagram::HoverAnimator<int> _hover;
 	int _pressed = -2;
 	int _scroll = 0;
-	Ui::Telezap::RowRipple<int> _ripple;
+	Ui::Whatagram::RowRipple<int> _ripple;
 	Ui::SeasonalEffect *_seasonal = nullptr; // a child, gone with the menu
 	// The cover as the seasonal layer's background, drawn once per change
 	// (profile, photo, palette, size) instead of once per particle frame.
 	QImage _coverCache;
-	// Christmas options: snow over the whole side menu (then the layer
-	// covers the panel, and _coverCache holds all of it while idle), and
-	// snow-capped icons on the rows.
+	// Snow (or the season's effect) over the whole side menu: then the
+	// layer covers the panel, and _coverCache holds all of it while idle.
 	bool _fullSnow = false;
 	// Telegram animation style: tdesktop's main menu slide (layer_widget.cpp)
 	// from a cached image of the panel.
 	[[nodiscard]] QImage renderPanel();
 	Ui::Animations::Simple _dim; // Telegram style: the background dim
 	QImage _panelImage; // what slides while animating
-	bool _festiveIcons = false;
+	// Festive icons: the pack's resource for each row (in Action) and for
+	// the night mode switch, resolved when the menu opens and again when
+	// the theme or the seasonal preferences change; empty for standard.
+	void refreshFestiveIcons();
+	void paintRowIcon(QPainter &p, const style::icon &icon, const QString &festive, int x, int y, int outerw);
+	QString _nightFestiveIcon;
 	[[nodiscard]] bool panelIdle() const;
 	void paintPanel(QPainter &p);
 };

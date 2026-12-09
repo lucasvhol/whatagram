@@ -310,6 +310,8 @@ impl MediaCache {
     pub fn new(dir: PathBuf, archive_key: &StoreKey) -> Self {
         let hk = hkdf::Hkdf::<Sha256>::new(None, archive_key.bytes());
         let mut key = Zeroizing::new([0u8; 32]);
+        // The cache's key derivation label (from the Telezap days): changing
+        // it would invalidate every cached file.
         hk.expand(b"telezap media cache v1", &mut *key).expect("32 bytes is a valid HKDF length");
         Self { dir, key }
     }

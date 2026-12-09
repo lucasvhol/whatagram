@@ -10,7 +10,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
@@ -415,7 +415,7 @@ void SendFilesBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
 	const auto &padding = st::sendFilesPadding;
-	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::sendFilesTitleHeight);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::sendFilesTitleHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(
@@ -575,7 +575,7 @@ void SendFilesBox::paintEvent(QPaintEvent *e) {
 			clip.addRoundedRect(icon, 6, 6);
 			p.save();
 			p.setClipPath(clip);
-			p.drawImage(icon, _previews[i].thumb, Ui::Telezap::CoverSourceRect(_previews[i].thumb.size(), icon.size()));
+			p.drawImage(icon, _previews[i].thumb, Ui::Whatagram::CoverSourceRect(_previews[i].thumb.size(), icon.size()));
 			p.restore();
 		} else {
 			auto hq = PainterHighQualityEnabler(p);

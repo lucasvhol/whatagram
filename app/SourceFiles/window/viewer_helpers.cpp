@@ -3,7 +3,7 @@
 
 #include "styles/palette.h"
 #include "styles/style_basic.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "ui/helpers.h"
 #include "window/feedback.h"
 #include "window/settings_box.h"
@@ -117,7 +117,7 @@ void PaintMetadata(
 	p.setOpacity(p.opacity() * opacity);
 	constexpr auto kAvatarSize = 36;
 	const auto avatarY = area.y() + (area.height() - kAvatarSize) / 2;
-	Ui::Telezap::PaintInitialsUserpic(p, area.x(), avatarY, kAvatarSize, avatarId, title);
+	Ui::Whatagram::PaintInitialsUserpic(p, area.x(), avatarY, kAvatarSize, avatarId, title);
 	const auto textX = area.x() + kAvatarSize + 10;
 	const auto maxTextW = std::max(area.right() + 1 - textX, 60);
 	const auto hasSub = !subtitle.isEmpty();

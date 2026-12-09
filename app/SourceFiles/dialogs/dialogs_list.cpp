@@ -8,10 +8,11 @@
 #include "ui/painter.h"
 #include "window/settings_box.h"
 #include "window/theme.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
+#include <QtCore/QSet>
 #include <QtGui/QtEvents>
 
 namespace Dialogs {
@@ -23,12 +24,70 @@ constexpr auto kCollapsedHeight = 36;
 
 } // namespace
 
+Fn<bool(const Bridge::Chat&)> FilterMatcher(
+		not_null<Bridge::Core*> core,
+		Filter filter,
+		const QString &labelId,
+		const QString &active) {
+	const auto labeled = IsLabel(filter)
+		? core->labelChats(labelId)
+		: (filter == Filter::Favorites)
+		? core->favoriteChats()
+		: QStringList();
+	// The groups (and announcement groups) of the communities you're in.
+	auto community = QSet<QString>();
+	if (filter == Filter::Communities) {
+		for (const auto &group : core->communityGroups()) {
+			if (group.joined) {
+				community.insert(group.group);
+			}
+		}
+	}
+	return [=](const Bridge::Chat &chat) {
+		if (IsLabel(filter) || filter == Filter::Favorites) {
+			return labeled.contains(chat.id);
+		}
+		if (filter == Filter::Communities) {
+			return community.contains(chat.id);
+		}
+		// WhatsApp keeps channels out of the chats: they have a tab.
+		if ((chat.kind == 3) != (filter == Filter::Channels)) {
+			return false;
+		}
+		switch (filter) {
+		case Filter::Unread: return chat.unread > 0 || chat.markedUnread || chat.id == active;
+		case Filter::Personal: return chat.kind == 0;
+		case Filter::Groups: return chat.kind == 1;
+		case Filter::Channels:
+		case Filter::Communities:
+		case Filter::Favorites:
+		case Filter::All:
+		case Filter::Status: break;
+		}
+		return true;
+	};
+}
+
+int UnreadChatsIn(not_null<Bridge::Core*> core, Filter filter, const QString &labelId) {
+	if (filter == Filter::Status) {
+		return 0;
+	}
+	const auto matcher = FilterMatcher(core, filter, labelId, QString());
+	auto result = 0;
+	for (const auto &chat : core->chats(false, 0, kMaxChats)) {
+		if ((chat.unread > 0 || chat.markedUnread) && !chat.muted && matcher(chat)) {
+			++result;
+		}
+	}
+	return result;
+}
+
 QString LastMessagePreview(const Bridge::Chat &chat) {
 	const auto kind = Bridge::Kind(chat.lastKind);
 	const auto label = Bridge::KindLabel(kind);
 	auto result = (kind == Bridge::Kind::Call)
 		? Bridge::ParseCallEntry(chat.lastText).title
-		: Ui::Telezap::WhatsAppPlain(chat.lastText);
+		: Ui::Whatagram::WhatsAppPlain(chat.lastText);
 	if (!label.isEmpty()) {
 		result = result.isEmpty() ? label : (label + u", "_q + result);
 	}
@@ -140,30 +199,10 @@ void List::refresh() {
 	auto next = (_folder == Folder::Locked)
 		? _core->lockedChats()
 		: _core->chats(_folder == Folder::Archive, 0, kMaxChats);
-	const auto labeled = IsLabel(_filter)
-		? _core->labelChats(_labelId)
-		: (_filter == Filter::Favorites)
-		? _core->favoriteChats()
-		: QStringList();
 	if (_folder == Folder::None) {
+		const auto matcher = FilterMatcher(_core, _filter, _labelId, _active);
 		std::erase_if(next, [&](const Bridge::Chat &chat) {
-			if (IsLabel(_filter) || _filter == Filter::Favorites) {
-				return !labeled.contains(chat.id);
-			}
-			// WhatsApp keeps channels out of the chats: they have a tab.
-			if ((chat.kind == 3) != (_filter == Filter::Channels)) {
-				return true;
-			}
-			switch (_filter) {
-			case Filter::Unread: return !(chat.unread > 0 || chat.markedUnread || chat.id == _active);
-			case Filter::Personal: return chat.kind != 0;
-			case Filter::Groups: return chat.kind != 1;
-			case Filter::Channels:
-			case Filter::Favorites:
-			case Filter::All:
-			case Filter::Status: break;
-			}
-			return false;
+			return !matcher(chat);
 		});
 	}
 	_archive = _core->archiveSummary();
@@ -179,7 +218,7 @@ void List::refresh() {
 	auto was = std::map<QString, int>();
 	const auto firstChat = hasFolderRow() ? 1 : 0;
 	// Telegram profile: rows take their new place at once, as in tdesktop.
-	if (sameView && !anim::Disabled() && !Ui::Telezap::TelegramAnimationProfile()) {
+	if (sameView && !anim::Disabled() && !Ui::Whatagram::TelegramAnimationProfile()) {
 		for (auto i = 0; i != int(_chats.size()); ++i) {
 			const auto top = oldFolderHeight + i * st::dialogsRowHeight;
 			was.emplace(_chats[i].id, top + rowOffset(i + firstChat));
@@ -254,7 +293,7 @@ void List::typing(const Bridge::Typing &data) {
 		auto who = QString();
 		if (data.chat.endsWith(u"@g.us"_q)) {
 			const auto name = _core->chatTitle(data.sender);
-			who = (name.isEmpty() ? Ui::Telezap::FallbackTitle(data.sender) : name).section(u' ', 0, 0);
+			who = (name.isEmpty() ? Ui::Whatagram::FallbackTitle(data.sender) : name).section(u' ', 0, 0);
 		}
 		_typing[data.chat] = { who, crl::now() + 6000 };
 		if (!_typingAnimation.animating()) {
@@ -420,7 +459,7 @@ void List::updateHover() {
 	if (_narrow) {
 		const auto index = (row >= 0) ? chatIndex(row) : -2;
 		setToolTip((index >= 0)
-			? (_chats[index].title.isEmpty() ? Ui::Telezap::FallbackTitle(_chats[index].id) : _chats[index].title)
+			? (_chats[index].title.isEmpty() ? Ui::Whatagram::FallbackTitle(_chats[index].id) : _chats[index].title)
 			: (index == -1) ? u"Archived chats"_q : QString());
 	}
 	setCursor(over ? style::cur_pointer : style::cur_default);
@@ -678,7 +717,7 @@ void List::paintArchiveRow(QPainter &p, int top, double hover) {
 }
 
 void List::paintNarrowRow(QPainter &p, const Bridge::Chat &chat, int top, bool active, double hover) {
-	using namespace Ui::Telezap;
+	using namespace Ui::Whatagram;
 	const auto w = width();
 	const auto size = st::dialogsPhotoSize;
 	const auto rowBg = active ? st::dialogsBgActive->c : anim::color(st::dialogsBg, st::dialogsBgOver, hover);
@@ -721,7 +760,7 @@ void List::paintRow(
 		int top,
 		bool active,
 		double hover) {
-	using namespace Ui::Telezap;
+	using namespace Ui::Whatagram;
 	if (_narrow) {
 		paintNarrowRow(p, chat, top, active, hover);
 		return;
@@ -793,7 +832,7 @@ void List::paintRow(
 	if (chat.lastFromMe && chat.lastKind >= 0 && chat.lastStatus == Bridge::Status::Failed) {
 		const auto size = st::dialogsDateFont->height;
 		nameRight -= size + st::dialogsDateSkip;
-		Ui::Telezap::PaintSendFailed(p, nameRight, top + st::dialogsNameTop, size);
+		Ui::Whatagram::PaintSendFailed(p, nameRight, top + st::dialogsNameTop, size);
 	} else if (chat.lastFromMe && chat.lastKind >= 0) {
 		const style::icon *icon = nullptr;
 		if (chat.lastStatus <= Bridge::Status::Pending) {
@@ -918,7 +957,7 @@ void List::paintRow(
 	const auto draft = !active && !chat.draft.trimmed().isEmpty();
 	if (draft) {
 		sender = u"Draft: "_q;
-		preview = Ui::Telezap::WhatsAppPlain(chat.draft).simplified();
+		preview = Ui::Whatagram::WhatsAppPlain(chat.draft).simplified();
 	} else if (chat.lastFromMe && chat.kind == 1) {
 		sender = u"You: "_q;
 	} else if (!chat.lastFromMe && chat.kind == 1 && !chat.lastSender.isEmpty()) {

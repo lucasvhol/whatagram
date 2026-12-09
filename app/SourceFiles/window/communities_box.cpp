@@ -6,7 +6,7 @@
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "window/feedback.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -42,7 +42,7 @@ CommunitiesBox::CommunitiesBox(QWidget *parent, not_null<Bridge::Core*> core)
 	relayout();
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -149,7 +149,7 @@ void CommunitiesBox::paintContent(QPainter &p, QRect panel) {
 				p.fillRect(panel.x(), top, panel.width(), 1, st::shadowFg);
 			}
 			const auto size = st::forwardPhotoSize;
-			Ui::Telezap::PaintInitialsUserpic(p, left, top + (h - size) / 2, size, row.community, row.title);
+			Ui::Whatagram::PaintInitialsUserpic(p, left, top + (h - size) / 2, size, row.community, row.title);
 			const auto textLeft = left + size + st::forwardPhotoSkip;
 			const auto action = actionRect(i);
 			p.setFont(st::semiboldFont);
@@ -170,7 +170,7 @@ void CommunitiesBox::paintContent(QPainter &p, QRect panel) {
 			p.fillRect(panel.x(), top, panel.width(), h, st::windowBgOver);
 		}
 		const auto photoLeft = left + kGroupIndent;
-		Ui::Telezap::PaintInitialsUserpic(p, photoLeft, top + (h - kGroupPhoto) / 2, kGroupPhoto, row.group, row.title);
+		Ui::Whatagram::PaintInitialsUserpic(p, photoLeft, top + (h - kGroupPhoto) / 2, kGroupPhoto, row.group, row.title);
 		const auto action = actionRect(i);
 		const auto textLeft = photoLeft + kGroupPhoto + st::forwardPhotoSkip;
 		const auto textWidth = action.x() - 12 - textLeft;

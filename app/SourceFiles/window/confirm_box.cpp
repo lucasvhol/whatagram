@@ -7,7 +7,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/qt_object_factory.h"
-#include "styles/style_telezap.h"
+#include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -47,7 +47,7 @@ ConfirmBox::ConfirmBox(
 	setGeometry(parent->rect());
 	show();
 	raise();
-	Ui::Telezap::FadeInLayer(this);
+	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
 }
 
@@ -107,7 +107,7 @@ void ConfirmBox::resizeEvent(QResizeEvent *e) {
 void ConfirmBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Telezap::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
 	const auto left = panel.x() + st::forwardPadding.left();
 	auto top = panel.y();
 	if (!_title.isEmpty()) {
@@ -140,7 +140,7 @@ void ConfirmBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void ConfirmBox::close() {
-	Ui::Telezap::FadeOutLayer(this);
+	Ui::Whatagram::FadeOutLayer(this);
 }
 
 } // namespace Window
