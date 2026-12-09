@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucasvhol/whatagram/releases/latest"><strong>⬇ Download for Windows</strong></a>
+  <a href="https://github.com/lucasvhol/whatagram/releases/latest"><strong> Download for Windows</strong></a>
 </p>
 
 <p align="center">
