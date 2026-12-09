@@ -77,6 +77,14 @@ std::vector<char*> ProductionArguments(int argc, char *argv[]) {
 		const auto arg = std::string_view(argv[i]);
 		if (i == 0 || debug || arg == "--autostart" || arg == "--restarted" || arg == "--remove-data") {
 			result.push_back(argv[i]);
+		} else if (arg == "--generate-emoji") {
+			// The emoji generator child (system_emoji.cpp) on first start:
+			// without it the child runs as a second app and hits the
+			// single-instance lock ("Whatagram is already running").
+			result.push_back(argv[i]);
+			if (i + 1 < argc) {
+				result.push_back(argv[++i]);
+			}
 		}
 	}
 	result.push_back(nullptr);
