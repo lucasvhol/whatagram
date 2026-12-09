@@ -679,6 +679,27 @@ std::vector<Core::Receipt> Core::messageReceipts(const QString &chat, const QStr
 	return result;
 }
 
+Core::ReceiptSummary Core::receiptSummary(const QString &chat, const QString &id) const {
+	auto result = ReceiptSummary();
+	try {
+		const auto c = chat.toUtf8();
+		const auto i = id.toUtf8();
+		const auto flat = (*_private->core)->message_receipt_summary(R(c), R(i));
+		if (flat.size() >= 7) {
+			result.isGroup = (flat[0] != 0);
+			result.membershipKnown = (flat[1] != 0);
+			result.applicableRecipients = int(flat[2]);
+			result.deliveredCount = int(flat[3]);
+			result.readCount = int(flat[4]);
+			result.playedCount = int(flat[5]);
+			result.aggregateStatus = flat[6];
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "message_receipt_summary:" << e.what();
+	}
+	return result;
+}
+
 std::vector<QString> Core::searchInChat(const QString &chat, const QString &query, int limit) const {
 	auto result = std::vector<QString>();
 	try {

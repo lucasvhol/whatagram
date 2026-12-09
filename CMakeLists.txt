@@ -112,6 +112,7 @@ function(whatagram_patch_lib_ui relative_path patch_name)
 endfunction()
 # Composer line height.
 whatagram_patch_lib_ui(ui/widgets/fields/input_field.cpp lib_ui-input-field-line-height.patch)
+whatagram_patch_lib_ui(ui/emoji_config.cpp lib_ui-emoji-custom-sizes.patch)
 if (WIN32)
     # Window state changes (maximize corners, size constraints) were never
     # connected: "QObject::connect(QWindow, Unknown): invalid nullptr" (LOG-01).

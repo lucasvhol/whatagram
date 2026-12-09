@@ -43,7 +43,9 @@
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/menu/menu.h"
+#include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/menu/menu_item_base.h"
+#include <QtWidgets/QToolTip>
 #include "ui/qt_object_factory.h"
 #include "ui/toast/toast.h"
 #include "styles/style_whatagram.h"
@@ -115,6 +117,282 @@ const auto kQuickReactions = std::array{
 	u"\U0001F622"_q, // crying
 	u"\U0001F64F"_q, // folded hands
 };
+
+struct ParsedLinkHeader {
+	QString domain;
+	QString path;
+	QString copyText;
+	bool isPhone = false;
+};
+
+[[nodiscard]] ParsedLinkHeader ParseLinkHeader(const QString &link) {
+	if (link.startsWith(Ui::Whatagram::kPhoneScheme)) {
+		const auto digits = link.mid(Ui::Whatagram::kPhoneScheme.size());
+		return { u"+"_q + digits, QString(), u"+"_q + digits, true };
+	}
+	if (link.startsWith(u"mailto:"_q)) {
+		const auto addr = link.mid(7);
+		return { addr, QString(), addr, false };
+	}
+	const auto url = QUrl(link);
+	const auto host = url.host();
+	if (host.isEmpty()) {
+		return { link, QString(), link, false };
+	}
+	auto rest = url.path();
+	if (url.hasQuery()) {
+		rest += u"?"_q + url.query();
+	}
+	if (url.hasFragment()) {
+		rest += u"#"_q + url.fragment();
+	}
+	if (rest.startsWith(u'/')) {
+		rest = rest.mid(1);
+	}
+	return { host, rest, link, false };
+}
+
+class LinkHeaderItem final : public Ui::Menu::ItemBase {
+public:
+	LinkHeaderItem(
+		not_null<Ui::Menu::Menu*> menu,
+		ParsedLinkHeader info,
+		Fn<void()> onOpen,
+		Fn<void()> onCopy)
+	: ItemBase(menu, menu->st())
+	, _st(menu->st())
+	, _action(Ui::CreateChild<QAction>(menu.get()))
+	, _info(std::move(info))
+	, _onOpen(std::move(onOpen))
+	, _onCopy(std::move(onCopy)) {
+		enableMouseSelecting();
+		setMouseTracking(true);
+		const auto domainW = st::semiboldFont->width(_info.domain);
+		const auto pathW = _info.path.isEmpty() ? 0 : st::normalFont->width(_info.path);
+		const auto textW = std::max(domainW, pathW);
+		const auto desired = _st.itemPadding.left()
+			+ textW
+			+ kGap
+			+ 2 * kBtnSize
+			+ kBtnGap
+			+ _st.itemPadding.right();
+		setMinWidth(std::clamp(desired, 220, 300));
+		fitToMenuWidth();
+		connect(_action, &QAction::triggered, [=] {
+			if (_focusPart == Part::Copy) {
+				_onCopy();
+			} else {
+				_onOpen();
+			}
+		});
+		paintRequest() | rpl::on_next([=] { paint(); }, lifetime());
+	}
+
+	not_null<QAction*> action() const override {
+		return _action;
+	}
+	bool isEnabled() const override {
+		return true;
+	}
+	QString accessibilityName() override {
+		return _info.path.isEmpty()
+			? _info.domain
+			: (_info.domain + u" "_q + _info.path);
+	}
+	void handleKeyPress(not_null<QKeyEvent*> e) override {
+		if (e->key() == Qt::Key_Right || e->key() == Qt::Key_Left) {
+			_focusPart = (_focusPart == Part::Copy) ? Part::Open : Part::Copy;
+			update();
+			e->accept();
+			return;
+		}
+		if (e->key() == Qt::Key_Return
+			|| e->key() == Qt::Key_Enter
+			|| e->key() == Qt::Key_Space) {
+			_action->trigger();
+			e->accept();
+			return;
+		}
+		ItemBase::handleKeyPress(e);
+	}
+
+protected:
+	int contentHeight() const override {
+		return _info.path.isEmpty() ? 40 : 48;
+	}
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto part = partAt(e->pos());
+		if (_overPart != part) {
+			_overPart = part;
+			update();
+		}
+		if (part == Part::Copy) {
+			QToolTip::showText(
+				e->globalPosition().toPoint(),
+				_info.isPhone ? u"Copy Phone Number"_q : u"Copy Link"_q,
+				this);
+		} else if (part == Part::Open) {
+			QToolTip::showText(
+				e->globalPosition().toPoint(),
+				_info.isPhone ? u"Message Contact"_q : u"Open Link"_q,
+				this);
+		} else {
+			QToolTip::hideText();
+		}
+		ItemBase::mouseMoveEvent(e);
+	}
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton) {
+			const auto part = partAt(e->pos());
+			_focusPart = (part == Part::Copy) ? Part::Copy : Part::Open;
+		}
+		ItemBase::mousePressEvent(e);
+	}
+	void leaveEventHook(QEvent *e) override {
+		_overPart = Part::None;
+		QToolTip::hideText();
+		update();
+		ItemBase::leaveEventHook(e);
+	}
+
+private:
+	enum class Part { None, Row, Copy, Open };
+	static constexpr auto kBtnSize = 28;
+	static constexpr auto kBtnGap = 4;
+	static constexpr auto kGap = 8;
+
+	[[nodiscard]] QRect openRect() const {
+		const auto x = width() - _st.itemPadding.right() - kBtnSize;
+		const auto y = (height() - kBtnSize) / 2;
+		return QRect(x, y, kBtnSize, kBtnSize);
+	}
+	[[nodiscard]] QRect copyRect() const {
+		const auto o = openRect();
+		return QRect(o.x() - kBtnGap - kBtnSize, o.y(), kBtnSize, kBtnSize);
+	}
+	[[nodiscard]] Part partAt(QPoint pos) const {
+		if (copyRect().contains(pos)) {
+			return Part::Copy;
+		}
+		if (openRect().contains(pos)) {
+			return Part::Open;
+		}
+		return rect().contains(pos) ? Part::Row : Part::None;
+	}
+	void paint() {
+		auto p = QPainter(this);
+		const auto selected = isSelected();
+		p.fillRect(rect(), selected ? _st.itemBgOver : _st.itemBg);
+		paintRipple(p, 0, 0);
+
+		const auto &icon = _info.isPhone ? st::menuIconPhone : st::menuIconLink;
+		icon.paint(
+			p,
+			_st.itemIconPosition.x(),
+			(height() - icon.height()) / 2,
+			width());
+
+		const auto copyR = copyRect();
+		const auto openR = openRect();
+		const auto copyActive = (_overPart == Part::Copy)
+			|| (selected && _focusPart == Part::Copy);
+		const auto openActive = (_overPart == Part::Open)
+			|| (selected && _focusPart == Part::Open);
+		if (copyActive) {
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgOver);
+			p.drawEllipse(copyR);
+		}
+		if (openActive) {
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgOver);
+			p.drawEllipse(openR);
+		}
+
+		// Copy icon inside copyR.
+		const auto &copyIcon = st::menuIconCopy;
+		copyIcon.paint(
+			p,
+			copyR.x() + (copyR.width() - copyIcon.width()) / 2,
+			copyR.y() + (copyR.height() - copyIcon.height()) / 2,
+			width());
+
+		// Crisp external-link arrow (↗) inside openR.
+		{
+			auto hq = PainterHighQualityEnabler(p);
+			auto pen = QPen(
+				openActive ? st::menuIconFgOver : st::menuIconFg,
+				1.6,
+				Qt::SolidLine,
+				Qt::RoundCap,
+				Qt::RoundJoin);
+			p.setPen(pen);
+			const auto cx = openR.center().x() + 0.5;
+			const auto cy = openR.center().y() + 0.5;
+			const auto r = 4.5;
+			p.drawLine(QPointF(cx - r, cy + r), QPointF(cx + r, cy - r));
+			p.drawLine(QPointF(cx - 1., cy - r), QPointF(cx + r, cy - r));
+			p.drawLine(QPointF(cx + r, cy - r), QPointF(cx + r, cy + 1.));
+		}
+
+		const auto textLeft = _st.itemPadding.left();
+		const auto avail = std::max(copyR.x() - kGap - textLeft, 0);
+		if (_info.path.isEmpty()) {
+			const auto y = (height() - st::semiboldFont->height) / 2;
+			p.setFont(st::semiboldFont);
+			p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+			p.drawText(
+				textLeft,
+				y + st::semiboldFont->ascent,
+				st::semiboldFont->elided(_info.domain, avail));
+		} else {
+			const auto totalH = st::semiboldFont->height + st::normalFont->height;
+			const auto top = (height() - totalH) / 2;
+			p.setFont(st::semiboldFont);
+			p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+			p.drawText(
+				textLeft,
+				top + st::semiboldFont->ascent,
+				st::semiboldFont->elided(_info.domain, avail));
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(
+				textLeft,
+				top + st::semiboldFont->height + st::normalFont->ascent,
+				st::normalFont->elided(_info.path, avail));
+		}
+	}
+
+	const style::Menu &_st;
+	const not_null<QAction*> _action;
+	ParsedLinkHeader _info;
+	Fn<void()> _onOpen;
+	Fn<void()> _onCopy;
+	Part _overPart = Part::None;
+	Part _focusPart = Part::Open;
+};
+
+not_null<QAction*> AddAttentionAction(
+		not_null<Ui::PopupMenu*> menu,
+		const QString &text,
+		Fn<void()> callback,
+		const style::icon *icon,
+		bool hasSubmenu = false) {
+	const auto action = Ui::CreateChild<QAction>(menu->menu().get());
+	action->setText(text);
+	if (!hasSubmenu && callback) {
+		QObject::connect(action, &QAction::triggered, std::move(callback));
+	}
+	auto item = base::make_unique_q<Ui::Menu::Action>(
+		menu->menu(),
+		st::menuWithIconsAttention,
+		action,
+		icon,
+		icon);
+	return menu->addAction(std::move(item));
+}
 
 // The row of quick reactions at the top of a message's context menu
 // (tdesktop shows a strip like this above the menu).
@@ -193,8 +471,8 @@ private:
 		auto p = QPainter(this);
 		// The menu's own background: one surface with the items below.
 		p.fillRect(rect(), _st.itemBg);
-		const auto size = Ui::Emoji::GetSizeLarge();
-		const auto shown = size / style::DevicePixelRatio();
+		const auto shown = st::historyQuickReactionEmojiSize;
+		const auto size = shown * style::DevicePixelRatio();
 		const auto cell = st::historyQuickReactionSize;
 		const auto top = st::historyQuickReactionPadding.top();
 		for (auto i = 0; i != int(kQuickReactions.size()); ++i) {
@@ -214,12 +492,12 @@ private:
 					rect.y() + (cell - shown) / 2);
 			}
 		}
-		// "+": a circle with a plus.
+		// "+": a ~30 px circle with a plus.
 		const auto rect = QRect(left() + int(kQuickReactions.size()) * cell, top, cell, cell);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush((_over == int(kQuickReactions.size())) ? st::windowBgActive : st::windowBgOver);
-		p.drawEllipse(rect.marginsRemoved({ 5, 5, 5, 5 }));
+		p.drawEllipse(rect.marginsRemoved({ 4, 4, 4, 4 }));
 		auto pen = QPen((_over == int(kQuickReactions.size())) ? st::windowFgActive : st::menuIconFg, 2.);
 		pen.setCapStyle(Qt::RoundCap);
 		p.setPen(pen);
@@ -256,13 +534,212 @@ struct ReceiptViewerRow {
 	int64_t deliveredTs = 0;
 };
 
-// Telegram-style "N Seen" / "Read · HH:MM" row inside the message context menu
-// with overlapping mini-avatars on the right and an expandable viewer submenu.
+struct ReceiptMenuState {
+	QString title;
+	QString subtitle;
+	const style::icon *icon = nullptr;
+	std::vector<ReceiptViewerRow> readers;
+	std::vector<ReceiptViewerRow> delivered;
+	Bridge::Core::ReceiptSummary summary;
+	int awaitingCount = 0;
+};
+
+[[nodiscard]] ReceiptMenuState BuildReceiptMenuState(
+		not_null<Bridge::Core*> core,
+		const QString &chat,
+		const QString &id,
+		int64_t messageTs,
+		int64_t fallbackStatus,
+		bool isGroup) {
+	auto state = ReceiptMenuState();
+	state.summary = core->receiptSummary(chat, id);
+	const auto receipts = core->messageReceipts(chat, id);
+	auto latestDelivered = int64_t(0);
+	for (const auto &r : receipts) {
+		auto name = core->chatTitle(r.participant);
+		if (name.isEmpty()) {
+			name = Ui::Whatagram::FallbackTitle(r.participant);
+		}
+		if (r.read > 0 || r.played > 0) {
+			state.readers.push_back({ r.participant, name, r.read, r.played, r.delivered });
+		} else if (r.delivered > 0) {
+			state.delivered.push_back({ r.participant, name, 0, 0, r.delivered });
+			latestDelivered = std::max(latestDelivered, r.delivered);
+		}
+	}
+	std::sort(state.readers.begin(), state.readers.end(), [](const ReceiptViewerRow &a, const ReceiptViewerRow &b) {
+		return std::max(a.playedTs, a.readTs) > std::max(b.playedTs, b.readTs);
+	});
+	std::sort(state.delivered.begin(), state.delivered.end(), [](const ReceiptViewerRow &a, const ReceiptViewerRow &b) {
+		return a.deliveredTs > b.deliveredTs;
+	});
+
+	const auto effectiveStatus = (state.summary.aggregateStatus != Bridge::Status::None)
+		? state.summary.aggregateStatus
+		: fallbackStatus;
+	state.icon = (effectiveStatus == Bridge::Status::Read)
+		? &st::historyReadIcon
+		: (effectiveStatus >= Bridge::Status::Delivered)
+		? &st::historyReceivedIcon
+		: &st::historySentIcon;
+
+	if (!isGroup) {
+		if (!state.readers.empty()) {
+			const auto &v = state.readers.front();
+			state.title = (v.playedTs > 0) ? u"Played"_q : u"Seen"_q;
+			state.subtitle = FormatReceiptTime(v.playedTs > 0 ? v.playedTs : v.readTs);
+		} else if (latestDelivered > 0) {
+			state.title = u"Delivered"_q;
+			state.subtitle = FormatReceiptTime(latestDelivered);
+		} else if (effectiveStatus == Bridge::Status::Read) {
+			state.title = u"Seen"_q;
+		} else if (effectiveStatus >= Bridge::Status::Delivered) {
+			state.title = u"Delivered"_q;
+		} else {
+			state.title = u"Sent"_q;
+			if (messageTs > 0) {
+				state.subtitle = FormatReceiptTime(messageTs);
+			}
+		}
+		return state;
+	}
+
+	const auto total = state.summary.applicableRecipients;
+	const auto known = state.summary.membershipKnown && total > 0;
+	const auto readCount = std::max(state.summary.readCount, int(state.readers.size()));
+	const auto delivCount = std::max(
+		state.summary.deliveredCount,
+		int(state.readers.size() + state.delivered.size()));
+	state.awaitingCount = known ? std::max(total - delivCount, 0) : 0;
+
+	if (effectiveStatus == Bridge::Status::Read && known) {
+		state.title = u"Seen by everyone"_q;
+		state.subtitle = (total == 1)
+			? u"1 of 1 participant"_q
+			: u"%1 of %2 participants"_q.arg(readCount).arg(total);
+	} else if (readCount > 0) {
+		if (known) {
+			state.title = u"Seen by %1 of %2"_q.arg(readCount).arg(total);
+			state.subtitle = (state.awaitingCount == 0)
+				? u"Delivered to everyone"_q
+				: u"Awaiting delivery to %1"_q.arg(state.awaitingCount);
+		} else {
+			state.title = u"Seen by %1"_q.arg(readCount);
+			if (delivCount > readCount) {
+				state.subtitle = u"Delivered to %1"_q.arg(delivCount);
+			}
+		}
+	} else if (delivCount > 0) {
+		if (known) {
+			if (state.awaitingCount == 0) {
+				state.title = u"Delivered to everyone"_q;
+				state.subtitle = (total == 1)
+					? u"1 of 1 participant"_q
+					: u"%1 of %2 participants"_q.arg(delivCount).arg(total);
+			} else {
+				state.title = u"Delivered to %1 of %2"_q.arg(delivCount).arg(total);
+				state.subtitle = u"Awaiting delivery to %1"_q.arg(state.awaitingCount);
+			}
+		} else {
+			state.title = u"Delivered to %1"_q.arg(delivCount);
+		}
+	} else if (effectiveStatus == Bridge::Status::Read) {
+		state.title = u"Seen"_q;
+	} else if (effectiveStatus >= Bridge::Status::Delivered) {
+		state.title = u"Delivered"_q;
+	} else {
+		state.title = u"Sent"_q;
+		if (messageTs > 0) {
+			state.subtitle = FormatReceiptTime(messageTs);
+		}
+	}
+	return state;
+}
+
+class ReceiptSectionHeaderItem final : public Ui::Menu::ItemBase {
+public:
+	ReceiptSectionHeaderItem(
+		not_null<Ui::Menu::Menu*> menu,
+		const QString &title,
+		const QString &countText,
+		const style::icon *icon,
+		bool readAccent)
+	: ItemBase(menu, menu->st())
+	, _st(menu->st())
+	, _action(Ui::CreateChild<QAction>(menu.get()))
+	, _title(title)
+	, _countText(countText)
+	, _icon(icon)
+	, _readAccent(readAccent) {
+		_action->setEnabled(false);
+		const auto w = _st.itemPadding.left()
+			+ st::semiboldFont->width(_title)
+			+ 12
+			+ st::normalFont->width(_countText)
+			+ _st.itemPadding.right();
+		setMinWidth(std::max(w, 220));
+		fitToMenuWidth();
+		paintRequest() | rpl::on_next([=] { paint(); }, lifetime());
+	}
+
+	not_null<QAction*> action() const override {
+		return _action;
+	}
+	bool isEnabled() const override {
+		return false;
+	}
+
+protected:
+	int contentHeight() const override {
+		return 30;
+	}
+
+private:
+	void paint() {
+		auto p = QPainter(this);
+		p.fillRect(rect(), _st.itemBg);
+		if (_icon) {
+			_icon->paint(
+				p,
+				_st.itemIconPosition.x(),
+				(height() - _icon->height()) / 2,
+				width());
+		}
+		const auto left = _st.itemPadding.left();
+		const auto right = width() - _st.itemPadding.right();
+		p.setFont(st::semiboldFont);
+		p.setPen(_readAccent ? st::windowActiveTextFg : _st.itemFg);
+		p.drawText(
+			left,
+			(height() - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
+			_title);
+		if (!_countText.isEmpty()) {
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			const auto cw = st::normalFont->width(_countText);
+			p.drawText(
+				std::max(right - cw, left),
+				(height() - st::normalFont->height) / 2 + st::normalFont->ascent,
+				_countText);
+		}
+	}
+
+	const style::Menu &_st;
+	const not_null<QAction*> _action;
+	QString _title;
+	QString _countText;
+	const style::icon *_icon = nullptr;
+	bool _readAccent = false;
+};
+
+// Dynamic receipt summary row inside the message context menu
+// with optional subtitle, overlapping mini-avatars, and expandable viewer submenu.
 class ReadReceiptsItem final : public Ui::Menu::ItemBase {
 public:
 	ReadReceiptsItem(
 		not_null<Ui::Menu::Menu*> menu,
 		const QString &text,
+		const QString &subtitle,
 		const style::icon *icon,
 		std::vector<ReceiptViewerRow> avatars,
 		bool hasSubmenu,
@@ -271,22 +748,29 @@ public:
 	, _st(menu->st())
 	, _action(Ui::CreateChild<QAction>(menu.get()))
 	, _text(text)
+	, _subtitle(subtitle)
 	, _icon(icon)
 	, _avatars(std::move(avatars))
 	, _hasSubmenu(hasSubmenu) {
 		enableMouseSelecting();
 		setActionTriggered(std::move(onClick));
-		const auto avCount = std::min(int(_avatars.size()), 3);
-		const auto avWidth = avCount ? (18 + (avCount - 1) * 12 + 8) : 0;
-		const auto arrowW = _hasSubmenu ? (_st.arrow.width() + 8) : 0;
-		const auto minW = _st.itemPadding.left()
-			+ _st.itemStyle.font->width(_text)
-			+ avWidth
-			+ arrowW
-			+ _st.itemPadding.right();
-		setMinWidth(minW);
-		fitToMenuWidth();
+		updateMinWidth();
 		paintRequest() | rpl::on_next([=] { paint(); }, lifetime());
+	}
+
+	void refresh(
+			const QString &text,
+			const QString &subtitle,
+			const style::icon *icon,
+			std::vector<ReceiptViewerRow> avatars,
+			bool hasSubmenu) {
+		_text = text;
+		_subtitle = subtitle;
+		_icon = icon;
+		_avatars = std::move(avatars);
+		_hasSubmenu = hasSubmenu;
+		updateMinWidth();
+		update();
 	}
 
 	not_null<QAction*> action() const override {
@@ -298,10 +782,28 @@ public:
 
 protected:
 	int contentHeight() const override {
-		return _st.itemPadding.top() + _st.itemStyle.font->height + _st.itemPadding.bottom();
+		return _subtitle.isEmpty()
+			? (_st.itemPadding.top() + _st.itemStyle.font->height + _st.itemPadding.bottom())
+			: 46;
 	}
 
 private:
+	void updateMinWidth() {
+		const auto avCount = std::min(int(_avatars.size()), 3);
+		const auto avWidth = avCount ? (18 + (avCount - 1) * 12 + 8) : 0;
+		const auto arrowW = _hasSubmenu ? (_st.arrow.width() + 8) : 0;
+		const auto textW = std::max(
+			_st.itemStyle.font->width(_text),
+			_subtitle.isEmpty() ? 0 : st::normalFont->width(_subtitle));
+		const auto minW = _st.itemPadding.left()
+			+ textW
+			+ avWidth
+			+ arrowW
+			+ _st.itemPadding.right();
+		setMinWidth(minW);
+		fitToMenuWidth();
+	}
+
 	void paint() {
 		auto p = QPainter(this);
 		const auto selected = isSelected();
@@ -337,18 +839,37 @@ private:
 			}
 			right = startX - 8;
 		}
-		p.setFont(_st.itemStyle.font);
-		p.setPen(selected ? _st.itemFgOver : _st.itemFg);
 		const auto left = _st.itemPadding.left();
-		p.drawText(
-			left,
-			_st.itemPadding.top() + _st.itemStyle.font->ascent,
-			_st.itemStyle.font->elided(_text, std::max(right - left, 0)));
+		const auto avail = std::max(right - left, 0);
+		if (_subtitle.isEmpty()) {
+			p.setFont(_st.itemStyle.font);
+			p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+			p.drawText(
+				left,
+				_st.itemPadding.top() + _st.itemStyle.font->ascent,
+				_st.itemStyle.font->elided(_text, avail));
+		} else {
+			const auto totalH = _st.itemStyle.font->height + st::normalFont->height;
+			const auto top = (height() - totalH) / 2;
+			p.setFont(_st.itemStyle.font);
+			p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+			p.drawText(
+				left,
+				top + _st.itemStyle.font->ascent,
+				_st.itemStyle.font->elided(_text, avail));
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(
+				left,
+				top + _st.itemStyle.font->height + st::normalFont->ascent,
+				st::normalFont->elided(_subtitle, avail));
+		}
 	}
 
 	const style::Menu &_st;
 	const not_null<QAction*> _action;
 	QString _text;
+	QString _subtitle;
 	const style::icon *_icon = nullptr;
 	std::vector<ReceiptViewerRow> _avatars;
 	bool _hasSubmenu = false;
@@ -2079,130 +2600,162 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 	const auto pending = (message.fromMe && message.status <= Bridge::Status::Pending);
 	const auto failed = (message.fromMe && message.status == Bridge::Status::Failed);
 	const auto age = QDateTime::currentSecsSinceEpoch() - message.ts;
-	// Right click on a link: open or copy it first (tdesktop).
-	if (const auto link = std::exchange(_menuLink, QString()); !link.isEmpty()) {
-		if (link.startsWith(Ui::Whatagram::kPhoneScheme)) {
-			const auto digits = link.mid(Ui::Whatagram::kPhoneScheme.size());
-			_menu->addAction(u"Message +"_q + digits, [=] {
-				_phoneRequests.fire_copy(digits);
-			}, &st::menuIconChats);
-			_menu->addAction(u"Copy Phone Number"_q, [=] {
-				QGuiApplication::clipboard()->setText(u"+"_q + digits);
-			}, &st::menuIconCopy);
-		} else if (!link.startsWith(Ui::Whatagram::kMentionScheme)) {
-			_menu->addAction(u"Open Link"_q, [=] {
-				UrlClickHandler::Open(link);
-			}, &st::menuIconLink);
-			_menu->addAction(u"Copy Link"_q, [=] {
-				QGuiApplication::clipboard()->setText(link.startsWith(u"mailto:"_q) ? link.mid(7) : link);
-			}, &st::menuIconCopy);
+	auto needSeparator = false;
+	const auto beginGroup = [&] {
+		if (needSeparator) {
+			_menu->addSeparator();
+			needSeparator = false;
 		}
-		_menu->addSeparator();
-	}
-	if (failed) {
-		_menu->addAction(u"Retry"_q, [=] {
-			_core->retry(chat, id);
-		}, &st::menuIconRetry);
-		_menu->addAction(u"Cancel failed send"_q, [=] {
-			_core->cancelFailed(chat, id);
-		}, &st::menuIconDeleteMe);
+	};
+	// Right click on a link: compact contextual link header (domain, path, copy, open).
+	auto linkCopyText = QString();
+	if (const auto link = std::exchange(_menuLink, QString());
+			!link.isEmpty() && !link.startsWith(Ui::Whatagram::kMentionScheme)) {
+		const auto info = ParseLinkHeader(link);
+		linkCopyText = info.copyText;
+		const auto isPhone = info.isPhone;
+		const auto digits = isPhone ? link.mid(Ui::Whatagram::kPhoneScheme.size()) : QString();
+		_menu->addAction(base::make_unique_q<LinkHeaderItem>(
+			_menu->menu(),
+			info,
+			[=] {
+				if (isPhone) {
+					_phoneRequests.fire_copy(digits);
+				} else {
+					UrlClickHandler::Open(link);
+				}
+			},
+			[=] {
+				QGuiApplication::clipboard()->setText(linkCopyText);
+				Window::ShowFeedbackToast(
+					window(),
+					isPhone ? u"Phone number copied."_q : u"Link copied."_q,
+					Window::FeedbackCategory::Clipboard);
+			}));
+		needSeparator = true;
 	}
 	if (message.fromMe && !revoked && !pending) {
-		const auto receipts = _core->messageReceipts(chat, id);
-		auto viewers = std::vector<ReceiptViewerRow>();
-		auto deliveredOnly = 0;
-		auto latestDelivered = int64_t(0);
-		auto latestRead = int64_t(0);
-		for (const auto &r : receipts) {
-			if (r.read > 0 || r.played > 0) {
-				auto name = _core->chatTitle(r.participant);
-				if (name.isEmpty()) {
-					name = Ui::Whatagram::FallbackTitle(r.participant);
-				}
-				viewers.push_back({ r.participant, name, r.read, r.played, r.delivered });
-				latestRead = std::max({ latestRead, r.read, r.played });
-			} else if (r.delivered > 0) {
-				++deliveredOnly;
-				latestDelivered = std::max(latestDelivered, r.delivered);
-			}
-		}
-		std::sort(viewers.begin(), viewers.end(), [](const ReceiptViewerRow &a, const ReceiptViewerRow &b) {
-			return std::max(a.playedTs, a.readTs) > std::max(b.playedTs, b.readTs);
-		});
-		const auto label = [&] {
-			if (!_group) {
-				if (!viewers.empty()) {
-					const auto &v = viewers.front();
-					return (v.playedTs > 0 ? u"Played \u00B7 "_q : u"Seen \u00B7 "_q)
-						+ FormatReceiptTime(v.playedTs > 0 ? v.playedTs : v.readTs);
-				} else if (latestDelivered > 0) {
-					return u"Delivered \u00B7 "_q + FormatReceiptTime(latestDelivered);
-				} else if (message.status == Bridge::Status::Read) {
-					return u"Seen"_q;
-				} else if (message.status >= Bridge::Status::Delivered) {
-					return u"Delivered"_q;
-				}
-				return u"Sent"_q;
-			}
-			if (!viewers.empty()) {
-				return u"%1 Seen"_q.arg(viewers.size());
-			} else if (deliveredOnly > 0) {
-				return u"Delivered to %1"_q.arg(deliveredOnly);
-			} else if (message.status == Bridge::Status::Read) {
-				return u"Seen"_q;
-			} else if (message.status >= Bridge::Status::Delivered) {
-				return u"Delivered"_q;
-			}
-			return u"Sent"_q;
-		}();
-		const auto &tickIcon = (!viewers.empty() || message.status == Bridge::Status::Read)
-			? st::historyReadIcon
-			: (latestDelivered > 0 || deliveredOnly > 0 || message.status >= Bridge::Status::Delivered)
-			? st::historyReceivedIcon
-			: st::historySentIcon;
-		// In 1:1 chats show the receipt directly at the top with no expanding submenu;
-		// clicking it opens Message Info. Groups keep the expandable viewer list.
-		const auto hasSubmenu = _group && (!viewers.empty() || deliveredOnly > 0);
-		auto avatars = _group ? viewers : std::vector<ReceiptViewerRow>();
-		const auto readAction = _menu->addAction(base::make_unique_q<ReadReceiptsItem>(
+		beginGroup();
+		auto state = BuildReceiptMenuState(_core, chat, id, message.ts, message.status, _group);
+		auto avatars = _group
+			? (!state.readers.empty() ? state.readers : state.delivered)
+			: std::vector<ReceiptViewerRow>();
+		const auto hasSubmenu = _group
+			&& (!state.readers.empty() || !state.delivered.empty() || state.awaitingCount > 0);
+		auto receiptWidget = base::make_unique_q<ReadReceiptsItem>(
 			_menu->menu(),
-			label,
-			&tickIcon,
+			state.title,
+			state.subtitle,
+			state.icon,
 			std::move(avatars),
 			hasSubmenu,
 			[=] {
 				Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
-			}));
+			});
+		const auto receiptItem = receiptWidget.get();
+		const auto readAction = _menu->addAction(std::move(receiptWidget));
 		if (hasSubmenu) {
 			const auto sub = _menu->ensureSubmenu(readAction, st::popupMenuWithIcons);
-			auto shown = 0;
-			for (const auto &v : viewers) {
-				if (++shown > 15) {
-					break;
+			constexpr auto kMaxPerSection = 10;
+			auto addedSection = false;
+			if (!state.readers.empty()) {
+				const auto countStr = state.summary.membershipKnown
+					? u"%1 of %2"_q.arg(state.readers.size()).arg(state.summary.applicableRecipients)
+					: u"%1"_q.arg(state.readers.size());
+				sub->addAction(base::make_unique_q<ReceiptSectionHeaderItem>(
+					sub->menu(),
+					u"Read by"_q,
+					countStr,
+					&st::historyReadIcon,
+					true));
+				auto shown = 0;
+				for (const auto &v : state.readers) {
+					if (++shown > kMaxPerSection) {
+						break;
+					}
+					const auto jid = v.jid;
+					sub->addAction(base::make_unique_q<ReceiptViewerItem>(sub->menu(), v, [=] {
+						_profileRequests.fire_copy(jid);
+					}));
 				}
-				const auto jid = v.jid;
-				sub->addAction(base::make_unique_q<ReceiptViewerItem>(sub->menu(), v, [=] {
-					_profileRequests.fire_copy(jid);
-				}));
+				if (int(state.readers.size()) > kMaxPerSection) {
+					sub->addAction(u"+%1 more…"_q.arg(int(state.readers.size()) - kMaxPerSection), [=] {
+						Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
+					});
+				}
+				addedSection = true;
 			}
-			if (int(viewers.size()) > 15) {
-				sub->addAction(u"+%1 more…"_q.arg(int(viewers.size()) - 15), [=] {
-					Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
-				});
+			if (!state.delivered.empty()) {
+				if (addedSection) {
+					sub->addSeparator();
+				}
+				sub->addAction(base::make_unique_q<ReceiptSectionHeaderItem>(
+					sub->menu(),
+					u"Delivered to"_q,
+					u"%1"_q.arg(state.delivered.size()),
+					&st::historyReceivedIcon,
+					false));
+				auto shown = 0;
+				for (const auto &v : state.delivered) {
+					if (++shown > kMaxPerSection) {
+						break;
+					}
+					const auto jid = v.jid;
+					sub->addAction(base::make_unique_q<ReceiptViewerItem>(sub->menu(), v, [=] {
+						_profileRequests.fire_copy(jid);
+					}));
+				}
+				if (int(state.delivered.size()) > kMaxPerSection) {
+					sub->addAction(u"+%1 more…"_q.arg(int(state.delivered.size()) - kMaxPerSection), [=] {
+						Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
+					});
+				}
+				addedSection = true;
 			}
-			if (deliveredOnly > 0) {
-				sub->addAction(
-					u"Delivered to %1 more"_q.arg(deliveredOnly),
-					[=] { Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id); });
+			if (state.awaitingCount > 0) {
+				if (addedSection) {
+					sub->addSeparator();
+				}
+				sub->addAction(base::make_unique_q<ReceiptSectionHeaderItem>(
+					sub->menu(),
+					u"Awaiting delivery"_q,
+					u"%1"_q.arg(state.awaitingCount),
+					&st::historySentIcon,
+					false));
+				addedSection = true;
 			}
-			sub->addSeparator();
+			if (addedSection) {
+				sub->addSeparator();
+			}
 			sub->addAction(u"Message Info…"_q, [=] {
 				Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
 			}, &st::menuIconInfo);
 		}
-		_menu->addSeparator();
+		_core->messagesChanged() | rpl::on_next([=, isGroup = _group, msgTs = message.ts, msgStatus = message.status](
+				const Bridge::MessagesChanged &change) {
+			if (change.chat != chat) {
+				return;
+			}
+			if (!change.ids.isEmpty() && !change.ids.contains(id)) {
+				return;
+			}
+			auto updated = BuildReceiptMenuState(_core, chat, id, msgTs, msgStatus, isGroup);
+			auto updatedAvatars = isGroup
+				? (!updated.readers.empty() ? updated.readers : updated.delivered)
+				: std::vector<ReceiptViewerRow>();
+			const auto updatedSub = isGroup
+				&& (!updated.readers.empty() || !updated.delivered.empty() || updated.awaitingCount > 0);
+			receiptItem->refresh(
+				updated.title,
+				updated.subtitle,
+				updated.icon,
+				std::move(updatedAvatars),
+				updatedSub);
+		}, receiptItem->lifetime());
+		needSeparator = true;
 	}
 	if (!revoked && !pending) {
+		beginGroup();
 		const auto mine = [&] {
 			for (const auto &r : message.reactions) {
 				if (r.mine) {
@@ -2250,139 +2803,151 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 					reactor.emoji,
 					[=] { _profileRequests.fire_copy(jid); }));
 			}
-			_menu->addSeparator();
 		}
-		_menu->addSeparator();
-		_menu->addAction(u"Reply"_q, [=, message = message] {
-			startReply(message);
-		}, &st::menuIconReply);
-		if (_group && !message.fromMe && message.sender.endsWith(u"@s.whatsapp.net"_q)) {
-			_menu->addAction(u"Reply Privately"_q, [=, message = message] {
-				_privateReply = std::make_pair(chat, message);
-				_chatRequests.fire_copy(message.sender);
-			}, &st::menuIconReply);
-		}
+		needSeparator = true;
 	}
+	// Group 3: Frequent messaging actions.
 	const auto album = !revoked ? _inner->albumIds(id) : std::vector<QString>();
-	if (!revoked && !pending) {
-		_menu->addAction(u"Forward"_q, [=] {
-			_forwardRequests.fire({ chat, id });
-		}, &st::menuIconForward);
-		if (album.size() > 1) {
-			auto list = QStringList();
-			list.reserve(album.size());
-			for (const auto &memberId : album) {
-				list.push_back(memberId);
-			}
-			_menu->addAction(u"Forward Album"_q, [=] {
-				_forwardManyRequests.fire({ chat, list });
-			}, &st::menuIconForward);
-		}
-	}
-	// Below the reactions, with the other message actions.
-	if (message.kind == Bridge::Kind::Sticker && !revoked) {
-		const auto favorite = _core->stickerIsFavorite(chat, id);
-		_menu->addAction(favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q, [=] {
-			_core->setFavoriteSticker(chat, id, !favorite);
-			Window::ShowFeedbackToast(window(), favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
-		}, favorite ? &st::menuIconUnfave : &st::menuIconFave);
-	}
-	if (message.card && !message.card->phone.isEmpty()) {
-		const auto phone = message.card->phone;
-		_menu->addAction(u"Copy Phone Number"_q, [=] {
-			QGuiApplication::clipboard()->setText(u"+"_q + phone);
-			Window::ShowFeedbackToast(window(), u"Phone number copied."_q, Window::FeedbackCategory::Clipboard);
-		}, &st::menuIconCopy);
-	}
-	// Disappearing media is not copied out of the chat (as in the viewer).
-	if (message.media && message.media->cached && !revoked && !message.expiresAt) {
-		const auto media = *message.media;
-		_menu->addAction(u"Save As\u2026"_q, [=] {
-			saveMedia(chat, id, media);
-		}, &st::menuIconDownload);
-	}
-	if (album.size() > 1 && !revoked) {
-		auto failedMembers = std::vector<QString>();
-		for (const auto &member : album) {
-			if (const auto row = _inner->find(member); row && row->status == Bridge::Status::Failed) {
-				failedMembers.push_back(member);
-			}
-		}
-		if (!failedMembers.empty() && (!failed || failedMembers.size() > 1)) {
-			_menu->addAction(u"Retry failed album items"_q, [=] {
-				for (const auto &member : failedMembers) {
-					_core->retry(chat, member);
-				}
-			}, &st::menuIconRetry);
-		}
-		if (!message.expiresAt) {
-			_menu->addAction(u"Save All…"_q, [=] {
-				saveAlbum(chat, album);
-			}, &st::menuIconDownload);
-		}
-		_menu->addAction(u"Delete Album…"_q, [=] {
-			Ui::CreateChild<Window::ConfirmBox>(window(), u"Delete album"_q,
-				u"Delete all items in this album from your chat?"_q, u"Delete"_q, crl::guard(this, [=] {
-					for (const auto &member : album) {
-						_core->deleteForMe(chat, member);
-					}
-				}), true);
-		}, &st::menuIconDeleteMe);
-	}
-	if (!message.text.isEmpty()) {
-		if (_inner->hasTextSelection() && _inner->textSelectionItem() == message.id) {
-			_menu->addAction(u"Copy Selected Text"_q, [selected = _inner->selectedText()] {
-				TextUtilities::SetClipboardText(selected);
-			}, &st::menuIconCopy);
-		} else {
-			_menu->addAction(u"Copy Text"_q, [text = message.text] {
-				QGuiApplication::clipboard()->setText(text);
-			}, &st::menuIconCopy);
-		}
-	}
+	const auto hasTextCopy = !message.text.isEmpty()
+		&& (_inner->hasTextSelection() && _inner->textSelectionItem() == message.id
+			|| linkCopyText.isEmpty()
+			|| message.text.trimmed() != linkCopyText);
 	const auto editable = (message.kind == Bridge::Kind::Text)
 		|| (!message.text.isEmpty()
 			&& (message.kind == Bridge::Kind::Image
 				|| message.kind == Bridge::Kind::Video
 				|| message.kind == Bridge::Kind::Document));
-	if (message.fromMe
+	const auto canEdit = message.fromMe
 		&& !revoked
 		&& !pending
 		&& editable
-		&& age < kEditWindow) {
-		_menu->addAction(u"Edit"_q, [=, message = message] {
-			startEdit(message);
-		}, &st::menuIconEdit);
+		&& age < kEditWindow;
+	auto failedAlbumMembers = std::vector<QString>();
+	if (album.size() > 1 && !revoked) {
+		for (const auto &member : album) {
+			if (const auto row = _inner->find(member); row && row->status == Bridge::Status::Failed) {
+				failedAlbumMembers.push_back(member);
+			}
+		}
 	}
+	const auto hasFrequent = failed
+		|| (!revoked && !pending)
+		|| (message.kind == Bridge::Kind::Sticker && !revoked)
+		|| (message.card && !message.card->phone.isEmpty())
+		|| (message.media && message.media->cached && !revoked && !message.expiresAt)
+		|| (!failedAlbumMembers.empty() && (!failed || failedAlbumMembers.size() > 1))
+		|| (album.size() > 1 && !revoked && !message.expiresAt)
+		|| hasTextCopy
+		|| canEdit;
+	if (hasFrequent) {
+		beginGroup();
+		if (failed) {
+			_menu->addAction(u"Retry"_q, [=] {
+				_core->retry(chat, id);
+			}, &st::menuIconRetry);
+		}
+		if (!revoked && !pending) {
+			_menu->addAction(u"Reply"_q, [=, message = message] {
+				startReply(message);
+			}, &st::menuIconReply);
+			if (_group && !message.fromMe && message.sender.endsWith(u"@s.whatsapp.net"_q)) {
+				_menu->addAction(u"Reply Privately"_q, [=, message = message] {
+					_privateReply = std::make_pair(chat, message);
+					_chatRequests.fire_copy(message.sender);
+				}, &st::menuIconReply);
+			}
+			_menu->addAction(u"Forward"_q, [=] {
+				_forwardRequests.fire({ chat, id });
+			}, &st::menuIconForward);
+			if (album.size() > 1) {
+				auto list = QStringList();
+				list.reserve(album.size());
+				for (const auto &memberId : album) {
+					list.push_back(memberId);
+				}
+				_menu->addAction(u"Forward Album"_q, [=] {
+					_forwardManyRequests.fire({ chat, list });
+				}, &st::menuIconForward);
+			}
+		}
+		if (message.kind == Bridge::Kind::Sticker && !revoked) {
+			const auto favorite = _core->stickerIsFavorite(chat, id);
+			_menu->addAction(favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q, [=] {
+				_core->setFavoriteSticker(chat, id, !favorite);
+				Window::ShowFeedbackToast(window(), favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
+			}, favorite ? &st::menuIconUnfave : &st::menuIconFave);
+		}
+		if (message.card && !message.card->phone.isEmpty()) {
+			const auto phone = message.card->phone;
+			_menu->addAction(u"Copy Phone Number"_q, [=] {
+				QGuiApplication::clipboard()->setText(u"+"_q + phone);
+				Window::ShowFeedbackToast(window(), u"Phone number copied."_q, Window::FeedbackCategory::Clipboard);
+			}, &st::menuIconCopy);
+		}
+		// Disappearing media is not copied out of the chat (as in the viewer).
+		if (message.media && message.media->cached && !revoked && !message.expiresAt) {
+			const auto media = *message.media;
+			_menu->addAction(u"Save As\u2026"_q, [=] {
+				saveMedia(chat, id, media);
+			}, &st::menuIconDownload);
+		}
+		if (!failedAlbumMembers.empty() && (!failed || failedAlbumMembers.size() > 1)) {
+			_menu->addAction(u"Retry failed album items"_q, [=] {
+				for (const auto &member : failedAlbumMembers) {
+					_core->retry(chat, member);
+				}
+			}, &st::menuIconRetry);
+		}
+		if (album.size() > 1 && !revoked && !message.expiresAt) {
+			_menu->addAction(u"Save All…"_q, [=] {
+				saveAlbum(chat, album);
+			}, &st::menuIconDownload);
+		}
+		if (hasTextCopy) {
+			if (_inner->hasTextSelection() && _inner->textSelectionItem() == message.id) {
+				_menu->addAction(u"Copy Selected Text"_q, [selected = _inner->selectedText()] {
+					TextUtilities::SetClipboardText(selected);
+				}, &st::menuIconCopy);
+			} else {
+				_menu->addAction(u"Copy Text"_q, [text = message.text] {
+					QGuiApplication::clipboard()->setText(text);
+				}, &st::menuIconCopy);
+			}
+		}
+		if (canEdit) {
+			_menu->addAction(u"Edit"_q, [=, message = message] {
+				startEdit(message);
+			}, &st::menuIconEdit);
+		}
+		needSeparator = true;
+	}
+	// Group 4: Star (before Pin), Pin, Select, Report.
+	beginGroup();
 	if (!revoked && !pending) {
+		const auto starred = message.starred;
+		_menu->addAction(starred ? u"Unstar"_q : u"Star"_q, [=] {
+			_core->star(chat, id, !starred);
+		}, &st::menuIconStar);
 		const auto pinned = ranges::contains(_pins, id, &Bridge::Message::id);
 		if (pinned) {
 			_menu->addAction(u"Unpin"_q, [=] {
 				_core->pinMessage(chat, id, 0);
 			}, &st::menuIconUnpinMessage);
 		} else {
-			_menu->addAction(u"Pin\u2026"_q, [=] {
-				// WhatsApp's durations.
-				// A menu of its own: replacing _menu here would delete the
-				// menu that is still closing (it crashed).
-				crl::on_main(this, [=] {
-					_subMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-					for (const auto &[secs, text] : {
-							std::pair{ 86400, u"Pin for 24 hours"_q },
-							std::pair{ 7 * 86400, u"Pin for 7 days"_q },
-							std::pair{ 30 * 86400, u"Pin for 30 days"_q } }) {
-						_subMenu->addAction(text, [=, secs = secs] {
-							_core->pinMessage(chat, id, secs);
-						});
-					}
-					_subMenu->popup(QCursor::pos());
+			const auto pinAction = _menu->addAction(
+				u"Pin\u2026"_q,
+				[] {},
+				&st::menuIconPinMessage);
+			const auto sub = _menu->ensureSubmenu(pinAction, st::popupMenuWithIcons);
+			for (const auto &[secs, text] : {
+					std::pair{ 86400, u"Pin for 24 hours"_q },
+					std::pair{ 7 * 86400, u"Pin for 7 days"_q },
+					std::pair{ 30 * 86400, u"Pin for 30 days"_q } }) {
+				sub->addAction(text, [=, secs = secs] {
+					_core->pinMessage(chat, id, secs);
 				});
-			}, &st::menuIconPinMessage);
+			}
 		}
-		const auto starred = message.starred;
-		_menu->addAction(starred ? u"Unstar"_q : u"Star"_q, [=] {
-			_core->star(chat, id, !starred);
-		}, &st::menuIconStar);
 	}
 	_menu->addAction(u"Select"_q, [=] {
 		if (_inner) {
@@ -2417,16 +2982,56 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			}
 		}, &st::menuIconReport);
 	}
-	_menu->addAction(u"Delete for Me"_q, [=] {
-		if (_replyTo == id || _editing == id) {
-			cancelReplyOrEdit();
-		}
-		_core->deleteForMe(chat, id);
-	}, &st::menuIconDeleteMe);
-	if (message.fromMe && !revoked && !pending && age < kRevokeWindow) {
-		_menu->addAction(u"Delete for Everyone"_q, [=] {
-			_core->revokeMessage(chat, id);
-		}, &st::menuIconDelete);
+	needSeparator = true;
+	// Group 5: Deletion.
+	beginGroup();
+	if (failed) {
+		_menu->addAction(u"Cancel failed send"_q, [=] {
+			_core->cancelFailed(chat, id);
+		}, &st::menuIconDeleteMe);
+	}
+	if (album.size() > 1 && !revoked) {
+		_menu->addAction(u"Delete Album…"_q, [=] {
+			Ui::CreateChild<Window::ConfirmBox>(window(), u"Delete album"_q,
+				u"Delete all items in this album from your chat?"_q, u"Delete"_q, crl::guard(this, [=] {
+					for (const auto &member : album) {
+						_core->deleteForMe(chat, member);
+					}
+				}), true);
+		}, &st::menuIconDeleteMe);
+	}
+	const auto canDeleteForEveryone = message.fromMe
+		&& !revoked
+		&& !pending
+		&& age < kRevokeWindow;
+	if (canDeleteForEveryone) {
+		const auto deleteAction = AddAttentionAction(
+			_menu.get(),
+			u"Delete"_q,
+			nullptr,
+			&st::menuIconDeleteAttention,
+			true);
+		const auto sub = _menu->ensureSubmenu(deleteAction, st::popupMenuWithIcons);
+		sub->addAction(u"For Me"_q, [=] {
+			if (_replyTo == id || _editing == id) {
+				cancelReplyOrEdit();
+			}
+			_core->deleteForMe(chat, id);
+		}, &st::menuIconDeleteMe);
+		AddAttentionAction(
+			sub,
+			u"For Everyone"_q,
+			[=] {
+				_core->revokeMessage(chat, id);
+			},
+			&st::menuIconDeleteAttention);
+	} else {
+		_menu->addAction(u"Delete for Me"_q, [=] {
+			if (_replyTo == id || _editing == id) {
+				cancelReplyOrEdit();
+			}
+			_core->deleteForMe(chat, id);
+		}, &st::menuIconDeleteMe);
 	}
 	_menu->popup(globalPosition);
 	// Tests: a picture of the menu (WHATAGRAM_MENU_SHOT=file).
@@ -3808,6 +4413,7 @@ void Widget::showEmojiPanel() {
 	if (!_emojiDropdown->isHidden() && !_emojiDropdown->isHiding()) {
 		return;
 	}
+	_emojiPanel->setEmojiOnly(!_reactTarget.isEmpty());
 	_emojiPanel->refreshRecent();
 	updateEmojiPanelGeometry();
 	_emojiDropdown->raise();

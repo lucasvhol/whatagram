@@ -608,6 +608,9 @@ mod ffi {
         /// Message info: [recipient, delivered, read, played] per recipient
         /// (unix seconds, 0 = not yet).
         fn message_receipts(self: &Core, chat: &str, id: &str) -> Result<Vec<String>>;
+        /// Authoritative receipt summary: [is_group, membership_known,
+        /// applicable_recipients, delivered_count, read_count, played_count, aggregate_status].
+        fn message_receipt_summary(self: &Core, chat: &str, id: &str) -> Result<Vec<i64>>;
         /// Who reacted: [sender, emoji, "1" if us] per reaction, newest first.
         fn reactors(self: &Core, chat: &str, id: &str) -> Result<Vec<String>>;
         /// Ids of the chat's photos and videos, oldest first.
@@ -2316,6 +2319,21 @@ impl Core {
                 .into_iter()
                 .flat_map(|(who, d, rd, p)| [who, d.to_string(), rd.to_string(), p.to_string()])
                 .collect())
+        })
+    }
+
+    fn message_receipt_summary(&self, chat: &str, id: &str) -> anyhow::Result<Vec<i64>> {
+        self.with_reader(|r| {
+            let s = r.receipt_summary(chat, id)?;
+            Ok(vec![
+                i64::from(s.is_group),
+                i64::from(s.membership_known),
+                s.applicable_recipients,
+                s.delivered_count,
+                s.read_count,
+                s.played_count,
+                s.aggregate_status,
+            ])
         })
     }
 

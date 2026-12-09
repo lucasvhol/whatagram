@@ -45,6 +45,7 @@ public:
 	// The favorites or recents changed (or a file arrived).
 	void refreshStickers();
 	void setStickersMode(bool stickers);
+	void setEmojiOnly(bool emojiOnly);
 
 	// Re-reads the recently used list; call before showing.
 	void refreshRecent();
@@ -68,6 +69,7 @@ private:
 	object_ptr<Ui::ElasticScroll> _stickerScroll;
 	QPointer<StickerList> _stickers;
 	bool _stickersMode = false;
+	bool _emojiOnly = false;
 	Ui::Animations::Simple _modeBarAnim;
 	Ui::Animations::Simple _scrollAnim;
 	int _modeOver = -1;

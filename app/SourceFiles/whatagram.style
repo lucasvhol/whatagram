@@ -237,7 +237,8 @@ msgReactionUserpicsPadding: margins(1px, 1px, 1px, 1px); // reactionInlineUserpi
 msgReactionUserpicSize: 20px; // reactionInlineUserpics.size
 msgReactionUserpicShift: 7px; // .shift: overlap
 msgReactionUserpicStroke: 1px; // .stroke: the gap around an overlapping one
-historyQuickReactionSize: 36px;
+historyQuickReactionSize: 38px;
+historyQuickReactionEmojiSize: 25px;
 historyQuickReactionPadding: margins(8px, 6px, 8px, 6px);
 
 // Media in bubbles (tdesktop history_view_photo.cpp / document.cpp metrics).
@@ -591,7 +592,8 @@ historyEmoji: IconButton(historySend) {
 // ---- emoji panel (tdesktop chat_helpers.style: emojiPan*)
 
 emojiPanColumns: 8;
-emojiPanCell: 40px;
+emojiPanCell: 42px;
+emojiPanEmojiSize: 28px;
 emojiPanSidePadding: 12px;
 emojiPanHeight: 344px;
 emojiPanHeaderHeight: 33px;

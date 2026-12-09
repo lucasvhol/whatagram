@@ -34,9 +34,25 @@ QString When(int64_t ts) {
 class MessageInfoList final : public Ui::RpWidget {
 public:
 	MessageInfoList(QWidget *parent, not_null<Bridge::Core*> core, const QString &chat, const QString &id)
-	: RpWidget(parent) {
-		for (const auto &receipt : core->messageReceipts(chat, id)) {
-			auto name = core->chatTitle(receipt.participant);
+	: RpWidget(parent)
+	, _core(core)
+	, _chat(chat)
+	, _id(id) {
+		reload();
+		_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &change) {
+			if (change.chat == _chat && (change.ids.isEmpty() || change.ids.contains(_id))) {
+				reload();
+			}
+		}, lifetime());
+	}
+
+	void reload() {
+		_read.clear();
+		_played.clear();
+		_delivered.clear();
+		_summary = _core->receiptSummary(_chat, _id);
+		for (const auto &receipt : _core->messageReceipts(_chat, _id)) {
+			auto name = _core->chatTitle(receipt.participant);
 			if (name.isEmpty()) {
 				name = Ui::Whatagram::FallbackTitle(receipt.participant);
 			}
@@ -49,6 +65,10 @@ public:
 				_delivered.push_back({ receipt.participant, name, receipt.delivered });
 			}
 		}
+		if (width() > 0) {
+			resizeToWidth(width());
+		}
+		update();
 	}
 
 protected:
@@ -60,6 +80,9 @@ protected:
 			}
 			h += st::settingsSectionHeight + std::max(int(section->size()), 1) * st::forwardRowHeight;
 		}
+		if (_summary.isGroup && _summary.membershipKnown && _summary.applicableRecipients > _summary.deliveredCount) {
+			h += st::settingsSectionHeight + st::forwardRowHeight;
+		}
 		return h;
 	}
 
@@ -68,8 +91,11 @@ protected:
 		p.fillRect(e->rect(), st::boxBg);
 		auto y = 0;
 		const auto &padding = st::forwardPadding;
+		const auto readTitle = (_summary.isGroup && _summary.membershipKnown && _summary.applicableRecipients > 0)
+			? u"Read by (%1 of %2)"_q.arg(_read.size()).arg(_summary.applicableRecipients)
+			: u"Read by"_q;
 		const auto sections = {
-			std::pair{ &_read, u"Read by"_q },
+			std::pair{ &_read, readTitle },
 			std::pair{ &_played, u"Played by"_q },
 			std::pair{ &_delivered, u"Delivered to"_q },
 		};
@@ -103,6 +129,19 @@ protected:
 				y += h;
 			}
 		}
+		if (_summary.isGroup && _summary.membershipKnown && _summary.applicableRecipients > _summary.deliveredCount) {
+			const auto awaiting = _summary.applicableRecipients - _summary.deliveredCount;
+			p.setFont(st::semiboldFont);
+			p.setPen(st::windowActiveTextFg);
+			p.drawText(padding.left(), y + (st::settingsSectionHeight - st::semiboldFont->height) / 2 + st::semiboldFont->ascent, u"Awaiting delivery"_q);
+			y += st::settingsSectionHeight;
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(
+				QRect(padding.left(), y, width() - padding.left() - padding.right(), st::forwardRowHeight),
+				Qt::AlignVCenter,
+				awaiting == 1 ? u"1 participant"_q : u"%1 participants"_q.arg(awaiting));
+		}
 	}
 
 private:
@@ -111,6 +150,10 @@ private:
 		QString name;
 		int64_t ts = 0;
 	};
+	not_null<Bridge::Core*> _core;
+	QString _chat;
+	QString _id;
+	Bridge::Core::ReceiptSummary _summary;
 	std::vector<Row> _read;
 	std::vector<Row> _played;
 	std::vector<Row> _delivered;

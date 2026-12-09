@@ -711,6 +711,108 @@ pub mod status {
     pub const FAILED: i64 = -1;
 }
 
+/// Authoritative per-message receipt summary (shared by bubbles, context menu, and Message Info).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageReceiptSummary {
+    pub is_group: bool,
+    pub membership_known: bool,
+    pub applicable_recipients: i64,
+    pub delivered_count: i64,
+    pub read_count: i64,
+    pub played_count: i64,
+    pub aggregate_status: i64,
+}
+
+fn compute_receipt_summary(conn: &Connection, chat: &str, id: &str) -> Result<MessageReceiptSummary> {
+    let is_group = chat.ends_with("@g.us");
+    let msg: Option<(i64, i64)> = conn
+        .prepare_cached("SELECT from_me, status FROM messages WHERE chat = ?1 AND id = ?2")?
+        .query_row(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let (from_me, current_status) = msg.unwrap_or((1, status::NONE));
+
+    let (delivered_count, read_count, played_count): (i64, i64, i64) = conn
+        .prepare_cached(
+            "SELECT
+                COUNT(DISTINCT CASE WHEN delivered > 0 OR read > 0 OR played > 0 THEN participant END),
+                COUNT(DISTINCT CASE WHEN read > 0 OR played > 0 THEN participant END),
+                COUNT(DISTINCT CASE WHEN played > 0 THEN participant END)
+             FROM receipts
+             WHERE chat = ?1 AND id = ?2
+               AND participant NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))",
+        )?
+        .query_row(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+
+    if !is_group {
+        let aggregate_status = if from_me == 0 || current_status == status::FAILED || current_status <= status::PENDING {
+            current_status
+        } else if read_count > 0 || current_status == status::READ {
+            status::READ
+        } else if delivered_count > 0 || current_status >= status::DELIVERED {
+            status::DELIVERED
+        } else {
+            current_status.max(status::SENT)
+        };
+        return Ok(MessageReceiptSummary {
+            is_group: false,
+            membership_known: true,
+            applicable_recipients: 1,
+            delivered_count,
+            read_count,
+            played_count,
+            aggregate_status,
+        });
+    }
+
+    let applicable_recipients: i64 = conn
+        .prepare_cached(
+            "SELECT COUNT(DISTINCT member) FROM group_members
+             WHERE jid = ?1
+               AND member NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))",
+        )?
+        .query_row([chat], |r| r.get(0))?;
+    let membership_known = applicable_recipients > 0;
+
+    let aggregate_status = if from_me == 0 || current_status == status::FAILED || current_status <= status::PENDING {
+        current_status
+    } else if membership_known {
+        let (member_delivered, member_read): (i64, i64) = conn
+            .prepare_cached(
+                "SELECT
+                    COUNT(DISTINCT CASE WHEN r.delivered > 0 OR r.read > 0 OR r.played > 0 THEN m.member END),
+                    COUNT(DISTINCT CASE WHEN r.read > 0 OR r.played > 0 THEN m.member END)
+                 FROM group_members m
+                 LEFT JOIN receipts r
+                   ON r.chat = m.jid AND r.id = ?2 AND r.participant = m.member
+                 WHERE m.jid = ?1
+                   AND m.member NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))",
+            )?
+            .query_row(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if member_read >= applicable_recipients {
+            status::READ
+        } else if member_delivered >= applicable_recipients {
+            status::DELIVERED
+        } else {
+            status::SENT
+        }
+    } else if delivered_count > 0 || read_count > 0 {
+        // Partial receipts exist, but group membership is unknown: never infer all-delivered or all-read.
+        status::SENT
+    } else {
+        current_status
+    };
+
+    Ok(MessageReceiptSummary {
+        is_group: true,
+        membership_known,
+        applicable_recipients,
+        delivered_count,
+        read_count,
+        played_count,
+        aggregate_status,
+    })
+}
+
 /// A queued user action (see actions.rs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActionRow {
@@ -2654,7 +2756,11 @@ impl Batch<'_> {
                     }
                 }
                 pending_op::STATUS => {
-                    self.advance_status(chat, id, *st)?;
+                    if chat.ends_with("@g.us") {
+                        self.recompute_group_status(chat, id)?;
+                    } else {
+                        self.advance_status(chat, id, *st)?;
+                    }
                 }
                 _ => {}
             }
@@ -2973,6 +3079,9 @@ impl Batch<'_> {
             .prepare_cached("DELETE FROM receipts WHERE chat = ?1 AND id = ?2")?
             .execute(params![chat, edit_id])?;
         if best > 0 {
+            if chat.ends_with("@g.us") {
+                return self.recompute_group_status(chat, target);
+            }
             return self.advance_status(chat, target, best);
         }
         Ok(false)
@@ -3170,6 +3279,23 @@ impl Batch<'_> {
         if n == 0 && new_status > status::SENT && self.awaits_message(chat, id)? {
             self.defer(chat, id, pending_op::STATUS, "", None, 0, new_status)?;
         }
+        Ok(n > 0)
+    }
+
+    /// Recomputes `messages.status` for an outgoing group message from `receipts` and `group_members`.
+    /// Never promotes to `DELIVERED` or `READ` unless all applicable group members have reached that state.
+    pub fn recompute_group_status(&self, chat: &str, id: &str) -> Result<bool> {
+        let summary = compute_receipt_summary(self.tx, chat, id)?;
+        if summary.aggregate_status < status::SENT {
+            return Ok(false);
+        }
+        let n = self
+            .tx
+            .prepare_cached(
+                "UPDATE messages SET status = ?3
+                 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND status >= ?4 AND status != ?3",
+            )?
+            .execute(params![chat, id, summary.aggregate_status, status::SENT])?;
         Ok(n > 0)
     }
 
@@ -4357,6 +4483,11 @@ impl Reader {
         )?;
         let rows = stmt.query_map(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Authoritative receipt summary for a message.
+    pub fn receipt_summary(&self, chat: &str, id: &str) -> Result<MessageReceiptSummary> {
+        compute_receipt_summary(&self.conn, chat, id)
     }
 
     /// Who reacted to a message: (sender, emoji, is it us), newest first.
@@ -7113,6 +7244,121 @@ mod tests {
         let arch = reader.chat_list(true, 0, 50).unwrap();
         assert_eq!(arch.len(), 1);
         assert_eq!(arch[0].chat.id, "a@s.whatsapp.net");
+    }
+
+    #[test]
+    fn group_receipt_aggregation_follows_whatsapp_semantics() {
+        let (_dir, path, mut store) = open_tmp(51);
+        let group = "12345@g.us";
+        let me = "15550000000@s.whatsapp.net";
+        let alice = "15550000001@s.whatsapp.net";
+        let bob = "15550000002@s.whatsapp.net";
+
+        store.batch(|b| {
+            b.set_meta("me_pn", me)?;
+            b.ensure_chat(group, chat_kind::GROUP)?;
+            b.set_group_info(group, &GroupInfo {
+                members: vec![(me.into(), 2), (alice.into(), 0), (bob.into(), 0)],
+                ..Default::default()
+            })?;
+            b.upsert_message(&NewMessage {
+                sender: me,
+                from_me: true,
+                status: status::SENT,
+                ..msg(group, "m1", 100, "hello group")
+            })?;
+            Ok(())
+        }).unwrap();
+
+        let reader = Reader::open(&path, &key(51)).unwrap();
+        let s0 = reader.receipt_summary(group, "m1").unwrap();
+        assert_eq!(s0.applicable_recipients, 2);
+        assert!(s0.membership_known);
+        assert_eq!(s0.delivered_count, 0);
+        assert_eq!(s0.read_count, 0);
+        assert_eq!(s0.aggregate_status, status::SENT);
+
+        // Partial delivery (only Alice): must stay SENT (single neutral checkmark).
+        store.batch(|b| {
+            b.set_receipt(group, "m1", alice, status::DELIVERED, 110)?;
+            b.recompute_group_status(group, "m1")?;
+            Ok(())
+        }).unwrap();
+        let s1 = reader.receipt_summary(group, "m1").unwrap();
+        assert_eq!(s1.delivered_count, 1);
+        assert_eq!(s1.read_count, 0);
+        assert_eq!(s1.aggregate_status, status::SENT);
+
+        // Mandatory regression scenario: Alice reads before Bob receives -> still SENT (outstanding delivery!).
+        store.batch(|b| {
+            b.set_receipt(group, "m1", alice, status::READ, 120)?;
+            b.recompute_group_status(group, "m1")?;
+            Ok(())
+        }).unwrap();
+        let s2 = reader.receipt_summary(group, "m1").unwrap();
+        assert_eq!(s2.delivered_count, 1);
+        assert_eq!(s2.read_count, 1);
+        assert_eq!(s2.aggregate_status, status::SENT);
+
+        // Bob receives, Alice read -> delivered to all, partially read -> DELIVERED (double neutral checkmarks).
+        store.batch(|b| {
+            b.set_receipt(group, "m1", bob, status::DELIVERED, 130)?;
+            b.recompute_group_status(group, "m1")?;
+            Ok(())
+        }).unwrap();
+        let s3 = reader.receipt_summary(group, "m1").unwrap();
+        assert_eq!(s3.delivered_count, 2);
+        assert_eq!(s3.read_count, 1);
+        assert_eq!(s3.aggregate_status, status::DELIVERED);
+
+        // Duplicate / stale delivery from Alice does not regress timestamps or state.
+        store.batch(|b| {
+            b.set_receipt(group, "m1", alice, status::DELIVERED, 999)?;
+            b.recompute_group_status(group, "m1")?;
+            Ok(())
+        }).unwrap();
+        let s3_dup = reader.receipt_summary(group, "m1").unwrap();
+        assert_eq!(s3_dup.aggregate_status, status::DELIVERED);
+
+        // Bob reads -> all applicable recipients read -> READ (double read-colored checkmarks).
+        store.batch(|b| {
+            b.set_receipt(group, "m1", bob, status::READ, 140)?;
+            b.recompute_group_status(group, "m1")?;
+            Ok(())
+        }).unwrap();
+        let s4 = reader.receipt_summary(group, "m1").unwrap();
+        assert_eq!(s4.delivered_count, 2);
+        assert_eq!(s4.read_count, 2);
+        assert_eq!(s4.aggregate_status, status::READ);
+    }
+
+    #[test]
+    fn group_receipt_with_unknown_membership_never_marks_all_read() {
+        let (_dir, path, mut store) = open_tmp(52);
+        let group = "99999@g.us";
+        let me = "15550000000@s.whatsapp.net";
+        let alice = "15550000001@s.whatsapp.net";
+
+        store.batch(|b| {
+            b.set_meta("me_pn", me)?;
+            b.ensure_chat(group, chat_kind::GROUP)?;
+            b.upsert_message(&NewMessage {
+                sender: me,
+                from_me: true,
+                status: status::SENT,
+                ..msg(group, "m2", 200, "unknown members")
+            })?;
+            b.set_receipt(group, "m2", alice, status::READ, 210)?;
+            b.recompute_group_status(group, "m2")?;
+            Ok(())
+        }).unwrap();
+
+        let reader = Reader::open(&path, &key(52)).unwrap();
+        let s = reader.receipt_summary(group, "m2").unwrap();
+        assert!(!s.membership_known);
+        assert_eq!(s.applicable_recipients, 0);
+        assert_eq!(s.read_count, 1);
+        assert_eq!(s.aggregate_status, status::SENT);
     }
 
 }

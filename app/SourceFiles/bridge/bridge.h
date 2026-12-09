@@ -745,6 +745,16 @@ public:
 		int64_t played = 0;
 	};
 	[[nodiscard]] std::vector<Receipt> messageReceipts(const QString &chat, const QString &id) const;
+	struct ReceiptSummary {
+		bool isGroup = false;
+		bool membershipKnown = false;
+		int applicableRecipients = 0;
+		int deliveredCount = 0;
+		int readCount = 0;
+		int playedCount = 0;
+		int64_t aggregateStatus = Status::None;
+	};
+	[[nodiscard]] ReceiptSummary receiptSummary(const QString &chat, const QString &id) const;
 	struct Reactor {
 		QString sender;
 		QString emoji;

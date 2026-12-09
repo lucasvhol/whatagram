@@ -1,0 +1,102 @@
+diff --git a/ui/emoji_config.cpp b/ui/emoji_config.cpp
+index 116a850..ce1bd5f 100644
+--- a/ui/emoji_config.cpp
++++ b/ui/emoji_config.cpp
+@@ -4,7 +4,7 @@
+ // For license and copyright information please follow this link:
+ // https://github.com/desktop-app/legal/blob/master/LEGAL
+ //
+-#include "emoji_config.h"
++#include "ui/emoji_config.h"
+ 
+ #include "ui/widgets/fields/input_field.h"
+ #include "emoji_suggestions_helper.h"
+@@ -59,6 +59,7 @@ public:
+ 	bool generating() const;
+ #endif // Q_OS_MACOS
+ 	void draw(QPainter &p, EmojiPtr emoji, int x, int y);
++	void drawScaled(QPainter &p, EmojiPtr emoji, double logicalSize, int x, int y);
+ 
+ private:
+ 	void readCache();
+@@ -92,6 +93,7 @@ auto TouchbarEmoji = (Instance*)nullptr;
+ #endif
+ 
+ auto MainEmojiMap = std::map<int, QPixmap>();
++auto CustomInstances = base::flat_map<int, std::unique_ptr<Instance>>();
+ auto OtherEmojiMap = base::flat_map<int, std::map<int, QPixmap>>();
+ 
+ int RowsCount(int index) {
+@@ -533,6 +535,7 @@ void Clear() {
+ 
+ 	InstanceNormal = nullptr;
+ 	InstanceLarge = nullptr;
++	CustomInstances.clear();
+ #ifdef Q_OS_MACOS
+ 	TouchbarInstance = nullptr;
+ 	TouchbarEmoji = nullptr;
+@@ -796,19 +799,36 @@ const QPixmap &SinglePixmap(EmojiPtr emoji, int fontHeight) {
+ }
+ 
+ void Draw(QPainter &p, EmojiPtr emoji, int size, int x, int y) {
++	const auto dpr = double(style::DevicePixelRatio());
++	const auto deviceDpr = (p.device() && p.device()->devicePixelRatioF() > 0.)
++		? p.device()->devicePixelRatioF()
++		: dpr;
++	const auto logicalSize = size / dpr;
++	const auto targetPx = std::max(int(std::lround(logicalSize * deviceDpr)), 1);
+ #ifdef Q_OS_MACOS
+ 	const auto s = (style::Scale() == kScaleForTouchBar)
+ 		? SizeLarge
+ 		: TouchbarSize;
+-	if (size == s) {
++	if (size == s && qFuzzyCompare(deviceDpr, dpr)) {
+ 		TouchbarEmoji->draw(p, emoji, x, y);
+ 		return;
+ 	}
+ #endif
+-	if (size == SizeNormal) {
++	if (targetPx == SizeNormal && qFuzzyCompare(deviceDpr, dpr)) {
+ 		InstanceNormal->draw(p, emoji, x, y);
+-	} else if (size == SizeLarge) {
++	} else if (targetPx == SizeLarge && qFuzzyCompare(deviceDpr, dpr)) {
+ 		InstanceLarge->draw(p, emoji, x, y);
++	} else if (targetPx > 0) {
++		auto it = CustomInstances.find(targetPx);
++		if (it == CustomInstances.end()) {
++			if (CustomInstances.size() >= 8) {
++				CustomInstances.clear();
++			}
++			it = CustomInstances.emplace(
++				targetPx,
++				std::make_unique<Instance>(targetPx)).first;
++		}
++		it->second->drawScaled(p, emoji, logicalSize, x, y);
+ 	} else {
+ 		Unexpected("Size in Ui::Emoji::Draw.");
+ 	}
+@@ -855,6 +875,24 @@ void Instance::draw(QPainter &p, EmojiPtr emoji, int x, int y) {
+ 		QRect(emoji->column() * _size, emoji->row() * _size, _size, _size));
+ }
+ 
++void Instance::drawScaled(QPainter &p, EmojiPtr emoji, double logicalSize, int x, int y) {
++	if (_unsupported) {
++		return;
++	} else if (Universal && Universal->id() != _id) {
++		generateCache();
++	}
++	const auto sprite = emoji->sprite();
++	if (sprite >= _sprites.size()) {
++		Assert(Universal != nullptr);
++		Universal->draw(p, emoji, _size, x, y);
++		return;
++	}
++	p.drawPixmap(
++		QRectF(x, y, logicalSize, logicalSize),
++		_sprites[sprite],
++		QRectF(emoji->column() * _size, emoji->row() * _size, _size, _size));
++}
++
+ void Instance::readCache() {
+ 	for (auto i = 0; i != SpritesCount; ++i) {
+ 		auto image = LoadFromFile(_id, _size, i);

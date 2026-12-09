@@ -218,8 +218,8 @@ void EmojiList::paintEvent(QPaintEvent *e) {
 	const auto clip = e->rect();
 	p.fillRect(clip, st::emojiPanBg);
 
-	const auto size = Ui::Emoji::GetSizeLarge();
-	const auto shown = size / style::DevicePixelRatio();
+	const auto shown = st::emojiPanEmojiSize;
+	const auto size = shown * style::DevicePixelRatio();
 	const auto skip = (st::emojiPanCell - shown) / 2;
 	for (auto i = 0; i != int(_blocks.size()); ++i) {
 		const auto &block = _blocks[i];
@@ -251,21 +251,12 @@ void EmojiList::paintEvent(QPaintEvent *e) {
 					st::emojiPanHoverRadius,
 					st::emojiPanHoverRadius);
 			}
-			const auto scale = 1. + 0.10 * hover;
-			if (scale != 1.) {
-				p.save();
-				p.translate(rect.center() + QPointF(0.5, 0.5));
-				p.scale(scale, scale);
-				Ui::Emoji::Draw(p, block.emoji[index], size, -shown / 2, -shown / 2);
-				p.restore();
-			} else {
-				Ui::Emoji::Draw(
-					p,
-					block.emoji[index],
-					size,
-					rect.x() + skip,
-					rect.y() + skip);
-			}
+			Ui::Emoji::Draw(
+				p,
+				block.emoji[index],
+				size,
+				rect.x() + skip,
+				rect.y() + skip);
 		}
 	}
 }
@@ -708,7 +699,22 @@ QRect EmojiPanel::modeTabRect(bool stickers) const {
 	return QRect(stickers ? w : 0, 0, w, st::emojiPanModeTabsHeight);
 }
 
+void EmojiPanel::setEmojiOnly(bool emojiOnly) {
+	if (_emojiOnly == emojiOnly) {
+		return;
+	}
+	_emojiOnly = emojiOnly;
+	if (_emojiOnly && _stickersMode) {
+		setStickersMode(false);
+	}
+	_modeOver = -1;
+	update();
+}
+
 void EmojiPanel::setStickersMode(bool stickers) {
+	if (_emojiOnly) {
+		stickers = false;
+	}
 	if (_stickersMode != stickers) {
 		const auto from = _modeBarAnim.value(_stickersMode ? 1. : 0.);
 		_stickersMode = stickers;
@@ -749,7 +755,7 @@ void EmojiPanel::leaveEventHook(QEvent *e) {
 }
 
 void EmojiPanel::mousePressEvent(QMouseEvent *e) {
-	if (e->button() != Qt::LeftButton) {
+	if (e->button() != Qt::LeftButton || _emojiOnly) {
 		return;
 	}
 	if (modeTabRect(false).contains(e->pos())) {
@@ -790,27 +796,32 @@ void EmojiPanel::paintEvent(QPaintEvent *e) {
 	// tdesktop's selector tabs: Emoji | Stickers, active one underlined smoothly.
 	p.fillRect(0, 0, width(), st::emojiPanModeTabsHeight, st::emojiPanBg);
 	p.setFont(st::semiboldFont);
-	for (const auto stickers : { false, true }) {
-		const auto r = modeTabRect(stickers);
-		const auto active = (stickers == _stickersMode);
-		const auto over = (_modeOver == (stickers ? 1 : 0)) && !active;
-		if (over) {
-			p.fillRect(r, st::windowBgOver);
+	if (_emojiOnly) {
+		p.setPen(st::windowActiveTextFg);
+		p.drawText(QRect(0, 0, width(), st::emojiPanModeTabsHeight), Qt::AlignCenter, u"Reactions"_q);
+	} else {
+		for (const auto stickers : { false, true }) {
+			const auto r = modeTabRect(stickers);
+			const auto active = (stickers == _stickersMode);
+			const auto over = (_modeOver == (stickers ? 1 : 0)) && !active;
+			if (over) {
+				p.fillRect(r, st::windowBgOver);
+			}
+			p.setPen(active ? st::windowActiveTextFg : over ? st::windowFg : st::emojiPanHeaderFg);
+			p.drawText(r, Qt::AlignCenter, stickers ? u"Stickers"_q : u"Emoji"_q);
 		}
-		p.setPen(active ? st::windowActiveTextFg : over ? st::windowFg : st::emojiPanHeaderFg);
-		p.drawText(r, Qt::AlignCenter, stickers ? u"Stickers"_q : u"Emoji"_q);
-	}
-	const auto leftRect = modeTabRect(false);
-	const auto rightRect = modeTabRect(true);
-	const auto slide = _modeBarAnim.value(_stickersMode ? 1. : 0.);
-	const auto barW = leftRect.width() / 2.;
-	const auto barX = (leftRect.x() + leftRect.width() / 4.)
-		+ (rightRect.x() - leftRect.x()) * slide;
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::windowActiveTextFg);
-		p.drawRoundedRect(QRectF(barX, st::emojiPanModeTabsHeight - 2., barW, 3.), 1.5, 1.5);
+		const auto leftRect = modeTabRect(false);
+		const auto rightRect = modeTabRect(true);
+		const auto slide = _modeBarAnim.value(_stickersMode ? 1. : 0.);
+		const auto barW = leftRect.width() / 2.;
+		const auto barX = (leftRect.x() + leftRect.width() / 4.)
+			+ (rightRect.x() - leftRect.x()) * slide;
+		{
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowActiveTextFg);
+			p.drawRoundedRect(QRectF(barX, st::emojiPanModeTabsHeight - 2., barW, 3.), 1.5, 1.5);
+		}
 	}
 	p.fillRect(0, st::emojiPanModeTabsHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
 	if (!_stickersMode) {

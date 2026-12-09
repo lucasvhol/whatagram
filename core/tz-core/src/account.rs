@@ -6921,10 +6921,16 @@ impl Worker {
             }
             Ok(())
         })?;
+        let is_group = chat.ends_with("@g.us");
         let changed: Vec<String> = self.store.batch(|b| {
             let mut out = Vec::new();
             for id in &ids {
-                if b.advance_status(&chat, id, st)? {
+                let status_changed = if is_group {
+                    b.recompute_group_status(&chat, id)?
+                } else {
+                    b.advance_status(&chat, id, st)?
+                };
+                if status_changed {
                     out.push(id.clone());
                 }
             }
@@ -6935,6 +6941,10 @@ impl Worker {
         } else if !changed.is_empty() {
             self.emit(Event::MessagesChanged { chat, ids: changed });
             self.emit(Event::ChatsChanged);
+        } else if is_group {
+            // Even if aggregate_status did not advance (e.g. 1 of 5 -> 2 of 5),
+            // emit MessagesChanged so open receipt menus and Message Info update live.
+            self.emit(Event::MessagesChanged { chat, ids });
         }
         Ok(())
     }
