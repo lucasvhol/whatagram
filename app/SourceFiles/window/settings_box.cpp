@@ -1765,7 +1765,7 @@ private:
 		const auto &padding = st::settingsPadding;
 		const auto avail = std::max(width - padding.left() - padding.right(), 1);
 		constexpr auto kMinGap = 12;
-		// Four or five choices fit one row (patterns, tray icons).
+		// Four or five choices fit one row (patterns).
 		const auto cols = (count == 4 || count == 5) ? count : std::clamp(count, 1, 3);
 		const auto size = std::max(std::min(st::settingsTileSize, (avail - (cols - 1) * kMinGap) / cols), 1);
 		const auto step = (cols > 1) ? (avail - size) / float64(cols - 1) : 0.;
@@ -3058,51 +3058,6 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				SetBool(u"advanced/close_to_tray"_q, on);
 			});
 			raw->addDescription(u"Off: closing the window quits Whatagram."_q);
-			raw->addHeader(u"Tray icon"_q);
-			const auto trayTile = [=](TrayIconStyle style) {
-				return SettingsPage::Tile{
-					.label = TrayIconStyleName(style),
-					.paint = [style](QPainter &p, QRect r) {
-						// As it sits on the (dark) Windows taskbar.
-						p.fillRect(r, QColor(0x20, 0x20, 0x20));
-						// Centered by what is drawn, not by the icon's square:
-						// the planes sit off-center in their canvas.
-						const auto ratio = p.device()->devicePixelRatio();
-						const auto image = TrayStyleIcon(style).pixmap(QSize(128, 128), ratio).toImage();
-						auto bounds = QRect();
-						for (auto y = 0; y != image.height(); ++y) {
-							for (auto x = 0; x != image.width(); ++x) {
-								if (qAlpha(image.pixel(x, y)) > 24) {
-									bounds |= QRect(x, y, 1, 1);
-								}
-							}
-						}
-						if (bounds.isEmpty()) {
-							return;
-						}
-						const auto box = std::min(r.width(), r.height()) * 0.56;
-						const auto scale = box / std::max(bounds.width(), bounds.height());
-						const auto w = bounds.width() * scale;
-						const auto h = bounds.height() * scale;
-						auto hq = PainterHighQualityEnabler(p);
-						p.drawImage(QRectF(r.x() + (r.width() - w) / 2., r.y() + (r.height() - h) / 2., w, h), image, QRectF(bounds));
-					},
-					.selected = [style] { return CurrentTrayIconStyle() == style; },
-					.choose = [=] {
-						SetTrayIconStyle(style);
-						Changes().fire({});
-						update();
-					},
-				};
-			};
-			raw->addTiles({
-				trayTile(TrayIconStyle::Default),
-				trayTile(TrayIconStyle::GradientBadge),
-				trayTile(TrayIconStyle::GradientPlane),
-				trayTile(TrayIconStyle::WhitePlane),
-				trayTile(TrayIconStyle::Monochrome),
-			});
-			raw->addDescription(u"The icon in the notification area; a small dot on it means unread messages."_q);
 		}
 		raw->addDivider();
 		raw->addHeader(u"Animation style"_q);

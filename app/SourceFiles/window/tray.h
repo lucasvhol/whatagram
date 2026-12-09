@@ -7,6 +7,7 @@
 
 #include <QtCore/QObject>
 #include <QtGui/QIcon>
+#include <QtGui/QImage>
 
 #include <functional>
 #include <memory>
@@ -17,31 +18,32 @@ class QMenu;
 
 namespace Window {
 
-// The Whatagram icon, optionally with an unread badge. Its base is the
+// The Whatagram icon: the app's identity (window, taskbar, launcher). The
 // season's variant when seasonal icons are on and it is bundled (Phase 10G),
-// else the standard icon; the badge is drawn over either.
-[[nodiscard]] QIcon AppIcon(int unread = 0, bool muted = false);
+// else the standard icon. Unread counts go on the taskbar's overlay.
+[[nodiscard]] QIcon AppIcon();
 // Picks the base again (the season or its preference changed).
 void RefreshAppIconSource();
 // tdesktop: the unread count over the window's taskbar button (Windows'
 // overlay icon); 0 removes it.
 void SetTaskbarBadge(QWidget *window, int count, bool muted = false);
 
-// The tray's own look (Settings > Advanced): the app icon, or one of the
-// dedicated tray icons, cleaner at tray size. Stored in settings.ini.
-enum class TrayIconStyle {
-	Default, // the app icon (seasonal when that is on)
-	GradientBadge,
-	GradientPlane,
-	WhitePlane,
-	Monochrome,
-};
-[[nodiscard]] TrayIconStyle CurrentTrayIconStyle();
-void SetTrayIconStyle(TrayIconStyle style);
-[[nodiscard]] QString TrayIconStyleName(TrayIconStyle style);
-// The style's plain icon (previews), and the tray's icon with its badge.
-[[nodiscard]] QIcon TrayStyleIcon(TrayIconStyle style);
+// The tray's own icon: the plane alone on a transparent canvas, made for
+// tray sizes. With unread messages a dot sits apart from it in the bottom
+// right corner, red, or gray when everything unread is muted; the plane
+// keeps its size and shape either way.
+inline constexpr auto kTrayIconResource = ":/app/tray/whatagram_tray.ico";
+// The dot's diameter and center, as fractions of the canvas: in the empty
+// corner under the plane's right edge, about 8% of the canvas from it at
+// every size (1.3px at 16px), the plane at its full size.
+inline constexpr auto kTrayBadgeDiameter = 0.23;
+inline constexpr auto kTrayBadgeCenter = 0.88;
 [[nodiscard]] QIcon TrayIcon(int unread = 0, bool muted = false);
+// One size of it, as the tray shows it.
+[[nodiscard]] QImage TrayIconImage(int size, int unread = 0, bool muted = false);
+// Builds before this one let the tray's look be chosen (tray/icon_style):
+// that setting is dropped.
+void ForgetTrayIconStyle();
 
 class Tray final : public QObject {
 public:
@@ -53,8 +55,6 @@ public:
 	[[nodiscard]] static bool Available();
 	// `muted`: everything unread is in muted chats (a gray dot).
 	void setUnread(int count, bool muted = false);
-	// The same count over a new base icon (a seasonal or style change).
-	void refreshIcon();
 	// `clicked` runs when the notification is clicked.
 	void notify(const QString &title, const QString &text, std::function<void()> clicked);
 	void showHint(const QString &title, const QString &text);

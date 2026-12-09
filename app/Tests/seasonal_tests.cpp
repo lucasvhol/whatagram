@@ -17,6 +17,7 @@
 #include "styles/style_widgets.h"
 
 #include <QtCore/QDir>
+#include <cmath>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
@@ -99,7 +100,8 @@ private Q_SLOTS:
 	void repeatedOpenCloseKeepsOneLayer();
 	void everyThemeRenders();
 	void highDpiSprites();
-	void unreadBadgeSurvivesSeasonalBase();
+	void trayBadgeSitsApartInTheBottomRight();
+	void trayIconStyleSettingIsForgotten();
 	void frameCost();
 
 private:
@@ -557,39 +559,68 @@ void SeasonalTests::highDpiSprites() {
 	style::SetDevicePixelRatio(1);
 }
 
-void SeasonalTests::unreadBadgeSurvivesSeasonalBase() {
+void SeasonalTests::trayBadgeSitsApartInTheBottomRight() {
+	// The app's identity icon follows the season and carries no badge.
 	SetSeasonalPrefs(SeasonalPrefs{ .mode = SeasonalMode::Custom, .custom = Season::Christmas, .icons = true });
 	RefreshAppIconSource();
-	const auto icon = AppIcon(7);
-	const auto pixmap = icon.pixmap(32, 32);
-	QVERIFY(!pixmap.isNull());
-	// Telegram's tray look (tray.cpp Paint): a dot below the plane's wing,
-	// bottom left, red; gray when every unread chat is muted.
-	const auto image = pixmap.toImage();
-	const auto size = image.width();
-	const auto d = std::max(size * 0.27, 4.);
-	const auto center = QPoint(
-		int(size * 0.1 + d / 2),
-		int(size - size * 0.06 - d / 2));
-	const auto pixel = image.pixelColor(center);
-	QVERIFY2(pixel.red() > 200 && pixel.green() < 110 && pixel.alpha() > 240,
-		qPrintable(pixel.name(QColor::HexArgb)));
-	// The (seasonal) base icon is still drawn, up and to the right.
-	auto opaque = 0;
-	for (auto y = 0; y < size / 2; ++y) {
-		for (auto x = size / 2; x < size; ++x) {
-			opaque += (image.pixelColor(x, y).alpha() > 0) ? 1 : 0;
+	QVERIFY(!AppIcon().availableSizes().isEmpty());
+	QVERIFY(!TrayIcon(7).availableSizes().isEmpty());
+
+	for (const auto size : { 16, 20, 24, 32, 48 }) {
+		const auto tag = QString::number(size);
+		const auto plain = TrayIconImage(size, 0);
+		const auto unread = TrayIconImage(size, 7);
+		const auto muted = TrayIconImage(size, 7, true);
+		QCOMPARE(plain.size(), QSize(size, size));
+		const auto center = QPointF(size * kTrayBadgeCenter, size * kTrayBadgeCenter);
+		const auto radius = size * kTrayBadgeDiameter / 2.;
+		const auto distance = [&](int x, int y) {
+			return std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y());
+		};
+		const auto at = QPoint(int(center.x()), int(center.y()));
+
+		// Red for unread, gray when it's all muted, nothing without.
+		const auto red = unread.pixelColor(at);
+		QVERIFY2(red.red() > 200 && red.green() < 110 && red.alpha() > 240,
+			qPrintable(tag + u" "_q + red.name(QColor::HexArgb)));
+		const auto gray = muted.pixelColor(at);
+		QVERIFY2(std::abs(gray.red() - gray.green()) < 20 && gray.alpha() > 240,
+			qPrintable(tag + u" "_q + gray.name(QColor::HexArgb)));
+		QVERIFY2(plain.pixelColor(at).alpha() < 40, qPrintable(tag));
+
+		auto plane = 0;
+		for (auto y = 0; y != size; ++y) {
+			for (auto x = 0; x != size; ++x) {
+				const auto d = distance(x, y);
+				// Away from the dot the plane is untouched: not shrunk,
+				// moved or cut into.
+				if (d > radius + 1.) {
+					QVERIFY2(unread.pixel(x, y) == plain.pixel(x, y),
+						qPrintable(u"%1 at %2,%3"_q.arg(tag).arg(x).arg(y)));
+				}
+				// A transparent gap around the dot: the plane keeps clear.
+				if (d <= radius + size * 0.04) {
+					QVERIFY2(qAlpha(plain.pixel(x, y)) < 64,
+						qPrintable(u"%1 plane at %2,%3"_q.arg(tag).arg(x).arg(y)));
+				}
+				plane += (qAlpha(plain.pixel(x, y)) > 128) ? 1 : 0;
+			}
 		}
+		// The plane itself is there, filling most of the canvas.
+		QVERIFY2(plane > size * size / 4, qPrintable(tag));
 	}
-	QVERIFY(opaque > size * size / 16);
-	const auto muted = AppIcon(7, true).pixmap(32, 32).toImage();
-	const auto gray = muted.pixelColor(center);
-	QVERIFY2(std::abs(gray.red() - gray.green()) < 20 && gray.alpha() > 240,
-		qPrintable(gray.name(QColor::HexArgb)));
-	// No unread: no dot.
-	const auto plain = AppIcon(0).pixmap(32, 32).toImage();
-	const auto none = plain.pixelColor(center);
-	QVERIFY(!(none.red() > 200 && none.green() < 110 && none.alpha() > 240));
+}
+
+void SeasonalTests::trayIconStyleSettingIsForgotten() {
+	{
+		auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+		settings.setValue(u"tray/icon_style"_q, 3);
+	}
+	ForgetTrayIconStyle();
+	const auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	QVERIFY(!settings.contains(u"tray/icon_style"_q));
+	// And the tray's icon is the one icon there is.
+	QVERIFY(!TrayIconImage(16, 3).isNull());
 }
 
 void SeasonalTests::frameCost() {
