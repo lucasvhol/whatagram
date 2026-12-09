@@ -103,6 +103,8 @@ PRIVATE
     ui/effects/drifting_particles.h
     ui/effects/seasonal_effect.cpp
     ui/effects/seasonal_effect.h
+    ui/effects/festive_icons.cpp
+    ui/effects/festive_icons.h
     window/call_panel.cpp
     window/call_panel.h
     window/sound.h
@@ -207,6 +209,16 @@ if (_whatagram_seasonal_icons)
         FILES ${_whatagram_seasonal_icons}
     )
 endif()
+
+# Festive main-menu icon packs (Telegram Android drawer icons and Whatagram
+# variants, tools/festive-menu-icons.py), served at :/menu_icons/seasonal/.
+file(GLOB_RECURSE _whatagram_festive_menu_icons CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons/seasonal/*.png")
+qt_add_resources(Whatagram "whatagram_festive_menu_icons"
+    PREFIX "/menu_icons"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons"
+    FILES ${_whatagram_festive_menu_icons}
+)
 
 qt_add_resources(Whatagram "whatagram_themes"
     PREFIX "/themes"
@@ -436,7 +448,14 @@ add_executable(WhatagramSeasonalTests
     SourceFiles/ui/effects/drifting_particles.h
     SourceFiles/ui/effects/seasonal_effect.cpp
     SourceFiles/ui/effects/seasonal_effect.h
+    SourceFiles/ui/effects/festive_icons.cpp
+    SourceFiles/ui/effects/festive_icons.h
     Tests/seasonal_tests.cpp
+)
+qt_add_resources(WhatagramSeasonalTests "seasonal_test_festive_menu_icons"
+    PREFIX "/menu_icons"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons"
+    FILES ${_whatagram_festive_menu_icons}
 )
 init_target(WhatagramSeasonalTests)
 set_target_properties(WhatagramSeasonalTests PROPERTIES AUTOMOC ON)

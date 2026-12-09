@@ -22,11 +22,6 @@ class Snowflakes;
 class FireworksAnimation;
 class DriftingParticles;
 
-// Christmas menu icons: snow resting on the top of `icon`'s own shape,
-// drawn at (x, y) over the icon (Telegram's festive menu style), made here
-// rather than shipped as artwork. White on dark menus, edged on light ones.
-void PaintSnowCap(QPainter &p, const style::icon &icon, int x, int y);
-
 class SeasonalEffect final : public RpWidget {
 public:
 	struct Args {
@@ -104,6 +99,9 @@ public:
 	explicit SeasonalPreview(QWidget *parent);
 
 	void play(Window::Season season);
+	[[nodiscard]] Window::Season season() const {
+		return _season;
+	}
 	void stop();
 	[[nodiscard]] SeasonalEffect *effect() const {
 		return _effect;
@@ -115,9 +113,14 @@ protected:
 
 private:
 	void paintCard(QPainter &p, QRect clip);
+	// The festive menu icons the previewed experience brings.
+	void refreshIcons();
+	void paintIcons(QPainter &p);
 
 	Window::Season _season = Window::Season::None;
 	SeasonalEffect *_effect = nullptr; // a child
+	std::vector<QString> _icons; // resources, resolved by refreshIcons
+	bool _iconsOn = false;
 };
 
 } // namespace Ui

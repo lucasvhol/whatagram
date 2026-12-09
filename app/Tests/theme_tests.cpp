@@ -1,4 +1,5 @@
 #include "window/theme.h"
+#include "window/seasonal.h"
 #include "window/settings_box.h"
 #include "core/application.h"
 #include "styles/palette.h"
@@ -10,6 +11,9 @@
 
 #include <QtCore/QStandardPaths>
 #include <QtTest/QtTest>
+
+#include <tuple>
+#include <vector>
 
 namespace Window {
 namespace {
@@ -36,6 +40,7 @@ private Q_SLOTS:
 	void preservesOceanThemeInvariance();
 	void verifiesMediaViewContrastAcrossAllThemes();
 	void hoverResetCancelsAnimation();
+	void festiveThemesBringTheirIconPack();
 };
 
 void ThemeTests::roundTripsAllThemesAndEmitsPaletteChanged() {
@@ -417,4 +422,47 @@ int main(int argc, char **argv) {
 	style::StopManager();
 	return result;
 }
+void ThemeTests::festiveThemesBringTheirIconPack() {
+	// The six regular themes have no pack of their own; each festive one
+	// has its season's. Christmas and New Year share the winter pack.
+	const auto expected = std::vector<std::tuple<Theme::Kind, Season, MenuIconPack>>{
+		{ Theme::Kind::WhatsAppLight, Season::None, MenuIconPack::Standard },
+		{ Theme::Kind::WhatsAppDark, Season::None, MenuIconPack::Standard },
+		{ Theme::Kind::Green, Season::None, MenuIconPack::Standard },
+		{ Theme::Kind::Day, Season::None, MenuIconPack::Standard },
+		{ Theme::Kind::OceanDusk, Season::None, MenuIconPack::Standard },
+		{ Theme::Kind::Night, Season::None, MenuIconPack::Standard },
+		{ Theme::Kind::Christmas, Season::Christmas, MenuIconPack::Winter },
+		{ Theme::Kind::NewYear, Season::NewYear, MenuIconPack::Winter },
+		{ Theme::Kind::Valentine, Season::Valentine, MenuIconPack::Valentine },
+		{ Theme::Kind::Halloween, Season::Halloween, MenuIconPack::Halloween },
+	};
+	auto prefs = SeasonalPrefs();
+	prefs.festiveMenuIcons = true;
+	prefs.seasonalThemes = false;
+	const auto plain = QDate(2027, 6, 1);
+	for (const auto &[kind, season, pack] : expected) {
+		QCOMPARE(Theme::FestiveSeason(kind), season);
+		QCOMPARE(Theme::IsFestive(kind), season != Season::None);
+		QCOMPARE(ResolveMenuIconPack(prefs, plain, Theme::FestiveSeason(kind)), pack);
+		// Every regular palette with every pack (Custom picks the pack).
+		if (season == Season::None) {
+			for (const auto custom : { Season::Christmas, Season::NewYear, Season::Valentine, Season::Halloween }) {
+				auto chosen = prefs;
+				chosen.mode = SeasonalMode::Custom;
+				chosen.custom = custom;
+				QCOMPARE(ResolveMenuIconPack(chosen, plain, Theme::FestiveSeason(kind)), MenuIconPackForSeason(custom));
+			}
+		}
+	}
+	// The pack follows the theme in use at runtime.
+	SetSeasonalPrefs(prefs);
+	Theme::SetCurrent(Theme::Kind::Halloween);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Halloween);
+	Theme::SetCurrent(Theme::Kind::OceanDusk);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPackForSeason(ResolveSeason(prefs, QDate::currentDate())));
+	SetSeasonalPrefs(SeasonalPrefs());
+	Theme::SetCurrent(Theme::Kind::WhatsAppDark);
+}
+
 #include "theme_tests.moc"

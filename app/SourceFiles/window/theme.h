@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "window/seasonal.h"
 
 #include <QtCore/QRect>
 #include <QtCore/QString>
@@ -86,6 +87,13 @@ void RefreshAppearance();
 // The festive theme standing in for the chosen one while its season is on
 // and the seasonal option asks for it (the choice is kept); none otherwise.
 [[nodiscard]] std::optional<Kind> SeasonalKind();
+// The season a festive theme belongs to (Christmas, New Year, Valentine,
+// Halloween); None for the six regular themes.
+[[nodiscard]] Season FestiveSeason(Kind kind);
+// The festive menu icon pack for now: ResolveMenuIconPack with the theme in
+// use (a festive one chosen by hand, or standing in for the season). The
+// pack only picks artwork; colors stay the palette's.
+[[nodiscard]] MenuIconPack CurrentMenuIconPack();
 // Follows the season (started once, after the seasonal watcher).
 void StartSeasonalTheme();
 
