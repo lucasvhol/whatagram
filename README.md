@@ -10,20 +10,20 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucasvhol/whatagram/releases/latest"><strong>Download</strong></a> ·
+  <a href="https://github.com/lucasvhol/whatagram/releases/latest"><strong>Download for Windows</strong></a> ·
   <a href="#features">Features</a> ·
-  <a href="#getting-started">Getting started</a> ·
-  <a href="#faq">FAQ</a> ·
-  <a href="#build-from-source">Build from source</a>
+  <a href="#getting-started">Getting started</a>
 </p>
 
 <p align="center">
   <img src="docs/screenshots/chat.png" width="850" alt="A conversation and the chat list in Whatagram">
 </p>
 
-## Why Whatagram
+## About
 
 The current WhatsApp Desktop app moved away from a native desktop experience. Whatagram brings it back: a fast Qt interface modeled on Telegram Desktop, connected to your existing WhatsApp account as a linked device. You get more control over how it looks and behaves, and your messages stay encrypted on your own computer.
+
+> Whatagram is an independent, unofficial client and is not affiliated with WhatsApp, Meta or Telegram. Using unofficial clients may violate WhatsApp's terms of service and can result in account restrictions.
 
 ## Features
 
@@ -75,14 +75,6 @@ Whatagram runs on **64-bit Windows 10 (1809 or later) and Windows 11**.
 
 Your chats sync in the background, and the setup lets you pick a theme, layout, categories and notifications while it does.
 
-## FAQ
-
-<details>
-<summary><strong>Is Whatagram official?</strong></summary>
-
-No. Whatagram is an independent, unofficial client and is not affiliated with WhatsApp, Meta or Telegram. Using unofficial clients may violate WhatsApp's terms of service and can result in account restrictions.
-</details>
-
 <details>
 <summary><strong>Where is my data stored?</strong></summary>
 
@@ -117,14 +109,9 @@ The executable is built at `out\build\app\RelWithDebInfo\Whatagram.exe`.
 
 To package it, install Inno Setup 6 and run `pwsh installer/build-installer.ps1`. WiX Toolset v3 is supported as an MSI fallback.
 
-## Contributing
+## Contributing & license
 
-Bug reports, feature requests and pull requests are welcome.
-
-- [GitHub Issues](https://github.com/lucasvhol/whatagram/issues)
-- [Releases and changelogs](https://github.com/lucasvhol/whatagram/releases)
-
-## Credits & license
+Bug reports, feature requests and pull requests are welcome through [GitHub Issues](https://github.com/lucasvhol/whatagram/issues). Changes are listed in the [release notes](https://github.com/lucasvhol/whatagram/releases).
 
 Whatagram builds on [Telegram Desktop](https://github.com/telegramdesktop/tdesktop) for its native Qt interface and on [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) for the WhatsApp protocol. More acknowledgments are in the [third-party notices](docs/THIRD_PARTY.md).
 
