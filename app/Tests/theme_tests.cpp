@@ -3,6 +3,7 @@
 #include "window/settings_box.h"
 #include "core/application.h"
 #include "styles/palette.h"
+#include "styles/style_widgets.h"
 #include "ui/box_chrome.h"
 #include "ui/effects/animations.h"
 #include "ui/main_queue_processor.h"
@@ -35,6 +36,7 @@ private Q_SLOTS:
 	void forwardedHeaderColorsAreReadableAndMuted();
 	void settingsSearchStandsOutInEveryTheme();
 	void enforcesSemanticDialogServiceAndComposerContrast();
+	void keepsMessageMenuLegibleAcrossAllThemes();
 	void resolvesModernAliasesAfterOverlay();
 	void verifiesForestWdsAlignmentAndAlphaContracts();
 	void preservesOceanThemeInvariance();
@@ -349,6 +351,30 @@ void ThemeTests::verifiesForestWdsAlignmentAndAlphaContracts() {
 	QCOMPARE(st::historyComposeButtonBg->c, QColor(0x1e, 0x2b, 0x32));
 	QCOMPARE(st::historyOutIconFgSelected->c, QColor(0x53, 0xbd, 0xeb));
 	QCOMPARE(Theme::ChatBackground(), std::optional<QColor>(QColor(0x0e, 0x18, 0x15)));
+}
+
+void ThemeTests::keepsMessageMenuLegibleAcrossAllThemes() {
+	for (const auto kind : {
+		Theme::Kind::Day,
+		Theme::Kind::Night,
+		Theme::Kind::Green,
+		Theme::Kind::WhatsAppDark,
+		Theme::Kind::WhatsAppLight,
+		Theme::Kind::OceanDusk,
+		Theme::Kind::Christmas,
+		Theme::Kind::Valentine,
+		Theme::Kind::Halloween,
+		Theme::Kind::NewYear,
+	}) {
+		Theme::SetCurrent(kind);
+		const auto tag = QString::number(int(kind));
+		const auto &menu = st::menuWithIcons;
+		QVERIFY2(Theme::ContrastRatio(menu.itemFg->c, menu.itemBg->c) >= 4.5, qPrintable(tag));
+		QVERIFY2(Theme::ContrastRatio(menu.itemFgOver->c, menu.itemBgOver->c) >= 4.5, qPrintable(tag));
+		const auto &attention = st::menuWithIconsAttention;
+		QVERIFY2(Theme::ContrastRatio(attention.itemFg->c, menu.itemBg->c) >= 2.5, qPrintable(tag));
+		QVERIFY2(Theme::ContrastRatio(attention.itemFgOver->c, menu.itemBgOver->c) >= 2.5, qPrintable(tag));
+	}
 }
 
 void ThemeTests::preservesOceanThemeInvariance() {

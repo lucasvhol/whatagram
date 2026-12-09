@@ -6909,42 +6909,39 @@ impl Worker {
         let participant = self.canonical(&r.source.sender);
         let kind = if matches!(r.r#type, ReceiptType::Played) { status::READ + 1 } else { st };
         let at = r.timestamp.as_secs();
-        // zapfastX: a receipt for one of our edits counts for the message.
-        let ids: Vec<String> = self.store.batch(|b| {
-            ids.iter()
-                .map(|id| Ok(b.edit_target(&chat, id)?.unwrap_or_else(|| id.clone())))
-                .collect::<Result<Vec<_>>>()
-        })?;
-        self.store.batch(|b| {
-            for id in &ids {
-                b.set_receipt(&chat, id, &participant, kind, at)?;
-            }
-            Ok(())
-        })?;
         let is_group = chat.ends_with("@g.us");
-        let changed: Vec<String> = self.store.batch(|b| {
-            let mut out = Vec::new();
-            for id in &ids {
+        let (affected, changed) = self.store.batch(|b| {
+            let mut affected = Vec::new();
+            let mut changed = Vec::new();
+            for id in ids {
+                // A receipt for one of our edits counts for the original message.
+                let id = b.edit_target(&chat, &id)?.unwrap_or(id);
+                b.set_receipt(&chat, &id, &participant, kind, at)?;
                 let status_changed = if is_group {
-                    b.recompute_group_status(&chat, id)?
+                    b.recompute_group_status(&chat, &id)?
                 } else {
-                    b.advance_status(&chat, id, st)?
+                    b.advance_status(&chat, &id, st)?
                 };
                 if status_changed {
-                    out.push(id.clone());
+                    changed.push(id.clone());
                 }
+                affected.push(id);
             }
-            Ok(out)
+            Ok((affected, changed))
         })?;
-        if chat == store::STATUS_CHAT && st == status::READ {
+        let status_views = chat == store::STATUS_CHAT && st == status::READ;
+        let refresh_chats = !changed.is_empty() && !status_views;
+        let ids = if is_group || status_views {
+            // Partial group receipts still affect open receipt menus and Message Info.
+            affected
+        } else {
+            changed
+        };
+        if !ids.is_empty() {
             self.emit(Event::MessagesChanged { chat, ids });
-        } else if !changed.is_empty() {
-            self.emit(Event::MessagesChanged { chat, ids: changed });
+        }
+        if refresh_chats {
             self.emit(Event::ChatsChanged);
-        } else if is_group {
-            // Even if aggregate_status did not advance (e.g. 1 of 5 -> 2 of 5),
-            // emit MessagesChanged so open receipt menus and Message Info update live.
-            self.emit(Event::MessagesChanged { chat, ids });
         }
         Ok(())
     }
