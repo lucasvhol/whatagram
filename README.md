@@ -115,7 +115,7 @@ Yes. Whatagram works as a linked device, just like WhatsApp Web. Your phone rema
 <details>
 <summary><strong>Where is my data stored?</strong></summary>
 
-Whatagram stores its encrypted message archive and media cache in `%LOCALAPPDATA%\Whatagram`. Existing Telezap data is migrated when possible. Logging out clears the account's local data; uninstalling preserves it.
+Whatagram stores its encrypted message archive and media cache in `%LOCALAPPDATA%\Whatagram`. Existing data is migrated when possible. Logging out clears the account's local data; uninstalling preserves it.
 
 </details>
 
