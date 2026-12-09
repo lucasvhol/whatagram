@@ -730,80 +730,25 @@ fn compute_receipt_summary(conn: &Connection, chat: &str, id: &str) -> Result<Me
         .query_row(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     let (from_me, current_status) = msg.unwrap_or((1, status::NONE));
-
-    let (delivered_count, read_count, played_count): (i64, i64, i64) = conn
-        .prepare_cached(
-            "SELECT
-                COUNT(DISTINCT CASE WHEN delivered > 0 OR read > 0 OR played > 0 THEN participant END),
-                COUNT(DISTINCT CASE WHEN read > 0 OR played > 0 THEN participant END),
-                COUNT(DISTINCT CASE WHEN played > 0 THEN participant END)
-             FROM receipts
-             WHERE chat = ?1 AND id = ?2
-               AND participant NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))",
-        )?
-        .query_row(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-
-    if !is_group {
-        let aggregate_status = if from_me == 0 || current_status == status::FAILED || current_status <= status::PENDING {
-            current_status
-        } else if read_count > 0 || current_status == status::READ {
-            status::READ
-        } else if delivered_count > 0 || current_status >= status::DELIVERED {
-            status::DELIVERED
-        } else {
-            current_status.max(status::SENT)
-        };
-        return Ok(MessageReceiptSummary {
-            is_group: false,
-            membership_known: true,
-            applicable_recipients: 1,
-            delivered_count,
-            read_count,
-            played_count,
-            aggregate_status,
-        });
-    }
-
-    let applicable_recipients: i64 = conn
-        .prepare_cached(
-            "SELECT COUNT(DISTINCT member) FROM group_members
-             WHERE jid = ?1
-               AND member NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))",
-        )?
-        .query_row([chat], |r| r.get(0))?;
+    let applicable_recipients = if is_group { group_recipient_count(conn, chat)? } else { 1 };
     let membership_known = applicable_recipients > 0;
+    let (delivered_count, read_count, played_count) =
+        receipt_counts(conn, chat, id, is_group && membership_known)?;
 
-    let aggregate_status = if from_me == 0 || current_status == status::FAILED || current_status <= status::PENDING {
+    let aggregate_status = if from_me == 0 || current_status <= status::PENDING {
         current_status
-    } else if membership_known {
-        let (member_delivered, member_read): (i64, i64) = conn
-            .prepare_cached(
-                "SELECT
-                    COUNT(DISTINCT CASE WHEN r.delivered > 0 OR r.read > 0 OR r.played > 0 THEN m.member END),
-                    COUNT(DISTINCT CASE WHEN r.read > 0 OR r.played > 0 THEN m.member END)
-                 FROM group_members m
-                 LEFT JOIN receipts r
-                   ON r.chat = m.jid AND r.id = ?2 AND r.participant = m.member
-                 WHERE m.jid = ?1
-                   AND m.member NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))",
-            )?
-            .query_row(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        if member_read >= applicable_recipients {
-            status::READ
-        } else if member_delivered >= applicable_recipients {
-            status::DELIVERED
-        } else {
-            status::SENT
-        }
-    } else if delivered_count > 0 || read_count > 0 {
-        // Partial receipts exist, but group membership is unknown: never infer all-delivered or all-read.
-        status::SENT
+    } else if is_group {
+        group_receipt_status(applicable_recipients, delivered_count, read_count)
+    } else if read_count > 0 {
+        current_status.max(status::READ)
+    } else if delivered_count > 0 {
+        current_status.max(status::DELIVERED)
     } else {
         current_status
     };
 
     Ok(MessageReceiptSummary {
-        is_group: true,
+        is_group,
         membership_known,
         applicable_recipients,
         delivered_count,
@@ -811,6 +756,43 @@ fn compute_receipt_summary(conn: &Connection, chat: &str, id: &str) -> Result<Me
         played_count,
         aggregate_status,
     })
+}
+
+fn receipt_counts(conn: &Connection, chat: &str, id: &str, members_only: bool) -> Result<(i64, i64, i64)> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT
+                COUNT(CASE WHEN delivered > 0 OR read > 0 OR played > 0 THEN 1 END),
+                COUNT(CASE WHEN read > 0 OR played > 0 THEN 1 END),
+                COUNT(CASE WHEN played > 0 THEN 1 END)
+             FROM receipts r
+             WHERE r.chat = ?1 AND r.id = ?2
+               AND r.participant NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))
+               AND (NOT ?3 OR EXISTS (SELECT 1 FROM group_members m WHERE m.jid = r.chat AND m.member = r.participant))",
+        )?
+        .query_row(params![chat, id, members_only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
+}
+
+fn group_recipient_count(conn: &Connection, chat: &str) -> Result<i64> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT COUNT(*) FROM group_members
+             WHERE jid = ?1
+               AND member NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))",
+        )?
+        .query_row([chat], |r| r.get(0))?)
+}
+
+fn group_receipt_status(recipients: i64, delivered: i64, read: i64) -> i64 {
+    if recipients == 0 {
+        status::SENT
+    } else if read >= recipients {
+        status::READ
+    } else if delivered >= recipients {
+        status::DELIVERED
+    } else {
+        status::SENT
+    }
 }
 
 /// A queued user action (see actions.rs).
@@ -4617,6 +4599,7 @@ impl Reader {
             .query_map(params![chat, ts, seq, limit], message_row)?
             .collect::<rusqlite::Result<_>>()?;
         rows.reverse();
+        self.fill_group_status(chat, &mut rows)?;
         self.fill_reactions(&mut rows)?;
         Ok(rows)
     }
@@ -4631,6 +4614,7 @@ impl Reader {
         let mut rows: Vec<MessageRow> = stmt
             .query_map(params![chat, anchor.ts, anchor.seq, limit], message_row)?
             .collect::<rusqlite::Result<_>>()?;
+        self.fill_group_status(chat, &mut rows)?;
         self.fill_reactions(&mut rows)?;
         Ok(rows)
     }
@@ -4655,8 +4639,26 @@ impl Reader {
                 out.push(row);
             }
         }
+        self.fill_group_status(chat, &mut out)?;
         self.fill_reactions(&mut out)?;
         Ok(out)
+    }
+
+    fn fill_group_status(&self, chat: &str, rows: &mut [MessageRow]) -> Result<()> {
+        if !chat.ends_with("@g.us") || rows.is_empty() {
+            return Ok(());
+        }
+        // Reconcile older stored status flags and membership changes as rows are read.
+        let recipients = group_recipient_count(&self.conn, chat)?;
+        for row in rows.iter_mut().filter(|row| row.from_me && row.status >= status::SENT) {
+            row.status = if recipients == 0 {
+                status::SENT
+            } else {
+                let (delivered, read, _) = receipt_counts(&self.conn, chat, &row.id, true)?;
+                group_receipt_status(recipients, delivered, read)
+            };
+        }
+        Ok(())
     }
 
     /// Reactions per message, grouped by emoji (most used first).
@@ -7264,7 +7266,7 @@ mod tests {
             b.upsert_message(&NewMessage {
                 sender: me,
                 from_me: true,
-                status: status::SENT,
+                status: status::READ,
                 ..msg(group, "m1", 100, "hello group")
             })?;
             Ok(())
@@ -7277,6 +7279,8 @@ mod tests {
         assert_eq!(s0.delivered_count, 0);
         assert_eq!(s0.read_count, 0);
         assert_eq!(s0.aggregate_status, status::SENT);
+        assert_eq!(reader.messages_before(group, None, 10).unwrap()[0].status, status::SENT);
+        assert_eq!(reader.messages_by_id(group, &["m1".into()]).unwrap()[0].status, status::SENT);
 
         // Partial delivery (only Alice): must stay SENT (single neutral checkmark).
         store.batch(|b| {
