@@ -12,6 +12,7 @@
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
+#include <QtCore/QSet>
 #include <QtGui/QtEvents>
 
 namespace Dialogs {
@@ -22,6 +23,64 @@ constexpr auto kMaxChats = 5000;
 constexpr auto kCollapsedHeight = 36;
 
 } // namespace
+
+Fn<bool(const Bridge::Chat&)> FilterMatcher(
+		not_null<Bridge::Core*> core,
+		Filter filter,
+		const QString &labelId,
+		const QString &active) {
+	const auto labeled = IsLabel(filter)
+		? core->labelChats(labelId)
+		: (filter == Filter::Favorites)
+		? core->favoriteChats()
+		: QStringList();
+	// The groups (and announcement groups) of the communities you're in.
+	auto community = QSet<QString>();
+	if (filter == Filter::Communities) {
+		for (const auto &group : core->communityGroups()) {
+			if (group.joined) {
+				community.insert(group.group);
+			}
+		}
+	}
+	return [=](const Bridge::Chat &chat) {
+		if (IsLabel(filter) || filter == Filter::Favorites) {
+			return labeled.contains(chat.id);
+		}
+		if (filter == Filter::Communities) {
+			return community.contains(chat.id);
+		}
+		// WhatsApp keeps channels out of the chats: they have a tab.
+		if ((chat.kind == 3) != (filter == Filter::Channels)) {
+			return false;
+		}
+		switch (filter) {
+		case Filter::Unread: return chat.unread > 0 || chat.markedUnread || chat.id == active;
+		case Filter::Personal: return chat.kind == 0;
+		case Filter::Groups: return chat.kind == 1;
+		case Filter::Channels:
+		case Filter::Communities:
+		case Filter::Favorites:
+		case Filter::All:
+		case Filter::Status: break;
+		}
+		return true;
+	};
+}
+
+int UnreadChatsIn(not_null<Bridge::Core*> core, Filter filter, const QString &labelId) {
+	if (filter == Filter::Status) {
+		return 0;
+	}
+	const auto matcher = FilterMatcher(core, filter, labelId, QString());
+	auto result = 0;
+	for (const auto &chat : core->chats(false, 0, kMaxChats)) {
+		if ((chat.unread > 0 || chat.markedUnread) && !chat.muted && matcher(chat)) {
+			++result;
+		}
+	}
+	return result;
+}
 
 QString LastMessagePreview(const Bridge::Chat &chat) {
 	const auto kind = Bridge::Kind(chat.lastKind);
@@ -140,30 +199,10 @@ void List::refresh() {
 	auto next = (_folder == Folder::Locked)
 		? _core->lockedChats()
 		: _core->chats(_folder == Folder::Archive, 0, kMaxChats);
-	const auto labeled = IsLabel(_filter)
-		? _core->labelChats(_labelId)
-		: (_filter == Filter::Favorites)
-		? _core->favoriteChats()
-		: QStringList();
 	if (_folder == Folder::None) {
+		const auto matcher = FilterMatcher(_core, _filter, _labelId, _active);
 		std::erase_if(next, [&](const Bridge::Chat &chat) {
-			if (IsLabel(_filter) || _filter == Filter::Favorites) {
-				return !labeled.contains(chat.id);
-			}
-			// WhatsApp keeps channels out of the chats: they have a tab.
-			if ((chat.kind == 3) != (_filter == Filter::Channels)) {
-				return true;
-			}
-			switch (_filter) {
-			case Filter::Unread: return !(chat.unread > 0 || chat.markedUnread || chat.id == _active);
-			case Filter::Personal: return chat.kind != 0;
-			case Filter::Groups: return chat.kind != 1;
-			case Filter::Channels:
-			case Filter::Favorites:
-			case Filter::All:
-			case Filter::Status: break;
-			}
-			return false;
+			return !matcher(chat);
 		});
 	}
 	_archive = _core->archiveSummary();

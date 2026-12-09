@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/settings_box.h"
+#include "dialogs/category_editor.h"
 #include "window/feedback.h"
 #include "window/sound.h"
 
@@ -501,28 +502,166 @@ bool NativeWindowFrame() { return Flag(u"advanced/native_window_frame"_q, false)
 bool CategoryBarShown() { return Flag(u"dialogs/category_bar"_q, true); }
 bool CallEchoSuppression() { return Flag(u"calls/echo_suppression"_q, true); }
 bool TelegramAnimationStyle() { return Flag(u"advanced/telegram_animations"_q, false); }
-bool CategoryUnreadShown() { return Flag(u"dialogs/category_unread"_q, true); }
-bool CategoryPersonalShown() { return Flag(u"dialogs/category_personal"_q, true); }
-bool CategoryGroupsShown() { return Flag(u"dialogs/category_groups"_q, true); }
-bool CategoryFavoritesShown() { return Flag(u"dialogs/category_favorites"_q, true); }
-bool CategoryChannelsShown() { return Flag(u"dialogs/category_channels"_q, true); }
-bool CategoryLabelsShown() { return Flag(u"dialogs/category_labels"_q, true); }
-void SetCategoryShown(const QString &name, bool shown) { SetBool(u"dialogs/category_"_q + name, shown); }
+namespace {
+
+// The built-in categories in their default order; the phone's lists
+// ("label:<id>") go before Status.
+const auto kBuiltinCategories = std::array{
+	u"unread"_q,
+	u"personal"_q,
+	u"groups"_q,
+	u"communities"_q,
+	u"favorites"_q,
+	u"channels"_q,
+	u"status"_q,
+};
+
+// Before the order and hidden lists, each tab had its own switch
+// ("dialogs/category_<name>"), and the phone's lists one between them.
+void MigrateCategories(QSettings &s) {
+	if (s.contains(u"dialogs/category_hidden"_q)) {
+		return;
+	}
+	auto hidden = QStringList();
+	for (const auto &name : kBuiltinCategories) {
+		auto key = u"dialogs/category_"_q + name;
+		if (name == u"status"_q
+			&& !s.contains(key)
+			&& s.contains(u"dialogs/status_tab"_q)) {
+			key = u"dialogs/status_tab"_q;
+		}
+		if (!s.value(key, true).toBool()) {
+			hidden.push_back(name);
+		}
+	}
+	if (!s.value(u"dialogs/category_labels"_q, true).toBool()) {
+		s.setValue(u"dialogs/category_new_labels_hidden"_q, true);
+	}
+	s.setValue(u"dialogs/category_hidden"_q, hidden);
+}
+
+} // namespace
+
+QStringList CategoryOrder(const QStringList &labels) {
+	auto s = Settings();
+	auto order = s.value(u"dialogs/category_order"_q).toStringList();
+	// Built-ins added after the order was saved go to their default place.
+	for (auto i = 0; i != int(kBuiltinCategories.size()); ++i) {
+		const auto &name = kBuiltinCategories[i];
+		if (order.contains(name)) {
+			continue;
+		}
+		auto at = int(order.size());
+		for (auto j = i + 1; j != int(kBuiltinCategories.size()); ++j) {
+			if (const auto next = order.indexOf(kBuiltinCategories[j]); next >= 0) {
+				at = next;
+				break;
+			}
+		}
+		order.insert(at, name);
+	}
+	// New lists from the phone go before Status (or at the end).
+	for (const auto &label : labels) {
+		const auto key = u"label:"_q + label;
+		if (!order.contains(key)) {
+			const auto status = order.indexOf(u"status"_q);
+			order.insert((status == order.size() - 1) ? status : order.size(), key);
+		}
+	}
+	return order;
+}
+
+void SetCategoryOrder(const QStringList &order) {
+	auto s = Settings();
+	s.setValue(u"dialogs/category_order"_q, order);
+	Changes().fire({});
+}
+
+bool CategoryShown(const QString &key) {
+	auto s = Settings();
+	MigrateCategories(s);
+	if (key == u"status"_q && !StatusEnabled()) {
+		return false;
+	}
+	if (s.value(u"dialogs/category_hidden"_q).toStringList().contains(key)) {
+		return false;
+	}
+	if (key.startsWith(u"label:"_q)
+		&& s.value(u"dialogs/category_new_labels_hidden"_q, false).toBool()) {
+		// The phone's lists were hidden as a whole: only those shown
+		// one by one since then.
+		return s.value(u"dialogs/category_shown_labels"_q).toStringList().contains(key);
+	}
+	return true;
+}
+
+void SetCategoryShown(const QString &key, bool shown) {
+	auto s = Settings();
+	MigrateCategories(s);
+	auto hidden = s.value(u"dialogs/category_hidden"_q).toStringList();
+	hidden.removeAll(key);
+	if (!shown) {
+		hidden.push_back(key);
+	}
+	s.setValue(u"dialogs/category_hidden"_q, hidden);
+	if (key.startsWith(u"label:"_q)) {
+		auto labels = s.value(u"dialogs/category_shown_labels"_q).toStringList();
+		labels.removeAll(key);
+		if (shown) {
+			labels.push_back(key);
+		}
+		s.setValue(u"dialogs/category_shown_labels"_q, labels);
+	}
+	Changes().fire({});
+}
+
+std::vector<CategoryInfo> Categories(
+		const std::vector<std::pair<QString, QString>> &labels,
+		bool favorites) {
+	auto ids = QStringList();
+	for (const auto &[id, name] : labels) {
+		ids.push_back(id);
+	}
+	auto result = std::vector<CategoryInfo>();
+	for (const auto &key : CategoryOrder(ids)) {
+		auto info = CategoryInfo{ .key = key, .shown = CategoryShown(key) };
+		if (key.startsWith(u"label:"_q)) {
+			const auto id = key.mid(6);
+			const auto i = ranges::find(labels, id, &std::pair<QString, QString>::first);
+			if (i == end(labels)) {
+				continue; // deleted on the phone
+			}
+			info.title = i->second;
+		} else if (key == u"unread"_q) {
+			info.title = u"Unread"_q;
+		} else if (key == u"personal"_q) {
+			info.title = u"Personal"_q;
+		} else if (key == u"groups"_q) {
+			info.title = u"Groups"_q;
+		} else if (key == u"communities"_q) {
+			info.title = u"Communities"_q;
+		} else if (key == u"favorites"_q) {
+			info.title = u"Favorites"_q;
+			info.available = favorites;
+		} else if (key == u"channels"_q) {
+			info.title = u"Channels"_q;
+		} else if (key == u"status"_q) {
+			info.title = u"Status"_q;
+			info.available = StatusEnabled();
+		} else {
+			continue;
+		}
+		result.push_back(std::move(info));
+	}
+	return result;
+}
+
 bool StatusEnabled() { return Flag(u"status/enabled"_q, true); }
 bool StatusRingsShown() {
 	return StatusEnabled() && Flag(u"dialogs/status_rings"_q, true);
 }
 bool StatusTabShown() {
-	if (!StatusEnabled()) {
-		return false;
-	}
-	auto s = Settings();
-	if (!s.contains(u"dialogs/category_status"_q) && s.contains(u"dialogs/status_tab"_q)) {
-		const auto migrated = s.value(u"dialogs/status_tab"_q, true).toBool();
-		s.setValue(u"dialogs/category_status"_q, migrated);
-		return migrated;
-	}
-	return s.value(u"dialogs/category_status"_q, true).toBool();
+	return CategoryShown(u"status"_q);
 }
 bool AutoSidebarResize() { return Flag(u"dialogs/auto_sidebar_resize"_q, true); }
 bool StickerSounds() { return Flag(u"stickers/sounds"_q, true); }
@@ -1068,6 +1207,13 @@ protected:
 						cards->resize(w, cards->height()); // its height follows the width
 						cards->moveToLeft(padding.left(), y + 4, newWidth);
 						entry.height = cards->height() + 14;
+						fullWidthEntry = true;
+						break;
+					}
+					if (const auto editor = dynamic_cast<Dialogs::CategoryEditor*>(widget.data())) {
+						editor->resizeToWidth(newWidth);
+						editor->moveToLeft(0, y, newWidth);
+						entry.height = editor->height();
 						fullWidthEntry = true;
 						break;
 					}
@@ -2019,6 +2165,7 @@ QString SettingsBox::PageTitle(Page page) {
 	case Page::SpeakersAndCamera: return u"Speakers and Camera"_q;
 	case Page::BatteryAndAnimations: return u"Battery and Animations"_q;
 	case Page::MainMenu: return u"Main Menu"_q;
+	case Page::Categories: return u"Chat Categories"_q;
 	}
 	return QString();
 }
@@ -2050,6 +2197,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				{ u"Data and Storage"_q, u"Storage"_q, u"auto download cache media storage download folder path"_q, &st::menuIconDownload, [=] { showPage(Page::Data, true); } },
 				{ u"Speakers and Camera"_q, u"Audio & Video"_q, u"microphone audio input output speaker video webcam call device"_q, &st::menuIconVideoCall, [=] { showPage(Page::SpeakersAndCamera, true); } },
 				{ u"Battery and Animations"_q, u"Performance"_q, u"performance power saver stickers gifs chat effects animations"_q, &st::menuIconPowerUsage, [=] { showPage(Page::BatteryAndAnimations, true); } },
+				{ u"Chat categories"_q, u"Chat Settings"_q, u"category tabs order reorder unread personal groups communities favorites channels lists labels status"_q, &st::menuIconTagFilter, [=] { showPage(Page::Categories, true); } },
 				{ u"Main menu"_q, u"Chat Settings"_q, u"main menu side menu shortcuts hide communities status favorites locked chats accounts add account new group join keyboard"_q, &st::menuIconCustomize, [=] { showPage(Page::MainMenu, true); } },
 				{ u"Advanced"_q, u"System"_q, u"sync phone tray autostart minimized updates window title bar frame"_q, &st::menuIconManage, [=] { showPage(Page::Advanced, true); } },
 				{ u"Interface Scale"_q, u"Main"_q, u"scale dpi zoom 100% 125% 150%"_q, &st::menuIconShowInChat, [=] { setSearchExpanded(false); } },
@@ -2377,31 +2525,13 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 			rebuild();
 		});
 		if (CategoryBarShown()) {
-			raw->addToggle(&st::menuIconNotifications, u"Unread"_q, [] { return CategoryUnreadShown(); }, [](bool on) {
-				SetBool(u"dialogs/category_unread"_q, on);
+			raw->addRow(&st::menuIconTagFilter, u"Chat categories"_q, nullptr, [=] {
+				showPage(Page::Categories, true);
 			});
-			raw->addToggle(&st::menuIconProfile, u"Personal"_q, [] { return CategoryPersonalShown(); }, [](bool on) {
-				SetBool(u"dialogs/category_personal"_q, on);
-			});
-			raw->addToggle(&st::menuIconGroups, u"Groups"_q, [] { return CategoryGroupsShown(); }, [](bool on) {
-				SetBool(u"dialogs/category_groups"_q, on);
-			});
-			raw->addToggle(&st::menuIconStar, u"Favorites"_q, [] { return CategoryFavoritesShown(); }, [](bool on) {
-				SetBool(u"dialogs/category_favorites"_q, on);
-			});
-			raw->addToggle(&st::menuIconChannel, u"Channels"_q, [] { return CategoryChannelsShown(); }, [](bool on) {
-				SetBool(u"dialogs/category_channels"_q, on);
-			});
-			raw->addToggle(&st::menuIconTagFilter, u"Labels from your phone"_q, [] { return CategoryLabelsShown(); }, [](bool on) {
-				SetBool(u"dialogs/category_labels"_q, on);
-			});
-			raw->addToggle(&st::menuIconStatus, u"Status"_q, [] { return StatusTabShown(); }, [](bool on) {
-				SetBool(u"dialogs/category_status"_q, on);
-			});
-			raw->addToggle(&st::menuIconShowInChat, u"Auto-resize sidebar for categories"_q, [] { return AutoSidebarResize(); }, [](bool on) {
+			raw->addToggle(&st::menuIconShowInChat, u"Fit sidebar to categories automatically"_q, [] { return AutoSidebarResize(); }, [](bool on) {
 				SetBool(u"dialogs/auto_sidebar_resize"_q, on);
 			});
-			raw->addDescription(u"All chats always stays visible when the category bar is shown. Right-click the bar to change these quickly."_q);
+			raw->addDescription(u"Choose and reorder the tabs over the chat list. Tabs that don't fit go into the ⋯ menu; double-click the sidebar's edge to fit them all."_q);
 		} else {
 			raw->addDescription(u"Category tabs are hidden; All chats is shown."_q);
 		}
@@ -2987,7 +3117,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 				u"Restart"_q, crl::guard(this, [=] { restart(); }));
 		};
 		raw->addRadio(u"Whatagram"_q, [] { return !TelegramAnimationStyle(); }, [=] { chooseStyle(false); });
-		raw->addRadio(u"Telegram (vanilla)"_q, [] { return TelegramAnimationStyle(); }, [=] { chooseStyle(true); });
+		raw->addRadio(u"Telegram"_q, [] { return TelegramAnimationStyle(); }, [=] { chooseStyle(true); });
 		raw->addDescription(u"Telegram: windows and boxes fade like in Telegram Desktop (a cached image, never the live window), and what Telegram does at once happens at once here: reply bars, chat list reordering, hover effects, notification popups. Applies after a restart."_q);
 		raw->addDivider();
 		raw->addHeader(u"Window appearance"_q);
@@ -3009,6 +3139,25 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 		raw->addHeader(u"Updates"_q);
 		raw->addButton(nullptr, u"Check for updates"_q, [=] { checkForUpdates(); });
 		raw->addWidgets({ new SettingsFooterWidget(raw) }, 340, 30);
+	} break;
+	case Page::Categories: {
+		raw->addHeader(u"Category tabs"_q);
+		raw->addDescription(u"Switch a tab on or off, or drag it by its handle to change the order. All chats always comes first."_q);
+		const auto core = _core;
+		raw->addWidgets({ new Dialogs::CategoryEditor(raw, [=] {
+			auto labels = std::vector<std::pair<QString, QString>>();
+			for (const auto &label : core->labels()) {
+				if (label.custom()) {
+					labels.emplace_back(label.id, label.name);
+				}
+			}
+			return Categories(labels, !core->favoriteChats().isEmpty());
+		}, st::settingsPadding) }, 0, 0);
+		raw->addDivider();
+		raw->addToggle(&st::menuIconShowInChat, u"Fit sidebar to categories automatically"_q, [] { return AutoSidebarResize(); }, [](bool on) {
+			SetBool(u"dialogs/auto_sidebar_resize"_q, on);
+		});
+		raw->addDescription(u"Right-click the tabs over the chat list to show or hide them quickly."_q);
 	} break;
 	case Page::MainMenu: {
 		raw->addHeader(u"Main menu shortcuts"_q);
@@ -3190,6 +3339,10 @@ QRect SettingsBox::panelRect() const {
 	// Telegram style: Info::LayerWidget sits at a fixed top and grows down.
 	const auto top = TelegramLook() ? TelegramLayerTop(height()) : (height() - h) / 2;
 	return QRect((width() - w) / 2, top, w, h);
+}
+
+int SettingsLayerWidth() {
+	return SettingsPanelWidth();
 }
 
 int TelegramLayerTop(int windowHeight) {
@@ -3484,7 +3637,7 @@ SettingsBox::Page SettingsBox::parentPage() const {
 		? Page::Notifications
 		: (_page == Page::Data)
 		? Page::Main
-		: (_page == Page::MainMenu)
+		: (_page == Page::MainMenu || _page == Page::Categories)
 		? Page::Chats
 		: Page::Main;
 }
@@ -3529,11 +3682,15 @@ void SettingsBox::openMainMenuSettings() {
 	showPage(Page::MainMenu, true);
 }
 
+void SettingsBox::openCategorySettings() {
+	showPage(Page::Categories, true);
+}
+
 void SettingsBox::debugPage(int page) {
 	if (page == 5) {
 		_core->fetchPrivacy();
 	}
-	showPage(Page(std::clamp(page, 0, int(Page::MainMenu))), true);
+	showPage(Page(std::clamp(page, 0, int(Page::Categories))), true);
 }
 
 void SettingsBox::setSearchExpanded(bool expanded) {

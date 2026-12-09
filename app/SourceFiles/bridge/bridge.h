@@ -652,6 +652,17 @@ public:
 		QString name;
 		int color = 0; // WhatsApp's label color index
 		int chats = 0;
+		// The phone's list type (LabelEditAction.ListType). The predefined
+		// lists carry no members: they map onto built-in categories.
+		enum Kind {
+			KindNone = 0, KindUnread = 1, KindGroups = 2, KindFavorites = 3,
+			KindPredefined = 4, KindCustom = 5, KindCommunity = 6,
+			KindServerAssigned = 7, KindChannels = 10,
+		};
+		int kind = 0;
+		[[nodiscard]] bool custom() const {
+			return kind == KindNone || kind == KindCustom || kind == KindServerAssigned;
+		}
 	};
 	[[nodiscard]] std::vector<Label> labels() const;
 	// The phone's "disable link previews" privacy setting (PRIV-02).

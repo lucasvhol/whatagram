@@ -571,7 +571,9 @@ CREATE TABLE IF NOT EXISTS labels (
     id    TEXT PRIMARY KEY,
     name  TEXT NOT NULL DEFAULT '',
     color INTEGER NOT NULL DEFAULT 0,
-    ord   INTEGER NOT NULL DEFAULT 0
+    ord   INTEGER NOT NULL DEFAULT 0,
+    -- The phone's list type (LabelEditAction.ListType): 5 custom, 6 communities...
+    kind  INTEGER NOT NULL DEFAULT 0
 );
 -- WhatsApp's Favorites list from the phone, in its order (v38).
 CREATE TABLE IF NOT EXISTS favorites (
@@ -666,6 +668,8 @@ pub mod chat_kind {
 
 /// The chat statuses are stored in.
 pub const STATUS_CHAT: &str = "status@broadcast";
+/// The official WhatsApp account that sends service notices.
+pub const OFFICIAL_WHATSAPP_JID: &str = "0@s.whatsapp.net";
 
 /// Delivery state of a message we sent. Only ever moves forward.
 pub mod status {
@@ -1100,6 +1104,7 @@ impl Store {
             "SELECT ch.id FROM chats ch
              LEFT JOIN business_checks bc ON bc.jid = ch.id
              WHERE ch.kind = 0 AND (ch.id LIKE '%@s.whatsapp.net' OR ch.id LIKE '%@lid')
+               AND ch.id != '0@s.whatsapp.net'
                AND (bc.checked_at IS NULL OR bc.checked_at < ?2)
              ORDER BY ch.last_ts DESC, ch.id LIMIT ?1",
         )?;
@@ -1306,6 +1311,11 @@ impl Store {
                 // get another try.
                 conn.execute_batch("DELETE FROM unavailable_stickers;
                                     DELETE FROM meta WHERE key = 'favorite_stickers_replayed';")?;
+            }
+            // The phone's predefined lists (Unread, Groups, Communities...) are
+            // told apart from custom ones by their type. Idempotent, no bump.
+            if !conn.prepare("SELECT 1 FROM pragma_table_info('labels') WHERE name = 'kind'")?.exists([])? {
+                conn.execute_batch("ALTER TABLE labels ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;")?;
             }
             // v37 (PRIV-02): chats locked on the phone stay out of sight here.
             if !conn.prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'locked'")?.exists([])? {
@@ -1914,13 +1924,14 @@ impl Batch<'_> {
     }
 
     /// A label edited on the phone; `None` deletes it with its chats.
-    pub(crate) fn set_label(&self, id: &str, label: Option<(&str, i64, i64)>) -> Result<()> {
+    pub(crate) fn set_label(&self, id: &str, label: Option<(&str, i64, i64, i64)>) -> Result<()> {
         match label {
-            Some((name, color, ord)) => {
+            Some((name, color, ord, kind)) => {
                 self.tx.prepare_cached(
-                    "INSERT INTO labels (id, name, color, ord) VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color, ord = excluded.ord",
-                )?.execute(params![id, name, color, ord])?;
+                    "INSERT INTO labels (id, name, color, ord, kind) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color,
+                        ord = excluded.ord, kind = excluded.kind",
+                )?.execute(params![id, name, color, ord, kind])?;
             }
             None => {
                 self.tx.prepare_cached("DELETE FROM labels WHERE id = ?1")?.execute([id])?;
@@ -2076,6 +2087,16 @@ impl Batch<'_> {
             "INSERT INTO business_checks (jid, checked_at) VALUES (?1, ?2)
              ON CONFLICT(jid) DO UPDATE SET checked_at = excluded.checked_at",
         )?.execute(params![jid, now_secs()])?;
+        Ok(())
+    }
+
+    /// Asks about a business again in `after` seconds rather than in a week
+    /// (the lookup list takes chats checked more than 7 days ago).
+    pub fn set_business_retry(&self, jid: &str, after: i64) -> Result<()> {
+        self.tx.prepare_cached(
+            "INSERT INTO business_checks (jid, checked_at) VALUES (?1, ?2)
+             ON CONFLICT(jid) DO UPDATE SET checked_at = excluded.checked_at",
+        )?.execute(params![jid, now_secs() - 7 * 86400 + after])?;
         Ok(())
     }
 
@@ -3313,6 +3334,14 @@ impl Batch<'_> {
             params![&from, &to],
         )?;
         self.tx.prepare_cached("DELETE FROM business_checks WHERE jid = ?1")?.execute([&from])?;
+        // A lookup made under the privacy id may not have reached the
+        // business behind it: unless the badge is already known, the merged
+        // chat is looked up again.
+        self.tx.execute(
+            "DELETE FROM business_checks WHERE jid = ?1
+               AND ?1 NOT IN (SELECT jid FROM business_names WHERE verified = 1)",
+            [&to],
+        )?;
         Ok(had_chat)
     }
 }
@@ -4026,13 +4055,14 @@ impl Reader {
         Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
 
-    /// Labels in the phone's order: (id, name, color, chats labeled).
-    pub fn labels(&self) -> Result<Vec<(String, String, i64, i64)>> {
+    /// The phone's lists in its order: (id, name, color, chats labeled,
+    /// list type).
+    pub fn labels(&self) -> Result<Vec<(String, String, i64, i64, i64)>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT l.id, l.name, l.color, (SELECT count(*) FROM chat_labels c WHERE c.label = l.id)
+            "SELECT l.id, l.name, l.color, (SELECT count(*) FROM chat_labels c WHERE c.label = l.id), l.kind
              FROM labels l WHERE l.name != '' ORDER BY l.ord, l.id",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -4887,6 +4917,37 @@ mod tests {
         assert_eq!(chats.len(), 1);
         assert_eq!(chats[0].chat.id, pn);
         assert!(chats[0].verified);
+    }
+
+    #[test]
+    fn unverified_business_is_asked_again_soon_and_after_a_lid_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("archive.db"), &key(1)).unwrap();
+        let lid = "321@lid";
+        let pn = "654@s.whatsapp.net";
+        store.batch(|b| {
+            b.ensure_chat(lid, chat_kind::USER)?;
+            b.ensure_chat(OFFICIAL_WHATSAPP_JID, chat_kind::USER)?;
+            b.set_business_name(OFFICIAL_WHATSAPP_JID, Some("WhatsApp"), Some(true))?;
+            // A business whose level didn't come back: due again in 10 min.
+            b.set_business_retry(lid, 600)
+        }).unwrap();
+        // The official account is never looked up; the retry isn't due yet.
+        assert!(store.business_lookup_chats(10).unwrap().is_empty());
+        store.batch(|b| {
+            b.set_business_retry(lid, -1)?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(store.business_lookup_chats(10).unwrap(), vec![lid.to_owned()]);
+        // Checked under its privacy id, then merged: asked again as the number.
+        store.batch(|b| {
+            b.set_business_checked(lid)?;
+            b.merge_lid("321", "654")?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(store.business_lookup_chats(10).unwrap(), vec![pn.to_owned()]);
+        let reader = Reader::open(&dir.path().join("archive.db"), &key(1)).unwrap();
+        assert_eq!(reader.chat_title(OFFICIAL_WHATSAPP_JID).unwrap().as_deref(), Some("WhatsApp"));
     }
 
     #[test]

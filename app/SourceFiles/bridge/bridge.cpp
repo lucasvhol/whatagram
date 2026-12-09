@@ -1308,7 +1308,13 @@ std::vector<Core::Label> Core::labels() const {
 		for (const auto &row : (*_private->core)->labels()) {
 			const auto f = Q(row).split(QChar(0x1f));
 			if (f.size() >= 4) {
-				result.push_back({ f[0], f[1], f[2].toInt(), f[3].toInt() });
+				result.push_back({
+					f[0],
+					f[1],
+					f[2].toInt(),
+					f[3].toInt(),
+					(f.size() >= 5) ? f[4].toInt() : 0,
+				});
 			}
 		}
 	} catch (const rust::Error &e) {

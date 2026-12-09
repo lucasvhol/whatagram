@@ -460,7 +460,9 @@ private:
 
 		// Info rows: phone and bio, or the group description.
 		auto rows = std::vector<std::pair<QString, QString>>();
-		if (!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) {
+		if (!_group
+			&& _chat.endsWith(u"@s.whatsapp.net"_q)
+			&& _chat != u"0@s.whatsapp.net"_q) { // The official account has no number.
 			rows.push_back({ Ui::Telezap::FallbackTitle(_chat), u"Mobile"_q });
 		}
 		if (_group) {

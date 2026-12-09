@@ -1967,7 +1967,9 @@ impl Core {
 
     fn labels(&self) -> anyhow::Result<Vec<String>> {
         self.with_reader(|r| Ok(r.labels()?.into_iter()
-            .map(|(id, name, color, count)| [id, name, color.to_string(), count.to_string()].join("\u{1f}"))
+            .map(|(id, name, color, count, kind)| {
+                [id, name, color.to_string(), count.to_string(), kind.to_string()].join("\u{1f}")
+            })
             .collect()))
     }
 

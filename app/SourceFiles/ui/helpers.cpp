@@ -847,6 +847,9 @@ void PaintInitialsUserpic(
 }
 
 QString FallbackTitle(const QString &jid) {
+	if (jid == u"0@s.whatsapp.net"_q) {
+		return u"WhatsApp"_q; // The official account, not a phone number.
+	}
 	const auto user = jid.section('@', 0, 0);
 	return (jid.endsWith(u"@s.whatsapp.net"_q) && !user.isEmpty())
 		? ('+' + user)

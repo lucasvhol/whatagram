@@ -34,6 +34,8 @@ PRIVATE
     ui/system_emoji.h
     dialogs/search_results.cpp
     dialogs/search_results.h
+    dialogs/category_editor.cpp
+    dialogs/category_editor.h
     dialogs/dialogs_list.cpp
     dialogs/filter_tabs.cpp
     dialogs/filter_tabs.h
@@ -81,6 +83,8 @@ PRIVATE
     window/blocked_box.cpp
     window/communities_box.cpp
     window/communities_box.h
+    window/communities_list.cpp
+    window/communities_list.h
     window/join_requests_box.cpp
     window/status_box.cpp
     window/photo_view.cpp

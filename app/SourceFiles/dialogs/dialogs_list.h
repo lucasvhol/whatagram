@@ -28,12 +28,26 @@ namespace Dialogs {
 // call's title... (no sender or draft).
 [[nodiscard]] QString LastMessagePreview(const Bridge::Chat &chat);
 
+// Whether a chat belongs in a category tab (the main list's rule).
+[[nodiscard]] Fn<bool(const Bridge::Chat&)> FilterMatcher(
+	not_null<Bridge::Core*> core,
+	Filter filter,
+	const QString &labelId,
+	const QString &active);
+// Unmuted chats with unread messages in a category (its tab's counter).
+[[nodiscard]] int UnreadChatsIn(
+	not_null<Bridge::Core*> core,
+	Filter filter,
+	const QString &labelId);
+
 // What the list shows: the main chats, or a folder's.
 enum class Folder {
 	None,
 	Archive,
 	// Chats locked on the phone, after Windows Hello.
 	Locked,
+	// The communities you're in, with their groups (its own list).
+	Communities,
 };
 
 struct ChatContextRequest {
