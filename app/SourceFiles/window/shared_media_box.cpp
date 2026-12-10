@@ -17,7 +17,6 @@
 
 #include <crl/crl.h>
 #include <QtCore/QCoreApplication>
-#include <QtCore/QDateTime>
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
 #include <QtCore/QLocale>
@@ -54,36 +53,6 @@ QString DateSectionLabel(const QDate &date) {
 	return (date.year() == today.year())
 		? locale.toString(date, u"MMMM d"_q)
 		: locale.toString(date, u"MMMM d, yyyy"_q);
-}
-
-QString DateText(int64_t ts) {
-	return Ui::Whatagram::DayTitle(ts); // as the chat's date headers
-}
-
-QString SizeText(int64_t bytes) {
-	if (bytes >= 1024 * 1024) {
-		return QString::number(bytes / (1024. * 1024.), 'f', 1) + u" MB"_q;
-	} else if (bytes >= 1024) {
-		return QString::number(bytes / 1024) + u" KB"_q;
-	}
-	return QString::number(bytes) + u" B"_q;
-}
-
-Bridge::SharedCategory Category(SharedKind kind) {
-	using C = Bridge::SharedCategory;
-	switch (kind) {
-	case SharedKind::Photos: return C::Photos;
-	case SharedKind::Videos: return C::Videos;
-	case SharedKind::Gifs: return C::Gifs;
-	case SharedKind::Files: return C::Files;
-	case SharedKind::Links: return C::Links;
-	case SharedKind::Audio: return C::Audio;
-	case SharedKind::Voice: return C::Voice;
-	case SharedKind::Polls: return C::Polls;
-	case SharedKind::Media: return C::Media;
-	case SharedKind::CommonGroups: break;
-	}
-	Unexpected("Shared media category");
 }
 
 QString TabLabel(SharedKind kind) {
@@ -128,6 +97,7 @@ SharedMediaBox::SharedMediaBox(
 : LayerPanel(parent, SharedTitle(kind))
 , _core(core)
 , _chat(chat)
+, _provider(core, chat)
 , _kind(kind)
 , _done(this, rpl::single(u"Close"_q) | rpl::then(_doneTexts.events()), st::defaultBoxButton) {
 	setMouseTracking(true);
@@ -230,7 +200,7 @@ void SharedMediaBox::setupTabs() {
 	if (_kind == SharedKind::CommonGroups) {
 		return;
 	}
-	const auto counts = _core->sharedCategoryCounts(_chat);
+	const auto counts = _provider.categoryCounts();
 	auto candidates = std::vector<std::pair<SharedKind, int>>{
 		{ SharedKind::Photos, counts[0] },
 		{ SharedKind::Videos, counts[1] },
@@ -310,13 +280,6 @@ bool SharedMediaBox::grid() const {
 		|| _kind == SharedKind::Videos
 		|| _kind == SharedKind::Gifs
 		|| _kind == SharedKind::Media;
-}
-
-uint32_t SharedMediaBox::categoryMask() const {
-	if (_kind == SharedKind::Media || _kind == SharedKind::CommonGroups) {
-		return 0;
-	}
-	return 1u << int(Category(_kind));
 }
 
 int SharedMediaBox::perRow() const {
@@ -417,8 +380,7 @@ void SharedMediaBox::loadMore(bool newer) {
 		return;
 	}
 	if (_kind == SharedKind::CommonGroups) {
-		for (const auto &group : _core->commonGroups(_chat)) {
-			const auto title = _core->chatTitle(group);
+		for (const auto &[group, title] : _provider.commonGroups()) {
 			_items.push_back({ .id = group, .title = title.isEmpty() ? Ui::Whatagram::FallbackTitle(group) : title });
 		}
 		_exhausted = true;
@@ -426,8 +388,7 @@ void SharedMediaBox::loadMore(bool newer) {
 		return;
 	}
 	const auto anchor = newer ? scrollAnchor() : std::pair<QString, int>{};
-	const auto category = Category(_kind);
-	const auto page = _core->sharedMediaPage(_chat, category,
+	const auto page = _provider.page(_kind,
 		newer ? _newerCursor : _olderCursor, kPage, !newer, _query);
 	if (newer) {
 		_newerCursor = page.hasMore ? std::make_optional(page.nextCursor) : std::nullopt;
@@ -435,15 +396,10 @@ void SharedMediaBox::loadMore(bool newer) {
 		_exhausted = !page.hasMore;
 		_olderCursor = page.nextCursor;
 		if (_exhausted && !_askedPhone && _query.isEmpty() && hasDates()) {
-			const auto state = _core->chatHistoryState(_chat);
-			if (state != Bridge::RemoteHistoryState::NoMore
-				&& state != Bridge::RemoteHistoryState::NoAccess) {
-				_askedPhone = true;
-				_core->loadOlder(_chat);
-			}
+			_askedPhone = _provider.requestOlder();
 		}
 	}
-	auto rows = _core->sharedMediaItems(_chat, category, page.ids);
+	auto rows = _provider.items(_kind, page.ids);
 	if (newer) {
 		std::reverse(rows.begin(), rows.end());
 	}
@@ -465,12 +421,6 @@ void SharedMediaBox::loadMore(bool newer) {
 }
 
 SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
-	const auto ts = m.anchor.ts;
-	auto item = Item{
-		.id = m.id,
-		.anchor = m.anchor,
-		.date = QDateTime::fromSecsSinceEpoch(ts).toLocalTime().date(),
-	};
 	if (m.media && m.media->cached) {
 		_failedDownloads.erase(m.id);
 		_goneDownloads.erase(m.id);
@@ -478,56 +428,13 @@ SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
 	} else if (m.media && m.media->unavailable) {
 		_goneDownloads.insert(m.id);
 	}
-	switch (_kind) {
-	case SharedKind::Photos:
-	case SharedKind::Videos:
-	case SharedKind::Gifs:
-	case SharedKind::Media:
+	if (grid()) {
 		if (const auto feedback = FeedbackController::ForWidget(this);
 			m.media && !m.media->cached && feedback && feedback->hasMediaFailure(_chat, m.id)) {
 			_failedDownloads.insert(m.id);
 		}
-		if (m.media && !m.media->thumbnail.isEmpty()) {
-			item.thumb.loadFromData(m.media->thumbnail);
-		}
-		item.video = (m.kind == Bridge::Kind::Video);
-		item.gif = (m.media && m.media->gif);
-		break;
-	case SharedKind::Files:
-	case SharedKind::Audio:
-		item.audio = (_kind == SharedKind::Audio)
-			|| (m.media && Ui::Whatagram::IsAudioMedia(*m.media));
-		item.title = (m.media && !m.media->fileName.isEmpty()) ? m.media->fileName
-			: item.audio ? u"Audio"_q : u"File"_q;
-		item.subtitle = (m.media ? SizeText(m.media->size) + u" · "_q : QString()) + DateText(ts);
-		break;
-	case SharedKind::Links:
-		item.title = m.linkTitle.isEmpty() ? m.text.simplified() : m.linkTitle;
-		item.subtitle = m.linkUrl;
-		break;
-	case SharedKind::Voice: {
-		item.audio = true;
-		item.title = m.fromMe ? u"You"_q
-			: m.senderName.isEmpty() ? Ui::Whatagram::FallbackTitle(m.sender) : m.senderName;
-		const auto secs = m.media ? m.media->duration : 0;
-		item.subtitle = ((secs > 0)
-			? u"%1:%2 · "_q.arg(secs / 60).arg(secs % 60, 2, 10, QChar('0'))
-			: QString()) + DateText(ts);
-	} break;
-	case SharedKind::Polls:
-		item.title = m.text.simplified();
-		if (item.title.isEmpty()) {
-			item.title = u"Poll"_q;
-		}
-		item.subtitle = (m.fromMe ? u"You"_q
-			: m.senderName.isEmpty() ? Ui::Whatagram::FallbackTitle(m.sender) : m.senderName)
-			+ u" · "_q + DateText(ts);
-		break;
-	case SharedKind::CommonGroups:
-		break;
 	}
-	item.message = std::move(m);
-	return item;
+	return SharedMedia::MakeItem(_kind, std::move(m));
 }
 
 void SharedMediaBox::restoreViewedItem(const QString &id) {
@@ -619,7 +526,7 @@ void SharedMediaBox::refreshItems(bool resetToNewest) {
 }
 
 void SharedMediaBox::applyChanges(const QStringList &ids) {
-	const auto rows = _core->sharedMediaItems(_chat, Category(_kind), ids);
+	const auto rows = _provider.items(_kind, ids);
 	const auto anchor = scrollAnchor();
 	const auto followTop = _scroll == 0 && !_newerCursor;
 	auto reordered = false;
@@ -941,34 +848,7 @@ void SharedMediaBox::stepCalendarMonth(int delta) {
 }
 
 void SharedMediaBox::updateCalendarDays() {
-	_activeDates.clear();
-	if (!_calendarMonth.isValid()) {
-		return;
-	}
-	const auto monthStart = QDate(_calendarMonth.year(), _calendarMonth.month(), 1).startOfDay();
-	const auto monthEnd = QDate(_calendarMonth.year(), _calendarMonth.month(), _calendarMonth.daysInMonth())
-		.addDays(1).startOfDay();
-	if (!monthStart.isValid() || !monthEnd.isValid()) {
-		return;
-	}
-	const auto startSec = monthStart.toSecsSinceEpoch();
-	const auto category = Category(_kind);
-	auto cursor = std::make_optional(Bridge::Anchor{ monthEnd.toSecsSinceEpoch(), 0 });
-	for (auto guard = 0; guard < 16; ++guard) {
-		const auto page = _core->sharedMediaPage(_chat, category, cursor, 128);
-		if (page.ids.isEmpty()) {
-			break;
-		}
-		for (const auto &row : _core->sharedMediaItems(_chat, category, page.ids)) {
-			if (row.anchor.ts >= startSec) {
-				_activeDates.insert(QDateTime::fromSecsSinceEpoch(row.anchor.ts).toLocalTime().date());
-			}
-		}
-		if (!page.hasMore || page.nextCursor.ts < startSec) {
-			break;
-		}
-		cursor = page.nextCursor;
-	}
+	_activeDates = _provider.indexedDays(_kind, _calendarMonth);
 }
 
 void SharedMediaBox::jumpToDate(const QDate &date) {
@@ -1405,7 +1285,7 @@ void SharedMediaBox::showItemContextMenu(int index, QPoint globalPos) {
 		menu->addAction(u"View"_q, [=] {
 			const auto rows = _core->messagesById(_chat, { id });
 			if (!rows.empty() && rows.front().media && !rows.front().deleted) {
-				_viewRequests.fire({ rows.front(), categoryMask() });
+				_viewRequests.fire({ rows.front(), SharedMedia::Provider::ViewerMask(_kind) });
 			}
 		});
 	}
@@ -1530,7 +1410,7 @@ void SharedMediaBox::mousePressEvent(QMouseEvent *e) {
 		}
 		const auto rows = _core->messagesById(_chat, { item.id });
 		if (!rows.empty() && rows.front().media && !rows.front().deleted) {
-			_viewRequests.fire({ rows.front(), categoryMask() });
+			_viewRequests.fire({ rows.front(), SharedMedia::Provider::ViewerMask(_kind) });
 		}
 	} else if (item.audio && !jumpRect(itemRect(index), true).contains(pos)) {
 		_playAudioRequests.fire_copy(item.id);

@@ -6,13 +6,13 @@
 #pragma once
 
 #include "window/group_boxes.h"
+#include "window/shared_media/shared_media_item_layout.h"
+#include "window/shared_media/shared_media_provider.h"
 #include "base/unique_qptr.h"
 
 #include <QtCore/QDate>
 #include <QtCore/QTimer>
-#include <QtGui/QImage>
 #include <deque>
-#include <map>
 #include <set>
 #include <utility>
 
@@ -23,19 +23,6 @@ class PopupMenu;
 } // namespace Ui
 
 namespace Window {
-
-enum class SharedKind {
-	Photos,
-	Videos,
-	Gifs,
-	Files,
-	Links,
-	Audio,
-	Voice,
-	Polls,
-	CommonGroups,
-	Media,
-};
 
 class SharedMediaBox final : public LayerPanel {
 public:
@@ -57,22 +44,7 @@ protected:
 	void leaveEventHook(QEvent *e) override;
 
 private:
-	struct Item {
-		QString id; // message id, or a group's id
-		QString title;
-		QString subtitle;
-		QImage thumb;
-		QImage preview;
-		int previewSize = 0;
-		int decodeFailures = 0;
-		bool video = false;
-		bool gif = false;
-		bool audio = false;
-		bool audioTagsRequested = false;
-		Bridge::Anchor anchor;
-		QDate date;
-		std::optional<Bridge::SharedItem> message;
-	};
+	using Item = SharedMedia::Item;
 	struct Section {
 		QDate date;
 		QString label;
@@ -112,7 +84,6 @@ private:
 	[[nodiscard]] bool hasDates() const;
 	[[nodiscard]] bool hasSearch() const;
 	[[nodiscard]] bool grid() const;
-	[[nodiscard]] uint32_t categoryMask() const;
 	[[nodiscard]] int rowHeight() const;
 	[[nodiscard]] int perRow() const;
 	[[nodiscard]] int contentHeight() const;
@@ -129,6 +100,7 @@ private:
 
 	const not_null<Bridge::Core*> _core;
 	const QString _chat;
+	const SharedMedia::Provider _provider;
 	SharedKind _kind;
 	std::vector<SharedKind> _tabKinds;
 	object_ptr<Ui::PillTabs> _tabs = { nullptr };
@@ -173,7 +145,5 @@ private:
 	rpl::event_stream<QString> _openChatRequests;
 	bool _overJump = false;
 };
-
-[[nodiscard]] QString SharedTitle(SharedKind kind);
 
 } // namespace Window

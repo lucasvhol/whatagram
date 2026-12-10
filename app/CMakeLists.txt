@@ -112,6 +112,11 @@ PRIVATE
     window/account_boxes.h
     window/shared_media_box.cpp
     window/shared_media_box.h
+    window/shared_media/shared_media_item_layout.cpp
+    window/shared_media/shared_media_item_layout.h
+    window/shared_media/shared_media_provider.cpp
+    window/shared_media/shared_media_provider.h
+    window/shared_media/shared_media_types.h
     window/blocked_box.h
     window/join_requests_box.h
     window/status_box.h
