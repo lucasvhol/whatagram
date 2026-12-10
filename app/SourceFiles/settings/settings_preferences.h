@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "base/basic_types.h"
+
+#include <QtCore/QByteArray>
+#include <QtCore/QSettings>
+#include <QtCore/QString>
+#include <QtCore/QStringList>
+
+#include <array>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+namespace Window {
+
+// Persisted options read elsewhere.
+[[nodiscard]] bool NotificationPreview();
+[[nodiscard]] int NotificationVolume(); // 0..100
+[[nodiscard]] QString DownloadPath();
+[[nodiscard]] bool AskDownloadPath();
+[[nodiscard]] int SavedScale(); // percent; 0 = automatic
+[[nodiscard]] bool SendWithEnter(); // off: Ctrl+Enter sends
+[[nodiscard]] bool SendTypingStatus();
+[[nodiscard]] bool NotificationSound();
+// ZapFast's choices: a sound for messages, one for mentions and replies to
+// us; group messages may stay quiet unless they mention us.
+[[nodiscard]] QString MessageSound();
+[[nodiscard]] QString MentionSound();
+[[nodiscard]] QString AudioSound();
+[[nodiscard]] QString VideoSound();
+[[nodiscard]] bool GroupSounds();
+// Where the "Archived chats" folder shows (tdesktop's choices).
+enum class ArchivePlace {
+	List, // a full row on top of the chat list
+	Collapsed, // a slim row on top
+	MainMenu, // only in the main menu
+	TopButton, // a small button next to the search field
+};
+[[nodiscard]] ArchivePlace ArchiveDisplay();
+// Telegram's layout: every message on the left (else ours on the right).
+[[nodiscard]] bool MessagesOnLeft();
+// Extra space between messages in a chat, in pixels (0: default).
+[[nodiscard]] int MessageSpacing();
+
+// tdesktop's notification options.
+[[nodiscard]] bool DesktopNotifications();
+// Other linked accounts stay connected and notify (Telegram's option).
+[[nodiscard]] bool NotifyAllAccounts();
+[[nodiscard]] bool NotifyPrivateChats();
+[[nodiscard]] bool NotifyGroups();
+[[nodiscard]] bool NotifyShowName();
+[[nodiscard]] bool FlashTaskbar();
+[[nodiscard]] bool AcceptCallsHere();
+// Popups: 0 bottom right, 1 bottom left, 2 top right, 3 top left.
+[[nodiscard]] int NotifyCorner();
+[[nodiscard]] int NotifyMaxShown(); // 1..5
+// The unread counter (tray and title).
+[[nodiscard]] bool BadgeIncludesMuted();
+[[nodiscard]] bool BadgeCountsMessages(); // else chats
+[[nodiscard]] bool TitleCounter();
+[[nodiscard]] bool TaskbarCounter();
+// Advanced.
+[[nodiscard]] bool StartMinimized();
+[[nodiscard]] bool CloseToTray();
+[[nodiscard]] bool AnimationsEnabled();
+[[nodiscard]] bool EffectiveAnimationsEnabled();
+[[nodiscard]] bool StickerAnimationsEnabled();
+[[nodiscard]] bool GifAnimationsEnabled();
+[[nodiscard]] bool ChatEffectsAnimationsEnabled();
+[[nodiscard]] bool ReduceAnimationsOnBattery();
+[[nodiscard]] QByteArray SelectedAudioOutputId();
+[[nodiscard]] QByteArray SelectedAudioInputId();
+[[nodiscard]] QByteArray SelectedCameraId();
+// Double-click on a message: 0 nothing, 1 reply, 2 react with a heart.
+[[nodiscard]] int DoubleClickAction();
+// zapfastX's ghost mode: never tell WhatsApp we are online.
+[[nodiscard]] bool SendStatusViewReceipts();
+[[nodiscard]] bool GhostMode();
+// zapfastX: messages others delete for everyone. 0 gone (WhatsApp's way),
+// 1 kept and marked deleted, 2 kept but covered until pointed at.
+[[nodiscard]] int KeepDeleted();
+// zapfastX's screen privacy: chats and messages covered until pointed at.
+enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
+[[nodiscard]] bool ScreenPrivacy();
+[[nodiscard]] bool ScreenPrivacyHides(PrivacyPart part);
+[[nodiscard]] bool FormatAsYouType();
+// Messages start with a capital letter as the first one is typed.
+[[nodiscard]] bool CapitalizeFirstLetter();
+[[nodiscard]] bool SyncGroupReadsWithoutReceipts();
+// zapfastX: remove media downloaded more than three months ago.
+[[nodiscard]] bool CleanOldMedia();
+// zapfastX: reading a group sends it no read receipts.
+[[nodiscard]] bool PrivateGroupReads();
+// zapfastX's Modern look: flat rounder bubbles, the chat in a card.
+[[nodiscard]] bool ModernLook();
+[[nodiscard]] bool NativeWindowFrame();
+// Chat list & categories (All chats is permanent fallback when bar is shown).
+[[nodiscard]] bool CategoryBarShown();
+// Calls: suppress the echo of the other side coming back through the mic.
+[[nodiscard]] bool CallEchoSuppression();
+// Animation style: Telegram Desktop's behavior instead of Whatagram's own
+// transitions (read at startup; a change applies after a restart).
+[[nodiscard]] bool TelegramAnimationStyle();
+// Telegram style: the top of a settings/info layer in a window this tall.
+[[nodiscard]] int TelegramLayerTop(int windowHeight);
+// The Settings layer's width, which pages that slide in from Settings
+// (My Account) share so the card doesn't jump at the end of the slide.
+[[nodiscard]] int SettingsLayerWidth();
+// Chat list categories, by key: "unread", "personal", "groups",
+// "communities", "favorites", "channels", "status", and "label:<id>" for
+// each of the phone's custom lists. All chats is always first.
+[[nodiscard]] QStringList CategoryOrder(const QStringList &labels);
+void SetCategoryOrder(const QStringList &order);
+[[nodiscard]] bool CategoryShown(const QString &key);
+void SetCategoryShown(const QString &key, bool shown);
+struct CategoryInfo {
+	QString key;
+	QString title;
+	bool shown = true; // chosen to show
+	bool available = true; // has anything to show (Favorites needs some)
+};
+[[nodiscard]] std::vector<CategoryInfo> Categories(
+	const std::vector<std::pair<QString, QString>> &labels,
+	bool favorites);
+[[nodiscard]] bool StatusTabShown();
+// Status turned off as a whole: no tab, menu item or rings.
+[[nodiscard]] bool StatusEnabled();
+// The rings on photos of contacts with an unseen Status.
+[[nodiscard]] bool StatusRingsShown();
+[[nodiscard]] bool AutoSidebarResize();
+// Stickers with sound show their speaker and can play (on by default).
+[[nodiscard]] bool StickerSounds();
+// Whether a main menu entry is shown (each can be turned off).
+[[nodiscard]] bool MainMenuItemShown(const QString &key);
+void SetMainMenuItemShown(const QString &key, bool shown);
+// The tray's "Disable notifications" (tdesktop's): no popups, no sound.
+[[nodiscard]] bool NotificationsPaused();
+[[nodiscard]] int64_t NotificationsPausedUntil(); // 0 = indefinite or not paused
+void SetNotificationsPaused(bool paused);
+void SetNotificationsPausedUntil(int64_t untilSecs);
+void SetScreenPrivacy(bool on);
+// The chat list's width as the user dragged it (0: automatic).
+[[nodiscard]] int SavedDialogsWidth();
+void SaveDialogsWidth(int width);
+void SetArchiveDisplay(ArchivePlace place);
+// Fires when one of the above changes.
+[[nodiscard]] rpl::producer<> SettingsChanges();
+void NotifySettingsChanged();
+
+namespace SettingsInternal {
+
+[[nodiscard]] QSettings Settings();
+[[nodiscard]] bool Flag(const QString &key, bool fallback);
+void SetBool(const QString &key, bool value);
+[[nodiscard]] QString PrivacyValueName(const QString &value);
+[[nodiscard]] QString PrivacyPartKey(PrivacyPart part);
+[[nodiscard]] std::array<bool, 5> &PrivacyParts();
+
+struct PowerStatus {
+	bool onBattery = false;
+	bool batterySaver = false;
+	int percent = -1;
+};
+[[nodiscard]] PowerStatus ReadPowerStatus();
+void RepaintAll();
+
+} // namespace SettingsInternal
+} // namespace Window

@@ -147,16 +147,52 @@ pub fn content_name(bytes: &[u8]) -> (Vec<u8>, String) {
 /// Points a message's media at a new server path (after the phone
 /// re-uploaded it).
 pub fn set_direct_path(message: &mut wa::Message, path: String) -> Result<()> {
-    macro_rules! try_field {
-        ($($name:ident),*) => {
-            $(if let Some(m) = message.$name.as_option_mut() {
-                m.direct_path = Some(path);
-                return Ok(());
-            })*
-        };
+    fn inner(current: &mut wa::Message, path: &str, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        macro_rules! try_field {
+            ($($name:ident),*) => {
+                $(if let Some(m) = current.$name.as_option_mut() {
+                    m.direct_path = Some(path.to_owned());
+                    return true;
+                })*
+            };
+        }
+        try_field!(image_message, video_message, ptv_message, audio_message, document_message, sticker_message);
+        macro_rules! try_wrap {
+            ($($field:ident),*) => {
+                $(if let Some(inner_msg) = current.$field.as_option_mut().and_then(|w| w.message.as_option_mut()) {
+                    if inner(inner_msg, path, depth + 1) {
+                        return true;
+                    }
+                })*
+            };
+        }
+        try_wrap!(
+            device_sent_message,
+            ephemeral_message,
+            view_once_message,
+            view_once_message_v2,
+            view_once_message_v2_extension,
+            document_with_caption_message,
+            group_mentioned_message,
+            bot_invoke_message,
+            associated_child_message,
+            group_status_message,
+            group_status_message_v2,
+            spoiler_message,
+            lottie_sticker_message,
+            audio_sticker_message,
+            edited_message
+        );
+        false
     }
-    try_field!(image_message, video_message, ptv_message, audio_message, document_message, sticker_message);
-    bail!("no media to update")
+    if inner(message, &path, 0) {
+        Ok(())
+    } else {
+        bail!("no media to update")
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -306,6 +342,52 @@ pub struct MediaCache {
     key: Zeroizing<[u8; 32]>,
 }
 
+/// Category for cached media accounting and selective cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum StorageCategory {
+    Photos = 0,
+    Videos = 1,
+    Voice = 2,
+    Audio = 3,
+    Documents = 4,
+    Stickers = 5,
+    Other = 6,
+}
+
+impl StorageCategory {
+    pub const ALL: [Self; 7] = [
+        Self::Photos,
+        Self::Videos,
+        Self::Voice,
+        Self::Audio,
+        Self::Documents,
+        Self::Stickers,
+        Self::Other,
+    ];
+
+    pub fn from_content_kind(k: i64) -> Option<Self> {
+        match k {
+            kind::IMAGE => Some(Self::Photos),
+            kind::VIDEO => Some(Self::Videos),
+            kind::VOICE => Some(Self::Voice),
+            kind::AUDIO => Some(Self::Audio),
+            kind::DOCUMENT => Some(Self::Documents),
+            kind::STICKER => Some(Self::Stickers),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageCategoryStats {
+    pub category: StorageCategory,
+    pub files: u64,
+    pub bytes: u64,
+    pub clearable_files: u64,
+    pub clearable_bytes: u64,
+}
+
 impl MediaCache {
     pub fn new(dir: PathBuf, archive_key: &StoreKey) -> Self {
         let hk = hkdf::Hkdf::<Sha256>::new(None, archive_key.bytes());
@@ -338,6 +420,86 @@ impl MediaCache {
             .flatten()
             .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()))
             .fold((0, 0), |(files, bytes), m| (files + 1, bytes + m.len()))
+    }
+
+    /// Files and bytes in the cache, broken down by category without double counting.
+    pub fn breakdown(
+        &self,
+        categories: &std::collections::HashMap<String, StorageCategory>,
+        keep: &std::collections::HashSet<String>,
+    ) -> Vec<StorageCategoryStats> {
+        let mut stats: Vec<StorageCategoryStats> = StorageCategory::ALL
+            .iter()
+            .map(|&category| StorageCategoryStats {
+                category,
+                files: 0,
+                bytes: 0,
+                clearable_files: 0,
+                clearable_bytes: 0,
+            })
+            .collect();
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return stats;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stem = name.split('.').next().unwrap_or("");
+            let cat = if stem.bytes().all(|b| b.is_ascii_hexdigit()) {
+                categories.get(stem).copied().unwrap_or(StorageCategory::Other)
+            } else {
+                StorageCategory::Other
+            };
+            let idx = cat as usize;
+            let len = meta.len();
+            stats[idx].files += 1;
+            stats[idx].bytes += len;
+            let protected = !stem.bytes().all(|b| b.is_ascii_hexdigit())
+                || keep.contains(&name)
+                || keep.contains(stem);
+            if !protected {
+                stats[idx].clearable_files += 1;
+                stats[idx].clearable_bytes += len;
+            }
+        }
+        stats
+    }
+
+    /// Removes files in the selected `category_mask` (bit `(cat as u32)`),
+    /// older than `before` (all with `None`), except `keep`.
+    pub fn sweep_categories(
+        &self,
+        before: Option<std::time::SystemTime>,
+        keep: &std::collections::HashSet<String>,
+        categories: &std::collections::HashMap<String, StorageCategory>,
+        category_mask: u32,
+    ) -> (u64, u64) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return (0, 0) };
+        let mut removed = (0, 0);
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stem = name.split('.').next().unwrap_or("");
+            if keep.contains(&name) || keep.contains(stem) || !stem.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let cat = categories.get(stem).copied().unwrap_or(StorageCategory::Other);
+            if (category_mask & (1u32 << (cat as u32))) == 0 {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let old = match before {
+                None => true,
+                Some(before) => meta.modified().is_ok_and(|m| m < before),
+            };
+            if meta.is_file() && old && std::fs::remove_file(entry.path()).is_ok() {
+                removed.0 += 1;
+                removed.1 += meta.len();
+            }
+        }
+        removed
     }
 
     /// Removes files last written before `before` (all with `None`),
@@ -655,5 +817,72 @@ mod tests {
         cache.put_from_file("ab12", &dlpart).unwrap();
         std::fs::remove_file(&dlpart).unwrap();
         assert_eq!(cache.get("ab12").unwrap().unwrap(), data);
+    }
+
+    #[test]
+    fn breakdown_counts_each_file_once_and_marks_protected() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(dir.path().to_owned(), &StoreKey::from_bytes([3; 32]));
+        cache.put("aa11", b"photo-bytes").unwrap();
+        cache.put("bb22", b"video-bytes-longer").unwrap();
+        cache.put("cc33", b"kept-sticker").unwrap();
+        cache.put("dd44", b"other-orphan").unwrap();
+
+        let categories = std::collections::HashMap::from([
+            ("aa11".to_owned(), StorageCategory::Photos),
+            ("bb22".to_owned(), StorageCategory::Videos),
+            ("cc33".to_owned(), StorageCategory::Stickers),
+        ]);
+        let keep = std::collections::HashSet::from(["cc33".to_owned()]);
+        let stats = cache.breakdown(&categories, &keep);
+
+        let photos = stats.iter().find(|s| s.category == StorageCategory::Photos).unwrap();
+        let stickers = stats.iter().find(|s| s.category == StorageCategory::Stickers).unwrap();
+        let other = stats.iter().find(|s| s.category == StorageCategory::Other).unwrap();
+        assert_eq!((photos.files, photos.clearable_files), (1, 1));
+        assert_eq!((stickers.files, stickers.clearable_files), (1, 0));
+        assert_eq!((other.files, other.clearable_files), (1, 1));
+        let total_files: u64 = stats.iter().map(|s| s.files).sum();
+        assert_eq!(total_files, 4);
+    }
+
+    #[test]
+    fn sweep_categories_respects_mask_and_keep() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(dir.path().to_owned(), &StoreKey::from_bytes([4; 32]));
+        cache.put("aa11", b"photo").unwrap();
+        cache.put("bb22", b"video").unwrap();
+        cache.put("cc33", b"kept-photo").unwrap();
+
+        let categories = std::collections::HashMap::from([
+            ("aa11".to_owned(), StorageCategory::Photos),
+            ("bb22".to_owned(), StorageCategory::Videos),
+            ("cc33".to_owned(), StorageCategory::Photos),
+        ]);
+        let keep = std::collections::HashSet::from(["cc33".to_owned()]);
+        let mask = 1u32 << (StorageCategory::Photos as u32);
+        let (removed, _) = cache.sweep_categories(None, &keep, &categories, mask);
+        assert_eq!(removed, 1);
+        assert!(!cache.contains("aa11"));
+        assert!(cache.contains("bb22"));
+        assert!(cache.contains("cc33"));
+    }
+
+    #[test]
+    fn set_direct_path_updates_wrapped_media() {
+        let mut inner = wa::Message::default();
+        inner.document_message = wa::message::DocumentMessage::default().into();
+        let mut doc_caption = wa::message::FutureProofMessage::default();
+        doc_caption.message = inner.into();
+        let mut mid = wa::Message::default();
+        mid.document_with_caption_message = doc_caption.into();
+        let mut ephemeral = wa::message::FutureProofMessage::default();
+        ephemeral.message = mid.into();
+        let mut outer = wa::Message::default();
+        outer.ephemeral_message = ephemeral.into();
+
+        super::set_direct_path(&mut outer, "/v/t62.7118-24/new_path".into()).unwrap();
+        let base = super::downloadable(&outer).unwrap();
+        assert_eq!(base.direct_path(), Some("/v/t62.7118-24/new_path"));
     }
 }

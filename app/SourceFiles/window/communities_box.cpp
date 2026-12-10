@@ -38,6 +38,9 @@ CommunitiesBox::CommunitiesBox(QWidget *parent, not_null<Bridge::Core*> core)
 		refresh();
 		relayout();
 	}, lifetime());
+	_core->pictureChanged() | rpl::on_next([=] {
+		update();
+	}, lifetime());
 	refresh();
 	relayout();
 	show();

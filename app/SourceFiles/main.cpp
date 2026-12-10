@@ -291,7 +291,7 @@ int main(int argc, char *argv[]) {
 	Ui::Whatagram::SetTelegramAnimationProfile(Window::TelegramAnimationStyle());
 	Ui::Whatagram::InitEmoji(uiIntegration.emojiCacheFolder());
 	Ui::Animations::Manager animations;
-	const auto updateMotionPreference = [] { anim::SetDisabled(!Window::AnimationsEnabled()); };
+	const auto updateMotionPreference = [] { anim::SetDisabled(!Window::EffectiveAnimationsEnabled()); };
 	updateMotionPreference();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
 	QObject::connect(

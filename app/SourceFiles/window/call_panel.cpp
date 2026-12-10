@@ -5,6 +5,7 @@
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "styles/style_whatagram.h"
+#include "settings/settings_preferences.h"
 #include "styles/palette.h"
 
 #include <QtCore/QDateTime>
@@ -64,7 +65,16 @@ QImage DemoPicture(QSize size, QColor top, QColor bottom, QPointF face) {
 class CallPanel::Camera final : public QObject {
 public:
 	Camera(Fn<void(QImage)> frame) {
-		const auto device = QMediaDevices::defaultVideoInput();
+		const auto savedId = Window::SelectedCameraId();
+		auto device = QMediaDevices::defaultVideoInput();
+		if (!savedId.isEmpty()) {
+			for (const auto &cam : QMediaDevices::videoInputs()) {
+				if (cam.id() == savedId) {
+					device = cam;
+					break;
+				}
+			}
+		}
 		if (device.isNull()) {
 			_failed = true;
 			return;

@@ -220,11 +220,13 @@ pub mod shared_category {
     pub const COUNT: usize = 8;
     pub const MEDIA: i64 = 8;
     pub const FILES_AND_AUDIO: i64 = 9;
+    pub const PHOTO_VIDEO: i64 = 10;
 
     pub(super) fn buckets(category: i64) -> Vec<i64> {
         match category {
             MEDIA => vec![PHOTOS, VIDEOS, GIFS],
             FILES_AND_AUDIO => vec![FILES, AUDIO],
+            PHOTO_VIDEO => vec![PHOTOS, VIDEOS],
             _ => vec![category],
         }
     }
@@ -257,6 +259,8 @@ pub struct SharedMediaRow {
     pub sender_name: Option<String>,
     pub text: Option<String>,
     pub raw: Option<Vec<u8>>,
+    pub can_export: bool,
+    pub media_unavailable: bool,
 }
 
 const SCHEMA_VERSION: i64 = 39;
@@ -1652,6 +1656,22 @@ impl Store {
     }
 
     /// (pic_id, cache_name, checked) of a jid's profile picture.
+    pub fn is_community(&self, jid: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT 1 FROM communities WHERE jid = ?1 LIMIT 1",
+            [jid],
+            |_| Ok(true),
+        ).optional()?.unwrap_or(false))
+    }
+
+    pub fn community_of(&self, group: &str) -> Result<Option<(String, String)>> {
+        Ok(self.conn.query_row(
+            "SELECT c.jid, c.name FROM community_groups g JOIN communities c ON c.jid = g.parent WHERE g.child = ?1 LIMIT 1",
+            [group],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?)
+    }
+
     pub fn picture(&self, jid: &str) -> Result<Option<(String, String, i64)>> {
         Ok(self
             .conn
@@ -1740,6 +1760,12 @@ impl Store {
     /// Our messages not acked by the server yet, oldest first.
     pub fn media_to_keep(&self) -> Result<std::collections::HashSet<String>> {
         media_to_keep(&self.conn)
+    }
+
+    pub fn media_cache_categories(
+        &self,
+    ) -> Result<std::collections::HashMap<String, crate::media::StorageCategory>> {
+        media_cache_categories(&self.conn)
     }
 
     pub fn send_ttl(&self, chat: &str, id: &str) -> Result<Option<i64>> {
@@ -3778,6 +3804,42 @@ fn media_to_keep(conn: &Connection) -> Result<std::collections::HashSet<String>>
     Ok(keep)
 }
 
+fn media_cache_categories(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<String, crate::media::StorageCategory>> {
+    let mut map = std::collections::HashMap::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT chat, id, kind, raw FROM messages WHERE kind IN (?1, ?2, ?3, ?4, ?5, ?6) AND raw IS NOT NULL",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            content::kind::IMAGE,
+            content::kind::VIDEO,
+            content::kind::VOICE,
+            content::kind::AUDIO,
+            content::kind::DOCUMENT,
+            content::kind::STICKER,
+        ],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        },
+    )?;
+    for row in rows {
+        let (chat, id, kind, raw) = row?;
+        if let Some(cat) = crate::media::StorageCategory::from_content_kind(kind) {
+            if let Some(meta) = crate::media::meta(&raw, &chat, &id) {
+                map.entry(meta.cache_name).or_insert(cat);
+            }
+        }
+    }
+    Ok(map)
+}
+
 fn clear_protected_message(conn: &Connection, chat: &str, id: &str) -> Result<()> {
     conn.execute("UPDATE messages SET kind = ?3, text = NULL, raw = NULL, reply_text = NULL,
                       reply_id = NULL, reply_sender = NULL, reply_kind = 0, album = NULL, starred = 0
@@ -3827,6 +3889,12 @@ impl Reader {
 
     pub fn media_to_keep(&self) -> Result<std::collections::HashSet<String>> {
         media_to_keep(&self.conn)
+    }
+
+    pub fn media_cache_categories(
+        &self,
+    ) -> Result<std::collections::HashMap<String, crate::media::StorageCategory>> {
+        media_cache_categories(&self.conn)
     }
 
     /// A chat's queued messages, soonest first.
@@ -4085,7 +4153,9 @@ impl Reader {
         let c = *buckets.get(2).unwrap_or(&a);
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.ts, m.seq, m.kind, m.from_me, m.sender,
-                    coalesce(c.full_name, c.first_name, c.push_name), m.text, m.raw
+                    coalesce(c.full_name, c.first_name, c.push_name), m.text, m.raw,
+                    (m.kind != ?6 AND m.expires_at IS NULL AND m.revoked = 0),
+                    EXISTS(SELECT 1 FROM media_unavailable u WHERE u.chat = m.chat AND u.id = m.id)
              FROM messages m LEFT JOIN contacts c ON c.jid = m.sender
              WHERE m.chat = ?1 AND m.id = ?2
                AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
@@ -4094,7 +4164,7 @@ impl Reader {
         )?;
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(row) = stmt.query_row(params![chat, id, a, b, c], |r| {
+            if let Some(row) = stmt.query_row(params![chat, id, a, b, c, content::kind::VIEW_ONCE], |r| {
                 Ok(SharedMediaRow {
                     id: r.get(0)?,
                     anchor: Anchor { ts: r.get(1)?, seq: r.get(2)? },
@@ -4104,12 +4174,29 @@ impl Reader {
                     sender_name: r.get(6)?,
                     text: r.get(7)?,
                     raw: r.get(8)?,
+                    can_export: r.get(9)?,
+                    media_unavailable: r.get(10)?,
                 })
             }).optional()? {
                 rows.push(row);
             }
         }
         Ok(rows)
+    }
+
+    /// Tests indexed media membership for UTC intervals supplied by the UI.
+    /// Local days may be 23 or 25 hours and are kept separate from SQL's month summaries.
+    pub fn shared_media_days(&self, chat: &str, category: i64, bounds: &[i64], query: &str) -> Result<Vec<u8>> {
+        bounds.chunks_exact(2).map(|day| {
+            let (start, end) = (day[0], day[1]);
+            if start >= end {
+                return Ok(0);
+            }
+            let page = self.shared_media_page(
+                chat, category, Some(Anchor { ts: end, seq: 0 }), 1, true, Some(query),
+            )?;
+            Ok(u8::from(page.items.first().is_some_and(|item| item.ts >= start)))
+        }).collect()
     }
 
     /// Chronological Year/Month summary buckets for jump-to-date in `category` (newest month first).
@@ -6846,7 +6933,7 @@ mod tests {
 
     #[test]
     fn combined_shared_pages_and_viewer_windows_stay_ordered_across_categories() {
-        use shared_category::{FILES_AND_AUDIO, MEDIA, PHOTOS};
+        use shared_category::{FILES_AND_AUDIO, MEDIA, PHOTOS, PHOTO_VIDEO, VIDEOS};
         use whatsapp_rust::waproto::{protobuf::Message as _, whatsapp as wa};
 
         let (_d, path, mut store) = open_tmp(45);
@@ -6892,6 +6979,25 @@ mod tests {
         assert_eq!(search.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["file"]);
         let rows = reader.shared_media_rows("c", FILES_AND_AUDIO, &["file".into(), "m125".into()]).unwrap();
         assert_eq!(rows.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["file"]);
+        let mut gif = wa::Message::default();
+        let mut video = wa::message::VideoMessage::default();
+        video.gif_playback = Some(true);
+        video.file_sha256 = Some(vec![3; 32]);
+        gif.video_message = video.into();
+        let raw = gif.encode_to_vec();
+        store.batch(|b| b.upsert_message(&NewMessage {
+            kind: content::kind::VIDEO, raw: Some(&raw), ..msg("c", "gif", 101, "")
+        })).unwrap();
+        let photos_and_videos = reader.shared_media_page("c", PHOTO_VIDEO, None, 3, true, None).unwrap();
+        assert_eq!(
+            photos_and_videos.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            ["new", "m130", "m129"],
+        );
+        assert_eq!(reader.shared_media_page("c", MEDIA, None, 1, true, None).unwrap().items[0].id, "gif");
+        assert_eq!(
+            reader.chat_media_window("c", (1 << PHOTOS) | (1 << VIDEOS), None, 0, 1).unwrap(),
+            ["m130", "new"],
+        );
     }
 
     #[test]
@@ -6966,6 +7072,60 @@ mod tests {
             )
             .unwrap();
         assert_eq!(photos_only, vec!["p1".to_string(), "p2".to_string(), "p3".to_string()]);
+    }
+
+    #[test]
+    fn shared_media_days_find_sparse_old_dates_in_dense_months() {
+        use shared_category::{LINKS, PHOTOS};
+
+        let (_d, path, mut store) = open_tmp(46);
+        let day = 86_400;
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                kind: content::kind::IMAGE,
+                raw: Some(&[0x0a, 0x00]),
+                ..msg("c", "first", 10, "marker https://example.com")
+            })?;
+            for i in 0..2_100 {
+                b.upsert_message(&NewMessage {
+                    kind: content::kind::IMAGE,
+                    raw: Some(&[0x0a, 0x00]),
+                    ..msg("c", &format!("photo{i}"), 2 * day + i, "")
+                })?;
+            }
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(46)).unwrap();
+        let bounds = [0, day, day, 2 * day, 2 * day, 3 * day];
+        assert_eq!(reader.shared_media_days("c", PHOTOS, &bounds, "").unwrap(), [1, 0, 1]);
+        assert_eq!(reader.shared_media_days("c", LINKS, &bounds, "marker").unwrap(), [1, 0, 0]);
+        assert_eq!(reader.shared_media_days("c", LINKS, &bounds, "absent").unwrap(), [0, 0, 0]);
+    }
+
+    #[test]
+    fn shared_media_rows_keep_indexed_messages_when_source_media_is_unavailable() {
+        use shared_category::PHOTOS;
+
+        let (_d, path, mut store) = open_tmp(47);
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                kind: content::kind::IMAGE,
+                raw: Some(&[0x0a, 0x00]),
+                ..msg("c", "missing", 20, "")
+            })?;
+            b.set_media_unavailable("c", "missing", true)?;
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(47)).unwrap();
+        let page = reader.shared_media_page("c", PHOTOS, None, 20, true, None).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "missing");
+        let ids = [page.items[0].id.clone()];
+        assert!(reader.shared_media_rows("c", PHOTOS, &ids).unwrap()[0].media_unavailable);
+        store.batch(|b| b.set_media_unavailable("c", "missing", false)).unwrap();
+        assert!(!reader.shared_media_rows("c", PHOTOS, &ids).unwrap()[0].media_unavailable);
     }
 
     #[test]

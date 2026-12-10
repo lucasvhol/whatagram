@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+sharedMediaHeaderHeight: 48px;
+sharedMediaHeaderFont: font(16px semibold);
+sharedMediaSurfaceBg: boxBg;
+sharedMediaHeaderFg: boxTitleFg;
+sharedMediaSectionFg: boxTextFg;
+sharedMediaDetailFg: boxTextFg;
+sharedMediaEmptyFg: boxTextFg;
+sharedMediaInactiveDateFg: windowSubTextFg;
+sharedMediaPlaceholderBg: windowBgOver;
+sharedMediaRowHoverBg: windowBgOver;
+sharedMediaSelectionBg: activeButtonBg;
+sharedMediaSelectionFg: activeButtonFg;
+sharedMediaBadgeBg: mediaviewMenuBg;
+sharedMediaBadgeFg: mediaviewMenuFg;
+sharedMediaTransferFg: windowActiveTextFg;
+sharedMediaScroll: ScrollArea(defaultScrollArea) {
+	width: 9px;
+}
+sharedMediaHeaderButton: IconButton(defaultIconButton) {
+	width: 40px;
+	height: sharedMediaHeaderHeight;
+	iconPosition: point(-1px, -1px);
+	rippleAreaPosition: point(4px, 8px);
+	rippleAreaSize: 32px;
+	ripple: defaultRippleAnimationBgOver;
+}
+sharedMediaBack: IconButton(sharedMediaHeaderButton) {
+	icon: icon {{ "info/info_back", boxTitleCloseFg }};
+	iconOver: icon {{ "info/info_back", boxTitleCloseFgOver }};
+}
+sharedMediaClose: IconButton(sharedMediaHeaderButton) {
+	icon: icon {{ "info/info_close", boxTitleCloseFg }};
+	iconOver: icon {{ "info/info_close", boxTitleCloseFgOver }};
+}
+sharedMediaCalendar: IconButton(sharedMediaHeaderButton) {
+	icon: icon {{ "menu/calendar", menuIconFg }};
+	iconOver: icon {{ "menu/calendar", menuIconFgOver }};
+}
+sharedMediaMore: IconButton(sharedMediaHeaderButton) {
+	icon: icon {{ "mediaview/more", menuIconFg }};
+	iconOver: icon {{ "mediaview/more", menuIconFgOver }};
+}
+sharedMediaForward: IconButton(sharedMediaHeaderButton) {
+	icon: icon {{ "menu/forward", menuIconFg }};
+	iconOver: icon {{ "menu/forward", menuIconFgOver }};
+}
+sharedMediaPause: icon {{ "player/player_pause", activeButtonFg }};
+sharedMediaDownloadBadge: icon {{ "menu/download", mediaviewMenuFg }};
+sharedMediaTabsHeight: 40px;
+sharedMediaTabsPadding: margins(4px, 5px, 4px, 5px);
+sharedMediaTabsFg: boxTextFg;
+sharedMediaTabsFgActive: boxTextFg;
+sharedMediaTabsBgActive: windowBgOver;
+sharedMediaTabsBgHover: windowBgOver;
+sharedMediaTabsFont: font(13px semibold);
+sharedMediaTabIndicator: activeLineFg;
+sharedMediaTabIndicatorHeight: 2px;
+sharedMediaSectionHeight: 28px;
+sharedMediaSectionLeft: 14px;
+sharedMediaBottomHeight: 8px;

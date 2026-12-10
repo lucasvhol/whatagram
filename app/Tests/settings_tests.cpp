@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/application.h"
+#include "dialogs/category_editor.h"
+#include "settings/settings_page.h"
+#include "settings/settings_preferences.h"
+#include "settings/settings_registry.h"
+#include "settings/settings_search.h"
+#include "settings/widgets/camera_preview.h"
+#include "settings/widgets/microphone_test.h"
+#include "settings/widgets/sound_pack_selector.h"
+#include "settings/widgets/storage_chart.h"
+#include "settings/widgets/theme_preview.h"
+#include "styles/palette.h"
+#include "styles/style_basic.h"
+#include "styles/style_whatagram.h"
+#include "ui/effects/animations.h"
+#include "ui/effects/seasonal_effect.h"
+#include "ui/main_queue_processor.h"
+#include "ui/style/style_core.h"
+#include "ui/style/style_core_font.h"
+#include "window/background.h"
+#include "window/seasonal.h"
+#include "window/settings_box.h"
+#include "window/theme.h"
+
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QSet>
+#include <QtCore/QSettings>
+#include <QtCore/QStandardPaths>
+#include <QtGui/QImage>
+#include <QtGui/QPainter>
+#include <QtMultimedia/QAudioSource>
+#include <QtMultimedia/QCamera>
+#include <QtMultimedia/QVideoSink>
+#include <QtTest/QtTest>
+
+namespace Window {
+void SettingsBox::openProfile() {}
+void SettingsBox::openShortcuts() {}
+SoundPackSelector::SoundPackSelector(QWidget *parent, bool, Fn<void()>) : RpWidget(parent) {}
+SoundPackSelector::~SoundPackSelector() = default;
+int SoundPackSelector::naturalHeight() const { return 0; }
+int SoundPackSelector::resizeGetHeight(int) { return 0; }
+void SoundPackSelector::paintEvent(QPaintEvent*) {}
+void SoundPackSelector::mouseMoveEvent(QMouseEvent*) {}
+void SoundPackSelector::mousePressEvent(QMouseEvent*) {}
+void SoundPackSelector::mouseReleaseEvent(QMouseEvent*) {}
+void SoundPackSelector::leaveEventHook(QEvent*) {}
+void SoundPackSelector::hideEvent(QHideEvent*) {}
+MicTestWidget::MicTestWidget(QWidget *parent, const QAudioDevice&) : RpWidget(parent) {}
+MicTestWidget::~MicTestWidget() = default;
+int MicTestWidget::resizeGetHeight(int) { return 0; }
+void MicTestWidget::paintEvent(QPaintEvent*) {}
+CameraPreviewWidget::CameraPreviewWidget(QWidget *parent, const QCameraDevice&) : RpWidget(parent) {}
+CameraPreviewWidget::~CameraPreviewWidget() = default;
+int CameraPreviewWidget::resizeGetHeight(int) { return 0; }
+void CameraPreviewWidget::paintEvent(QPaintEvent*) {}
+void CameraPreviewWidget::mouseReleaseEvent(QMouseEvent*) {}
+void CameraPreviewWidget::hideEvent(QHideEvent*) {}
+} // namespace Window
+
+namespace Dialogs {
+CategoryEditor::CategoryEditor(QWidget *parent, Fn<std::vector<Window::CategoryInfo>()>, QMargins) : RpWidget(parent) {}
+int CategoryEditor::resizeGetHeight(int) { return 0; }
+void CategoryEditor::paintEvent(QPaintEvent*) {}
+void CategoryEditor::mouseMoveEvent(QMouseEvent*) {}
+void CategoryEditor::mousePressEvent(QMouseEvent*) {}
+void CategoryEditor::mouseReleaseEvent(QMouseEvent*) {}
+void CategoryEditor::leaveEventHook(QEvent*) {}
+} // namespace Dialogs
+
+namespace Ui {
+SeasonalPreview::SeasonalPreview(QWidget *parent) : RpWidget(parent) {}
+void SeasonalPreview::paintEvent(QPaintEvent*) {}
+void SeasonalPreview::resizeEvent(QResizeEvent*) {}
+namespace Whatagram {
+void OpenAppFooterLink(FooterLink) {}
+bool TelegramAnimationProfile() { return false; }
+void PaintInitialsUserpic(QPainter&, int, int, int, const QString&, const QString&) {}
+QString FallbackTitle(const QString &s) { return s; }
+int AppFooterHeight() { return 0; }
+FooterLink AppFooterHitTest(const QRect&, QPoint) { return FooterLink::None; }
+void PaintAppFooter(QPainter&, const QRect&, const QColor&, FooterLink, double) {}
+} // namespace Whatagram
+} // namespace Ui
+
+namespace Window::Background {
+bool HasImage() { return false; }
+PatternMode EffectivePattern() { return PatternMode::None; }
+} // namespace Window::Background
+
+using namespace Window;
+
+class SettingsTests final : public QObject {
+	Q_OBJECT
+
+private Q_SLOTS:
+	void initTestCase();
+	void registryIdsAreUniqueAndNonEmpty();
+	void searchRankingPrefersTitlePrefixOverKeywords();
+	void preferencesPreserveDefaultsAndRoundTrip();
+	void settingsPageKeyboardNavigationAndHighlight();
+	void rendersWidgetsAcrossAllThemesWithoutCrash();
+};
+
+void SettingsTests::initTestCase() {
+	QCoreApplication::setOrganizationName(u"WhatagramTests"_q);
+	QCoreApplication::setApplicationName(u"WhatagramSettingsTests"_q);
+	Theme::SetCurrent(Theme::Kind::Green);
+}
+
+void SettingsTests::registryIdsAreUniqueAndNonEmpty() {
+	const auto &entries = Settings::AllSearchEntries();
+	QVERIFY(entries.size() >= 45);
+	auto ids = QSet<QString>();
+	for (const auto &entry : entries) {
+		QVERIFY(!entry.id.isEmpty());
+		QVERIFY(!entry.title.isEmpty());
+		QVERIFY(!entry.section.isEmpty());
+		QVERIFY2(!ids.contains(entry.id), qPrintable(u"Duplicate id: "_q + entry.id));
+		ids.insert(entry.id);
+	}
+}
+
+void SettingsTests::searchRankingPrefersTitlePrefixOverKeywords() {
+	const auto matches = Settings::SearchSettings(u"night"_q);
+	QVERIFY(!matches.empty());
+	QCOMPARE(matches.front().entry->id, u"appearance.night_mode"_q);
+
+	const auto ghost = Settings::SearchSettings(u"ghost mode"_q);
+	QVERIFY(!ghost.empty());
+	QCOMPARE(ghost.front().entry->id, u"privacy.ghost"_q);
+	QCOMPARE(ghost.front().entry->page, SettingsBox::Page::Privacy);
+	QCOMPARE(ghost.front().entry->targetId, u"privacy.ghost"_q);
+
+	const auto empty = Settings::SearchSettings(u"zzzz_nonexistent_setting_xyz"_q);
+	QVERIFY(empty.empty());
+}
+
+void SettingsTests::preferencesPreserveDefaultsAndRoundTrip() {
+	QSettings s;
+	s.clear();
+	QCOMPARE(DesktopNotifications(), true);
+	QCOMPARE(NotifyPrivateChats(), true);
+	QCOMPARE(GhostMode(), false);
+	QCOMPARE(SendWithEnter(), true);
+	QCOMPARE(AnimationsEnabled(), true);
+	QCOMPARE(AcceptCallsHere(), true);
+	QCOMPARE(DownloadPath().isEmpty(), false);
+
+	SettingsInternal::SetBool(u"privacy/ghost"_q, true);
+	QCOMPARE(GhostMode(), true);
+	SettingsInternal::SetBool(u"privacy/ghost"_q, false);
+	QCOMPARE(GhostMode(), false);
+}
+
+void SettingsTests::settingsPageKeyboardNavigationAndHighlight() {
+	auto page = SettingsPage(nullptr);
+	page.addHeader(u"General"_q);
+	auto toggled = false;
+	page.addToggle(&st::menuIconNightMode, u"Night mode"_q, [&] { return toggled; }, [&](bool on) { toggled = on; });
+	page.setLastEntryId(u"appearance.night_mode"_q);
+	page.addToggle(&st::menuIconPalette, u"Modern look"_q, [] { return false; }, [](bool) {});
+	page.setLastEntryId(u"appearance.modern_look"_q);
+	page.resizeToWidth(420);
+
+	QVERIFY(page.entryRectById(u"appearance.night_mode"_q).has_value());
+	QVERIFY(!page.entryRectById(u"missing.id"_q).has_value());
+
+	QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+	QVERIFY(page.handleKeyPress(&down));
+	QCOMPARE(page.focusedIndex(), 1);
+
+	QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+	QVERIFY(page.handleKeyPress(&enter));
+	QCOMPARE(toggled, true);
+
+	page.highlightId(u"appearance.modern_look"_q);
+	QCOMPARE(page.focusedIndex(), 2);
+}
+
+void SettingsTests::rendersWidgetsAcrossAllThemesWithoutCrash() {
+	const auto themes = std::vector<Theme::Kind>{
+		Theme::Kind::WhatsAppLight,
+		Theme::Kind::WhatsAppDark,
+		Theme::Kind::Green,
+		Theme::Kind::Day,
+		Theme::Kind::OceanDusk,
+		Theme::Kind::Night,
+		Theme::Kind::Christmas,
+		Theme::Kind::NewYear,
+		Theme::Kind::Valentine,
+		Theme::Kind::Halloween,
+	};
+	QElapsedTimer timer;
+	timer.start();
+	for (const auto kind : themes) {
+		Theme::SetCurrent(kind);
+		auto page = SettingsPage(nullptr);
+		page.addHeader(u"Themes"_q);
+		auto *themesWidget = new ThemePreviewWidget(
+			&page,
+			{ Theme::Kind::WhatsAppLight, Theme::Kind::WhatsAppDark, Theme::Kind::Green },
+			[](Theme::Kind) {});
+		page.addWidgets({ themesWidget }, 0, 0);
+		page.addDivider();
+		auto *chart = new StorageChartWidget(&page);
+		chart->setSlices({
+			{ 0, u"Photos"_q, 12 * 1024 * 1024, 24, StorageChartWidget::CategoryColor(0), true },
+			{ 1, u"Videos"_q, 38 * 1024 * 1024, 5, StorageChartWidget::CategoryColor(1), true },
+		}, false);
+		page.addWidgets({ chart }, 0, 0);
+		page.resizeToWidth(440);
+
+		QImage img(page.size(), QImage::Format_ARGB32_Premultiplied);
+		img.fill(Qt::transparent);
+		page.render(&img);
+		QVERIFY(img.width() == 440 && img.height() > 200);
+	}
+	qInfo() << "Rendered SettingsPage + ThemePreviewWidget + StorageChartWidget across 10 themes in" << timer.elapsed() << "ms";
+}
+
+int main(int argc, char **argv) {
+	Core::BaseIntegration baseIntegration(argc, argv);
+	base::Integration::Set(&baseIntegration);
+	Core::Application application(argc, argv);
+	QStandardPaths::setTestModeEnabled(true);
+	Ui::MainQueueProcessor processor;
+	Core::UiIntegration uiIntegration;
+	Ui::Integration::Set(&uiIntegration);
+	style::internal::StartFonts();
+	style::StartManager(style::kScaleDefault);
+	Ui::Animations::Manager animations;
+	SettingsTests tc;
+	const auto result = QTest::qExec(&tc, argc, argv);
+	style::StopManager();
+	return result;
+}
+
+#include "settings_tests.moc"

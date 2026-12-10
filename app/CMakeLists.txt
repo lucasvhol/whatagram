@@ -11,7 +11,9 @@ endif()
 
 get_filename_component(src_loc SourceFiles REALPATH)
 
-generate_styles(Whatagram ${src_loc} "whatagram.style" "${submodules_loc}/lib_ui/ui/colors.palette")
+generate_styles(Whatagram ${src_loc}
+    "whatagram.style;window/shared_media/shared_media.style"
+    "${submodules_loc}/lib_ui/ui/colors.palette")
 
 nice_target_sources(Whatagram ${src_loc}
 PRIVATE
@@ -112,6 +114,18 @@ PRIVATE
     window/account_boxes.h
     window/shared_media_box.cpp
     window/shared_media_box.h
+    window/shared_media/shared_media_grid_zoom.cpp
+    window/shared_media/shared_media_grid_zoom.h
+    window/shared_media/shared_media_item_layout.cpp
+    window/shared_media/shared_media_item_layout.h
+    window/shared_media/shared_media_list_section.cpp
+    window/shared_media/shared_media_list_section.h
+    window/shared_media/shared_media_list_widget.cpp
+    window/shared_media/shared_media_provider.cpp
+    window/shared_media/shared_media_provider.h
+    window/shared_media/shared_media_types.h
+    window/shared_media/shared_media_widget.cpp
+    window/shared_media/shared_media_widget.h
     window/blocked_box.h
     window/join_requests_box.h
     window/status_box.h
@@ -133,9 +147,43 @@ PRIVATE
     window/chat_notifications_box.cpp
     window/chat_notifications_box.h
     window/settings_box.cpp
+    window/settings_box.h
+    settings/settings_page.cpp
+    settings/settings_page.h
+    settings/settings_preferences.cpp
+    settings/settings_preferences.h
+    settings/settings_registry.cpp
+    settings/settings_registry.h
+    settings/settings_search.cpp
+    settings/settings_search.h
+    settings/widgets/camera_preview.cpp
+    settings/widgets/camera_preview.h
+    settings/widgets/device_chooser_box.cpp
+    settings/widgets/device_chooser_box.h
+    settings/widgets/microphone_test.cpp
+    settings/widgets/microphone_test.h
+    settings/widgets/sound_pack_selector.cpp
+    settings/widgets/sound_pack_selector.h
+    settings/widgets/storage_chart.cpp
+    settings/widgets/storage_chart.h
+    settings/widgets/theme_preview.cpp
+    settings/widgets/theme_preview.h
+    settings/sections/settings_about.cpp
+    settings/sections/settings_advanced.cpp
+    settings/sections/settings_appearance.cpp
+    settings/sections/settings_background.cpp
+    settings/sections/settings_chat.cpp
+    settings/sections/settings_devices.cpp
+    settings/sections/settings_main.cpp
+    settings/sections/settings_notifications.cpp
+    settings/sections/settings_performance.cpp
+    settings/sections/settings_privacy.cpp
+    settings/sections/settings_seasonal.cpp
+    settings/sections/settings_sounds.cpp
+    settings/sections/settings_storage.cpp
+    settings/sections/settings_themes.cpp
     window/starred_box.cpp
     window/starred_box.h
-    window/settings_box.h
     window/theme.cpp
     window/theme.h
     window/tray.cpp
@@ -489,4 +537,55 @@ add_test(NAME SeasonalTests COMMAND WhatagramSeasonalTests)
 # The suite runs offscreen (no windows pop up). The plugin is taken from
 # Qt itself, not copied next to the app: that folder is what ships.
 set_tests_properties(SeasonalTests PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>")
+
+add_executable(WhatagramSettingsTests
+    SourceFiles/core/application.cpp
+    SourceFiles/core/application.h
+    SourceFiles/settings/settings_page.cpp
+    SourceFiles/settings/settings_page.h
+    SourceFiles/settings/settings_preferences.cpp
+    SourceFiles/settings/settings_preferences.h
+    SourceFiles/settings/settings_registry.cpp
+    SourceFiles/settings/settings_registry.h
+    SourceFiles/settings/settings_search.cpp
+    SourceFiles/settings/settings_search.h
+    SourceFiles/settings/widgets/storage_chart.cpp
+    SourceFiles/settings/widgets/storage_chart.h
+    SourceFiles/settings/widgets/theme_preview.cpp
+    SourceFiles/settings/widgets/theme_preview.h
+    SourceFiles/window/seasonal.cpp
+    SourceFiles/window/seasonal.h
+    SourceFiles/window/theme.cpp
+    SourceFiles/window/theme.h
+    Tests/settings_tests.cpp
+)
+init_target(WhatagramSettingsTests)
+generate_styles(WhatagramSettingsTests ${src_loc}
+    "whatagram.style"
+    "${submodules_loc}/lib_ui/ui/colors.palette")
+set_target_properties(WhatagramSettingsTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramSettingsTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramSettingsTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramSettingsTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Multimedia
+    Qt6::Test
+    Qt6::Widgets
+)
+qt_add_resources(WhatagramSettingsTests "settings_test_themes"
+    PREFIX "/themes"
+    BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/themes"
+    FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramSettingsTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramSettingsTests> $<TARGET_FILE_DIR:WhatagramSettingsTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME SettingsTests COMMAND WhatagramSettingsTests)
+set_tests_properties(SettingsTests PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>")

@@ -3978,8 +3978,7 @@ void Widget::openMedia(const QString &id) {
 		return;
 	}
 	if (!message->media->cached) {
-		// Download first; messagesChanged opens it when it is cached.
-		_openWhenReady.insert(id);
+		// Download and display in the chat first; a subsequent click opens it.
 		_inner->setProgress(id, 0, message->media->size);
 		_core->downloadMedia(_chat, id);
 		return;
@@ -4035,6 +4034,13 @@ void Widget::toggleVoice(const QString &id) {
 	} else if (const auto message = _inner->find(id)) {
 		playVoice(*message);
 	}
+}
+
+rpl::producer<QString> Widget::playingAudioValue(const QString &chat) const {
+	return rpl::single(rpl::empty_value()) | rpl::then(_player->updates()) | rpl::map([=] {
+		const auto &track = _player->track();
+		return (track && track->chat == chat && _player->playing()) ? track->id : QString();
+	}) | rpl::distinct_until_changed();
 }
 
 void Widget::playAudio(const QString &chat, const QString &id) {

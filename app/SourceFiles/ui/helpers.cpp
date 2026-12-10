@@ -835,6 +835,32 @@ void PaintInitialsUserpic(
 		return;
 	}
 	PainterHighQualityEnabler hq(p);
+	if (id == u"0@s.whatsapp.net"_q) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0x25, 0xD3, 0x66));
+		p.drawEllipse(x, y, size, size);
+		// Official WhatsApp chat-bubble + phone emblem fallback when server returns no picture.
+		const auto cx = x + size * 0.5;
+		const auto cy = y + size * 0.5;
+		const auto r = size * 0.28;
+		auto bubble = QPainterPath();
+		bubble.addEllipse(QPointF(cx, cy - size * 0.02), r, r);
+		auto tail = QPainterPath();
+		tail.moveTo(cx - r * 0.62, cy + r * 0.45);
+		tail.lineTo(cx - r * 0.98, cy + r * 0.96);
+		tail.lineTo(cx - r * 0.16, cy + r * 0.72);
+		tail.closeSubpath();
+		p.setPen(QPen(Qt::white, std::max(1.5, size * 0.065), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.setBrush(Qt::NoBrush);
+		p.drawPath((bubble + tail).simplified());
+		auto phone = QPainterPath();
+		phone.moveTo(cx - r * 0.34, cy - r * 0.30);
+		phone.quadTo(cx - r * 0.44, cy + r * 0.04, cx - r * 0.10, cy + r * 0.30);
+		phone.quadTo(cx + r * 0.18, cy + r * 0.46, cx + r * 0.38, cy + r * 0.24);
+		p.setPen(QPen(Qt::white, std::max(1.5, size * 0.07), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.drawPath(phone);
+		return;
+	}
 	p.setPen(Qt::NoPen);
 	p.setBrush(UserpicBg(ColorIndex(id)));
 	p.drawEllipse(x, y, size, size);

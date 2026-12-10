@@ -184,6 +184,8 @@ mod ffi {
         text: String,
         link_title: String,
         link_url: String,
+        link_description: String,
+        can_export: bool,
         media_kind: i64,
         media_size: u64,
         media_mime: String,
@@ -191,6 +193,10 @@ mod ffi {
         media_duration: u32,
         media_thumbnail: Vec<u8>,
         media_cached: bool,
+        media_gif: bool,
+        media_unavailable: bool,
+        media_thumb_wanted: bool,
+        cached_thumbnail: String,
     }
 
     #[derive(Debug, Clone)]
@@ -271,6 +277,14 @@ mod ffi {
         mine: bool,
         /// The newest reactors (at most 3), for the pill's userpics.
         senders: Vec<String>,
+    }
+
+    struct StorageCategoryDto {
+        category: i32,
+        files: i64,
+        bytes: i64,
+        clearable_files: i64,
+        clearable_bytes: i64,
     }
 
     extern "Rust" {
@@ -397,9 +411,11 @@ mod ffi {
         fn cancel_scheduled(self: &Core, sid: i64);
         /// [files, bytes] in the media cache.
         fn media_usage(self: &Core) -> Vec<i64>;
+        fn media_breakdown(self: &Core) -> Vec<StorageCategoryDto>;
         /// Removes cached media downloaded more than `days` ago (0: all),
         /// keeping kept deletions and favorite stickers; [files, bytes].
         fn clean_media(self: &Core, days: u32) -> Vec<i64>;
+        fn clean_media_categories(self: &Core, days: u32, category_mask: u32) -> Vec<i64>;
         fn send_scheduled_now(self: &Core, sid: i64);
         /// Disappearing messages for a chat: seconds (0 = off).
         fn set_ephemeral(self: &Core, chat: &str, secs: u32);
@@ -517,6 +533,7 @@ mod ffi {
         fn shared_media_items(self: &Core, chat: &str, category: i64, ids: Vec<String>) -> Result<Vec<SharedItemDto>>;
         /// Month buckets with counts & anchor timestamps for quick jump-to-date.
         fn shared_media_months(self: &Core, chat: &str, category: i64) -> Result<Vec<SharedMonthDto>>;
+        fn shared_media_days(self: &Core, chat: &str, category: i64, bounds: Vec<i64>, query: &str) -> Result<Vec<u8>>;
         /// Windowed gallery ids around `center` for `category_mask` bitmask.
         fn chat_media_window(
             self: &Core,
@@ -629,7 +646,7 @@ mod ffi {
         /// The cached media, decrypted in memory (empty if not cached).
         fn media_bytes(self: &Core, chat: &str, id: &str) -> Result<Vec<u8>>;
         /// A stream over the cached media (error if not cached).
-        fn open_media_stream(self: &Core, chat: &str, id: &str) -> Result<Box<MediaStream>>;
+        fn open_media_stream(self: &Core, chat: &str, id: &str, for_export: bool) -> Result<Box<MediaStream>>;
         /// Writes a plaintext copy for the system's default app (cleared on
         /// every start) and returns its path; empty if not cached.
         fn open_media(self: &Core, chat: &str, id: &str) -> Result<String>;
@@ -1116,6 +1133,7 @@ pub struct Core {
     runtime: Option<tokio::runtime::Runtime>,
     account: Option<Account>,
     reader: Mutex<Option<Reader>>,
+    shared_media_reader: Mutex<Option<Reader>>,
     media: Option<Arc<tz_core::media::MediaCache>>,
     open_dir: PathBuf,
 }
@@ -1171,6 +1189,7 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
         runtime: Some(runtime),
         account: None,
         reader: Mutex::new(None),
+        shared_media_reader: Mutex::new(None),
         media: None,
         open_dir: PathBuf::new(),
     })
@@ -1448,6 +1467,7 @@ impl Core {
             self.shared.clone(),
         )?;
         *self.reader.lock().unwrap() = Some(account.reader()?);
+        *self.shared_media_reader.lock().unwrap() = account.reader().ok();
         self.media = Some(account.media());
         // Plaintext copies opened in other apps are not kept between runs.
         self.open_dir = tz_core::media::open_dir(&PathBuf::from(data_dir));
@@ -1571,6 +1591,15 @@ impl Core {
         if let Some(account) = &self.account {
             account.send(command);
         }
+    }
+
+    fn with_shared_media_reader<T>(&self, read: impl FnOnce(&Reader) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let guard = self.shared_media_reader.lock().unwrap();
+        if let Some(reader) = guard.as_ref() {
+            return read(reader);
+        }
+        drop(guard);
+        self.with_reader(read)
     }
 
     fn poll_events(&self, max: usize) -> Vec<Event> {
@@ -1894,7 +1923,7 @@ impl Core {
         query: &str,
     ) -> anyhow::Result<ffi::SharedPageDto> {
         let cursor = has_cursor.then_some(Anchor { ts: cursor_ts, seq: cursor_seq });
-        self.with_reader(|r| {
+        self.with_shared_media_reader(|r| {
             let page = r.shared_media_page(chat, category, cursor, limit, newest_first, Some(query))?;
             Ok(ffi::SharedPageDto {
                 ids: page.items.into_iter().map(|i| i.id).collect(),
@@ -1906,7 +1935,7 @@ impl Core {
     }
 
     fn shared_media_months(&self, chat: &str, category: i64) -> anyhow::Result<Vec<ffi::SharedMonthDto>> {
-        self.with_reader(|r| {
+        self.with_shared_media_reader(|r| {
             Ok(r.shared_media_months(chat, category)?
                 .into_iter()
                 .map(|m| ffi::SharedMonthDto {
@@ -1920,21 +1949,25 @@ impl Core {
         })
     }
 
+    fn shared_media_days(&self, chat: &str, category: i64, bounds: Vec<i64>, query: &str) -> anyhow::Result<Vec<u8>> {
+        self.with_shared_media_reader(|r| r.shared_media_days(chat, category, &bounds, query))
+    }
+
     fn shared_media_items(&self, chat: &str, category: i64, ids: Vec<String>) -> anyhow::Result<Vec<ffi::SharedItemDto>> {
         use tz_core::{content, media, store::shared_category};
 
-        let rows = self.with_reader(|r| r.shared_media_rows(chat, category, &ids))?;
+        let rows = self.with_shared_media_reader(|r| r.shared_media_rows(chat, category, &ids))?;
         Ok(rows.into_iter().map(|row| {
-            let (link_title, link_url) = if category == shared_category::LINKS {
+            let (link_title, link_url, link_description) = if category == shared_category::LINKS {
                 let preview = (row.kind == content::kind::TEXT)
                     .then(|| row.raw.as_deref().and_then(|raw| content::text_extras(raw).0))
                     .flatten();
                 match preview {
-                    Some(p) if !p.url.is_empty() => (p.title, p.url),
-                    _ => (String::new(), content::extract_links(row.text.as_deref()).into_iter().next().unwrap_or_default()),
+                    Some(p) if !p.url.is_empty() => (p.title, p.url, p.description),
+                    _ => (String::new(), content::extract_links(row.text.as_deref()).into_iter().next().unwrap_or_default(), String::new()),
                 }
             } else {
-                (String::new(), String::new())
+                (String::new(), String::new(), String::new())
             };
             let meta = if category == shared_category::LINKS {
                 None
@@ -1946,13 +1979,20 @@ impl Core {
             if row.from_me && row.kind == content::kind::AUDIO && meta.file_name.is_empty() {
                 meta.file_name = row.text.clone().unwrap_or_default();
             }
-            let media_cached = media_kind >= 0 && self.media.as_ref().is_some_and(|cache| cache.contains(&meta.cache_name));
+            let cache = self.media.as_deref();
+            let media_cached = media_kind >= 0 && cache.is_some_and(|c| c.contains(&meta.cache_name));
+            let thumb_cached = !meta.server_thumb.is_empty() && cache.is_some_and(|c| c.contains(&meta.server_thumb));
+            let media_thumb_wanted = !media_cached && !meta.server_thumb.is_empty()
+                && !thumb_cached && row.can_export && !row.media_unavailable;
+            let cached_thumbnail = if thumb_cached { std::mem::take(&mut meta.server_thumb) } else { String::new() };
             ffi::SharedItemDto {
                 id: row.id, ts: row.anchor.ts, seq: row.anchor.seq, kind: row.kind,
                 from_me: row.from_me, sender: row.sender, sender_name: row.sender_name.unwrap_or_default(),
-                text: row.text.unwrap_or_default(), link_title, link_url,
+                text: row.text.unwrap_or_default(), link_title, link_url, link_description,
+                can_export: row.can_export,
                 media_kind, media_size: meta.size, media_mime: meta.mime, media_file_name: files::clean_file_name(&meta.file_name),
                 media_duration: meta.duration_secs, media_thumbnail: meta.thumbnail, media_cached,
+                media_gif: meta.gif, media_unavailable: row.media_unavailable, media_thumb_wanted, cached_thumbnail,
             }
         }).collect())
     }
@@ -2121,6 +2161,25 @@ impl Core {
         vec![files as i64, bytes as i64]
     }
 
+    fn media_breakdown(&self) -> Vec<ffi::StorageCategoryDto> {
+        let Some(account) = &self.account else { return Vec::new() };
+        let Ok(mut keep) = self.with_reader(|r| r.media_to_keep()) else { return Vec::new() };
+        keep.extend(account.active_download_names());
+        let categories = self.with_reader(|r| r.media_cache_categories()).unwrap_or_default();
+        account
+            .media()
+            .breakdown(&categories, &keep)
+            .into_iter()
+            .map(|s| ffi::StorageCategoryDto {
+                category: s.category as i32,
+                files: s.files as i64,
+                bytes: s.bytes as i64,
+                clearable_files: s.clearable_files as i64,
+                clearable_bytes: s.clearable_bytes as i64,
+            })
+            .collect()
+    }
+
     fn clean_media(&self, days: u32) -> Vec<i64> {
         let Some(account) = &self.account else { return vec![0, 0] };
         let Ok(mut keep) = self.with_reader(|r| r.media_to_keep()) else { return vec![0, 0] };
@@ -2130,6 +2189,19 @@ impl Core {
         });
         let (files, bytes) = account.media().sweep(before, &keep);
         log::info!("media cleanup: {files} files");
+        vec![files as i64, bytes as i64]
+    }
+
+    fn clean_media_categories(&self, days: u32, category_mask: u32) -> Vec<i64> {
+        let Some(account) = &self.account else { return vec![0, 0] };
+        let Ok(mut keep) = self.with_reader(|r| r.media_to_keep()) else { return vec![0, 0] };
+        keep.extend(account.active_download_names());
+        let categories = self.with_reader(|r| r.media_cache_categories()).unwrap_or_default();
+        let before = (days > 0).then(|| {
+            std::time::SystemTime::now() - std::time::Duration::from_secs(u64::from(days) * 86_400)
+        });
+        let (files, bytes) = account.media().sweep_categories(before, &keep, &categories, category_mask);
+        log::info!("media category cleanup (mask {category_mask:#x}): {files} files");
         vec![files as i64, bytes as i64]
     }
 
@@ -2486,10 +2558,19 @@ impl Core {
         Ok(cache.get(&meta.cache_name)?.map(|bytes| (meta, bytes)))
     }
 
-    fn open_media_stream(&self, chat: &str, id: &str) -> anyhow::Result<Box<MediaStream>> {
+    fn open_media_stream(&self, chat: &str, id: &str, for_export: bool) -> anyhow::Result<Box<MediaStream>> {
         let cache = self.media.as_deref().ok_or_else(|| anyhow::anyhow!("no account open"))?;
-        let rows = self.with_reader(|r| r.messages_by_id(chat, &[id.to_owned()]))?;
+        let rows = self.with_reader(|r| {
+            if for_export {
+                anyhow::ensure!(r.can_export(chat, id)?, "media cannot be exported");
+            }
+            r.messages_by_id(chat, &[id.to_owned()])
+        })?;
         let message = rows.into_iter().next().ok_or_else(|| anyhow::anyhow!("no media"))?;
+        if for_export {
+            anyhow::ensure!(!message.deleted && message.expires_at.is_none()
+                && message.kind != tz_core::content::kind::VIEW_ONCE, "media cannot be exported");
+        }
         let meta = message.media.ok_or_else(|| anyhow::anyhow!("no media"))?;
         let reader = cache.open(&meta.cache_name)?.ok_or_else(|| anyhow::anyhow!("not downloaded"))?;
         Ok(Box::new(MediaStream { reader, expires_at: message.expires_at }))
@@ -2766,6 +2847,7 @@ impl Core {
             background.account.shutdown();
         }
         *self.reader.lock().unwrap() = None;
+        *self.shared_media_reader.lock().unwrap() = None;
         if let Some(mut account) = self.account.take() {
             account.shutdown();
         }

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QtCore/QIODevice>
+#include <functional>
 #include <memory>
 
 #include <QtCore/QObject>
@@ -227,6 +228,7 @@ enum class SharedCategory {
 	Polls = 7,
 	Media = 8,
 	FilesAndAudio = 9,
+	PhotoVideo = 10,
 };
 
 struct SharedItem {
@@ -239,6 +241,9 @@ struct SharedItem {
 	QString text;
 	QString linkTitle;
 	QString linkUrl;
+	QString linkDescription;
+	bool canExport = false;
+	QString cachedThumbnail;
 	std::optional<Media> media;
 };
 
@@ -631,6 +636,16 @@ public:
 	// one category's message ids, newest first.
 	[[nodiscard]] std::array<int, 4> sharedCounts(const QString &chat) const;
 	[[nodiscard]] std::array<int, 8> sharedCategoryCounts(const QString &chat) const;
+	[[nodiscard]] QList<bool> sharedMediaDays(
+		const QString &chat,
+		SharedCategory category,
+		const std::vector<int64_t> &bounds,
+		const QString &query) const;
+	// Runs read-only gallery work. The worker is drained before the Rust
+	// handle closes. Callbacks must marshal UI access back to the main thread.
+	void runSharedMediaRead(std::function<void()> work);
+	void runSharedMediaStreamRead(std::function<void()> work);
+	[[nodiscard]] QByteArray cachedSharedThumbnail(const QString &name) const;
 	[[nodiscard]] SharedPage sharedMediaPage(
 		const QString &chat,
 		SharedCategory category,
@@ -873,15 +888,27 @@ public:
 	void cancelScheduled(int64_t sid);
 	// The media cache: (files, bytes); a cleanup of what is older than
 	// `days` (0: everything but kept deletions and favorite stickers).
+	struct StorageCategoryUsage {
+		int category = 0;
+		int64_t files = 0;
+		int64_t bytes = 0;
+		int64_t clearableFiles = 0;
+		int64_t clearableBytes = 0;
+	};
 	[[nodiscard]] std::pair<int64_t, int64_t> mediaUsage() const;
+	[[nodiscard]] std::vector<StorageCategoryUsage> mediaBreakdown() const;
 	std::pair<int64_t, int64_t> cleanMedia(int days);
+	std::pair<int64_t, int64_t> cleanMediaCategories(int days, uint32_t categoryMask);
 	void sendScheduledNow(int64_t sid);
 	// A chat whose scheduled messages changed.
 	[[nodiscard]] rpl::producer<QString> scheduledChanges() const;
 	[[nodiscard]] QByteArray mediaBytes(const QString &chat, const QString &id) const;
 	// A seekable device over the cached media, decrypted as it is read (for
 	// playing large videos without loading them); null if not cached.
-	[[nodiscard]] std::unique_ptr<QIODevice> openMediaStream(const QString &chat, const QString &id) const;
+	[[nodiscard]] std::unique_ptr<QIODevice> openMediaStream(
+		const QString &chat,
+		const QString &id,
+		bool forExport = false) const;
 	[[nodiscard]] QString openMedia(const QString &chat, const QString &id) const;
 	void setPinned(const QString &chat, bool pinned);
 	// `until`: unix seconds, -1 = always, 0 = unmute.

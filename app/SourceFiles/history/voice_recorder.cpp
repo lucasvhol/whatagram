@@ -2,6 +2,7 @@
 #include "history/voice_recorder.h"
 
 #include "media/waveform.h"
+#include "settings/settings_preferences.h"
 
 #include <cmath>
 
@@ -284,7 +285,16 @@ VoiceRecorder::~VoiceRecorder() {
 
 bool VoiceRecorder::start(QString *error) {
 	cancel();
-	const auto device = QMediaDevices::defaultAudioInput();
+	const auto savedId = Window::SelectedAudioInputId();
+	auto device = QMediaDevices::defaultAudioInput();
+	if (!savedId.isEmpty()) {
+		for (const auto &mic : QMediaDevices::audioInputs()) {
+			if (mic.id() == savedId) {
+				device = mic;
+				break;
+			}
+		}
+	}
 	if (device.isNull()) {
 		*error = u"No microphone found."_q;
 		return false;

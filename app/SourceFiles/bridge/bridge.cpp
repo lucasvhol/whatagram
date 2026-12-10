@@ -10,6 +10,7 @@
 #include <QtCore/QMutex>
 #include <QtCore/QMutexLocker>
 #include <QtCore/QSettings>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtGui/QTransform>
 
@@ -221,6 +222,8 @@ Link ParseLink(const QString &name) {
 
 struct Core::Private {
 	std::optional<rust::Box<tz::Core>> core;
+	QThreadPool sharedMediaReads;
+	QThreadPool sharedMediaStreams;
 	QTimer muteExpiry;
 	QTimer statusExpiry;
 	QString statusSettingsPath;
@@ -229,6 +232,8 @@ struct Core::Private {
 };
 
 Core::Core() : _private(std::make_unique<Private>()) {
+	_private->sharedMediaReads.setMaxThreadCount(1);
+	_private->sharedMediaStreams.setMaxThreadCount(2);
 	_private->core.emplace(tz::core_start(
 		reinterpret_cast<size_t>(&Core::Wake),
 		reinterpret_cast<size_t>(this)));
@@ -246,9 +251,25 @@ Core::Core() : _private(std::make_unique<Private>()) {
 }
 
 Core::~Core() {
+	_private->sharedMediaReads.waitForDone();
+	_private->sharedMediaStreams.waitForDone();
 	if (_private->core) {
 		(*_private->core)->shutdown();
 	}
+}
+
+void Core::runSharedMediaRead(std::function<void()> work) {
+	_private->sharedMediaReads.start(std::move(work));
+}
+
+void Core::runSharedMediaStreamRead(std::function<void()> work) {
+	_private->sharedMediaStreams.start(std::move(work));
+}
+
+QByteArray Core::cachedSharedThumbnail(const QString &name) const {
+	const auto bytes = name.toUtf8();
+	const auto data = (*_private->core)->cached_file(R(bytes));
+	return QByteArray(reinterpret_cast<const char*>(data.data()), qsizetype(data.size()));
 }
 
 void Core::Wake(void *context) {
@@ -1221,6 +1242,30 @@ SharedPage Core::sharedMediaPage(
 	return out;
 }
 
+QList<bool> Core::sharedMediaDays(
+		const QString &chat,
+		SharedCategory category,
+		const std::vector<int64_t> &bounds,
+		const QString &query) const {
+	auto result = QList<bool>();
+	try {
+		const auto c = chat.toUtf8();
+		const auto q = query.toUtf8();
+		auto range = rust::Vec<int64_t>();
+		range.reserve(bounds.size());
+		for (const auto value : bounds) {
+			range.push_back(value);
+		}
+		for (const auto flag : (*_private->core)->shared_media_days(
+				R(c), int64_t(category), std::move(range), R(q))) {
+			result.push_back(flag != 0);
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "shared_media_days:" << e.what();
+	}
+	return result;
+}
+
 std::vector<SharedMonth> Core::sharedMediaMonths(
 		const QString &chat,
 		SharedCategory category) const {
@@ -1266,6 +1311,9 @@ std::vector<SharedItem> Core::sharedMediaItems(
 				.text = Q(row.text),
 				.linkTitle = Q(row.link_title),
 				.linkUrl = Q(row.link_url),
+				.linkDescription = Q(row.link_description),
+				.canExport = row.can_export,
+				.cachedThumbnail = Q(row.cached_thumbnail),
 				.media = (row.media_kind < 0) ? std::nullopt : std::make_optional(Media{
 					.kind = Kind(row.media_kind),
 					.duration = int(row.media_duration),
@@ -1276,6 +1324,9 @@ std::vector<SharedItem> Core::sharedMediaItems(
 						reinterpret_cast<const char*>(row.media_thumbnail.data()),
 						qsizetype(row.media_thumbnail.size())),
 					.cached = row.media_cached,
+					.gif = row.media_gif,
+					.unavailable = row.media_unavailable,
+					.thumbWanted = row.media_thumb_wanted,
 				}),
 			});
 		}
@@ -1780,11 +1831,14 @@ private:
 
 } // namespace
 
-std::unique_ptr<QIODevice> Core::openMediaStream(const QString &chat, const QString &id) const {
+std::unique_ptr<QIODevice> Core::openMediaStream(
+		const QString &chat,
+		const QString &id,
+		bool forExport) const {
 	try {
 		const auto c = chat.toUtf8();
 		const auto i = id.toUtf8();
-		return std::make_unique<MediaStreamDevice>((*_private->core)->open_media_stream(R(c), R(i)));
+		return std::make_unique<MediaStreamDevice>((*_private->core)->open_media_stream(R(c), R(i), forExport));
 	} catch (const rust::Error &e) {
 		qWarning() << "open_media_stream:" << e.what();
 		return nullptr;
@@ -1854,8 +1908,31 @@ std::pair<int64_t, int64_t> Core::mediaUsage() const {
 	return (v.size() == 2) ? std::make_pair(v[0], v[1]) : std::make_pair(int64_t(0), int64_t(0));
 }
 
+std::vector<Core::StorageCategoryUsage> Core::mediaBreakdown() const {
+	const auto raw = (*_private->core)->media_breakdown();
+	auto result = std::vector<StorageCategoryUsage>();
+	result.reserve(raw.size());
+	for (const auto &entry : raw) {
+		result.push_back({
+			.category = entry.category,
+			.files = entry.files,
+			.bytes = entry.bytes,
+			.clearableFiles = entry.clearable_files,
+			.clearableBytes = entry.clearable_bytes,
+		});
+	}
+	return result;
+}
+
 std::pair<int64_t, int64_t> Core::cleanMedia(int days) {
 	const auto v = (*_private->core)->clean_media(uint32_t(std::max(days, 0)));
+	return (v.size() == 2) ? std::make_pair(v[0], v[1]) : std::make_pair(int64_t(0), int64_t(0));
+}
+
+std::pair<int64_t, int64_t> Core::cleanMediaCategories(int days, uint32_t categoryMask) {
+	const auto v = (*_private->core)->clean_media_categories(
+		uint32_t(std::max(days, 0)),
+		categoryMask);
 	return (v.size() == 2) ? std::make_pair(v[0], v[1]) : std::make_pair(int64_t(0), int64_t(0));
 }
 

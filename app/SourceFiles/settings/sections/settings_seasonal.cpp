@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "window/settings_box.h"
+
+#include "settings/settings_page.h"
+#include "settings/settings_preferences.h"
+#include "styles/palette.h"
+#include "styles/style_basic.h"
+#include "styles/style_whatagram.h"
+#include "styles/style_widgets.h"
+#include "ui/effects/seasonal_effect.h"
+#include "ui/qt_object_factory.h"
+#include "ui/widgets/popup_menu.h"
+#include "window/confirm_box.h"
+#include "window/feedback.h"
+#include "window/group_boxes.h"
+#include "window/seasonal.h"
+
+#include <QtCore/QDate>
+#include <QtCore/QLocale>
+#include <QtCore/QRegularExpression>
+#include <QtGui/QCursor>
+
+namespace Window {
+
+void SettingsBox::buildSeasonalPage(not_null<SettingsPage*> raw) {
+	addSeasonalSection(raw);
+}
+
+void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
+	const auto change = [=](Fn<void(SeasonalPrefs&)> edit, bool relayout) {
+		auto prefs = CurrentSeasonalPrefs();
+		edit(prefs);
+		SetSeasonalPrefs(prefs);
+		NotifySettingsChanged();
+		if (relayout) {
+			rebuild();
+		} else {
+			update();
+		}
+	};
+	const auto mode = [] { return CurrentSeasonalPrefs().mode; };
+	raw->addHeader(u"Activation mode"_q);
+	raw->addRadio(u"Automatic"_q, [=] { return mode() == SeasonalMode::Automatic; }, [=] {
+		change([](SeasonalPrefs &p) { p.mode = SeasonalMode::Automatic; }, true);
+	});
+	raw->addRadio(u"Custom"_q, [=] { return mode() == SeasonalMode::Custom; }, [=] {
+		change([](SeasonalPrefs &p) { p.mode = SeasonalMode::Custom; }, true);
+	});
+	raw->addRadio(u"Disabled"_q, [=] { return mode() == SeasonalMode::Disabled; }, [=] {
+		change([](SeasonalPrefs &p) { p.mode = SeasonalMode::Disabled; }, true);
+	});
+	if (mode() == SeasonalMode::Custom) {
+		raw->addRow(&st::menuIconStar, u"Experience"_q, [] {
+			return SeasonName(CurrentSeasonalPrefs().custom);
+		}, [=] {
+			_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+			const auto current = CurrentSeasonalPrefs().custom;
+			for (const auto season : AllSeasons()) {
+				_menu->addAction(
+					SeasonName(season),
+					[=] { change([=](SeasonalPrefs &p) { p.custom = season; }, false); },
+					(season == current) ? &st::menuIconChecked : nullptr);
+			}
+			_menu->popup(QCursor::pos());
+		});
+	}
+	raw->addDescription(
+		u"Automatic activates Christmas (Dec 1\u201330), New Year (Dec 31\u2013Jan 1), Valentine's Day (Feb 14), Halloween (Oct 31), and your birthday. Your regular theme is restored automatically afterward."_q);
+
+	if (mode() != SeasonalMode::Disabled) {
+		const auto globallyAnimated = EffectiveAnimationsEnabled();
+		raw->addDivider();
+		raw->addHeader(u"Animations and effects"_q);
+		raw->addToggle(&st::menuIconPowerUsage, u"Seasonal animations"_q, [=] {
+			return globallyAnimated && CurrentSeasonalPrefs().animations;
+		}, [=](bool on) {
+			change([=](SeasonalPrefs &p) { p.animations = on; }, false);
+		}, globallyAnimated);
+		raw->addToggle(&st::menuIconSettings, u"Effects on the whole menu"_q, [=] {
+			return globallyAnimated && CurrentSeasonalPrefs().menuSnow;
+		}, [=](bool on) {
+			change([=](SeasonalPrefs &p) { p.menuSnow = on; }, false);
+		}, globallyAnimated);
+		raw->addToggle(&st::menuIconChatBubble, u"Effects over the chat list"_q, [=] {
+			return globallyAnimated && CurrentSeasonalPrefs().chatListEffects;
+		}, [=](bool on) {
+			change([=](SeasonalPrefs &p) { p.chatListEffects = on; }, false);
+		}, globallyAnimated);
+		raw->addToggle(&st::menuIconChatBubble, u"Effects in conversations"_q, [=] {
+			return globallyAnimated && CurrentSeasonalPrefs().chatEffects;
+		}, [=](bool on) {
+			change([=](SeasonalPrefs &p) { p.chatEffects = on; }, false);
+		}, globallyAnimated);
+
+		raw->addDivider();
+		raw->addHeader(u"Icons and decorations"_q);
+		raw->addToggle(&st::menuIconPalette, u"Seasonal themes"_q, [] {
+			return CurrentSeasonalPrefs().seasonalThemes;
+		}, [=](bool on) {
+			change([=](SeasonalPrefs &p) { p.seasonalThemes = on; }, false);
+		});
+		raw->addToggle(&st::menuIconPalette, u"Seasonal app icon"_q, [] {
+			return CurrentSeasonalPrefs().icons;
+		}, [=](bool on) {
+			change([=](SeasonalPrefs &p) { p.icons = on; }, false);
+		});
+		raw->addToggle(&st::menuIconStar, u"Festive menu icons"_q, [] {
+			return CurrentSeasonalPrefs().festiveMenuIcons;
+		}, [=](bool on) {
+			change([=](SeasonalPrefs &p) { p.festiveMenuIcons = on; }, false);
+		});
+		raw->addDescription(
+			u"Picking another theme during a holiday temporarily turns off Seasonal themes. Festive menu icons adapt to your active theme."_q);
+	}
+
+	raw->addDivider();
+	raw->addHeader(u"Birthday"_q);
+	raw->addRow(&st::menuIconCalendar, u"Your birthday"_q, [] {
+		const auto birthday = CurrentSeasonalPrefs().birthday;
+		return birthday.isValid() ? QLocale().toString(birthday, u"d MMMM"_q) : u"Not set"_q;
+	}, [=] {
+		const auto birthday = CurrentSeasonalPrefs().birthday;
+		Ui::CreateChild<InputBox>(
+			this,
+			u"Your birthday"_q,
+			u"Day/month, like 14/03 (empty to remove)"_q,
+			birthday.isValid() ? birthday.toString(u"dd/MM"_q) : QString(),
+			u"Save"_q,
+			[=](QString text) {
+				text = text.trimmed();
+				auto date = QDate();
+				if (!text.isEmpty()) {
+					const auto parts = text.split(QRegularExpression(uR"([/.\-\s]+)"_q), Qt::SkipEmptyParts);
+					if (parts.size() >= 2) {
+						date = QDate(2000, parts[1].toInt(), parts[0].toInt());
+					}
+					if (!date.isValid()) {
+						ShowFeedbackToast(this, u"That isn't a day and month, like 14/03."_q, FeedbackCategory::Action, FeedbackSeverity::Warning);
+						return;
+					}
+				}
+				change([=](SeasonalPrefs &p) { p.birthday = date; }, false);
+			});
+	});
+	raw->setLastEntryId(u"seasonal.birthday"_q);
+
+	raw->addDivider();
+	raw->addHeader(u"Preview"_q);
+	const auto preview = Ui::CreateChild<Ui::SeasonalPreview>(raw.get());
+	raw->addWidgets({ preview });
+	raw->addButton(&st::menuIconGift, u"Preview"_q, [=] {
+		if (!EffectiveAnimationsEnabled()) {
+			ShowFeedbackToast(this, u"Animations are off (Battery and Animations), so seasonal effects don't play."_q);
+			return;
+		}
+		const auto prefs = CurrentSeasonalPrefs();
+		const auto today = ResolveSeason(prefs, QDate::currentDate());
+		preview->play((today != Season::None) ? today : prefs.custom);
+	});
+}
+
+} // namespace Window

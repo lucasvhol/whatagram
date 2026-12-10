@@ -5,6 +5,8 @@
 #pragma once
 
 #include "bridge/bridge.h"
+#include "settings/settings_preferences.h"
+#include "settings/widgets/sound_pack_selector.h"
 #include "window/sound.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
@@ -28,44 +30,6 @@ class RadiobuttonGroup;
 
 namespace Window {
 
-class SoundPackSelector final : public Ui::RpWidget {
-public:
-	SoundPackSelector(
-		QWidget *parent,
-		bool includeCustom = true,
-		Fn<void()> onChanged = {});
-	~SoundPackSelector() override;
-
-	[[nodiscard]] int naturalHeight() const;
-
-protected:
-	int resizeGetHeight(int newWidth) override;
-	void paintEvent(QPaintEvent *e) override;
-	void mouseMoveEvent(QMouseEvent *e) override;
-	void mousePressEvent(QMouseEvent *e) override;
-	void mouseReleaseEvent(QMouseEvent *e) override;
-	void leaveEventHook(QEvent *e) override;
-
-private:
-	struct Item {
-		SoundPack pack;
-		QString title;
-		bool previewable = true;
-	};
-	[[nodiscard]] QRect rowRect(int index) const;
-	[[nodiscard]] QRect previewRect(int index) const;
-	[[nodiscard]] int rowAt(QPoint pos) const;
-	[[nodiscard]] bool overPreviewAt(int index, QPoint pos) const;
-
-	std::vector<Item> _items;
-	Fn<void()> _onChanged;
-	std::optional<SoundPack> _previewing;
-	int _overRow = -1;
-	bool _overPreview = false;
-	int _pressedRow = -1;
-	bool _pressedPreview = false;
-};
-
 struct SettingsCallbacks {
 	std::function<bool()> nativeNotifications;
 	std::function<void(bool)> setNativeNotifications;
@@ -79,143 +43,6 @@ struct SettingsCallbacks {
 	std::function<void()> showLogout;
 };
 
-// Persisted options read elsewhere.
-[[nodiscard]] bool NotificationPreview();
-[[nodiscard]] int NotificationVolume(); // 0..100
-[[nodiscard]] QString DownloadPath();
-[[nodiscard]] bool AskDownloadPath();
-[[nodiscard]] int SavedScale(); // percent; 0 = automatic
-[[nodiscard]] bool SendWithEnter(); // off: Ctrl+Enter sends
-[[nodiscard]] bool SendTypingStatus();
-[[nodiscard]] bool NotificationSound();
-// ZapFast's choices: a sound for messages, one for mentions and replies to
-// us; group messages may stay quiet unless they mention us.
-[[nodiscard]] QString MessageSound();
-[[nodiscard]] QString MentionSound();
-[[nodiscard]] QString AudioSound();
-[[nodiscard]] QString VideoSound();
-[[nodiscard]] bool GroupSounds();
-// Where the "Archived chats" folder shows (tdesktop's choices).
-enum class ArchivePlace {
-	List, // a full row on top of the chat list
-	Collapsed, // a slim row on top
-	MainMenu, // only in the main menu
-	TopButton, // a small button next to the search field
-};
-[[nodiscard]] ArchivePlace ArchiveDisplay();
-// Telegram's layout: every message on the left (else ours on the right).
-[[nodiscard]] bool MessagesOnLeft();
-// Extra space between messages in a chat, in pixels (0: default).
-[[nodiscard]] int MessageSpacing();
-
-// tdesktop's notification options.
-[[nodiscard]] bool DesktopNotifications();
-// Other linked accounts stay connected and notify (Telegram's option).
-[[nodiscard]] bool NotifyAllAccounts();
-[[nodiscard]] bool NotifyPrivateChats();
-[[nodiscard]] bool NotifyGroups();
-[[nodiscard]] bool NotifyShowName();
-[[nodiscard]] bool FlashTaskbar();
-[[nodiscard]] bool AcceptCallsHere();
-// Popups: 0 bottom right, 1 bottom left, 2 top right, 3 top left.
-[[nodiscard]] int NotifyCorner();
-[[nodiscard]] int NotifyMaxShown(); // 1..5
-// The unread counter (tray and title).
-[[nodiscard]] bool BadgeIncludesMuted();
-[[nodiscard]] bool BadgeCountsMessages(); // else chats
-[[nodiscard]] bool TitleCounter();
-[[nodiscard]] bool TaskbarCounter();
-// Advanced.
-[[nodiscard]] bool StartMinimized();
-[[nodiscard]] bool CloseToTray();
-[[nodiscard]] bool AnimationsEnabled();
-[[nodiscard]] bool EffectiveAnimationsEnabled();
-[[nodiscard]] bool StickerAnimationsEnabled();
-[[nodiscard]] bool GifAnimationsEnabled();
-[[nodiscard]] bool ChatEffectsAnimationsEnabled();
-[[nodiscard]] bool ReduceAnimationsOnBattery();
-[[nodiscard]] QByteArray SelectedAudioOutputId();
-[[nodiscard]] QByteArray SelectedAudioInputId();
-[[nodiscard]] QByteArray SelectedCameraId();
-// Double-click on a message: 0 nothing, 1 reply, 2 react with a heart.
-[[nodiscard]] int DoubleClickAction();
-// zapfastX's ghost mode: never tell WhatsApp we are online.
-[[nodiscard]] bool SendStatusViewReceipts();
-[[nodiscard]] bool GhostMode();
-// zapfastX: messages others delete for everyone. 0 gone (WhatsApp's way),
-// 1 kept and marked deleted, 2 kept but covered until pointed at.
-[[nodiscard]] int KeepDeleted();
-// zapfastX's screen privacy: chats and messages covered until pointed at.
-enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
-[[nodiscard]] bool ScreenPrivacy();
-[[nodiscard]] bool ScreenPrivacyHides(PrivacyPart part);
-[[nodiscard]] bool FormatAsYouType();
-// Messages start with a capital letter as the first one is typed.
-[[nodiscard]] bool CapitalizeFirstLetter();
-[[nodiscard]] bool SyncGroupReadsWithoutReceipts();
-// zapfastX: remove media downloaded more than three months ago.
-[[nodiscard]] bool CleanOldMedia();
-// zapfastX: reading a group sends it no read receipts.
-[[nodiscard]] bool PrivateGroupReads();
-// zapfastX's Modern look: flat rounder bubbles, the chat in a card.
-[[nodiscard]] bool ModernLook();
-[[nodiscard]] bool NativeWindowFrame();
-// Chat list & categories (All chats is permanent fallback when bar is shown).
-[[nodiscard]] bool CategoryBarShown();
-// Calls: suppress the echo of the other side coming back through the mic.
-[[nodiscard]] bool CallEchoSuppression();
-// Animation style: Telegram Desktop's behavior instead of Whatagram's own
-// transitions (read at startup; a change applies after a restart).
-[[nodiscard]] bool TelegramAnimationStyle();
-// Telegram style: the top of a settings/info layer in a window this tall.
-[[nodiscard]] int TelegramLayerTop(int windowHeight);
-// The Settings layer's width, which pages that slide in from Settings
-// (My Account) share so the card doesn't jump at the end of the slide.
-[[nodiscard]] int SettingsLayerWidth();
-// Chat list categories, by key: "unread", "personal", "groups",
-// "communities", "favorites", "channels", "status", and "label:<id>" for
-// each of the phone's custom lists. All chats is always first.
-// The order of every category, with the phone's lists (ids) placed in it.
-[[nodiscard]] QStringList CategoryOrder(const QStringList &labels);
-void SetCategoryOrder(const QStringList &order);
-[[nodiscard]] bool CategoryShown(const QString &key);
-void SetCategoryShown(const QString &key, bool shown);
-struct CategoryInfo {
-	QString key;
-	QString title;
-	bool shown = true; // chosen to show
-	bool available = true; // has anything to show (Favorites needs some)
-};
-// Every category after All chats in the chosen order, given the phone's
-// custom lists as (id, name).
-[[nodiscard]] std::vector<CategoryInfo> Categories(
-	const std::vector<std::pair<QString, QString>> &labels,
-	bool favorites);
-[[nodiscard]] bool StatusTabShown();
-// Status turned off as a whole: no tab, menu item or rings.
-[[nodiscard]] bool StatusEnabled();
-// The rings on photos of contacts with an unseen Status.
-[[nodiscard]] bool StatusRingsShown();
-[[nodiscard]] bool AutoSidebarResize();
-// Stickers with sound show their speaker and can play (on by default).
-[[nodiscard]] bool StickerSounds();
-// Whether a main menu entry is shown (each can be turned off).
-[[nodiscard]] bool MainMenuItemShown(const QString &key);
-void SetMainMenuItemShown(const QString &key, bool shown);
-// The tray's "Disable notifications" (tdesktop's): no popups, no sound.
-[[nodiscard]] bool NotificationsPaused();
-[[nodiscard]] int64_t NotificationsPausedUntil(); // 0 = indefinite or not paused
-void SetNotificationsPaused(bool paused);
-void SetNotificationsPausedUntil(int64_t untilSecs);
-void SetScreenPrivacy(bool on);
-// The chat list's width as the user dragged it (0: automatic).
-[[nodiscard]] int SavedDialogsWidth();
-void SaveDialogsWidth(int width);
-void SetArchiveDisplay(ArchivePlace place);
-// Fires when one of the above changes.
-[[nodiscard]] rpl::producer<> SettingsChanges();
-void NotifySettingsChanged();
-
 // tdesktop's on/off switch, drawn in `track` (`on` 0..1, animated).
 void PaintToggle(QPainter &p, QRectF track, double on);
 
@@ -223,6 +50,28 @@ class SettingsPage;
 
 class SettingsBox final : public Ui::RpWidget {
 public:
+	enum class Page {
+		Main,
+		Notifications,
+		Chats,
+		Data,
+		Advanced,
+		Privacy,
+		PrivacyChoice, // one setting's options (_privacyCategory)
+		SoundChoice, // _soundTarget selects which notification sound is edited
+		SpeakersAndCamera,
+		BatteryAndAnimations,
+		MainMenu, // which items the main menu shows
+		Categories, // the chat list's category tabs: which, in what order
+		Appearance,
+		Themes,
+		Background,
+		Seasonal,
+		Sounds,
+		StorageUsage,
+		About,
+	};
+
 	SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, SettingsCallbacks callbacks);
 
 	// Screenshots: 0 main, 1 notifications, 2 chats, 3 data, 4 appearance.
@@ -234,6 +83,9 @@ public:
 	// Screenshots: a real click at this height of the page.
 	void debugClick(int y);
 	void openPrivacy();
+	void openProfile();
+	void openShortcuts();
+	void navigateToSetting(Page page, const QString &targetId = QString());
 	[[nodiscard]] bool navigationBusy() const { return _sliding; }
 	[[nodiscard]] QRect panelRect() const;
 	[[nodiscard]] static QPixmap CapturePage(QWidget *page, QRect panel);
@@ -248,20 +100,6 @@ protected:
 	bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
-	enum class Page {
-		Main,
-		Notifications,
-		Chats,
-		Data,
-		Advanced,
-		Privacy,
-		PrivacyChoice, // one setting's options (_privacyCategory)
-		SoundChoice, // _soundTarget selects which notification sound is edited
-		SpeakersAndCamera,
-		BatteryAndAnimations,
-		MainMenu, // which items the main menu shows
-		Categories, // the chat list's category tabs: which, in what order
-	};
 	enum class SoundTarget {
 		IncomingMessage,
 		IncomingCall,
@@ -287,7 +125,27 @@ private:
 	[[nodiscard]] int panelHeight() const;
 	[[nodiscard]] static QString PageTitle(Page page);
 	void showPage(Page page, bool forward);
+	void revealAndHighlightTarget(const QString &targetId);
 	[[nodiscard]] object_ptr<SettingsPage> buildPage(Page page);
+	void buildMainPage(not_null<SettingsPage*> page);
+	void buildAppearancePage(not_null<SettingsPage*> page);
+	void buildThemesPage(not_null<SettingsPage*> page);
+	void buildBackgroundPage(not_null<SettingsPage*> page);
+	void buildSeasonalPage(not_null<SettingsPage*> page);
+	void buildNotificationsPage(not_null<SettingsPage*> page);
+	void buildSoundsPage(not_null<SettingsPage*> page);
+	void buildSoundChoicePage(not_null<SettingsPage*> page);
+	void buildChatsPage(not_null<SettingsPage*> page);
+	void buildDataPage(not_null<SettingsPage*> page);
+	void buildStorageUsagePage(not_null<SettingsPage*> page);
+	void buildAdvancedPage(not_null<SettingsPage*> page);
+	void buildPrivacyPage(not_null<SettingsPage*> page);
+	void buildPrivacyChoicePage(not_null<SettingsPage*> page);
+	void buildDevicesPage(not_null<SettingsPage*> page);
+	void buildPerformancePage(not_null<SettingsPage*> page);
+	void buildMainMenuPage(not_null<SettingsPage*> page);
+	void buildCategoriesPage(not_null<SettingsPage*> page);
+	void buildAboutPage(not_null<SettingsPage*> page);
 	void layout();
 	void setSearchExpanded(bool expanded);
 	void restart();
@@ -297,6 +155,7 @@ private:
 	const not_null<Bridge::Core*> _core;
 	SettingsCallbacks _callbacks;
 	Page _page = Page::Main;
+	std::vector<Page> _history;
 	object_ptr<Ui::ElasticScroll> _scroll;
 	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::IconButton> _searchClear;
@@ -322,6 +181,7 @@ private:
 	Bridge::Profile _profile;
 
 	bool _sliding = false;
+	QString _pendingTargetId;
 	// Telegram style: tdesktop's SlideWrap when a page changes in place.
 	void startReveal(QPixmap fromContent, int fromHeight);
 	Ui::Animations::Simple _reveal;

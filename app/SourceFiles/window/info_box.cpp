@@ -212,7 +212,7 @@ public:
 		} else if (name.startsWith(u"shared"_q)) {
 			const auto index = name.mid(6).toInt();
 			activate(std::array{
-				Action::SharedPhotos,
+				Action::SharedMedia,
 				Action::SharedVideos,
 				Action::SharedGifs,
 				Action::SharedFiles,
@@ -324,7 +324,7 @@ private:
 		JoinRequests,
 		Leave,
 		Block,
-		SharedPhotos,
+		SharedMedia,
 		SharedVideos,
 		SharedGifs,
 		SharedFiles,
@@ -510,8 +510,7 @@ private:
 		// Shared media (tdesktop: under the info, one row per kind).
 		auto shared = std::vector<Action>();
 		for (const auto &[action, count] : {
-			std::pair{ Action::SharedPhotos, _shared[0] },
-			std::pair{ Action::SharedVideos, _shared[1] },
+			std::pair{ Action::SharedMedia, _shared[0] + _shared[1] },
 			std::pair{ Action::SharedGifs, _shared[2] },
 			std::pair{ Action::SharedFiles, _shared[3] },
 			std::pair{ Action::SharedLinks, _shared[4] },
@@ -670,7 +669,7 @@ private:
 			case Action::JoinRequests: return st::menuIconInvite;
 			case Action::Leave: return st::menuIconLeaveAttention;
 			case Action::Block: return _blocked ? st::menuIconUnblock : st::menuIconBlockAttention;
-			case Action::SharedPhotos: return st::infoIconMediaPhoto;
+			case Action::SharedMedia: return st::infoIconMediaPhoto;
 			case Action::SharedVideos: return st::menuIconVideoCall;
 			case Action::SharedGifs: return st::menuIconPhoto;
 			case Action::SharedFiles: return st::infoIconMediaFile;
@@ -696,7 +695,11 @@ private:
 			case Action::JoinRequests: return u"Pending requests"_q;
 			case Action::Leave: return u"Exit group"_q;
 			case Action::Block: return _blocked ? u"Unblock user"_q : u"Block user"_q;
-			case Action::SharedPhotos: return Plural(_shared[0], u"photo"_q, u"photos"_q);
+			case Action::SharedMedia: return !_shared[1]
+				? Plural(_shared[0], u"photo"_q, u"photos"_q)
+				: !_shared[0]
+				? Plural(_shared[1], u"video"_q, u"videos"_q)
+				: u"%1 photos and videos"_q.arg(_shared[0] + _shared[1]);
 			case Action::SharedVideos: return Plural(_shared[1], u"video"_q, u"videos"_q);
 			case Action::SharedGifs: return Plural(_shared[2], u"GIF"_q, u"GIFs"_q);
 			case Action::SharedFiles: return Plural(_shared[3], u"file"_q, u"files"_q);
@@ -941,7 +944,7 @@ private:
 					[=] { _core->setBlocked(_chat, true); });
 			}
 			break;
-		case Action::SharedPhotos:
+		case Action::SharedMedia:
 		case Action::SharedVideos:
 		case Action::SharedGifs:
 		case Action::SharedFiles:
@@ -950,8 +953,8 @@ private:
 		case Action::SharedVoice:
 		case Action::SharedPolls:
 		case Action::CommonGroups: {
-			const auto kind = (action == Action::SharedPhotos)
-				? SharedKind::Photos
+			const auto kind = (action == Action::SharedMedia)
+				? SharedKind::Media
 				: (action == Action::SharedVideos)
 				? SharedKind::Videos
 				: (action == Action::SharedGifs)

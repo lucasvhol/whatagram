@@ -119,14 +119,19 @@ impl IqSpec for BusinessVerificationSpec {
 
 async fn lookup_business_levels(client: &Client, jids: Vec<Jid>) -> Option<HashMap<Jid, bool>> {
     let jids: Vec<_> = jids.into_iter().filter(|jid| !jid.is_psa()).collect();
+    if jids.is_empty() {
+        return Some(HashMap::new());
+    }
     let mut result = HashMap::new();
+    let mut any_ok = false;
     for chunk in jids.chunks(50) {
         let sid = client.generate_message_id().into_string();
-        let levels = client.execute(BusinessVerificationSpec(UserInfoSpec::new(chunk.to_vec(), sid)))
-            .await.ok()?;
-        result.extend(levels);
+        if let Ok(levels) = client.execute(BusinessVerificationSpec(UserInfoSpec::new(chunk.to_vec(), sid))).await {
+            any_ok = true;
+            result.extend(levels);
+        }
     }
-    Some(result)
+    any_ok.then_some(result)
 }
 
 fn business_info<'a>(map: &'a HashMap<Jid, UserInfo>, jid: &Jid) -> Option<&'a UserInfo> {
@@ -1201,6 +1206,7 @@ struct Worker {
     picture_pending: HashSet<String>,
     pictures_in_flight: usize,
     profile_photo_revision: u64,
+    newsletter_picture_urls: HashMap<String, String>,
 }
 
 type GroupSnapshot = (String, Option<String>, String, Vec<(Jid, i64)>, i64);
@@ -2615,6 +2621,7 @@ impl Worker {
             picture_pending: HashSet::new(),
             pictures_in_flight: 0,
             profile_photo_revision: 0,
+            newsletter_picture_urls: HashMap::new(),
         }
     }
 
@@ -4630,7 +4637,14 @@ impl Worker {
                     let level_found = levels.as_ref().is_some_and(|levels| {
                         std::iter::once(jid).chain(alternate).any(|a| levels.contains_key(&a.to_non_ad()))
                     });
-                    match business_check_outcome(verified, level_found, info.is_some() && levels.is_some(), has_name) {
+                    let had_business_error = info.is_some_and(|i| i.business_error.is_some())
+                        || other.is_some_and(|o| o.business_error.is_some());
+                    match business_check_outcome(
+                        verified,
+                        level_found,
+                        info.is_some() && levels.is_some() && !had_business_error,
+                        has_name,
+                    ) {
                         BusinessCheck::Done => checked.push(jid.to_non_ad_string()),
                         BusinessCheck::Retry => retry.push(jid.to_non_ad_string()),
                         BusinessCheck::Unanswered => {}
@@ -5177,6 +5191,7 @@ impl Worker {
                     let dlpart = cache.download_temp_path(&name)?;
                     let mut guard = TempDownloadGuard { path: dlpart.clone(), keep: false };
                     let mut attempt = 0usize;
+                    let mut reuploaded = false;
                     loop {
                         anyhow::ensure!(available(), "message media expired");
                         let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
@@ -5186,13 +5201,13 @@ impl Worker {
                                 w.finish()?;
                                 break;
                             }
-                            Err(whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_)) => {
+                            Err(whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_)) if !reuploaded => {
                                 anyhow::ensure!(available(), "message media expired");
                                 let media_key: [u8; 32] = media::downloadable(&message)
                                     .and_then(|d| d.media_key())
                                     .and_then(|k| k.try_into().ok())
                                     .ok_or_else(|| anyhow!("no media key"))?;
-                                let target = MessageRef::new(&jid, message_id, sender.as_ref(), item.from_me)
+                                let target = MessageRef::new(&jid, message_id.clone(), sender.as_ref(), item.from_me)
                                     .map_err(|e| anyhow!("{e:?}"))?;
                                 let request = whatsapp_rust::features::MediaReuploadRequest {
                                     target,
@@ -5215,14 +5230,9 @@ impl Worker {
                                         raw: message.encode_to_vec(),
                                     });
                                 }
-                                let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
-                                let writer = StreamingProgressWriter::new(&dlpart, tx.clone(), name.clone(), total)?;
-                                let w = client
-                                    .download_to_writer(source, writer, limits)
-                                    .await
-                                    .map_err(|e| anyhow!("after re-upload: {e:?}"))?;
-                                w.finish()?;
-                                break;
+                                reuploaded = true;
+                                attempt = 0;
+                                continue;
                             }
                             Err(e) if is_transient_download_error(&e) && attempt < MAX_DOWNLOAD_RETRIES => {
                                 let delay = Duration::from_millis(DOWNLOAD_RETRY_BACKOFF_MS[attempt]);
@@ -5449,6 +5459,7 @@ impl Worker {
     fn project_channels(&mut self, channels: Vec<whatsapp_rust::features::NewsletterMetadata>) -> Result<()> {
         use whatsapp_rust::features::NewsletterState;
         let mut fetch = Vec::new();
+        let mut fetch_pictures = Vec::new();
         self.store.batch(|b| {
             for c in &channels {
                 let chat = c.jid.to_string();
@@ -5459,6 +5470,9 @@ impl Worker {
                 // CH-02: our role, followers and description, for the menu and info.
                 let facts = ChannelFacts::from_metadata(c);
                 b.set_meta(&channel_meta_key(&chat), &format!("{}\t{}\t{}", facts.role, facts.followers, facts.description))?;
+                if let Some(url) = c.preview_url.as_ref().or(c.picture_url.as_ref()).filter(|u| !u.is_empty()) {
+                    fetch_pictures.push((chat.clone(), url.clone()));
+                }
                 if matches!(c.state, NewsletterState::Active) {
                     fetch.push(chat);
                 }
@@ -5466,6 +5480,16 @@ impl Worker {
             Ok(())
         })?;
         self.emit(Event::ChatsChanged);
+        for (chat, url) in fetch_pictures {
+            let needs_fetch = self.store.picture(&chat).ok().flatten()
+                .map(|(id, name, _)| name.is_empty() || id != url)
+                .unwrap_or(true);
+            self.newsletter_picture_urls.insert(chat.clone(), url);
+            if needs_fetch && self.picture_pending.insert(chat.clone()) {
+                self.picture_queue.push_back(chat);
+            }
+        }
+        self.pump_pictures();
         for chat in fetch {
             self.channel_refreshed.insert(chat.clone(), Instant::now());
             self.fetch_channel_page(chat, None);
@@ -8077,9 +8101,15 @@ impl Worker {
             }
             Command::Report { chat, message } => self.report(chat, message)?,
             Command::FetchPicture { jid } => {
+                let is_community_group = jid.ends_with("@g.us")
+                    && (self.store.is_community(&jid).unwrap_or(false)
+                        || self.store.community_of(&jid).ok().flatten().is_some());
                 let fresh = matches!(
                     self.store.picture(&jid)?,
-                    Some((_, _, checked)) if now_secs() - checked < PICTURE_TTL_SECS
+                    Some((_, name, checked)) if {
+                        let ttl = if name.is_empty() && is_community_group { 60 } else { PICTURE_TTL_SECS };
+                        now_secs() - checked < ttl
+                    }
                 );
                 if !fresh && self.picture_pending.insert(jid.clone()) {
                     self.picture_queue.push_back(jid);
@@ -9054,6 +9084,23 @@ impl Worker {
                 self.picture_pending.remove(&jid_text);
                 continue;
             };
+            if jid.user == "0" && jid.server == Server::Pn {
+                self.picture_pending.remove(&jid_text);
+                continue;
+            }
+            let newsletter_url = (jid.server == Server::Newsletter)
+                .then(|| self.newsletter_picture_urls.get(&jid_text).cloned())
+                .flatten();
+            if jid.server == Server::Newsletter && newsletter_url.is_none() {
+                self.picture_pending.remove(&jid_text);
+                continue;
+            }
+            let is_community = jid.server == Server::Group
+                && self.store.is_community(&jid_text).unwrap_or(false);
+            let community_parent = (jid.server == Server::Group && !is_community)
+                .then(|| self.store.community_of(&jid_text).ok().flatten())
+                .flatten()
+                .and_then(|(parent, _)| parent.parse::<Jid>().ok());
             let known = self.store.picture(&jid_text).ok().flatten();
             let known_id = known.as_ref().map(|(id, _, _)| id.clone()).filter(|id| !id.is_empty());
             let known_name = known.map(|(_, name, _)| name).unwrap_or_default();
@@ -9065,18 +9112,13 @@ impl Worker {
             self.runtime.spawn(async move {
                 use whatsapp_rust::{ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
                 use whatsapp_rust::ProfilePictureLookup as L;
-                let target = if jid.server == Server::Group {
-                    ProfilePictureTarget::Group(&jid)
-                } else {
-                    ProfilePictureTarget::Contact(&jid)
-                };
-                let request = ProfilePictureRequest::new(target, ProfilePictureType::Preview)
-                    .existing_id(known_id.as_deref());
-                let (pic_id, cache_name) = match client.pictures().lookup(request).await {
-                    Ok(L::Found(picture)) => {
+                let (pic_id, cache_name) = if let Some(url) = newsletter_url {
+                    if known_id.as_deref() == Some(url.as_str()) && !known_name.is_empty() {
+                        (url, known_name)
+                    } else {
                         let bytes = client
                             .http_client()
-                            .execute(whatsapp_rust::wacore::net::HttpRequest::get(picture.url.clone()))
+                            .execute(whatsapp_rust::wacore::net::HttpRequest::get(url.clone()))
                             .await
                             .ok()
                             .filter(|r| r.status_code == 200 && !r.body.is_empty())
@@ -9085,18 +9127,66 @@ impl Worker {
                             Some(bytes) => {
                                 let (_, name) = media::content_name(&bytes);
                                 match cache.put(&name, &bytes) {
-                                    Ok(()) => (picture.id, name),
+                                    Ok(()) => (url, name),
                                     Err(_) => (String::new(), String::new()),
                                 }
                             }
-                            None => (String::new(), known_name.clone()),
+                            None => (known_id.unwrap_or_default(), known_name),
                         }
                     }
-                    Ok(L::Unchanged) => (known_id.clone().unwrap_or_default(), known_name.clone()),
-                    Ok(_) => (String::new(), String::new()), // none, or hidden by privacy
-                    Err(e) => {
-                        log::debug!("picture lookup failed: {e:?}");
-                        (known_id.clone().unwrap_or_default(), known_name.clone())
+                } else {
+                    let target = if is_community {
+                        ProfilePictureTarget::Community(&jid)
+                    } else if jid.server == Server::Group {
+                        ProfilePictureTarget::Group(&jid)
+                    } else {
+                        ProfilePictureTarget::Contact(&jid)
+                    };
+                    let request = ProfilePictureRequest::new(target, ProfilePictureType::Preview)
+                        .existing_id(known_id.as_deref())
+                        .common_gid(community_parent.as_ref());
+                    let lookup = match client.pictures().lookup(request).await {
+                        Ok(L::Found(p)) => Ok(L::Found(p)),
+                        Ok(L::Unchanged) => Ok(L::Unchanged),
+                        other if is_community => {
+                            // Some community parents respond on the group route if w:g2 returns empty.
+                            let fallback = ProfilePictureRequest::new(
+                                ProfilePictureTarget::Group(&jid),
+                                ProfilePictureType::Preview,
+                            ).existing_id(known_id.as_deref());
+                            match client.pictures().lookup(fallback).await {
+                                Ok(r) => Ok(r),
+                                Err(_) => other,
+                            }
+                        }
+                        other => other,
+                    };
+                    match lookup {
+                        Ok(L::Found(picture)) => {
+                            let bytes = client
+                                .http_client()
+                                .execute(whatsapp_rust::wacore::net::HttpRequest::get(picture.url.clone()))
+                                .await
+                                .ok()
+                                .filter(|r| r.status_code == 200 && !r.body.is_empty())
+                                .map(|r| r.body);
+                            match bytes {
+                                Some(bytes) => {
+                                    let (_, name) = media::content_name(&bytes);
+                                    match cache.put(&name, &bytes) {
+                                        Ok(()) => (picture.id, name),
+                                        Err(_) => (String::new(), String::new()),
+                                    }
+                                }
+                                None => (String::new(), known_name.clone()),
+                            }
+                        }
+                        Ok(L::Unchanged) => (known_id.clone().unwrap_or_default(), known_name.clone()),
+                        Ok(_) => (String::new(), String::new()), // none, or hidden by privacy
+                        Err(e) => {
+                            log::debug!("picture lookup failed: {e:?}");
+                            (known_id.clone().unwrap_or_default(), known_name.clone())
+                        }
                     }
                 };
                 let _ = tx.send(Input::PictureFetched { jid: jid_text, pic_id, cache_name, profile_revision });

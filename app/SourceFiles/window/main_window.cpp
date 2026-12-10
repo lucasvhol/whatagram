@@ -637,15 +637,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		openMediaView(_history->chat(), message);
 	}, lifetime());
 	_history->forwardManyRequests() | rpl::on_next([=](std::pair<QString, QStringList> what) {
-		const auto box = Ui::CreateChild<ForwardBox>(this, _core);
-		box->chosen() | rpl::on_next([=](QString target) {
-			if (what.second.size() > 1) {
-				_core->forwardAlbum(what.first, what.second, { target });
-			} else if (!what.second.isEmpty()) {
-				_core->forward(what.first, what.second.front(), { target });
-			}
-			openChat(target);
-		}, box->lifetime());
+		forwardMessages(what.first, what.second);
 	}, lifetime());
 	_history->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> what) {
 		forwardMessage(what.first, what.second);
@@ -2585,9 +2577,20 @@ void MainWindow::debugNewChat(const QString &query) {
 }
 
 void MainWindow::forwardMessage(const QString &chat, const QString &id) {
+	forwardMessages(chat, { id });
+}
+
+void MainWindow::forwardMessages(const QString &chat, const QStringList &ids) {
+	if (ids.isEmpty()) {
+		return;
+	}
 	const auto box = Ui::CreateChild<ForwardBox>(this, _core);
 	box->chosen() | rpl::on_next([=](QString target) {
-		_core->forward(chat, id, { target });
+		if (ids.size() == 1) {
+			_core->forward(chat, ids.front(), { target });
+		} else {
+			_core->forwardAlbum(chat, ids, { target });
+		}
 		openChat(target);
 	}, box->lifetime());
 }
@@ -2709,6 +2712,12 @@ void MainWindow::openSharedMedia(const QString &chat, SharedKind kind, InfoBox *
 	}, box->lifetime());
 	box->playAudioRequests() | rpl::on_next([=](QString id) {
 		_history->playAudio(chat, id);
+	}, box->lifetime());
+	_history->playingAudioValue(chat) | rpl::on_next([=](const QString &id) {
+		box->setPlayingAudio(id);
+	}, box->lifetime());
+	box->forwardRequests() | rpl::on_next([=](const QStringList &ids) {
+		forwardMessages(chat, ids);
 	}, box->lifetime());
 	box->showRequests() | rpl::on_next([=](QString id) {
 		closeProfile();

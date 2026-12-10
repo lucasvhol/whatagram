@@ -59,6 +59,11 @@ CommunitiesList::CommunitiesList(QWidget *parent, not_null<Bridge::Core*> core)
 			refresh();
 		}
 	}, lifetime());
+	_core->pictureChanged() | rpl::on_next([=] {
+		if (isVisible()) {
+			update();
+		}
+	}, lifetime());
 	shownValue() | rpl::filter([](bool shown) { return shown; }) | rpl::on_next([=] {
 		refresh();
 	}, lifetime());

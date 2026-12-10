@@ -308,6 +308,30 @@ print(bernoulli(n))```"),
             let mut photo = wa::Message::default();
             photo.image_message = image.into();
             let photo_raw = photo.encode_to_vec();
+            if let Some(count) = std::env::var("WHATAGRAM_DEMO_GALLERY_ITEMS")
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok())
+            {
+                // Omit the embedded preview so the visible pixels require a
+                // decode from the same encrypted cache as normal media.
+                let mut cached_photo = photo.clone();
+                if let Some(image) = cached_photo.image_message.as_option_mut() {
+                    image.jpeg_thumbnail = None;
+                }
+                let raw = cached_photo.encode_to_vec();
+                for n in 0..count {
+                    let id = format!("GALLERY{n:06}");
+                    b.upsert_message(&NewMessage {
+                        chat: grace,
+                        id: &id,
+                        sender: grace,
+                        ts: now - 1 - (n / 4) * 86_400,
+                        kind: kind::IMAGE,
+                        raw: Some(&raw),
+                        ..Default::default()
+                    })?;
+                }
+            }
             // A wide panorama with fine stripes: shows whether the cropped
             // preview is decoded sharp or blown up from a smaller copy.
             let pano_raw = {
