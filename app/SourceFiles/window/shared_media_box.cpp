@@ -6,6 +6,7 @@
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/style/style_core_scale.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/pill_tabs.h"
@@ -17,6 +18,7 @@
 
 #include <crl/crl.h>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
 #include <QtCore/QLocale>
@@ -32,27 +34,14 @@ namespace Window {
 namespace {
 
 constexpr auto kPage = 80;
-constexpr auto kGridSkip = 2;
-constexpr auto kViewport = 480;
 constexpr auto kRetainedPreviews = 48;
-constexpr auto kDateHeaderHeight = 30;
 constexpr auto kSearchBarHeight = 40;
 constexpr auto kTabsSkip = 8;
+constexpr auto kGridStepMin = -2;
+constexpr auto kGridStepMax = 3;
 
-QString DateSectionLabel(const QDate &date) {
-	if (!date.isValid()) {
-		return u"Unknown date"_q;
-	}
-	const auto today = QDate::currentDate();
-	if (date == today) {
-		return u"Today"_q;
-	} else if (date == today.addDays(-1)) {
-		return u"Yesterday"_q;
-	}
-	const auto locale = QLocale::system();
-	return (date.year() == today.year())
-		? locale.toString(date, u"MMMM d"_q)
-		: locale.toString(date, u"MMMM d, yyyy"_q);
+int DateHeaderHeight(SharedKind kind) {
+	return SharedMedia::HasDateHeaders(kind) ? style::ConvertScale(28) : 0;
 }
 
 QString TabLabel(SharedKind kind) {
@@ -282,29 +271,35 @@ bool SharedMediaBox::grid() const {
 		|| _kind == SharedKind::Media;
 }
 
-int SharedMediaBox::perRow() const {
-	return grid() ? _gridColumns : 1;
+SharedMedia::GridMetrics SharedMediaBox::gridMetrics(int width, int step) const {
+	return SharedMedia::CalculateGrid(
+		width,
+		style::ConvertScale(82 + step * 16),
+		style::ConvertScale(2),
+		style::ConvertScale(3));
 }
 
-void SharedMediaBox::setGridColumns(int cols) {
-	const auto clamped = std::clamp(cols, 2, 6);
-	if (!grid() || _gridColumns == clamped) {
+void SharedMediaBox::changeGridDensity(int direction) {
+	if (!grid() || _items.empty()) {
 		return;
 	}
-	const auto anchor = scrollAnchor();
-	_gridColumns = clamped;
-	rebuildSections();
-	restoreScrollAnchor(anchor);
-	scheduleVisiblePreviews();
-	update();
+	for (auto step = _gridStep + direction;
+		step >= kGridStepMin && step <= kGridStepMax;
+		step += direction) {
+		if (gridMetrics(_layoutWidth, step).columns != _gridMetrics.columns) {
+			const auto anchor = scrollAnchor();
+			_gridStep = step;
+			rebuildSections();
+			restoreScrollAnchor(anchor);
+			scheduleVisiblePreviews();
+			update();
+			return;
+		}
+	}
 }
 
 int SharedMediaBox::rowHeight() const {
-	if (grid()) {
-		const auto w = innerWidth() + st::forwardPadding.left() + st::forwardPadding.right();
-		return (w - (perRow() - 1) * kGridSkip) / perRow() + kGridSkip;
-	}
-	return st::forwardRowHeight;
+	return grid() ? _gridMetrics.pitch() : st::forwardRowHeight;
 }
 
 int SharedMediaBox::contentHeight() const {
@@ -318,58 +313,43 @@ int SharedMediaBox::viewportHeight() const {
 }
 
 void SharedMediaBox::rebuildSections() {
-	const auto cols = perRow();
-	const auto rowH = rowHeight();
 	const auto panelW = innerWidth() + st::forwardPadding.left() + st::forwardPadding.right();
 	_layoutWidth = panelW;
+	const auto isGrid = grid();
+	_gridMetrics = gridMetrics(panelW, _gridStep);
+	const auto cols = isGrid ? _gridMetrics.columns : 1;
+	const auto rowH = rowHeight();
+	const auto headerHeight = DateHeaderHeight(_kind);
+	const auto topSkip = isGrid ? _gridMetrics.gap : 0;
 	_sections.clear();
 	_itemRects.assign(_items.size(), QRect());
+
 	auto y = 0;
-	if (!hasDates()) {
-		for (auto i = 0; i < int(_items.size()); ++i) {
-			const auto row = i / cols;
-			const auto col = i % cols;
-			if (grid()) {
-				const auto size = rowH - kGridSkip;
-				_itemRects[i] = QRect(col * (size + kGridSkip), row * rowH, size, size);
-			} else {
-				_itemRects[i] = QRect(0, row * rowH, panelW, rowH);
-			}
-		}
-		const auto rows = (int(_items.size()) + cols - 1) / cols;
-		_totalContentHeight = rows * rowH;
-		return;
-	}
 	auto i = 0;
 	while (i < int(_items.size())) {
-		const auto d = _items[i].date;
+		const auto date = SharedMedia::SectionDate(_kind, _items[i].date);
 		auto j = i + 1;
-		while (j < int(_items.size()) && _items[j].date == d) {
+		while (j < int(_items.size())
+			&& SharedMedia::SectionDate(_kind, _items[j].date) == date) {
 			++j;
 		}
 		const auto count = j - i;
 		const auto rows = (count + cols - 1) / cols;
-		auto sec = Section{
-			.date = d,
-			.label = DateSectionLabel(d),
+		const auto height = headerHeight + topSkip + rows * rowH;
+		_sections.push_back({
+			.label = SharedMedia::SectionLabel(_kind, date),
 			.firstItem = i,
 			.count = count,
 			.top = y,
-			.height = kDateHeaderHeight + rows * rowH,
-		};
-		y += kDateHeaderHeight;
+			.height = height,
+		});
+		const auto tilesTop = y + headerHeight + topSkip;
 		for (auto k = 0; k < count; ++k) {
-			const auto row = k / cols;
-			const auto col = k % cols;
-			if (grid()) {
-				const auto size = rowH - kGridSkip;
-				_itemRects[i + k] = QRect(col * (size + kGridSkip), y + row * rowH, size, size);
-			} else {
-				_itemRects[i + k] = QRect(0, y + row * rowH, panelW, rowH);
-			}
+			_itemRects[i + k] = isGrid
+				? _gridMetrics.tile(k, tilesTop)
+				: QRect(0, tilesTop + k * rowH, panelW, rowH);
 		}
-		y += rows * rowH;
-		_sections.push_back(std::move(sec));
+		y += height;
 		i = j;
 	}
 	_totalContentHeight = y;
@@ -485,13 +465,18 @@ std::pair<QString, int> SharedMediaBox::scrollAnchor() const {
 }
 
 void SharedMediaBox::restoreScrollAnchor(const std::pair<QString, int> &anchor) {
+	positionScrollAnchor(anchor);
+	relayout();
+}
+
+void SharedMediaBox::positionScrollAnchor(const std::pair<QString, int> &anchor) {
 	const auto item = ranges::find(_items, anchor.first, &Item::id);
 	if (item != _items.end()) {
-		_scroll = _itemRects[item - _items.begin()].top() + anchor.second;
+		const auto rect = _itemRects[item - _items.begin()];
+		_scroll = rect.top() + std::min(anchor.second, rect.height() - 1);
 	}
 	_scroll = std::clamp(_scroll, 0, std::max(contentHeight() - viewportHeight(), 0));
 	_over = -1;
-	relayout();
 }
 
 void SharedMediaBox::resetAround(std::optional<Bridge::Anchor> cursor) {
@@ -723,7 +708,11 @@ int SharedMediaBox::layoutContent(int left, int top, int width) {
 	_listTop = y;
 	const auto panelW = innerWidth() + st::forwardPadding.left() + st::forwardPadding.right();
 	if (_layoutWidth != panelW) {
+		const auto anchor = scrollAnchor();
 		rebuildSections();
+		positionScrollAnchor(anchor);
+	} else {
+		_scroll = std::min(_scroll, std::max(contentHeight() - viewportHeight(), 0));
 	}
 	const auto bodyH = _calendarOpen
 		? viewportHeight()
@@ -770,12 +759,13 @@ QRect SharedMediaBox::calendarButtonRect(QRect panel) const {
 }
 
 QRect SharedMediaBox::stickyHeaderRect(QRect panel) const {
-	if (!hasDates() || _items.empty() || _calendarOpen) {
+	const auto headerHeight = DateHeaderHeight(_kind);
+	if (!headerHeight || _items.empty() || _calendarOpen) {
 		return QRect();
 	}
 	for (const auto &sec : _sections) {
 		if (_scroll > sec.top && _scroll < sec.top + sec.height) {
-			return QRect(panel.x(), _listTop, panel.width(), kDateHeaderHeight);
+			return QRect(panel.x(), _listTop, panel.width(), headerHeight);
 		}
 	}
 	return QRect();
@@ -825,13 +815,11 @@ void SharedMediaBox::toggleCalendar() {
 	_overCalDay = QDate();
 	_doneTexts.fire(_calendarOpen ? u"Back"_q : u"Close"_q);
 	if (_calendarOpen) {
-		auto focusDate = QDate::currentDate();
-		for (const auto &sec : _sections) {
-			if (sec.top + sec.height > _scroll && sec.date.isValid()) {
-				focusDate = sec.date;
-				break;
-			}
-		}
+		const auto anchor = scrollAnchor();
+		const auto item = ranges::find(_items, anchor.first, &Item::id);
+		const auto focusDate = (item != _items.end() && item->date.isValid())
+			? item->date
+			: QDate::currentDate();
 		_calendarMonth = QDate(focusDate.year(), focusDate.month(), 1);
 		updateCalendarDays();
 	}
@@ -879,13 +867,6 @@ int SharedMediaBox::itemAt(QPoint point) const {
 			continue;
 		}
 		for (auto i = sec.firstItem; i < sec.firstItem + sec.count; ++i) {
-			if (itemRect(i).contains(point)) {
-				return i;
-			}
-		}
-	}
-	if (!hasDates()) {
-		for (auto i = 0; i < int(_items.size()); ++i) {
 			if (itemRect(i).contains(point)) {
 				return i;
 			}
@@ -1019,7 +1000,7 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 	const auto left = panel.x() + st::forwardPadding.left();
 	const auto viewTop = _scroll;
 	const auto viewBottom = _scroll + viewportHeight();
-	if (hasDates()) {
+	if (const auto headerHeight = DateHeaderHeight(_kind)) {
 		for (const auto &sec : _sections) {
 			if (sec.top + sec.height < viewTop || sec.top > viewBottom) {
 				continue;
@@ -1028,7 +1009,7 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 			p.setFont(st::semiboldFont);
 			p.setPen(st::windowSubTextFg);
 			p.drawText(
-				QRect(left, headerY, panel.width() - 2 * st::forwardPadding.left(), kDateHeaderHeight),
+				QRect(left, headerY, panel.width() - 2 * st::forwardPadding.left(), headerHeight),
 				Qt::AlignLeft | Qt::AlignVCenter,
 				sec.label);
 		}
@@ -1254,7 +1235,8 @@ void SharedMediaBox::mouseMoveEvent(QMouseEvent *e) {
 		} else if (over >= 0 && grid() && _failedDownloads.contains(_items[over].id)) {
 			QToolTip::showText(e->globalPosition().toPoint(), u"Your phone didn't respond. Open WhatsApp on your phone, then click to retry."_q, this);
 		} else if (over >= 0 && grid() && _items[over].date.isValid()) {
-			QToolTip::showText(e->globalPosition().toPoint(), DateSectionLabel(_items[over].date), this);
+			const auto exact = QDateTime::fromSecsSinceEpoch(_items[over].anchor.ts).toLocalTime();
+			QToolTip::showText(e->globalPosition().toPoint(), QLocale::system().toString(exact, QLocale::ShortFormat), this);
 		} else {
 			QToolTip::hideText();
 		}
@@ -1372,10 +1354,11 @@ void SharedMediaBox::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	// Clicking any visible date header opens the calendar jump view at that month.
-	if (hasDates() && pos.y() >= _listTop && pos.y() < _listTop + viewportHeight()) {
+	const auto headerHeight = DateHeaderHeight(_kind);
+	if (headerHeight && pos.y() >= _listTop && pos.y() < _listTop + viewportHeight()) {
 		for (const auto &sec : _sections) {
 			const auto hy = _listTop + sec.top - _scroll;
-			if (pos.x() >= panel.x() && pos.x() <= panel.right() && pos.y() >= hy && pos.y() < hy + kDateHeaderHeight) {
+			if (pos.x() >= panel.x() && pos.x() <= panel.right() && pos.y() >= hy && pos.y() < hy + headerHeight) {
 				toggleCalendar();
 				return;
 			}
@@ -1446,7 +1429,7 @@ void SharedMediaBox::wheelEvent(QWheelEvent *e) {
 	if ((e->modifiers() & Qt::ControlModifier) && grid() && !_calendarOpen) {
 		const auto d = e->angleDelta().y();
 		if (d != 0) {
-			setGridColumns(_gridColumns + (d > 0 ? -1 : 1));
+			changeGridDensity(d > 0 ? 1 : -1);
 		}
 		return;
 	}
@@ -1471,11 +1454,11 @@ void SharedMediaBox::keyPressEvent(QKeyEvent *e) {
 		return;
 	}
 	if ((e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal) && grid() && !_calendarOpen) {
-		setGridColumns(_gridColumns - 1);
+		changeGridDensity(1);
 		return;
 	}
 	if (e->key() == Qt::Key_Minus && grid() && !_calendarOpen) {
-		setGridColumns(_gridColumns + 1);
+		changeGridDensity(-1);
 		return;
 	}
 	LayerPanel::keyPressEvent(e);

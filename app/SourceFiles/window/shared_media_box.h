@@ -7,6 +7,7 @@
 
 #include "window/group_boxes.h"
 #include "window/shared_media/shared_media_item_layout.h"
+#include "window/shared_media/shared_media_list_section.h"
 #include "window/shared_media/shared_media_provider.h"
 #include "base/unique_qptr.h"
 
@@ -46,7 +47,6 @@ protected:
 private:
 	using Item = SharedMedia::Item;
 	struct Section {
-		QDate date;
 		QString label;
 		int firstItem = 0;
 		int count = 0;
@@ -70,6 +70,7 @@ private:
 	[[nodiscard]] Item makeItem(Bridge::SharedItem summary);
 	[[nodiscard]] std::pair<QString, int> scrollAnchor() const;
 	void restoreScrollAnchor(const std::pair<QString, int> &anchor);
+	void positionScrollAnchor(const std::pair<QString, int> &anchor);
 	void updateCalendarDays();
 	void refreshItems(bool resetToNewest = false);
 	void rebuildSections();
@@ -77,7 +78,7 @@ private:
 	void requestPreview(Item &item, int side);
 	void requestAudioTags(Item &item);
 	void showItemContextMenu(int index, QPoint globalPos);
-	void setGridColumns(int cols);
+	void changeGridDensity(int direction);
 	void toggleCalendar();
 	void jumpToDate(const QDate &date);
 	void stepCalendarMonth(int delta);
@@ -85,7 +86,7 @@ private:
 	[[nodiscard]] bool hasSearch() const;
 	[[nodiscard]] bool grid() const;
 	[[nodiscard]] int rowHeight() const;
-	[[nodiscard]] int perRow() const;
+	[[nodiscard]] SharedMedia::GridMetrics gridMetrics(int width, int step) const;
 	[[nodiscard]] int contentHeight() const;
 	[[nodiscard]] int viewportHeight() const;
 	[[nodiscard]] int itemAt(QPoint point) const;
@@ -111,6 +112,7 @@ private:
 	std::vector<Item> _items;
 	std::vector<Section> _sections;
 	std::vector<QRect> _itemRects;
+	SharedMedia::GridMetrics _gridMetrics;
 	std::set<QDate> _activeDates;
 	int _totalContentHeight = 0;
 	int _layoutWidth = 0;
@@ -130,7 +132,7 @@ private:
 	int _listTop = 0;
 	int _scroll = 0;
 	int _over = -1;
-	int _gridColumns = 4;
+	int _gridStep = 0;
 	std::set<QString> _selectedIds;
 	base::unique_qptr<Ui::PopupMenu> _contextMenu;
 	bool _calendarOpen = false;
