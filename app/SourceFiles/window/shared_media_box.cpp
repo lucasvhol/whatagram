@@ -51,7 +51,7 @@ constexpr auto kGridStepMax = 3;
 constexpr auto kCalendarNavSteps = std::array{ -12, -1, 1, 12 };
 
 int DateHeaderHeight(SharedKind kind) {
-	return SharedMedia::HasDateHeaders(kind) ? style::ConvertScale(28) : 0;
+	return SharedMedia::HasDateHeaders(kind) ? st::sharedMediaSectionHeight : 0;
 }
 
 } // namespace
@@ -1258,7 +1258,7 @@ int SharedMediaBox::itemAt(QPoint point) const {
 }
 
 void SharedMediaBox::paintCalendar(QPainter &p, QRect area) const {
-	p.fillRect(area, st::boxBg);
+	p.fillRect(area, st::sharedMediaSurfaceBg);
 	const auto month = _calendarMonth.isValid()
 		? QDate(_calendarMonth.year(), _calendarMonth.month(), 1)
 		: QDate(QDate::currentDate().year(), QDate::currentDate().month(), 1);
@@ -1270,7 +1270,7 @@ void SharedMediaBox::paintCalendar(QPainter &p, QRect area) const {
 		const auto dir = months < 0 ? -1 : 1;
 		if (_overCalNav == months) {
 			p.setPen(Qt::NoPen);
-			p.setBrush(st::windowBgOver);
+			p.setBrush(st::sharedMediaRowHoverBg);
 			p.drawEllipse(r);
 		}
 		auto pen = QPen((_overCalNav == months) ? st::windowActiveTextFg->c : st::windowSubTextFg->c, 1.8);
@@ -1293,7 +1293,7 @@ void SharedMediaBox::paintCalendar(QPainter &p, QRect area) const {
 		}
 	}
 	p.setFont(st::semiboldFont);
-	p.setPen(st::boxTitleFg);
+	p.setPen(st::sharedMediaHeaderFg);
 	p.drawText(
 		QRect(prev.right(), prev.y(), next.x() - prev.right(), prev.height()),
 		Qt::AlignCenter,
@@ -1332,9 +1332,13 @@ void SharedMediaBox::paintCalendar(QPainter &p, QRect area) const {
 						shape.addEllipse(cell.rect);
 						p.setClipPath(shape, Qt::IntersectClip);
 						p.drawImage(cell.rect, image, Ui::Whatagram::CoverSourceRect(image.size(), cell.rect.size()));
-						p.fillRect(cell.rect, st::mediaviewCaptionBg);
+						const auto size = style::ConvertScale(20);
+						const auto center = cell.rect.center();
+						p.setPen(Qt::NoPen);
+						p.setBrush(st::sharedMediaBadgeBg);
+						p.drawEllipse(QRect(center.x() - size / 2, center.y() - size / 2, size, size));
 						p.restore();
-						p.setPen(st::mediaviewControlFg);
+						p.setPen(st::sharedMediaBadgeFg);
 					}
 				}
 			}
@@ -1346,7 +1350,7 @@ void SharedMediaBox::paintCalendar(QPainter &p, QRect area) const {
 			p.setPen(st::windowSubTextFg);
 		} else {
 			p.setFont(st::normalFont);
-			p.setPen(QColor(st::windowSubTextFg->c.red(), st::windowSubTextFg->c.green(), st::windowSubTextFg->c.blue(), 110));
+			p.setPen(st::sharedMediaInactiveDateFg);
 		}
 		p.drawText(cell.rect, Qt::AlignCenter, QString::number(cell.day.day()));
 	}
@@ -1395,7 +1399,7 @@ void SharedMediaBox::paintHeader(QPainter &p, QRect panel) const {
 		? _more->x()
 		: _close->x();
 	p.setFont(st::sharedMediaHeaderFont);
-	p.setPen(st::boxTitleFg);
+	p.setPen(st::sharedMediaHeaderFg);
 	p.drawText(
 		QRect(left, panel.y(), right - left, titleHeight()),
 		Qt::AlignVCenter | Qt::AlignLeft,
@@ -1412,11 +1416,11 @@ void SharedMediaBox::paintSelection(QPainter &p, const Item &item, QRect rect) c
 	const auto mark = QRect(rect.right() - size - skip, rect.top() + skip, size, size);
 	auto quality = PainterHighQualityEnabler(p);
 	p.setPen(QPen(st::mediaviewControlFg->c, 1.5));
-	p.setBrush(checked ? st::activeButtonBg : st::mediaviewControlBg);
+	p.setBrush(checked ? st::sharedMediaSelectionBg : st::sharedMediaBadgeBg);
 	p.drawEllipse(mark);
 	if (checked) {
 		p.setFont(st::semiboldFont);
-		p.setPen(st::activeButtonFg);
+		p.setPen(st::sharedMediaSelectionFg);
 		p.drawText(mark, Qt::AlignCenter, u"\u2713"_q);
 	}
 }
@@ -1428,21 +1432,30 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 		return;
 	}
 	if (_items.empty()) {
+		const auto inset = st::forwardPadding.left();
+		const auto body = QRect(panel.x() + inset, _listTop,
+			panel.width() - 2 * inset, 2 * st::forwardRowHeight);
+		const auto text = _olderLoading ? u"Loading…"_q
+			: (_kind == SharedKind::CommonGroups) ? u"No groups in common."_q
+			: !_query.isEmpty() ? u"No matching media."_q
+			: (_remoteHistory == Bridge::RemoteHistoryState::MoreAvailable)
+			? u"No media in synced history. Older history is available."_q
+			: (_remoteHistory == Bridge::RemoteHistoryState::NoAccess)
+			? u"No indexed media. Older history is unavailable."_q
+			: u"No indexed media."_q;
+		const auto &icon = (_kind == SharedKind::CommonGroups) ? st::infoIconCommonGroups
+			: (_kind == SharedKind::Files) ? st::infoIconMediaFile
+			: (_kind == SharedKind::Links) ? st::infoIconMediaLink
+			: (_kind == SharedKind::Audio || _kind == SharedKind::Voice) ? st::infoIconMediaVoice
+			: (_kind == SharedKind::Polls) ? st::menuIconPoll
+			: st::infoIconMediaPhoto;
+		if (!_olderLoading) {
+			icon.paintInCenter(p, QRect(body.x(), body.y(), body.width(), body.height() / 2));
+		}
 		p.setFont(st::normalFont);
-		p.setPen(st::windowSubTextFg);
-		p.drawText(
-			QRect(panel.x(), _listTop, panel.width(), 2 * st::forwardRowHeight),
-			Qt::AlignCenter,
-			_olderLoading ? u"Loading…"_q
-				: (_kind == SharedKind::CommonGroups)
-				? u"No groups in common."_q
-				: !_query.isEmpty()
-				? u"No matching media."_q
-				: (_remoteHistory == Bridge::RemoteHistoryState::MoreAvailable)
-				? u"No media in synced history. Older history is available."_q
-				: (_remoteHistory == Bridge::RemoteHistoryState::NoAccess)
-				? u"No indexed media. Older history is unavailable."_q
-				: u"No indexed media."_q);
+		p.setPen(st::sharedMediaEmptyFg);
+		p.drawText(_olderLoading ? body : body.adjusted(0, body.height() / 2, 0, 0),
+			Qt::AlignHCenter | Qt::AlignVCenter | Qt::TextWordWrap, text);
 	}
 }
 
@@ -1468,9 +1481,10 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 			}
 			const auto headerY = _listTop + sec.top - _scroll;
 			p.setFont(st::semiboldFont);
-			p.setPen(st::windowSubTextFg);
+			p.setPen(st::sharedMediaSectionFg);
 			p.drawText(
-				QRect(left, headerY, panel.width() - 2 * st::forwardPadding.left(), headerHeight),
+				QRect(panel.x() + st::sharedMediaSectionLeft, headerY,
+					panel.width() - 2 * st::sharedMediaSectionLeft, headerHeight),
 				Qt::AlignLeft | Qt::AlignVCenter,
 				sec.label);
 		}
@@ -1493,7 +1507,7 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 			if (gone) {
 				Ui::Whatagram::PaintMediaUnavailable(p, rect, item.thumb, st::windowSubTextFg->c);
 			} else if (image.isNull()) {
-				p.fillRect(rect, st::windowBgOver);
+				p.fillRect(rect, st::sharedMediaPlaceholderBg);
 				if (!uncached && !item.video) {
 					st::infoIconMediaPhoto.paintInCenter(p, rect);
 				}
@@ -1507,11 +1521,11 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 				const auto center = rect.center();
 				const auto badge = QRect(center.x() - side / 2, center.y() - side / 2, side, side);
 				p.setPen(Qt::NoPen);
-				p.setBrush(st::mediaviewCaptionBg);
+				p.setBrush(st::sharedMediaBadgeBg);
 				p.drawEllipse(badge);
 				if (failed) {
 					p.setFont(st::semiboldFont);
-					p.setPen(st::mediaviewControlFg);
+					p.setPen(st::sharedMediaBadgeFg);
 					p.drawText(badge, Qt::AlignCenter, u"!"_q);
 				} else if (downloading) {
 					const auto progress = _downloadProgress.value(item.id, 0.);
@@ -1520,7 +1534,7 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 				} else if (uncached) {
 					st::sharedMediaDownloadBadge.paintInCenter(p, badge);
 				} else {
-					p.setBrush(st::mediaviewControlFg);
+					p.setBrush(st::sharedMediaBadgeFg);
 					p.drawPolygon(QPolygonF({
 						QPointF(center.x() - 4, center.y() - 6),
 						QPointF(center.x() - 4, center.y() + 6),
@@ -1537,10 +1551,10 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 				if (w + 4 < rect.width()) {
 					const auto badge = QRect(rect.right() - w - 3, rect.bottom() - h - 3, w, h);
 					p.setPen(Qt::NoPen);
-					p.setBrush(st::mediaviewCaptionBg);
+					p.setBrush(st::sharedMediaBadgeBg);
 					p.drawRoundedRect(badge, h / 2., h / 2.);
 					p.setFont(st::msgDateFont);
-					p.setPen(st::mediaviewControlFg);
+					p.setPen(st::sharedMediaBadgeFg);
 					p.drawText(badge, Qt::AlignCenter, duration);
 				}
 			}
@@ -1550,12 +1564,10 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 				const auto h = st::msgDateFont->height + 4;
 				const auto badge = QRect(rect.left() + 5, rect.bottom() - h - 5, w, h);
 				p.setPen(Qt::NoPen);
-				auto gifBg = st::mediaviewCaptionBg->c;
-				gifBg.setAlpha(std::max(gifBg.alpha(), 150));
-				p.setBrush(gifBg);
+				p.setBrush(st::sharedMediaBadgeBg);
 				p.drawRoundedRect(badge, h / 2., h / 2.);
 				p.setFont(st::msgDateFont);
-				p.setPen(st::mediaviewControlFg);
+				p.setPen(st::sharedMediaBadgeFg);
 				p.drawText(badge, Qt::AlignCenter, gifLabel);
 			}
 			if (i == _over) {
@@ -1566,7 +1578,7 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 		}
 		const auto h = rect.height();
 		if (i == _over || _selectedIds.contains(item.id)) {
-			p.fillRect(rect, st::windowBgOver);
+			p.fillRect(rect, st::sharedMediaRowHoverBg);
 		}
 		const auto size = st::forwardPhotoSize;
 		if (_kind == SharedKind::CommonGroups) {
@@ -1653,12 +1665,12 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 				p.drawText(textLeft, baseline, st::normalFont->elided(item.description, available));
 				baseline += st::normalFont->height + 1;
 			}
-			p.setPen((_kind == SharedKind::Links) ? st::windowActiveTextFg : st::windowSubTextFg);
+			p.setPen(st::sharedMediaDetailFg);
 			p.drawText(textLeft, baseline, st::normalFont->elided(subtitle, available));
 		}
 		if (progress >= 0. && _kind == SharedKind::Files) {
 			p.fillRect(textLeft, rect.bottom() - st::lineWidth,
-				qRound(available * progress), st::lineWidth, st::windowActiveTextFg);
+				qRound(available * progress), st::lineWidth, st::sharedMediaTransferFg);
 		}
 		paintSelection(p, item, rect);
 
@@ -1673,12 +1685,13 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 	}
 	if (const auto sticky = stickyHeaderRect(panel); sticky.intersects(clip)) {
 		const auto &section = _sections[sectionAt(_scroll)];
-		p.fillRect(sticky, st::boxBg);
+		p.fillRect(sticky, st::sharedMediaSurfaceBg);
 		p.fillRect(sticky.x(), sticky.bottom(), sticky.width(), st::lineWidth, st::shadowFg);
 		p.setFont(st::semiboldFont);
-		p.setPen(_overStickyDate ? st::windowActiveTextFg : st::windowSubTextFg);
+		p.setPen(_overStickyDate ? st::sharedMediaTransferFg : st::sharedMediaSectionFg);
 		p.drawText(
-			QRect(left, sticky.y(), sticky.width() - 2 * st::forwardPadding.left(), sticky.height()),
+			QRect(panel.x() + st::sharedMediaSectionLeft, sticky.y(),
+				sticky.width() - 2 * st::sharedMediaSectionLeft, sticky.height()),
 			Qt::AlignLeft | Qt::AlignVCenter,
 			section.label);
 	}

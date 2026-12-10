@@ -6,6 +6,7 @@
 
 #include "ui/widgets/scroll_area.h"
 #include "styles/palette.h"
+#include "styles/style_shared_media.h"
 #include "styles/style_widgets.h"
 
 #include <QtGui/QPainter>
@@ -14,7 +15,7 @@
 namespace Window {
 
 void SharedMediaBox::setupViewport() {
-	_viewport.create(this, st::defaultScrollArea);
+	_viewport.create(this, st::sharedMediaScroll);
 	_viewport->hide();
 	_list = _viewport->setOwnedWidget(object_ptr<Ui::RpWidget>(_viewport));
 	_list->setAttribute(Qt::WA_OpaquePaintEvent);
@@ -23,7 +24,7 @@ void SharedMediaBox::setupViewport() {
 	_viewport->viewport()->installEventFilter(this);
 	_list->paintRequest() | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_list.data());
-		p.fillRect(clip, st::boxBg);
+		p.fillRect(clip, st::sharedMediaSurfaceBg);
 		const auto origin = _list->mapTo(this, QPoint());
 		p.translate(-origin);
 		paintList(p, panelRect(), clip.translated(origin));

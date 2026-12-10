@@ -48,6 +48,12 @@ protected:
 		p.setFont(st::sharedMediaTabsFont);
 		p.setPen(_active ? st::sharedMediaTabsFgActive : st::sharedMediaTabsFg);
 		p.drawText(inner, Qt::AlignCenter, st::sharedMediaTabsFont->elided(_label, inner.width()));
+		if (_active) {
+			const auto width = std::min(st::sharedMediaTabsFont->width(_label), inner.width());
+			const auto height = st::sharedMediaTabIndicatorHeight;
+			p.fillRect(QRect(inner.center().x() - width / 2, inner.bottom() - 2 * height,
+				width, height), st::sharedMediaTabIndicator);
+		}
 	}
 
 private:
