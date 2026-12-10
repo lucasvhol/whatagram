@@ -20,6 +20,7 @@ void SharedMediaBox::setupViewport() {
 	_list->setAttribute(Qt::WA_OpaquePaintEvent);
 	_list->setMouseTracking(true);
 	_list->installEventFilter(this);
+	_viewport->viewport()->installEventFilter(this);
 	_list->paintRequest() | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_list.data());
 		p.fillRect(clip, st::boxBg);
@@ -33,6 +34,7 @@ void SharedMediaBox::setupViewport() {
 		}
 		const auto old = _scroll;
 		_scroll = top;
+		_zoom.stop();
 		_over = -1;
 		_scrollSettle.start();
 		invalidateList();
@@ -41,7 +43,10 @@ void SharedMediaBox::setupViewport() {
 	}, lifetime());
 	_viewport->setCustomWheelProcess([=](not_null<QWheelEvent*> e) {
 		if ((e->modifiers() & Qt::ControlModifier) && grid()) {
-			wheelEvent(e);
+			if (const auto delta = e->angleDelta().y()) {
+				const auto anchor = _viewport->viewport()->mapTo(this, e->position().toPoint());
+				changeGridDensity(delta > 0 ? 1 : -1, anchor);
+			}
 			return true;
 		}
 		const auto pixels = e->pixelDelta();
@@ -60,7 +65,11 @@ void SharedMediaBox::layoutViewport(QRect area) {
 	const auto shown = !_calendarOpen && !_items.empty() && !area.isEmpty();
 	if (!shown) {
 		_viewport->hide();
+		_zoom.stop();
 		return;
+	}
+	if (_viewport->geometry() != area) {
+		_zoom.stop();
 	}
 	_placingViewport = true;
 	_viewport->setGeometry(area);
@@ -84,6 +93,14 @@ void SharedMediaBox::invalidateList(QRect area) {
 }
 
 bool SharedMediaBox::eventFilter(QObject *watched, QEvent *e) {
+	if ((watched == _list.data() || watched == _viewport->viewport())
+		&& e->type() == QEvent::NativeGesture && grid() && !_calendarOpen) {
+		const auto gesture = static_cast<QNativeGestureEvent*>(e);
+		const auto anchor = QWidget::mapFromGlobal(gesture->globalPosition()).toPoint();
+		if (_zoom.handleGesture(gesture, [=](int step) { changeGridDensity(step, anchor); })) {
+			return true;
+		}
+	}
 	if (watched == _list.data()) {
 		switch (e->type()) {
 		case QEvent::MouseMove:

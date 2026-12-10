@@ -114,6 +114,8 @@ PRIVATE
     window/account_boxes.h
     window/shared_media_box.cpp
     window/shared_media_box.h
+    window/shared_media/shared_media_grid_zoom.cpp
+    window/shared_media/shared_media_grid_zoom.h
     window/shared_media/shared_media_item_layout.cpp
     window/shared_media/shared_media_item_layout.h
     window/shared_media/shared_media_list_section.cpp

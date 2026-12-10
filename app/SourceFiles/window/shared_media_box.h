@@ -6,6 +6,7 @@
 #pragma once
 
 #include "window/group_boxes.h"
+#include "window/shared_media/shared_media_grid_zoom.h"
 #include "window/shared_media/shared_media_item_layout.h"
 #include "window/shared_media/shared_media_list_section.h"
 #include "window/shared_media/shared_media_provider.h"
@@ -107,7 +108,7 @@ private:
 	void requestAudioTags(Item &item);
 	void rememberPreview(int index);
 	void showItemContextMenu(int index, QPoint globalPos);
-	void changeGridDensity(int direction);
+	void changeGridDensity(int direction, QPoint anchor = {});
 	void toggleCalendar();
 	void jumpToDate(const QDate &date);
 	void stepCalendarMonth(int delta);
@@ -151,6 +152,7 @@ private:
 	std::vector<Section> _sections;
 	QHash<QString, int> _itemIndex;
 	SharedMedia::GridMetrics _gridMetrics;
+	SharedMedia::GridZoom _zoom;
 	std::set<QDate> _activeDates;
 	int _totalContentHeight = 0;
 	int _layoutWidth = 0;

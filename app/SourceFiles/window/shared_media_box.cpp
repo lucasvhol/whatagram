@@ -299,22 +299,51 @@ SharedMedia::GridMetrics SharedMediaBox::gridMetrics(int width, int step) const 
 		style::ConvertScale(3));
 }
 
-void SharedMediaBox::changeGridDensity(int direction) {
-	if (!grid() || _items.empty()) {
+void SharedMediaBox::changeGridDensity(int direction, QPoint anchor) {
+	if (!grid() || _items.empty() || _calendarOpen || !direction) {
 		return;
 	}
+	const auto columns = _gridMetrics.columns;
 	for (auto step = _gridStep + direction;
 		step >= kGridStepMin && step <= kGridStepMax;
 		step += direction) {
-		if (gridMetrics(_layoutWidth, step).columns != _gridMetrics.columns) {
-			const auto anchor = scrollAnchor();
-			_gridStep = step;
-			resizeSections();
-			restoreScrollAnchor(anchor);
-			scheduleVisiblePreviews();
-			update();
-			return;
+		const auto next = gridMetrics(_layoutWidth, step).columns;
+		if (next == columns) {
+			continue;
 		}
+		const auto viewport = _viewport->geometry();
+		const auto pivot = viewport.contains(anchor) ? anchor : viewport.center();
+		const auto y = pivot.y() - _listTop;
+		const auto at = itemAt(pivot);
+		const auto row = visibleRange(_scroll + y, _scroll + y + 1).first;
+		const auto index = (at >= 0) ? at : std::min(row, int(_items.size()) - 1);
+		const auto oldRect = localItemRect(index);
+		const auto fraction = std::clamp(
+			double(_scroll + y - oldRect.top()) / std::max(oldRect.height(), 1), 0., 1.);
+		const auto ratio = _viewport->devicePixelRatioF();
+		const auto animate = !anim::Disabled()
+			&& viewport.width() * viewport.height() * ratio * ratio <= 4'000'000.;
+		_zoom.stop();
+		auto before = animate ? _viewport->viewport()->grab() : QPixmap();
+		_gridStep = step;
+		resizeSections();
+		const auto rect = localItemRect(index);
+		_scroll = std::clamp(
+			rect.top() + qRound(fraction * (rect.height() - 1)) - y,
+			0,
+			std::max(contentHeight() - viewportHeight(), 0));
+		_over = -1;
+		relayout();
+		if (animate) {
+			_zoom.start(
+				std::move(before),
+				_viewport->viewport()->grab(),
+				pivot,
+				double(columns) / next,
+				[=] { invalidateList(); });
+		}
+		invalidateList();
+		return;
 	}
 }
 
@@ -524,6 +553,7 @@ void SharedMediaBox::resetAround(
 		std::optional<Bridge::Anchor> cursor,
 		std::pair<QString, int> restore) {
 	++*_generation;
+	_zoom.stop();
 	_items.clear();
 	_itemIndex.clear();
 	_sections.clear();
@@ -936,6 +966,7 @@ void SharedMediaBox::toggleCalendar() {
 		return;
 	}
 	_calendarOpen = !_calendarOpen;
+	_zoom.stop();
 	_overCalNav = 0;
 	_overCalDay = QDate();
 	if (_calendarOpen) {
@@ -1141,6 +1172,10 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 	}
 	p.save();
 	p.setClipRect(clip, Qt::IntersectClip);
+	if (_zoom.paint(p, _viewport->geometry())) {
+		p.restore();
+		return;
+	}
 	const auto left = panel.x() + st::forwardPadding.left();
 	const auto viewTop = clip.y() - _listTop + _scroll;
 	const auto viewBottom = viewTop + clip.height();
@@ -1585,7 +1620,7 @@ void SharedMediaBox::wheelEvent(QWheelEvent *e) {
 	if ((e->modifiers() & Qt::ControlModifier) && grid() && !_calendarOpen) {
 		const auto d = e->angleDelta().y();
 		if (d != 0) {
-			changeGridDensity(d > 0 ? 1 : -1);
+			changeGridDensity(d > 0 ? 1 : -1, e->position().toPoint());
 		}
 		return;
 	}
