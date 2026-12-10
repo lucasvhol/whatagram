@@ -266,6 +266,12 @@ void Core::runSharedMediaStreamRead(std::function<void()> work) {
 	_private->sharedMediaStreams.start(std::move(work));
 }
 
+QByteArray Core::cachedSharedThumbnail(const QString &name) const {
+	const auto bytes = name.toUtf8();
+	const auto data = (*_private->core)->cached_file(R(bytes));
+	return QByteArray(reinterpret_cast<const char*>(data.data()), qsizetype(data.size()));
+}
+
 void Core::Wake(void *context) {
 	// Called on a core thread. shutdown() in ~Core waits for a running
 	// call and blocks new ones, and a queued call is dropped if `this` is
@@ -1307,6 +1313,7 @@ std::vector<SharedItem> Core::sharedMediaItems(
 				.linkUrl = Q(row.link_url),
 				.linkDescription = Q(row.link_description),
 				.canExport = row.can_export,
+				.cachedThumbnail = Q(row.cached_thumbnail),
 				.media = (row.media_kind < 0) ? std::nullopt : std::make_optional(Media{
 					.kind = Kind(row.media_kind),
 					.duration = int(row.media_duration),
@@ -1317,6 +1324,9 @@ std::vector<SharedItem> Core::sharedMediaItems(
 						reinterpret_cast<const char*>(row.media_thumbnail.data()),
 						qsizetype(row.media_thumbnail.size())),
 					.cached = row.media_cached,
+					.gif = row.media_gif,
+					.unavailable = row.media_unavailable,
+					.thumbWanted = row.media_thumb_wanted,
 				}),
 			});
 		}

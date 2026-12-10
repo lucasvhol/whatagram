@@ -243,6 +243,7 @@ struct SharedItem {
 	QString linkUrl;
 	QString linkDescription;
 	bool canExport = false;
+	QString cachedThumbnail;
 	std::optional<Media> media;
 };
 
@@ -644,6 +645,7 @@ public:
 	// handle closes. Callbacks must marshal UI access back to the main thread.
 	void runSharedMediaRead(std::function<void()> work);
 	void runSharedMediaStreamRead(std::function<void()> work);
+	[[nodiscard]] QByteArray cachedSharedThumbnail(const QString &name) const;
 	[[nodiscard]] SharedPage sharedMediaPage(
 		const QString &chat,
 		SharedCategory category,

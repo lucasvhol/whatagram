@@ -260,6 +260,7 @@ pub struct SharedMediaRow {
     pub text: Option<String>,
     pub raw: Option<Vec<u8>>,
     pub can_export: bool,
+    pub media_unavailable: bool,
 }
 
 const SCHEMA_VERSION: i64 = 39;
@@ -4089,7 +4090,8 @@ impl Reader {
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.ts, m.seq, m.kind, m.from_me, m.sender,
                     coalesce(c.full_name, c.first_name, c.push_name), m.text, m.raw,
-                    (m.kind != ?6 AND m.expires_at IS NULL AND m.revoked = 0)
+                    (m.kind != ?6 AND m.expires_at IS NULL AND m.revoked = 0),
+                    EXISTS(SELECT 1 FROM media_unavailable u WHERE u.chat = m.chat AND u.id = m.id)
              FROM messages m LEFT JOIN contacts c ON c.jid = m.sender
              WHERE m.chat = ?1 AND m.id = ?2
                AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
@@ -4109,6 +4111,7 @@ impl Reader {
                     text: r.get(7)?,
                     raw: r.get(8)?,
                     can_export: r.get(9)?,
+                    media_unavailable: r.get(10)?,
                 })
             }).optional()? {
                 rows.push(row);
@@ -7034,6 +7037,31 @@ mod tests {
         assert_eq!(reader.shared_media_days("c", PHOTOS, &bounds, "").unwrap(), [1, 0, 1]);
         assert_eq!(reader.shared_media_days("c", LINKS, &bounds, "marker").unwrap(), [1, 0, 0]);
         assert_eq!(reader.shared_media_days("c", LINKS, &bounds, "absent").unwrap(), [0, 0, 0]);
+    }
+
+    #[test]
+    fn shared_media_rows_keep_indexed_messages_when_source_media_is_unavailable() {
+        use shared_category::PHOTOS;
+
+        let (_d, path, mut store) = open_tmp(47);
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                kind: content::kind::IMAGE,
+                raw: Some(&[0x0a, 0x00]),
+                ..msg("c", "missing", 20, "")
+            })?;
+            b.set_media_unavailable("c", "missing", true)?;
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(47)).unwrap();
+        let page = reader.shared_media_page("c", PHOTOS, None, 20, true, None).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "missing");
+        let ids = [page.items[0].id.clone()];
+        assert!(reader.shared_media_rows("c", PHOTOS, &ids).unwrap()[0].media_unavailable);
+        store.batch(|b| b.set_media_unavailable("c", "missing", false)).unwrap();
+        assert!(!reader.shared_media_rows("c", PHOTOS, &ids).unwrap()[0].media_unavailable);
     }
 
     #[test]

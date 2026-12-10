@@ -193,6 +193,10 @@ mod ffi {
         media_duration: u32,
         media_thumbnail: Vec<u8>,
         media_cached: bool,
+        media_gif: bool,
+        media_unavailable: bool,
+        media_thumb_wanted: bool,
+        cached_thumbnail: String,
     }
 
     #[derive(Debug, Clone)]
@@ -1965,7 +1969,12 @@ impl Core {
             if row.from_me && row.kind == content::kind::AUDIO && meta.file_name.is_empty() {
                 meta.file_name = row.text.clone().unwrap_or_default();
             }
-            let media_cached = media_kind >= 0 && self.media.as_ref().is_some_and(|cache| cache.contains(&meta.cache_name));
+            let cache = self.media.as_deref();
+            let media_cached = media_kind >= 0 && cache.is_some_and(|c| c.contains(&meta.cache_name));
+            let thumb_cached = !meta.server_thumb.is_empty() && cache.is_some_and(|c| c.contains(&meta.server_thumb));
+            let media_thumb_wanted = !media_cached && !meta.server_thumb.is_empty()
+                && !thumb_cached && row.can_export && !row.media_unavailable;
+            let cached_thumbnail = if thumb_cached { std::mem::take(&mut meta.server_thumb) } else { String::new() };
             ffi::SharedItemDto {
                 id: row.id, ts: row.anchor.ts, seq: row.anchor.seq, kind: row.kind,
                 from_me: row.from_me, sender: row.sender, sender_name: row.sender_name.unwrap_or_default(),
@@ -1973,6 +1982,7 @@ impl Core {
                 can_export: row.can_export,
                 media_kind, media_size: meta.size, media_mime: meta.mime, media_file_name: files::clean_file_name(&meta.file_name),
                 media_duration: meta.duration_secs, media_thumbnail: meta.thumbnail, media_cached,
+                media_gif: meta.gif, media_unavailable: row.media_unavailable, media_thumb_wanted, cached_thumbnail,
             }
         }).collect())
     }

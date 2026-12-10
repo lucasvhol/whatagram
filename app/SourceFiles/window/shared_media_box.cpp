@@ -814,7 +814,8 @@ void SharedMediaBox::applyRows(const QStringList &ids, const std::vector<Bridge:
 				&& existing->message->media->cached == row->media->cached) {
 				replacement.preview = std::move(existing->preview);
 				replacement.previewSize = existing->previewSize;
-				if (existing->message->media->thumbnail == row->media->thumbnail) {
+				if (existing->message->media->thumbnail == row->media->thumbnail
+					&& existing->message->cachedThumbnail == row->cachedThumbnail) {
 					replacement.thumbDecoded = existing->thumbDecoded;
 					replacement.thumb = std::move(existing->thumb);
 				}
@@ -947,9 +948,11 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 	}
 	const auto &media = *item.message->media;
 	const auto id = item.id;
-	const auto embedded = !item.thumbDecoded && item.thumb.isNull() && !media.thumbnail.isEmpty();
+	const auto cachedThumbnail = item.message->cachedThumbnail;
+	const auto embedded = !item.thumbDecoded && item.thumb.isNull()
+		&& (!media.thumbnail.isEmpty() || !cachedThumbnail.isEmpty());
 	if (!media.cached) {
-		if (media.thumbWanted && item.thumb.isNull() && _requestedThumbs.insert(id).second) {
+		if (media.thumbWanted && !_scrollSettle.isActive() && _requestedThumbs.insert(id).second) {
 			QTimer::singleShot(0, this, [=] { _core->downloadThumb(_chat, id); });
 		}
 		if (!_scrollSettle.isActive()
@@ -998,7 +1001,7 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 	};
 	if (embedded) {
 		item.thumbDecoded = true;
-		crl::async([bytes = media.thumbnail, done = std::move(finish)] {
+		auto decode = [done = std::move(finish)](const QByteArray &bytes) {
 			auto image = QImage::fromData(bytes);
 			if (image.width() > 160 || image.height() > 160) {
 				image = image.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation);
@@ -1006,7 +1009,16 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 			crl::on_main([done, image = std::move(image)]() mutable {
 				done(std::move(image));
 			});
-		});
+		};
+		if (cachedThumbnail.isEmpty()) {
+			crl::async([decode = std::move(decode), bytes = media.thumbnail] { decode(bytes); });
+		} else {
+			_core->runSharedMediaStreamRead([decode = std::move(decode), core = _core,
+					name = cachedThumbnail, fallback = media.thumbnail] {
+				const auto bytes = core->cachedSharedThumbnail(name);
+				decode(bytes.isEmpty() ? fallback : bytes);
+			});
+		}
 		return;
 	}
 	item.previewSize = side;
