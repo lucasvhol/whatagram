@@ -33,6 +33,7 @@ sharedMediaForward: IconButton(sharedMediaHeaderButton) {
 	iconOver: icon {{ "menu/forward", menuIconFgOver }};
 }
 sharedMediaPause: icon {{ "player/player_pause", activeButtonFg }};
+sharedMediaDownloadBadge: icon {{ "menu/download", mediaviewControlFg }};
 sharedMediaTabsHeight: 40px;
 sharedMediaTabsPadding: margins(4px, 5px, 4px, 5px);
 sharedMediaTabsFg: windowSubTextFg;

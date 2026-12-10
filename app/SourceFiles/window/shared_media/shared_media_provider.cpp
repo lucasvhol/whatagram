@@ -74,33 +74,34 @@ std::vector<std::pair<QString, QString>> Provider::commonGroups() const {
 	return groups;
 }
 
-std::set<QDate> Provider::indexedDays(SharedKind kind, QDate month) const {
-	auto result = std::set<QDate>();
+std::set<QDate> Provider::indexedDays(
+		SharedKind kind,
+		QDate month,
+		const QString &query) const {
+	auto dates = std::vector<QDate>();
+	auto ranges = std::vector<int64_t>();
 	if (!month.isValid()) {
-		return result;
+		return {};
 	}
-	month = QDate(month.year(), month.month(), 1);
-	const auto monthStart = month.startOfDay();
-	const auto monthEnd = month.addMonths(1).startOfDay();
-	if (!monthStart.isValid() || !monthEnd.isValid()) {
-		return result;
+	for (auto day = 1; day <= month.daysInMonth(); ++day) {
+		const auto date = QDate(month.year(), month.month(), day);
+		const auto start = date.startOfDay();
+		auto end = date.addDays(1).startOfDay();
+		if (!end.isValid()) {
+			end = date.addDays(2).startOfDay();
+		}
+		if (start.isValid() && end.isValid()) {
+			dates.push_back(date);
+			ranges.push_back(start.toSecsSinceEpoch());
+			ranges.push_back(end.toSecsSinceEpoch());
+		}
 	}
-	const auto startSec = monthStart.toSecsSinceEpoch();
-	auto cursor = std::make_optional(Bridge::Anchor{ monthEnd.toSecsSinceEpoch(), 0 });
-	for (auto guard = 0; guard < 16; ++guard) {
-		const auto page = this->page(kind, cursor, 128);
-		if (page.ids.isEmpty()) {
-			break;
+	const auto indexed = _core->sharedMediaDays(_chat, Category(kind), ranges, query);
+	auto result = std::set<QDate>();
+	for (auto i = 0; i < indexed.size(); ++i) {
+		if (indexed[i]) {
+			result.insert(dates[i]);
 		}
-		for (const auto &row : items(kind, page.ids)) {
-			if (row.anchor.ts >= startSec) {
-				result.insert(QDateTime::fromSecsSinceEpoch(row.anchor.ts).toLocalTime().date());
-			}
-		}
-		if (!page.hasMore || page.nextCursor.ts < startSec) {
-			break;
-		}
-		cursor = page.nextCursor;
 	}
 	return result;
 }

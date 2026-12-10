@@ -4117,6 +4117,21 @@ impl Reader {
         Ok(rows)
     }
 
+    /// Tests indexed media membership for UTC intervals supplied by the UI.
+    /// Local days may be 23 or 25 hours and are kept separate from SQL's month summaries.
+    pub fn shared_media_days(&self, chat: &str, category: i64, bounds: &[i64], query: &str) -> Result<Vec<u8>> {
+        bounds.chunks_exact(2).map(|day| {
+            let (start, end) = (day[0], day[1]);
+            if start >= end {
+                return Ok(0);
+            }
+            let page = self.shared_media_page(
+                chat, category, Some(Anchor { ts: end, seq: 0 }), 1, true, Some(query),
+            )?;
+            Ok(u8::from(page.items.first().is_some_and(|item| item.ts >= start)))
+        }).collect()
+    }
+
     /// Chronological Year/Month summary buckets for jump-to-date in `category` (newest month first).
     pub fn shared_media_months(&self, chat: &str, category: i64) -> Result<Vec<SharedMediaMonth>> {
         let buckets = shared_category::buckets(category);
@@ -6990,6 +7005,35 @@ mod tests {
             )
             .unwrap();
         assert_eq!(photos_only, vec!["p1".to_string(), "p2".to_string(), "p3".to_string()]);
+    }
+
+    #[test]
+    fn shared_media_days_find_sparse_old_dates_in_dense_months() {
+        use shared_category::{LINKS, PHOTOS};
+
+        let (_d, path, mut store) = open_tmp(46);
+        let day = 86_400;
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                kind: content::kind::IMAGE,
+                raw: Some(&[0x0a, 0x00]),
+                ..msg("c", "first", 10, "marker https://example.com")
+            })?;
+            for i in 0..2_100 {
+                b.upsert_message(&NewMessage {
+                    kind: content::kind::IMAGE,
+                    raw: Some(&[0x0a, 0x00]),
+                    ..msg("c", &format!("photo{i}"), 2 * day + i, "")
+                })?;
+            }
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(46)).unwrap();
+        let bounds = [0, day, day, 2 * day, 2 * day, 3 * day];
+        assert_eq!(reader.shared_media_days("c", PHOTOS, &bounds, "").unwrap(), [1, 0, 1]);
+        assert_eq!(reader.shared_media_days("c", LINKS, &bounds, "marker").unwrap(), [1, 0, 0]);
+        assert_eq!(reader.shared_media_days("c", LINKS, &bounds, "absent").unwrap(), [0, 0, 0]);
     }
 
     #[test]

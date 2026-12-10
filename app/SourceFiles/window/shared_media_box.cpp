@@ -48,6 +48,7 @@ constexpr auto kPreviewByteLimit = 32 * 1024 * 1024;
 constexpr auto kSearchBarHeight = 40;
 constexpr auto kGridStepMin = -2;
 constexpr auto kGridStepMax = 3;
+constexpr auto kCalendarNavSteps = std::array{ -12, -1, 1, 12 };
 
 int DateHeaderHeight(SharedKind kind) {
 	return SharedMedia::HasDateHeaders(kind) ? style::ConvertScale(28) : 0;
@@ -426,6 +427,7 @@ void SharedMediaBox::switchKind(SharedKind kind) {
 		_tabs->setActive(kind);
 	}
 	_calendarOpen = false;
+	setAccessibleDescription(QString());
 	_query.clear();
 	if (_search) {
 		_search->setText(QString());
@@ -525,8 +527,15 @@ int SharedMediaBox::rowHeight() const {
 	return grid() ? _gridMetrics.pitch() : st::forwardRowHeight;
 }
 
+int SharedMediaBox::historyFooterHeight() const {
+	return (_exhausted && _query.isEmpty() && !_items.empty()
+		&& _remoteHistory == Bridge::RemoteHistoryState::MoreAvailable)
+		? st::forwardRowHeight
+		: 0;
+}
+
 int SharedMediaBox::contentHeight() const {
-	return _totalContentHeight;
+	return _totalContentHeight + historyFooterHeight();
 }
 
 int SharedMediaBox::viewportHeight() const {
@@ -603,14 +612,13 @@ void SharedMediaBox::loadMore(bool newer) {
 	const auto kind = _kind;
 	const auto cursor = newer ? _newerCursor : _olderCursor;
 	const auto query = _query;
-	const auto mayAskPhone = !newer && !_askedPhone && query.isEmpty();
 	(newer ? _newerLoading : _olderLoading) = true;
 	readMedia([=](const SharedMedia::Provider &provider) {
 		auto page = provider.page(kind, cursor, kPage, !newer, query);
 		auto rows = provider.items(kind, page.ids);
-		const auto state = mayAskPhone && !page.hasMore
+		const auto state = !newer && !page.hasMore
 			? provider.historyState()
-			: Bridge::RemoteHistoryState::NoMore;
+			: Bridge::RemoteHistoryState::Unknown;
 		return std::tuple(std::move(page), std::move(rows), state);
 	}, [=](auto result) {
 		auto &[page, rows, state] = result;
@@ -634,6 +642,7 @@ void SharedMediaBox::appendPage(
 	} else {
 		_olderLoading = false;
 		_exhausted = !page.hasMore;
+		_remoteHistory = state;
 		if (!page.ids.isEmpty()) {
 			_olderCursor = page.nextCursor;
 		}
@@ -740,6 +749,7 @@ void SharedMediaBox::resetAround(
 	_newerCursor = cursor;
 	_olderLoading = _newerLoading = false;
 	_initialPage = true;
+	_remoteHistory = Bridge::RemoteHistoryState::Unknown;
 	_exhausted = false;
 	_scroll = 0;
 	loadMore();
@@ -1110,12 +1120,23 @@ QRect SharedMediaBox::stickyHeaderRect(QRect panel) const {
 		: QRect();
 }
 
-QRect SharedMediaBox::calendarPrevRect(QRect area) const {
-	return QRect(area.x() + 16, area.y() + 12, 32, 32);
+QRect SharedMediaBox::calendarNavRect(QRect area, int months) const {
+	const auto size = style::ConvertScale(32);
+	const auto pad = style::ConvertScale(16);
+	const auto skip = std::abs(months) == 1 ? size : 0;
+	const auto left = months < 0
+		? area.x() + pad + skip
+		: area.right() + 1 - pad - size - skip;
+	return QRect(left, area.y() + style::ConvertScale(12), size, size);
 }
 
-QRect SharedMediaBox::calendarNextRect(QRect area) const {
-	return QRect(area.right() - 47, area.y() + 12, 32, 32);
+int SharedMediaBox::calendarNavAt(QRect area, QPoint pos) const {
+	for (const auto months : kCalendarNavSteps) {
+		if (calendarNavRect(area, months).contains(pos)) {
+			return months;
+		}
+	}
+	return 0;
 }
 
 std::vector<SharedMediaBox::CalendarHit> SharedMediaBox::calendarCells(QRect area) const {
@@ -1160,7 +1181,11 @@ void SharedMediaBox::toggleCalendar() {
 			? item->date
 			: QDate::currentDate();
 		_calendarMonth = QDate(focusDate.year(), focusDate.month(), 1);
+		setAccessibleDescription(QLocale::system().toString(_calendarMonth, u"MMMM yyyy"_q));
+		setFocus(Qt::OtherFocusReason);
 		updateCalendarDays();
+	} else {
+		setAccessibleDescription(QString());
 	}
 	relayout();
 }
@@ -1170,6 +1195,7 @@ void SharedMediaBox::stepCalendarMonth(int delta) {
 		? QDate(_calendarMonth.year(), _calendarMonth.month(), 1)
 		: QDate(QDate::currentDate().year(), QDate::currentDate().month(), 1);
 	_calendarMonth = cur.addMonths(delta);
+	setAccessibleDescription(QLocale::system().toString(_calendarMonth, u"MMMM yyyy"_q));
 	updateCalendarDays();
 	update();
 }
@@ -1178,8 +1204,9 @@ void SharedMediaBox::updateCalendarDays() {
 	_activeDates.clear();
 	const auto kind = _kind;
 	const auto month = _calendarMonth;
-	readMedia([kind, month](const SharedMedia::Provider &provider) {
-		return provider.indexedDays(kind, month);
+	const auto query = _query;
+	readMedia([kind, month, query](const SharedMedia::Provider &provider) {
+		return provider.indexedDays(kind, month, query);
 	}, [=](std::set<QDate> dates) {
 		if (_calendarOpen && _calendarMonth == month) {
 			_activeDates = std::move(dates);
@@ -1193,6 +1220,7 @@ void SharedMediaBox::jumpToDate(const QDate &date) {
 		return;
 	}
 	_calendarOpen = false;
+	setAccessibleDescription(QString());
 	if (const auto end = date.addDays(1).startOfDay(); end.isValid()) {
 		resetAround(Bridge::Anchor{ end.toSecsSinceEpoch(), 0 });
 	}
@@ -1222,25 +1250,35 @@ void SharedMediaBox::paintCalendar(QPainter &p, QRect area) const {
 	const auto month = _calendarMonth.isValid()
 		? QDate(_calendarMonth.year(), _calendarMonth.month(), 1)
 		: QDate(QDate::currentDate().year(), QDate::currentDate().month(), 1);
-	const auto prev = calendarPrevRect(area);
-	const auto next = calendarNextRect(area);
+	const auto prev = calendarNavRect(area, -1);
+	const auto next = calendarNavRect(area, 1);
 	auto hq = PainterHighQualityEnabler(p);
-	for (const auto &[dir, r] : { std::pair{ -1, prev }, std::pair{ 1, next } }) {
-		if (_overCalNav == dir) {
+	for (const auto months : kCalendarNavSteps) {
+		const auto r = calendarNavRect(area, months);
+		const auto dir = months < 0 ? -1 : 1;
+		if (_overCalNav == months) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::windowBgOver);
 			p.drawEllipse(r);
 		}
-		auto pen = QPen((_overCalNav == dir) ? st::windowActiveTextFg->c : st::windowSubTextFg->c, 1.8);
+		auto pen = QPen((_overCalNav == months) ? st::windowActiveTextFg->c : st::windowSubTextFg->c, 1.8);
 		pen.setCapStyle(Qt::RoundCap);
 		pen.setJoinStyle(Qt::RoundJoin);
 		p.setPen(pen);
-		const auto c = r.center();
-		p.drawPolyline(QPolygonF({
-			QPointF(c.x() + 2 * (-dir), c.y() - 5),
-			QPointF(c.x() - 3 * (-dir), c.y()),
-			QPointF(c.x() + 2 * (-dir), c.y() + 5),
-		}));
+		const auto chevron = [&](QPoint c) {
+			p.drawPolyline(QPolygonF({
+				QPointF(c.x() - 2 * dir, c.y() - 5),
+				QPointF(c.x() + 3 * dir, c.y()),
+				QPointF(c.x() - 2 * dir, c.y() + 5),
+			}));
+		};
+		const auto center = r.center();
+		if (std::abs(months) == 12) {
+			chevron(center - QPoint(3, 0));
+			chevron(center + QPoint(3, 0));
+		} else {
+			chevron(center);
+		}
 	}
 	p.setFont(st::semiboldFont);
 	p.setPen(st::boxTitleFg);
@@ -1270,6 +1308,24 @@ void SharedMediaBox::paintCalendar(QPainter &p, QRect area) const {
 			p.drawEllipse(cell.rect);
 			p.setFont(st::semiboldFont);
 			p.setPen(st::activeButtonFg);
+			if (grid()) {
+				const auto end = cell.day.addDays(1).startOfDay();
+				const auto first = std::partition_point(_items.begin(), _items.end(),
+					[end](const Item &item) { return end.isValid() && item.anchor.ts >= end.toSecsSinceEpoch(); });
+				if (first != _items.end() && first->date == cell.day) {
+					const auto &image = first->preview.isNull() ? first->thumb : first->preview;
+					if (!image.isNull()) {
+						p.save();
+						auto shape = QPainterPath();
+						shape.addEllipse(cell.rect);
+						p.setClipPath(shape, Qt::IntersectClip);
+						p.drawImage(cell.rect, image, Ui::Whatagram::CoverSourceRect(image.size(), cell.rect.size()));
+						p.fillRect(cell.rect, st::mediaviewCaptionBg);
+						p.restore();
+						p.setPen(st::mediaviewControlFg);
+					}
+				}
+			}
 		} else if (cell.day == today) {
 			p.setPen(QPen(st::windowSubTextFg, 1.));
 			p.setBrush(Qt::NoBrush);
@@ -1368,7 +1424,13 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 			_olderLoading ? u"Loading…"_q
 				: (_kind == SharedKind::CommonGroups)
 				? u"No groups in common."_q
-				: u"Nothing here yet."_q);
+				: !_query.isEmpty()
+				? u"No matching media."_q
+				: (_remoteHistory == Bridge::RemoteHistoryState::MoreAvailable)
+				? u"No media in synced history. Older history is available."_q
+				: (_remoteHistory == Bridge::RemoteHistoryState::NoAccess)
+				? u"No indexed media. Older history is unavailable."_q
+				: u"No indexed media."_q);
 	}
 }
 
@@ -1409,52 +1471,65 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 		}
 		auto &item = _items[i];
 		if (grid()) {
-			const auto uncached = item.message && item.message->media && !item.message->media->cached;
+			const auto media = item.message && item.message->media ? &*item.message->media : nullptr;
+			const auto uncached = media && !media->cached;
 			const auto gone = uncached && _goneDownloads.contains(item.id);
 			const auto failed = uncached && !gone && _failedDownloads.contains(item.id);
+			const auto downloading = uncached && !failed && !gone
+				&& _requestedDownloads.contains(item.id);
 			const auto &image = item.preview.isNull() ? item.thumb : item.preview;
 			if (gone) {
 				Ui::Whatagram::PaintMediaUnavailable(p, rect, item.thumb, st::windowSubTextFg->c);
 			} else if (image.isNull()) {
 				p.fillRect(rect, st::windowBgOver);
-				if (!item.video && uncached && !failed) {
-					st::menuIconDownload.paintInCenter(p, rect);
+				if (!uncached && !item.video) {
+					st::infoIconMediaPhoto.paintInCenter(p, rect);
 				}
 			} else {
-				auto hq = PainterHighQualityEnabler(p);
+				auto quality = PainterHighQualityEnabler(p);
 				p.drawImage(rect, image, Ui::Whatagram::CoverSourceRect(image.size(), rect.size()));
 			}
-			if ((item.video && !gone) || failed) {
-				auto hq = PainterHighQualityEnabler(p);
-				const auto r = 18;
-				const auto c = rect.center();
+			if (!gone && (uncached || item.video)) {
+				auto quality = PainterHighQualityEnabler(p);
+				const auto side = std::min(style::ConvertScale(34), rect.width() - 4);
+				const auto center = rect.center();
+				const auto badge = QRect(center.x() - side / 2, center.y() - side / 2, side, side);
 				p.setPen(Qt::NoPen);
-				auto badgeBg = st::mediaviewControlBg->c;
-				badgeBg.setAlpha(std::max(badgeBg.alpha(), 130));
-				p.setBrush(badgeBg);
-				p.drawEllipse(c, r, r);
+				p.setBrush(st::mediaviewCaptionBg);
+				p.drawEllipse(badge);
 				if (failed) {
 					p.setFont(st::semiboldFont);
 					p.setPen(st::mediaviewControlFg);
-					p.drawText(QRect(c.x() - r, c.y() - r, 2 * r, 2 * r), Qt::AlignCenter, u"!"_q);
+					p.drawText(badge, Qt::AlignCenter, u"!"_q);
+				} else if (downloading) {
+					const auto progress = _downloadProgress.value(item.id, 0.);
+					p.setPen(QPen(st::mediaviewControlFg, 2.));
+					p.drawArc(badge.adjusted(5, 5, -5, -5), 90 * 16, -qRound(std::max(progress, .15) * 360 * 16));
+				} else if (uncached) {
+					st::sharedMediaDownloadBadge.paintInCenter(p, badge);
 				} else {
 					p.setBrush(st::mediaviewControlFg);
-					p.drawPolygon(QPolygonF({ QPointF(c.x() - 5, c.y() - 8), QPointF(c.x() - 5, c.y() + 8), QPointF(c.x() + 9, c.y()) }));
+					p.drawPolygon(QPolygonF({
+						QPointF(center.x() - 4, center.y() - 6),
+						QPointF(center.x() - 4, center.y() + 6),
+						QPointF(center.x() + 7, center.y()),
+					}));
 				}
-				if (item.video && item.message && item.message->media && item.message->media->duration > 0) {
-					const auto secs = item.message->media->duration;
-					const auto dur = u"%1:%2"_q.arg(secs / 60).arg(secs % 60, 2, 10, QChar('0'));
-					const auto w = st::msgDateFont->width(dur) + 12;
-					const auto h = st::msgDateFont->height + 4;
-					const auto badge = QRect(rect.right() - w - 5, rect.bottom() - h - 5, w, h);
+			}
+			if (!gone && item.video && media && media->duration > 0) {
+				auto quality = PainterHighQualityEnabler(p);
+				const auto secs = media->duration;
+				const auto duration = u"%1:%2"_q.arg(secs / 60).arg(secs % 60, 2, 10, QChar('0'));
+				const auto w = st::msgDateFont->width(duration) + 10;
+				const auto h = st::msgDateFont->height + 4;
+				if (w + 4 < rect.width()) {
+					const auto badge = QRect(rect.right() - w - 3, rect.bottom() - h - 3, w, h);
 					p.setPen(Qt::NoPen);
-					auto durBg = st::mediaviewCaptionBg->c;
-					durBg.setAlpha(std::max(durBg.alpha(), 150));
-					p.setBrush(durBg);
+					p.setBrush(st::mediaviewCaptionBg);
 					p.drawRoundedRect(badge, h / 2., h / 2.);
 					p.setFont(st::msgDateFont);
 					p.setPen(st::mediaviewControlFg);
-					p.drawText(badge, Qt::AlignCenter, dur);
+					p.drawText(badge, Qt::AlignCenter, duration);
 				}
 			}
 			if (item.gif) {
@@ -1576,6 +1651,14 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 		paintSelection(p, item, rect);
 
 	}
+	if (const auto footer = historyFooterHeight()) {
+		const auto rect = QRect(panel.x(), _listTop + _totalContentHeight - _scroll, panel.width(), footer);
+		if (rect.intersects(clip)) {
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(rect, Qt::AlignCenter, u"Older history is available on your phone."_q);
+		}
+	}
 	if (const auto sticky = stickyHeaderRect(panel); sticky.intersects(clip)) {
 		const auto &section = _sections[sectionAt(_scroll)];
 		p.fillRect(sticky, st::boxBg);
@@ -1596,9 +1679,7 @@ void SharedMediaBox::mouseMoveEvent(QMouseEvent *e) {
 	const auto panel = panelRect();
 	if (_calendarOpen) {
 		const auto area = QRect(panel.x(), _listTop, panel.width(), viewportHeight());
-		auto overNav = 0;
-		if (calendarPrevRect(area).contains(pos)) overNav = -1;
-		else if (calendarNextRect(area).contains(pos)) overNav = 1;
+		const auto overNav = calendarNavAt(area, pos);
 		auto overDay = QDate();
 		for (const auto &cell : calendarCells(area)) {
 			if (cell.active && cell.rect.contains(pos)) {
@@ -1610,6 +1691,15 @@ void SharedMediaBox::mouseMoveEvent(QMouseEvent *e) {
 			_overCalNav = overNav;
 			_overCalDay = overDay;
 			setCursor((overNav != 0 || overDay.isValid()) ? style::cur_pointer : style::cur_default);
+			if (overNav) {
+				const auto label = overNav == -12 ? u"Previous year"_q
+					: overNav == 12 ? u"Next year"_q
+					: overNav < 0 ? u"Previous month"_q
+					: u"Next month"_q;
+				QToolTip::showText(e->globalPosition().toPoint(), label, this);
+			} else {
+				QToolTip::hideText();
+			}
 			update();
 		}
 		return;
@@ -1640,6 +1730,13 @@ void SharedMediaBox::mouseMoveEvent(QMouseEvent *e) {
 			QToolTip::showText(e->globalPosition().toPoint(), u"Your phone no longer has this file. Click to ask again."_q, this);
 		} else if (over >= 0 && grid() && _failedDownloads.contains(_items[over].id)) {
 			QToolTip::showText(e->globalPosition().toPoint(), u"Your phone didn't respond. Open WhatsApp on your phone, then click to retry."_q, this);
+		} else if (over >= 0 && grid() && _items[over].message && _items[over].message->media
+			&& !_items[over].message->media->cached) {
+			const auto &item = _items[over];
+			const auto label = _requestedDownloads.contains(item.id)
+				? u"Downloading…"_q
+				: item.thumb.isNull() ? u"Download media"_q : u"Thumbnail available. Download media."_q;
+			QToolTip::showText(e->globalPosition().toPoint(), label, this);
 		} else if (over >= 0 && grid() && _items[over].date.isValid()) {
 			const auto exact = QDateTime::fromSecsSinceEpoch(_items[over].anchor.ts).toLocalTime();
 			QToolTip::showText(e->globalPosition().toPoint(), QLocale::system().toString(exact, QLocale::ShortFormat), this);
@@ -1742,11 +1839,8 @@ void SharedMediaBox::mousePressEvent(QMouseEvent *e) {
 	}
 	if (_calendarOpen) {
 		const auto area = QRect(panel.x(), _listTop, panel.width(), viewportHeight());
-		if (calendarPrevRect(area).contains(pos)) {
-			stepCalendarMonth(-1);
-			return;
-		} else if (calendarNextRect(area).contains(pos)) {
-			stepCalendarMonth(1);
+		if (const auto months = calendarNavAt(area, pos)) {
+			stepCalendarMonth(months);
 			return;
 		}
 		for (const auto &cell : calendarCells(area)) {
@@ -1850,16 +1944,33 @@ void SharedMediaBox::wheelEvent(QWheelEvent *e) {
 	if (_calendarOpen) {
 		const auto d = e->angleDelta().y();
 		if (d != 0) {
-			stepCalendarMonth(d > 0 ? 1 : -1);
+			const auto step = e->modifiers().testFlag(Qt::ControlModifier) ? 12 : 1;
+			stepCalendarMonth(d > 0 ? step : -step);
 		}
 		return;
 	}
 	scrollBy(e->pixelDelta().isNull() ? -e->angleDelta().y() / 2 : -e->pixelDelta().y());
 }
 
+bool SharedMediaBox::eventHook(QEvent *e) {
+	if (_calendarOpen && e->type() == QEvent::ShortcutOverride) {
+		const auto key = static_cast<QKeyEvent*>(e)->key();
+		if (key == Qt::Key_PageUp || key == Qt::Key_PageDown) {
+			e->accept();
+			return true;
+		}
+	}
+	return LayerPanel::eventHook(e);
+}
+
 void SharedMediaBox::keyPressEvent(QKeyEvent *e) {
 	if (e->key() == Qt::Key_Escape && !_selectedIds.empty()) {
 		clearSelection();
+		return;
+	}
+	if (_calendarOpen && (e->key() == Qt::Key_PageUp || e->key() == Qt::Key_PageDown)) {
+		const auto step = e->modifiers().testFlag(Qt::ControlModifier) ? 12 : 1;
+		stepCalendarMonth(e->key() == Qt::Key_PageUp ? -step : step);
 		return;
 	}
 	if (e->key() == Qt::Key_Escape && _calendarOpen) {

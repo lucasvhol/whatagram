@@ -635,6 +635,11 @@ public:
 	// one category's message ids, newest first.
 	[[nodiscard]] std::array<int, 4> sharedCounts(const QString &chat) const;
 	[[nodiscard]] std::array<int, 8> sharedCategoryCounts(const QString &chat) const;
+	[[nodiscard]] QList<bool> sharedMediaDays(
+		const QString &chat,
+		SharedCategory category,
+		const std::vector<int64_t> &bounds,
+		const QString &query) const;
 	// Runs read-only gallery work. The worker is drained before the Rust
 	// handle closes. Callbacks must marshal UI access back to the main thread.
 	void runSharedMediaRead(std::function<void()> work);

@@ -26,7 +26,10 @@ public:
 		SharedKind kind,
 		const QStringList &ids) const;
 	[[nodiscard]] std::vector<std::pair<QString, QString>> commonGroups() const;
-	[[nodiscard]] std::set<QDate> indexedDays(SharedKind kind, QDate month) const;
+	[[nodiscard]] std::set<QDate> indexedDays(
+		SharedKind kind,
+		QDate month,
+		const QString &query) const;
 	[[nodiscard]] Bridge::RemoteHistoryState historyState() const;
 
 private:

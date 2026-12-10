@@ -1236,6 +1236,30 @@ SharedPage Core::sharedMediaPage(
 	return out;
 }
 
+QList<bool> Core::sharedMediaDays(
+		const QString &chat,
+		SharedCategory category,
+		const std::vector<int64_t> &bounds,
+		const QString &query) const {
+	auto result = QList<bool>();
+	try {
+		const auto c = chat.toUtf8();
+		const auto q = query.toUtf8();
+		auto range = rust::Vec<int64_t>();
+		range.reserve(bounds.size());
+		for (const auto value : bounds) {
+			range.push_back(value);
+		}
+		for (const auto flag : (*_private->core)->shared_media_days(
+				R(c), int64_t(category), std::move(range), R(q))) {
+			result.push_back(flag != 0);
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "shared_media_days:" << e.what();
+	}
+	return result;
+}
+
 std::vector<SharedMonth> Core::sharedMediaMonths(
 		const QString &chat,
 		SharedCategory category) const {

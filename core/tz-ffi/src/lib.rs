@@ -519,6 +519,7 @@ mod ffi {
         fn shared_media_items(self: &Core, chat: &str, category: i64, ids: Vec<String>) -> Result<Vec<SharedItemDto>>;
         /// Month buckets with counts & anchor timestamps for quick jump-to-date.
         fn shared_media_months(self: &Core, chat: &str, category: i64) -> Result<Vec<SharedMonthDto>>;
+        fn shared_media_days(self: &Core, chat: &str, category: i64, bounds: Vec<i64>, query: &str) -> Result<Vec<u8>>;
         /// Windowed gallery ids around `center` for `category_mask` bitmask.
         fn chat_media_window(
             self: &Core,
@@ -1932,6 +1933,10 @@ impl Core {
                 })
                 .collect())
         })
+    }
+
+    fn shared_media_days(&self, chat: &str, category: i64, bounds: Vec<i64>, query: &str) -> anyhow::Result<Vec<u8>> {
+        self.with_shared_media_reader(|r| r.shared_media_days(chat, category, &bounds, query))
     }
 
     fn shared_media_items(&self, chat: &str, category: i64, ids: Vec<String>) -> anyhow::Result<Vec<ffi::SharedItemDto>> {

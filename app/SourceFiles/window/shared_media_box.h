@@ -49,6 +49,7 @@ public:
 	using LayerPanel::close;
 
 protected:
+	bool eventHook(QEvent *e) override;
 	bool eventFilter(QObject *watched, QEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
@@ -127,6 +128,7 @@ private:
 	[[nodiscard]] bool hasSearch() const;
 	[[nodiscard]] bool grid() const;
 	[[nodiscard]] int rowHeight() const;
+	[[nodiscard]] int historyFooterHeight() const;
 	[[nodiscard]] SharedMedia::GridMetrics gridMetrics(int width, int step) const;
 	[[nodiscard]] int contentHeight() const;
 	[[nodiscard]] int viewportHeight() const;
@@ -137,8 +139,8 @@ private:
 	[[nodiscard]] std::pair<int, int> visibleRange(int top, int bottom) const;
 	[[nodiscard]] QRect jumpRect(QRect row, bool audio = true) const;
 	[[nodiscard]] QRect stickyHeaderRect(QRect panel) const;
-	[[nodiscard]] QRect calendarPrevRect(QRect area) const;
-	[[nodiscard]] QRect calendarNextRect(QRect area) const;
+	[[nodiscard]] QRect calendarNavRect(QRect area, int months) const;
+	[[nodiscard]] int calendarNavAt(QRect area, QPoint pos) const;
 	[[nodiscard]] std::vector<CalendarHit> calendarCells(QRect area) const;
 	void scrollBy(int delta);
 
@@ -170,6 +172,7 @@ private:
 	int _layoutWidth = 0;
 	bool _exhausted = false;
 	bool _askedPhone = false;
+	Bridge::RemoteHistoryState _remoteHistory = Bridge::RemoteHistoryState::Unknown;
 	bool _olderLoading = false;
 	bool _newerLoading = false;
 	bool _initialPage = true;
@@ -202,7 +205,7 @@ private:
 	bool _calendarOpen = false;
 	QDate _calendarMonth;
 	bool _overStickyDate = false;
-	int _overCalNav = 0; // -1 prev, +1 next
+	int _overCalNav = 0;
 	QDate _overCalDay;
 	rpl::event_stream<std::pair<Bridge::Message, uint32_t>> _viewRequests;
 	rpl::event_stream<QString> _playAudioRequests;
