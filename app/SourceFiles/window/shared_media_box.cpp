@@ -43,6 +43,8 @@ namespace Window {
 namespace {
 
 constexpr auto kPage = 80;
+constexpr auto kLoadedItemLimit = 4096;
+constexpr auto kInitialThumbnails = 16;
 constexpr auto kRetainedPreviews = 256;
 constexpr auto kPreviewByteLimit = 32 * 1024 * 1024;
 constexpr auto kSearchBarHeight = 40;
@@ -145,6 +147,7 @@ SharedMediaBox::SharedMediaBox(
 	_scrollSettle.setSingleShot(true);
 	_scrollSettle.setInterval(120);
 	connect(&_scrollSettle, &QTimer::timeout, this, [=] {
+		_fastScroll = false;
 		scheduleVisiblePreviews();
 		invalidateList();
 	});
@@ -232,10 +235,12 @@ SharedMediaBox::~SharedMediaBox() {
 	++*_generation;
 	if (qEnvironmentVariableIsSet("WHATAGRAM_SHARED_MEDIA_PROBE")) {
 		std::fprintf(stderr,
-			"[media-probe] decode jobs=%d peak concurrent=%d peak retained bytes=%lld\n",
+			"[media-probe] decode jobs=%d peak concurrent=%d peak retained bytes=%lld peak items=%lld peak sections=%lld\n",
 			_previewJobsStarted,
 			_previewJobsHighWater,
-			static_cast<long long>(_previewBytesHighWater));
+			static_cast<long long>(_previewBytesHighWater),
+			static_cast<long long>(_itemsHighWater),
+			static_cast<long long>(_sectionsHighWater));
 	}
 }
 
@@ -274,15 +279,21 @@ void SharedMediaBox::setPlayingAudio(const QString &id) {
 
 void SharedMediaBox::changeSelection(int index, bool range) {
 	const auto &item = _items[index];
+	const auto select = [&](const Item &row) {
+		return _selectedIds.emplace(row.id, SelectedItem{
+			.anchor = row.anchor,
+			.canExport = row.message && row.message->canExport,
+		}).second;
+	};
 	const auto anchor = _itemIndex.value(_selectionAnchor, -1);
 	if (range && anchor >= 0) {
 		const auto [first, last] = std::minmax(anchor, index);
 		for (auto i = first; i <= last; ++i) {
-			_selectedIds.insert(_items[i].id);
+			select(_items[i]);
 		}
 	} else {
 		_selectionAnchor = item.id;
-		if (!_selectedIds.insert(item.id).second) {
+		if (!select(item)) {
 			_selectedIds.erase(item.id);
 		}
 	}
@@ -305,31 +316,30 @@ void SharedMediaBox::selectionChanged() {
 }
 
 QStringList SharedMediaBox::selectedForForward() const {
-	auto order = std::vector<int>();
+	auto order = std::vector<std::pair<Bridge::Anchor, QString>>();
 	order.reserve(_selectedIds.size());
-	for (const auto &id : _selectedIds) {
-		const auto index = _itemIndex.value(id, -1);
-		if (index < 0 || !_items[index].message || !_items[index].message->canExport) {
+	for (const auto &[id, selected] : _selectedIds) {
+		if (!selected.canExport) {
 			return {};
 		}
-		order.push_back(index);
+		order.emplace_back(selected.anchor, id);
 	}
-	std::sort(order.begin(), order.end(), std::greater());
+	std::ranges::sort(order, {}, &std::pair<Bridge::Anchor, QString>::first);
 	auto result = QStringList();
 	result.reserve(order.size());
-	for (const auto index : order) {
-		result.push_back(_items[index].id);
+	for (const auto &[anchor, id] : order) {
+		result.push_back(id);
 	}
 	return result;
 }
 
 void SharedMediaBox::removeSelected() {
-	const auto ids = std::vector<QString>(_selectedIds.begin(), _selectedIds.end());
+	const auto selected = std::exchange(_selectedIds, {});
 	clearSelection();
-	for (const auto &id : ids) {
+	for (const auto &[id, data] : selected) {
 		_core->deleteForMe(_chat, id);
 	}
-	ShowFeedbackToast(parentWidget(), u"Deleted %1 items."_q.arg(ids.size()));
+	ShowFeedbackToast(parentWidget(), u"Deleted %1 items."_q.arg(selected.size()));
 }
 
 void SharedMediaBox::downloadItem(const QString &id) {
@@ -565,6 +575,9 @@ void SharedMediaBox::rebuildSections() {
 		++_sections.back().count;
 		_itemIndex.insert(item.id, i);
 	}
+	std::erase_if(_previewOrder, [&](const QString &id) { return !_itemIndex.contains(id); });
+	_itemsHighWater = std::max(_itemsHighWater, qsizetype(_items.size()));
+	_sectionsHighWater = std::max(_sectionsHighWater, qsizetype(_sections.size()));
 	resizeSections();
 }
 
@@ -612,17 +625,28 @@ void SharedMediaBox::loadMore(bool newer) {
 	const auto kind = _kind;
 	const auto cursor = newer ? _newerCursor : _olderCursor;
 	const auto query = _query;
+	const auto firstGrid = !newer && _initialPage && grid();
 	(newer ? _newerLoading : _olderLoading) = true;
 	readMedia([=](const SharedMedia::Provider &provider) {
 		auto page = provider.page(kind, cursor, kPage, !newer, query);
 		auto rows = provider.items(kind, page.ids);
+		auto thumbnails = QHash<QString, QImage>();
+		if (firstGrid) {
+			const auto limit = std::min(kInitialThumbnails, int(rows.size()));
+			for (auto i = 0; i < limit; ++i) {
+				const auto &row = rows[i];
+				if (row.cachedThumbnail.isEmpty() && row.media && !row.media->thumbnail.isEmpty()) {
+					thumbnails.insert(row.id, SharedMedia::DecodeThumbnail(row.media->thumbnail));
+				}
+			}
+		}
 		const auto state = !newer && !page.hasMore
 			? provider.historyState()
 			: Bridge::RemoteHistoryState::Unknown;
-		return std::tuple(std::move(page), std::move(rows), state);
+		return std::tuple(std::move(page), std::move(rows), std::move(thumbnails), state);
 	}, [=](auto result) {
-		auto &[page, rows, state] = result;
-		appendPage(newer, page, std::move(rows), state);
+		auto &[page, rows, thumbnails, state] = result;
+		appendPage(newer, page, std::move(rows), std::move(thumbnails), state);
 	});
 }
 
@@ -630,10 +654,13 @@ void SharedMediaBox::appendPage(
 		bool newer,
 		const Bridge::SharedPage &page,
 		std::vector<Bridge::SharedItem> rows,
+		QHash<QString, QImage> firstThumbnails,
 		Bridge::RemoteHistoryState state) {
 	const auto firstPage = !newer && std::exchange(_initialPage, false);
+	const auto scroll = scrollAnchor();
+	const auto previousIndex = _itemIndex.value(scroll.first, -1);
 	const auto anchor = newer
-		? scrollAnchor()
+		? scroll
 		: std::exchange(_restoreAfterLoad, std::pair<QString, int>());
 	if (newer) {
 		_newerLoading = false;
@@ -657,7 +684,12 @@ void SharedMediaBox::appendPage(
 	loaded.reserve(rows.size());
 	for (auto &row : rows) {
 		if (!_itemIndex.contains(row.id)) {
-			loaded.push_back(makeItem(std::move(row)));
+			auto item = makeItem(std::move(row));
+			if (const auto thumbnail = firstThumbnails.constFind(item.id); thumbnail != firstThumbnails.cend()) {
+				item.thumb = *thumbnail;
+				item.thumbDecoded = true;
+			}
+			loaded.push_back(std::move(item));
 		}
 	}
 	_items.insert(newer ? _items.begin() : _items.end(),
@@ -665,9 +697,35 @@ void SharedMediaBox::appendPage(
 	if (firstPage && _newerCursor && !_items.empty()) {
 		_newerCursor = _items.front().anchor;
 	}
+	const auto current = previousIndex + (newer ? int(loaded.size()) : 0);
+	const auto trimmed = trimLoadedItems(current, newer);
 	rebuildSections();
-	positionScrollAnchor(anchor);
+	positionScrollAnchor(trimmed && anchor.first.isEmpty() ? scroll : anchor);
+	for (auto it = firstThumbnails.cbegin(); it != firstThumbnails.cend(); ++it) {
+		const auto index = _itemIndex.value(it.key(), -1);
+		if (index >= 0 && !_items[index].thumb.isNull()) {
+			rememberPreview(index);
+		}
+	}
 	relayout();
+}
+
+bool SharedMediaBox::trimLoadedItems(int anchorIndex, bool preferBack) {
+	const auto excess = int(_items.size()) - kLoadedItemLimit;
+	if (excess <= 0) {
+		return false;
+	}
+	const auto canTrimFront = anchorIndex >= excess + kPage;
+	const auto canTrimBack = anchorIndex < kLoadedItemLimit - kPage;
+	if (canTrimFront && (!preferBack || !canTrimBack)) {
+		_items.erase(_items.begin(), _items.begin() + excess);
+		_newerCursor = _items.front().anchor;
+	} else {
+		_items.resize(kLoadedItemLimit);
+		_olderCursor = _items.back().anchor;
+		_exhausted = false;
+	}
+	return true;
 }
 
 SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
@@ -739,6 +797,7 @@ void SharedMediaBox::resetAround(
 	++*_generation;
 	_zoom.stop();
 	_viewPending = false;
+	_fastScroll = false;
 	_items.clear();
 	_itemIndex.clear();
 	_sections.clear();
@@ -798,15 +857,18 @@ void SharedMediaBox::applyRows(const QStringList &ids, const std::vector<Bridge:
 		auto existing = ranges::find(_items, id, &Item::id);
 		const auto row = ranges::find(rows, id, &Bridge::SharedItem::id);
 		if (row == rows.end()) {
+			_selectedIds.erase(id);
+			if (_selectionAnchor == id) {
+				_selectionAnchor.clear();
+			}
 			if (existing != _items.end()) {
-				_selectedIds.erase(id);
-				if (_selectionAnchor == id) {
-					_selectionAnchor.clear();
-				}
 				_items.erase(existing);
 				reordered = true;
 			}
 			continue;
+		}
+		if (const auto selected = _selectedIds.find(id); selected != _selectedIds.end()) {
+			selected->second = { row->anchor, row->canExport };
 		}
 		if (existing != _items.end() && existing->anchor == row->anchor) {
 			auto replacement = makeItem(*row);
@@ -841,6 +903,10 @@ void SharedMediaBox::applyRows(const QStringList &ids, const std::vector<Bridge:
 		reordered = true;
 	}
 	if (reordered) {
+		if (_items.size() > kLoadedItemLimit) {
+			const auto current = ranges::find(_items, anchor.first, &Item::id);
+			trimLoadedItems(current == _items.end() ? 0 : int(current - _items.begin()), true);
+		}
 		rebuildSections();
 		restoreScrollAnchor(followTop ? std::pair<QString, int>{} : anchor);
 		if (_calendarOpen) {
@@ -964,7 +1030,7 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 		}
 	}
 	side = std::clamp((side + 31) / 32 * 32, 32, 512);
-	if ((!embedded && (!media.cached || item.previewSize >= side
+	if ((!embedded && (_fastScroll || !media.cached || item.previewSize >= side
 				|| item.decodeFailures >= kMaxDecodeFailures))
 		|| _decodingPreviews.size() >= kMaxConcurrentDecodes
 		|| !_decodingPreviews.insert(id).second) {
@@ -1002,10 +1068,7 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 	if (embedded) {
 		item.thumbDecoded = true;
 		auto decode = [done = std::move(finish)](const QByteArray &bytes) {
-			auto image = QImage::fromData(bytes);
-			if (image.width() > 160 || image.height() > 160) {
-				image = image.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-			}
+			auto image = SharedMedia::DecodeThumbnail(bytes);
 			crl::on_main([done, image = std::move(image)]() mutable {
 				done(std::move(image));
 			});
@@ -1470,6 +1533,7 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 		p.restore();
 		return;
 	}
+	p.setRenderHint(QPainter::SmoothPixmapTransform);
 	const auto left = panel.x() + st::forwardPadding.left();
 	const auto viewTop = clip.y() - _listTop + _scroll;
 	const auto viewBottom = viewTop + clip.height();
@@ -1512,7 +1576,6 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 					st::infoIconMediaPhoto.paintInCenter(p, rect);
 				}
 			} else {
-				auto quality = PainterHighQualityEnabler(p);
 				p.drawImage(rect, image, Ui::Whatagram::CoverSourceRect(image.size(), rect.size()));
 			}
 			if (!gone && (uncached || item.video)) {

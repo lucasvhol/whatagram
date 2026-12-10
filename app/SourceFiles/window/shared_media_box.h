@@ -18,6 +18,7 @@
 #include <QtCore/QTimer>
 #include <atomic>
 #include <deque>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -72,6 +73,10 @@ private:
 		QDate day;
 		bool active = false;
 	};
+	struct SelectedItem {
+		Bridge::Anchor anchor;
+		bool canExport = false;
+	};
 	[[nodiscard]] int preferredWidth() const override;
 	[[nodiscard]] int titleHeight() const override;
 	int layoutContent(int left, int top, int width) override;
@@ -101,6 +106,7 @@ private:
 		bool newer,
 		const Bridge::SharedPage &page,
 		std::vector<Bridge::SharedItem> rows,
+		QHash<QString, QImage> firstThumbnails,
 		Bridge::RemoteHistoryState state);
 	void resetAround(
 		std::optional<Bridge::Anchor> cursor,
@@ -114,6 +120,7 @@ private:
 	void updateCalendarDays();
 	void refreshItems(bool resetToNewest = false);
 	void rebuildSections();
+	bool trimLoadedItems(int anchorIndex, bool preferBack);
 	void resizeSections();
 	void scheduleVisiblePreviews();
 	void requestPreview(Item &item, int side);
@@ -185,6 +192,8 @@ private:
 	int _previewJobsStarted = 0;
 	int _previewJobsHighWater = 0;
 	qsizetype _previewBytesHighWater = 0;
+	qsizetype _itemsHighWater = 0;
+	qsizetype _sectionsHighWater = 0;
 	std::set<QString> _requestedDownloads;
 	std::set<QString> _failedDownloads;
 	std::set<QString> _goneDownloads; // the phone no longer has them
@@ -194,9 +203,10 @@ private:
 	bool _placingViewport = false;
 	bool _paginationScheduled = false;
 	bool _viewPending = false;
+	bool _fastScroll = false;
 	int _over = -1;
 	int _gridStep = 0;
-	std::set<QString> _selectedIds;
+	std::map<QString, SelectedItem> _selectedIds;
 	QString _selectionAnchor;
 	QString _playingAudio;
 	QHash<QString, double> _downloadProgress;

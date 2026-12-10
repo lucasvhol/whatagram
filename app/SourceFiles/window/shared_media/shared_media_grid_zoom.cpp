@@ -38,6 +38,10 @@ void GridZoom::stop() {
 	_after = {};
 }
 
+bool GridZoom::animating() const {
+	return _fade.animating();
+}
+
 bool GridZoom::paint(QPainter &p, QRect viewport) {
 	if (!_fade.animating()) {
 		_before = {};

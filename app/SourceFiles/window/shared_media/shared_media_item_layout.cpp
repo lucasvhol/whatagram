@@ -87,4 +87,12 @@ Item MakeItem(SharedKind kind, Bridge::SharedItem message) {
 	return item;
 }
 
+QImage DecodeThumbnail(const QByteArray &bytes) {
+	auto image = QImage::fromData(bytes);
+	if (image.width() > 160 || image.height() > 160) {
+		image = image.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+	}
+	return image;
+}
+
 } // namespace Window::SharedMedia

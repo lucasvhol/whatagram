@@ -29,5 +29,6 @@ struct Item {
 };
 
 [[nodiscard]] Item MakeItem(SharedKind kind, Bridge::SharedItem message);
+[[nodiscard]] QImage DecodeThumbnail(const QByteArray &bytes);
 
 } // namespace Window::SharedMedia

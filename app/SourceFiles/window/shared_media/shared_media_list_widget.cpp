@@ -34,11 +34,28 @@ void SharedMediaBox::setupViewport() {
 			return;
 		}
 		const auto old = _scroll;
+		const auto oldHeader = stickyHeaderRect(panelRect());
+		const auto refreshZoom = _zoom.animating();
+		const auto hover = _over;
 		_scroll = top;
+		_fastScroll = _fastScroll || (_scrollSettle.isActive() && std::abs(top - old) >= rowHeight());
 		_zoom.stop();
 		_over = -1;
 		_scrollSettle.start();
-		invalidateList();
+		if (refreshZoom) {
+			invalidateList();
+		} else {
+			const auto header = stickyHeaderRect(panelRect());
+			if (!oldHeader.isEmpty()) {
+				invalidateList(oldHeader.translated(0, old - top));
+			}
+			if (!header.isEmpty()) {
+				invalidateList(header);
+			}
+			if (hover >= 0) {
+				invalidateList(itemRect(hover));
+			}
+		}
 		scheduleVisiblePreviews();
 		queuePagination(top < old);
 	}, lifetime());

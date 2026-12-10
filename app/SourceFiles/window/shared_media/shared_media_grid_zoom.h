@@ -14,6 +14,7 @@ class GridZoom final {
 public:
 	void start(QPixmap before, QPixmap after, QPoint anchor, double scale, Fn<void()> repaint);
 	void stop();
+	[[nodiscard]] bool animating() const;
 	[[nodiscard]] bool paint(QPainter &p, QRect viewport);
 	bool handleGesture(QNativeGestureEvent *e, Fn<void(int)> step);
 
