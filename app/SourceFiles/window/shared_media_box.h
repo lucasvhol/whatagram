@@ -12,6 +12,8 @@
 #include "base/unique_qptr.h"
 
 #include <QtCore/QDate>
+#include <QtCore/QHash>
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <deque>
 #include <set>
@@ -21,6 +23,7 @@ namespace Ui {
 class IconButton;
 class InputField;
 class PopupMenu;
+class ScrollArea;
 } // namespace Ui
 
 namespace Window {
@@ -41,6 +44,7 @@ public:
 	using LayerPanel::close;
 
 protected:
+	bool eventFilter(QObject *watched, QEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void wheelEvent(QWheelEvent *e) override;
@@ -55,6 +59,7 @@ private:
 		int count = 0;
 		int top = 0;
 		int height = 0;
+		int itemsTop = 0;
 	};
 	struct CalendarHit {
 		QRect rect;
@@ -67,6 +72,11 @@ private:
 	void paintContent(QPainter &p, QRect panel) override;
 	void paintHeader(QPainter &p, QRect panel) const;
 	void paintCalendar(QPainter &p, QRect area) const;
+	void paintList(QPainter &p, QRect panel, QRect clip);
+	void setupViewport();
+	void layoutViewport(QRect area);
+	void invalidateList(QRect area = {});
+	void queuePagination(bool newer);
 	void showHeaderMenu();
 	void switchKind(SharedKind kind);
 	void loadMore(bool newer = false);
@@ -79,6 +89,7 @@ private:
 	void updateCalendarDays();
 	void refreshItems(bool resetToNewest = false);
 	void rebuildSections();
+	void resizeSections();
 	void scheduleVisiblePreviews();
 	void requestPreview(Item &item, int side);
 	void requestAudioTags(Item &item);
@@ -95,7 +106,10 @@ private:
 	[[nodiscard]] int contentHeight() const;
 	[[nodiscard]] int viewportHeight() const;
 	[[nodiscard]] int itemAt(QPoint point) const;
+	[[nodiscard]] QRect localItemRect(int index) const;
 	[[nodiscard]] QRect itemRect(int index) const;
+	[[nodiscard]] int sectionAt(int top) const;
+	[[nodiscard]] std::pair<int, int> visibleRange(int top, int bottom) const;
 	[[nodiscard]] QRect jumpRect(QRect row, bool audio = true) const;
 	[[nodiscard]] QRect stickyHeaderRect(QRect panel) const;
 	[[nodiscard]] QRect calendarPrevRect(QRect area) const;
@@ -112,13 +126,15 @@ private:
 	object_ptr<Ui::IconButton> _calendar;
 	object_ptr<Ui::IconButton> _more;
 	object_ptr<Ui::IconButton> _close;
+	object_ptr<Ui::ScrollArea> _viewport = { nullptr };
+	QPointer<Ui::RpWidget> _list;
 	object_ptr<Ui::InputField> _search = { nullptr };
 	QTimer _searchTimer;
 	QTimer _scrollSettle;
 	QString _query;
 	std::vector<Item> _items;
 	std::vector<Section> _sections;
-	std::vector<QRect> _itemRects;
+	QHash<QString, int> _itemIndex;
 	SharedMedia::GridMetrics _gridMetrics;
 	std::set<QDate> _activeDates;
 	int _totalContentHeight = 0;
@@ -136,6 +152,8 @@ private:
 	std::set<QString> _requestedThumbs;
 	int _listTop = 0;
 	int _scroll = 0;
+	bool _placingViewport = false;
+	bool _paginationScheduled = false;
 	int _over = -1;
 	int _gridStep = 0;
 	std::set<QString> _selectedIds;

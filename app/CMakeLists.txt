@@ -118,6 +118,7 @@ PRIVATE
     window/shared_media/shared_media_item_layout.h
     window/shared_media/shared_media_list_section.cpp
     window/shared_media/shared_media_list_section.h
+    window/shared_media/shared_media_list_widget.cpp
     window/shared_media/shared_media_provider.cpp
     window/shared_media/shared_media_provider.h
     window/shared_media/shared_media_types.h
