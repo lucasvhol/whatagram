@@ -17,7 +17,7 @@ Bridge::SharedCategory Category(SharedKind kind) {
 	case SharedKind::Audio: return C::Audio;
 	case SharedKind::Voice: return C::Voice;
 	case SharedKind::Polls: return C::Polls;
-	case SharedKind::Media: return C::Media;
+	case SharedKind::Media: return C::PhotoVideo;
 	case SharedKind::CommonGroups: break;
 	}
 	Unexpected("Shared media category");
@@ -31,7 +31,10 @@ Provider::Provider(not_null<Bridge::Core*> core, const QString &chat)
 }
 
 uint32_t Provider::ViewerMask(SharedKind kind) {
-	return (kind == SharedKind::Media || kind == SharedKind::CommonGroups)
+	using C = Bridge::SharedCategory;
+	return (kind == SharedKind::Media)
+		? ((1u << int(C::Photos)) | (1u << int(C::Videos)))
+		: (kind == SharedKind::CommonGroups)
 		? 0
 		: (1u << int(Category(kind)));
 }

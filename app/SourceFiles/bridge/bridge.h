@@ -227,6 +227,7 @@ enum class SharedCategory {
 	Polls = 7,
 	Media = 8,
 	FilesAndAudio = 9,
+	PhotoVideo = 10,
 };
 
 struct SharedItem {

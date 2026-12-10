@@ -18,12 +18,15 @@
 #include <utility>
 
 namespace Ui {
+class IconButton;
 class InputField;
-class PillTabs;
 class PopupMenu;
 } // namespace Ui
 
 namespace Window {
+namespace SharedMedia {
+class CategoryTabs;
+} // namespace SharedMedia
 
 class SharedMediaBox final : public LayerPanel {
 public:
@@ -59,10 +62,12 @@ private:
 		bool active = false;
 	};
 	[[nodiscard]] int preferredWidth() const override;
+	[[nodiscard]] int titleHeight() const override;
 	int layoutContent(int left, int top, int width) override;
 	void paintContent(QPainter &p, QRect panel) override;
+	void paintHeader(QPainter &p, QRect panel) const;
 	void paintCalendar(QPainter &p, QRect area) const;
-	void setupTabs();
+	void showHeaderMenu();
 	void switchKind(SharedKind kind);
 	void loadMore(bool newer = false);
 	void resetAround(std::optional<Bridge::Anchor> cursor);
@@ -92,7 +97,6 @@ private:
 	[[nodiscard]] int itemAt(QPoint point) const;
 	[[nodiscard]] QRect itemRect(int index) const;
 	[[nodiscard]] QRect jumpRect(QRect row, bool audio = true) const;
-	[[nodiscard]] QRect calendarButtonRect(QRect panel) const;
 	[[nodiscard]] QRect stickyHeaderRect(QRect panel) const;
 	[[nodiscard]] QRect calendarPrevRect(QRect area) const;
 	[[nodiscard]] QRect calendarNextRect(QRect area) const;
@@ -103,8 +107,11 @@ private:
 	const QString _chat;
 	const SharedMedia::Provider _provider;
 	SharedKind _kind;
-	std::vector<SharedKind> _tabKinds;
-	object_ptr<Ui::PillTabs> _tabs = { nullptr };
+	object_ptr<SharedMedia::CategoryTabs> _tabs = { nullptr };
+	object_ptr<Ui::IconButton> _back;
+	object_ptr<Ui::IconButton> _calendar;
+	object_ptr<Ui::IconButton> _more;
+	object_ptr<Ui::IconButton> _close;
 	object_ptr<Ui::InputField> _search = { nullptr };
 	QTimer _searchTimer;
 	QTimer _scrollSettle;
@@ -127,8 +134,6 @@ private:
 	std::set<QString> _failedDownloads;
 	std::set<QString> _goneDownloads; // the phone no longer has them
 	std::set<QString> _requestedThumbs;
-	rpl::event_stream<QString> _doneTexts;
-	object_ptr<Ui::RoundButton> _done;
 	int _listTop = 0;
 	int _scroll = 0;
 	int _over = -1;
@@ -137,7 +142,6 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _contextMenu;
 	bool _calendarOpen = false;
 	QDate _calendarMonth;
-	bool _overCalendarBtn = false;
 	bool _overStickyDate = false;
 	int _overCalNav = 0; // -1 prev, +1 next
 	QDate _overCalDay;

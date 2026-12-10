@@ -78,6 +78,10 @@ int LayerPanel::preferredWidth() const {
 	return st::forwardWidth;
 }
 
+int LayerPanel::titleHeight() const {
+	return st::forwardTitleHeight;
+}
+
 void LayerPanel::setTitle(const QString &title) {
 	if (_title != title) {
 		_title = title;
@@ -93,7 +97,7 @@ int LayerPanel::innerWidth() const {
 
 QRect LayerPanel::panelRect() const {
 	const auto w = std::min(preferredWidth(), width() - 2 * st::forwardMargin);
-	const auto h = std::min(st::forwardTitleHeight + _contentHeight, height() - 2 * st::forwardMargin);
+	const auto h = std::min(titleHeight() + _contentHeight, height() - 2 * st::forwardMargin);
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
 
@@ -104,7 +108,7 @@ void LayerPanel::relayout() {
 	const auto panel = panelRect();
 	_contentHeight = layoutContent(
 		panel.x() + st::forwardPadding.left(),
-		panel.y() + st::forwardTitleHeight,
+		panel.y() + titleHeight(),
 		innerWidth());
 	update();
 }
@@ -116,12 +120,13 @@ void LayerPanel::resizeEvent(QResizeEvent *e) {
 void LayerPanel::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
+	const auto headerHeight = titleHeight();
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, headerHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(
 		panel.x() + st::forwardPadding.left(),
-		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
+		panel.y() + (headerHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
 		_title);
 	paintContent(p, panel);
 }

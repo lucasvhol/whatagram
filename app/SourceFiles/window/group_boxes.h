@@ -42,6 +42,7 @@ protected:
 	void close();
 	void setTitle(const QString &title);
 	[[nodiscard]] virtual int preferredWidth() const;
+	[[nodiscard]] virtual int titleHeight() const;
 	[[nodiscard]] QRect panelRect() const;
 	[[nodiscard]] int innerWidth() const;
 

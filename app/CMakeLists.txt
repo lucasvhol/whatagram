@@ -11,7 +11,9 @@ endif()
 
 get_filename_component(src_loc SourceFiles REALPATH)
 
-generate_styles(Whatagram ${src_loc} "whatagram.style" "${submodules_loc}/lib_ui/ui/colors.palette")
+generate_styles(Whatagram ${src_loc}
+    "whatagram.style;window/shared_media/shared_media.style"
+    "${submodules_loc}/lib_ui/ui/colors.palette")
 
 nice_target_sources(Whatagram ${src_loc}
 PRIVATE
@@ -119,6 +121,8 @@ PRIVATE
     window/shared_media/shared_media_provider.cpp
     window/shared_media/shared_media_provider.h
     window/shared_media/shared_media_types.h
+    window/shared_media/shared_media_widget.cpp
+    window/shared_media/shared_media_widget.h
     window/blocked_box.h
     window/join_requests_box.h
     window/status_box.h

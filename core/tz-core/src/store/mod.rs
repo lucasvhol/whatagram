@@ -220,11 +220,13 @@ pub mod shared_category {
     pub const COUNT: usize = 8;
     pub const MEDIA: i64 = 8;
     pub const FILES_AND_AUDIO: i64 = 9;
+    pub const PHOTO_VIDEO: i64 = 10;
 
     pub(super) fn buckets(category: i64) -> Vec<i64> {
         match category {
             MEDIA => vec![PHOTOS, VIDEOS, GIFS],
             FILES_AND_AUDIO => vec![FILES, AUDIO],
+            PHOTO_VIDEO => vec![PHOTOS, VIDEOS],
             _ => vec![category],
         }
     }
@@ -6846,7 +6848,7 @@ mod tests {
 
     #[test]
     fn combined_shared_pages_and_viewer_windows_stay_ordered_across_categories() {
-        use shared_category::{FILES_AND_AUDIO, MEDIA, PHOTOS};
+        use shared_category::{FILES_AND_AUDIO, MEDIA, PHOTOS, PHOTO_VIDEO, VIDEOS};
         use whatsapp_rust::waproto::{protobuf::Message as _, whatsapp as wa};
 
         let (_d, path, mut store) = open_tmp(45);
@@ -6892,6 +6894,25 @@ mod tests {
         assert_eq!(search.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["file"]);
         let rows = reader.shared_media_rows("c", FILES_AND_AUDIO, &["file".into(), "m125".into()]).unwrap();
         assert_eq!(rows.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["file"]);
+        let mut gif = wa::Message::default();
+        let mut video = wa::message::VideoMessage::default();
+        video.gif_playback = Some(true);
+        video.file_sha256 = Some(vec![3; 32]);
+        gif.video_message = video.into();
+        let raw = gif.encode_to_vec();
+        store.batch(|b| b.upsert_message(&NewMessage {
+            kind: content::kind::VIDEO, raw: Some(&raw), ..msg("c", "gif", 101, "")
+        })).unwrap();
+        let photos_and_videos = reader.shared_media_page("c", PHOTO_VIDEO, None, 3, true, None).unwrap();
+        assert_eq!(
+            photos_and_videos.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            ["new", "m130", "m129"],
+        );
+        assert_eq!(reader.shared_media_page("c", MEDIA, None, 1, true, None).unwrap().items[0].id, "gif");
+        assert_eq!(
+            reader.chat_media_window("c", (1 << PHOTOS) | (1 << VIDEOS), None, 0, 1).unwrap(),
+            ["m130", "new"],
+        );
     }
 
     #[test]

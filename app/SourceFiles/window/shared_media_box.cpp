@@ -2,6 +2,7 @@
 #include "window/shared_media_box.h"
 #include "window/auto_download.h"
 #include "window/feedback.h"
+#include "window/shared_media/shared_media_widget.h"
 
 #include "ui/fade.h"
 #include "ui/helpers.h"
@@ -9,9 +10,9 @@
 #include "ui/style/style_core_scale.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
-#include "ui/widgets/pill_tabs.h"
 #include "ui/widgets/popup_menu.h"
 #include "styles/style_whatagram.h"
+#include "styles/style_shared_media.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -36,28 +37,11 @@ namespace {
 constexpr auto kPage = 80;
 constexpr auto kRetainedPreviews = 48;
 constexpr auto kSearchBarHeight = 40;
-constexpr auto kTabsSkip = 8;
 constexpr auto kGridStepMin = -2;
 constexpr auto kGridStepMax = 3;
 
 int DateHeaderHeight(SharedKind kind) {
 	return SharedMedia::HasDateHeaders(kind) ? style::ConvertScale(28) : 0;
-}
-
-QString TabLabel(SharedKind kind) {
-	switch (kind) {
-	case SharedKind::Photos: return u"Photos"_q;
-	case SharedKind::Videos: return u"Videos"_q;
-	case SharedKind::Gifs: return u"GIFs"_q;
-	case SharedKind::Files: return u"Files"_q;
-	case SharedKind::Links: return u"Links"_q;
-	case SharedKind::Audio: return u"Audio"_q;
-	case SharedKind::Voice: return u"Voice"_q;
-	case SharedKind::Polls: return u"Polls"_q;
-	case SharedKind::Media: return u"Media"_q;
-	case SharedKind::CommonGroups: return u"Groups"_q;
-	}
-	return QString();
 }
 
 } // namespace
@@ -69,7 +53,7 @@ QString SharedTitle(SharedKind kind) {
 	case SharedKind::Gifs: return u"Shared GIFs"_q;
 	case SharedKind::Files: return u"Files"_q;
 	case SharedKind::Links: return u"Shared Links"_q;
-	case SharedKind::Audio: return u"Audio Files"_q;
+	case SharedKind::Audio: return u"Music"_q;
 	case SharedKind::Voice: return u"Voice Messages"_q;
 	case SharedKind::Polls: return u"Shared Polls"_q;
 	case SharedKind::Media: return u"Photos and Videos"_q;
@@ -83,20 +67,34 @@ SharedMediaBox::SharedMediaBox(
 	not_null<Bridge::Core*> core,
 	const QString &chat,
 	SharedKind kind)
-: LayerPanel(parent, SharedTitle(kind))
+: LayerPanel(parent, QString())
 , _core(core)
 , _chat(chat)
 , _provider(core, chat)
 , _kind(kind)
-, _done(this, rpl::single(u"Close"_q) | rpl::then(_doneTexts.events()), st::defaultBoxButton) {
+, _back(this, st::sharedMediaBack)
+, _calendar(this, st::sharedMediaCalendar)
+, _more(this, st::sharedMediaMore)
+, _close(this, st::sharedMediaClose) {
 	setMouseTracking(true);
-	_done->setClickedCallback([=] {
+	_back->setAccessibleName(u"Back"_q);
+	_back->setToolTip(u"Back"_q);
+	_back->setClickedCallback([=] {
 		if (_calendarOpen) {
 			toggleCalendar();
 		} else {
 			close();
 		}
 	});
+	_calendar->setAccessibleName(u"Jump to date"_q);
+	_calendar->setToolTip(u"Jump to date"_q);
+	_calendar->setClickedCallback([=] { toggleCalendar(); });
+	_more->setAccessibleName(u"More categories"_q);
+	_more->setToolTip(u"More categories"_q);
+	_more->setClickedCallback([=] { showHeaderMenu(); });
+	_close->setAccessibleName(u"Close"_q);
+	_close->setToolTip(u"Close"_q);
+	_close->setClickedCallback([=] { close(); });
 	_searchTimer.setSingleShot(true);
 	_searchTimer.setInterval(150);
 	connect(&_searchTimer, &QTimer::timeout, this, [=] {
@@ -121,7 +119,13 @@ SharedMediaBox::SharedMediaBox(
 	_search->changes() | rpl::on_next([=] {
 		_searchTimer.start();
 	}, lifetime());
-	setupTabs();
+	if (hasDates()) {
+		_tabs.create(this);
+		_tabs->setActive(_kind);
+		_tabs->requests() | rpl::on_next([=](SharedKind kind) {
+			switchKind(kind);
+		}, lifetime());
+	}
 	loadMore();
 	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &failed) {
 		if (failed.chat == _chat) {
@@ -185,44 +189,19 @@ rpl::producer<QString> SharedMediaBox::openChatRequests() const {
 	return _openChatRequests.events();
 }
 
-void SharedMediaBox::setupTabs() {
-	if (_kind == SharedKind::CommonGroups) {
-		return;
-	}
+void SharedMediaBox::showHeaderMenu() {
 	const auto counts = _provider.categoryCounts();
-	auto candidates = std::vector<std::pair<SharedKind, int>>{
-		{ SharedKind::Photos, counts[0] },
-		{ SharedKind::Videos, counts[1] },
-		{ SharedKind::Gifs, counts[2] },
-		{ SharedKind::Files, counts[3] },
-		{ SharedKind::Links, counts[4] },
-		{ SharedKind::Audio, counts[5] },
-		{ SharedKind::Voice, counts[6] },
-		{ SharedKind::Polls, counts[7] },
-	};
-	if (_kind == SharedKind::Media) {
-		candidates.insert(candidates.begin(), { SharedKind::Media, counts[0] + counts[1] + counts[2] });
+	_contextMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto menu = _contextMenu.get();
+	for (const auto &[kind, label, count] : {
+		std::tuple{ SharedKind::Photos, u"Photos"_q, counts[0] },
+		std::tuple{ SharedKind::Videos, u"Videos"_q, counts[1] },
+		std::tuple{ SharedKind::Polls, u"Polls"_q, counts[7] },
+	}) {
+		const auto text = (kind == _kind) ? label + u"  \u2713"_q : label;
+		menu->addAction(text, [=] { switchKind(kind); })->setEnabled(count > 0 || kind == _kind);
 	}
-	auto labels = std::vector<QString>();
-	auto active = 0;
-	for (const auto &[k, count] : candidates) {
-		if (count > 0 || k == _kind) {
-			if (k == _kind) {
-				active = int(_tabKinds.size());
-			}
-			_tabKinds.push_back(k);
-			labels.push_back(TabLabel(k));
-		}
-	}
-	if (_tabKinds.size() > 1) {
-		_tabs.create(this, labels, active);
-		_tabs->show();
-		_tabs->activeIndexChanges() | rpl::on_next([=](int index) {
-			if (index >= 0 && index < int(_tabKinds.size())) {
-				switchKind(_tabKinds[index]);
-			}
-		}, lifetime());
-	}
+	menu->popup(_more->mapToGlobal(QPoint(0, _more->height())));
 }
 
 void SharedMediaBox::switchKind(SharedKind kind) {
@@ -230,9 +209,10 @@ void SharedMediaBox::switchKind(SharedKind kind) {
 		return;
 	}
 	_kind = kind;
-	setTitle(SharedTitle(_kind));
+	if (_tabs) {
+		_tabs->setActive(kind);
+	}
 	_calendarOpen = false;
-	_doneTexts.fire(u"Close"_q);
 	_query.clear();
 	if (_search) {
 		_search->setText(QString());
@@ -250,6 +230,10 @@ void SharedMediaBox::switchKind(SharedKind kind) {
 int SharedMediaBox::preferredWidth() const {
 	const auto available = std::max(width() - 2 * st::forwardMargin, 320);
 	return std::min(available, std::clamp(int(width() * 0.62), 520, 760));
+}
+
+int SharedMediaBox::titleHeight() const {
+	return st::sharedMediaHeaderHeight;
 }
 
 bool SharedMediaBox::hasDates() const {
@@ -307,9 +291,12 @@ int SharedMediaBox::contentHeight() const {
 }
 
 int SharedMediaBox::viewportHeight() const {
-	const auto extra = (_tabs ? (_tabs->height() + kTabsSkip) : 0)
+	const auto extra = (_tabs ? st::sharedMediaTabsHeight : 0)
 		+ (hasSearch() ? kSearchBarHeight : 0);
-	return std::clamp(height() - 2 * st::forwardMargin - st::forwardTitleHeight - 70 - extra, 260, 740);
+	return std::clamp(
+		height() - 2 * st::forwardMargin - titleHeight() - st::sharedMediaBottomHeight - extra,
+		0,
+		style::ConvertScale(740));
 }
 
 void SharedMediaBox::rebuildSections() {
@@ -690,23 +677,33 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 
 int SharedMediaBox::layoutContent(int left, int top, int width) {
 	auto y = top;
+	const auto panelLeft = left - st::forwardPadding.left();
+	const auto panelRight = left + width + st::forwardPadding.right();
+	const auto headerTop = top - titleHeight();
+	_back->moveToLeft(panelLeft, headerTop);
+	_close->moveToLeft(panelRight - _close->width(), headerTop);
+	_more->moveToLeft(_close->x() - _more->width(), headerTop);
+	_calendar->moveToLeft(_more->x() - _calendar->width(), headerTop);
+	_more->setVisible(hasDates() && !_calendarOpen);
+
 	if (_tabs) {
-		_tabs->resizeToWidth(width);
-		_tabs->moveToLeft(left, y);
-		y += _tabs->height() + kTabsSkip;
-	}
-	if (_search) {
-		if (hasSearch()) {
-			_search->resizeToWidth(width);
-			_search->moveToLeft(left, y + (kSearchBarHeight - _search->height()) / 2);
-			_search->show();
-			y += kSearchBarHeight;
-		} else {
-			_search->hide();
+		_tabs->setVisible(!_calendarOpen);
+		if (!_calendarOpen) {
+			_tabs->resizeToWidth(width);
+			_tabs->moveToLeft(left, y);
+			y += _tabs->height();
 		}
 	}
+	if (hasSearch() && !_calendarOpen) {
+		_search->resizeToWidth(width);
+		_search->moveToLeft(left, y + (kSearchBarHeight - _search->height()) / 2);
+		_search->show();
+		y += kSearchBarHeight;
+	} else {
+		_search->hide();
+	}
 	_listTop = y;
-	const auto panelW = innerWidth() + st::forwardPadding.left() + st::forwardPadding.right();
+	const auto panelW = panelRight - panelLeft;
 	if (_layoutWidth != panelW) {
 		const auto anchor = scrollAnchor();
 		rebuildSections();
@@ -714,19 +711,15 @@ int SharedMediaBox::layoutContent(int left, int top, int width) {
 	} else {
 		_scroll = std::min(_scroll, std::max(contentHeight() - viewportHeight(), 0));
 	}
-	const auto bodyH = _calendarOpen
-		? viewportHeight()
-		: (_items.empty() ? 2 * st::forwardRowHeight : std::min(contentHeight(), viewportHeight()));
 	if (!_calendarOpen && contentHeight() < viewportHeight() && !_exhausted) {
 		loadMore(false);
 	}
+	_calendar->setVisible(hasDates() && !_items.empty() && !_calendarOpen);
+	const auto bodyH = _calendarOpen
+		? viewportHeight()
+		: std::min(_items.empty() ? 2 * st::forwardRowHeight : contentHeight(), viewportHeight());
 	scheduleVisiblePreviews();
-	y += bodyH;
-	y += 16;
-	const auto right = left + width + st::forwardPadding.right();
-	_done->moveToLeft(right - 10 - _done->width(), y);
-	y += _done->height() + 10;
-	return y - top;
+	return y - top + bodyH + st::sharedMediaBottomHeight;
 }
 
 QRect SharedMediaBox::itemRect(int index) const {
@@ -744,18 +737,6 @@ QRect SharedMediaBox::jumpRect(QRect row, bool audio) const {
 	const auto size = 30;
 	const auto right = row.right() + 1 - st::forwardPadding.right() - 4;
 	return QRect(right - size, row.y() + (row.height() - size) / 2, size, size);
-}
-
-QRect SharedMediaBox::calendarButtonRect(QRect panel) const {
-	if (!hasDates() || _items.empty()) {
-		return QRect();
-	}
-	const auto size = 32;
-	return QRect(
-		panel.right() - st::forwardPadding.right() - size + 4,
-		panel.y() + (st::forwardTitleHeight - size) / 2,
-		size,
-		size);
 }
 
 QRect SharedMediaBox::stickyHeaderRect(QRect panel) const {
@@ -807,13 +788,12 @@ std::vector<SharedMediaBox::CalendarHit> SharedMediaBox::calendarCells(QRect are
 }
 
 void SharedMediaBox::toggleCalendar() {
-	if (!hasDates() || _items.empty()) {
+	if (!hasDates() || (!_calendarOpen && _items.empty())) {
 		return;
 	}
 	_calendarOpen = !_calendarOpen;
 	_overCalNav = 0;
 	_overCalDay = QDate();
-	_doneTexts.fire(_calendarOpen ? u"Back"_q : u"Close"_q);
 	if (_calendarOpen) {
 		const auto anchor = scrollAnchor();
 		const auto item = ranges::find(_items, anchor.first, &Item::id);
@@ -844,7 +824,6 @@ void SharedMediaBox::jumpToDate(const QDate &date) {
 		return;
 	}
 	_calendarOpen = false;
-	_doneTexts.fire(u"Close"_q);
 	if (const auto end = date.addDays(1).startOfDay(); end.isValid()) {
 		resetAround(Bridge::Anchor{ end.toSecsSinceEpoch(), 0 });
 	}
@@ -964,23 +943,27 @@ void SharedMediaBox::scheduleVisiblePreviews() {
 	}
 }
 
+void SharedMediaBox::paintHeader(QPainter &p, QRect panel) const {
+	const auto title = _calendarOpen ? u"Jump to date"_q : SharedTitle(_kind);
+	const auto left = _back->x() + _back->width();
+	const auto right = !_calendar->isHidden()
+		? _calendar->x()
+		: !_more->isHidden()
+		? _more->x()
+		: _close->x();
+	p.setFont(st::sharedMediaHeaderFont);
+	p.setPen(st::boxTitleFg);
+	p.drawText(
+		QRect(left, panel.y(), right - left, titleHeight()),
+		Qt::AlignVCenter | Qt::AlignLeft,
+		st::sharedMediaHeaderFont->elided(title, right - left));
+}
+
 void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
-	if (const auto calBtn = calendarButtonRect(panel); !calBtn.isEmpty()) {
-		auto hq = PainterHighQualityEnabler(p);
-		if (_overCalendarBtn || _calendarOpen) {
-			p.setPen(Qt::NoPen);
-			p.setBrush(_calendarOpen ? st::windowBgActive : st::windowBgOver);
-			p.drawEllipse(calBtn);
-		}
-		const auto c = calBtn.center();
-		const auto iconRect = QRect(c.x() - 7, c.y() - 6, 14, 13);
-		const auto fg = (_calendarOpen || _overCalendarBtn) ? st::windowActiveTextFg->c : st::windowSubTextFg->c;
-		p.setPen(QPen(fg, 1.5));
-		p.setBrush(Qt::NoBrush);
-		p.drawRoundedRect(iconRect, 2.5, 2.5);
-		p.drawLine(iconRect.x(), iconRect.y() + 4, iconRect.right() + 1, iconRect.y() + 4);
-		p.drawLine(iconRect.x() + 4, iconRect.y() - 2, iconRect.x() + 4, iconRect.y() + 1);
-		p.drawLine(iconRect.right() - 3, iconRect.y() - 2, iconRect.right() - 3, iconRect.y() + 1);
+	paintHeader(p, panel);
+	if (_calendarOpen) {
+		paintCalendar(p, QRect(panel.x(), _listTop, panel.width(), viewportHeight()));
+		return;
 	}
 	if (_items.empty()) {
 		p.setFont(st::normalFont);
@@ -989,10 +972,6 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 			QRect(panel.x(), _listTop, panel.width(), 2 * st::forwardRowHeight),
 			Qt::AlignCenter,
 			(_kind == SharedKind::CommonGroups) ? u"No groups in common."_q : u"Nothing here yet."_q);
-		return;
-	}
-	if (_calendarOpen) {
-		paintCalendar(p, QRect(panel.x(), _listTop, panel.width(), viewportHeight()));
 		return;
 	}
 	p.save();
@@ -1194,7 +1173,6 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 void SharedMediaBox::mouseMoveEvent(QMouseEvent *e) {
 	const auto pos = e->pos();
 	const auto panel = panelRect();
-	const auto overCalBtn = calendarButtonRect(panel).contains(pos);
 	if (_calendarOpen) {
 		const auto area = QRect(panel.x(), _listTop, panel.width(), viewportHeight());
 		auto overNav = 0;
@@ -1207,11 +1185,10 @@ void SharedMediaBox::mouseMoveEvent(QMouseEvent *e) {
 				break;
 			}
 		}
-		if (_overCalendarBtn != overCalBtn || _overCalNav != overNav || _overCalDay != overDay) {
-			_overCalendarBtn = overCalBtn;
+		if (_overCalNav != overNav || _overCalDay != overDay) {
 			_overCalNav = overNav;
 			_overCalDay = overDay;
-			setCursor((overCalBtn || overNav != 0 || overDay.isValid()) ? style::cur_pointer : style::cur_default);
+			setCursor((overNav != 0 || overDay.isValid()) ? style::cur_pointer : style::cur_default);
 			update();
 		}
 		return;
@@ -1220,15 +1197,14 @@ void SharedMediaBox::mouseMoveEvent(QMouseEvent *e) {
 	const auto overSticky = !sticky.isEmpty() && sticky.contains(pos);
 	const auto over = itemAt(pos);
 	const auto overJump = (over >= 0) && jumpRect(itemRect(over), _items[over].audio).contains(pos);
-	if (_over != over || _overJump != overJump || _overCalendarBtn != overCalBtn || _overStickyDate != overSticky) {
+	if (_over != over || _overJump != overJump || _overStickyDate != overSticky) {
 		_over = over;
 		_overJump = overJump;
-		_overCalendarBtn = overCalBtn;
 		_overStickyDate = overSticky;
-		setCursor((over >= 0 || overCalBtn || overSticky) ? style::cur_pointer : style::cur_default);
+		setCursor((over >= 0 || overSticky) ? style::cur_pointer : style::cur_default);
 		if (overJump) {
 			QToolTip::showText(e->globalPosition().toPoint(), u"Show in chat"_q, this);
-		} else if (overCalBtn || overSticky) {
+		} else if (overSticky) {
 			QToolTip::showText(e->globalPosition().toPoint(), u"Jump to date"_q, this);
 		} else if (over >= 0 && grid() && _goneDownloads.contains(_items[over].id)) {
 			QToolTip::showText(e->globalPosition().toPoint(), u"Your phone no longer has this file. Click to ask again."_q, this);
@@ -1247,7 +1223,6 @@ void SharedMediaBox::mouseMoveEvent(QMouseEvent *e) {
 void SharedMediaBox::leaveEventHook(QEvent *e) {
 	_over = -1;
 	_overJump = false;
-	_overCalendarBtn = false;
 	_overStickyDate = false;
 	_overCalNav = 0;
 	_overCalDay = QDate();
@@ -1322,10 +1297,6 @@ void SharedMediaBox::mousePressEvent(QMouseEvent *e) {
 		if (index >= 0) {
 			showItemContextMenu(index, e->globalPosition().toPoint());
 		}
-		return;
-	}
-	if (calendarButtonRect(panel).contains(pos)) {
-		toggleCalendar();
 		return;
 	}
 	if (_calendarOpen) {
