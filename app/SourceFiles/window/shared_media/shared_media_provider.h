@@ -13,6 +13,7 @@ class Provider final {
 public:
 	Provider(not_null<Bridge::Core*> core, const QString &chat);
 
+	void read(std::function<void(const Provider &)> work) const;
 	[[nodiscard]] static uint32_t ViewerMask(SharedKind kind);
 	[[nodiscard]] std::array<int, 8> categoryCounts() const;
 	[[nodiscard]] Bridge::SharedPage page(
@@ -26,7 +27,7 @@ public:
 		const QStringList &ids) const;
 	[[nodiscard]] std::vector<std::pair<QString, QString>> commonGroups() const;
 	[[nodiscard]] std::set<QDate> indexedDays(SharedKind kind, QDate month) const;
-	[[nodiscard]] bool requestOlder() const;
+	[[nodiscard]] Bridge::RemoteHistoryState historyState() const;
 
 private:
 	const not_null<Bridge::Core*> _core;

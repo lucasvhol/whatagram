@@ -10,6 +10,7 @@
 #include <QtCore/QMutex>
 #include <QtCore/QMutexLocker>
 #include <QtCore/QSettings>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtGui/QTransform>
 
@@ -221,6 +222,8 @@ Link ParseLink(const QString &name) {
 
 struct Core::Private {
 	std::optional<rust::Box<tz::Core>> core;
+	QThreadPool sharedMediaReads;
+	QThreadPool sharedMediaStreams;
 	QTimer muteExpiry;
 	QTimer statusExpiry;
 	QString statusSettingsPath;
@@ -229,6 +232,8 @@ struct Core::Private {
 };
 
 Core::Core() : _private(std::make_unique<Private>()) {
+	_private->sharedMediaReads.setMaxThreadCount(1);
+	_private->sharedMediaStreams.setMaxThreadCount(2);
 	_private->core.emplace(tz::core_start(
 		reinterpret_cast<size_t>(&Core::Wake),
 		reinterpret_cast<size_t>(this)));
@@ -246,9 +251,19 @@ Core::Core() : _private(std::make_unique<Private>()) {
 }
 
 Core::~Core() {
+	_private->sharedMediaReads.waitForDone();
+	_private->sharedMediaStreams.waitForDone();
 	if (_private->core) {
 		(*_private->core)->shutdown();
 	}
+}
+
+void Core::runSharedMediaRead(std::function<void()> work) {
+	_private->sharedMediaReads.start(std::move(work));
+}
+
+void Core::runSharedMediaStreamRead(std::function<void()> work) {
+	_private->sharedMediaStreams.start(std::move(work));
 }
 
 void Core::Wake(void *context) {

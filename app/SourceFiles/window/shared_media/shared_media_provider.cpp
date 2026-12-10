@@ -30,6 +30,12 @@ Provider::Provider(not_null<Bridge::Core*> core, const QString &chat)
 , _chat(chat) {
 }
 
+void Provider::read(std::function<void(const Provider &)> work) const {
+	_core->runSharedMediaRead([provider = *this, work = std::move(work)] {
+		work(provider);
+	});
+}
+
 uint32_t Provider::ViewerMask(SharedKind kind) {
 	using C = Bridge::SharedCategory;
 	return (kind == SharedKind::Media)
@@ -99,14 +105,8 @@ std::set<QDate> Provider::indexedDays(SharedKind kind, QDate month) const {
 	return result;
 }
 
-bool Provider::requestOlder() const {
-	const auto state = _core->chatHistoryState(_chat);
-	if (state == Bridge::RemoteHistoryState::NoMore
-		|| state == Bridge::RemoteHistoryState::NoAccess) {
-		return false;
-	}
-	_core->loadOlder(_chat);
-	return true;
+Bridge::RemoteHistoryState Provider::historyState() const {
+	return _core->chatHistoryState(_chat);
 }
 
 } // namespace Window::SharedMedia

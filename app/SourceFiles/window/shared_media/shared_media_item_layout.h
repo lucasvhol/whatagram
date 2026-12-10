@@ -21,6 +21,7 @@ struct Item {
 	bool gif = false;
 	bool audio = false;
 	bool audioTagsRequested = false;
+	bool thumbDecoded = false;
 	Bridge::Anchor anchor;
 	QDate date;
 	std::optional<Bridge::SharedItem> message;

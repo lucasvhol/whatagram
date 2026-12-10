@@ -15,6 +15,7 @@
 #include <QtCore/QHash>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <atomic>
 #include <deque>
 #include <set>
 #include <utility>
@@ -34,6 +35,7 @@ class CategoryTabs;
 class SharedMediaBox final : public LayerPanel {
 public:
 	SharedMediaBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &chat, SharedKind kind);
+	~SharedMediaBox() override;
 
 	// A photo or video to view (with category mask), a voice/audio to play, a message to show, or a group to open.
 	[[nodiscard]] rpl::producer<std::pair<Bridge::Message, uint32_t>> viewRequests() const;
@@ -79,9 +81,19 @@ private:
 	void queuePagination(bool newer);
 	void showHeaderMenu();
 	void switchKind(SharedKind kind);
+	template <typename Read, typename Done>
+	void readMedia(Read read, Done done);
 	void loadMore(bool newer = false);
-	void resetAround(std::optional<Bridge::Anchor> cursor);
+	void appendPage(
+		bool newer,
+		const Bridge::SharedPage &page,
+		std::vector<Bridge::SharedItem> rows,
+		Bridge::RemoteHistoryState state);
+	void resetAround(
+		std::optional<Bridge::Anchor> cursor,
+		std::pair<QString, int> restore = {});
 	void applyChanges(const QStringList &ids);
+	void applyRows(const QStringList &ids, const std::vector<Bridge::SharedItem> &rows);
 	[[nodiscard]] Item makeItem(Bridge::SharedItem summary);
 	[[nodiscard]] std::pair<QString, int> scrollAnchor() const;
 	void restoreScrollAnchor(const std::pair<QString, int> &anchor);
@@ -93,6 +105,7 @@ private:
 	void scheduleVisiblePreviews();
 	void requestPreview(Item &item, int side);
 	void requestAudioTags(Item &item);
+	void rememberPreview(int index);
 	void showItemContextMenu(int index, QPoint globalPos);
 	void changeGridDensity(int direction);
 	void toggleCalendar();
@@ -120,6 +133,8 @@ private:
 	const not_null<Bridge::Core*> _core;
 	const QString _chat;
 	const SharedMedia::Provider _provider;
+	const std::shared_ptr<std::atomic<uint64_t>> _generation =
+		std::make_shared<std::atomic<uint64_t>>(0);
 	SharedKind _kind;
 	object_ptr<SharedMedia::CategoryTabs> _tabs = { nullptr };
 	object_ptr<Ui::IconButton> _back;
@@ -141,11 +156,18 @@ private:
 	int _layoutWidth = 0;
 	bool _exhausted = false;
 	bool _askedPhone = false;
+	bool _olderLoading = false;
+	bool _newerLoading = false;
+	bool _initialPage = true;
 	std::optional<Bridge::Anchor> _olderCursor;
 	std::optional<Bridge::Anchor> _newerCursor;
+	std::pair<QString, int> _restoreAfterLoad;
 	std::set<QString> _decodingPreviews;
 	std::set<QString> _audioReads;
 	std::deque<QString> _previewOrder;
+	int _previewJobsStarted = 0;
+	int _previewJobsHighWater = 0;
+	qsizetype _previewBytesHighWater = 0;
 	std::set<QString> _requestedDownloads;
 	std::set<QString> _failedDownloads;
 	std::set<QString> _goneDownloads; // the phone no longer has them

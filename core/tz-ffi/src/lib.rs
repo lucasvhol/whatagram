@@ -1116,6 +1116,7 @@ pub struct Core {
     runtime: Option<tokio::runtime::Runtime>,
     account: Option<Account>,
     reader: Mutex<Option<Reader>>,
+    shared_media_reader: Mutex<Option<Reader>>,
     media: Option<Arc<tz_core::media::MediaCache>>,
     open_dir: PathBuf,
 }
@@ -1171,6 +1172,7 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
         runtime: Some(runtime),
         account: None,
         reader: Mutex::new(None),
+        shared_media_reader: Mutex::new(None),
         media: None,
         open_dir: PathBuf::new(),
     })
@@ -1448,6 +1450,7 @@ impl Core {
             self.shared.clone(),
         )?;
         *self.reader.lock().unwrap() = Some(account.reader()?);
+        *self.shared_media_reader.lock().unwrap() = account.reader().ok();
         self.media = Some(account.media());
         // Plaintext copies opened in other apps are not kept between runs.
         self.open_dir = tz_core::media::open_dir(&PathBuf::from(data_dir));
@@ -1571,6 +1574,15 @@ impl Core {
         if let Some(account) = &self.account {
             account.send(command);
         }
+    }
+
+    fn with_shared_media_reader<T>(&self, read: impl FnOnce(&Reader) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let guard = self.shared_media_reader.lock().unwrap();
+        if let Some(reader) = guard.as_ref() {
+            return read(reader);
+        }
+        drop(guard);
+        self.with_reader(read)
     }
 
     fn poll_events(&self, max: usize) -> Vec<Event> {
@@ -1894,7 +1906,7 @@ impl Core {
         query: &str,
     ) -> anyhow::Result<ffi::SharedPageDto> {
         let cursor = has_cursor.then_some(Anchor { ts: cursor_ts, seq: cursor_seq });
-        self.with_reader(|r| {
+        self.with_shared_media_reader(|r| {
             let page = r.shared_media_page(chat, category, cursor, limit, newest_first, Some(query))?;
             Ok(ffi::SharedPageDto {
                 ids: page.items.into_iter().map(|i| i.id).collect(),
@@ -1906,7 +1918,7 @@ impl Core {
     }
 
     fn shared_media_months(&self, chat: &str, category: i64) -> anyhow::Result<Vec<ffi::SharedMonthDto>> {
-        self.with_reader(|r| {
+        self.with_shared_media_reader(|r| {
             Ok(r.shared_media_months(chat, category)?
                 .into_iter()
                 .map(|m| ffi::SharedMonthDto {
@@ -1923,7 +1935,7 @@ impl Core {
     fn shared_media_items(&self, chat: &str, category: i64, ids: Vec<String>) -> anyhow::Result<Vec<ffi::SharedItemDto>> {
         use tz_core::{content, media, store::shared_category};
 
-        let rows = self.with_reader(|r| r.shared_media_rows(chat, category, &ids))?;
+        let rows = self.with_shared_media_reader(|r| r.shared_media_rows(chat, category, &ids))?;
         Ok(rows.into_iter().map(|row| {
             let (link_title, link_url) = if category == shared_category::LINKS {
                 let preview = (row.kind == content::kind::TEXT)
@@ -2766,6 +2778,7 @@ impl Core {
             background.account.shutdown();
         }
         *self.reader.lock().unwrap() = None;
+        *self.shared_media_reader.lock().unwrap() = None;
         if let Some(mut account) = self.account.take() {
             account.shutdown();
         }

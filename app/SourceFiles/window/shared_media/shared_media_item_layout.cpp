@@ -35,9 +35,6 @@ Item MakeItem(SharedKind kind, Bridge::SharedItem message) {
 	case SharedKind::Videos:
 	case SharedKind::Gifs:
 	case SharedKind::Media:
-		if (message.media && !message.media->thumbnail.isEmpty()) {
-			item.thumb.loadFromData(message.media->thumbnail);
-		}
 		item.video = (message.kind == Bridge::Kind::Video);
 		item.gif = (message.media && message.media->gif);
 		break;
