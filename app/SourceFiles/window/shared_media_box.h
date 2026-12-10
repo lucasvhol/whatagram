@@ -43,6 +43,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> playAudioRequests() const;
 	[[nodiscard]] rpl::producer<QString> showRequests() const;
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const;
+	[[nodiscard]] rpl::producer<QStringList> forwardRequests() const;
+	void setPlayingAudio(const QString &id);
 	void restoreViewedItem(const QString &id);
 	using LayerPanel::close;
 
@@ -74,6 +76,7 @@ private:
 	int layoutContent(int left, int top, int width) override;
 	void paintContent(QPainter &p, QRect panel) override;
 	void paintHeader(QPainter &p, QRect panel) const;
+	void paintSelection(QPainter &p, const Item &item, QRect rect) const;
 	void paintCalendar(QPainter &p, QRect area) const;
 	void paintList(QPainter &p, QRect panel, QRect clip);
 	void setupViewport();
@@ -81,6 +84,14 @@ private:
 	void invalidateList(QRect area = {});
 	void queuePagination(bool newer);
 	void showHeaderMenu();
+	void changeSelection(int index, bool range);
+	void clearSelection();
+	void selectionChanged();
+	void removeSelected();
+	[[nodiscard]] QStringList selectedForForward() const;
+	void downloadItem(const QString &id);
+	void saveItem(const QString &id, const Bridge::Media &media);
+	void openItem(const QString &id);
 	void switchKind(SharedKind kind);
 	template <typename Read, typename Done>
 	void readMedia(Read read, Done done);
@@ -141,6 +152,7 @@ private:
 	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::IconButton> _calendar;
 	object_ptr<Ui::IconButton> _more;
+	object_ptr<Ui::IconButton> _forward;
 	object_ptr<Ui::IconButton> _close;
 	object_ptr<Ui::ScrollArea> _viewport = { nullptr };
 	QPointer<Ui::RpWidget> _list;
@@ -178,9 +190,14 @@ private:
 	int _scroll = 0;
 	bool _placingViewport = false;
 	bool _paginationScheduled = false;
+	bool _viewPending = false;
 	int _over = -1;
 	int _gridStep = 0;
 	std::set<QString> _selectedIds;
+	QString _selectionAnchor;
+	QString _playingAudio;
+	QHash<QString, double> _downloadProgress;
+	QHash<QString, QString> _savedFiles;
 	base::unique_qptr<Ui::PopupMenu> _contextMenu;
 	bool _calendarOpen = false;
 	QDate _calendarMonth;
@@ -191,6 +208,7 @@ private:
 	rpl::event_stream<QString> _playAudioRequests;
 	rpl::event_stream<QString> _showRequests;
 	rpl::event_stream<QString> _openChatRequests;
+	rpl::event_stream<QStringList> _forwardRequests;
 	bool _overJump = false;
 };
 

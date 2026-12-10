@@ -259,6 +259,7 @@ pub struct SharedMediaRow {
     pub sender_name: Option<String>,
     pub text: Option<String>,
     pub raw: Option<Vec<u8>>,
+    pub can_export: bool,
 }
 
 const SCHEMA_VERSION: i64 = 39;
@@ -4087,7 +4088,8 @@ impl Reader {
         let c = *buckets.get(2).unwrap_or(&a);
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.ts, m.seq, m.kind, m.from_me, m.sender,
-                    coalesce(c.full_name, c.first_name, c.push_name), m.text, m.raw
+                    coalesce(c.full_name, c.first_name, c.push_name), m.text, m.raw,
+                    (m.kind != ?6 AND m.expires_at IS NULL AND m.revoked = 0)
              FROM messages m LEFT JOIN contacts c ON c.jid = m.sender
              WHERE m.chat = ?1 AND m.id = ?2
                AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
@@ -4096,7 +4098,7 @@ impl Reader {
         )?;
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(row) = stmt.query_row(params![chat, id, a, b, c], |r| {
+            if let Some(row) = stmt.query_row(params![chat, id, a, b, c, content::kind::VIEW_ONCE], |r| {
                 Ok(SharedMediaRow {
                     id: r.get(0)?,
                     anchor: Anchor { ts: r.get(1)?, seq: r.get(2)? },
@@ -4106,6 +4108,7 @@ impl Reader {
                     sender_name: r.get(6)?,
                     text: r.get(7)?,
                     raw: r.get(8)?,
+                    can_export: r.get(9)?,
                 })
             }).optional()? {
                 rows.push(row);

@@ -184,6 +184,8 @@ mod ffi {
         text: String,
         link_title: String,
         link_url: String,
+        link_description: String,
+        can_export: bool,
         media_kind: i64,
         media_size: u64,
         media_mime: String,
@@ -629,7 +631,7 @@ mod ffi {
         /// The cached media, decrypted in memory (empty if not cached).
         fn media_bytes(self: &Core, chat: &str, id: &str) -> Result<Vec<u8>>;
         /// A stream over the cached media (error if not cached).
-        fn open_media_stream(self: &Core, chat: &str, id: &str) -> Result<Box<MediaStream>>;
+        fn open_media_stream(self: &Core, chat: &str, id: &str, for_export: bool) -> Result<Box<MediaStream>>;
         /// Writes a plaintext copy for the system's default app (cleared on
         /// every start) and returns its path; empty if not cached.
         fn open_media(self: &Core, chat: &str, id: &str) -> Result<String>;
@@ -1937,16 +1939,16 @@ impl Core {
 
         let rows = self.with_shared_media_reader(|r| r.shared_media_rows(chat, category, &ids))?;
         Ok(rows.into_iter().map(|row| {
-            let (link_title, link_url) = if category == shared_category::LINKS {
+            let (link_title, link_url, link_description) = if category == shared_category::LINKS {
                 let preview = (row.kind == content::kind::TEXT)
                     .then(|| row.raw.as_deref().and_then(|raw| content::text_extras(raw).0))
                     .flatten();
                 match preview {
-                    Some(p) if !p.url.is_empty() => (p.title, p.url),
-                    _ => (String::new(), content::extract_links(row.text.as_deref()).into_iter().next().unwrap_or_default()),
+                    Some(p) if !p.url.is_empty() => (p.title, p.url, p.description),
+                    _ => (String::new(), content::extract_links(row.text.as_deref()).into_iter().next().unwrap_or_default(), String::new()),
                 }
             } else {
-                (String::new(), String::new())
+                (String::new(), String::new(), String::new())
             };
             let meta = if category == shared_category::LINKS {
                 None
@@ -1962,7 +1964,8 @@ impl Core {
             ffi::SharedItemDto {
                 id: row.id, ts: row.anchor.ts, seq: row.anchor.seq, kind: row.kind,
                 from_me: row.from_me, sender: row.sender, sender_name: row.sender_name.unwrap_or_default(),
-                text: row.text.unwrap_or_default(), link_title, link_url,
+                text: row.text.unwrap_or_default(), link_title, link_url, link_description,
+                can_export: row.can_export,
                 media_kind, media_size: meta.size, media_mime: meta.mime, media_file_name: files::clean_file_name(&meta.file_name),
                 media_duration: meta.duration_secs, media_thumbnail: meta.thumbnail, media_cached,
             }
@@ -2498,10 +2501,19 @@ impl Core {
         Ok(cache.get(&meta.cache_name)?.map(|bytes| (meta, bytes)))
     }
 
-    fn open_media_stream(&self, chat: &str, id: &str) -> anyhow::Result<Box<MediaStream>> {
+    fn open_media_stream(&self, chat: &str, id: &str, for_export: bool) -> anyhow::Result<Box<MediaStream>> {
         let cache = self.media.as_deref().ok_or_else(|| anyhow::anyhow!("no account open"))?;
-        let rows = self.with_reader(|r| r.messages_by_id(chat, &[id.to_owned()]))?;
+        let rows = self.with_reader(|r| {
+            if for_export {
+                anyhow::ensure!(r.can_export(chat, id)?, "media cannot be exported");
+            }
+            r.messages_by_id(chat, &[id.to_owned()])
+        })?;
         let message = rows.into_iter().next().ok_or_else(|| anyhow::anyhow!("no media"))?;
+        if for_export {
+            anyhow::ensure!(!message.deleted && message.expires_at.is_none()
+                && message.kind != tz_core::content::kind::VIEW_ONCE, "media cannot be exported");
+        }
         let meta = message.media.ok_or_else(|| anyhow::anyhow!("no media"))?;
         let reader = cache.open(&meta.cache_name)?.ok_or_else(|| anyhow::anyhow!("not downloaded"))?;
         Ok(Box::new(MediaStream { reader, expires_at: message.expires_at }))

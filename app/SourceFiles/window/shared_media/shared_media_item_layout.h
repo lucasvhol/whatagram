@@ -13,6 +13,7 @@ struct Item {
 	QString id;
 	QString title;
 	QString subtitle;
+	QString description;
 	QImage thumb;
 	QImage preview;
 	int previewSize = 0;

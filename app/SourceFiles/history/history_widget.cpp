@@ -4037,6 +4037,13 @@ void Widget::toggleVoice(const QString &id) {
 	}
 }
 
+rpl::producer<QString> Widget::playingAudioValue(const QString &chat) const {
+	return rpl::single(rpl::empty_value()) | rpl::then(_player->updates()) | rpl::map([=] {
+		const auto &track = _player->track();
+		return (track && track->chat == chat && _player->playing()) ? track->id : QString();
+	}) | rpl::distinct_until_changed();
+}
+
 void Widget::playAudio(const QString &chat, const QString &id) {
 	if (chat.isEmpty() || id.isEmpty()) {
 		return;

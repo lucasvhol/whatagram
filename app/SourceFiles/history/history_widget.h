@@ -99,6 +99,7 @@ public:
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> showMessageRequests() const;
 	// Plays or toggles a voice/audio message (e.g. from SharedMediaBox).
 	void playAudio(const QString &chat, const QString &id);
+	[[nodiscard]] rpl::producer<QString> playingAudioValue(const QString &chat) const;
 	// A photo or video to show in the media viewer.
 	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const;
 	// Debug: the context menu of the newest message, at its bubble.

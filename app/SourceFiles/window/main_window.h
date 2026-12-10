@@ -185,6 +185,7 @@ private:
 	QPointer<QWidget> _sideMenu; // one at a time (and one seasonal layer)
 	void startCall(const QString &chat, bool video);
 	void forwardMessage(const QString &chat, const QString &id);
+	void forwardMessages(const QString &chat, const QStringList &ids);
 	void showAndActivate();
 	void applySearch();
 	void updateSearchVisibility();

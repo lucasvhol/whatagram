@@ -241,6 +241,8 @@ struct SharedItem {
 	QString text;
 	QString linkTitle;
 	QString linkUrl;
+	QString linkDescription;
+	bool canExport = false;
 	std::optional<Media> media;
 };
 
@@ -887,7 +889,10 @@ public:
 	[[nodiscard]] QByteArray mediaBytes(const QString &chat, const QString &id) const;
 	// A seekable device over the cached media, decrypted as it is read (for
 	// playing large videos without loading them); null if not cached.
-	[[nodiscard]] std::unique_ptr<QIODevice> openMediaStream(const QString &chat, const QString &id) const;
+	[[nodiscard]] std::unique_ptr<QIODevice> openMediaStream(
+		const QString &chat,
+		const QString &id,
+		bool forExport = false) const;
 	[[nodiscard]] QString openMedia(const QString &chat, const QString &id) const;
 	void setPinned(const QString &chat, bool pinned);
 	// `until`: unix seconds, -1 = always, 0 = unmute.

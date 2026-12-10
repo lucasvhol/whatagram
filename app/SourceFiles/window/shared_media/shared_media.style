@@ -28,11 +28,16 @@ sharedMediaMore: IconButton(sharedMediaHeaderButton) {
 	icon: icon {{ "mediaview/more", menuIconFg }};
 	iconOver: icon {{ "mediaview/more", menuIconFgOver }};
 }
+sharedMediaForward: IconButton(sharedMediaHeaderButton) {
+	icon: icon {{ "menu/forward", menuIconFg }};
+	iconOver: icon {{ "menu/forward", menuIconFgOver }};
+}
+sharedMediaPause: icon {{ "player/player_pause", activeButtonFg }};
 sharedMediaTabsHeight: 40px;
 sharedMediaTabsPadding: margins(4px, 5px, 4px, 5px);
 sharedMediaTabsFg: windowSubTextFg;
-sharedMediaTabsFgActive: windowActiveTextFg;
-sharedMediaTabsBgActive: windowBgActive;
+sharedMediaTabsFgActive: activeButtonFg;
+sharedMediaTabsBgActive: activeButtonBg;
 sharedMediaTabsBgHover: windowBgOver;
 sharedMediaTabsFont: font(13px semibold);
 sharedMediaBottomHeight: 8px;

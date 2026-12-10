@@ -4,6 +4,7 @@
 #include "ui/helpers.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QUrl>
 
 namespace Window::SharedMedia {
 namespace {
@@ -52,7 +53,11 @@ Item MakeItem(SharedKind kind, Bridge::SharedItem message) {
 		item.title = message.linkTitle.isEmpty()
 			? message.text.simplified()
 			: message.linkTitle;
-		item.subtitle = message.linkUrl;
+		item.subtitle = QUrl::fromUserInput(message.linkUrl).host();
+		if (item.subtitle.isEmpty()) {
+			item.subtitle = message.linkUrl;
+		}
+		item.description = message.linkDescription.simplified();
 		break;
 	case SharedKind::Voice: {
 		item.audio = true;

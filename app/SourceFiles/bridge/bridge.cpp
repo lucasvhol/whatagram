@@ -1281,6 +1281,8 @@ std::vector<SharedItem> Core::sharedMediaItems(
 				.text = Q(row.text),
 				.linkTitle = Q(row.link_title),
 				.linkUrl = Q(row.link_url),
+				.linkDescription = Q(row.link_description),
+				.canExport = row.can_export,
 				.media = (row.media_kind < 0) ? std::nullopt : std::make_optional(Media{
 					.kind = Kind(row.media_kind),
 					.duration = int(row.media_duration),
@@ -1795,11 +1797,14 @@ private:
 
 } // namespace
 
-std::unique_ptr<QIODevice> Core::openMediaStream(const QString &chat, const QString &id) const {
+std::unique_ptr<QIODevice> Core::openMediaStream(
+		const QString &chat,
+		const QString &id,
+		bool forExport) const {
 	try {
 		const auto c = chat.toUtf8();
 		const auto i = id.toUtf8();
-		return std::make_unique<MediaStreamDevice>((*_private->core)->open_media_stream(R(c), R(i)));
+		return std::make_unique<MediaStreamDevice>((*_private->core)->open_media_stream(R(c), R(i), forExport));
 	} catch (const rust::Error &e) {
 		qWarning() << "open_media_stream:" << e.what();
 		return nullptr;
