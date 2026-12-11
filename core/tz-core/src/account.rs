@@ -2132,6 +2132,42 @@ mod text_preview_tests {
         assert_eq!(ext.preview_type, Some(wa::message::extended_text_message::PreviewType::IMAGE.into()));
     }
 
+    /// Events added in whatsapp-rust 8d17998 are ignored: no UI event, no
+    /// archive write, no error.
+    #[test]
+    fn new_sdk_events_are_ignored() -> Result<()> {
+        use whatsapp_rust::types::events::{self as wa_events, Event as E};
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let dir = tempfile::tempdir()?;
+        let dirs = AccountDirs { root: dir.path().into() };
+        let key = StoreKey::from_bytes([7; 32]);
+        let store = Store::open(&dirs.archive_db(), &key)?;
+        let media = Arc::new(MediaCache::new(dirs.media_dir(), &key));
+        let config = AccountConfig { id: 1, dirs, device_name: "test".into(), offline: true };
+
+        #[derive(Default)]
+        struct Count(Mutex<usize>);
+        impl EventSink for Count {
+            fn emit(&self, _: u32, _: Event) {
+                *self.0.lock().unwrap() += 1;
+            }
+        }
+        let sink = Arc::new(Count::default());
+        let mut worker = Worker::new(config, store, runtime.handle().clone(), sink.clone(), mpsc::channel().0, media);
+        let before = worker.store.counters().commits;
+
+        worker.protocol_event(&E::ScheduledMessagePosted(
+            wa_events::ScheduledMessagePosted::builder().reveal_key_id("K".into()).status("SUCCESS".into()).build(),
+        ))?;
+        worker.protocol_event(&E::FullHistorySyncOnDemandResponse(
+            wa_events::FullHistorySyncOnDemandResponse::builder().request_id("R".to_owned()).build(),
+        ))?;
+
+        assert_eq!(*sink.0.lock().unwrap(), 0);
+        assert_eq!(worker.store.counters().commits, before);
+        Ok(())
+    }
+
     #[test]
     fn server_ack_emits_outgoing_ack_once_per_message() -> Result<()> {
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
@@ -4302,6 +4338,9 @@ impl Worker {
                         }
                         let _ = tx.send(Input::PeerVideo { id: id.clone(), on, token, ended });
                     }
+                    // New in whatsapp-rust 8d17998 (29cfed71): the peer's <mute_v2>.
+                    // The call panel has no peer-muted indicator yet.
+                    CallEvent::PeerMuteChanged { .. } => {}
                     _ => {}
                 }
             }
@@ -6256,6 +6295,20 @@ impl Worker {
                     self.emit(Event::MessagesChanged { chat, ids: Vec::new() });
                 }
             }
+            // Added in whatsapp-rust 8d17998 and deliberately ignored for now:
+            // - FullHistorySyncOnDemandResponse: ZF5 wires it into history.rs.
+            // - ScheduledMessageRevealed/Posted: SDK-native scheduled messages;
+            //   Whatagram keeps its own `scheduled` table and never creates them.
+            // - ChatThemeUpdate, NoteEditUpdate: no UI for per-chat themes or
+            //   chat notes yet.
+            // - CompanionCodeRequest: a primary-device pairing flow; Whatagram
+            //   only ever links as a companion.
+            E::FullHistorySyncOnDemandResponse(_)
+            | E::ScheduledMessageRevealed(_)
+            | E::ScheduledMessagePosted(_)
+            | E::ChatThemeUpdate(_)
+            | E::NoteEditUpdate(_)
+            | E::CompanionCodeRequest(_) => {}
             _ => {}
         }
         Ok(())

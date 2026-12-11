@@ -11,7 +11,7 @@ publish = false
 [workspace.dependencies]
 # WhatsApp Web multi-device protocol (MIT). Pinned to an upstream main commit:
 # the crates.io 0.7.0 release predates fixes ZapFast depends on. Bump deliberately.
-whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "f326af669b36263a23ecbf682ab64580098b1faa", default-features = false, features = ["sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "voip-mlow", "voip-relay-native"] }
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8d17998a49e08ffbc3d7ff24ba0df88819928572", default-features = false, features = ["ring", "sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "voip-mlow", "voip-relay-native"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 anyhow = "1"
 log = "0.4"
