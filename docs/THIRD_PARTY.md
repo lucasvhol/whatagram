@@ -33,8 +33,13 @@ ZapFast (https://github.com/crmne/zapfast, MIT) and zapfastX
 (https://github.com/Goodly58/zapfastX, MIT) are design references: Whatagram
 re-implements several of their features (scheduled messages, ghost mode,
 screen privacy, kept deletions, edit history, media cleanup, and others) in
-its own code. No ZapFast code is copied; were any to be, the file would carry
-ZapFast's MIT notice and an origin comment.
+its own code. Code adapted from ZapFast v0.22.0 carries ZapFast's MIT notice
+(Copyright (c) 2026 Carmine Paolino) and an origin comment. So far that is the
+synthetic history generator in the benchmarks (`core/tz-core/src/bench.rs`, from
+ZapFast's `src/backend/worker/write_batching.rs`), which is test-only and not part
+of the shipped program. The older-history coordinator
+(`core/tz-core/src/history.rs`) follows the design of ZapFast's
+`src/backend/worker/prefetch.rs`.
 
 The call audio capture and playback (`core/tz-core/src/calls.rs`) is adapted
 from whatsapp-rust's MIT-licensed `voip-cli` example.
