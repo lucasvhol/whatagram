@@ -32,6 +32,16 @@ impl Refresh {
 
     pub(crate) fn obsolete(&self) -> bool { self.invalidated }
 
+    pub(crate) fn running(&self) -> bool { self.running }
+
+    /// Ends a run that should be tried again after `wait` (a backoff the
+    /// caller picks), unless it was invalidated meanwhile.
+    pub(crate) fn retry_after(&mut self, now: std::time::Instant, wait: Duration) {
+        self.running = false;
+        self.ready_at = Some(if self.invalidated { now } else { now + wait });
+        self.invalidated = false;
+    }
+
     /// A successful fetch counts only after the worker commits its projection.
     pub(crate) fn finish(&mut self, now: Instant, committed: bool) {
         self.running = false;

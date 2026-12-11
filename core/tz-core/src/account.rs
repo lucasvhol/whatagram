@@ -762,6 +762,115 @@ fn replay_verdict(
     }
 }
 
+/// One business pass's answers (SY S5).
+#[derive(Debug, Default, Clone)]
+struct BusinessPass {
+    names: Vec<(String, Option<String>, Option<bool>)>,
+    checked: Vec<String>,
+    retry: Vec<String>,
+    pairs: Vec<(Jid, Jid)>,
+    /// Any chunk got an answer; false when the whole pass failed.
+    answered: bool,
+}
+
+/// Where business lookups go: USync through the client in the app, a mock
+/// in tests.
+trait BusinessSource: Send + Sync {
+    fn lookup(&self, jids: Vec<Jid>) -> std::pin::Pin<Box<dyn std::future::Future<Output = BusinessPass> + Send>>;
+}
+
+struct ClientBusiness(Arc<Client>);
+
+impl BusinessSource for ClientBusiness {
+    fn lookup(&self, jids: Vec<Jid>) -> std::pin::Pin<Box<dyn std::future::Future<Output = BusinessPass> + Send>> {
+        let client = self.0.clone();
+        Box::pin(async move {
+            let mut names = Vec::new();
+            let mut checked = Vec::new();
+            let mut retry = Vec::new();
+                    let mut pairs = Vec::new();
+                let mut answered = false;
+                for chunk in jids.chunks(50) {
+                    let primary = Worker::fetch_user_info_resilient(&client, chunk).await;
+                    if primary.is_empty() {
+                        continue;
+                    }
+                    answered = true;
+                    for jid in chunk {
+                        if let Some(alt) = business_info(&primary, jid).and_then(|info| business_alternate(info, jid)) {
+                            pairs.push((jid.to_non_ad(), alt.to_non_ad()));
+                        }
+                    }
+                    let unresolved: Vec<_> = chunk.iter().filter(|jid| {
+                        business_info(&primary, jid).is_none_or(|info| {
+                            business_identity(info.verified_name.as_ref(), None).1 != Some(true)
+                        })
+                    }).collect();
+                    let alternates: HashSet<_> = unresolved.iter().filter_map(|jid| {
+                        business_info(&primary, jid).and_then(|info| business_alternate(info, jid)).cloned()
+                    }).collect();
+                    let alternate_info = if alternates.is_empty() {
+                        Some(HashMap::new())
+                    } else {
+                        let addresses: Vec<_> = alternates.iter().cloned().collect();
+                        Some(Worker::fetch_user_info_resilient(&client, &addresses).await)
+                    };
+                    let level_addresses = unresolved.into_iter().cloned().chain(alternates).collect::<HashSet<_>>();
+                    let levels = lookup_business_levels(&client, level_addresses.into_iter().collect()).await;
+                    for jid in chunk {
+                        let info = business_info(&primary, jid);
+                        let alternate = info.and_then(|info| business_alternate(info, jid));
+                        let other = alternate_info.as_ref().and_then(|map| business_info(map, alternate?));
+                        let (mut name, mut verified) = (None, None);
+                        // SY S5: an explicit level (low/high) beats a badge
+                        // derived from the certificate.
+                        let mut explicit: Option<bool> = None;
+                        // Inspect primary even when business_error is set (matches profile lookup).
+                        if let Some(info) = info {
+                            let (candidate, badge) = business_identity(info.verified_name.as_ref(), None);
+                            if info.business_error.is_none() || candidate.is_some() || badge.is_some() {
+                                name = name.or(candidate);
+                                verified = merge_verification(verified, badge);
+                            }
+                        }
+                        if let Some(peer) = other.filter(|peer| peer.business_error.is_none()) {
+                            let (candidate, badge) = business_identity(peer.verified_name.as_ref(), None);
+                            name = name.or(candidate);
+                            verified = merge_verification(verified, badge);
+                        }
+                        if let Some(levels) = &levels {
+                            for address in std::iter::once(jid).chain(alternate) {
+                                explicit = merge_verification(explicit, levels.get(&address.to_non_ad()).copied());
+                            }
+                        }
+                        let verified = explicit.or(verified);
+                        let has_name = name.is_some();
+                        if has_name || verified.is_some() {
+                            names.push((jid.to_non_ad_string(), name, verified));
+                        }
+                        let level_found = levels.as_ref().is_some_and(|levels| {
+                            std::iter::once(jid).chain(alternate).any(|a| levels.contains_key(&a.to_non_ad()))
+                        });
+                        let had_business_error = info.is_some_and(|i| i.business_error.is_some())
+                            || other.is_some_and(|o| o.business_error.is_some());
+                        match business_check_outcome(
+                            verified,
+                            level_found,
+                            info.is_some() && levels.is_some() && !had_business_error,
+                            has_name,
+                        ) {
+                            BusinessCheck::Done => checked.push(jid.to_non_ad_string()),
+                            BusinessCheck::Retry => retry.push(jid.to_non_ad_string()),
+                            BusinessCheck::Unanswered => {}
+                        }
+                        log::debug!("business lookup {jid}: name={has_name} verified={verified:?} level={level_found}");
+                    }
+                }
+            BusinessPass { names, checked, retry, pairs, answered }
+        })
+    }
+}
+
 /// Where LID→PN lookups go: the client's `get_lid_pn_entry` in the app, a
 /// fake in tests.
 trait LidSource: Send + Sync {
@@ -885,6 +994,8 @@ enum Input {
         asked: usize,
         /// LID↔PN pairs the lookups returned (`info.lid`/`info.pn_jid`).
         pairs: Vec<(Jid, Jid)>,
+        /// Any lookup in the pass got an answer.
+        answered: bool,
         names: Vec<(String, Option<String>, Option<bool>)>,
         checked: Vec<String>,
         /// Businesses whose verification level didn't come back: asked
@@ -1397,9 +1508,16 @@ struct Worker {
     contact_sync_wanted: bool,
     /// This run linked a new device: its first sync carries first names.
     paired_this_run: bool,
-    business_refresh_running: bool,
-    business_refresh_pending: bool,
-    business_refresh_at: Option<Instant>,
+    /// SY S5: one business pass in flight, coalesced like the other scopes.
+    business_refresh: Refresh,
+    /// Chats first seen this run that still need a lookup: they bypass the
+    /// pass throttle.
+    business_new: HashSet<String>,
+    /// Failed or partly unanswered passes in a row (backoff).
+    business_failures: u32,
+    /// The first business sync after a link isn't complete yet.
+    business_initial_open: bool,
+    business_source: Option<Arc<dyn BusinessSource>>,
     phone_sync_generation: u64,
     phone_sync_task: Option<tokio::task::AbortHandle>,
     connected: bool,
@@ -3010,6 +3128,150 @@ mod text_preview_tests {
         Ok(())
     }
 
+    struct MockBusiness {
+        passes: Mutex<std::collections::VecDeque<BusinessPass>>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl BusinessSource for MockBusiness {
+        fn lookup(&self, _jids: Vec<Jid>) -> std::pin::Pin<Box<dyn std::future::Future<Output = BusinessPass> + Send>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let pass = self.passes.lock().unwrap().pop_front().unwrap_or_default();
+            Box::pin(async move { pass })
+        }
+    }
+
+    fn failed_pass() -> BusinessPass { BusinessPass::default() }
+
+    fn badge_pass(jid: &str, verified: bool) -> BusinessPass {
+        BusinessPass {
+            names: vec![(jid.into(), Some("Shop".into()), Some(verified))],
+            checked: vec![jid.into()],
+            answered: true,
+            ..Default::default()
+        }
+    }
+
+    fn business_worker(passes: Vec<BusinessPass>) -> Result<(tokio::runtime::Runtime, tempfile::TempDir, Worker,
+        mpsc::Receiver<Input>, Arc<std::sync::atomic::AtomicUsize>)> {
+        let (runtime, dir, mut worker, _sink, rx, _) = lid_worker(&[])?;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        worker.business_source = Some(Arc::new(MockBusiness { passes: Mutex::new(passes.into()), calls: calls.clone() }));
+        Ok((runtime, dir, worker, rx, calls))
+    }
+
+    /// Runs the spawned pass and hands its answer to the worker.
+    fn settle_business(runtime: &tokio::runtime::Runtime, worker: &mut Worker, rx: &mpsc::Receiver<Input>) {
+        for _ in 0..8 {
+            runtime.block_on(tokio::task::yield_now());
+        }
+        while let Ok(input) = rx.try_recv() {
+            if let Input::BusinessRefreshDone { epoch, asked, pairs: _, answered, names, checked, retry, more } = input {
+                worker.business_refresh_done(epoch, asked, names, checked, retry, more, answered);
+            }
+        }
+    }
+
+    fn badge(dir: &tempfile::TempDir, chat: &str) -> Result<bool> {
+        let reader = crate::store::Reader::open(&AccountDirs { root: dir.path().into() }.archive_db(), &StoreKey::from_bytes([8; 32]))?;
+        Ok(reader.chat_list(false, 0, 50)?.into_iter().any(|row| row.chat.id == chat && row.verified))
+    }
+
+    fn seed_direct_chat(worker: &mut Worker, chat: &str) -> Result<()> {
+        worker.store.batch(|b| {
+            b.ensure_chat(chat, store::chat_kind::USER)?;
+            b.upsert_message(&store::NewMessage { chat, id: "m1", sender: chat, ts: now_secs(), text: Some("hi"), ..Default::default() })?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn business_badges_appear_after_two_failed_passes_without_restart() -> Result<()> {
+        let chat = "15550003333@s.whatsapp.net";
+        let (runtime, dir, mut worker, rx, calls) =
+            business_worker(vec![failed_pass(), failed_pass(), badge_pass(chat, true)])?;
+        seed_direct_chat(&mut worker, chat)?;
+        worker.initial_business_sync();
+        for _ in 0..3 {
+            settle_business(&runtime, &mut worker, &rx);
+            assert!(!worker.business_refresh.running());
+            // Ticks before the backoff ran out ask nothing.
+            worker.scheduled_tick();
+            worker.scheduled_tick();
+            // The backoff ran out.
+            worker.business_refresh.request();
+            worker.scheduled_tick();
+        }
+        settle_business(&runtime, &mut worker, &rx);
+        assert!(badge(&dir, chat)?);
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "one request per pass, no more");
+        let key = format!("business_initial_sync:{}", worker.me());
+        assert_eq!(worker.store.meta(&key)?.as_deref(), Some("done"));
+        // Fresh and throttled: more ticks ask nothing.
+        for _ in 0..5 { worker.scheduled_tick(); }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_business_pass_cut_by_a_disconnect_runs_again_after_reconnect() -> Result<()> {
+        let chat = "15550004444@s.whatsapp.net";
+        let (runtime, dir, mut worker, rx, calls) = business_worker(vec![badge_pass(chat, true), badge_pass(chat, true)])?;
+        seed_direct_chat(&mut worker, chat)?;
+        worker.fetch_business_names();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        worker.link_lost();
+        settle_business(&runtime, &mut worker, &rx); // the dead link's answer is dropped
+        assert!(!badge(&dir, chat)?);
+        worker.connected = true;
+        worker.fetch_business_names();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        settle_business(&runtime, &mut worker, &rx);
+        assert!(badge(&dir, chat)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_business_chat_gets_its_badge_without_restart() -> Result<()> {
+        let old = "15550005555@s.whatsapp.net";
+        let new = "15550006666@s.whatsapp.net";
+        let (runtime, dir, mut worker, rx, calls) = business_worker(vec![badge_pass(old, false), badge_pass(new, true)])?;
+        seed_direct_chat(&mut worker, old)?;
+        worker.fetch_business_names();
+        settle_business(&runtime, &mut worker, &rx);
+        // Throttled now; a message from a chat never checked bypasses it.
+        worker.scheduled_tick();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        worker.messages(&lid_text_message(new, "N1", "Shop"))?;
+        worker.scheduled_tick();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        settle_business(&runtime, &mut worker, &rx);
+        assert!(badge(&dir, new)?);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_low_removes_a_badge_and_a_failure_keeps_it() -> Result<()> {
+        let chat = "15550007777@s.whatsapp.net";
+        let (runtime, dir, mut worker, rx, _calls) =
+            business_worker(vec![badge_pass(chat, true), failed_pass(), badge_pass(chat, false)])?;
+        seed_direct_chat(&mut worker, chat)?;
+        let mut run = |worker: &mut Worker| {
+            worker.business_refresh.request();
+            // Stand in for the week-long check expiring.
+            worker.store.batch(|b| b.tx_exec_test("DELETE FROM business_checks")).unwrap();
+            worker.fetch_business_names();
+            settle_business(&runtime, worker, &rx);
+        };
+        run(&mut worker);
+        assert!(badge(&dir, chat)?);
+        run(&mut worker); // transient failure
+        assert!(badge(&dir, chat)?, "a failed lookup keeps the badge");
+        run(&mut worker); // explicit low
+        assert!(!badge(&dir, chat)?, "low after high removes the badge");
+        Ok(())
+    }
+
     #[test]
     fn stale_epoch_results_are_ignored() -> Result<()> {
         let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
@@ -3018,18 +3280,18 @@ mod text_preview_tests {
         let jid = "15550000003@s.whatsapp.net".to_string();
         worker.picture_pending.insert(jid.clone());
         worker.pictures_in_flight = 1;
-        worker.business_refresh_running = true;
+        assert!(worker.business_refresh.begin(Instant::now()));
         worker.link_lost();
         assert_eq!(worker.pictures_in_flight, 0);
-        assert!(!worker.business_refresh_running);
+        assert!(!worker.business_refresh.running());
         let live = worker.connection_epoch;
         assert_ne!(old, live);
 
         // A new pass started on the new link; the old one's answer must not end it.
-        worker.business_refresh_running = true;
+        assert!(worker.business_refresh.begin(Instant::now()));
         worker.business_refresh_done(old, 1, vec![(jid.clone(), Some("Shop".into()), Some(true))],
-            vec![jid.clone()], Vec::new(), false);
-        assert!(worker.business_refresh_running);
+            vec![jid.clone()], Vec::new(), false, true);
+        assert!(worker.business_refresh.running());
         assert_eq!(worker.sync_counters.business_asked, 0);
 
         worker.picture_fetched(old, jid.clone(), "p1".into(), "cache1".into(), worker.profile_photo_revision,
@@ -3045,8 +3307,8 @@ mod text_preview_tests {
         assert!(!sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::PictureChanged { .. })));
 
         // The same answers on the live epoch are applied and counted.
-        worker.business_refresh_done(live, 1, Vec::new(), vec![jid.clone()], Vec::new(), false);
-        assert!(!worker.business_refresh_running);
+        worker.business_refresh_done(live, 1, Vec::new(), vec![jid.clone()], Vec::new(), false, true);
+        assert!(!worker.business_refresh.running());
         assert_eq!(worker.sync_counters.business_checked, 1);
         worker.pictures_in_flight = 1;
         worker.picture_fetched(live, jid.clone(), "p1".into(), "cache1".into(), worker.profile_photo_revision,
@@ -3062,22 +3324,21 @@ mod text_preview_tests {
     fn business_pass_runs_again_after_a_disconnect_mid_flight() -> Result<()> {
         let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
         worker.connected = true;
-        worker.business_refresh_running = true;
+        assert!(worker.business_refresh.begin(Instant::now()));
         let old = worker.connection_epoch;
         worker.link_lost();
         // Reconnected: the flag no longer blocks a pass, and the dead pass's
         // answer can't clear a new one.
-        assert!(!worker.business_refresh_running);
+        assert!(!worker.business_refresh.running());
         worker.connected = true;
-        worker.business_refresh_at = None;
         // No client in the fixture, so the pass can't start; what matters is
         // that only the epoch-current answer ends one.
-        worker.business_refresh_running = true;
-        worker.business_refresh_done(old, 0, Vec::new(), Vec::new(), Vec::new(), true);
-        assert!(worker.business_refresh_running);
+        assert!(worker.business_refresh.begin(Instant::now()));
+        worker.business_refresh_done(old, 0, Vec::new(), Vec::new(), Vec::new(), true, true);
+        assert!(worker.business_refresh.running());
         let live = worker.connection_epoch;
-        worker.business_refresh_done(live, 0, Vec::new(), Vec::new(), Vec::new(), false);
-        assert!(!worker.business_refresh_running);
+        worker.business_refresh_done(live, 0, Vec::new(), Vec::new(), Vec::new(), false, true);
+        assert!(!worker.business_refresh.running());
         Ok(())
     }
 
@@ -3348,9 +3609,11 @@ impl Worker {
             contacts_refresh: Refresh::new(crate::sync_policy::CONTACT_SYNC_WINDOW),
             contact_sync_wanted: false,
             paired_this_run: false,
-            business_refresh_running: false,
-            business_refresh_pending: false,
-            business_refresh_at: None,
+            business_refresh: Refresh::new(crate::sync_policy::BUSINESS_PASS_THROTTLE),
+            business_new: HashSet::new(),
+            business_failures: 0,
+            business_initial_open: false,
+            business_source: None,
             phone_sync_generation: 0,
             phone_sync_task: None,
             call: None,
@@ -3607,13 +3870,13 @@ impl Worker {
                 Input::BusinessNames(names) => {
                     self.save_business_names(names, Vec::new());
                 }
-                Input::BusinessRefreshDone { epoch, asked, pairs, names, checked, retry, more } => {
+                Input::BusinessRefreshDone { epoch, asked, pairs, answered, names, checked, retry, more } => {
                     for (a, b) in &pairs {
                         if let Err(e) = self.learn_pair(a, b) {
                             log::warn!("saving a business lookup's identity failed: {e:#}");
                         }
                     }
-                    self.business_refresh_done(epoch, asked, names, checked, retry, more);
+                    self.business_refresh_done(epoch, asked, names, checked, retry, more, answered);
                 }
                 Input::GroupInventory { epoch, ids } if epoch == self.connection_epoch => {
                     self.group_refresh.finish(Instant::now(), ids.is_some());
@@ -5637,104 +5900,60 @@ impl Worker {
         combined
     }
 
-    /// Looks up business identities for recent one-to-one chats.
+    /// Looks up business identities for recent one-to-one chats: at most
+    /// one pass in flight, 50-JID chunks, throttled except for chats first
+    /// seen this run (SY S5).
     fn fetch_business_names(&mut self) {
-        if !self.connected || self.business_refresh_running
-            || self.business_refresh_at.is_some_and(|at| at.elapsed() < Duration::from_secs(60))
-        {
+        if !self.connected {
             return;
         }
-        let Some(client) = self.client.clone() else { return };
+        let now = Instant::now();
+        if !self.business_new.is_empty() {
+            self.business_refresh.request();
+        }
+        let Some(source) = self.business_lookup_source() else { return };
         let Ok(chats) = self.store.business_lookup_chats(300) else { return };
         if chats.is_empty() {
+            self.business_new.clear();
+            self.finish_initial_business_sync(0);
             return;
         }
-        self.business_refresh_at = Some(Instant::now());
+        if !self.business_refresh.begin(now) {
+            return;
+        }
+        self.business_new.clear();
         let more = chats.len() >= 300;
         let asked = chats.len();
-        self.business_refresh_running = true;
         let epoch = self.connection_epoch;
         let tx = self.tx.clone();
+        let jids: Vec<Jid> = chats.iter().filter_map(|c| c.parse().ok()).collect();
+        let lookup = source.lookup(jids);
         self.runtime.spawn(async move {
-            let jids: Vec<Jid> = chats.iter().filter_map(|c| c.parse().ok()).collect();
-            let mut names = Vec::new();
-            let mut checked = Vec::new();
-            let mut retry = Vec::new();
-            let mut pairs = Vec::new();
-            for chunk in jids.chunks(50) {
-                let primary = Self::fetch_user_info_resilient(&client, chunk).await;
-                if primary.is_empty() {
-                    continue;
-                }
-                for jid in chunk {
-                    if let Some(alt) = business_info(&primary, jid).and_then(|info| business_alternate(info, jid)) {
-                        pairs.push((jid.to_non_ad(), alt.to_non_ad()));
-                    }
-                }
-                let unresolved: Vec<_> = chunk.iter().filter(|jid| {
-                    business_info(&primary, jid).is_none_or(|info| {
-                        business_identity(info.verified_name.as_ref(), None).1 != Some(true)
-                    })
-                }).collect();
-                let alternates: HashSet<_> = unresolved.iter().filter_map(|jid| {
-                    business_info(&primary, jid).and_then(|info| business_alternate(info, jid)).cloned()
-                }).collect();
-                let alternate_info = if alternates.is_empty() {
-                    Some(HashMap::new())
-                } else {
-                    let addresses: Vec<_> = alternates.iter().cloned().collect();
-                    Some(Self::fetch_user_info_resilient(&client, &addresses).await)
-                };
-                let level_addresses = unresolved.into_iter().cloned().chain(alternates).collect::<HashSet<_>>();
-                let levels = lookup_business_levels(&client, level_addresses.into_iter().collect()).await;
-                for jid in chunk {
-                    let info = business_info(&primary, jid);
-                    let alternate = info.and_then(|info| business_alternate(info, jid));
-                    let other = alternate_info.as_ref().and_then(|map| business_info(map, alternate?));
-                    let (mut name, mut verified) = (None, None);
-                    // Inspect primary even when business_error is set (matches profile lookup).
-                    if let Some(info) = info {
-                        let (candidate, badge) = business_identity(info.verified_name.as_ref(), None);
-                        if info.business_error.is_none() || candidate.is_some() || badge.is_some() {
-                            name = name.or(candidate);
-                            verified = merge_verification(verified, badge);
-                        }
-                    }
-                    if let Some(peer) = other.filter(|peer| peer.business_error.is_none()) {
-                        let (candidate, badge) = business_identity(peer.verified_name.as_ref(), None);
-                        name = name.or(candidate);
-                        verified = merge_verification(verified, badge);
-                    }
-                    if let Some(levels) = &levels {
-                        for address in std::iter::once(jid).chain(alternate) {
-                            verified = merge_verification(verified, levels.get(&address.to_non_ad()).copied());
-                        }
-                    }
-                    let has_name = name.is_some();
-                    if has_name || verified.is_some() {
-                        names.push((jid.to_non_ad_string(), name, verified));
-                    }
-                    let level_found = levels.as_ref().is_some_and(|levels| {
-                        std::iter::once(jid).chain(alternate).any(|a| levels.contains_key(&a.to_non_ad()))
-                    });
-                    let had_business_error = info.is_some_and(|i| i.business_error.is_some())
-                        || other.is_some_and(|o| o.business_error.is_some());
-                    match business_check_outcome(
-                        verified,
-                        level_found,
-                        info.is_some() && levels.is_some() && !had_business_error,
-                        has_name,
-                    ) {
-                        BusinessCheck::Done => checked.push(jid.to_non_ad_string()),
-                        BusinessCheck::Retry => retry.push(jid.to_non_ad_string()),
-                        BusinessCheck::Unanswered => {}
-                    }
-                    log::debug!("business lookup {jid}: name={has_name} verified={verified:?} level={level_found}");
-                }
-            }
-            let has_more = more && !checked.is_empty();
-            let _ = tx.send(Input::BusinessRefreshDone { epoch, asked, pairs, names, checked, retry, more: has_more });
+            let pass = lookup.await;
+            let has_more = more && !pass.checked.is_empty();
+            let _ = tx.send(Input::BusinessRefreshDone {
+                epoch, asked, pairs: pass.pairs, answered: pass.answered, names: pass.names,
+                checked: pass.checked, retry: pass.retry, more: has_more,
+            });
         });
+    }
+
+    fn business_lookup_source(&self) -> Option<Arc<dyn BusinessSource>> {
+        self.business_source.clone().or_else(|| {
+            self.client.clone().map(|client| Arc::new(ClientBusiness(client)) as Arc<dyn BusinessSource>)
+        })
+    }
+
+    /// A 1:1 chat seen in a live message: looked up on the next tick if
+    /// it has no recent check (SY S5).
+    fn business_chat_seen(&mut self, chat: &str) {
+        if self.business_new.contains(chat) || !(chat.ends_with("@s.whatsapp.net") || chat.ends_with("@lid")) {
+            return;
+        }
+        if self.store.business_check_due(chat).unwrap_or(false) {
+            self.business_new.insert(chat.to_owned());
+            self.business_refresh.invalidate();
+        }
     }
 
     /// A business pass ended. One from a dead connection is dropped: its
@@ -5747,20 +5966,37 @@ impl Worker {
         checked: Vec<String>,
         retry: Vec<String>,
         more: bool,
+        answered: bool,
     ) {
+        use crate::sync_policy::{BUSINESS_RETRY_BASE, BUSINESS_RETRY_MAX};
         if epoch != self.connection_epoch {
             return;
         }
-        self.business_refresh_running = false;
+        let unanswered = asked.saturating_sub(checked.len() + retry.len());
         let counters = &mut self.sync_counters;
         counters.business_asked += asked;
         counters.business_checked += checked.len();
         counters.business_retry += retry.len();
-        counters.business_unanswered += asked.saturating_sub(checked.len() + retry.len());
+        counters.business_unanswered += unanswered;
         self.save_business_names(names, checked);
         self.retry_business_checks(retry);
-        if more || std::mem::take(&mut self.business_refresh_pending) {
-            self.business_refresh_at = None;
+        let now = Instant::now();
+        if !answered || unanswered > 0 {
+            // Nothing (or not everything) came back: ask again soon, backing
+            // off, without waiting for a reconnect.
+            self.business_failures = self.business_failures.saturating_add(1);
+            let wait = BUSINESS_RETRY_BASE.saturating_mul(1 << self.business_failures.saturating_sub(1).min(5))
+                .min(BUSINESS_RETRY_MAX);
+            self.business_refresh.retry_after(now, wait);
+        } else {
+            self.business_failures = 0;
+            self.business_refresh.finish(now, true);
+            if !more {
+                self.finish_initial_business_sync(unanswered);
+            }
+        }
+        if more && answered {
+            self.business_refresh.request();
             self.fetch_business_names();
         }
     }
@@ -5785,22 +6021,37 @@ impl Worker {
     /// badges without opening each profile (history carries no levels).
     fn initial_business_sync(&mut self) {
         let key = format!("business_initial_sync:{}", self.me());
-        if self.store.meta(&key).ok().flatten().is_some() {
+        match self.store.meta(&key).ok().flatten().as_deref() {
+            // "1" is what builds before SY S5 wrote at the start: a pass that
+            // may never have finished. Only "done" is complete.
+            Some("done") => return,
+            Some("started") => {}
+            _ => {
+                if let Err(e) = self.store.batch(|b| {
+                    b.reset_unverified_business_checks()?;
+                    b.set_meta(&key, "started")
+                }) {
+                    log::warn!("starting the first business sync failed: {e:#}");
+                    return;
+                }
+                log::info!("looking up business badges after the first sync");
+            }
+        }
+        self.business_initial_open = true;
+        self.business_refresh.invalidate();
+        self.fetch_business_names();
+    }
+
+    /// The first business sync is complete once a pass finished with no
+    /// chat left unanswered.
+    fn finish_initial_business_sync(&mut self, unanswered: usize) {
+        if !self.business_initial_open || unanswered > 0 {
             return;
         }
-        if let Err(e) = self.store.batch(|b| {
-            b.reset_unverified_business_checks()?;
-            b.set_meta(&key, "1")
-        }) {
-            log::warn!("starting the first business sync failed: {e:#}");
-            return;
-        }
-        log::info!("looking up business badges after the first sync");
-        if self.business_refresh_running {
-            self.business_refresh_pending = true;
-        } else {
-            self.business_refresh_at = None;
-            self.fetch_business_names();
+        self.business_initial_open = false;
+        let key = format!("business_initial_sync:{}", self.me());
+        if let Err(e) = self.store.batch(|b| b.set_meta(&key, "done")) {
+            log::warn!("recording the first business sync failed: {e:#}");
         }
     }
 
@@ -6782,7 +7033,7 @@ impl Worker {
         self.blocklist_refresh.disconnect();
         // Lookups started on the dead link answer with its epoch and are
         // dropped, so nothing would ever clear these (SY S1).
-        self.business_refresh_running = false;
+        self.business_refresh.disconnect();
         self.pictures_in_flight = 0;
         self.replays_attempted.clear();
         self.contacts_refresh.disconnect();
@@ -7602,13 +7853,9 @@ impl Worker {
             self.emit(Event::MessagesChanged { chat: chat.clone(), ids: Vec::new() });
         }
         if !touched.is_empty() {
-            if self.business_refresh_running {
-                // New chats arrived mid-lookup: look them up when it ends.
-                self.business_refresh_pending = true;
-            } else {
-                self.business_refresh_at = None;
-                self.fetch_business_names();
-            }
+            // New chats: looked up now, or when the running pass ends.
+            self.business_refresh.invalidate();
+            self.fetch_business_names();
         }
         Ok(())
     }
@@ -7922,6 +8169,8 @@ impl Worker {
         let mut poll_votes: Vec<(String, String, Jid, Vec<u8>, Vec<u8>, i64)> = Vec::new();
         // Resolved after the batch is stored, never before (SY S2).
         let mut lids: Vec<Jid> = Vec::new();
+        // 1:1 chats with incoming messages, for business lookups (SY S5).
+        let mut seen_direct: Vec<String> = Vec::new();
         for m in batch {
             let src = &m.info.source;
             for jid in [&src.chat, &src.sender] {
@@ -7942,6 +8191,9 @@ impl Worker {
             let from_me = src.is_from_me;
             let sender = if from_me && (self.me_pn.is_some() || self.me_lid.is_some()) { self.me() } else { self.canonical(&src.sender) };
             let id = m.info.id.to_string();
+            if !from_me && !is_status && src.chat.server != Server::Group && !seen_direct.contains(&chat) {
+                seen_direct.push(chat.clone());
+            }
             let ts = m.info.timestamp.as_secs();
             let kind = if is_status { chat_kind::STATUS } else { chat_kind_of(&src.chat) };
             let push_name = (!from_me && !m.info.push_name.is_empty()).then(|| m.info.push_name.to_string());
@@ -8084,6 +8336,9 @@ impl Worker {
         }
         for jid in lids {
             self.resolve_lid(&jid);
+        }
+        for chat in seen_direct {
+            self.business_chat_seen(&chat);
         }
         Ok(())
     }

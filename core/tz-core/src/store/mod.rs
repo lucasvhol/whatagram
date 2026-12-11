@@ -1372,6 +1372,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// A 1:1 chat with no business check in the last week (SY S5).
+    pub fn business_check_due(&self, chat: &str) -> Result<bool> {
+        Ok(self.conn.prepare_cached(
+            "SELECT NOT EXISTS (SELECT 1 FROM business_checks WHERE jid = ?1 AND checked_at >= ?2)",
+        )?.query_row(params![chat, now_secs() - 7 * 86400], |r| r.get(0))?)
+    }
+
     /// Top recent non-archived 1:1 chats for background presence subscription.
     pub fn recent_user_chats(&self, limit: i64) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
@@ -2132,6 +2139,13 @@ pub struct Batch<'a> {
 }
 
 impl Batch<'_> {
+    /// Tests outside this module run a raw statement here.
+    #[cfg(test)]
+    pub(crate) fn tx_exec_test(&self, sql: &str) -> Result<()> {
+        self.tx.execute_batch(sql)?;
+        Ok(())
+    }
+
     /// The connection, for tests that write raw SQL inside a batch.
     #[cfg(test)]
     pub(crate) fn conn(&self) -> &Connection {

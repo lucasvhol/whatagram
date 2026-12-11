@@ -21,3 +21,11 @@ pub const LID_LOOKUPS_PER_TICK: usize = 50;
 
 /// The phone's contact-resync requests are coalesced into one per window (SY S4).
 pub const CONTACT_SYNC_WINDOW: Duration = Duration::from_secs(30);
+
+/// Business passes run at most this often, except for chats first seen
+/// this run (SY S5).
+pub const BUSINESS_PASS_THROTTLE: Duration = Duration::from_secs(60);
+/// A failed or partly unanswered business pass is retried after this,
+/// doubling per failure up to `BUSINESS_RETRY_MAX`.
+pub const BUSINESS_RETRY_BASE: Duration = Duration::from_secs(30);
+pub const BUSINESS_RETRY_MAX: Duration = Duration::from_secs(600);
