@@ -174,9 +174,14 @@ const CHAT_LIST_SELECT: &str = concat!("SELECT ch.id, ch.name, ch.kind, ch.last_
 
 /// Chats the list shows: not communities' hidden parents, not status, not
 /// locked on the phone.
-const CHAT_LIST_VISIBLE: &str = "ch.kind != 4 AND ch.id != 'status@broadcast' AND ch.locked = 0";
+/// ZF10: a community parent is never a chat row (its groups are).
+const CHAT_LIST_VISIBLE: &str = "ch.kind != 4 AND ch.id != 'status@broadcast' AND ch.locked = 0
+    AND ch.id NOT IN (SELECT jid FROM communities)
+    AND NOT EXISTS (SELECT 1 FROM group_info pg WHERE pg.jid = ch.id AND pg.is_parent = 1)";
 /// The same, for the locked folder (the caller adds `ch.locked = 1`).
-const CHAT_LIST_LOCKED: &str = "ch.kind != 4 AND ch.id != 'status@broadcast'";
+const CHAT_LIST_LOCKED: &str = "ch.kind != 4 AND ch.id != 'status@broadcast'
+    AND ch.id NOT IN (SELECT jid FROM communities)
+    AND NOT EXISTS (SELECT 1 FROM group_info pg WHERE pg.jid = ch.id AND pg.is_parent = 1)";
 
 fn chat_list_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatListRow> {
     Ok(ChatListRow {
@@ -289,7 +294,7 @@ pub struct SharedMediaRow {
     pub media_unavailable: bool,
 }
 
-const SCHEMA_VERSION: i64 = 42;
+const SCHEMA_VERSION: i64 = 43;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -638,7 +643,12 @@ CREATE TABLE IF NOT EXISTS group_info (
     description TEXT NOT NULL DEFAULT '',
     settings    INTEGER NOT NULL DEFAULT 0,   -- account::group_setting bits
     my_role     INTEGER NOT NULL DEFAULT -1,  -- -1 not a member
-    fetched     INTEGER NOT NULL DEFAULT 0
+    fetched     INTEGER NOT NULL DEFAULT 0,
+    -- v43 (ZF10): the group's own community link, from its metadata or
+    -- the community's subgroup list, whichever came later.
+    parent      TEXT,
+    is_parent   INTEGER NOT NULL DEFAULT 0,
+    is_announcements INTEGER NOT NULL DEFAULT 0
 );
 -- Communities (v35, GRP-01): each community we belong to and the groups
 -- linked to it that the server shows us. flags: 1 announcements group,
@@ -648,7 +658,10 @@ CREATE TABLE IF NOT EXISTS communities (
     name    TEXT NOT NULL DEFAULT '',
     fetched INTEGER NOT NULL DEFAULT 0,
     -- v42 (SY S7): 1 once a subgroup list was stored; 0 shows Loading.
-    subgroups_known INTEGER NOT NULL DEFAULT 0
+    subgroups_known INTEGER NOT NULL DEFAULT 0,
+    -- v43 (ZF10): from the participating metadata, when the server sent it.
+    description TEXT,
+    members INTEGER
 );
 -- WhatsApp labels synced from the phone (v36, FOLD-01, read-only here).
 CREATE TABLE IF NOT EXISTS labels (
@@ -1173,6 +1186,69 @@ pub struct CommunityRow {
     pub joined: bool,
     /// False until a subgroup list was stored: the UI says "Loading…".
     pub subgroups_known: bool,
+    /// ZF10: the community's description and member count, when known
+    /// (empty and -1 otherwise).
+    pub description: String,
+    pub community_members: i64,
+}
+
+/// ZF10: one community at a glance (the info card and the switcher).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CommunitySummary {
+    pub name: String,
+    pub description: String,
+    /// -1 when unknown.
+    pub members: i64,
+    pub groups_joined: i64,
+    pub groups_total: i64,
+    /// Empty when the list has no announcements group.
+    pub announcements: String,
+}
+
+/// ZF10: a group's own community link, from its metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupLink {
+    pub group: String,
+    pub parent: Option<String>,
+    pub is_parent: bool,
+    pub announcements: bool,
+    pub subject: Option<String>,
+}
+
+fn community_of_row(conn: &rusqlite::Connection, group: &str) -> Result<Option<(String, String)>> {
+    // The group's own link first, then the community's subgroup list.
+    Ok(conn.prepare_cached(
+        "SELECT c.jid, c.name FROM communities c
+         WHERE c.jid = coalesce((SELECT parent FROM group_info WHERE jid = ?1),
+                                (SELECT parent FROM community_groups WHERE child = ?1 LIMIT 1))",
+    )?.query_row([group], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
+fn community_summary_row(conn: &rusqlite::Connection, jid: &str) -> Result<Option<CommunitySummary>> {
+    let rows = communities_rows(conn)?;
+    let mut rows = rows.into_iter().filter(|r| r.community == jid).peekable();
+    let Some(first) = rows.peek().cloned() else { return Ok(None) };
+    let mut summary = CommunitySummary {
+        name: first.name, description: first.description, members: first.community_members, ..Default::default()
+    };
+    for row in rows.filter(|r| !r.group.is_empty()) {
+        summary.groups_total += 1;
+        summary.groups_joined += i64::from(row.joined);
+        if row.flags & 1 != 0 && summary.announcements.is_empty() {
+            summary.announcements = row.group;
+        }
+    }
+    Ok(Some(summary))
+}
+
+/// ZF10: (group, community name, announcements) for every linked group,
+/// in one statement, for the chat list's badges.
+fn community_badge_rows(conn: &rusqlite::Connection) -> Result<Vec<(String, String, bool)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT g.child, c.name, (g.flags & 1) != 0 FROM community_groups g JOIN communities c ON c.jid = g.parent",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Communities and their linked groups, one row per group, and one row
@@ -1183,7 +1259,7 @@ fn communities_rows(conn: &rusqlite::Connection) -> Result<Vec<CommunityRow>> {
         "SELECT c.jid, c.name, coalesce(g.child, ''), coalesce(nullif(ch.name, ''), g.subject, ''), coalesce(g.flags, 0),
                 coalesce(g.members, -1),
                 g.child IS NOT NULL AND (coalesce(gi.my_role, -1) >= 0 OR ch.id IS NOT NULL AND gi.jid IS NULL),
-                c.subgroups_known
+                c.subgroups_known, coalesce(c.description, ''), coalesce(c.members, -1)
          FROM communities c LEFT JOIN community_groups g ON g.parent = c.jid
          LEFT JOIN chats ch ON ch.id = g.child
          LEFT JOIN group_info gi ON gi.jid = g.child
@@ -1192,6 +1268,7 @@ fn communities_rows(conn: &rusqlite::Connection) -> Result<Vec<CommunityRow>> {
     let rows = stmt.query_map([], |r| Ok(CommunityRow {
         community: r.get(0)?, name: r.get(1)?, group: r.get(2)?, subject: r.get(3)?, flags: r.get(4)?,
         members: r.get(5)?, joined: r.get(6)?, subgroups_known: r.get(7)?,
+        description: r.get(8)?, community_members: r.get(9)?,
     }))?;
     let rows: Vec<CommunityRow> = rows.collect::<rusqlite::Result<_>>()?;
     // Hidden groups we are not in drop out; a parent whose every group was
@@ -1638,6 +1715,29 @@ impl Store {
                 conn.execute_batch("ALTER TABLE communities ADD COLUMN subgroups_known INTEGER NOT NULL DEFAULT 0;
                                     UPDATE communities SET subgroups_known = 1;")?;
             }
+            // v43 (ZF10): community details and per-group link facts,
+            // backfilled from the subgroup lists already stored.
+            if version > 0 && version < 43 {
+                for (table, field, sql) in [
+                    ("communities", "description", "ALTER TABLE communities ADD COLUMN description TEXT;"),
+                    ("communities", "members", "ALTER TABLE communities ADD COLUMN members INTEGER;"),
+                    ("group_info", "parent", "ALTER TABLE group_info ADD COLUMN parent TEXT;"),
+                    ("group_info", "is_parent", "ALTER TABLE group_info ADD COLUMN is_parent INTEGER NOT NULL DEFAULT 0;"),
+                    ("group_info", "is_announcements", "ALTER TABLE group_info ADD COLUMN is_announcements INTEGER NOT NULL DEFAULT 0;"),
+                ] {
+                    if !conn.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?.exists([field])? {
+                        conn.execute_batch(sql)?;
+                    }
+                }
+                conn.execute_batch(
+                    "UPDATE group_info SET
+                         parent = (SELECT g.parent FROM community_groups g WHERE g.child = group_info.jid LIMIT 1),
+                         is_announcements = coalesce((SELECT g.flags & 1 FROM community_groups g WHERE g.child = group_info.jid LIMIT 1), 0)
+                     WHERE parent IS NULL;
+                     UPDATE group_info SET is_parent = 1 WHERE jid IN (SELECT jid FROM communities);",
+                )?;
+            }
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS group_info_parent ON group_info(parent) WHERE parent IS NOT NULL;")?;
             // v40: seed the inbox totals from one scan (the triggers keep them
             // from here). The same transaction created the triggers, so no
             // insert can slip between the scan and the seed.
@@ -1954,11 +2054,15 @@ impl Store {
     }
 
     pub fn community_of(&self, group: &str) -> Result<Option<(String, String)>> {
-        Ok(self.conn.query_row(
-            "SELECT c.jid, c.name FROM community_groups g JOIN communities c ON c.jid = g.parent WHERE g.child = ?1 LIMIT 1",
-            [group],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?)
+        community_of_row(&self.conn, group)
+    }
+
+    pub fn community_summary(&self, jid: &str) -> Result<Option<CommunitySummary>> {
+        community_summary_row(&self.conn, jid)
+    }
+
+    pub fn community_badges(&self) -> Result<Vec<(String, String, bool)>> {
+        community_badge_rows(&self.conn)
     }
 
     pub fn picture(&self, jid: &str) -> Result<Option<(String, String, i64)>> {
@@ -2476,10 +2580,74 @@ impl Batch<'_> {
         let mut stmt = self.tx.prepare_cached("SELECT jid FROM communities")?;
         let known: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         for jid in known.iter().filter(|j| !keep.contains(j)) {
-            self.tx.prepare_cached("DELETE FROM community_groups WHERE parent = ?1")?.execute([jid])?;
-            self.tx.prepare_cached("DELETE FROM communities WHERE jid = ?1")?.execute([jid])?;
+            self.remove_community(jid)?;
         }
         Ok(())
+    }
+
+    /// ZF10: a community we left, or one deleted: it goes with its links.
+    pub(crate) fn remove_community(&self, jid: &str) -> Result<bool> {
+        self.tx.prepare_cached("DELETE FROM community_groups WHERE parent = ?1")?.execute([jid])?;
+        self.tx.prepare_cached("UPDATE group_info SET parent = NULL, is_announcements = 0 WHERE parent = ?1")?.execute([jid])?;
+        self.tx.prepare_cached("UPDATE group_info SET is_parent = 0 WHERE jid = ?1")?.execute([jid])?;
+        Ok(self.tx.prepare_cached("DELETE FROM communities WHERE jid = ?1")?.execute([jid])? > 0)
+    }
+
+    /// ZF10: the community's description and member count from its metadata.
+    pub(crate) fn set_community_details(&self, jid: &str, description: Option<&str>, members: Option<i64>) -> Result<()> {
+        self.tx.prepare_cached(
+            "UPDATE communities SET description = coalesce(?2, description), members = coalesce(?3, members) WHERE jid = ?1",
+        )?.execute(params![jid, description, members])?;
+        Ok(())
+    }
+
+    /// ZF10: a group's own link, as its metadata or a live notification
+    /// states it. Authoritative for that group's parent: a link to another
+    /// community is dropped. Returns (changed, parent_was_unknown).
+    pub(crate) fn set_group_link(&self, link: &GroupLink) -> Result<(bool, bool)> {
+        let group = link.group.as_str();
+        let mut changed = self.tx.prepare_cached(
+            "UPDATE group_info SET parent = ?2, is_parent = ?3, is_announcements = ?4
+             WHERE jid = ?1 AND (parent IS NOT ?2 OR is_parent != ?3 OR is_announcements != ?4)",
+        )?.execute(params![group, link.parent, link.is_parent, link.announcements])? > 0;
+        changed |= self.tx.prepare_cached("DELETE FROM community_groups WHERE child = ?1 AND parent IS NOT ?2")?
+            .execute(params![group, link.parent])? > 0;
+        let mut unknown = false;
+        if let Some(parent) = link.parent.as_deref() {
+            unknown = self.tx.prepare_cached("INSERT OR IGNORE INTO communities (jid) VALUES (?1)")?.execute([parent])? > 0;
+            changed |= self.tx.prepare_cached(
+                "INSERT INTO community_groups (parent, child, subject, flags) VALUES (?1, ?2, coalesce(?3, ''), ?4)
+                 ON CONFLICT(parent, child) DO UPDATE SET
+                     subject = coalesce(?3, subject), flags = (flags & ~1) | ?4
+                 WHERE subject IS NOT coalesce(?3, subject) OR flags != ((flags & ~1) | ?4)",
+            )?.execute(params![parent, group, link.subject, i64::from(link.announcements)])? > 0;
+        }
+        if link.is_parent {
+            let new = self.tx.prepare_cached("INSERT OR IGNORE INTO communities (jid, name) VALUES (?1, coalesce(?2, ''))")?
+                .execute(params![group, link.subject])? > 0;
+            changed |= new;
+            unknown |= new;
+        }
+        Ok((changed, unknown))
+    }
+
+    /// ZF10: whether a group is its community's announcements group, as
+    /// last known (a live link notice does not say).
+    pub(crate) fn group_link_announcements(&self, group: &str) -> Result<bool> {
+        Ok(self.tx.prepare_cached(
+            "SELECT coalesce((SELECT is_announcements FROM group_info WHERE jid = ?1), 0)
+                 OR coalesce((SELECT flags & 1 FROM community_groups WHERE child = ?1 LIMIT 1), 0)",
+        )?.query_row([group], |r| r.get(0))?)
+    }
+
+    /// ZF10: a live unlink. True if a link was there.
+    pub(crate) fn unlink_group(&self, parent: &str, child: &str) -> Result<bool> {
+        let gone = self.tx.prepare_cached("DELETE FROM community_groups WHERE parent = ?1 AND child = ?2")?
+            .execute([parent, child])? > 0;
+        let cleared = self.tx.prepare_cached(
+            "UPDATE group_info SET parent = NULL, is_announcements = 0 WHERE jid = ?2 AND parent = ?1",
+        )?.execute([parent, child])? > 0;
+        Ok(gone || cleared)
     }
 
     /// A community whose subgroup list could not be fetched (SY S7): the
@@ -2499,10 +2667,18 @@ impl Batch<'_> {
              ON CONFLICT(jid) DO UPDATE SET name = excluded.name, fetched = excluded.fetched, subgroups_known = 1",
         )?.execute(params![jid, name])?;
         self.tx.prepare_cached("DELETE FROM community_groups WHERE parent = ?1")?.execute([jid])?;
+        // ZF10: a fresh list is authoritative for this community's children.
+        self.tx.prepare_cached("UPDATE group_info SET is_parent = 1 WHERE jid = ?1")?.execute([jid])?;
+        self.tx.prepare_cached("UPDATE group_info SET parent = NULL, is_announcements = 0 WHERE parent = ?1")?.execute([jid])?;
         for (child, subject, flags, members) in groups {
             self.tx.prepare_cached(
                 "INSERT OR REPLACE INTO community_groups (parent, child, subject, flags, members) VALUES (?1, ?2, ?3, ?4, ?5)",
             )?.execute(params![jid, child, subject, flags, members])?;
+            self.tx.prepare_cached("UPDATE group_info SET parent = ?1, is_announcements = ?3 & 1 WHERE jid = ?2")?
+                .execute(params![jid, child, flags])?;
+            // A group has one community: the later list wins.
+            self.tx.prepare_cached("DELETE FROM community_groups WHERE child = ?2 AND parent != ?1")?
+                .execute(params![jid, child])?;
         }
         Ok(())
     }
@@ -4755,11 +4931,15 @@ impl Reader {
 
     /// The community a group belongs to: (community, its name).
     pub fn community_of(&self, group: &str) -> Result<Option<(String, String)>> {
-        Ok(self.conn.query_row(
-            "SELECT c.jid, c.name FROM community_groups g JOIN communities c ON c.jid = g.parent WHERE g.child = ?1 LIMIT 1",
-            [group],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?)
+        community_of_row(&self.conn, group)
+    }
+
+    pub fn community_summary(&self, jid: &str) -> Result<Option<CommunitySummary>> {
+        community_summary_row(&self.conn, jid)
+    }
+
+    pub fn community_badges(&self) -> Result<Vec<(String, String, bool)>> {
+        community_badge_rows(&self.conn)
     }
 
     pub fn common_groups(&self, jid: &str) -> Result<Vec<String>> {
@@ -4847,7 +5027,7 @@ impl Reader {
     /// The archive folder row: (archived chats, of them with unread messages).
     pub fn archive_summary(&self) -> Result<(i64, i64)> {
         Ok(self.conn.query_row(
-            "SELECT count(*), coalesce(sum(unread > 0), 0) FROM chats WHERE archived = 1 AND locked = 0",
+            &format!("SELECT count(*), coalesce(sum(ch.unread > 0), 0) FROM chats ch WHERE ch.archived = 1 AND {CHAT_LIST_VISIBLE}"),
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
@@ -8033,6 +8213,175 @@ mod tests {
         let p: Vec<_> = rows.iter().filter(|r| r.community == "p@g.us").collect();
         assert_eq!(p.len(), 1);
         assert_eq!((p[0].name.as_str(), p[0].group.as_str(), p[0].subgroups_known), ("Renamed", "g@g.us", true));
+    }
+
+    fn joined_group(b: &Batch<'_>, jid: &str) -> Result<()> {
+        b.ensure_chat(jid, chat_kind::GROUP)?;
+        b.set_group_info(jid, &GroupInfo { description: String::new(), settings: 0, my_role: 0, members: Vec::new() })
+    }
+
+    fn link(group: &str, parent: Option<&str>) -> GroupLink {
+        GroupLink { group: group.into(), parent: parent.map(Into::into), is_parent: false, announcements: false, subject: None }
+    }
+
+    /// ZF10: a group's metadata names its community before any list does.
+    #[test]
+    fn group_metadata_links_an_unlisted_group() {
+        let (_d, path, mut store) = open_tmp(55);
+        let (changed, unknown) = store.batch(|b| {
+            joined_group(b, "g@g.us")?;
+            b.set_group_link(&GroupLink { subject: Some("Garden".into()), ..link("g@g.us", Some("p@g.us")) })
+        }).unwrap();
+        assert!(changed && unknown, "a community not listed yet asks for a refresh");
+        let reader = Reader::open(&path, &key(55)).unwrap();
+        assert_eq!(reader.community_of("g@g.us").unwrap().map(|c| c.0), Some("p@g.us".into()));
+        let rows = store.communities().unwrap();
+        assert_eq!(rows.iter().map(|r| (r.community.as_str(), r.group.as_str(), r.joined)).collect::<Vec<_>>(),
+                   [("p@g.us", "g@g.us", true)]);
+        // The same facts again change nothing.
+        let (changed, unknown) = store.batch(|b| b.set_group_link(&GroupLink { subject: Some("Garden".into()), ..link("g@g.us", Some("p@g.us")) })).unwrap();
+        assert!(!changed && !unknown);
+    }
+
+    /// ZF10 conflict rule: the later of a community's list and a group's
+    /// own metadata wins, both ways.
+    #[test]
+    fn later_link_source_wins() {
+        let (_d, path, mut store) = open_tmp(56);
+        store.batch(|b| {
+            joined_group(b, "g@g.us")?;
+            b.set_community("p1@g.us", "One", &[("g@g.us".into(), "G".into(), 0, None)])?;
+            b.set_group_link(&link("g@g.us", Some("p2@g.us"))).map(|_| ())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(56)).unwrap();
+        assert_eq!(reader.community_of("g@g.us").unwrap().map(|c| c.0), Some("p2@g.us".into()));
+        assert!(store.communities().unwrap().iter().all(|r| !(r.community == "p1@g.us" && r.group == "g@g.us")));
+        store.batch(|b| b.set_community("p1@g.us", "One", &[("g@g.us".into(), "G".into(), 1, None)])).unwrap();
+        assert_eq!(reader.community_of("g@g.us").unwrap().map(|c| c.0), Some("p1@g.us".into()));
+        let badges = reader.community_badges().unwrap();
+        assert_eq!(badges, [("g@g.us".to_string(), "One".to_string(), true)]);
+        // Metadata saying "no community" unlinks it.
+        store.batch(|b| b.set_group_link(&link("g@g.us", None)).map(|_| ())).unwrap();
+        assert_eq!(reader.community_of("g@g.us").unwrap(), None);
+        assert!(reader.community_badges().unwrap().is_empty());
+    }
+
+    /// ZF10: save_communities semantics. A failed subgroup list keeps the
+    /// children and links; a community missing from a good list goes,
+    /// links included.
+    #[test]
+    fn failed_subgroups_keep_children_and_missing_communities_go() {
+        let (_d, path, mut store) = open_tmp(57);
+        store.batch(|b| {
+            joined_group(b, "a@g.us")?;
+            joined_group(b, "b@g.us")?;
+            b.set_community("p@g.us", "P", &[("a@g.us".into(), "A".into(), 0, None)])?;
+            b.set_community("q@g.us", "Q", &[("b@g.us".into(), "B".into(), 0, None)])
+        }).unwrap();
+        store.batch(|b| {
+            b.retain_communities(&["p@g.us".into()])?;
+            b.set_community_parent("p@g.us", "P renamed")
+        }).unwrap();
+        let reader = Reader::open(&path, &key(57)).unwrap();
+        assert_eq!(reader.community_of("a@g.us").unwrap(), Some(("p@g.us".into(), "P renamed".into())));
+        assert_eq!(reader.community_of("b@g.us").unwrap(), None, "links of a community we left are cleared");
+        let parent: Option<String> = store.conn.query_row("SELECT parent FROM group_info WHERE jid = 'b@g.us'", [], |r| r.get(0)).unwrap();
+        assert_eq!(parent, None);
+    }
+
+    /// ZF10: a community parent never shows as a chat, nor in unread totals.
+    #[test]
+    fn community_parent_is_hidden_from_the_chat_list() {
+        let (_d, path, mut store) = open_tmp(58);
+        store.batch(|b| {
+            for (id, unread) in [("p@g.us", 3), ("x@g.us", 4), ("g@g.us", 1)] {
+                b.ensure_chat(id, chat_kind::GROUP)?;
+                b.tx.execute("UPDATE chats SET unread = ?2, last_ts = 10 WHERE id = ?1", params![id, unread])?;
+            }
+            joined_group(b, "x@g.us")?;
+            b.set_community("p@g.us", "P", &[("g@g.us".into(), "G".into(), 0, None)])?;
+            // A parent known only from its own metadata is hidden too.
+            b.set_group_link(&GroupLink { is_parent: true, ..link("x@g.us", None) }).map(|_| ())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(58)).unwrap();
+        let ids: Vec<String> = reader.chat_list(false, 0, 50).unwrap().into_iter().map(|r| r.chat.id).collect();
+        assert_eq!(ids, ["g@g.us"]);
+        assert_eq!(reader.unread_chats().unwrap().len(), 1);
+        assert!(reader.chat_row("p@g.us").unwrap().is_none());
+    }
+
+    /// ZF10: the chat list's badges cost one statement, however many groups.
+    #[test]
+    fn community_badges_is_one_statement() {
+        let (_d, _path, mut store) = open_tmp(59);
+        store.batch(|b| {
+            let groups: Vec<_> = (0..40).map(|i| (format!("g{i}@g.us"), format!("G{i}"), i64::from(i == 0), None)).collect();
+            b.set_community("p@g.us", "P", &groups)
+        }).unwrap();
+        let before = store.counters().statements;
+        let badges = store.community_badges().unwrap();
+        assert_eq!(badges.len(), 40);
+        assert_eq!(store.counters().statements - before, 1);
+    }
+
+    /// ZF10: the summary counts visible groups only (hidden ones we are
+    /// not in stay hidden) and names the announcements group.
+    #[test]
+    fn community_summary_counts_visible_groups() {
+        let (_d, _path, mut store) = open_tmp(60);
+        store.batch(|b| {
+            joined_group(b, "a@g.us")?;
+            b.set_community("p@g.us", "P", &[
+                ("ann@g.us".into(), "".into(), 1, None),
+                ("a@g.us".into(), "A".into(), 0, Some(5)),
+                ("h@g.us".into(), "Hidden".into(), 4, None),
+            ])?;
+            b.set_community_details("p@g.us", Some("About P"), Some(120))
+        }).unwrap();
+        let summary = store.community_summary("p@g.us").unwrap().unwrap();
+        assert_eq!(summary, CommunitySummary {
+            name: "P".into(), description: "About P".into(), members: 120,
+            groups_joined: 1, groups_total: 2, announcements: "ann@g.us".into(),
+        });
+        assert!(store.community_summary("nope@g.us").unwrap().is_none());
+    }
+
+    /// v42 → v43: link facts are backfilled from the stored lists.
+    #[test]
+    fn migrates_v42_to_v43_backfilling_group_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v42.db");
+        drop(Store::open(&path, &key(61)).unwrap());
+        {
+            let conn = open_keyed(&path, &key(61), OpenFlags::default()).unwrap();
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS group_info_parent;
+                 ALTER TABLE communities DROP COLUMN description;
+                 ALTER TABLE communities DROP COLUMN members;
+                 ALTER TABLE group_info DROP COLUMN parent;
+                 ALTER TABLE group_info DROP COLUMN is_parent;
+                 ALTER TABLE group_info DROP COLUMN is_announcements;
+                 INSERT INTO communities (jid, name, subgroups_known) VALUES ('p@g.us', 'P', 1);
+                 INSERT INTO community_groups (parent, child, subject, flags) VALUES ('p@g.us', 'ann@g.us', '', 1), ('p@g.us', 'a@g.us', 'A', 0);
+                 INSERT INTO group_info (jid, my_role) VALUES ('ann@g.us', 0), ('a@g.us', 0), ('p@g.us', 0), ('lone@g.us', 0);
+                 PRAGMA user_version = 42;",
+            ).unwrap();
+        }
+        let store = Store::open(&path, &key(61)).unwrap();
+        let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let facts: Vec<(String, Option<String>, bool, bool)> = store.conn.prepare(
+            "SELECT jid, parent, is_parent, is_announcements FROM group_info ORDER BY jid").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(facts, [
+            ("a@g.us".into(), Some("p@g.us".into()), false, false),
+            ("ann@g.us".into(), Some("p@g.us".into()), false, true),
+            ("lone@g.us".into(), None, false, false),
+            ("p@g.us".into(), None, true, false),
+        ]);
+        let rows = store.communities().unwrap();
+        assert!(rows.iter().all(|r| r.description.is_empty() && r.community_members == -1));
     }
 
     /// v41 → v42: stored communities count as having a known list.
