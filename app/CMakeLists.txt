@@ -511,6 +511,9 @@ qt_add_resources(WhatagramSeasonalTests "seasonal_test_festive_menu_icons"
     FILES ${_whatagram_festive_menu_icons}
 )
 init_target(WhatagramSeasonalTests)
+generate_styles(WhatagramSeasonalTests ${src_loc}
+    "whatagram.style"
+    "${submodules_loc}/lib_ui/ui/colors.palette")
 set_target_properties(WhatagramSeasonalTests PROPERTIES AUTOMOC ON)
 target_include_directories(WhatagramSeasonalTests PRIVATE ${src_loc})
 target_precompile_headers(WhatagramSeasonalTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
@@ -593,4 +596,59 @@ if (WIN32)
 endif()
 add_test(NAME SettingsTests COMMAND WhatagramSettingsTests)
 set_tests_properties(SettingsTests PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>")
+
+add_executable(WhatagramWizardTests
+    SourceFiles/core/application.cpp
+    SourceFiles/core/application.h
+    SourceFiles/dialogs/category_editor.cpp
+    SourceFiles/dialogs/category_editor.h
+    SourceFiles/settings/settings_page.cpp
+    SourceFiles/settings/settings_page.h
+    SourceFiles/settings/settings_preferences.cpp
+    SourceFiles/settings/settings_preferences.h
+    SourceFiles/settings/settings_registry.cpp
+    SourceFiles/settings/settings_registry.h
+    SourceFiles/settings/settings_search.cpp
+    SourceFiles/settings/settings_search.h
+    SourceFiles/settings/widgets/storage_chart.cpp
+    SourceFiles/settings/widgets/storage_chart.h
+    SourceFiles/settings/widgets/theme_preview.cpp
+    SourceFiles/settings/widgets/theme_preview.h
+    SourceFiles/ui/toggle_row.cpp
+    SourceFiles/ui/toggle_row.h
+    SourceFiles/window/seasonal.cpp
+    SourceFiles/window/seasonal.h
+    SourceFiles/window/theme.cpp
+    SourceFiles/window/theme.h
+    Tests/wizard_tests.cpp
+)
+init_target(WhatagramWizardTests)
+generate_styles(WhatagramWizardTests ${src_loc}
+    "whatagram.style"
+    "${submodules_loc}/lib_ui/ui/colors.palette")
+set_target_properties(WhatagramWizardTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramWizardTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramWizardTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramWizardTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Multimedia
+    Qt6::Test
+    Qt6::Widgets
+)
+qt_add_resources(WhatagramWizardTests "wizard_test_themes"
+    PREFIX "/themes"
+    BASE "${CMAKE_SOURCE_DIR}/third_party/Resources/themes"
+    FILES "${CMAKE_SOURCE_DIR}/third_party/Resources/themes/night.tdesktop-theme-colors"
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramWizardTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramWizardTests> $<TARGET_FILE_DIR:WhatagramWizardTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME WizardTests COMMAND WhatagramWizardTests)
+set_tests_properties(WizardTests PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>")
