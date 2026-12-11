@@ -16,6 +16,7 @@
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/fields/input_field.h"
+#include "ui/toggle_row.h"
 #include "window/background.h"
 #include "window/settings_box.h"
 #include "window/sound.h"
@@ -247,19 +248,70 @@ QSettings OnboardingSettings() {
 	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
 }
 
-void SetIniBool(const QString &key, bool value) {
-	auto s = OnboardingSettings();
-	s.setValue(key, value);
-	Window::NotifySettingsChanged();
+} // namespace
+
+// The festive row's description: what it does, plus what's paused or
+// coming next. Nothing here names a particular holiday.
+[[nodiscard]] QString FestiveDescription(QDate today) {
+	const auto prefs = Window::CurrentSeasonalPrefs();
+	const auto base = u"Celebrate holidays with seasonal themes, icons and effects."_q;
+	const auto active = Window::ResolveSeason(prefs, today);
+	if (prefs.mode != Window::SeasonalMode::Disabled
+		&& !prefs.seasonalThemes
+		&& active != Window::Season::None) {
+		// D3: a theme picked during the season paused the holiday one.
+		return u"Holiday theme paused while you use the theme you picked. Switch on to resume it."_q;
+	}
+	if (Window::AutomaticSeason(today, prefs.birthday) != Window::Season::None) {
+		return base;
+	}
+	const auto next = Window::NextAutomaticSeason(today, prefs.birthday);
+	if (next.season == Window::Season::None) {
+		return base;
+	}
+	return base
+		+ u" Next: %1, %2."_q.arg(
+			Window::SeasonName(next.season),
+			QLocale(QLocale::English).toString(next.date, u"d MMM"_q));
 }
 
-} // namespace
+// The season's own app icon while one is on (or chosen), else a neutral
+// sparkle.
+void PaintFestiveRowIcon(QPainter &p, QRect rect) {
+	const auto prefs = Window::CurrentSeasonalPrefs();
+	const auto today = QDate::currentDate();
+	auto season = Window::ResolveSeason(prefs, today);
+	if (season == Window::Season::None) {
+		season = Window::AutomaticSeason(today, prefs.birthday);
+	}
+	if (season != Window::Season::None) {
+		const auto icon = QIcon(Window::SeasonalIconResource(season));
+		if (!icon.isNull() && !icon.availableSizes().isEmpty()) {
+			icon.paint(&p, rect);
+			return;
+		}
+	}
+	auto hq = PainterHighQualityEnabler(p);
+	const auto c = QRectF(rect).center();
+	const auto r = rect.width() / 2.;
+	const auto w = r * 0.28;
+	auto path = QPainterPath();
+	path.moveTo(c.x(), c.y() - r);
+	path.quadTo(c.x() + w, c.y() - w, c.x() + r, c.y());
+	path.quadTo(c.x() + w, c.y() + w, c.x(), c.y() + r);
+	path.quadTo(c.x() - w, c.y() + w, c.x() - r, c.y());
+	path.quadTo(c.x() - w, c.y() - w, c.x(), c.y() - r);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::windowSubTextFg);
+	p.drawPath(path);
+}
 
 class WallpaperPatternCards final : public Ui::RpWidget {
 public:
 	explicit WallpaperPatternCards(QWidget *parent)
 	: RpWidget(parent) {
 		setMouseTracking(true);
+		setFocusPolicy(Qt::StrongFocus);
 		style::PaletteChanged() | rpl::on_next([=] {
 			update();
 		}, lifetime());
@@ -277,33 +329,59 @@ protected:
 		auto hq = PainterHighQualityEnabler(p);
 		const auto current = Window::Background::CurrentPattern();
 		const auto bgMode = Window::Background::CurrentMode();
-		const auto pad = style::ConvertScale(4);
-		const auto bottomPad = style::ConvertScale(26);
-		const auto radius = style::ConvertScale(8);
-		const auto labelH = style::ConvertScale(20);
+		const auto radius = double(st::introPrefsPatternRadius);
+		// The small cards show the doodles stronger than the chat does,
+		// so they can be told apart at a glance.
+		const auto intensity = std::min(
+			Window::Background::PatternIntensity() + kPreviewIntensityBoost,
+			100);
 		p.setFont(st::normalFont);
 		for (int i = 0; i != 4; ++i) {
-			const auto r = cardRect(i);
 			const auto mode = modeAt(i);
 			const auto selected = (current == mode);
-			const auto over = (_over == i);
-			const auto preview = r.adjusted(pad, pad, -pad, -bottomPad);
+			const auto over = _hover.value(i);
+			const auto preview = previewRect(i);
 			auto clip = QPainterPath();
-			clip.addRoundedRect(preview, radius, radius);
+			clip.addRoundedRect(QRectF(preview), radius, radius);
 			p.save();
 			p.setClipPath(clip);
-			Window::Background::PaintPatternPreview(p, preview, bgMode, mode);
+			if (_pressed == i) {
+				p.setOpacity(0.85);
+			}
+			Window::Background::PaintPatternPreview(p, preview, bgMode, mode, intensity);
 			p.restore();
 
+			const auto borderW = selected
+				? st::introPrefsFocusRingWidth
+				: st::lineWidth;
 			p.setPen(QPen(
-				selected ? st::windowBgActive : (over ? st::windowActiveTextFg : st::menuSeparatorFg),
-				selected ? 2. : 1.));
+				selected
+					? st::windowActiveTextFg->c
+					: anim::color(st::menuSeparatorFg, st::windowSubTextFg, over),
+				borderW));
 			p.setBrush(Qt::NoBrush);
-			p.drawRoundedRect(preview, radius, radius);
+			p.drawRoundedRect(QRectF(preview).adjusted(-0.5, -0.5, 0.5, 0.5), radius, radius);
 
+			if (hasFocus() && _focused == i) {
+				const auto gap = st::introPrefsFocusRingGap + borderW / 2.;
+				p.setPen(QPen(st::windowActiveTextFg->c, st::introPrefsFocusRingWidth / 2.));
+				p.drawRoundedRect(
+					QRectF(preview).adjusted(gap, gap, -gap, -gap),
+					std::max(radius - gap, 0.),
+					std::max(radius - gap, 0.));
+			}
+			if (selected) {
+				paintCheck(p, preview);
+			}
+
+			p.setFont(selected ? st::semiboldFont : st::normalFont);
 			p.setPen(selected ? st::windowActiveTextFg : st::windowFg);
 			p.drawText(
-				QRect(r.x(), preview.bottom() + pad, r.width(), labelH),
+				QRect(
+					preview.x(),
+					preview.y() + preview.height() + st::introPrefsPatternPad,
+					preview.width(),
+					st::introPrefsPatternLabelHeight),
 				Qt::AlignCenter,
 				labelAt(i));
 		}
@@ -311,35 +389,74 @@ protected:
 
 	void mouseMoveEvent(QMouseEvent *e) override {
 		const auto hit = indexAt(e->pos());
-		if (_over != hit) {
-			_over = hit;
-			setCursor(_over >= 0 ? style::cur_pointer : style::cur_default);
-			update();
+		if (_hover.current().value_or(-1) != hit) {
+			_hover.setOver(
+				(hit >= 0) ? std::make_optional(hit) : std::nullopt,
+				[=] { update(); });
+			setCursor(hit >= 0 ? style::cur_pointer : style::cur_default);
 		}
 	}
 
 	void leaveEventHook(QEvent *e) override {
 		Q_UNUSED(e);
-		if (_over >= 0) {
-			_over = -1;
-			setCursor(style::cur_default);
-			update();
-		}
+		_hover.clear([=] { update(); });
+		setCursor(style::cur_default);
 	}
 
 	void mousePressEvent(QMouseEvent *e) override {
 		if (e->button() != Qt::LeftButton) {
 			return;
 		}
-		const auto hit = indexAt(e->pos());
-		if (hit >= 0) {
-			Window::Background::SetPattern(modeAt(hit));
-			Window::NotifySettingsChanged();
+		_pressed = indexAt(e->pos());
+		update();
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		const auto pressed = std::exchange(_pressed, -1);
+		if (e->button() == Qt::LeftButton
+			&& pressed >= 0
+			&& pressed == indexAt(e->pos())) {
+			_focused = pressed;
+			choose(pressed);
+		}
+		update();
+	}
+
+	// Left and Right move the focus, Space and Enter pick the focused one.
+	void keyPressEvent(QKeyEvent *e) override {
+		const auto focused = (_focused >= 0) ? _focused : currentIndex();
+		if (e->key() == Qt::Key_Right) {
+			_focused = (focused + 1) % 4;
 			update();
+		} else if (e->key() == Qt::Key_Left) {
+			_focused = (focused + 3) % 4;
+			update();
+		} else if (e->key() == Qt::Key_Space
+			|| e->key() == Qt::Key_Return
+			|| e->key() == Qt::Key_Enter) {
+			_focused = focused;
+			choose(focused);
+		} else {
+			RpWidget::keyPressEvent(e);
 		}
 	}
 
+	void focusInEvent(QFocusEvent *e) override {
+		RpWidget::focusInEvent(e);
+		if (_focused < 0) {
+			_focused = currentIndex();
+		}
+		update();
+	}
+
+	void focusOutEvent(QFocusEvent *e) override {
+		RpWidget::focusOutEvent(e);
+		update();
+	}
+
 private:
+	static constexpr auto kPreviewIntensityBoost = 35;
+
 	[[nodiscard]] static Window::Background::PatternMode modeAt(int index) {
 		switch (index) {
 		case 0: return Window::Background::PatternMode::FollowTheme;
@@ -358,10 +475,57 @@ private:
 		}
 	}
 
+	[[nodiscard]] static int currentIndex() {
+		const auto current = Window::Background::CurrentPattern();
+		for (int i = 0; i != 4; ++i) {
+			if (modeAt(i) == current) {
+				return i;
+			}
+		}
+		return 0;
+	}
+
+	void choose(int index) {
+		Window::Background::SetPattern(modeAt(index));
+		Window::NotifySettingsChanged();
+		update();
+	}
+
+	void paintCheck(QPainter &p, QRect preview) const {
+		const auto size = st::introPrefsThemeBadgeSize;
+		const auto inset = st::introPrefsThemeBadgeInset;
+		const auto badge = QRectF(
+			preview.x() + preview.width() - inset - size,
+			preview.y() + inset,
+			size,
+			size);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowActiveTextFg);
+		p.drawEllipse(badge);
+		const auto u = size / 13.;
+		p.setPen(QPen(st::activeButtonFg->c, 1.8 * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.drawLine(
+			QPointF(badge.x() + 3 * u, badge.y() + 7 * u),
+			QPointF(badge.x() + 5 * u, badge.y() + 9 * u));
+		p.drawLine(
+			QPointF(badge.x() + 5 * u, badge.y() + 9 * u),
+			QPointF(badge.x() + 10 * u, badge.y() + 4 * u));
+	}
+
 	[[nodiscard]] QRect cardRect(int index) const {
 		const auto gap = st::introPrefsPatternGap;
-		const auto w = std::max((width() - 3 * gap) / 4, style::ConvertScale(48));
+		const auto w = std::max((width() - 3 * gap) / 4, st::introPrefsPatternMinWidth);
 		return QRect(index * (w + gap), 0, w, height());
+	}
+
+	// The card minus its label below, inset for the selection ring.
+	[[nodiscard]] QRect previewRect(int index) const {
+		const auto pad = st::introPrefsPatternPad;
+		return cardRect(index).adjusted(
+			pad,
+			pad,
+			-pad,
+			-(pad + st::introPrefsPatternLabelHeight + pad));
 	}
 
 	[[nodiscard]] int indexAt(QPoint pos) const {
@@ -373,7 +537,9 @@ private:
 		return -1;
 	}
 
-	int _over = -1;
+	Ui::Whatagram::HoverAnimator<int> _hover;
+	int _pressed = -1;
+	int _focused = -1;
 };
 
 bool OnboardingCompleted() {
@@ -547,23 +713,29 @@ void Widget::buildPreferencesScroll() {
 	// Step 1: Make it yours (Theme + Wallpaper Pattern).
 	_themeCards = Ui::CreateChild<Window::Theme::ThemeFamilyCards>(_prefsInner);
 	_patternCards = Ui::CreateChild<WallpaperPatternCards>(_prefsInner);
-	_seasonal = Ui::CreateChild<Ui::Checkbox>(
+	_seasonal = Ui::CreateChild<Ui::ToggleRow>(
 		_prefsInner,
-		u"Festive themes and effects around holidays"_q,
+		u"Festive themes & effects"_q,
 		Window::FestiveEnabled(),
-		st::defaultCheckbox);
+		FestiveDescription(QDate::currentDate()));
+	_seasonal->setIcon(PaintFestiveRowIcon);
 
 	// Step 2: Chat your way (Layout + Enter).
 	_layoutCards = Ui::CreateChild<Ui::Whatagram::MessageLayoutCards>(
 		_prefsInner,
 		[] { return Window::MessagesOnLeft(); },
-		[](bool allLeft) { SetIniBool(u"chats/all_left"_q, allLeft); },
+		[](bool allLeft) { Window::SetMessagesOnLeft(allLeft); },
 		Window::SettingsChanges());
-	_sendWithEnter = Ui::CreateChild<Ui::Checkbox>(
+	_sendWithEnter = Ui::CreateChild<Ui::ToggleRow>(
 		_prefsInner,
 		u"Send messages with Enter"_q,
 		Window::SendWithEnter(),
-		st::defaultCheckbox);
+		u"Shift+Enter starts a new line. When off, Ctrl+Enter sends."_q);
+	_capitalize = Ui::CreateChild<Ui::ToggleRow>(
+		_prefsInner,
+		u"Capitalize first letter"_q,
+		Window::CapitalizeFirstLetter(),
+		u"Start each message with a capital letter as you type."_q);
 
 	// Step 3: Layout (the side menu's items, the chat categories).
 	for (const auto &[key, text] : kMenuItems) {
@@ -615,20 +787,27 @@ void Widget::buildPreferencesScroll() {
 		refreshPreferencesUi();
 	}, lifetime());
 	_categoryBar->checkedChanges() | rpl::on_next([=](bool on) {
-		SetIniBool(u"dialogs/category_bar"_q, on);
+		Window::SetCategoryBarShown(on);
 		if (_categoryEditor) {
 			_categoryEditor->setVisible(on && _stage == Stage::Layout);
 		}
 		layoutControls();
 	}, lifetime());
 	_sendWithEnter->checkedChanges() | rpl::on_next([](bool on) {
-		SetIniBool(u"chats/send_enter"_q, on);
+		Window::SetSendWithEnter(on);
+	}, lifetime());
+	_capitalize->checkedChanges() | rpl::on_next([](bool on) {
+		Window::SetCapitalizeFirstLetter(on);
+	}, lifetime());
+	// Settings changed elsewhere (or by another step) show here too.
+	Window::SettingsChanges() | rpl::on_next([=] {
+		refreshPreferencesUi();
 	}, lifetime());
 	_desktopNotify->checkedChanges() | rpl::on_next([](bool on) {
-		SetIniBool(u"notifications/desktop"_q, on);
+		Window::SetDesktopNotifications(on);
 	}, lifetime());
 	_soundNotify->checkedChanges() | rpl::on_next([=](bool on) {
-		SetIniBool(u"notifications/sound"_q, on);
+		Window::SetNotificationSound(on);
 		if (!on) {
 			Window::StopSoundPreview();
 		}
@@ -714,7 +893,9 @@ void Widget::refreshPreferencesUi() {
 	if (_seasonal) {
 		_seasonal->setChecked(
 			Window::FestiveEnabled(),
-			Ui::Checkbox::NotifyAboutChange::DontNotify);
+			anim::type::normal,
+			Ui::ToggleRow::Notify::No);
+		_seasonal->setDescription(FestiveDescription(QDate::currentDate()));
 	}
 	for (const auto &[key, box] : _menuItems) {
 		if (box) {
@@ -728,7 +909,10 @@ void Widget::refreshPreferencesUi() {
 		_categoryBar->setChecked(Window::CategoryBarShown(), Ui::Checkbox::NotifyAboutChange::DontNotify);
 	}
 	if (_sendWithEnter) {
-		_sendWithEnter->setChecked(Window::SendWithEnter(), Ui::Checkbox::NotifyAboutChange::DontNotify);
+		_sendWithEnter->setChecked(Window::SendWithEnter(), anim::type::normal, Ui::ToggleRow::Notify::No);
+	}
+	if (_capitalize) {
+		_capitalize->setChecked(Window::CapitalizeFirstLetter(), anim::type::normal, Ui::ToggleRow::Notify::No);
 	}
 	if (_desktopNotify) {
 		_desktopNotify->setChecked(Window::DesktopNotifications(), Ui::Checkbox::NotifyAboutChange::DontNotify);
@@ -780,6 +964,7 @@ void Widget::updateControlsVisibility() {
 		_categoryEditor->setVisible(_stage == Stage::Layout && Window::CategoryBarShown());
 	}
 	if (_sendWithEnter) _sendWithEnter->setVisible(_stage == Stage::ChatYourWay);
+	if (_capitalize) _capitalize->setVisible(_stage == Stage::ChatYourWay);
 	if (_soundSelector) _soundSelector->setVisible(_stage == Stage::StayConnected);
 	if (_desktopNotify) _desktopNotify->setVisible(_stage == Stage::StayConnected);
 	if (_soundNotify) _soundNotify->setVisible(_stage == Stage::StayConnected);
@@ -928,6 +1113,14 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 		widget->moveToLeft(left, y);
 		y += widget->height();
 	};
+	// Toggle rows put their text on the column's edge: their hover and
+	// ripple background reaches into the margin by their own padding.
+	const auto placeRow = [&](Ui::ToggleRow *row) {
+		const auto pad = st::toggleRowPadding.left();
+		row->resizeToWidth(width + 2 * pad);
+		row->moveToLeft(left - pad, y);
+		y += row->height();
+	};
 
 	if (_stage == Stage::MakeItYours) {
 		section(u"Theme"_q);
@@ -935,12 +1128,13 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 		section(u"Wallpaper pattern"_q);
 		place(_patternCards);
 		section(u"Holidays"_q);
-		place(_seasonal);
+		placeRow(_seasonal);
 	} else if (_stage == Stage::ChatYourWay) {
 		section(u"Message layout"_q);
 		place(_layoutCards);
 		section(u"Sending"_q);
-		place(_sendWithEnter);
+		placeRow(_sendWithEnter);
+		placeRow(_capitalize);
 	} else if (_stage == Stage::Layout) {
 		// The side menu's entries, with a preview of the menu beside
 		// them when there's room (then one column), else two columns.

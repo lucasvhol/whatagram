@@ -150,8 +150,6 @@ protected:
 	void keyPressEvent(QKeyEvent *e) override;
 
 private:
-	static constexpr auto kGap = 10;
-
 	[[nodiscard]] int computeHeight(int totalW) const;
 	[[nodiscard]] std::array<QRect, 2> cardRects() const;
 	[[nodiscard]] int cardAt(QPoint pos) const;

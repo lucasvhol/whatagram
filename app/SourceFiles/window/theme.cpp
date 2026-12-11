@@ -1726,11 +1726,18 @@ ThemeFamilyCards::ThemeFamilyCards(QWidget *parent)
 	style::PaletteChanged() | rpl::on_next([=] { update(); }, lifetime());
 }
 
+int ThemeFamilyCards::previewHeight(int tileWidth) const {
+	// Every tile is the same size: a 0.62 preview, then its label.
+	return int(std::round(tileWidth * 0.62));
+}
+
 int ThemeFamilyCards::computeHeight(int totalW) const {
 	const auto tileGap = st::introPrefsThemeTileGap;
-	const auto tileW = std::max((totalW - 2 * tileGap) / 3, style::ConvertScale(72));
-	const auto previewH = int(std::round(tileW * 0.62));
-	const auto rowH = previewH + style::ConvertScale(6) + st::normalFont->height + style::ConvertScale(6);
+	const auto tileW = std::max((totalW - 2 * tileGap) / 3, st::introPrefsThemeTileMinWidth);
+	const auto rowH = previewHeight(tileW)
+		+ st::introPrefsThemeLabelSkip
+		+ st::normalFont->height
+		+ st::introPrefsThemeLabelSkip;
 	return 2 * (st::introPrefsThemeFamilyHeaderHeight + rowH) + st::introPrefsThemeFamilyGap;
 }
 
@@ -1738,9 +1745,11 @@ std::array<QRect, 6> ThemeFamilyCards::tileRects() const {
 	const auto tileGap = st::introPrefsThemeTileGap;
 	const auto headerH = st::introPrefsThemeFamilyHeaderHeight;
 	const auto familyGap = st::introPrefsThemeFamilyGap;
-	const auto tileW = std::max((width() - 2 * tileGap) / 3, style::ConvertScale(72));
-	const auto previewH = int(std::round(tileW * 0.62));
-	const auto rowH = previewH + style::ConvertScale(6) + st::normalFont->height + style::ConvertScale(6);
+	const auto tileW = std::max((width() - 2 * tileGap) / 3, st::introPrefsThemeTileMinWidth);
+	const auto rowH = previewHeight(tileW)
+		+ st::introPrefsThemeLabelSkip
+		+ st::normalFont->height
+		+ st::introPrefsThemeLabelSkip;
 	std::array<QRect, 6> rects;
 	for (int i = 0; i < 6; ++i) {
 		const auto family = i / 3;
@@ -1785,8 +1794,12 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 	auto hq = PainterHighQualityEnabler(p);
 	const auto &items = ThemeItems();
 	const auto rects = tileRects();
+	// The theme the user chose, even while a festive one stands in for
+	// it (then marked with a dot: "festive on top").
 	const auto chosen = ChosenBase();
 	const auto festiveOnTop = IsFestive(Current()) && SeasonalKind().has_value();
+	const auto inset = st::introPrefsThemeTileInset;
+	const auto radius = double(st::introPrefsThemeTileRadius);
 
 	for (int f = 0; f < 2; ++f) {
 		const auto headerH = st::introPrefsThemeFamilyHeaderHeight;
@@ -1800,37 +1813,72 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 		const auto &item = items[i];
 		const auto r = rects[i];
 		const auto selected = (item.kind == chosen);
-		const auto hovered = (_hover == i);
-		const auto previewH = int(std::round(r.width() * 0.62));
-		const auto previewRect = QRect(r.x() + 2, r.y() + 2, r.width() - 4, previewH - 4);
+		const auto over = _hover.value(i);
+		const auto pressed = (_pressed == i);
+		const auto previewH = previewHeight(r.width());
+		const auto previewRect = QRect(
+			r.x() + inset,
+			r.y() + inset,
+			r.width() - 2 * inset,
+			previewH - 2 * inset);
 
 		auto clip = QPainterPath();
-		clip.addRoundedRect(QRectF(previewRect), 7., 7.);
+		clip.addRoundedRect(QRectF(previewRect), radius, radius);
 		p.save();
 		p.setClipPath(clip);
+		if (pressed) {
+			p.setOpacity(0.85);
+		}
 		PaintThemePreview(p, previewRect, item.kind);
 		p.restore();
 
 		const auto border = selected
 			? st::windowActiveTextFg->c
-			: hovered
-			? st::windowSubTextFg->c
-			: st::shadowFg->c;
-		p.setPen(QPen(border, selected ? 2. : 1.));
+			: anim::color(st::shadowFg, st::windowSubTextFg, over);
+		const auto borderW = selected
+			? st::introPrefsFocusRingWidth
+			: st::lineWidth;
+		p.setPen(QPen(border, borderW));
 		p.setBrush(Qt::NoBrush);
-		p.drawRoundedRect(QRectF(previewRect).adjusted(-0.5, -0.5, 0.5, 0.5), 7., 7.);
+		p.drawRoundedRect(QRectF(previewRect).adjusted(-0.5, -0.5, 0.5, 0.5), radius, radius);
+
+		// Keyboard focus: a ring just inside the chosen tile's border.
+		if (selected && hasFocus()) {
+			const auto gap = st::introPrefsFocusRingGap + borderW / 2.;
+			p.setPen(QPen(st::windowActiveTextFg->c, st::introPrefsFocusRingWidth / 2.));
+			p.drawRoundedRect(
+				QRectF(previewRect).adjusted(gap, gap, -gap, -gap),
+				std::max(radius - gap, 0.),
+				std::max(radius - gap, 0.));
+		}
 
 		if (selected) {
-			const auto badge = QRect(previewRect.right() - 18, previewRect.y() + 5, 13, 13);
+			const auto size = st::introPrefsThemeBadgeSize;
+			const auto badgeInset = st::introPrefsThemeBadgeInset;
+			const auto badge = QRectF(
+				previewRect.x() + previewRect.width() - badgeInset - size,
+				previewRect.y() + badgeInset,
+				size,
+				size);
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::windowActiveTextFg);
 			p.drawEllipse(badge);
-			p.setPen(QPen(st::activeButtonFg->c, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-			p.drawLine(badge.x() + 3, badge.y() + 7, badge.x() + 5, badge.y() + 9);
-			p.drawLine(badge.x() + 5, badge.y() + 9, badge.x() + 10, badge.y() + 4);
+			const auto u = size / 13.;
+			p.setPen(QPen(st::activeButtonFg->c, 1.8 * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.drawLine(
+				QPointF(badge.x() + 3 * u, badge.y() + 7 * u),
+				QPointF(badge.x() + 5 * u, badge.y() + 9 * u));
+			p.drawLine(
+				QPointF(badge.x() + 5 * u, badge.y() + 9 * u),
+				QPointF(badge.x() + 10 * u, badge.y() + 4 * u));
 			if (festiveOnTop) {
-				const auto dot = QRect(previewRect.x() + 5, previewRect.y() + 5, 9, 9);
-				p.setPen(QPen(st::boxBg->c, 1.5));
+				const auto dotSize = st::introPrefsThemeFestiveDot;
+				const auto dot = QRectF(
+					previewRect.x() + badgeInset,
+					previewRect.y() + badgeInset,
+					dotSize,
+					dotSize);
+				p.setPen(QPen(st::boxBg->c, 1.5 * u));
 				p.setBrush(st::attentionButtonFg);
 				p.drawEllipse(dot);
 			}
@@ -1839,7 +1887,11 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 		p.setFont(selected ? st::semiboldFont : st::normalFont);
 		p.setPen(selected ? st::windowActiveTextFg : st::windowFg);
 		p.drawText(
-			QRect(r.x(), r.y() + previewH + 2, r.width(), st::normalFont->height + 4),
+			QRect(
+				r.x(),
+				r.y() + previewH + st::introPrefsThemeLabelSkip,
+				r.width(),
+				st::normalFont->height),
 			Qt::AlignHCenter | Qt::AlignVCenter,
 			item.label);
 	}
@@ -1847,18 +1899,16 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 
 void ThemeFamilyCards::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = tileAt(e->pos());
-	if (_hover != over) {
-		_hover = over;
+	if (_hover.current().value_or(-1) != over) {
+		_hover.setOver(
+			(over >= 0) ? std::make_optional(over) : std::nullopt,
+			[=] { update(); });
 		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
-		update();
 	}
 }
 
 void ThemeFamilyCards::leaveEventHook(QEvent *) {
-	if (_hover != -1) {
-		_hover = -1;
-		update();
-	}
+	_hover.clear([=] { update(); });
 }
 
 void ThemeFamilyCards::mousePressEvent(QMouseEvent *e) {
@@ -1878,6 +1928,8 @@ void ThemeFamilyCards::mouseReleaseEvent(QMouseEvent *e) {
 }
 
 void ThemeFamilyCards::keyPressEvent(QKeyEvent *e) {
+	// A radio group: the arrows move the choice, within and across the
+	// two families.
 	const auto &items = ThemeItems();
 	const auto chosen = ChosenBase();
 	int cur = 0;
@@ -1891,13 +1943,21 @@ void ThemeFamilyCards::keyPressEvent(QKeyEvent *e) {
 		selectTile((cur + 1) % 6);
 	} else if (e->key() == Qt::Key_Left) {
 		selectTile((cur + 5) % 6);
-	} else if (e->key() == Qt::Key_Down) {
-		selectTile((cur + 3) % 6);
-	} else if (e->key() == Qt::Key_Up) {
+	} else if (e->key() == Qt::Key_Down || e->key() == Qt::Key_Up) {
 		selectTile((cur + 3) % 6);
 	} else {
 		RpWidget::keyPressEvent(e);
 	}
+}
+
+void ThemeFamilyCards::focusInEvent(QFocusEvent *e) {
+	RpWidget::focusInEvent(e);
+	update();
+}
+
+void ThemeFamilyCards::focusOutEvent(QFocusEvent *e) {
+	RpWidget::focusOutEvent(e);
+	update();
 }
 
 } // namespace Window::Theme

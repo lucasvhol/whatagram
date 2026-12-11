@@ -10,6 +10,7 @@
 #include "ui/painter.h"
 #include "ui/effects/animations.h"
 #include "styles/style_basic.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
 #include <QtCore/QCoreApplication>
@@ -1068,7 +1069,7 @@ MessageLayoutCards::MessageLayoutCards(
 , _tgPreview(u":/images/message-layout-telegram.png"_q) {
 	setMouseTracking(true);
 	setFocusPolicy(Qt::StrongFocus);
-	resize(360, computeHeight(360));
+	resize(style::ConvertScale(360), computeHeight(style::ConvertScale(360)));
 	std::move(updates) | rpl::on_next([=] { update(); }, lifetime());
 }
 
@@ -1113,15 +1114,17 @@ void MessageLayoutCards::paintEvent(QPaintEvent *) {
 
 		p.setPen(QPen(border, penW));
 		p.setBrush(bg);
-		p.drawRoundedRect(QRectF(r).adjusted(1., 1., -1., -1.), 10., 10.);
+		const auto radius = double(st::layoutCardRadius);
+		p.drawRoundedRect(QRectF(r).adjusted(1., 1., -1., -1.), radius, radius);
 
-		const auto pad = 8;
+		const auto pad = st::layoutCardPadding;
 		const auto imgW = r.width() - 2 * pad;
 		const auto imgH = int(std::round(imgW * 0.62));
 		const auto imgRect = QRect(r.x() + pad, r.y() + pad, imgW, imgH);
 		{
+			const auto imageRadius = double(st::layoutCardImageRadius);
 			auto clip = QPainterPath();
-			clip.addRoundedRect(QRectF(imgRect), 6., 6.);
+			clip.addRoundedRect(QRectF(imgRect), imageRadius, imageRadius);
 			p.save();
 			p.setClipPath(clip);
 			p.fillRect(imgRect, st::windowBgOver);
@@ -1155,15 +1158,18 @@ void MessageLayoutCards::paintEvent(QPaintEvent *) {
 				p.setBrush(lineMuted);
 				p.drawRoundedRect(QRectF(px + pw * 0.12, py + ph * 0.75, bw * 0.48, ph * 0.055), 2, 2);
 			} else {
-				// Telegram: all messages left-aligned with sender avatars.
+				// Telegram: all messages left-aligned with sender avatars,
+				// the group centred in the preview like WhatsApp's.
 				const auto av = ph * 0.19;
-				const auto bx = px + pw * 0.07 + av + pw * 0.05;
 				const auto bw = pw * 0.58;
 				const auto bh = ph * 0.22;
+				const auto groupW = av + pw * 0.05 + bw * 0.96;
+				const auto ax = px + (pw - groupW) / 2.;
+				const auto bx = ax + av + pw * 0.05;
 				const auto paintRow = [&](double yFrac, const QColor &avColor, const QColor &bubColor, const QColor &txtColor, double wScale) {
 					const auto ry = py + ph * yFrac;
 					p.setBrush(avColor);
-					p.drawEllipse(QRectF(px + pw * 0.07, ry + (bh - av) * 0.5, av, av));
+					p.drawEllipse(QRectF(ax, ry + (bh - av) * 0.5, av, av));
 					p.setBrush(bubColor);
 					p.drawRoundedRect(QRectF(bx, ry, bw * wScale, bh), 6, 6);
 					p.setBrush(txtColor);
@@ -1176,11 +1182,11 @@ void MessageLayoutCards::paintEvent(QPaintEvent *) {
 			p.restore();
 		}
 
-		auto y = imgRect.bottom() + 8;
+		auto y = imgRect.y() + imgRect.height() + pad;
 		p.setFont(st::semiboldFont);
 		p.setPen(card.selected ? st::windowActiveTextFg : st::windowBoldFg);
 		p.drawText(QRect(r.x() + pad, y, imgW, st::semiboldFont->height), Qt::AlignLeft | Qt::AlignVCenter, card.title);
-		y += st::semiboldFont->height + 3;
+		y += st::semiboldFont->height + st::layoutCardTitleSkip;
 
 		p.setFont(st::normalFont);
 		p.setPen(st::windowSubTextFg);
@@ -1236,16 +1242,39 @@ void MessageLayoutCards::keyPressEvent(QKeyEvent *e) {
 }
 
 int MessageLayoutCards::computeHeight(int totalW) const {
-	const auto cardW = std::max((totalW - kGap) / 2, 100);
-	const auto imgH = int(std::round((cardW - 16) * 0.62));
-	return 8 + imgH + 8 + st::semiboldFont->height + 3 + 3 * st::normalFont->height + 10;
+	// The same padding all around: above the preview, between it and
+	// the title, and below the longer description as it wraps.
+	const auto pad = st::layoutCardPadding;
+	const auto cardW = std::max((totalW - st::layoutCardGap) / 2, st::layoutCardMinWidth);
+	const auto textW = std::max(cardW - 2 * pad, 1);
+	const auto imgH = int(std::round(textW * 0.62));
+	auto descH = 0;
+	for (const auto &text : {
+			u"Sent messages on the right, received messages on the left."_q,
+			u"All messages aligned left, with sender avatars."_q }) {
+		descH = std::max(
+			descH,
+			QFontMetrics(st::normalFont->f).boundingRect(
+				QRect(0, 0, textW, 100000),
+				Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+				text).height());
+	}
+	return pad
+		+ imgH
+		+ pad
+		+ st::semiboldFont->height
+		+ st::layoutCardTitleSkip
+		+ descH
+		+ pad;
 }
 
 std::array<QRect, 2> MessageLayoutCards::cardRects() const {
-	const auto cardW = std::max((width() - kGap) / 2, 80);
+	// Two equal cards on the widget's edges.
+	const auto gap = st::layoutCardGap;
+	const auto cardW = std::max((width() - gap) / 2, st::layoutCardMinWidth);
 	return {
 		QRect(0, 0, cardW, height()),
-		QRect(cardW + kGap, 0, width() - (cardW + kGap), height()),
+		QRect(width() - cardW, 0, cardW, height()),
 	};
 }
 

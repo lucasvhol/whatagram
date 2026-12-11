@@ -5,6 +5,7 @@
 // lib_ui's palette the way tdesktop's Window::Theme applies a theme file.
 #pragma once
 
+#include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
 #include "window/seasonal.h"
 
@@ -134,14 +135,17 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
+	void focusInEvent(QFocusEvent *e) override;
+	void focusOutEvent(QFocusEvent *e) override;
 
 private:
 	[[nodiscard]] int computeHeight(int totalW) const;
+	[[nodiscard]] int previewHeight(int tileWidth) const;
 	[[nodiscard]] std::array<QRect, 6> tileRects() const;
 	[[nodiscard]] int tileAt(QPoint pos) const;
 	void selectTile(int index);
 
-	int _hover = -1;
+	Ui::Whatagram::HoverAnimator<int> _hover;
 	int _pressed = -1;
 };
 

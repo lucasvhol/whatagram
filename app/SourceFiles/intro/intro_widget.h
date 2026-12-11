@@ -22,6 +22,7 @@ class IconButton;
 class InputField;
 class LinkButton;
 class RoundButton;
+class ToggleRow;
 
 namespace Whatagram {
 class MessageLayoutCards;
@@ -175,13 +176,14 @@ private:
 	QPointer<Window::Theme::ThemeFamilyCards> _themeCards;
 	QPointer<WallpaperPatternCards> _patternCards;
 	QPointer<Ui::Whatagram::MessageLayoutCards> _layoutCards;
-	QPointer<Ui::Checkbox> _seasonal;
+	QPointer<Ui::ToggleRow> _seasonal;
 	QPointer<Ui::Checkbox> _categoryBar;
 	std::vector<std::pair<QString, QPointer<Ui::Checkbox>>> _menuItems;
 	QPointer<Dialogs::CategoryEditor> _categoryEditor;
 	QPointer<Ui::RpWidget> _menuPreview;
 	QPointer<Ui::RpWidget> _slide;
-	QPointer<Ui::Checkbox> _sendWithEnter;
+	QPointer<Ui::ToggleRow> _sendWithEnter;
+	QPointer<Ui::ToggleRow> _capitalize;
 	QPointer<Window::SoundPackSelector> _soundSelector;
 	QPointer<Ui::Checkbox> _desktopNotify;
 	QPointer<Ui::Checkbox> _soundNotify;

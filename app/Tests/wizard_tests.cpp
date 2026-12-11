@@ -100,6 +100,7 @@ bool HasImage() { return false; }
 PatternMode EffectivePattern() { return PatternMode::None; }
 Mode CurrentMode() { return Mode::Gradient; }
 PatternMode CurrentPattern() { return PatternMode::None; }
+int PatternIntensity() { return 35; }
 void SetPattern(PatternMode) {}
 void PaintPatternPreview(QPainter&, QRect, Mode, PatternMode, int, int) {}
 } // namespace Window::Background
