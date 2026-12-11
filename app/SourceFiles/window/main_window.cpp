@@ -45,6 +45,7 @@
 #include "window/blocked_box.h"
 #include "window/communities_box.h"
 #include "window/communities_list.h"
+#include "window/community_overview.h"
 #include "window/account_boxes.h"
 #include "window/sound.h"
 #include "window/main_menu.h"
@@ -628,6 +629,12 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			showInfo(jid);
 		}
 	}, lifetime());
+	_history->communityOpens() | rpl::on_next([=](QString chat) {
+		openChat(chat);
+	}, lifetime());
+	_history->communityOverviewRequests() | rpl::on_next([=](QString community) {
+		showCommunityOverview(community);
+	}, lifetime());
 	_history->infoRequests() | rpl::on_next([=](QString chat) {
 		// tdesktop: a third column on wide windows, a box otherwise.
 		if (wideForInfo()) {
@@ -917,6 +924,7 @@ void MainWindow::showIntro() {
 	_searchScroll->hide();
 	_search->hide();
 	_history->hide();
+	hideCommunityOverview();
 	updateGeometries();
 }
 
@@ -1178,6 +1186,12 @@ void MainWindow::openConversation(const QString &chat, const QString &messageId)
 		openLockedChats();
 		return;
 	}
+	if (_core->communitySummary(chat)) {
+		// ZF11: a community parent is never a chat; it opens as its overview.
+		showCommunityOverview(chat);
+		return;
+	}
+	hideCommunityOverview();
 	const auto info = _core->chat(chat);
 	const auto title = (info && !info->title.isEmpty())
 		? info->title
@@ -2263,6 +2277,44 @@ void MainWindow::setupCommunities() {
 	_communitiesList->closeRequests() | rpl::on_next([=] {
 		setFolder(Dialogs::Folder::None);
 	}, lifetime());
+	_communitiesList->overviewRequests() | rpl::on_next([=](QString community) {
+		showCommunityOverview(community);
+	}, lifetime());
+}
+
+void MainWindow::showCommunityOverview(const QString &community) {
+	if (!_overview) {
+		// Owned by the window: it goes with the account's window.
+		_overview = Ui::CreateChild<CommunityOverview>(this, _core);
+		_overview->opens() | rpl::on_next([=](QString group) {
+			openChat(group);
+		}, _overview->lifetime());
+		_overview->groupRequests() | rpl::on_next([=](std::pair<QString, QString> c) {
+			requestNewCommunityGroup(c.first, c.second);
+		}, _overview->lifetime());
+		_overview->closeRequests() | rpl::on_next([=] {
+			hideCommunityOverview();
+		}, _overview->lifetime());
+	}
+	if (_communitiesList) {
+		_communitiesList->setActive(community);
+	}
+	_overview->showCommunity(community);
+	_overview->show();
+	_overview->raise();
+	if (_resizeHandle) {
+		_resizeHandle->raise();
+	}
+	updateGeometries();
+}
+
+void MainWindow::hideCommunityOverview() {
+	if (_overview && !_overview->isHidden()) {
+		_overview->hide();
+		if (_communitiesList) {
+			_communitiesList->setActive(_history->chat());
+		}
+	}
 }
 
 void MainWindow::requestNewCommunityGroup(const QString &community, const QString &name) {
@@ -2306,6 +2358,9 @@ void MainWindow::showCommunities() {
 	const auto box = Ui::CreateChild<CommunitiesBox>(this, _core);
 	box->opens() | rpl::on_next([=](QString group) {
 		openChat(group);
+	}, box->lifetime());
+	box->overviewRequests() | rpl::on_next([=](QString community) {
+		showCommunityOverview(community);
 	}, box->lifetime());
 	box->groupRequests() | rpl::on_next([=](std::pair<QString, QString> community) {
 		requestNewCommunityGroup(community.first, community.second);
@@ -3069,6 +3124,9 @@ void MainWindow::updateGeometries() {
 		chatRect = chatRect.marginsRemoved(QMargins(m, m, m, m));
 	}
 	_history->setGeometry(chatRect);
+	if (_overview) {
+		_overview->setGeometry(chatRect);
+	}
 	if (_cardCorners) {
 		_cardCorners->setGeometry(chatRect);
 		_cardCorners->setVisible(modern);

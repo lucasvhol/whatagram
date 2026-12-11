@@ -63,6 +63,10 @@ rpl::producer<std::pair<QString, QString>> CommunitiesBox::groupRequests() const
 	return _groupRequests.events();
 }
 
+rpl::producer<QString> CommunitiesBox::overviewRequests() const {
+	return _overviewRequests.events();
+}
+
 int CommunitiesBox::preferredWidth() const {
 	return st::forwardWidth + 40;
 }
@@ -241,7 +245,8 @@ void CommunitiesBox::mouseMoveEvent(QMouseEvent *e) {
 		_over = over;
 		update();
 	}
-	setCursor((over >= 0) ? style::cur_pointer : style::cur_default);
+	const auto header = (rowAt(e->pos()) >= 0) && _rows[rowAt(e->pos())].header;
+	setCursor((over >= 0 || header) ? style::cur_pointer : style::cur_default);
 }
 
 void CommunitiesBox::leaveEventHook(QEvent *e) {
@@ -259,6 +264,12 @@ void CommunitiesBox::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	if (index >= 0 && _rows[index].placeholder) {
+		return;
+	}
+	if (index >= 0 && _rows[index].header && !actionRect(index).contains(e->pos())) {
+		const auto community = _rows[index].community;
+		_overviewRequests.fire_copy(community);
+		close();
 		return;
 	}
 	if (index >= 0 && _rows[index].header && actionRect(index).contains(e->pos())) {

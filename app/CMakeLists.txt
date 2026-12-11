@@ -104,6 +104,12 @@ PRIVATE
     window/communities_box.cpp
     window/communities_box.h
     window/communities_list.cpp
+    window/communities_data.cpp
+    window/communities_data.h
+    window/communities_model.cpp
+    window/communities_model.h
+    window/community_overview.cpp
+    window/community_overview.h
     window/communities_list.h
     window/join_requests_box.cpp
     window/status_box.cpp
@@ -522,6 +528,8 @@ add_test(NAME IdentityTests COMMAND WhatagramIdentityTests)
 add_executable(WhatagramCommunitiesStateTests
     SourceFiles/ui/communities_state.cpp
     SourceFiles/ui/communities_state.h
+    SourceFiles/window/communities_model.cpp
+    SourceFiles/window/communities_model.h
     Tests/communities_state_tests.cpp
 )
 init_target(WhatagramCommunitiesStateTests)

@@ -367,6 +367,10 @@ int main(int argc, char *argv[]) {
 	if (args.contains(u"--communities"_q)) {
 		QTimer::singleShot(1500, &window, [&window] { window.showCommunities(); });
 	}
+	// --community-overview JID: that community's overview (ZF11).
+	if (const auto i = args.indexOf(u"--community-overview"_q); i > 0 && i + 1 < args.size()) {
+		QTimer::singleShot(1800, &window, [&window, community = args[i + 1]] { window.showCommunityOverview(community); });
+	}
 	// --main-menu: opens the side menu.
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1500, &window, [&window] { window.debugMainMenu(); });

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/info_box.h"
+#include "window/communities_data.h"
 
 #include "ui/box_chrome.h"
 #include "window/join_requests_box.h"
@@ -302,7 +303,15 @@ protected:
 		if (pressed == kCoverPhoto) {
 			showPhotoMenu();
 		} else if (pressed < int(_actions.size())) {
-			activate(_actions[pressed].kind);
+			const auto &row = _actions[pressed];
+			if (row.kind == Action::CommunityGroup || row.kind == Action::ViewCommunity) {
+				// A community parent opens as its overview.
+				_openChat.fire_copy(row.target);
+			} else if (row.kind == Action::LeaveCommunity) {
+				_core->linkCommunityGroup(row.target, _chat, false);
+			} else {
+				activate(row.kind);
+			}
 		} else {
 			const auto index = pressed - int(_actions.size());
 			if (index < int(_filteredMembers.size())) {
@@ -333,18 +342,57 @@ private:
 		SharedVoice,
 		SharedPolls,
 		CommonGroups,
+		// ZF11: the community card.
+		CommunityGroup,
+		ViewCommunity,
+		LeaveCommunity,
 	};
 	static constexpr auto kCoverPhoto = 100000;
 	struct ActionRow {
 		Action kind;
 		int top = 0;
+		QString target; // the card's rows: a group, or the community
+		QString text;
 	};
 	struct Labeled {
 		QString value;
 		QString label;
 		int top = 0;
 		int valueHeight = 0;
+		QString avatar; // a photo in place of the icon
 	};
+	// ZF11 (ZapFast info_section): this group's community, read on events.
+	struct CommunityCard {
+		QString id;
+		QString name;
+		QString meta;
+		std::vector<std::pair<QString, QString>> siblings; // id, title
+	};
+	std::optional<CommunityCard> _card;
+
+	void loadCommunityCard() {
+		_card.reset();
+		if (!_group) {
+			return;
+		}
+		using namespace Window::Communities;
+		const auto all = Load(_core);
+		const auto community = FindByGroup(all, _chat);
+		if (!community) {
+			return;
+		}
+		auto card = CommunityCard{
+			.id = community->id,
+			.name = CommunityTitle(community->name),
+			.meta = CommunityMeta(int(community->groups.size()), community->members),
+		};
+		for (const auto &entry : SwitcherEntries(*community, VisibleUnread(_core))) {
+			if (entry.id != _chat) {
+				card.siblings.push_back({ entry.id, entry.title });
+			}
+		}
+		_card = std::move(card);
+	}
 	struct Member {
 		QString jid;
 		QString name;
@@ -362,6 +410,7 @@ private:
 	}
 
 	void refreshChat() {
+		loadCommunityCard();
 		if (auto chat = _core->chat(_chat)) {
 			_archived = chat->archived;
 			_info = std::move(*chat);
@@ -465,14 +514,9 @@ private:
 			&& _chat != u"0@s.whatsapp.net"_q) { // The official account has no number.
 			rows.push_back({ Ui::Whatagram::FallbackTitle(_chat), u"Mobile"_q });
 		}
-		if (_group) {
-			// GRP-01: the community this group is linked to.
-			if (const auto community = _core->communityOf(_chat); !community.first.isEmpty()) {
-				rows.push_back({
-					community.second.isEmpty() ? u"Community"_q : community.second,
-					u"Part of community (main menu > Communities)"_q,
-				});
-			}
+		if (_card) {
+			// ZF11: the community card (photo, name and counts).
+			rows.push_back({ _card->name, _card->meta });
 		}
 		const auto channel = _chat.endsWith(u"@newsletter"_q);
 		if (channel) {
@@ -497,12 +541,30 @@ private:
 			y += st::infoDividerHeight + st::infoSectionPadding;
 			for (const auto &[value, label] : rows) {
 				const auto valueHeight = TextHeight(value, textWidth);
-				_labeled.push_back({ value, label, y, valueHeight });
+				const auto avatar = (_card && value == _card->name && label == _card->meta) ? _card->id : QString();
+				_labeled.push_back({ value, label, y, valueHeight, avatar });
 				y += st::infoLabeledPadding.top()
 					+ valueHeight
 					+ st::infoLabelSkip
 					+ st::infoLabelFont->height
 					+ st::infoLabeledPadding.bottom();
+			}
+			y += st::infoSectionPadding;
+		}
+
+		// ZF11: the card's sibling groups, the overview, and unlinking.
+		if (_card) {
+			_dividers.push_back(y);
+			y += st::infoDividerHeight + st::infoSectionPadding;
+			for (const auto &[id, title] : _card->siblings) {
+				_actions.push_back({ Action::CommunityGroup, y, id, title });
+				y += st::infoActionHeight;
+			}
+			_actions.push_back({ Action::ViewCommunity, y, _card->id });
+			y += st::infoActionHeight;
+			if (_myRole > 0) {
+				_actions.push_back({ Action::LeaveCommunity, y, _card->id });
+				y += st::infoActionHeight;
 			}
 			y += st::infoSectionPadding;
 		}
@@ -636,7 +698,10 @@ private:
 		const auto textWidth = width() - st::infoRowLeft - st::infoRowRight;
 		for (auto i = 0; i != int(_labeled.size()); ++i) {
 			const auto &row = _labeled[i];
-			if (i == 0) {
+			if (!row.avatar.isEmpty()) {
+				const auto size = 30;
+				Ui::Whatagram::PaintInitialsUserpic(p, st::infoIconLeft - 3, row.top + st::infoIconTop - 3, size, row.avatar, row.value);
+			} else if (i == 0) {
 				st::infoIconInformation.paint(p, st::infoIconLeft, row.top + st::infoIconTop, width());
 			}
 			auto y = row.top + st::infoLabeledPadding.top();
@@ -678,6 +743,9 @@ private:
 			case Action::SharedVoice: return st::infoIconMediaVoice;
 			case Action::SharedPolls: return st::menuIconPoll;
 			case Action::CommonGroups: return st::infoIconCommonGroups;
+			case Action::CommunityGroup: return st::menuIconGroups;
+			case Action::ViewCommunity: return st::menuIconInfo;
+			case Action::LeaveCommunity: return st::menuIconLeaveAttention;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -708,6 +776,9 @@ private:
 			case Action::SharedVoice: return Plural(_shared[6], u"voice message"_q, u"voice messages"_q);
 			case Action::SharedPolls: return Plural(_shared[7], u"poll"_q, u"polls"_q);
 			case Action::CommonGroups: return Plural(_commonGroups, u"group in common"_q, u"groups in common"_q);
+			case Action::CommunityGroup: return row.text;
+			case Action::ViewCommunity: return u"View community"_q;
+			case Action::LeaveCommunity: return u"Remove from community"_q;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -728,7 +799,7 @@ private:
 				value);
 		}
 		p.setFont(st::infoActionFont);
-		const auto attention = (row.kind == Action::Leave) || (row.kind == Action::Block && !_blocked);
+		const auto attention = (row.kind == Action::Leave) || (row.kind == Action::LeaveCommunity) || (row.kind == Action::Block && !_blocked);
 		p.setPen(attention ? st::attentionButtonFg : st::windowBoldFg);
 		p.drawText(
 			st::infoRowLeft,
@@ -891,6 +962,10 @@ private:
 
 	void activate(Action action) {
 		switch (action) {
+		case Action::CommunityGroup:
+		case Action::ViewCommunity:
+		case Action::LeaveCommunity:
+			break; // handled with their target on release
 		case Action::SendMessage:
 			_openChat.fire_copy(_chat);
 			break;

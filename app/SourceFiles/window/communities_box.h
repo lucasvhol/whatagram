@@ -20,6 +20,8 @@ public:
 	[[nodiscard]] rpl::producer<> createRequests() const;
 	// "New group" on a community (the box has closed): its id and name.
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> groupRequests() const;
+	// ZF11: a community's name was clicked (the box has closed).
+	[[nodiscard]] rpl::producer<QString> overviewRequests() const;
 
 protected:
 	void mouseMoveEvent(QMouseEvent *e) override;
@@ -55,6 +57,7 @@ private:
 	rpl::event_stream<QString> _opens;
 	rpl::event_stream<> _createRequests;
 	rpl::event_stream<std::pair<QString, QString>> _groupRequests;
+	rpl::event_stream<QString> _overviewRequests;
 	int _listTop = 0;
 	int _scroll = 0;
 	int _over = -1;

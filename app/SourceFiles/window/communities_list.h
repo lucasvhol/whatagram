@@ -31,6 +31,8 @@ public:
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> groupRequests() const;
 	// Esc: back to the chats.
 	[[nodiscard]] rpl::producer<> closeRequests() const;
+	// ZF11: a community row was opened: show its overview.
+	[[nodiscard]] rpl::producer<QString> overviewRequests() const;
 
 protected:
 	int resizeGetHeight(int newWidth) override;
@@ -45,6 +47,7 @@ private:
 	enum class Type {
 		Community,
 		Group,
+		Joinable, // "N groups you can join": opens the overview
 		Create, // "New community" at the end
 	};
 	struct Row {
@@ -62,7 +65,9 @@ private:
 	enum class Part {
 		Row,
 		Action, // a community's "New group", a group's "Join"
+		Chevron, // a community's fold
 	};
+	[[nodiscard]] Part partAt(int index, QPoint point) const;
 
 	void layoutRows();
 	[[nodiscard]] int rowAt(QPoint point) const;
@@ -94,6 +99,8 @@ private:
 	rpl::event_stream<> _createRequests;
 	rpl::event_stream<std::pair<QString, QString>> _groupRequests;
 	rpl::event_stream<> _closeRequests;
+	rpl::event_stream<QString> _overviewRequests;
+	int _selected = -1;
 };
 
 } // namespace Window

@@ -28,6 +28,17 @@ dialogsChatMinWidth: 380px;
 dialogsRowHeight: 62px;
 // WhatsApp's verified badge (tdesktop's star with a check).
 dialogsVerifiedSkip: 4px;
+// ZF11: a subgroup's community pill on its chat row (theme colours, so
+// every theme has them).
+dialogsCommunityBadgeBg: windowBgOver;
+dialogsCommunityBadgeFg: windowSubTextFg;
+dialogsCommunityBadgeFont: font(11px semibold);
+dialogsCommunityBadgePadding: 7px;
+dialogsCommunityBadgeHeight: 18px;
+// minWidth makes the label wrap (0 keeps it on one line).
+communityDescriptionLabel: FlatLabel(defaultFlatLabel) {
+	minWidth: 120px;
+}
 dialogsVerifiedBadgeBg: icon {{ "dialogs/dialogs_verified_star", dialogsVerifiedIconBg }};
 dialogsVerifiedBadge: icon {{ "dialogs/dialogs_verified_check", dialogsVerifiedIconFg }};
 dialogsVerifiedBadgeBgActive: icon {{ "dialogs/dialogs_verified_star", dialogsVerifiedIconBgActive }};

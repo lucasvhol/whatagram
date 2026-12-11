@@ -5,6 +5,7 @@
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "window/feedback.h"
+#include "window/communities_data.h"
 #include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -87,8 +88,38 @@ rpl::producer<> CommunitiesList::closeRequests() const {
 	return _closeRequests.events();
 }
 
+rpl::producer<QString> CommunitiesList::overviewRequests() const {
+	return _overviewRequests.events();
+}
+
+CommunitiesList::Part CommunitiesList::partAt(int index, QPoint point) const {
+	const auto &row = _rows[index];
+	if (actionRect(index).contains(point)) {
+		return Part::Action;
+	} else if (row.type == Type::Community && point.x() >= width() - st::dialogsPadding.right() - 20) {
+		return Part::Chevron;
+	}
+	return Part::Row;
+}
+
 void CommunitiesList::keyPressEvent(QKeyEvent *e) {
-	if (e->key() == Qt::Key_Escape) {
+	// ZF11: Up/Down through the rows, Enter opens.
+	const auto step = (e->key() == Qt::Key_Down) ? 1 : (e->key() == Qt::Key_Up) ? -1 : 0;
+	if (step) {
+		auto next = _selected;
+		do {
+			next += step;
+		} while (next >= 0 && next < int(_rows.size()) && _rows[next].height <= 0);
+		if (next >= 0 && next < int(_rows.size())) {
+			_selected = next;
+			update();
+		}
+	} else if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && _selected >= 0 && _selected < int(_rows.size())) {
+		activate(_selected, Part::Row);
+	} else if ((e->key() == Qt::Key_Left || e->key() == Qt::Key_Right) && _selected >= 0
+		&& _rows[_selected].type == Type::Community) {
+		toggleCommunity(_rows[_selected].community);
+	} else if (e->key() == Qt::Key_Escape) {
 		_closeRequests.fire({});
 	} else {
 		RpWidget::keyPressEvent(e);
@@ -110,72 +141,76 @@ void CommunitiesList::setActive(const QString &chat) {
 }
 
 void CommunitiesList::refresh() {
+	using namespace Communities;
 	auto chats = std::map<QString, Bridge::Chat>();
 	for (auto &chat : _core->chats(false, 0, kChats)) {
 		chats.emplace(chat.id, std::move(chat));
 	}
-	auto rows = std::vector<Row>();
-	auto current = QString();
-	auto groups = 0;
-	auto header = -1;
-	const auto finishCommunity = [&] {
-		if (header >= 0 && groups > 0) {
-			rows[header].status = (groups == 1) ? u"1 group"_q : u"%1 groups"_q.arg(groups);
-		}
-		groups = 0;
-	};
-	const auto all = _core->communityGroups();
+	const auto all = Load(_core);
 	const auto status = _core->communitiesStatus();
 	if (!all.empty() || status != 0) {
 		_retrying = false;
 	}
 	_state = Ui::Whatagram::CommunitiesViewState(status, !all.empty(), _retrying);
-	for (const auto &group : all) {
-		if (group.community != current) {
-			finishCommunity();
-			current = group.community;
-			header = int(rows.size());
+	auto rows = std::vector<Row>();
+	for (const auto &community : all) {
+		// ZF11 (ZapFast community_meta): "Community · N groups · M members".
+		rows.push_back({
+			.type = Type::Community,
+			.community = community.id,
+			.title = CommunityTitle(community.name),
+			.status = community.groups.empty()
+				? Ui::Whatagram::CommunityNoGroupsText(community.subgroupsKnown)
+				: CommunityMeta(int(community.groups.size()), community.members),
+		});
+		const auto split = SplitGroups(community);
+		const auto groupRow = [&](const Group &group) {
+			auto row = Row{
+				.type = Type::Group,
+				.community = community.id,
+				.group = group.id,
+				.title = group.title,
+				.joined = group.joined,
+			};
+			if (const auto i = chats.find(group.id); i != end(chats) && group.joined) {
+				row.status = Dialogs::LastMessagePreview(i->second);
+				row.unread = int(i->second.unread);
+				row.muted = i->second.muted;
+			}
+			if (row.status.isEmpty()) {
+				row.status = !group.joined
+					? u"Not joined"_q
+					: (group.members > 0)
+					? MembersCount(group.members)
+					: QString();
+			}
+			return row;
+		};
+		// Announcements first, then the groups we are in.
+		if (split.announcements) {
+			rows.push_back(groupRow(*split.announcements));
+		}
+		for (const auto &group : split.joined) {
+			rows.push_back(groupRow(group));
+		}
+		// The rest fold into one row that opens the overview.
+		if (const auto count = int(split.joinable.size()); count > 0) {
 			rows.push_back({
-				.type = Type::Community,
-				.community = group.community,
-				.title = group.communityName.isEmpty() ? u"Community"_q : group.communityName,
-				.status = Ui::Whatagram::CommunityNoGroupsText(group.subgroupsKnown),
+				.type = Type::Joinable,
+				.community = community.id,
+				.title = (count == 1) ? u"1 group you can join"_q : u"%1 groups you can join"_q.arg(count),
+				.status = u"Open the community to join"_q,
+				.joined = true,
 			});
 		}
-		if (group.group.isEmpty()) {
-			continue; // a community with no visible group yet
-		}
-		++groups;
-		auto row = Row{
-			.type = Type::Group,
-			.community = group.community,
-			.group = group.group,
-			.title = group.announcements
-				? u"Announcements"_q
-				: group.subject.isEmpty() ? u"Group"_q : group.subject,
-			.joined = group.joined,
-		};
-		if (const auto i = chats.find(group.group); i != end(chats) && group.joined) {
-			row.status = Dialogs::LastMessagePreview(i->second);
-			row.unread = int(i->second.unread);
-			row.muted = i->second.muted;
-		}
-		if (row.status.isEmpty()) {
-			row.status = !group.joined
-				? u"Not joined"_q
-				: (group.members > 0)
-				? ((group.members == 1) ? u"1 member"_q : u"%1 members"_q.arg(group.members))
-				: QString();
-		}
-		rows.push_back(std::move(row));
 	}
-	finishCommunity();
 	rows.push_back({ .type = Type::Create, .title = u"New community"_q });
-	const auto key = [](const Row &row) { return std::pair(row.community, row.group); };
+	const auto key = [](const Row &row) { return std::tuple(int(row.type), row.community, row.group); };
 	if (!ranges::equal(rows, _rows, std::equal_to<>(), key, key)) {
 		_hover.reset();
 		_ripple.reset();
 		_pressed = -1;
+		_selected = -1;
 	}
 	_rows = std::move(rows);
 	resizeToWidth(width());
@@ -199,6 +234,7 @@ void CommunitiesList::layoutRows() {
 			row.height = CommunityHeight();
 			break;
 		case Type::Group:
+		case Type::Joinable:
 			row.height = qRound(GroupHeight() * openness(row.community));
 			break;
 		case Type::Create:
@@ -285,8 +321,9 @@ void CommunitiesList::paintEvent(QPaintEvent *e) {
 		p.save();
 		p.setClipRect(QRect(0, row.top, width(), row.height), Qt::IntersectClip);
 		switch (row.type) {
-		case Type::Community: paintCommunity(p, row, hover, openness(row.community)); break;
-		case Type::Group: paintGroup(p, row, hover, openness(row.community)); break;
+		case Type::Community: paintCommunity(p, row, std::max(hover, (i == _selected) ? 1. : 0.), openness(row.community)); break;
+		case Type::Group:
+		case Type::Joinable: paintGroup(p, row, std::max(hover, (i == _selected) ? 1. : 0.), openness(row.community)); break;
 		case Type::Create: paintCreate(p, row, hover); break;
 		}
 		_ripple.paint(p, i, 0, row.top, width());
@@ -296,7 +333,10 @@ void CommunitiesList::paintEvent(QPaintEvent *e) {
 
 void CommunitiesList::paintCommunity(QPainter &p, const Row &row, double hover, double open) {
 	const auto w = width();
-	p.fillRect(0, row.top, w, row.height, anim::color(st::dialogsBg, st::dialogsBgOver, hover));
+	// The community whose overview is open shows as the active row.
+	p.fillRect(0, row.top, w, row.height, (row.community == _active)
+		? st::dialogsBgOver->c
+		: anim::color(st::dialogsBg, st::dialogsBgOver, hover));
 	const auto &padding = st::dialogsPadding;
 	const auto size = st::dialogsPhotoSize;
 	const auto photoTop = row.top + (row.height - size) / 2;
@@ -328,7 +368,7 @@ void CommunitiesList::paintCommunity(QPainter &p, const Row &row, double hover, 
 
 void CommunitiesList::paintGroup(QPainter &p, const Row &row, double hover, double open) {
 	const auto w = width();
-	const auto active = (row.group == _active);
+	const auto active = !row.group.isEmpty() && (row.group == _active);
 	const auto bg = active
 		? st::dialogsBgActive->c
 		: anim::color(st::dialogsBg, st::dialogsBgOver, hover);
@@ -452,7 +492,7 @@ void CommunitiesList::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	_pressed = index;
-	_pressedPart = actionRect(index).contains(e->pos()) ? Part::Action : Part::Row;
+	_pressedPart = partAt(index, e->pos());
 	const auto &row = _rows[index];
 	_ripple.start(
 		index,
@@ -467,7 +507,7 @@ void CommunitiesList::mouseReleaseEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton || pressed < 0 || pressed != rowAt(e->pos())) {
 		return;
 	}
-	const auto part = actionRect(pressed).contains(e->pos()) ? Part::Action : Part::Row;
+	const auto part = partAt(pressed, e->pos());
 	if (part == _pressedPart) {
 		activate(pressed, part);
 	}
@@ -479,9 +519,15 @@ void CommunitiesList::activate(int index, Part part) {
 	case Type::Community:
 		if (part == Part::Action) {
 			_groupRequests.fire({ row.community, row.title });
-		} else {
+		} else if (part == Part::Chevron) {
 			toggleCommunity(row.community);
+		} else {
+			// ZF11: the community itself opens its overview.
+			_overviewRequests.fire_copy(row.community);
 		}
+		break;
+	case Type::Joinable:
+		_overviewRequests.fire_copy(row.community);
 		break;
 	case Type::Group:
 		if (row.joined) {

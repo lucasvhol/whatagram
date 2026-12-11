@@ -83,6 +83,9 @@ public:
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
 	// The header was clicked: show the chat's info.
 	[[nodiscard]] rpl::producer<QString> infoRequests() const;
+	// ZF11: the header's community switcher picked a group, or the overview.
+	[[nodiscard]] rpl::producer<QString> communityOpens() const;
+	[[nodiscard]] rpl::producer<QString> communityOverviewRequests() const;
 	// The call button in the top bar (private chats).
 	// (chat, video)
 	[[nodiscard]] rpl::producer<std::pair<QString, bool>> callRequests() const;
@@ -288,6 +291,12 @@ private:
 	void positionCornerButtons();
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known
+	// ZF11: the open group's community (read on open and on ChatsChanged).
+	QString _communityId;
+	QString _communityName;
+	QRect _switcherRect;
+	void updateCommunity();
+	void showCommunitySwitcher();
 	QString _reactTarget; // the emoji panel picks a reaction for this message
 	// Link preview for the message being typed.
 	std::unique_ptr<Window::LinkPreviewFetcher> _previewFetcher;
@@ -335,6 +344,8 @@ private:
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;
 	rpl::event_stream<Bridge::Message> _viewRequests;
 	rpl::event_stream<QString> _infoRequests;
+	rpl::event_stream<QString> _communityOpens;
+	rpl::event_stream<QString> _communityOverviewRequests;
 	rpl::event_stream<std::pair<QString, bool>> _callRequests;
 	rpl::event_stream<QString> _phoneRequests;
 	QString _menuLink; // the link right-clicked for the message menu

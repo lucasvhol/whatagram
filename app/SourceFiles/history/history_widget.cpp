@@ -21,6 +21,7 @@
 #include "media/audio_player.h"
 #include "media/player_bar.h"
 #include "window/poll_box.h"
+#include "window/communities_data.h"
 #include "window/event_box.h"
 #include "window/forward_box.h"
 #include "window/confirm_box.h"
@@ -1672,6 +1673,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		if (_chat.isEmpty()) {
 			return;
 		}
+		updateCommunity();
 		const auto info = _core->chat(_chat);
 		const auto ephemeral = info ? info->ephemeral : 0;
 		const auto verified = info && info->verified;
@@ -2408,8 +2410,64 @@ rpl::producer<QString> Widget::infoRequests() const {
 	return _infoRequests.events();
 }
 
+rpl::producer<QString> Widget::communityOpens() const {
+	return _communityOpens.events();
+}
+
+rpl::producer<QString> Widget::communityOverviewRequests() const {
+	return _communityOverviewRequests.events();
+}
+
+void Widget::updateCommunity() {
+	auto id = QString();
+	auto name = QString();
+	if (_group && !_chat.isEmpty()) {
+		const auto community = _core->communityOf(_chat);
+		id = community.first;
+		name = Window::Communities::CommunityTitle(community.second);
+	}
+	if (id != _communityId || (!id.isEmpty() && name != _communityName)) {
+		_communityId = id;
+		_communityName = id.isEmpty() ? QString() : name;
+		repaintTopBar();
+	}
+}
+
+// ZF11 (ZapFast switcher_popup): the community's Announcements and joined
+// groups with their unread counts, then its overview.
+void Widget::showCommunitySwitcher() {
+	using namespace Window::Communities;
+	const auto all = Load(_core);
+	const auto community = Find(all, _communityId);
+	if (!community) {
+		return;
+	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	for (const auto &entry : SwitcherEntries(*community, VisibleUnread(_core))) {
+		const auto id = entry.id;
+		const auto text = (entry.unread > 0)
+			? u"%1  (%2)"_q.arg(entry.title).arg(entry.unread)
+			: entry.title;
+		_menu->addAction(text, [=] {
+			_communityOpens.fire_copy(id);
+		}, (entry.id == _chat) ? &st::menuIconSelect : &st::menuIconGroups);
+	}
+	_menu->addSeparator();
+	const auto overview = _communityId;
+	_menu->addAction(u"Community overview"_q, [=] {
+		_communityOverviewRequests.fire_copy(overview);
+	}, &st::menuIconInfo);
+	_menu->popup(mapToGlobal(_switcherRect.bottomLeft()));
+}
+
 void Widget::mousePressEvent(QMouseEvent *e) {
 	// tdesktop: clicking the top bar opens the profile.
+	if (e->button() == Qt::LeftButton
+		&& !_switcherRect.isEmpty()
+		&& _switcherRect.contains(e->pos())) {
+		showCommunitySwitcher();
+		return;
+	}
 	if (e->button() == Qt::LeftButton
 		&& e->pos().y() < st::historyTopBarHeight
 		&& !_chat.isEmpty()) {
@@ -4562,7 +4620,11 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	_typingExpire.stop();
 	_presence.reset();
 	_membersText.clear();
+	_communityId.clear();
+	_communityName.clear();
+	_switcherRect = QRect();
 	_toDownUnread = 0;
+	updateCommunity();
 	_groupMembers.clear();
 	_mentionsTyped.clear();
 	_mentionList->hide();
@@ -5375,8 +5437,24 @@ void Widget::paintEvent(QPaintEvent *e) {
 		const auto baseline = st::historyTopBarHeight - padding.bottom() - st::historyTopBarStatusFont->descent;
 		const auto typing = !_typingText.isEmpty() && !anim::Disabled();
 		const auto dotsWidth = typing ? 16 : 0;
-		const auto shown = st::historyTopBarStatusFont->elided(status, textWidth - dotsWidth);
+		const auto switcher = !_communityId.isEmpty() && (&status == &_membersText) && !selectedCount;
+		const auto switcherText = switcher ? (_communityName + u" \u25BE"_q) : QString();
+		const auto switcherWidth = switcher
+			? std::min(st::historyTopBarStatusFont->width(switcherText), textWidth / 2)
+			: 0;
+		const auto sep = switcher ? u" \u00b7 "_q : QString();
+		const auto shown = st::historyTopBarStatusFont->elided(status, textWidth - dotsWidth - switcherWidth - st::historyTopBarStatusFont->width(sep));
 		p.drawText(textLeft, baseline, shown);
+		_switcherRect = QRect();
+		if (switcher) {
+			// ZF11: "· Community ▾" opens the switcher.
+			auto x = textLeft + st::historyTopBarStatusFont->width(shown);
+			p.drawText(x, baseline, sep);
+			x += st::historyTopBarStatusFont->width(sep);
+			p.setPen(st::windowActiveTextFg);
+			p.drawText(x, baseline, st::historyTopBarStatusFont->elided(switcherText, switcherWidth));
+			_switcherRect = QRect(x, baseline - st::historyTopBarStatusFont->ascent - 2, switcherWidth, st::historyTopBarStatusFont->height + 4);
+		}
 		if (typing) {
 			// tdesktop's typing dots: a wave running through three dots.
 			if (!_typingAnimation.animating()) {

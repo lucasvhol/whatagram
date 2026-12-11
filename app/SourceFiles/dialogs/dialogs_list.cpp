@@ -4,6 +4,7 @@
 #include "window/status_box.h"
 
 #include "ui/helpers.h"
+#include "window/communities_model.h"
 #include "ui/wa_markup.h"
 #include "ui/painter.h"
 #include "window/settings_box.h"
@@ -206,6 +207,7 @@ void List::refresh() {
 		});
 	}
 	_archive = _core->archiveSummary();
+	_communityBadges = _core->communityBadges();
 	const auto newFolderHeight = folderHeight();
 	const auto id = &Bridge::Chat::id;
 	if (sameView && oldFolderHeight == newFolderHeight && ranges::equal(_chats, next, std::equal_to<>(), id, id)) {
@@ -846,6 +848,31 @@ void List::paintRow(
 		}
 		nameRight -= st::dialogsSendStateSkip;
 		icon->paint(p, nameRight, top + st::dialogsNameTop, w);
+	}
+
+	// ZF11 (ZapFast chat_badge): a subgroup's community, or Announcements,
+	// as a pill right-aligned before the time. Hidden when there is no room.
+	if (const auto i = _communityBadges.find(chat.id); i != _communityBadges.end()) {
+		const auto &font = st::dialogsCommunityBadgeFont;
+		const auto badge = Window::Communities::LayoutBadge(
+			Window::Communities::BadgeText(i->second.communityName, i->second.announcements),
+			(nameRight - left) * 2 / 5,
+			st::dialogsCommunityBadgePadding,
+			24,
+			[&](const QString &text) { return font->width(text); },
+			[&](const QString &text, int width) { return font->elided(text, width); });
+		if (badge.width > 0 && !hide(Window::PrivacyPart::Names)) {
+			const auto h = st::dialogsCommunityBadgeHeight;
+			const auto rect = QRect(nameRight - badge.width, top + st::dialogsNameTop + (st::dialogsNameFont->height - h) / 2, badge.width, h);
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(active ? st::dialogsUnreadBgActive : st::dialogsCommunityBadgeBg);
+			p.drawRoundedRect(rect, h / 2., h / 2.);
+			p.setFont(font);
+			p.setPen(active ? st::dialogsUnreadFgActive : i->second.announcements ? st::windowActiveTextFg : st::dialogsCommunityBadgeFg);
+			p.drawText(rect, Qt::AlignCenter, badge.text);
+			nameRight = rect.x() - st::dialogsDateSkip;
+		}
 	}
 
 	// Name: a group icon before it, a mute icon after it (tdesktop).

@@ -52,6 +52,7 @@ class InfoBox;
 class StatusList;
 class StatusLayer;
 class CommunitiesList;
+class CommunityOverview;
 class InfoColumn;
 class SharedMediaBox;
 enum class SharedKind;
@@ -75,6 +76,9 @@ public:
 	void openChat(const QString &chat);
 	// GRP-01: communities and their groups (open or join).
 	void showCommunities();
+	// ZF11: a community's overview in the chat area.
+	void showCommunityOverview(const QString &community);
+	void hideCommunityOverview();
 	void showNewGroup();
 	// CH-02: a channel we own.
 	void showNewChannel();
@@ -243,6 +247,7 @@ private:
 	QPointer<StatusLayer> _statusLayer;
 	object_ptr<Ui::ElasticScroll> _communitiesScroll;
 	QPointer<CommunitiesList> _communitiesList;
+	QPointer<CommunityOverview> _overview;
 	void setupCommunities();
 	void requestNewCommunity();
 	void requestNewCommunityGroup(const QString &community, const QString &name);
