@@ -5950,6 +5950,52 @@ mod tests {
     }
 
     #[test]
+    fn contacts_chats_and_mappings_converge_in_any_order() {
+        type Step = fn(&Batch) -> Result<()>;
+        let contact: Step = |b| b.contact_names("777@s.whatsapp.net", Some("Saved"), Some("Sa"), 5).map(|_| ());
+        let chat: Step = |b| {
+            b.ensure_chat("770@lid", chat_kind::USER)?;
+            b.set_push_name("770@lid", "Push")?;
+            b.upsert_message(&NewMessage { sender: "770@lid", ..msg("770@lid", "m", 1, "hi") }).map(|_| ())
+        };
+        let mapping: Step = |b| { if b.set_lid("770", "777")? { b.merge_lid("770", "777")?; } Ok(()) };
+        let mut results = Vec::new();
+        for order in [[contact, chat, mapping], [chat, contact, mapping], [mapping, contact, chat], [mapping, chat, contact]] {
+            let (_d, path, mut store) = open_tmp(14);
+            store.batch(|b| {
+                for step in order { step(b)?; }
+                // In the app canonical() keys a chat arriving after its
+                // mapping by number; a second merge stands in for that here.
+                b.merge_lid("770", "777").map(|_| ())
+            }).unwrap();
+            let reader = Reader::open(&path, &key(14)).unwrap();
+            let list: Vec<(String, Option<String>)> = reader.chat_list(false, 0, 10).unwrap().into_iter()
+                .map(|r| (r.chat.id, r.title)).collect();
+            results.push(list);
+        }
+        assert_eq!(results[0], vec![("777@s.whatsapp.net".to_string(), Some("Saved".to_string()))]);
+        assert!(results.iter().all(|r| *r == results[0]), "{results:?}");
+    }
+
+    #[test]
+    fn a_removed_contact_keeps_a_later_push_name_only_as_a_push_name() {
+        let (_d, path, mut store) = open_tmp(14);
+        let jid = "780@s.whatsapp.net";
+        store.batch(|b| {
+            b.ensure_chat(jid, chat_kind::USER)?;
+            b.upsert_message(&NewMessage { sender: jid, ..msg(jid, "m", 1, "hi") })?;
+            b.contact_names(jid, Some("Saved"), Some("Sa"), 10)?;
+            // Removed on the phone, then a stale history push name.
+            b.contact_names(jid, Some(""), Some(""), 20)?;
+            b.contact_names(jid, Some("Saved"), Some("Sa"), 15)?; // older app-state value: ignored
+            b.set_push_name(jid, "Push")
+        }).unwrap();
+        let reader = Reader::open(&path, &key(14)).unwrap();
+        assert_eq!(reader.chat_list(false, 0, 10).unwrap()[0].title.as_deref(), Some("Push"));
+        assert_eq!(count(&mut store, "SELECT count(*) FROM contacts WHERE jid = '780@s.whatsapp.net' AND full_name IS NULL AND first_name IS NULL"), 1);
+    }
+
+    #[test]
     fn lid_chat_merges_into_phone_number_chat() {
         let (_d, path, mut store) = open_tmp(14);
         let lid = "999@lid";
