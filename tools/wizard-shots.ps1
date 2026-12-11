@@ -3,8 +3,10 @@ param(
     [string]$OutDir = "docs/wizard/baseline",
     [int]$Jobs = 6,
     [int]$DelayMs = 2200,
-    [int[]]$Stages = @(3, 4, 5, 6),
-    [int[]]$Scales = @(100, 150, 200),
+    # Lists also take one comma-separated string ("100,150"), as pwsh -File
+    # and wizard-shots.sh pass them.
+    [string[]]$Stages = @("3", "4", "5", "6"),
+    [string[]]$Scales = @("100", "150", "200"),
     [string[]]$Themes = @("forest-day", "forest-dusk", "forest-night", "ocean-day", "ocean-night", "christmas"),
     [string[]]$Sizes = @("1280x800", "maximized"),
     # "offscreen" renders without showing windows (Qt's qoffscreen plugin,
@@ -17,6 +19,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+function Split-List([string[]]$Values) {
+    @($Values | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+$Stages = @(Split-List $Stages | ForEach-Object { [int]$_ })
+$Scales = @(Split-List $Scales | ForEach-Object { [int]$_ })
+$Themes = Split-List $Themes
+$Sizes = Split-List $Sizes
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $ExePath) {
     $candidates = @(
