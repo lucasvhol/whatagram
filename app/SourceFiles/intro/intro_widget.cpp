@@ -714,6 +714,8 @@ void Widget::buildPreferencesScroll() {
 			item.settingsLabel,
 			Window::MainMenuItemShown(id),
 			st::defaultCheckbox);
+		// Tab reaches it; Space toggles (lib_ui buttons default to no focus).
+		box->setFocusPolicy(Qt::StrongFocus);
 		box->checkedChanges() | rpl::on_next([=](bool on) {
 			Window::SetMainMenuItemShown(id, on);
 		}, box->lifetime());
@@ -726,6 +728,7 @@ void Widget::buildPreferencesScroll() {
 		u"Show the category tabs over the chat list"_q,
 		Window::CategoryBarShown(),
 		st::defaultCheckbox);
+	_categoryBar->setFocusPolicy(Qt::StrongFocus);
 	// The phone's own lists aren't known yet: they join later, at the end.
 	_categoryEditor = Ui::CreateChild<Dialogs::CategoryEditor>(
 		_prefsInner,

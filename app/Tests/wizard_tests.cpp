@@ -34,6 +34,7 @@
 #include "window/theme.h"
 
 #include <QtCore/QDir>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
 #include <QtCore/QProcess>
 #include <QtCore/QProcessEnvironment>
@@ -128,6 +129,8 @@ private Q_SLOTS:
 	void layoutStepFollowsTheTable();
 	void notificationContentHidesWhatPolicyHides();
 	void stayConnectedStepSyncsAndPreviews();
+	void keyboardReachesEveryControl();
+	void stageTiming();
 };
 
 void WizardTests::initTestCase() {
@@ -681,6 +684,82 @@ void WizardTests::stayConnectedStepSyncsAndPreviews() {
 	QCOMPARE(
 		preview->mapTo(&widget, QPoint(st::introPrefsNotificationPreviewShadow, 0)).x(),
 		g.content.left());
+}
+
+// Every control on steps 3-6 can be reached with Tab: lists what can't.
+void WizardTests::keyboardReachesEveryControl() {
+	anim::SetDisabled(true);
+	Intro::Widget widget(nullptr);
+	widget.resize(1280, 800);
+	widget.show();
+	QVERIFY(QTest::qWaitForWindowExposed(&widget));
+	const auto steps = {
+		Intro::Stage::MakeItYours,
+		Intro::Stage::ChatYourWay,
+		Intro::Stage::Layout,
+		Intro::Stage::StayConnected,
+	};
+	for (const auto stage : steps) {
+		widget.setStage(stage);
+		QCoreApplication::processEvents();
+		auto wanted = QSet<QWidget*>();
+		for (const auto child : widget.findChildren<QWidget*>()) {
+			if (!child->isVisibleTo(&widget) || child->width() <= 0) {
+				continue;
+			}
+			if (dynamic_cast<Ui::ToggleRow*>(child)
+				|| dynamic_cast<Ui::Checkbox*>(child)
+				|| dynamic_cast<Window::Theme::ThemeFamilyCards*>(child)) {
+				// (MessageLayoutCards is stubbed in this binary.)
+				wanted.insert(child);
+			}
+		}
+		QVERIFY(!wanted.isEmpty());
+		widget.activateWindow();
+		widget.setFocus();
+		auto reached = QSet<QWidget*>();
+		for (auto i = 0; i != 120; ++i) {
+			QTest::keyClick(QApplication::focusWidget() ? QApplication::focusWidget() : &widget, Qt::Key_Tab);
+			if (const auto focus = QApplication::focusWidget()) {
+				reached.insert(focus);
+			}
+		}
+		auto missing = QStringList();
+		for (const auto w : wanted) {
+			if (!reached.contains(w)) {
+				missing.push_back(QString::fromLatin1(w->metaObject()->className())
+					+ u" "_q + w->accessibleName()
+					+ u" at "_q + QString::number(w->y()));
+			}
+		}
+		const auto where = (u"step %1 unreachable: "_q.arg(int(stage)) + missing.join(u", "_q)).toUtf8();
+		QVERIFY2(missing.isEmpty(), where.constData());
+	}
+}
+
+// Building the wizard and switching steps: reported, loosely bounded.
+void WizardTests::stageTiming() {
+	anim::SetDisabled(true);
+	auto timer = QElapsedTimer();
+	timer.start();
+	Intro::Widget widget(nullptr);
+	widget.resize(1280, 800);
+	const auto built = timer.elapsed();
+	auto worst = qint64(0);
+	for (const auto stage : {
+			Intro::Stage::MakeItYours,
+			Intro::Stage::ChatYourWay,
+			Intro::Stage::Layout,
+			Intro::Stage::StayConnected }) {
+		timer.restart();
+		widget.setStage(stage);
+		const auto image = widget.grab();
+		worst = std::max(worst, timer.elapsed());
+		QVERIFY(!image.isNull());
+	}
+	qInfo("wizard built in %lld ms; slowest step switch + frame %lld ms", built, worst);
+	QVERIFY(built < 2000);
+	QVERIFY(worst < 1000);
 }
 
 int main(int argc, char **argv) {
