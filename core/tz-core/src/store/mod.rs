@@ -1720,6 +1720,31 @@ impl Store {
         &self.conn
     }
 
+    /// Every row of every table, sorted, with wall-clock columns masked: two
+    /// archives that filed the same data the same way dump the same.
+    #[cfg(test)]
+    pub(crate) fn test_dump(&self) -> Result<Vec<String>> {
+        const CLOCK: [&str; 6] = ["inserted", "observed", "created", "at", "updated_at", "changed_at"];
+        let tables: Vec<String> = self.conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?
+            .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut out = Vec::new();
+        for table in tables {
+            let mut stmt = self.conn.prepare(&format!("SELECT * FROM \"{table}\""))?;
+            let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
+            let mut rows: Vec<String> = stmt.query_map([], |r| {
+                let mut row = format!("{table}:");
+                for (i, name) in names.iter().enumerate() {
+                    let value = if CLOCK.contains(&name.as_str()) { "~".to_owned() } else { format!("{:?}", r.get_ref(i)?) };
+                    row.push_str(&format!(" {name}={value}"));
+                }
+                Ok(row)
+            })?.collect::<rusqlite::Result<_>>()?;
+            rows.sort();
+            out.extend(rows);
+        }
+        Ok(out)
+    }
+
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn

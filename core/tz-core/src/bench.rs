@@ -72,11 +72,11 @@ fn bench_row(prompt: &str, metric: &str, value: String) {
     println!("| {prompt} | <commit> | {metric} | {value} |");
 }
 
-fn chat_id(c: usize, groups_every: usize) -> String {
+pub(super) fn chat_id(c: usize, groups_every: usize) -> String {
     if c % groups_every == 0 { format!("1203630{c:08}@g.us") } else { format!("1555{c:08}@s.whatsapp.net") }
 }
 
-fn inbound(chat: &str, n: usize, ts: i64, image: bool) -> InboundMessage {
+pub(super) fn inbound(chat: &str, n: usize, ts: i64, image: bool) -> InboundMessage {
     let group = chat.ends_with("@g.us");
     let sender = if group { format!("1666{:08}@s.whatsapp.net", n % 31) } else { chat.to_string() };
     let info = MessageInfo {

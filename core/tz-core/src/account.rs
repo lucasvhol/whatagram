@@ -187,6 +187,10 @@ fn merge_verification(first: Option<bool>, second: Option<bool>) -> Option<bool>
 mod bench;
 
 #[cfg(test)]
+#[path = "batch_tests.rs"]
+mod batch_tests;
+
+#[cfg(test)]
 mod business_verification_tests {
     use super::*;
     use whatsapp_rust::NodeBuilder;
@@ -666,6 +670,66 @@ pub struct AccountConfig {
     pub offline: bool,
 }
 
+/// Inbox records projected per archive transaction (ZapFast #839 uses the same).
+const INBOX_BATCH: usize = 200;
+/// Live events after the first one that join its archive transaction.
+const LIVE_BATCH: usize = 500;
+/// Longest an outer archive transaction stays open: the inbox writer, on
+/// another connection to the same file, waits for it (busy_timeout 2 s).
+const BATCH_WINDOW: Duration = Duration::from_millis(250);
+
+/// What waits for an outer archive transaction to commit.
+enum Held {
+    Event(Event),
+    Download { chat: String, id: String },
+    PollVote { chat: String, poll_id: String, voter: Jid, enc_payload: Vec<u8>, enc_iv: Vec<u8>, ts_ms: i64, inbox_seq: Option<i64> },
+}
+
+/// One `ChatsChanged` and one `MessagesChanged` per chat, each where it first
+/// appeared; everything else in order. Empty ids mean "reload the chat" and
+/// absorb the rest.
+fn merge_held(held: Vec<Held>) -> Vec<Held> {
+    let mut out: Vec<Held> = Vec::with_capacity(held.len());
+    let mut chats_changed = false;
+    let mut slots: HashMap<String, usize> = HashMap::new();
+    for action in held {
+        match action {
+            Held::Event(Event::ChatsChanged) => {
+                if !std::mem::replace(&mut chats_changed, true) {
+                    out.push(Held::Event(Event::ChatsChanged));
+                }
+            }
+            Held::Event(Event::MessagesChanged { chat, ids }) => {
+                if let Some(&slot) = slots.get(&chat) {
+                    if let Held::Event(Event::MessagesChanged { ids: merged, .. }) = &mut out[slot] {
+                        if ids.is_empty() {
+                            merged.clear();
+                        } else if !merged.is_empty() {
+                            for id in ids {
+                                if !merged.contains(&id) { merged.push(id); }
+                            }
+                        }
+                    }
+                } else {
+                    slots.insert(chat.clone(), out.len());
+                    out.push(Held::Event(Event::MessagesChanged { chat, ids }));
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Live events that join a batch. History chunks commit on their own and can
+/// outlast the window; calls and connection changes are never held back.
+fn batchable(event: &whatsapp_rust::types::events::Event) -> bool {
+    use whatsapp_rust::types::events::Event as E;
+    !matches!(event,
+        E::HistorySync(_) | E::IncomingCall(_) | E::CallEndedElsewhere(_) | E::Connected(_) | E::Disconnected(_)
+        | E::LoggedOut(_) | E::PairSuccess(_) | E::StreamReplaced(_) | E::OfflineSyncCompleted(_))
+}
+
 enum Input {
     DrainDurable,
     /// Communities and their linked groups (GRP-01).
@@ -1115,6 +1179,9 @@ struct Worker {
     client: Option<Arc<Client>>,
     bot: Option<BotHandle>,
     inbox_wake: Arc<AtomicBool>,
+    /// While an outer archive transaction is open: events and actions that
+    /// wait for it to commit (see `begin_batch`).
+    held: std::cell::RefCell<Option<Vec<Held>>>,
     replaying_history: bool,
     offline_drained: bool,
     /// App-state collections whose last sync failed (fatal or retryable);
@@ -2597,6 +2664,7 @@ impl Worker {
             inbox_wake: Arc::new(AtomicBool::new(false)),
             replaying_history: false,
             offline_drained: false,
+            held: std::cell::RefCell::new(None),
             app_state_failures: Default::default(),
             sync_report: None,
             expiry_alarm: None,
@@ -2666,7 +2734,78 @@ impl Worker {
     }
 
     fn emit(&self, event: Event) {
+        if let Some(held) = self.held.borrow_mut().as_mut() {
+            held.push(Held::Event(event));
+            return;
+        }
         self.sink.emit(self.config.id, event);
+    }
+
+    /// Runs `action` now, or once the open outer batch commits.
+    fn after_commit(&mut self, action: Held) {
+        if let Some(held) = self.held.borrow_mut().as_mut() {
+            held.push(action);
+            return;
+        }
+        self.run_held(action);
+    }
+
+    fn run_held(&mut self, action: Held) {
+        match action {
+            Held::Event(event) => self.sink.emit(self.config.id, event),
+            Held::Download { chat, id } => {
+                self.quiet_downloads.insert(id.clone());
+                if let Err(e) = self.enqueue_download(chat, id, false) {
+                    log::debug!("automatic media download: {e:#}");
+                }
+            }
+            Held::PollVote { chat, poll_id, voter, enc_payload, enc_iv, ts_ms, inbox_seq } => {
+                self.open_poll_vote(chat, poll_id, voter, enc_payload, enc_iv, ts_ms, inbox_seq);
+            }
+        }
+    }
+
+    /// Opens one archive transaction for a burst of inbox records or live
+    /// events; `emit` and `after_commit` hold their effects until
+    /// `end_batch`. False (and nothing held) if it could not open: callers
+    /// then write as before, one transaction per `store.batch`.
+    fn begin_batch(&mut self) -> bool {
+        match self.store.begin_outer() {
+            Ok(()) => {
+                *self.held.borrow_mut() = Some(Vec::new());
+                true
+            }
+            Err(e) => {
+                log::warn!("archive batch could not start: {e:#}");
+                false
+            }
+        }
+    }
+
+    /// Commits the batch, then releases what it held. If the commit fails
+    /// nothing it held happens: no event or notification for rows that are
+    /// not there. Inbox records stay queued and project again.
+    fn end_batch(&mut self) {
+        let held = self.held.borrow_mut().take().unwrap_or_default();
+        match self.store.end_outer(true) {
+            Ok(()) => {
+                for action in merge_held(held) {
+                    self.run_held(action);
+                }
+            }
+            Err(e) => log::warn!("an archive batch did not commit; {} held effects dropped: {e:#}", held.len()),
+        }
+    }
+
+    fn held_len(&self) -> usize {
+        self.held.borrow().as_ref().map_or(0, Vec::len)
+    }
+
+    /// Forgets what was held since `mark` (a record rolled back).
+    fn drop_held_since(&self, mark: usize) {
+        if let Some(held) = self.held.borrow_mut().as_mut() {
+            held.truncate(mark);
+        }
     }
 
     fn run(&mut self, rx: mpsc::Receiver<Input>, session_lock: Arc<std::fs::File>, key: StoreKey) {
@@ -2720,7 +2859,16 @@ impl Worker {
         if !self.config.offline {
             self.start_bot(session_lock.clone(), key);
         }
-        while let Ok(input) = rx.recv() {
+        // An input that ended a live batch, handled next.
+        let mut carried: Option<Input> = None;
+        loop {
+            let input = match carried.take() {
+                Some(input) => input,
+                None => match rx.recv() {
+                    Ok(input) => input,
+                    Err(_) => break,
+                },
+            };
             match input {
                 Input::Cmd(Command::Shutdown) => break,
                 Input::Cmd(cmd) => {
@@ -2733,11 +2881,7 @@ impl Worker {
                         self.emit(Event::Error(format!("{e:#}")));
                     }
                 }
-                Input::Wa(event) => {
-                    if let Err(e) = self.protocol_event(&event) {
-                        log::warn!("event handling failed: {e:#}");
-                    }
-                }
+                Input::Wa(event) => carried = self.live_batch(event, &rx),
                 Input::DrainDurable => {
                     self.inbox_wake.store(false, Ordering::Release);
                     self.drain_inbox();
@@ -3296,24 +3440,115 @@ impl Worker {
 
     fn drain_inbox(&mut self) {
         self.report_sync();
-        let result = (|| {
-            for _ in 0..32 {
-                let Some(record) = self.store.inbox_next(false)? else { return Ok::<_, anyhow::Error>(()); };
-                if record.kind == inbox::MESSAGE {
-                    self.project_messages(&[inbox::decode_message(&record)?], Some(record.seq))?;
-                } else {
-                    self.project_history(&record.payload, Some((record.seq, record.applied)), record.session_id.as_deref())?;
-                }
-            }
-            if !self.inbox_wake.swap(true, Ordering::AcqRel) {
-                let _ = self.tx.send(Input::DrainDurable);
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            log::warn!("durable archive recovery could not advance; it will retry");
+        if self.drain_inbox_batch() && !self.inbox_wake.swap(true, Ordering::AcqRel) {
+            let _ = self.tx.send(Input::DrainDurable);
         }
         self.report_sync();
+    }
+
+    /// Projects queued inbox messages, up to `INBOX_BATCH` or `BATCH_WINDOW`,
+    /// in one archive transaction, each record in its own savepoint. A
+    /// history chunk is projected alone, outside any outer transaction: it
+    /// already commits per conversation group and can outlast the window.
+    /// True if records may remain.
+    fn drain_inbox_batch(&mut self) -> bool {
+        let first = match self.store.inbox_next(false) {
+            Ok(Some(record)) => record,
+            Ok(None) => return false,
+            Err(_) => {
+                log::warn!("durable archive recovery could not advance; it will retry");
+                return false;
+            }
+        };
+        if first.kind != inbox::MESSAGE {
+            if self.project_history(&first.payload, Some((first.seq, first.applied)), first.session_id.as_deref()).is_err() {
+                log::warn!("durable archive recovery could not advance; it will retry");
+                return false;
+            }
+            return true;
+        }
+        let batched = self.begin_batch();
+        let started = Instant::now();
+        let (mut filed, mut failed) = (0usize, 0usize);
+        let mut record = Some(first);
+        while let Some(current) = record.take() {
+            if self.project_inbox_message(&current, batched) {
+                filed += 1;
+            } else {
+                failed += 1;
+                if batched && !self.store.outer_alive() { break; }
+            }
+            if filed + failed >= INBOX_BATCH || started.elapsed() >= BATCH_WINDOW { break; }
+            if let Ok(Some(next)) = self.store.inbox_next(false) && next.kind == inbox::MESSAGE {
+                record = Some(next);
+            }
+        }
+        if batched { self.end_batch(); }
+        if failed > 0 {
+            log::warn!("{failed} of {} durable records did not project; they stay queued and retry", filed + failed);
+        }
+        true
+    }
+
+    /// One inbox message: projected and removed from the inbox together, or
+    /// neither. Inside a batch it runs in a savepoint, so a failure undoes
+    /// only this record (and what it held) and the rest still commit. A
+    /// failed record is deferred with the inbox backoff so it doesn't hold
+    /// up the records behind it.
+    fn project_inbox_message(&mut self, record: &inbox::Record, batched: bool) -> bool {
+        let mark = self.held_len();
+        if batched && self.store.savepoint().is_err() { return false; }
+        let result = inbox::decode_message(record).and_then(|message| self.project_messages(&[message], Some(record.seq)));
+        let ok = if batched {
+            let released = self.store.release_savepoint(result.is_ok());
+            result.is_ok() && released.is_ok()
+        } else {
+            result.is_ok()
+        };
+        if ok { return true; }
+        self.drop_held_since(mark);
+        if !batched || self.store.outer_alive() {
+            let _ = self.store.batch(|b| b.defer_inbox(record.seq));
+        }
+        false
+    }
+
+    /// Handles a live protocol event, then any more already queued (up to
+    /// `LIVE_BATCH` or `BATCH_WINDOW`) in the same archive transaction. The
+    /// first input that is not a batchable event ends the batch and is
+    /// returned, to be handled after the commit: commands keep their latency.
+    fn live_batch(&mut self, first: Arc<whatsapp_rust::types::events::Event>, rx: &mpsc::Receiver<Input>) -> Option<Input> {
+        if !batchable(&first) {
+            self.live_event(&first);
+            return None;
+        }
+        let batched = self.begin_batch();
+        self.live_event(&first);
+        if !batched { return None; }
+        let started = Instant::now();
+        let mut carried = None;
+        let mut handled = 1;
+        while handled < 1 + LIVE_BATCH && started.elapsed() < BATCH_WINDOW && self.store.outer_alive() {
+            match rx.try_recv() {
+                Ok(Input::Wa(event)) if batchable(&event) => {
+                    self.live_event(&event);
+                    handled += 1;
+                }
+                Ok(other) => {
+                    carried = Some(other);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        self.end_batch();
+        carried
+    }
+
+    fn live_event(&mut self, event: &whatsapp_rust::types::events::Event) {
+        if let Err(e) = self.protocol_event(event) {
+            log::warn!("event handling failed: {e:#}");
+        }
     }
 
     fn replay_history(&mut self) {
@@ -6920,10 +7155,7 @@ impl Worker {
             })?;
             if download && !self.has_download_consumer(&chat, &id) && let Some(meta) = raw.as_deref().and_then(|raw| media::meta(raw, &chat, &id))
                 && meta.size <= MAX_MEDIA_BYTES && !self.media.contains(&meta.cache_name) {
-                self.quiet_downloads.insert(id.clone());
-                if let Err(e) = self.enqueue_download(chat.clone(), id.clone(), false) {
-                    log::debug!("automatic media download: {e:#}");
-                }
+                self.after_commit(Held::Download { chat: chat.clone(), id: id.clone() });
             }
             if fresh_unread && now_secs() - ts < NOTIFY_MAX_AGE_SECS
                 && self.store.meta(UNARCHIVE_CHATS).ok().flatten().as_deref() == Some("1")
@@ -6941,7 +7173,7 @@ impl Worker {
             }
         }
         for (chat, poll_id, voter, enc_payload, enc_iv, ts_ms) in poll_votes {
-            self.open_poll_vote(chat, poll_id, voter, enc_payload, enc_iv, ts_ms, inbox_seq);
+            self.after_commit(Held::PollVote { chat, poll_id, voter, enc_payload, enc_iv, ts_ms, inbox_seq });
         }
         if !changed.is_empty() {
             self.emit(Event::ChatsChanged);
