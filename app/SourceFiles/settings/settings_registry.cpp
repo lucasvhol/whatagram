@@ -455,6 +455,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.icon = &st::menuIconSync,
 			.depth = 1,
 		},
+		{
+			.id = u"storage.sync_full_history"_q,
+			.title = u"Request older messages from phone"_q,
+			.section = u"Data and Storage"_q,
+			.keywords = u"history older messages full sync phone recover"_q,
+			.page = P::Data,
+			.targetId = u"storage.sync_full_history"_q,
+			.icon = &st::menuIconSync,
+			.depth = 1,
+		},
 
 		// Calls and Devices
 		{

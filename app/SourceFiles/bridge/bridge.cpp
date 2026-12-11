@@ -893,6 +893,14 @@ void Core::syncWithPhone() {
 	(*_private->core)->sync_with_phone();
 }
 
+void Core::requestFullHistory() {
+	(*_private->core)->request_full_history();
+}
+
+void Core::refreshFullHistoryStatus() {
+	(*_private->core)->full_history_status();
+}
+
 void Core::fetchFullPicture(const QString &jid) {
 	const auto j = jid.toUtf8();
 	(*_private->core)->fetch_full_picture(R(j));

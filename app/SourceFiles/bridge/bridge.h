@@ -551,6 +551,10 @@ public:
 	void fetchFullPicture(const QString &jid);
 	[[nodiscard]] QByteArray cachedFullPicture(const QString &jid) const;
 	void syncWithPhone();
+	// Ask the phone for older history (answers on syncStatus(), kind
+	// "full_history": active = waiting, ok = may ask now, text = state).
+	void requestFullHistory();
+	void refreshFullHistoryStatus();
 	void setLocalPinned(const QString &chat, bool pinned);
 	[[nodiscard]] rpl::producer<FullPicture> fullPictures() const;
 	void answerJoinRequests(const QString &chat, const QStringList &members, bool approve);

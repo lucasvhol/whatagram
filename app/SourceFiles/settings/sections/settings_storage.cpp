@@ -87,6 +87,33 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 		_core->syncWithPhone();
 	});
 	raw->setLastEntryId(u"storage.sync"_q);
+
+	// Full history on demand: the row shows the request's state; it asks
+	// only when the core says it may (online, nothing in flight, not asked
+	// in the last day).
+	struct FullHistory {
+		QString text = u"Not requested"_q;
+		bool canRequest = false;
+	};
+	const auto fullHistory = std::make_shared<FullHistory>();
+	_core->syncStatus() | rpl::on_next([=](const Bridge::SyncStatus &status) {
+		if (status.kind != u"full_history"_q) {
+			return;
+		}
+		fullHistory->text = status.text;
+		fullHistory->canRequest = status.ok;
+		raw->update();
+	}, raw->lifetime());
+	raw->addRow(&st::menuIconSync, u"Request older messages from phone"_q, [=] {
+		return fullHistory->text;
+	}, [=] {
+		if (fullHistory->canRequest) {
+			fullHistory->canRequest = false;
+			_core->requestFullHistory();
+		}
+	});
+	raw->setLastEntryId(u"storage.sync_full_history"_q);
+	_core->refreshFullHistoryStatus();
 }
 
 void SettingsBox::buildStorageUsagePage(not_null<SettingsPage*> raw) {

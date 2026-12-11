@@ -576,6 +576,8 @@ mod ffi {
         fn fetch_full_picture(self: &Core, jid: &str);
         /// Read again what the phone keeps in sync (pins, mutes, archive…).
         fn sync_with_phone(self: &Core);
+        fn request_full_history(self: &Core);
+        fn full_history_status(self: &Core);
         /// Pin a chat on this computer only.
         fn set_local_pin(self: &Core, chat: &str, pinned: bool);
         /// A file of the media cache by its name (a full profile photo).
@@ -2474,6 +2476,14 @@ impl Core {
 
     fn sync_with_phone(&self) {
         self.command(Command::SyncWithPhone);
+    }
+
+    fn request_full_history(&self) {
+        self.command(Command::RequestFullHistory);
+    }
+
+    fn full_history_status(&self) {
+        self.command(Command::FullHistoryStatus);
     }
 
     fn fetch_full_picture(&self, jid: &str) {
