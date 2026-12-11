@@ -145,6 +145,7 @@ void SetCategoryBarShown(bool shown);
 void SetDesktopNotifications(bool enabled);
 void SetNotificationSound(bool enabled);
 void SetNotificationPreview(bool enabled);
+void SetTaskbarCounter(bool enabled);
 
 // The tray's "Disable notifications" (tdesktop's): no popups, no sound.
 [[nodiscard]] bool NotificationsPaused();

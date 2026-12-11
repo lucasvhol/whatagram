@@ -443,6 +443,14 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	connect(&_notifyBatch, &QTimer::timeout, [=] { flushNotifications(); });
 	// Popups already open follow the notification privacy settings when
 	// they get more private (names or message text hidden).
+	// The taskbar badge follows its switch at once (Settings, or the
+	// first-run wizard's step 4).
+	SettingsChanges() | rpl::on_next([=, shown = std::make_shared<bool>(TaskbarCounter())] {
+		if (*shown != TaskbarCounter()) {
+			*shown = TaskbarCounter();
+			updateUnread();
+		}
+	}, lifetime());
 	_notificationPolicy = CurrentNotificationPolicy();
 	SettingsChanges() | rpl::on_next([=] {
 		const auto now = CurrentNotificationPolicy();
