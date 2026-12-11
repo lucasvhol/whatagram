@@ -135,6 +135,17 @@ struct CategoryInfo {
 // Whether a main menu entry is shown (each can be turned off).
 [[nodiscard]] bool MainMenuItemShown(const QString &key);
 void SetMainMenuItemShown(const QString &key, bool shown);
+
+// Typed setters for the switches the wizard and Settings share: each
+// writes its settings.ini key and fires SettingsChanges().
+void SetSendWithEnter(bool enabled);
+void SetCapitalizeFirstLetter(bool enabled);
+void SetMessagesOnLeft(bool enabled);
+void SetCategoryBarShown(bool shown);
+void SetDesktopNotifications(bool enabled);
+void SetNotificationSound(bool enabled);
+void SetNotificationPreview(bool enabled);
+
 // The tray's "Disable notifications" (tdesktop's): no popups, no sound.
 [[nodiscard]] bool NotificationsPaused();
 [[nodiscard]] int64_t NotificationsPausedUntil(); // 0 = indefinite or not paused

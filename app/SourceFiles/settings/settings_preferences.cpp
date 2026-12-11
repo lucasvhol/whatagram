@@ -390,6 +390,14 @@ bool MainMenuItemShown(const QString &key) {
 void SetMainMenuItemShown(const QString &key, bool shown) {
 	SetBool(u"menu/show_"_q + key, shown);
 }
+
+void SetSendWithEnter(bool enabled) { SetBool(u"chats/send_enter"_q, enabled); }
+void SetCapitalizeFirstLetter(bool enabled) { SetBool(u"chats/capitalize_first"_q, enabled); }
+void SetMessagesOnLeft(bool enabled) { SetBool(u"chats/all_left"_q, enabled); }
+void SetCategoryBarShown(bool shown) { SetBool(u"dialogs/category_bar"_q, shown); }
+void SetDesktopNotifications(bool enabled) { SetBool(u"notifications/desktop"_q, enabled); }
+void SetNotificationSound(bool enabled) { SetBool(u"notifications/sound"_q, enabled); }
+void SetNotificationPreview(bool enabled) { SetBool(u"notifications/preview"_q, enabled); }
 bool NotificationsPaused() {
 	const auto s = Settings();
 	const auto paused = s.value(u"notifications/paused"_q, false).toBool();

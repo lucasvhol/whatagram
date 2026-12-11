@@ -64,6 +64,14 @@ struct SeasonalPrefs {
 // What the calendar alone selects on `date` (Automatic mode), birthday
 // first, then New Year over Christmas where they overlap.
 [[nodiscard]] Season AutomaticSeason(QDate date, QDate birthday);
+
+// The next season the calendar brings after date (a different one from
+// date's own, within a year) and its first day; Season::None if none.
+struct UpcomingSeason {
+	Season season = Season::None;
+	QDate date;
+};
+[[nodiscard]] UpcomingSeason NextAutomaticSeason(QDate date, QDate birthday);
 // The active experience for the preferences on `date`.
 [[nodiscard]] Season ResolveSeason(const SeasonalPrefs &prefs, QDate date);
 // Whether `date` is the birthday: Feb 29 birthdays fall on Feb 28 in

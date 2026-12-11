@@ -122,6 +122,21 @@ Season AutomaticSeason(QDate date, QDate birthday) {
 	return Season::None;
 }
 
+UpcomingSeason NextAutomaticSeason(QDate date, QDate birthday) {
+	if (!date.isValid()) {
+		return {};
+	}
+	const auto now = AutomaticSeason(date, birthday);
+	for (auto day = 1; day <= 366; ++day) {
+		const auto next = date.addDays(day);
+		const auto season = AutomaticSeason(next, birthday);
+		if (season != Season::None && season != now) {
+			return { season, next };
+		}
+	}
+	return {};
+}
+
 Season ResolveSeason(const SeasonalPrefs &prefs, QDate date) {
 	switch (prefs.mode) {
 	case SeasonalMode::Disabled: return Season::None;
