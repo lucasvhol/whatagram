@@ -811,6 +811,7 @@ struct SyncCounters {
     pictures_stale: usize,
     communities_ok: usize,
     communities_failed: usize,
+    lid_conflicts: usize,
 }
 
 impl SyncCounters {
@@ -818,10 +819,11 @@ impl SyncCounters {
         let pic = |o| self.pictures.get(&o).copied().unwrap_or(0);
         format!(
             "unresolved lid chats={unresolved_lid_chats}, business asked={} checked={} retry={} unanswered={}, \
-             pictures found={} unchanged={} none={} failed={} stale={}, communities ok={} failed={}",
+             pictures found={} unchanged={} none={} failed={} stale={}, communities ok={} failed={}, lid conflicts={}",
             self.business_asked, self.business_checked, self.business_retry, self.business_unanswered,
             pic(PictureOutcome::Found), pic(PictureOutcome::Unchanged), pic(PictureOutcome::None),
             pic(PictureOutcome::Failed), self.pictures_stale, self.communities_ok, self.communities_failed,
+            self.lid_conflicts,
         )
     }
 }
@@ -3036,7 +3038,7 @@ mod text_preview_tests {
         counters.communities_failed = 1;
         let line = counters.line(4);
         assert_eq!(line, "unresolved lid chats=4, business asked=3 checked=1 retry=1 unanswered=1, \
-            pictures found=2 unchanged=0 none=0 failed=0 stale=0, communities ok=0 failed=1");
+            pictures found=2 unchanged=0 none=0 failed=0 stale=0, communities ok=0 failed=1, lid conflicts=0");
         assert!(!line.contains('@'));
     }
 
@@ -4317,11 +4319,19 @@ impl Worker {
         if self.lids.get(&l) == Some(&p) {
             return Ok(false);
         }
-        let learned = self.store.batch(|b| {
-            if !b.set_lid(&l, &p)? { return Ok(None); }
-            b.merge_lid(&l, &p).map(Some)
+        let learned = self.store.batch(|b| match b.link_lid(&l, &p)? {
+            store::LidLink::New => b.merge_lid(&l, &p).map(Ok),
+            other => Ok(Err(other)),
         })?;
-        let Some(merged) = learned else { return Ok(false) };
+        let merged = match learned {
+            Ok(merged) => merged,
+            Err(store::LidLink::Conflict) => {
+                self.sync_counters.lid_conflicts += 1;
+                log::info!("lid mapping conflict: kept the first mapping");
+                return Ok(false);
+            }
+            Err(_) => return Ok(false),
+        };
         let alias = lid.to_non_ad_string();
         let jid = pn.to_non_ad_string();
         self.lids.insert(l, p);
@@ -4438,6 +4448,18 @@ impl Worker {
         }
         let unresolved = &self.lid_unresolved;
         self.lid_unresolved_order.retain(|lid| unresolved.contains_key(lid));
+    }
+
+    /// SY S3: a LID announced as moved to a new number. Its history stays
+    /// where it is; later messages from the LID land on the new number.
+    fn relink_lid(&mut self, lid: &Jid, pn: &Jid) -> Result<()> {
+        let (l, p) = (lid.user_base().to_owned(), pn.user_base().to_owned());
+        if self.store.batch(|b| b.relink_lid(&l, &p))? {
+            self.lids.insert(l, p);
+            self.emit(Event::IdentityChanged { jid: pn.to_non_ad_string(), alias: Some(lid.to_non_ad_string()) });
+            self.emit(Event::ChatsChanged);
+        }
+        Ok(())
     }
 
     fn invalidate_contact(&mut self, address: &Jid) -> Result<()> {
@@ -6907,7 +6929,15 @@ impl Worker {
             }
             E::ContactNumberChanged(c) => {
                 if let Some(lid) = &c.old_lid { self.learn_pair(lid, &c.old_jid)?; }
-                if let Some(lid) = &c.new_lid { self.learn_pair(lid, &c.new_jid)?; }
+                match &c.new_lid {
+                    // The same LID moved to a new number: the one legitimate
+                    // remap, applied explicitly (first-wins would refuse it).
+                    Some(lid) if c.old_lid.as_ref() == Some(lid) && c.old_jid.user != c.new_jid.user => {
+                        self.relink_lid(lid, &c.new_jid)?;
+                    }
+                    Some(lid) => { self.learn_pair(lid, &c.new_jid)?; }
+                    None => {}
+                }
                 self.invalidate_contact(&c.old_jid)?;
                 self.invalidate_contact(&c.new_jid)?;
             }
