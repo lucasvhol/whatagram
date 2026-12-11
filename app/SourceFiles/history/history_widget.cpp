@@ -8,6 +8,10 @@
 #include <QtGui/QFontDatabase>
 #include "history/history_widget.h"
 
+#include "history/auto_capitalize.h"
+#include <QtGui/QGuiApplication>
+#include <QtGui/QInputMethod>
+
 #include <QtGui/QTextCursor>
 #include <QtGui/QTextDocument>
 #include "history/schedule_box.h"
@@ -1452,24 +1456,11 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_field->submits() | rpl::on_next([=] { send(); }, lifetime());
 	_field->changes() | rpl::on_next([=] { composingChanged(); }, lifetime());
 	// Chat Settings > Capitalize first letter: "hi" becomes "Hi" as the
-	// first letter is typed.
-	_field->changes() | rpl::on_next([=] {
-		if (!Window::CapitalizeFirstLetter()) {
-			return;
-		}
-		const auto edit = _field->rawTextEdit();
-		const auto document = edit->document();
-		const auto first = document->characterAt(0);
-		if (edit->textCursor().position() != 1
-			|| !first.isLetter()
-			|| !first.isLower()) {
-			return;
-		}
-		auto cursor = QTextCursor(document);
-		cursor.setPosition(0);
-		cursor.setPosition(1, QTextCursor::KeepAnchor);
-		cursor.insertText(QString(first.toUpper()), cursor.charFormat());
-	}, lifetime());
+	// first letter is typed (history/auto_capitalize.h has the rules).
+	new AutoCapitalizer(
+		_field->rawTextEdit(),
+		[] { return Window::CapitalizeFirstLetter(); },
+		[] { return QGuiApplication::inputMethod()->locale(); });
 	// Drafts: saved shortly after typing stops, on chat switch and on quit.
 	_draftTimer.setSingleShot(true);
 	_draftTimer.setInterval(1500);

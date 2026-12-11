@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/send_files_box.h"
+
+#include "history/auto_capitalize.h"
+#include "settings/settings_preferences.h"
+#include <QtGui/QGuiApplication>
+#include <QtGui/QInputMethod>
 #include "media/audio_output.h"
 
 #include "ui/box_chrome.h"
@@ -82,6 +87,12 @@ SendFilesBox::SendFilesBox(
 
 	_caption->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
 	_caption->setText(caption);
+	// D4: captions capitalize like the composer (after setText, which is
+	// never capitalized).
+	new AutoCapitalizer(
+		_caption->rawTextEdit(),
+		[] { return Window::CapitalizeFirstLetter(); },
+		[] { return QGuiApplication::inputMethod()->locale(); });
 	_caption->submits() | rpl::on_next([=] { confirm(); }, lifetime());
 	_caption->cancelled() | rpl::on_next([=] { close(); }, lifetime());
 	_caption->heightChanges() | rpl::on_next([=] {

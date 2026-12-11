@@ -179,7 +179,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.id = u"chats.capitalize"_q,
 			.title = u"Capitalize first letter"_q,
 			.section = u"Chat Settings"_q,
-			.keywords = u"capitalize uppercase typing"_q,
+			.keywords = u"capitalize capital letter autocapitalize uppercase typing"_q,
 			.page = P::Chats,
 			.targetId = u"chats.capitalize"_q,
 			.icon = &st::menuIconChatBubble,
