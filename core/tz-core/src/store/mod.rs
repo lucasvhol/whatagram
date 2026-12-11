@@ -263,7 +263,7 @@ pub struct SharedMediaRow {
     pub media_unavailable: bool,
 }
 
-const SCHEMA_VERSION: i64 = 39;
+const SCHEMA_VERSION: i64 = 40;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -324,6 +324,22 @@ CREATE TABLE IF NOT EXISTS media_unavailable (
     PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS sync_inbox_kind ON sync_inbox(kind, seq);
+-- v40: running totals of sync_inbox, kept by triggers so the inbox writer
+-- and the archive writer (two connections) keep them exact; the capacity
+-- check reads one row instead of scanning the inbox.
+CREATE TABLE IF NOT EXISTS sync_inbox_usage (
+    id INTEGER PRIMARY KEY CHECK (id = 0),
+    records INTEGER NOT NULL, bytes INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS sync_inbox_usage_insert AFTER INSERT ON sync_inbox BEGIN
+    UPDATE sync_inbox_usage SET records = records + 1, bytes = bytes + length(NEW.payload);
+END;
+CREATE TRIGGER IF NOT EXISTS sync_inbox_usage_delete AFTER DELETE ON sync_inbox BEGIN
+    UPDATE sync_inbox_usage SET records = records - 1, bytes = bytes - length(OLD.payload);
+END;
+CREATE TRIGGER IF NOT EXISTS sync_inbox_usage_update AFTER UPDATE OF payload ON sync_inbox BEGIN
+    UPDATE sync_inbox_usage SET bytes = bytes - length(OLD.payload) + length(NEW.payload);
+END;
 CREATE TABLE IF NOT EXISTS sync_history_done (
     chat TEXT NOT NULL, sender TEXT NOT NULL, id TEXT NOT NULL, digest BLOB NOT NULL,
     inserted INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -1047,6 +1063,9 @@ pub(crate) fn open_keyed(path: &Path, key: &StoreKey, flags: OpenFlags) -> Resul
 /// The writer side. Exactly one per account archive.
 pub struct Store {
     conn: Connection,
+    /// An outer transaction from `begin_outer` is open: `batch` nests in a
+    /// savepoint and commits with it.
+    outer: bool,
     #[cfg(any(test, feature = "bench"))]
     stats: std::sync::Arc<counters::StoreStats>,
 }
@@ -1533,6 +1552,11 @@ impl Store {
             if !conn.prepare("SELECT 1 FROM pragma_table_info('sync_inbox') WHERE name = 'session_id'")?.exists([])? {
                 conn.execute_batch("ALTER TABLE sync_inbox ADD COLUMN session_id TEXT;")?;
             }
+            // v40: seed the inbox totals from one scan (the triggers keep them
+            // from here). The same transaction created the triggers, so no
+            // insert can slip between the scan and the seed.
+            conn.execute_batch("INSERT OR IGNORE INTO sync_inbox_usage (id, records, bytes)
+                                SELECT 0, count(*), coalesce(sum(length(payload)), 0) FROM sync_inbox;")?;
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             // Incoming call entries were once stored as read (status is only
             // for our own messages). Idempotent, no schema bump, so older
@@ -1562,6 +1586,7 @@ impl Store {
         let stats = counters::install(&conn);
         let mut store = Self {
             conn,
+            outer: false,
             #[cfg(any(test, feature = "bench"))]
             stats,
         };
@@ -1606,13 +1631,75 @@ impl Store {
 
     /// Runs `f` in one transaction: history sync chunks and bursts of live
     /// events must commit once, not per row.
+    ///
+    /// Inside an outer transaction (`begin_outer`) it runs in a savepoint:
+    /// an error undoes only this batch, and its writes commit with the outer
+    /// transaction.
     pub fn batch<T>(&mut self, f: impl FnOnce(&Batch<'_>) -> Result<T>) -> Result<T> {
+        if self.outer {
+            self.savepoint()?;
+            let out = f(&Batch { tx: &self.conn });
+            self.release_savepoint(out.is_ok())?;
+            return out;
+        }
         let tx = self.conn.transaction()?;
         let out = f(&Batch { tx: &tx })?;
         tx.commit()?;
         #[cfg(any(test, feature = "bench"))]
         self.stats.commits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(out)
+    }
+
+    /// Opens one write transaction that later `batch` calls nest in, so a
+    /// burst of records or events commits once. `IMMEDIATE`: it takes the
+    /// write lock now (waiting up to `busy_timeout`) instead of failing on a
+    /// stale read snapshot when it first writes. Keep it short: the inbox
+    /// writer waits for it. See internal/zapfast-parity/BATCHING.md.
+    pub(crate) fn begin_outer(&mut self) -> Result<()> {
+        anyhow::ensure!(!self.outer, "outer transaction already open");
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        self.outer = true;
+        Ok(())
+    }
+
+    /// Ends the outer transaction: commits, or rolls back everything since
+    /// `begin_outer`. Errs if SQLite had already rolled it back itself (an
+    /// I/O or full-disk error inside it): nothing since `begin_outer` stuck.
+    pub(crate) fn end_outer(&mut self, commit: bool) -> Result<()> {
+        anyhow::ensure!(self.outer, "no outer transaction");
+        self.outer = false;
+        anyhow::ensure!(!self.conn.is_autocommit(), "outer transaction was rolled back by SQLite");
+        if commit {
+            if let Err(e) = self.conn.execute_batch("COMMIT") {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+            #[cfg(any(test, feature = "bench"))]
+            self.stats.commits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            self.conn.execute_batch("ROLLBACK")?;
+        }
+        Ok(())
+    }
+
+    /// The outer transaction is open and still alive.
+    pub(crate) fn outer_alive(&self) -> bool {
+        self.outer && !self.conn.is_autocommit()
+    }
+
+    /// A savepoint inside the outer transaction (savepoints stack).
+    pub(crate) fn savepoint(&mut self) -> Result<()> {
+        self.conn.execute_batch("SAVEPOINT b")?;
+        Ok(())
+    }
+
+    /// Ends the innermost savepoint, keeping (`keep`) or undoing its writes.
+    pub(crate) fn release_savepoint(&mut self, keep: bool) -> Result<()> {
+        if !keep {
+            self.conn.execute_batch("ROLLBACK TO b")?;
+        }
+        self.conn.execute_batch("RELEASE b")?;
+        Ok(())
     }
 
     /// Stored message rows (tests and benches only).
@@ -1625,6 +1712,12 @@ impl Store {
     #[cfg(any(test, feature = "bench"))]
     pub fn counters(&self) -> counters::Snapshot {
         self.stats.snapshot()
+    }
+
+    /// The writer connection, for tests that compare against raw SQL.
+    #[cfg(test)]
+    pub(crate) fn test_conn(&self) -> &Connection {
+        &self.conn
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
@@ -1971,10 +2064,16 @@ impl Store {
 }
 
 pub struct Batch<'a> {
-    tx: &'a rusqlite::Transaction<'a>,
+    tx: &'a Connection,
 }
 
 impl Batch<'_> {
+    /// The connection, for tests that write raw SQL inside a batch.
+    #[cfg(test)]
+    pub(crate) fn conn(&self) -> &Connection {
+        self.tx
+    }
+
     pub(crate) fn accept_app_state(&self, chat: &str, field: &str, target: &str, at: i64) -> Result<bool> {
         Ok(self.tx.execute("INSERT INTO app_state_versions VALUES (?1, ?2, ?3, ?4)
             ON CONFLICT(chat, field, target) DO UPDATE SET timestamp = excluded.timestamp
@@ -7484,6 +7583,41 @@ mod tests {
         let arch = reader.chat_list(true, 0, 50).unwrap();
         assert_eq!(arch.len(), 1);
         assert_eq!(arch[0].chat.id, "a@s.whatsapp.net");
+    }
+
+    /// v39 → v40: the inbox totals table is created and seeded from the rows
+    /// already queued, and no row is lost.
+    #[test]
+    fn migrates_v39_to_v40_seeding_inbox_totals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v39.db");
+        drop(Store::open(&path, &key(48)).unwrap());
+        {
+            // Back to v39: rows queued, no usage table or triggers yet.
+            let conn = open_keyed(&path, &key(48), OpenFlags::default()).unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER sync_inbox_usage_insert; DROP TRIGGER sync_inbox_usage_delete;
+                 DROP TRIGGER sync_inbox_usage_update; DROP TABLE sync_inbox_usage;
+                 INSERT INTO sync_inbox (kind, chat, sender, id, digest, payload) VALUES
+                    (0, 'c', 's', 'a', X'', X'0102030405'),
+                    (0, 'c', 's', 'b', X'', X'0607'),
+                    (1, 'c', 's', 'h', X'01', zeroblob(1000));
+                 PRAGMA user_version = 39;",
+            ).unwrap();
+        }
+        let mut store = Store::open(&path, &key(48)).unwrap();
+        let totals = |store: &Store| -> (i64, i64) {
+            store.conn.query_row("SELECT records, bytes FROM sync_inbox_usage", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+        assert_eq!(totals(&store), (3, 1007));
+        let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let seq: i64 = store.conn.query_row("SELECT seq FROM sync_inbox WHERE id = 'a'", [], |r| r.get(0)).unwrap();
+        store.batch(|b| b.finish_inbound(seq)).unwrap();
+        assert_eq!(totals(&store), (2, 1002));
+        drop(store);
+        // Reopening at v40 neither reseeds nor double counts.
+        assert_eq!(totals(&Store::open(&path, &key(48)).unwrap()), (2, 1002));
     }
 
     #[test]

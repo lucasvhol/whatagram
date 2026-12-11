@@ -131,8 +131,8 @@ impl Inbox {
         let mut conn = self.conn.lock().map_err(|_| anyhow::anyhow!("archive inbox writer stopped"))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let result = f(&tx)?;
-        let (count, bytes): (i64, i64) = tx.query_row("SELECT count(*), coalesce(sum(length(payload)), 0) FROM sync_inbox", [],
-            |r| Ok((r.get(0)?, r.get(1)?)))?;
+        // Totals kept by triggers (store v40), not a scan of the inbox.
+        let (count, bytes) = usage(&tx)?;
         ensure!(count <= MAX_RECORDS && bytes <= MAX_BYTES, "archive inbox capacity reached");
         tx.commit()?;
         Ok(result)
@@ -196,6 +196,11 @@ impl Inbox {
         (self.wake)();
         Ok(())
     }
+}
+
+/// The inbox's record count and payload bytes, from `sync_inbox_usage`.
+fn usage(conn: &Connection) -> Result<(i64, i64)> {
+    Ok(conn.query_row("SELECT records, bytes FROM sync_inbox_usage WHERE id = 0", [], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
 fn history_digest(conn: &Connection, key: &HistorySyncKey) -> Result<Option<Vec<u8>>> {
@@ -353,6 +358,62 @@ mod tests {
         let mut message = wa::Message::default();
         message.conversation = Some("ordinary synthetic message".into());
         message
+    }
+
+    fn scanned(conn: &Connection) -> (i64, i64) {
+        conn.query_row("SELECT count(*), coalesce(sum(length(payload)), 0) FROM sync_inbox", [],
+            |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+    }
+
+    /// Inserts on the inbox connection, deletes on the archive connection
+    /// (as `finish_inbound`/`finish_history` do), rejected inserts, and
+    /// duplicates: the trigger-kept totals always equal a full scan.
+    #[test]
+    fn inbox_totals_stay_exact_across_both_connections() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("archive.db");
+        let key = StoreKey::from_bytes([94; 32]);
+        let mut store = Store::open(&db, &key)?;
+        let inbox = Inbox::open(&db, &key, || {})?;
+        let now = crate::account::now_secs();
+        let mut seed = 0x2545_f491_u64;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for round in 0..400 {
+            match next() % 5 {
+                0 | 1 => {
+                    let n = 1 + (next() % 4) as usize;
+                    let batch: Vec<_> = (0..n).map(|i| {
+                        let mut message = wa::Message::default();
+                        message.conversation = Some("x".repeat((next() % 300) as usize));
+                        inbound(&format!("m{}", next() % 64 + i as u64), now, message)
+                    }).collect();
+                    inbox.save_messages(&batch, now)?; // duplicates are ignored
+                }
+                2 => {
+                    let key = HistorySyncKey::new("1@s.whatsapp.net", "1@s.whatsapp.net", format!("n{}", next() % 16));
+                    let _ = inbox.save_notification(&key, format!("ref {round}").as_bytes()); // a changed digest is refused
+                }
+                _ => {
+                    let seqs: Vec<(i64, i64)> = store.test_conn().prepare("SELECT seq, kind FROM sync_inbox")?
+                        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+                    if let Some(&(seq, kind)) = seqs.get((next() as usize) % seqs.len().max(1)) {
+                        let fail = next() % 4 == 0;
+                        let _ = store.batch(|b| {
+                            if kind == MESSAGE { b.finish_inbound(seq)?; } else { b.conn().execute("DELETE FROM sync_inbox WHERE seq = ?1", [seq])?; }
+                            if fail { anyhow::bail!("synthetic rollback"); }
+                            Ok(())
+                        });
+                    }
+                }
+            }
+            let conn = inbox.conn.lock().unwrap();
+            assert_eq!(usage(&conn)?, scanned(&conn), "round {round}");
+        }
+        drop(inbox);
+        drop(store);
+        let store = Store::open(&db, &key)?;
+        assert_eq!(usage(store.test_conn())?, scanned(store.test_conn()));
+        Ok(())
     }
 
     #[test]
