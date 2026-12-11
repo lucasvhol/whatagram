@@ -762,6 +762,33 @@ fn replay_verdict(
     }
 }
 
+/// Where LID→PN lookups go: the client's `get_lid_pn_entry` in the app, a
+/// fake in tests.
+trait LidSource: Send + Sync {
+    fn lookup(&self, lid: Jid) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<Option<String>, String>> + Send>>;
+}
+
+struct ClientLids(Arc<Client>);
+
+impl LidSource for ClientLids {
+    fn lookup(&self, lid: Jid) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<Option<String>, String>> + Send>> {
+        let client = self.0.clone();
+        Box::pin(async move {
+            client.get_lid_pn_entry(&lid).await
+                .map(|entry| entry.map(|e| e.phone_number.to_string()))
+                .map_err(|e| format!("{e:?}"))
+        })
+    }
+}
+
+/// A LID with no known phone number, waiting for its next lookup.
+#[derive(Debug, Clone, Copy)]
+struct LidRetry {
+    attempts: usize,
+    /// `None` once the backoff ran out: asked again on the next connection.
+    next_at: Option<Instant>,
+}
+
 /// How one profile-picture lookup ended, for the sync counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PictureOutcome {
@@ -816,6 +843,8 @@ enum Input {
     RetryDownload { chat: String, id: String },
     HistoryReplayFinished,
     OlderSent { request_id: String, result: std::result::Result<(), String> },
+    /// A LID's phone number from the library's own mapping store (SY S2).
+    LidResolved { epoch: u64, lid: String, result: std::result::Result<Option<String>, String> },
     /// A one-time app-state replay ended: `key` is its meta marker.
     ReplayFinished { key: &'static str, verdict: ReplayVerdict },
     PhoneSyncFinished { generation: u64, ok: bool, synced: Vec<String> },
@@ -832,6 +861,8 @@ enum Input {
         epoch: u64,
         /// Chats looked up in this pass.
         asked: usize,
+        /// LID↔PN pairs the lookups returned (`info.lid`/`info.pn_jid`).
+        pairs: Vec<(Jid, Jid)>,
         names: Vec<(String, Option<String>, Option<bool>)>,
         checked: Vec<String>,
         /// Businesses whose verification level didn't come back: asked
@@ -1332,6 +1363,11 @@ struct Worker {
     sync_counters: SyncCounters,
     /// One-time app-state replays already started on this connection.
     replays_attempted: HashSet<&'static str>,
+    /// SY S2: LID lookups in flight, and LIDs without a known number.
+    lid_source: Option<Arc<dyn LidSource>>,
+    lid_in_flight: HashSet<String>,
+    lid_unresolved: HashMap<String, LidRetry>,
+    lid_unresolved_order: std::collections::VecDeque<String>,
     business_refresh_running: bool,
     business_refresh_pending: bool,
     business_refresh_at: Option<Instant>,
@@ -2743,6 +2779,151 @@ mod text_preview_tests {
         Ok(())
     }
 
+    struct FakeLids {
+        map: HashMap<String, String>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl LidSource for FakeLids {
+        fn lookup(&self, lid: Jid) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<Option<String>, String>> + Send>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let answer = self.map.get(lid.user_base()).cloned();
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    /// The worker fixture plus its input channel and a seeded library LID store.
+    fn lid_worker(map: &[(&str, &str)]) -> Result<(tokio::runtime::Runtime, tempfile::TempDir, Worker, Arc<FeedbackLog>,
+        mpsc::Receiver<Input>, Arc<std::sync::atomic::AtomicUsize>)> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let dir = tempfile::tempdir()?;
+        let dirs = AccountDirs { root: dir.path().into() };
+        let key = StoreKey::from_bytes([8; 32]);
+        let store = Store::open(&dirs.archive_db(), &key)?;
+        let media = Arc::new(MediaCache::new(dirs.media_dir(), &key));
+        let config = AccountConfig { id: 1, dirs, device_name: "test".into(), offline: true };
+        let sink = Arc::new(FeedbackLog::default());
+        let (tx, rx) = mpsc::channel();
+        let mut worker = Worker::new(config, store, runtime.handle().clone(), sink.clone(), tx, media);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        worker.lid_source = Some(Arc::new(FakeLids {
+            map: map.iter().map(|(l, p)| (l.to_string(), p.to_string())).collect(),
+            calls: calls.clone(),
+        }));
+        worker.connected = true;
+        Ok((runtime, dir, worker, sink, rx, calls))
+    }
+
+    /// Runs the spawned lookups and feeds their answers to the worker.
+    fn settle_lids(runtime: &tokio::runtime::Runtime, worker: &mut Worker, rx: &mpsc::Receiver<Input>) -> usize {
+        for _ in 0..8 {
+            runtime.block_on(tokio::task::yield_now());
+        }
+        let mut handled = 0;
+        while let Ok(input) = rx.try_recv() {
+            if let Input::LidResolved { epoch, lid, result } = input {
+                worker.lid_resolved(epoch, lid, result);
+                handled += 1;
+            }
+        }
+        handled
+    }
+
+    fn lid_text_message(lid: &str, id: &str, push: &str) -> whatsapp_rust::types::events::MessageBatch {
+        use whatsapp_rust::types::events::{BatchOrigin, InboundMessage, MessageBatch};
+        use whatsapp_rust::wacore::types::message::{MessageInfo, MessageSource};
+        let jid: Jid = lid.parse().unwrap();
+        let info = Arc::new(MessageInfo {
+            source: MessageSource { chat: jid.clone(), sender: jid, ..Default::default() },
+            id: id.into(), push_name: push.into(),
+            timestamp: whatsapp_rust::wacore::time::from_secs(now_secs()).unwrap(), ..Default::default()
+        });
+        let mut message = wa::Message::default();
+        message.conversation = Some("hello".into());
+        let item = InboundMessage::builder().message(Arc::new(message)).info(info).build();
+        MessageBatch::builder().origin(BatchOrigin::Live).messages(Arc::from([item])).build()
+    }
+
+    #[test]
+    fn lid_chat_known_only_to_the_library_resolves_on_first_message() -> Result<()> {
+        let (runtime, _dir, mut worker, sink, rx, calls) = lid_worker(&[("123456789012345", "15550001111")])?;
+        let pn = "15550001111@s.whatsapp.net";
+        worker.store.batch(|b| b.contact_names(pn, Some("Saved Name"), None, 1).map(|_| ()))?;
+        worker.messages(&lid_text_message("123456789012345@lid", "M1", "Push"))?;
+        // Persisted first, under the LID.
+        assert!(worker.store.message_info("123456789012345@lid", "M1")?.is_some());
+        assert_eq!(settle_lids(&runtime, &mut worker, &rx), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let rows = crate::store::Reader::open(&AccountDirs { root: _dir.path().into() }.archive_db(), &StoreKey::from_bytes([8; 32]))?.chat_list(false, 0, 50)?;
+        assert_eq!(rows.len(), 1, "no duplicate chat");
+        assert_eq!(rows[0].chat.id, pn);
+        assert_eq!(rows[0].title.as_deref(), Some("Saved Name"));
+        assert!(worker.store.message_info(pn, "M1")?.is_some());
+        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(e,
+            Event::IdentityChanged { jid, alias: Some(alias) } if jid == pn && alias == "123456789012345@lid")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_mapping_learned_after_persistence_merges_and_announces() -> Result<()> {
+        let (runtime, _dir, mut worker, sink, rx, calls) = lid_worker(&[])?;
+        worker.messages(&lid_text_message("223456789012345@lid", "M1", "Push"))?;
+        worker.messages(&lid_text_message("223456789012345@lid", "M2", "Push"))?;
+        // Two messages from the same unresolved LID: one lookup.
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        settle_lids(&runtime, &mut worker, &rx);
+        assert!(worker.lid_unresolved.contains_key("223456789012345"));
+        let rows = crate::store::Reader::open(&AccountDirs { root: _dir.path().into() }.archive_db(), &StoreKey::from_bytes([8; 32]))?.chat_list(false, 0, 50)?;
+        assert_eq!(rows[0].title.as_deref(), Some("~Push"), "an unresolved LID shows its push name marked");
+        // The library learns the number later; the retry finds it.
+        worker.lid_source = Some(Arc::new(FakeLids {
+            map: [("223456789012345".to_string(), "15550002222".to_string())].into(),
+            calls: calls.clone(),
+        }));
+        worker.retry_unresolved_lids(true);
+        settle_lids(&runtime, &mut worker, &rx);
+        assert!(worker.lid_unresolved.is_empty());
+        let rows = crate::store::Reader::open(&AccountDirs { root: _dir.path().into() }.archive_db(), &StoreKey::from_bytes([8; 32]))?.chat_list(false, 0, 50)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].chat.id, "15550002222@s.whatsapp.net");
+        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::IdentityChanged { alias: Some(_), .. })));
+        Ok(())
+    }
+
+    #[test]
+    fn unresolved_lid_retries_with_backoff_and_stops_at_the_cap() -> Result<()> {
+        use crate::sync_policy::LID_RETRY_BACKOFF;
+        let (runtime, _dir, mut worker, _sink, rx, calls) = lid_worker(&[])?;
+        let epoch = worker.connection_epoch;
+        let lid = "323456789012345".to_string();
+        for attempt in 1..=LID_RETRY_BACKOFF.len() {
+            let before = Instant::now();
+            worker.lid_resolved(epoch, lid.clone(), Ok(None));
+            let retry = worker.lid_unresolved[&lid];
+            assert_eq!(retry.attempts, attempt);
+            let at = retry.next_at.expect("still retrying");
+            assert!(at >= before + LID_RETRY_BACKOFF[attempt - 1]);
+        }
+        // Not due yet: a tick starts nothing.
+        worker.retry_unresolved_lids(false);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // An error counts like "no mapping"; past the last wait it stops.
+        worker.lid_resolved(epoch, lid.clone(), Err("backend".into()));
+        assert_eq!(worker.lid_unresolved[&lid].next_at, None);
+        worker.retry_unresolved_lids(false);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "capped: no more lookups this connection");
+        // A due entry is asked on the tick.
+        worker.lid_unresolved.insert(lid.clone(), LidRetry { attempts: 1, next_at: Some(Instant::now()) });
+        worker.retry_unresolved_lids(false);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        settle_lids(&runtime, &mut worker, &rx);
+        // A new connection starts a fresh round.
+        worker.lid_unresolved.insert(lid.clone(), LidRetry { attempts: 5, next_at: None });
+        worker.retry_unresolved_lids(true);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        Ok(())
+    }
+
     #[test]
     fn stale_epoch_results_are_ignored() -> Result<()> {
         let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
@@ -3074,6 +3255,10 @@ impl Worker {
             refresh_peak_group_bytes: 0,
             sync_counters: SyncCounters::default(),
             replays_attempted: HashSet::new(),
+            lid_source: None,
+            lid_in_flight: HashSet::new(),
+            lid_unresolved: HashMap::new(),
+            lid_unresolved_order: std::collections::VecDeque::new(),
             business_refresh_running: false,
             business_refresh_pending: false,
             business_refresh_at: None,
@@ -3259,6 +3444,7 @@ impl Worker {
                     self.drain_inbox();
                 }
                 Input::ReplayFinished { key, verdict } => self.replay_finished(key, verdict),
+                Input::LidResolved { epoch, lid, result } => self.lid_resolved(epoch, lid, result),
                 Input::HistoryReplayFinished => {
                     self.replaying_history = false;
                     self.report_sync();
@@ -3331,7 +3517,12 @@ impl Worker {
                 Input::BusinessNames(names) => {
                     self.save_business_names(names, Vec::new());
                 }
-                Input::BusinessRefreshDone { epoch, asked, names, checked, retry, more } => {
+                Input::BusinessRefreshDone { epoch, asked, pairs, names, checked, retry, more } => {
+                    for (a, b) in &pairs {
+                        if let Err(e) = self.learn_pair(a, b) {
+                            log::warn!("saving a business lookup's identity failed: {e:#}");
+                        }
+                    }
                     self.business_refresh_done(epoch, asked, names, checked, retry, more);
                 }
                 Input::GroupInventory { epoch, ids } if epoch == self.connection_epoch => {
@@ -4142,6 +4333,111 @@ impl Worker {
             self.emit(Event::ChatsChanged);
         }
         Ok(true)
+    }
+
+    /// SY S2: asks the library for a LID's phone number, off the worker
+    /// thread and once per LID at a time. The answer goes through
+    /// `learn_pair`, so the merge and `IdentityChanged` follow as for a pair
+    /// seen on the wire. Callers persist first, then resolve.
+    fn resolve_lid(&mut self, jid: &Jid) {
+        if !jid.is_lid() {
+            return;
+        }
+        let lid = jid.user_base().to_owned();
+        if self.lids.contains_key(&lid) || self.lid_in_flight.contains(&lid) {
+            return;
+        }
+        // Already failed: its retry waits for the tick or the next connection.
+        if self.lid_unresolved.contains_key(&lid) {
+            return;
+        }
+        self.start_lid_lookup(lid);
+    }
+
+    fn lid_lookup_source(&self) -> Option<Arc<dyn LidSource>> {
+        self.lid_source.clone().or_else(|| {
+            self.client.clone().map(|client| Arc::new(ClientLids(client)) as Arc<dyn LidSource>)
+        })
+    }
+
+    fn start_lid_lookup(&mut self, lid: String) {
+        let Some(source) = self.lid_lookup_source() else { return };
+        let Ok(jid) = format!("{lid}@lid").parse::<Jid>() else { return };
+        self.lid_in_flight.insert(lid.clone());
+        let epoch = self.connection_epoch;
+        let tx = self.tx.clone();
+        let lookup = source.lookup(jid);
+        self.runtime.spawn(async move {
+            let result = lookup.await;
+            let _ = tx.send(Input::LidResolved { epoch, lid, result });
+        });
+    }
+
+    fn lid_resolved(&mut self, epoch: u64, lid: String, result: std::result::Result<Option<String>, String>) {
+        use crate::sync_policy::{LID_RETRY_BACKOFF, LID_UNRESOLVED_CAP};
+        self.lid_in_flight.remove(&lid);
+        // A mapping is protocol data whatever connection asked for it.
+        if let Ok(Some(pn)) = &result {
+            if let (Ok(l), Ok(p)) = (format!("{lid}@lid").parse::<Jid>(), format!("{pn}@s.whatsapp.net").parse::<Jid>()) {
+                if let Err(e) = self.learn_pair(&l, &p) {
+                    log::warn!("saving a resolved identity failed: {e:#}");
+                    return;
+                }
+                self.lid_unresolved.remove(&lid);
+                return;
+            }
+        }
+        if let Err(e) = &result {
+            log::debug!("lid lookup failed: {}", e.len());
+        }
+        if self.lids.contains_key(&lid) {
+            self.lid_unresolved.remove(&lid);
+            return;
+        }
+        let stale = epoch != self.connection_epoch;
+        if !self.lid_unresolved.contains_key(&lid) {
+            while self.lid_unresolved.len() >= LID_UNRESOLVED_CAP {
+                let Some(old) = self.lid_unresolved_order.pop_front() else { break };
+                self.lid_unresolved.remove(&old);
+            }
+            self.lid_unresolved_order.push_back(lid.clone());
+        }
+        let entry = self.lid_unresolved.entry(lid).or_insert(LidRetry { attempts: 0, next_at: None });
+        if !stale {
+            entry.attempts += 1;
+        }
+        entry.next_at = LID_RETRY_BACKOFF.get(entry.attempts.saturating_sub(1))
+            .map(|wait| Instant::now() + if stale { Duration::ZERO } else { *wait });
+        if entry.attempts > LID_RETRY_BACKOFF.len() {
+            entry.next_at = None;
+        }
+    }
+
+    /// Retries unresolved LIDs whose wait ran out. `reconnected` starts a
+    /// fresh backoff round for all of them.
+    fn retry_unresolved_lids(&mut self, reconnected: bool) {
+        use crate::sync_policy::LID_LOOKUPS_PER_TICK;
+        let now = Instant::now();
+        if reconnected {
+            for retry in self.lid_unresolved.values_mut() {
+                *retry = LidRetry { attempts: 0, next_at: Some(now) };
+            }
+        }
+        let due: Vec<String> = self.lid_unresolved_order.iter()
+            .filter(|lid| !self.lid_in_flight.contains(*lid))
+            .filter(|lid| self.lid_unresolved.get(*lid).and_then(|r| r.next_at).is_some_and(|at| at <= now))
+            .take(LID_LOOKUPS_PER_TICK)
+            .cloned()
+            .collect();
+        for lid in due {
+            if self.lids.contains_key(&lid) {
+                self.lid_unresolved.remove(&lid);
+                continue;
+            }
+            self.start_lid_lookup(lid);
+        }
+        let unresolved = &self.lid_unresolved;
+        self.lid_unresolved_order.retain(|lid| unresolved.contains_key(lid));
     }
 
     fn invalidate_contact(&mut self, address: &Jid) -> Result<()> {
@@ -5193,10 +5489,16 @@ impl Worker {
             let mut names = Vec::new();
             let mut checked = Vec::new();
             let mut retry = Vec::new();
+            let mut pairs = Vec::new();
             for chunk in jids.chunks(50) {
                 let primary = Self::fetch_user_info_resilient(&client, chunk).await;
                 if primary.is_empty() {
                     continue;
+                }
+                for jid in chunk {
+                    if let Some(alt) = business_info(&primary, jid).and_then(|info| business_alternate(info, jid)) {
+                        pairs.push((jid.to_non_ad(), alt.to_non_ad()));
+                    }
                 }
                 let unresolved: Vec<_> = chunk.iter().filter(|jid| {
                     business_info(&primary, jid).is_none_or(|info| {
@@ -5260,7 +5562,7 @@ impl Worker {
                 }
             }
             let has_more = more && !checked.is_empty();
-            let _ = tx.send(Input::BusinessRefreshDone { epoch, asked, names, checked, retry, more: has_more });
+            let _ = tx.send(Input::BusinessRefreshDone { epoch, asked, pairs, names, checked, retry, more: has_more });
         });
     }
 
@@ -6435,6 +6737,7 @@ impl Worker {
                 self.pump_pictures();
                 self.sync_groups();
                 self.fetch_business_names();
+                self.retry_unresolved_lids(true);
                 self.refresh_account_state();
                 self.replay_sticker_sync();
                 self.prefetch_stickers();
@@ -6587,11 +6890,13 @@ impl Worker {
                     self.learn_pair(&lid, pn.as_ref().unwrap_or(&c.jid))?;
                 }
                 let jid = self.canonical(&c.jid);
+                let unresolved_lid = c.jid.is_lid().then(|| c.jid.clone());
                 if self.store.batch(|b| b.contact_names(&jid, c.action.full_name.as_deref(), c.action.first_name.as_deref(),
                     c.action_timestamp.map_or(0, |at| at.as_millis())))? {
                     self.emit(Event::IdentityChanged { jid, alias: None });
                     self.emit(Event::ChatsChanged);
                 }
+                if let Some(lid) = unresolved_lid { self.resolve_lid(&lid); }
             }
             E::ContactRemoved(c) => {
                 let jid = self.canonical(&c.jid);
@@ -7133,6 +7438,8 @@ impl Worker {
         let mut messages = std::mem::take(&mut conversation.messages).into_iter();
         conversation.messages.extend(messages.by_ref().take(256));
         let mut on_demand = on_demand;
+        // 1:1 chats only: group participants resolve lazily as they speak.
+        let lid_chat = conversation.id.parse::<Jid>().ok().filter(|jid| jid.is_lid());
         loop {
             *step += 1;
             if checkpoint.is_none_or(|(_, applied)| *step > applied) {
@@ -7148,7 +7455,10 @@ impl Worker {
             on_demand = true;
             conversation.messages.clear();
             conversation.messages.extend(messages.by_ref().take(256));
-            if conversation.messages.is_empty() { return Ok(()); }
+            if conversation.messages.is_empty() {
+                if let Some(jid) = &lid_chat { self.resolve_lid(jid); }
+                return Ok(());
+            }
         }
     }
 
@@ -7426,8 +7736,15 @@ impl Worker {
         // Poll votes to open once stored polls are known: (chat, poll,
         // voter as sent, payload, iv, ms).
         let mut poll_votes: Vec<(String, String, Jid, Vec<u8>, Vec<u8>, i64)> = Vec::new();
+        // Resolved after the batch is stored, never before (SY S2).
+        let mut lids: Vec<Jid> = Vec::new();
         for m in batch {
             let src = &m.info.source;
+            for jid in [&src.chat, &src.sender] {
+                if jid.is_lid() && !lids.contains(jid) {
+                    lids.push(jid.clone());
+                }
+            }
             if let Some(alt) = &src.sender_alt {
                 self.learn_pair(&src.sender, alt)?;
             }
@@ -7581,6 +7898,9 @@ impl Worker {
                 self.emit(Event::MessagesChanged { chat, ids });
             }
         }
+        for jid in lids {
+            self.resolve_lid(&jid);
+        }
         Ok(())
     }
 
@@ -7656,6 +7976,7 @@ impl Worker {
         if refresh_chats {
             self.emit(Event::ChatsChanged);
         }
+        self.resolve_lid(&r.source.sender);
         Ok(())
     }
 
@@ -10258,6 +10579,9 @@ impl Worker {
         self.replay_history();
         self.send_due_scheduled();
         self.fetch_business_names();
+        if self.connected {
+            self.retry_unresolved_lids(false);
+        }
         self.expire_older_requests();
         self.pump_prefetch();
         // Offline ticks touch no store (ZF4); a timeout is noticed on the

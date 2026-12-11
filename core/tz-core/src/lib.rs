@@ -17,6 +17,7 @@ mod outgoing;
 mod privacy;
 mod refresh;
 mod session;
+mod sync_policy;
 pub(crate) mod transport;
 pub mod store;
 
