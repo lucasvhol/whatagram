@@ -15,7 +15,7 @@ set(VCPKG_TARGET_TRIPLET "x64-windows-static-md" CACHE STRING "")
 
 project(Whatagram
     LANGUAGES C CXX
-    VERSION 1.8.6
+    VERSION 1.8.7
     DESCRIPTION "Native WhatsApp desktop client"
 )
 
@@ -117,6 +117,10 @@ if (WIN32)
     # Window state changes (maximize corners, size constraints) were never
     # connected: "QObject::connect(QWindow, Unknown): invalid nullptr" (LOG-01).
     whatagram_patch_lib_ui(ui/platform/win/ui_window_win.cpp lib_ui-window-state-connect.patch)
+    if (Qt6_VERSION VERSION_GREATER_EQUAL 6.11)
+        # Activating child popup windows breaks submenu clicks with stock Qt.
+        whatagram_patch_lib_ui(ui/widgets/popup_menu.cpp lib_ui-popup-menu-activation.patch)
+    endif()
 endif()
 
 add_subdirectory(third_party/lib_qr)
