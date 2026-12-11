@@ -286,6 +286,7 @@ int main(int argc, char *argv[]) {
 		const auto scale = Window::SavedScale();
 		style::StartManager(scale ? scale : style::kScaleDefault);
 	}
+	Window::Theme::ApplyFirstRunDefaults();
 	Window::Theme::ApplySaved();
 	// Fixed for the process: a change in Settings asks for a restart.
 	Ui::Whatagram::SetTelegramAnimationProfile(Window::TelegramAnimationStyle());

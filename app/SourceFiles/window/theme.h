@@ -8,6 +8,7 @@
 #include "ui/rp_widget.h"
 #include "window/seasonal.h"
 
+#include <QtCore/QDate>
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtGui/QColor>
@@ -16,6 +17,7 @@
 #include <optional>
 
 class QPainter;
+class QSettings;
 
 namespace Window::Theme {
 
@@ -80,13 +82,19 @@ void SetCurrent(Kind kind);
 // Day, or back to the last dark theme.
 void SetNightMode(bool night);
 // At startup, before the first window shows.
+[[nodiscard]] std::optional<bool> SystemPrefersDark();
+void ApplyFirstRunDefaults(QSettings &settings, std::optional<bool> systemPrefersDark);
+void ApplyFirstRunDefaults();
 void ApplySaved();
+[[nodiscard]] Kind ChosenBase();
 void RefreshAppearance();
 // Christmas, New Year, Valentine or Halloween.
 [[nodiscard]] bool IsFestive(Kind kind);
 // The festive theme standing in for the chosen one while its season is on
 // and the seasonal option asks for it (the choice is kept); none otherwise.
 [[nodiscard]] std::optional<Kind> SeasonalKind();
+[[nodiscard]] std::optional<Kind> SeasonalKindForDate(QDate date);
+[[nodiscard]] Kind EffectiveForDate(QDate date);
 // The season a festive theme belongs to (Christmas, New Year, Valentine,
 // Halloween); None for the six regular themes.
 [[nodiscard]] Season FestiveSeason(Kind kind);

@@ -18,6 +18,7 @@
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QStyleHints>
 #include <QtGui/QtEvents>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QWidget>
@@ -1454,18 +1455,27 @@ MenuIconPack CurrentMenuIconPack() {
 		FestiveSeason(Current()));
 }
 
-std::optional<Kind> SeasonalKind() {
+std::optional<Kind> SeasonalKindForDate(QDate date) {
 	const auto prefs = CurrentSeasonalPrefs();
 	if (!prefs.seasonalThemes) {
 		return std::nullopt;
 	}
-	switch (ResolveSeason(prefs, QDate::currentDate())) {
+	switch (ResolveSeason(prefs, date)) {
 	case Season::Christmas: return Kind::Christmas;
 	case Season::NewYear: return Kind::NewYear;
 	case Season::Valentine: return Kind::Valentine;
 	case Season::Halloween: return Kind::Halloween;
 	default: return std::nullopt;
 	}
+}
+
+std::optional<Kind> SeasonalKind() {
+	return SeasonalKindForDate(QDate::currentDate());
+}
+
+Kind EffectiveForDate(QDate date) {
+	const auto seasonal = SeasonalKindForDate(date);
+	return seasonal ? *seasonal : Saved();
 }
 
 void SetCurrent(Kind kind) {
@@ -1549,6 +1559,45 @@ void SetNightMode(bool night) {
 		: (dark == int(Kind::OceanDusk))
 		? Kind::OceanDusk
 		: Kind::WhatsAppDark);
+}
+
+std::optional<bool> SystemPrefersDark() {
+	if (const auto hints = QGuiApplication::styleHints()) {
+		switch (hints->colorScheme()) {
+		case Qt::ColorScheme::Dark: return true;
+		case Qt::ColorScheme::Light: return false;
+		case Qt::ColorScheme::Unknown: return std::nullopt;
+		}
+	}
+	return std::nullopt;
+}
+
+void ApplyFirstRunDefaults(QSettings &settings, std::optional<bool> systemPrefersDark) {
+	if (settings.value(u"app/first_run_defaults"_q).toBool()) {
+		return;
+	}
+	if (!settings.contains(u"ui/theme"_q) && !settings.contains(u"seasonal/mode"_q)) {
+		const auto dark = systemPrefersDark.value_or(false);
+		const auto kind = dark ? Kind::Green : Kind::WhatsAppLight;
+		settings.setValue(u"ui/theme"_q, int(kind));
+		settings.setValue(u"ui/whatsapp_theme_offered"_q, true);
+		if (dark) {
+			settings.setValue(u"ui/dark_theme"_q, int(Kind::Green));
+		}
+		settings.setValue(u"seasonal/mode"_q, int(SeasonalMode::Disabled));
+	}
+	settings.setValue(u"app/first_run_defaults"_q, true);
+	settings.sync();
+}
+
+void ApplyFirstRunDefaults() {
+	auto settings = Settings();
+	ApplyFirstRunDefaults(settings, SystemPrefersDark());
+}
+
+Kind ChosenBase() {
+	const auto saved = Saved();
+	return IsFestive(saved) ? Kind::WhatsAppDark : saved;
 }
 
 void ApplySaved() {
@@ -1736,7 +1785,8 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 	auto hq = PainterHighQualityEnabler(p);
 	const auto &items = ThemeItems();
 	const auto rects = tileRects();
-	const auto current = Current();
+	const auto chosen = ChosenBase();
+	const auto festiveOnTop = IsFestive(Current()) && SeasonalKind().has_value();
 
 	for (int f = 0; f < 2; ++f) {
 		const auto headerH = st::introPrefsThemeFamilyHeaderHeight;
@@ -1749,7 +1799,7 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 	for (int i = 0; i < 6; ++i) {
 		const auto &item = items[i];
 		const auto r = rects[i];
-		const auto selected = (item.kind == current);
+		const auto selected = (item.kind == chosen);
 		const auto hovered = (_hover == i);
 		const auto previewH = int(std::round(r.width() * 0.62));
 		const auto previewRect = QRect(r.x() + 2, r.y() + 2, r.width() - 4, previewH - 4);
@@ -1778,6 +1828,12 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 			p.setPen(QPen(st::activeButtonFg->c, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 			p.drawLine(badge.x() + 3, badge.y() + 7, badge.x() + 5, badge.y() + 9);
 			p.drawLine(badge.x() + 5, badge.y() + 9, badge.x() + 10, badge.y() + 4);
+			if (festiveOnTop) {
+				const auto dot = QRect(previewRect.x() + 5, previewRect.y() + 5, 9, 9);
+				p.setPen(QPen(st::boxBg->c, 1.5));
+				p.setBrush(st::attentionButtonFg);
+				p.drawEllipse(dot);
+			}
 		}
 
 		p.setFont(selected ? st::semiboldFont : st::normalFont);
@@ -1823,9 +1879,10 @@ void ThemeFamilyCards::mouseReleaseEvent(QMouseEvent *e) {
 
 void ThemeFamilyCards::keyPressEvent(QKeyEvent *e) {
 	const auto &items = ThemeItems();
+	const auto chosen = ChosenBase();
 	int cur = 0;
 	for (int i = 0; i < 6; ++i) {
-		if (items[i].kind == Current()) {
+		if (items[i].kind == chosen) {
 			cur = i;
 			break;
 		}
