@@ -789,6 +789,23 @@ struct LidRetry {
     next_at: Option<Instant>,
 }
 
+/// `replay_verdict`, or with `strict` only a `synced` report counts as
+/// done: refusals, errors and MAC mismatches try again (SY S4).
+fn replay_verdict_for(
+    name: whatsapp_rust::WAPatchName,
+    result: &std::result::Result<whatsapp_rust::AppStateResyncReport, String>,
+    strict: bool,
+) -> ReplayVerdict {
+    if !strict {
+        return replay_verdict(name, result);
+    }
+    if result.as_ref().is_ok_and(|report| report.synced.contains(&name)) {
+        ReplayVerdict::Done
+    } else {
+        ReplayVerdict::Retry
+    }
+}
+
 /// How one profile-picture lookup ended, for the sync counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PictureOutcome {
@@ -812,6 +829,7 @@ struct SyncCounters {
     communities_ok: usize,
     communities_failed: usize,
     lid_conflicts: usize,
+    contact_syncs: usize,
 }
 
 impl SyncCounters {
@@ -819,11 +837,11 @@ impl SyncCounters {
         let pic = |o| self.pictures.get(&o).copied().unwrap_or(0);
         format!(
             "unresolved lid chats={unresolved_lid_chats}, business asked={} checked={} retry={} unanswered={}, \
-             pictures found={} unchanged={} none={} failed={} stale={}, communities ok={} failed={}, lid conflicts={}",
+             pictures found={} unchanged={} none={} failed={} stale={}, communities ok={} failed={}, lid conflicts={}, contact syncs={}",
             self.business_asked, self.business_checked, self.business_retry, self.business_unanswered,
             pic(PictureOutcome::Found), pic(PictureOutcome::Unchanged), pic(PictureOutcome::None),
             pic(PictureOutcome::Failed), self.pictures_stale, self.communities_ok, self.communities_failed,
-            self.lid_conflicts,
+            self.lid_conflicts, self.contact_syncs,
         )
     }
 }
@@ -847,6 +865,8 @@ enum Input {
     OlderSent { request_id: String, result: std::result::Result<(), String> },
     /// A LID's phone number from the library's own mapping store (SY S2).
     LidResolved { epoch: u64, lid: String, result: std::result::Result<Option<String>, String> },
+    /// The coalesced contact resync the phone asked for ended (SY S4).
+    ContactSyncDone { epoch: u64, ok: bool },
     /// A one-time app-state replay ended: `key` is its meta marker.
     ReplayFinished { key: &'static str, verdict: ReplayVerdict },
     PhoneSyncFinished { generation: u64, ok: bool, synced: Vec<String> },
@@ -982,6 +1002,8 @@ fn sticker_key32(value: Option<Vec<u8>>) -> Option<Vec<u8>> {
 }
 
 const FAVORITE_STICKERS_REPLAYED: &str = "favorite_stickers_replayed";
+/// SY S4: the contact collection was replayed once for first names.
+const CONTACTS_REPLAYED: &str = "contact_names_replayed_v1";
 
 /// A synced favorite sticker may come with only its full `url`; the download
 /// needs the path on WhatsApp's media host (other hosts are refused).
@@ -1370,6 +1392,11 @@ struct Worker {
     lid_in_flight: HashSet<String>,
     lid_unresolved: HashMap<String, LidRetry>,
     lid_unresolved_order: std::collections::VecDeque<String>,
+    /// SY S4: the phone asked for a contact resync; one per 30 s window.
+    contacts_refresh: Refresh,
+    contact_sync_wanted: bool,
+    /// This run linked a new device: its first sync carries first names.
+    paired_this_run: bool,
     business_refresh_running: bool,
     business_refresh_pending: bool,
     business_refresh_at: Option<Instant>,
@@ -2927,6 +2954,63 @@ mod text_preview_tests {
     }
 
     #[test]
+    fn contact_recovery_marker_is_set_only_on_a_synced_report() -> Result<()> {
+        use whatsapp_rust::{AppStateResyncReport, WAPatchName as N};
+        let with = |synced: &[N], fatal: &[N], retryable: &[N]| {
+            let mut r = AppStateResyncReport::default();
+            r.synced = synced.to_vec();
+            r.fatal = fatal.to_vec();
+            r.retryable = retryable.to_vec();
+            Ok::<_, String>(r)
+        };
+        let n = N::CriticalUnblockLow;
+        assert_eq!(replay_verdict_for(n, &with(&[], &[], &[n]), true), ReplayVerdict::Retry);
+        assert_eq!(replay_verdict_for(n, &with(&[], &[n], &[]), true), ReplayVerdict::Retry);
+        assert_eq!(replay_verdict_for(n, &Err("NotConnected".into()), true), ReplayVerdict::Retry);
+        assert_eq!(replay_verdict_for(n, &Err("MAC mismatch".into()), true), ReplayVerdict::Retry);
+        assert_eq!(replay_verdict_for(n, &with(&[n], &[], &[]), true), ReplayVerdict::Done);
+
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        worker.replay_finished(CONTACTS_REPLAYED, ReplayVerdict::Retry);
+        assert!(worker.store.meta(CONTACTS_REPLAYED)?.is_none());
+        worker.replay_finished(CONTACTS_REPLAYED, ReplayVerdict::Done);
+        assert_eq!(worker.store.meta(CONTACTS_REPLAYED)?.as_deref(), Some("1"));
+        // Set once: a later connection asks nothing.
+        worker.recover_contacts();
+        assert!(worker.replays_attempted.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_fresh_link_skips_contact_recovery() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        worker.paired_this_run = true;
+        worker.recover_contacts();
+        assert!(worker.store.meta(CONTACTS_REPLAYED)?.is_some());
+        assert!(worker.replays_attempted.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_contact_sync_requests_make_one_request() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        // Offline: remembered, nothing asked.
+        worker.contact_sync_requested();
+        assert_eq!(worker.sync_counters.contact_syncs, 0);
+        worker.connected = true;
+        for _ in 0..5 {
+            worker.contact_sync_requested();
+        }
+        worker.scheduled_tick();
+        assert_eq!(worker.sync_counters.contact_syncs, 1);
+        // The next window takes the requests that came in meanwhile.
+        worker.contacts_refresh = Refresh::new(crate::sync_policy::CONTACT_SYNC_WINDOW);
+        worker.pump_contact_sync();
+        assert_eq!(worker.sync_counters.contact_syncs, 2);
+        Ok(())
+    }
+
+    #[test]
     fn stale_epoch_results_are_ignored() -> Result<()> {
         let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
         worker.connected = true;
@@ -3038,7 +3122,7 @@ mod text_preview_tests {
         counters.communities_failed = 1;
         let line = counters.line(4);
         assert_eq!(line, "unresolved lid chats=4, business asked=3 checked=1 retry=1 unanswered=1, \
-            pictures found=2 unchanged=0 none=0 failed=0 stale=0, communities ok=0 failed=1, lid conflicts=0");
+            pictures found=2 unchanged=0 none=0 failed=0 stale=0, communities ok=0 failed=1, lid conflicts=0, contact syncs=0");
         assert!(!line.contains('@'));
     }
 
@@ -3261,6 +3345,9 @@ impl Worker {
             lid_in_flight: HashSet::new(),
             lid_unresolved: HashMap::new(),
             lid_unresolved_order: std::collections::VecDeque::new(),
+            contacts_refresh: Refresh::new(crate::sync_policy::CONTACT_SYNC_WINDOW),
+            contact_sync_wanted: false,
+            paired_this_run: false,
             business_refresh_running: false,
             business_refresh_pending: false,
             business_refresh_at: None,
@@ -3446,6 +3533,7 @@ impl Worker {
                     self.drain_inbox();
                 }
                 Input::ReplayFinished { key, verdict } => self.replay_finished(key, verdict),
+                Input::ContactSyncDone { epoch, ok } => self.contact_sync_done(epoch, ok),
                 Input::LidResolved { epoch, lid, result } => self.lid_resolved(epoch, lid, result),
                 Input::HistoryReplayFinished => {
                     self.replaying_history = false;
@@ -4522,11 +4610,72 @@ impl Worker {
         self.replay_collection(FAVORITE_STICKERS_REPLAYED, whatsapp_rust::WAPatchName::RegularLow, "sticker sync");
     }
 
+    /// SY S4, after ZapFast `recover_first_names`: contacts synced before
+    /// first names were kept get them from one contact-collection snapshot.
+    /// The marker is written only when the report lists the collection as
+    /// synced. A new link skips it: its first sync carries first names.
+    fn recover_contacts(&mut self) {
+        if self.paired_this_run {
+            if self.store.meta(CONTACTS_REPLAYED).ok().flatten().is_none() {
+                let _ = self.store.batch(|b| b.set_meta(CONTACTS_REPLAYED, "1"));
+            }
+            return;
+        }
+        self.replay_collection_strict(CONTACTS_REPLAYED, whatsapp_rust::WAPatchName::CriticalUnblockLow, "contacts", true);
+    }
+
+    /// The phone asked us to resync contacts (`ContactSyncRequested`).
+    fn contact_sync_requested(&mut self) {
+        self.contact_sync_wanted = true;
+        self.pump_contact_sync();
+    }
+
+    /// Runs at most one incremental contact resync per window, however
+    /// many requests came in.
+    fn pump_contact_sync(&mut self) {
+        if !self.connected || !self.contact_sync_wanted {
+            return;
+        }
+        let now = Instant::now();
+        if !self.contacts_refresh.begin(now) {
+            return;
+        }
+        self.contact_sync_wanted = false;
+        self.sync_counters.contact_syncs += 1;
+        let Some(client) = self.client.clone() else {
+            self.contacts_refresh.finish(now, false);
+            return;
+        };
+        let epoch = self.connection_epoch;
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            use whatsapp_rust::{AppStateResyncMode, WAPatchName};
+            let ok = client
+                .resync_app_state([WAPatchName::CriticalUnblockLow], AppStateResyncMode::Incremental)
+                .await
+                .is_ok_and(|report| report.synced.contains(&WAPatchName::CriticalUnblockLow));
+            let _ = tx.send(Input::ContactSyncDone { epoch, ok });
+        });
+    }
+
+    fn contact_sync_done(&mut self, epoch: u64, ok: bool) {
+        if epoch != self.connection_epoch {
+            return;
+        }
+        self.contacts_refresh.finish(Instant::now(), ok);
+    }
+
     /// Replays one app-state collection from a snapshot, once. The marker
     /// is set only when the SDK's report says the collection synced (or the
     /// server refused it for good); anything else tries on the next
     /// connection (SY S1).
     fn replay_collection(&mut self, key: &'static str, name: whatsapp_rust::WAPatchName, what: &'static str) {
+        self.replay_collection_strict(key, name, what, false);
+    }
+
+    /// `strict`: only a `synced` report sets the marker (a refusal or a
+    /// snapshot MAC mismatch tries again next connection).
+    fn replay_collection_strict(&mut self, key: &'static str, name: whatsapp_rust::WAPatchName, what: &'static str, strict: bool) {
         if self.store.meta(key).ok().flatten().is_some() || self.replays_attempted.contains(key) {
             return;
         }
@@ -4539,7 +4688,7 @@ impl Worker {
                 .resync_app_state([name], AppStateResyncMode::Snapshot)
                 .await
                 .map_err(|e| format!("{e:?}"));
-            let verdict = replay_verdict(name, &result);
+            let verdict = replay_verdict_for(name, &result, strict);
             match (&result, verdict) {
                 (Err(e), ReplayVerdict::Done) if e.contains("MAC mismatch") => {
                     log::info!("{what} replay: the server's copy was bad; the phone is asked for it");
@@ -6636,6 +6785,7 @@ impl Worker {
         self.business_refresh_running = false;
         self.pictures_in_flight = 0;
         self.replays_attempted.clear();
+        self.contacts_refresh.disconnect();
         let unresolved = self.store.unresolved_lid_chats().unwrap_or(-1);
         log::info!("scoped sync cycle: requests={}, state writes={}, UI updates={}, peak group payload bytes~{}, {}",
             self.refresh_requests, self.refresh_writes, self.refresh_updates, self.refresh_peak_group_bytes,
@@ -6726,6 +6876,7 @@ impl Worker {
                 self.me_lid = Some(pair.lid.to_non_ad_string());
                 let (lid, pn) = (pair.lid.clone(), pair.id.clone());
                 self.learn_pair(&lid, &pn)?;
+                self.paired_this_run = true;
                 self.emit(Event::Link(LinkState::Connecting));
             }
             E::PairError(_) if self.terminal_link.is_none() => {
@@ -6746,6 +6897,8 @@ impl Worker {
                 self.refresh_communities();
                 self.replay_labels();
                 self.replay_favorites();
+                self.recover_contacts();
+                self.pump_contact_sync();
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
                 self.announce_presence();
@@ -6920,6 +7073,7 @@ impl Worker {
                 }
                 if let Some(lid) = unresolved_lid { self.resolve_lid(&lid); }
             }
+            E::ContactSyncRequested(_) => self.contact_sync_requested(),
             E::ContactRemoved(c) => {
                 let jid = self.canonical(&c.jid);
                 if self.store.batch(|b| b.contact_names(&jid, Some(""), Some(""), c.action_timestamp.map_or(0, |at| at.as_millis())))? {
@@ -10611,6 +10765,7 @@ impl Worker {
         self.fetch_business_names();
         if self.connected {
             self.retry_unresolved_lids(false);
+            self.pump_contact_sync();
         }
         self.expire_older_requests();
         self.pump_prefetch();

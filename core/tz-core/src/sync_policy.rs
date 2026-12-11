@@ -18,3 +18,6 @@ pub const LID_UNRESOLVED_CAP: usize = 1000;
 
 /// Lookups a scheduled tick may start at once.
 pub const LID_LOOKUPS_PER_TICK: usize = 50;
+
+/// The phone's contact-resync requests are coalesced into one per window (SY S4).
+pub const CONTACT_SYNC_WINDOW: Duration = Duration::from_secs(30);
