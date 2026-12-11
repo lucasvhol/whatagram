@@ -79,7 +79,7 @@ namespace Whatagram {
 void OpenAppFooterLink(FooterLink) {}
 bool TelegramAnimationProfile() { return false; }
 void PaintInitialsUserpic(QPainter&, int, int, int, const QString&, const QString&) {}
-QString FallbackTitle(const QString &s) { return s; }
+QString FallbackTitle(const QString &s, const QString &) { return s; }
 int AppFooterHeight() { return 0; }
 FooterLink AppFooterHitTest(const QRect&, QPoint) { return FooterLink::None; }
 void PaintAppFooter(QPainter&, const QRect&, const QColor&, FooterLink, double) {}

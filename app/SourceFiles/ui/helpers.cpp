@@ -873,16 +873,6 @@ void PaintInitialsUserpic(
 	p.drawText(QRect(x, y, size, size), Qt::AlignCenter, Initials(title));
 }
 
-QString FallbackTitle(const QString &jid) {
-	if (jid == u"0@s.whatsapp.net"_q) {
-		return u"WhatsApp"_q; // The official account, not a phone number.
-	}
-	const auto user = jid.section('@', 0, 0);
-	return (jid.endsWith(u"@s.whatsapp.net"_q) && !user.isEmpty())
-		? ('+' + user)
-		: user;
-}
-
 QString DialogDate(int64_t ts) {
 	if (ts <= 0) {
 		return QString();

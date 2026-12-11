@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "ui/fallback_title.h"
 #include "ui/rp_widget.h"
 
 #include <QtCore/QString>
@@ -99,8 +100,6 @@ void PaintInitialsUserpic(
 	const QString &id,
 	const QString &title);
 
-// The text shown for a chat whose name is unknown: its phone number.
-[[nodiscard]] QString FallbackTitle(const QString &jid);
 
 // Chat list date: time today, weekday this week, date otherwise.
 [[nodiscard]] QString DialogDate(int64_t ts);

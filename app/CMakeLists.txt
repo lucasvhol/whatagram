@@ -24,6 +24,8 @@ PRIVATE
     perf/perf_probe.cpp
     perf/perf_probe.h
     bridge/bridge.h
+    ui/fallback_title.cpp
+    ui/fallback_title.h
     ui/helpers.cpp
     ui/box_chrome.cpp
     ui/box_chrome.h
@@ -487,6 +489,28 @@ if (WIN32)
     )
 endif()
 add_test(NAME FeedbackTests COMMAND WhatagramFeedbackTests)
+
+add_executable(WhatagramIdentityTests
+    SourceFiles/ui/fallback_title.cpp
+    SourceFiles/ui/fallback_title.h
+    Tests/identity_tests.cpp
+)
+init_target(WhatagramIdentityTests)
+set_target_properties(WhatagramIdentityTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramIdentityTests PRIVATE ${src_loc})
+target_link_libraries(WhatagramIdentityTests
+PRIVATE
+    Qt6::Core
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramIdentityTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramIdentityTests> $<TARGET_FILE_DIR:WhatagramIdentityTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME IdentityTests COMMAND WhatagramIdentityTests)
 
 add_executable(WhatagramAutoCapitalizeTests
     SourceFiles/history/auto_capitalize.cpp
