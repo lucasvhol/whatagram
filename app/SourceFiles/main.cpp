@@ -539,6 +539,21 @@ int main(int argc, char *argv[]) {
 			field->setFocus();
 			const auto edit = field->rawTextEdit();
 			const auto local = QPoint(10, edit->height() / 2);
+			if (qEnvironmentVariable("FMT_TEST_KEY") == u"2"_q) {
+				// No OS popups: build the menu, trigger Formatting > Bold.
+				auto event = QContextMenuEvent(QContextMenuEvent::Mouse, local, edit->mapToGlobal(local));
+				QCoreApplication::sendEvent(edit, &event);
+				for (const auto top : QApplication::topLevelWidgets()) {
+					for (const auto w : top->findChildren<QWidget*>()) {
+						const auto item = dynamic_cast<Ui::Menu::ItemBase*>(w);
+						if (item && item->action()->text().startsWith(u"Bold"_q)) {
+							item->action()->trigger();
+						}
+					}
+				}
+				qWarning("[fmt-test] direct text after: '%s'", field->getTextWithTags().text.toUtf8().constData());
+				return;
+			}
 			auto timer = QElapsedTimer();
 			timer.start();
 			{
@@ -623,6 +638,7 @@ int main(int argc, char *argv[]) {
 						click(bold, false);
 						QTimer::singleShot(500, field, [=] {
 							const auto result = field->getTextWithTags();
+							qWarning("[fmt-test] text after: '%s'", field->getTextWithTags().text.toUtf8().constData());
 							qWarning("[fmt-test] tags after: %d first=%s",
 								int(result.tags.size()),
 								result.tags.isEmpty() ? "" : result.tags.front().id.toUtf8().constData());

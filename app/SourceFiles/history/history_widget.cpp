@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QtWidgets/QTextEdit>
+#include <array>
+#include <optional>
 #include <QtCore/QRegularExpression>
 #include "ui/system_emoji.h"
 #include "ui/fade.h"
@@ -1092,6 +1095,70 @@ private:
 	EntitiesInText _spans;
 };
 
+// The Formatting menu writes WhatsApp's own markers around the selection
+// (*bold*, _italic_, ~strike~, `mono`, "> " quotes), like WhatsApp and
+// ZapFast: what the field shows is exactly what is sent. Per line, spaces
+// at the edges stay outside the markers; a second time removes them.
+void WrapSelection(QTextEdit *edit, const QString &marker) {
+	auto cursor = edit->textCursor();
+	if (!cursor.hasSelection()) {
+		return;
+	}
+	const auto from = cursor.selectionStart();
+	const auto till = cursor.selectionEnd();
+	const auto text = edit->document()->toPlainText().mid(from, till - from);
+	const auto quote = (marker == u"> "_q);
+	const auto plain = marker.isEmpty();
+	static const auto kMarkers = std::array{
+		u"```"_q, u"`"_q, u"*"_q, u"_"_q, u"~"_q,
+	};
+	const auto wrapped = [](const QString &core, const QString &m) {
+		return core.size() >= 2 * m.size() + 1
+			&& core.startsWith(m)
+			&& core.endsWith(m);
+	};
+	auto lines = text.split(QChar('\n'));
+	for (auto &line : lines) {
+		auto a = 0;
+		auto b = int(line.size());
+		while (a < b && line[a].isSpace()) ++a;
+		while (b > a && line[b - 1].isSpace()) --b;
+		if (a == b) {
+			continue;
+		}
+		auto core = line.mid(a, b - a);
+		if (quote) {
+			core = core.startsWith(u"> "_q) ? core.mid(2) : (u"> "_q + core);
+		} else if (plain) {
+			for (auto changed = true; changed;) {
+				changed = false;
+				if (core.startsWith(u"> "_q)) {
+					core = core.mid(2);
+					changed = true;
+				}
+				for (const auto &m : kMarkers) {
+					if (wrapped(core, m)) {
+						core = core.mid(m.size(), core.size() - 2 * m.size());
+						changed = true;
+					}
+				}
+			}
+		} else if (wrapped(core, marker)) {
+			core = core.mid(marker.size(), core.size() - 2 * marker.size());
+		} else {
+			core = marker + core + marker;
+		}
+		line = line.left(a) + core + line.mid(b);
+	}
+	const auto result = lines.join(QChar('\n'));
+	cursor.beginEditBlock();
+	cursor.insertText(result);
+	cursor.endEditBlock();
+	cursor.setPosition(from);
+	cursor.setPosition(from + int(result.size()), QTextCursor::KeepAnchor);
+	edit->setTextCursor(cursor);
+}
+
 } // namespace
 
 // tdesktop's EmojiButton: the smile icon is only the face; the circle
@@ -1454,6 +1521,35 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	// tdesktop's formatting (Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+Shift+M,
 	// Ctrl+Shift+., and the Formatting menu), limited to what WhatsApp
 	// shows; sent as WhatsApp's *bold*, _italic_, ~strike~ and code.
+	// The Formatting menu's items write WhatsApp markers (WrapSelection);
+	// lib_ui's own handlers applied hidden formatting that did not show.
+	_field->addContextMenuHook([=](Ui::InputField::ContextMenuRequest request) {
+		const auto edit = _field->rawTextEdit().get();
+		for (const auto action : request.menu->actions()) {
+			const auto submenu = action->menu();
+			if (!submenu) {
+				continue;
+			}
+			for (const auto item : submenu->actions()) {
+				const auto label = item->text().section(QChar('\t'), 0, 0);
+				const auto marker = (label == u"Bold"_q) ? std::optional(u"*"_q)
+					: (label == u"Italic"_q) ? std::optional(u"_"_q)
+					: (label == u"Strike-through"_q) ? std::optional(u"~"_q)
+					: (label == u"Monospace"_q) ? std::optional(u"`"_q)
+					: (label == u"Quote"_q) ? std::optional(u"> "_q)
+					: (label == u"Plain text"_q) ? std::optional(QString())
+					: std::nullopt;
+				if (!marker) {
+					continue;
+				}
+				QObject::disconnect(item, &QAction::triggered, nullptr, nullptr);
+				item->setEnabled(edit->textCursor().hasSelection());
+				QObject::connect(item, &QAction::triggered, edit, [=] {
+					WrapSelection(edit, *marker);
+				});
+			}
+		}
+	});
 	_field->setMarkdownReplacesEnabled(rpl::single(Ui::MarkdownEnabledState{
 		Ui::MarkdownEnabled{
 			.tagsSubset = {
