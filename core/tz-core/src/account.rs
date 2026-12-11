@@ -183,6 +183,10 @@ fn merge_verification(first: Option<bool>, second: Option<bool>) -> Option<bool>
 }
 
 #[cfg(test)]
+#[path = "bench.rs"]
+mod bench;
+
+#[cfg(test)]
 mod business_verification_tests {
     use super::*;
     use whatsapp_rust::NodeBuilder;

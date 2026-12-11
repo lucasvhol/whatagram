@@ -116,6 +116,17 @@ impl Inbox {
         Ok(Self { conn: Arc::new(Mutex::new(conn)), wake: Arc::new(wake) })
     }
 
+    /// Counts statements on the inbox connection (tests and benches only).
+    #[cfg(any(test, feature = "bench"))]
+    pub(crate) fn count_statements(&self) -> Arc<crate::store::counters::StoreStats> {
+        let conn = self.conn.lock().unwrap();
+        let stats = crate::store::counters::install(&conn);
+        // The trace context must outlive the connection, which lives as long
+        // as any Inbox clone; a bench-only leak of one small struct.
+        std::mem::forget(stats.clone());
+        stats
+    }
+
     fn transaction<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut conn = self.conn.lock().map_err(|_| anyhow::anyhow!("archive inbox writer stopped"))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -127,7 +138,7 @@ impl Inbox {
         Ok(result)
     }
 
-    fn save_messages(&self, batch: &[InboundMessage], now: i64) -> Result<()> {
+    pub(crate) fn save_messages(&self, batch: &[InboundMessage], now: i64) -> Result<()> {
         let rows = batch.iter().map(|m| {
             let key = HistorySyncKey::new(m.info.source.chat.to_string(), m.info.source.sender.to_string(), m.info.id.to_string());
             let payload = serde_json::to_vec(&MessageRecord::capture(m, now))?;
@@ -161,7 +172,7 @@ impl Inbox {
         })
     }
 
-    fn save_history(&self, key: &HistorySyncKey, compressed: &[u8], session_id: Option<&str>, now: i64) -> Result<()> {
+    pub(crate) fn save_history(&self, key: &HistorySyncKey, compressed: &[u8], session_id: Option<&str>, now: i64) -> Result<()> {
         ensure!(compressed.len() <= MAX_HISTORY_COMPRESSED, "history chunk exceeds the archive limit");
         let digest = Sha256::digest(compressed);
         {
