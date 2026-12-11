@@ -457,6 +457,9 @@ add_executable(WhatagramThemeTests
     Tests/theme_tests.cpp
 )
 init_target(WhatagramThemeTests)
+generate_styles(WhatagramThemeTests ${src_loc}
+    "whatagram.style"
+    "${submodules_loc}/lib_ui/ui/colors.palette")
 set_target_properties(WhatagramThemeTests PROPERTIES AUTOMOC ON)
 target_include_directories(WhatagramThemeTests PRIVATE ${src_loc})
 target_precompile_headers(WhatagramThemeTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)

@@ -8,6 +8,7 @@
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_palette.h"
 #include "styles/palette.h"
+#include "styles/style_whatagram.h"
 
 #include <QtCore/QFile>
 #include <set>
@@ -1654,10 +1655,6 @@ void PaintThemePreview(QPainter &p, QRect r, Kind kind) {
 
 namespace {
 
-constexpr auto kTileGap = 8;
-constexpr auto kFamilyHeaderH = 22;
-constexpr auto kFamilyGap = 12;
-
 const std::array<ThemeFamilyCards::Item, 6> &ThemeItems() {
 	static const auto items = std::array<ThemeFamilyCards::Item, 6>{
 		ThemeFamilyCards::Item{ Kind::WhatsAppLight, u"Forest"_q, u"Day"_q },
@@ -1676,27 +1673,31 @@ ThemeFamilyCards::ThemeFamilyCards(QWidget *parent)
 : RpWidget(parent) {
 	setMouseTracking(true);
 	setFocusPolicy(Qt::StrongFocus);
-	resize(420, computeHeight(420));
+	resize(style::ConvertScale(420), computeHeight(style::ConvertScale(420)));
 	style::PaletteChanged() | rpl::on_next([=] { update(); }, lifetime());
 }
 
 int ThemeFamilyCards::computeHeight(int totalW) const {
-	const auto tileW = std::max((totalW - 2 * kTileGap) / 3, 72);
+	const auto tileGap = st::introPrefsThemeTileGap;
+	const auto tileW = std::max((totalW - 2 * tileGap) / 3, style::ConvertScale(72));
 	const auto previewH = int(std::round(tileW * 0.62));
-	const auto rowH = previewH + 6 + st::normalFont->height + 6;
-	return 2 * (kFamilyHeaderH + rowH) + kFamilyGap;
+	const auto rowH = previewH + style::ConvertScale(6) + st::normalFont->height + style::ConvertScale(6);
+	return 2 * (st::introPrefsThemeFamilyHeaderHeight + rowH) + st::introPrefsThemeFamilyGap;
 }
 
 std::array<QRect, 6> ThemeFamilyCards::tileRects() const {
-	const auto tileW = std::max((width() - 2 * kTileGap) / 3, 72);
+	const auto tileGap = st::introPrefsThemeTileGap;
+	const auto headerH = st::introPrefsThemeFamilyHeaderHeight;
+	const auto familyGap = st::introPrefsThemeFamilyGap;
+	const auto tileW = std::max((width() - 2 * tileGap) / 3, style::ConvertScale(72));
 	const auto previewH = int(std::round(tileW * 0.62));
-	const auto rowH = previewH + 6 + st::normalFont->height + 6;
+	const auto rowH = previewH + style::ConvertScale(6) + st::normalFont->height + style::ConvertScale(6);
 	std::array<QRect, 6> rects;
 	for (int i = 0; i < 6; ++i) {
 		const auto family = i / 3;
 		const auto col = i % 3;
-		const auto y = family * (kFamilyHeaderH + rowH + kFamilyGap) + kFamilyHeaderH;
-		rects[i] = QRect(col * (tileW + kTileGap), y, tileW, rowH);
+		const auto y = family * (headerH + rowH + familyGap) + headerH;
+		rects[i] = QRect(col * (tileW + tileGap), y, tileW, rowH);
 	}
 	return rects;
 }
@@ -1738,10 +1739,11 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 	const auto current = Current();
 
 	for (int f = 0; f < 2; ++f) {
-		const auto headerY = (f == 0) ? 0 : (rects[3].y() - kFamilyHeaderH);
+		const auto headerH = st::introPrefsThemeFamilyHeaderHeight;
+		const auto headerY = (f == 0) ? 0 : (rects[3].y() - headerH);
 		p.setFont(st::normalFont);
 		p.setPen(st::windowSubTextFg);
-		p.drawText(QRect(0, headerY, width(), kFamilyHeaderH), Qt::AlignLeft | Qt::AlignVCenter, items[f * 3].family);
+		p.drawText(QRect(0, headerY, width(), headerH), Qt::AlignLeft | Qt::AlignVCenter, items[f * 3].family);
 	}
 
 	for (int i = 0; i < 6; ++i) {

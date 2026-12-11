@@ -38,15 +38,7 @@ namespace {
 
 constexpr auto kOnboardingCompletedKey = "onboarding/completed";
 constexpr auto kOnboardingStepKey = "onboarding/step";
-constexpr auto kPrefsMaxWidth = 500;
-constexpr auto kPrefsWideMaxWidth = 820;
-constexpr auto kPrefsWideBreakpoint = 860;
-constexpr auto kPrefsHeaderHeight = 88;
-constexpr auto kFooterBarHeight = 66;
 constexpr auto kQrExpirySecs = 60;
-constexpr auto kSectionSkip = 42; // between sections of a step
-constexpr auto kHeaderSkip = 24; // a section's header above it
-constexpr auto kRowSkip = 10; // between checkboxes
 constexpr auto kSlideDuration = crl::time(240);
 // "Step N of 4" counts the steps between Sync and Complete.
 constexpr auto kPersonalizationSteps = 4;
@@ -87,46 +79,72 @@ public:
 			}
 			update();
 		}, lifetime());
-		resize(220, naturalHeight());
+		resize(st::introPrefsMenuPreviewWidth, naturalHeight());
 	}
 
 	[[nodiscard]] static int naturalHeight() {
-		return kCover + (int(kMenuItems.size()) + 3) * kRow + 12;
+		return st::introPrefsMenuPreviewCover
+			+ (int(kMenuItems.size()) + 3) * st::introPrefsMenuPreviewRow
+			+ style::ConvertScale(12);
 	}
 
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
 		auto hq = PainterHighQualityEnabler(p);
+		const auto radius = style::ConvertScale(12);
 		const auto card = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
 		auto clip = QPainterPath();
-		clip.addRoundedRect(card, 12, 12);
+		clip.addRoundedRect(card, radius, radius);
 		p.setClipPath(clip);
 		p.fillRect(rect(), st::windowBg);
 		// The cover: a photo and two lines (name, number).
-		p.fillRect(QRect(0, 0, width(), kCover), st::windowBgOver);
+		const auto coverH = st::introPrefsMenuPreviewCover;
+		const auto rowH = st::introPrefsMenuPreviewRow;
+		p.fillRect(QRect(0, 0, width(), coverH), st::windowBgOver);
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::windowBgActive);
-		p.drawEllipse(QRectF(16, 14, 36, 36));
+		p.drawEllipse(QRectF(
+			style::ConvertScale(16),
+			style::ConvertScale(14),
+			style::ConvertScale(36),
+			style::ConvertScale(36)));
 		p.setBrush(st::windowSubTextFg);
 		p.setOpacity(0.35);
-		p.drawRoundedRect(QRectF(16, 58, 96, 7), 3.5, 3.5);
-		p.drawRoundedRect(QRectF(16, 70, 64, 6), 3, 3);
+		p.drawRoundedRect(
+			QRectF(
+				style::ConvertScale(16),
+				style::ConvertScale(58),
+				style::ConvertScale(96),
+				style::ConvertScale(7)),
+			3.5,
+			3.5);
+		p.drawRoundedRect(
+			QRectF(
+				style::ConvertScale(16),
+				style::ConvertScale(70),
+				style::ConvertScale(64),
+				style::ConvertScale(6)),
+			3,
+			3);
 		p.setOpacity(1.);
-		auto y = double(kCover + 6);
+		auto y = double(coverH + style::ConvertScale(6));
 		const auto row = [&](const style::icon &icon, const QString &text, double shown) {
 			if (shown <= 0.) {
 				return;
 			}
-			const auto h = kRow * shown;
+			const auto h = rowH * shown;
 			p.save();
 			p.setClipRect(QRectF(0, y, width(), h), Qt::IntersectClip);
 			p.setOpacity(shown);
-			const auto top = int(y + (h - kRow) / 2.);
-			icon.paint(p, 12, top + (kRow - icon.height()) / 2, width());
+			const auto top = int(y + (h - rowH) / 2.);
+			icon.paint(p, style::ConvertScale(12), top + (rowH - icon.height()) / 2, width());
 			p.setFont(st::normalFont);
 			p.setPen(st::windowFg);
-			p.drawText(QRect(52, top, width() - 60, kRow), Qt::AlignVCenter | Qt::AlignLeft, text);
+			p.drawText(
+				QRect(style::ConvertScale(52), top, width() - style::ConvertScale(60), rowH),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				text);
 			p.restore();
 			y += h;
 		};
@@ -140,12 +158,10 @@ protected:
 		p.setClipping(false);
 		p.setBrush(Qt::NoBrush);
 		p.setPen(QPen(st::shadowFg->c, 1.));
-		p.drawRoundedRect(card, 12, 12);
+		p.drawRoundedRect(card, radius, radius);
 	}
 
 private:
-	static constexpr auto kCover = 88;
-	static constexpr auto kRow = 30;
 
 	[[nodiscard]] static const style::icon &IconFor(const QString &id) {
 		if (id == u"new_channel"_q) return st::menuIconChannel;
@@ -251,7 +267,7 @@ public:
 protected:
 	int resizeGetHeight(int newWidth) override {
 		Q_UNUSED(newWidth);
-		return 102;
+		return st::introPrefsPatternHeight;
 	}
 
 	void paintEvent(QPaintEvent *e) override {
@@ -260,15 +276,19 @@ protected:
 		auto hq = PainterHighQualityEnabler(p);
 		const auto current = Window::Background::CurrentPattern();
 		const auto bgMode = Window::Background::CurrentMode();
+		const auto pad = style::ConvertScale(4);
+		const auto bottomPad = style::ConvertScale(26);
+		const auto radius = style::ConvertScale(8);
+		const auto labelH = style::ConvertScale(20);
 		p.setFont(st::normalFont);
 		for (int i = 0; i != 4; ++i) {
 			const auto r = cardRect(i);
 			const auto mode = modeAt(i);
 			const auto selected = (current == mode);
 			const auto over = (_over == i);
-			const auto preview = r.adjusted(4, 4, -4, -26);
+			const auto preview = r.adjusted(pad, pad, -pad, -bottomPad);
 			auto clip = QPainterPath();
-			clip.addRoundedRect(preview, 8, 8);
+			clip.addRoundedRect(preview, radius, radius);
 			p.save();
 			p.setClipPath(clip);
 			Window::Background::PaintPatternPreview(p, preview, bgMode, mode);
@@ -278,11 +298,11 @@ protected:
 				selected ? st::windowBgActive : (over ? st::windowActiveTextFg : st::menuSeparatorFg),
 				selected ? 2. : 1.));
 			p.setBrush(Qt::NoBrush);
-			p.drawRoundedRect(preview, 8, 8);
+			p.drawRoundedRect(preview, radius, radius);
 
 			p.setPen(selected ? st::windowActiveTextFg : st::windowFg);
 			p.drawText(
-				QRect(r.x(), preview.bottom() + 4, r.width(), 20),
+				QRect(r.x(), preview.bottom() + pad, r.width(), labelH),
 				Qt::AlignCenter,
 				labelAt(i));
 		}
@@ -338,9 +358,9 @@ private:
 	}
 
 	[[nodiscard]] QRect cardRect(int index) const {
-		constexpr auto kGap = 10;
-		const auto w = std::max((width() - 3 * kGap) / 4, 48);
-		return QRect(index * (w + kGap), 0, w, height());
+		const auto gap = st::introPrefsPatternGap;
+		const auto w = std::max((width() - 3 * gap) / 4, style::ConvertScale(48));
+		return QRect(index * (w + gap), 0, w, height());
 	}
 
 	[[nodiscard]] int indexAt(QPoint pos) const {
@@ -620,28 +640,28 @@ void Widget::buildPreferencesScroll() {
 		};
 		if (_stage == Stage::MakeItYours) {
 			if (_themeCards && _themeCards->isVisible()) {
-				drawHeader(_themeCards->x(), _themeCards->y() - 24, u"Theme"_q);
+				drawHeader(_themeCards->x(), _themeCards->y() - st::introPrefsHeaderSkip, u"Theme"_q);
 			}
 			if (_patternCards && _patternCards->isVisible()) {
-				drawHeader(_patternCards->x(), _patternCards->y() - kHeaderSkip, u"Wallpaper pattern"_q);
+				drawHeader(_patternCards->x(), _patternCards->y() - st::introPrefsHeaderSkip, u"Wallpaper pattern"_q);
 			}
 			if (_seasonal && _seasonal->isVisible()) {
-				drawHeader(_seasonal->x(), _seasonal->y() - kHeaderSkip, u"Holidays"_q);
+				drawHeader(_seasonal->x(), _seasonal->y() - st::introPrefsHeaderSkip, u"Holidays"_q);
 			}
 		} else if (_stage == Stage::ChatYourWay) {
 			if (_layoutCards && _layoutCards->isVisible()) {
-				drawHeader(_layoutCards->x(), _layoutCards->y() - 24, u"Message layout"_q);
+				drawHeader(_layoutCards->x(), _layoutCards->y() - st::introPrefsHeaderSkip, u"Message layout"_q);
 			}
 			if (_sendWithEnter && _sendWithEnter->isVisible()) {
-				drawHeader(_sendWithEnter->x(), _sendWithEnter->y() - kHeaderSkip, u"Sending"_q);
+				drawHeader(_sendWithEnter->x(), _sendWithEnter->y() - st::introPrefsHeaderSkip, u"Sending"_q);
 			}
 		} else if (_stage == Stage::Layout) {
 			if (!_menuItems.empty() && _menuItems.front().second) {
 				const auto first = _menuItems.front().second;
-				drawHeader(first->x(), first->y() - kHeaderSkip, u"Side menu"_q);
+				drawHeader(first->x(), first->y() - st::introPrefsHeaderSkip, u"Side menu"_q);
 			}
 			if (_categoryBar && _categoryBar->isVisible()) {
-				drawHeader(_categoryBar->x(), _categoryBar->y() - kHeaderSkip, u"Chat categories"_q);
+				drawHeader(_categoryBar->x(), _categoryBar->y() - st::introPrefsHeaderSkip, u"Chat categories"_q);
 			}
 			if (_categoryEditor && _categoryEditor->isVisible()) {
 				p.setFont(st::normalFont);
@@ -696,7 +716,7 @@ QRect Widget::slideArea(Stage from, Stage to) const {
 	};
 	// Between the steps their footer (Back, Skip, Continue) stays put.
 	return (personal(from) && personal(to))
-		? QRect(0, 0, width(), height() - kFooterBarHeight)
+		? QRect(0, 0, width(), height() - st::introPrefsFooterHeight)
 		: rect();
 }
 
@@ -832,7 +852,7 @@ void Widget::updateControlsVisibility() {
 }
 
 void Widget::layoutControls() {
-	const auto columnWidth = std::min(kPrefsMaxWidth, std::max(width() - 48, 280));
+	const auto columnWidth = std::min(st::introPrefsMaxWidth, std::max(width() - style::ConvertScale(48), style::ConvertScale(280)));
 
 	if (_stage == Stage::Welcome) {
 		const auto centerY = std::max(height() / 2 - 120, 48);
@@ -840,7 +860,7 @@ void Widget::layoutControls() {
 		_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, centerY + 190);
 	} else if (_stage == Stage::Auth) {
 		_backButton->resizeToWidth(92);
-		_backButton->moveToLeft(24, height() - kFooterBarHeight + 16);
+		_backButton->moveToLeft(24, height() - st::introPrefsFooterHeight + 16);
 		if (_phoneEntryMode && _pairCode.isEmpty()) {
 			const auto rowW = std::min(320, width() - 48);
 			const auto rowLeft = (width() - rowW) / 2;
@@ -851,7 +871,7 @@ void Widget::layoutControls() {
 			_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, top + 52);
 		} else {
 			_primaryButton->resizeToWidth(std::min(220, columnWidth));
-			_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, height() - kFooterBarHeight - 54);
+			_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, height() - st::introPrefsFooterHeight - 54);
 		}
 	} else if (_stage == Stage::Sync) {
 		const auto centerY = std::max(height() / 2 - 114, 44);
@@ -862,50 +882,50 @@ void Widget::layoutControls() {
 			: (_primaryButton->y() + _primaryButton->height() + 14);
 		_skipLink->moveToLeft((width() - _skipLink->width()) / 2, skipTop);
 	} else if (isPersonalizationStage()) {
-		const auto scrollTop = kPrefsHeaderHeight;
-		const auto scrollH = std::max(height() - scrollTop - kFooterBarHeight, 120);
+		const auto scrollTop = st::introPrefsHeaderHeight;
+		const auto scrollH = std::max(height() - scrollTop - st::introPrefsFooterHeight, style::ConvertScale(120));
 		_prefsScroll->setGeometry(0, scrollTop, width(), scrollH);
 
-		const auto innerW = std::max(width() - 12, 320);
+		const auto innerW = std::max(width() - style::ConvertScale(12), style::ConvertScale(320));
 		const auto containerW = std::min(
-			(innerW >= kPrefsWideBreakpoint) ? kPrefsWideMaxWidth : kPrefsMaxWidth,
-			std::max(innerW - 48, 280));
+			(innerW >= st::introPrefsWideBreakpoint) ? st::introPrefsWideMaxWidth : st::introPrefsMaxWidth,
+			std::max(innerW - style::ConvertScale(48), style::ConvertScale(280)));
 		const auto cLeft = (innerW - containerW) / 2;
-		auto y = (scrollH < 480) ? 28 : 36;
+		auto y = (scrollH < style::ConvertScale(480)) ? style::ConvertScale(28) : style::ConvertScale(36);
 
 		if (_stage == Stage::MakeItYours) {
 			if (_themeCards) {
 				_themeCards->resizeToWidth(containerW);
 				_themeCards->moveToLeft(cLeft, y);
-				y += _themeCards->height() + 42;
+				y += _themeCards->height() + st::introPrefsSectionSkip;
 			}
 			if (_patternCards) {
 				_patternCards->resizeToWidth(containerW);
 				_patternCards->moveToLeft(cLeft, y);
-				y += _patternCards->height() + kSectionSkip;
+				y += _patternCards->height() + st::introPrefsSectionSkip;
 			}
 			if (_seasonal) {
 				_seasonal->resizeToWidth(containerW);
 				_seasonal->moveToLeft(cLeft, y);
-				y += _seasonal->height() + 24;
+				y += _seasonal->height() + st::introPrefsHeaderSkip;
 			}
 		} else if (_stage == Stage::ChatYourWay) {
 			if (_layoutCards) {
 				_layoutCards->resizeToWidth(containerW);
 				_layoutCards->moveToLeft(cLeft, y);
-				y += _layoutCards->height() + kSectionSkip;
+				y += _layoutCards->height() + st::introPrefsSectionSkip;
 			}
 			if (_sendWithEnter) {
 				_sendWithEnter->resizeToWidth(containerW);
 				_sendWithEnter->moveToLeft(cLeft, y);
-				y += _sendWithEnter->height() + 24;
+				y += _sendWithEnter->height() + st::introPrefsHeaderSkip;
 			}
 		} else if (_stage == Stage::Layout) {
 			// The side menu's entries, with a preview of the menu beside
 			// them when there's room (then one column), else two columns.
-			const auto preview = _menuPreview && (containerW >= 600);
+			const auto preview = _menuPreview && (containerW >= style::ConvertScale(600));
 			const auto listW = preview
-				? (containerW - _menuPreview->width() - 32)
+				? (containerW - _menuPreview->width() - style::ConvertScale(32))
 				: containerW;
 			if (_menuPreview) {
 				_menuPreview->setVisible(preview && _stage == Stage::Layout);
@@ -913,8 +933,9 @@ void Widget::layoutControls() {
 					_menuPreview->moveToLeft(cLeft + containerW - _menuPreview->width(), y);
 				}
 			}
-			const auto columns = (!preview && listW >= 440) ? 2 : 1;
-			const auto columnW = (listW - (columns - 1) * 24) / columns;
+			const auto columns = (!preview && listW >= style::ConvertScale(440)) ? 2 : 1;
+			const auto colGap = st::introPrefsHeaderSkip;
+			const auto columnW = (listW - (columns - 1) * colGap) / columns;
 			auto rowTop = y;
 			auto index = 0;
 			for (const auto &[key, box] : _menuItems) {
@@ -923,64 +944,68 @@ void Widget::layoutControls() {
 				}
 				const auto column = index % columns;
 				box->resizeToWidth(columnW);
-				box->moveToLeft(cLeft + column * (columnW + 24), rowTop);
+				box->moveToLeft(cLeft + column * (columnW + colGap), rowTop);
 				if (column == columns - 1 || index + 1 == int(_menuItems.size())) {
-					rowTop += box->height() + kRowSkip;
+					rowTop += box->height() + st::introPrefsRowSkip;
 				}
 				++index;
 			}
-			y = rowTop - kRowSkip;
+			y = rowTop - st::introPrefsRowSkip;
 			if (preview) {
 				y = std::max(y, _menuPreview->y() + _menuPreview->height());
 			}
-			y += kSectionSkip;
+			y += st::introPrefsSectionSkip;
 			if (_categoryBar) {
 				_categoryBar->resizeToWidth(containerW);
 				_categoryBar->moveToLeft(cLeft, y);
-				y += _categoryBar->height() + kRowSkip;
+				y += _categoryBar->height() + st::introPrefsRowSkip;
 			}
 			if (_categoryEditor && Window::CategoryBarShown()) {
-				y += st::normalFont->height + 4; // its hint, painted above it
+				y += st::normalFont->height + style::ConvertScale(4); // its hint, painted above it
 				_categoryEditor->resizeToWidth(containerW);
 				_categoryEditor->moveToLeft(cLeft, y);
 				y += _categoryEditor->height();
 			}
-			y += 24;
+			y += st::introPrefsHeaderSkip;
 		} else if (_stage == Stage::StayConnected) {
 			if (_soundSelector) {
 				_soundSelector->resizeToWidth(containerW);
 				_soundSelector->moveToLeft(cLeft, y);
-				y += _soundSelector->height() + 36;
+				y += _soundSelector->height() + style::ConvertScale(36);
 			}
 			if (_desktopNotify) {
 				_desktopNotify->resizeToWidth(containerW);
 				_desktopNotify->moveToLeft(cLeft, y);
-				y += _desktopNotify->height() + 10;
+				y += _desktopNotify->height() + st::introPrefsRowSkip;
 			}
 			if (_soundNotify) {
 				_soundNotify->resizeToWidth(containerW);
 				_soundNotify->moveToLeft(cLeft, y);
-				y += _soundNotify->height() + 24;
+				y += _soundNotify->height() + st::introPrefsHeaderSkip;
 			}
 		}
 		_prefsInner->resize(innerW, std::max(y, scrollH));
 
 		// Footer: Back on the left; Skip and Continue on the right, all
 		// centered in the bar on one line.
-		const auto footerTop = height() - kFooterBarHeight;
-		_backButton->resizeToWidth(92);
-		_backButton->moveToLeft(24, footerTop + (kFooterBarHeight - _backButton->height()) / 2);
-		_primaryButton->resizeToWidth(148);
-		_primaryButton->moveToRight(24, footerTop + (kFooterBarHeight - _primaryButton->height()) / 2);
+		const auto footerTop = height() - st::introPrefsFooterHeight;
+		_backButton->resizeToWidth(style::ConvertScale(92));
+		_backButton->moveToLeft(
+			st::introPrefsHeaderSkip,
+			footerTop + (st::introPrefsFooterHeight - _backButton->height()) / 2);
+		_primaryButton->resizeToWidth(style::ConvertScale(148));
+		_primaryButton->moveToRight(
+			st::introPrefsHeaderSkip,
+			footerTop + (st::introPrefsFooterHeight - _primaryButton->height()) / 2);
 		_skipLink->moveToLeft(
-			_primaryButton->x() - _skipLink->width() - 20,
-			footerTop + (kFooterBarHeight - _skipLink->height()) / 2);
+			_primaryButton->x() - _skipLink->width() - style::ConvertScale(20),
+			footerTop + (st::introPrefsFooterHeight - _skipLink->height()) / 2);
 	} else if (_stage == Stage::Complete) {
 		const auto centerY = std::max(height() / 2 - 110, 48);
 		_primaryButton->resizeToWidth(std::min(220, columnWidth));
 		_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, centerY + 196);
 		_backButton->resizeToWidth(92);
-		_backButton->moveToLeft(24, height() - kFooterBarHeight + 16);
+		_backButton->moveToLeft(24, height() - st::introPrefsFooterHeight + 16);
 	}
 }
 
@@ -1265,7 +1290,7 @@ void Widget::paintAuthTarget(
 }
 
 void Widget::paintWelcome(QPainter &p) {
-	const auto columnWidth = std::min(kPrefsMaxWidth, width() - 48);
+	const auto columnWidth = std::min(st::introPrefsMaxWidth, width() - 48);
 	const auto left = (width() - columnWidth) / 2;
 	const auto centerY = std::max(height() / 2 - 120, 48);
 
@@ -1412,7 +1437,7 @@ void Widget::paintAuth(QPainter &p) {
 }
 
 void Widget::paintSync(QPainter &p) {
-	const auto columnWidth = std::min(kPrefsMaxWidth, std::max(width() - 48, 280));
+	const auto columnWidth = std::min(st::introPrefsMaxWidth, std::max(width() - 48, 280));
 	const auto left = (width() - columnWidth) / 2;
 	const auto centerY = std::max(height() / 2 - 114, 44);
 	auto hq = PainterHighQualityEnabler(p);
@@ -1489,7 +1514,7 @@ void Widget::paintSync(QPainter &p) {
 }
 
 void Widget::paintPersonalizationChrome(QPainter &p) {
-	const auto columnWidth = std::min(kPrefsMaxWidth, std::max(width() - 48, 280));
+	const auto columnWidth = std::min(st::introPrefsMaxWidth, std::max(width() - style::ConvertScale(48), style::ConvertScale(280)));
 	const auto left = (width() - columnWidth) / 2;
 
 	const auto stepIndex = int(_stage) - int(Stage::MakeItYours) + 1;
@@ -1523,12 +1548,12 @@ void Widget::paintPersonalizationChrome(QPainter &p) {
 		Qt::AlignCenter,
 		subtitle);
 
-	p.fillRect(0, kPrefsHeaderHeight - 1, width(), st::lineWidth, st::shadowFg);
-	p.fillRect(0, height() - kFooterBarHeight, width(), st::lineWidth, st::shadowFg);
+	p.fillRect(0, st::introPrefsHeaderHeight - 1, width(), st::lineWidth, st::shadowFg);
+	p.fillRect(0, height() - st::introPrefsFooterHeight, width(), st::lineWidth, st::shadowFg);
 }
 
 void Widget::paintComplete(QPainter &p) {
-	const auto columnWidth = std::min(kPrefsMaxWidth, width() - 48);
+	const auto columnWidth = std::min(st::introPrefsMaxWidth, width() - 48);
 	const auto left = (width() - columnWidth) / 2;
 	const auto centerY = std::max(height() / 2 - 110, 48);
 

@@ -1095,3 +1095,19 @@ introSpinner: InfiniteRadialAnimation(defaultInfiniteRadialAnimation) {
 	thickness: 3px;
 	size: size(36px, 36px);
 }
+introPrefsMaxWidth: 500px;
+introPrefsWideMaxWidth: 820px;
+introPrefsWideBreakpoint: 860px;
+introPrefsHeaderHeight: 88px;
+introPrefsFooterHeight: 66px;
+introPrefsSectionSkip: 42px;
+introPrefsHeaderSkip: 24px;
+introPrefsRowSkip: 10px;
+introPrefsMenuPreviewWidth: 220px;
+introPrefsMenuPreviewCover: 88px;
+introPrefsMenuPreviewRow: 30px;
+introPrefsPatternHeight: 102px;
+introPrefsPatternGap: 10px;
+introPrefsThemeTileGap: 8px;
+introPrefsThemeFamilyHeaderHeight: 22px;
+introPrefsThemeFamilyGap: 12px;
