@@ -13,7 +13,9 @@
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
 
+#include <QtCore/QMargins>
 #include <QtCore/QPointer>
+#include <QtCore/QSize>
 #include <QtGui/QPixmap>
 
 #include <functional>
@@ -44,6 +46,8 @@ struct SettingsCallbacks {
 };
 
 // tdesktop's on/off switch, drawn in `track` (`on` 0..1, animated).
+[[nodiscard]] QMargins ToggleOverhang();
+[[nodiscard]] QSize ToggleOuterSize();
 void PaintToggle(QPainter &p, QRectF track, double on);
 
 class SettingsPage;

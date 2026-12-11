@@ -184,7 +184,7 @@ void CategoryEditor::paintEvent(QPaintEvent *e) {
 		}
 		PaintHandle(p, handleRect(i).translated(0, top - i * h), lifted ? 1. : 0.6);
 		const auto left = _padding.left() + kHandleWidth;
-		const auto switchLeft = width() - _padding.right() - st::settingsToggleWidth;
+		const auto switchLeft = width() - _padding.right() - st::settingsToggleWidth - Window::ToggleOverhang().right();
 		p.setOpacity(row.info.available ? 1. : 0.5);
 		p.setFont(st::settingsRowFont);
 		p.setPen(st::windowBoldFg);
@@ -202,9 +202,10 @@ void CategoryEditor::paintEvent(QPaintEvent *e) {
 		const auto on = (i_ != end(_toggles))
 			? i_->second.value(row.info.shown ? 1. : 0.)
 			: (row.info.shown ? 1. : 0.);
+		const auto trackH = double(st::settingsToggleHeight);
 		Window::PaintToggle(
 			p,
-			QRectF(switchLeft, top + (h - 14) / 2., st::settingsToggleWidth, 14),
+			QRectF(switchLeft, top + (h - trackH) / 2., st::settingsToggleWidth, trackH),
 			on);
 		p.setOpacity(1.);
 	};

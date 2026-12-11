@@ -30,6 +30,30 @@
 
 namespace Window {
 
+namespace {
+
+[[nodiscard]] double ToggleStrokeWidth() {
+	return style::ConvertScale(150) / 100.;
+}
+
+} // namespace
+
+QMargins ToggleOverhang() {
+	const auto stroke = ToggleStrokeWidth();
+	const auto pad = double(st::settingsToggleKnobPad);
+	const auto knob = double(st::settingsToggleKnobSize);
+	const auto horiz = int(std::ceil(pad + stroke / 2.));
+	const auto vert = int(std::ceil(std::max(0., (knob + stroke - st::settingsToggleHeight) / 2.)));
+	return QMargins(horiz, vert, horiz, vert);
+}
+
+QSize ToggleOuterSize() {
+	const auto overhang = ToggleOverhang();
+	return QSize(
+		st::settingsToggleWidth + overhang.left() + overhang.right(),
+		st::settingsToggleHeight + overhang.top() + overhang.bottom());
+}
+
 void PaintToggle(QPainter &p, QRectF track, double on) {
 	auto hq = PainterHighQualityEnabler(p);
 	auto color = anim::color(st::windowSubTextFg, st::windowActiveTextFg, on);
@@ -37,11 +61,11 @@ void PaintToggle(QPainter &p, QRectF track, double on) {
 	p.setPen(Qt::NoPen);
 	p.setBrush(color);
 	p.drawRoundedRect(track, track.height() / 2., track.height() / 2.);
-	const auto knob = double(style::ConvertScale(20));
-	const auto pad = double(style::ConvertScale(2));
+	const auto knob = double(st::settingsToggleKnobSize);
+	const auto pad = double(st::settingsToggleKnobPad);
 	const auto x = track.x() - pad + (track.width() - knob + 2. * pad) * on;
 	p.setBrush(anim::color(st::windowBg, st::windowActiveTextFg, on));
-	p.setPen(QPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, on), 1.5));
+	p.setPen(QPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, on), ToggleStrokeWidth()));
 	p.drawEllipse(QRectF(x, track.center().y() - knob / 2., knob, knob));
 }
 
@@ -672,13 +696,13 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 			p.setOpacity(entry.enabled ? 1. : 0.5);
 			p.setFont(st::settingsRowFont);
 			p.setPen(st::windowBoldFg);
-			const auto switchLeft = width() - padding.right() - st::settingsToggleWidth;
+			const auto switchLeft = width() - padding.right() - st::settingsToggleWidth - ToggleOverhang().right();
 			const auto textWidth = std::max(switchLeft - 12 - left, 0);
 			p.drawText(
 				QRect(left, entry.top, textWidth, entry.height),
 				Qt::AlignVCenter | Qt::AlignLeft,
 				st::settingsRowFont->elided(entry.text, textWidth));
-			const auto trackH = double(style::ConvertScale(14));
+			const auto trackH = double(st::settingsToggleHeight);
 			PaintToggle(p, QRectF(switchLeft, entry.top + (entry.height - trackH) / 2., st::settingsToggleWidth, trackH), on);
 			p.setOpacity(1.);
 		} break;
@@ -802,7 +826,7 @@ QString SettingsPage::tooltipAt(int index) const {
 		}
 	} else if (entry.type == Type::Toggle) {
 		const auto left = padding.left() + (entry.icon ? st::settingsRowTextLeft : 0);
-		const auto switchLeft = width() - padding.right() - st::settingsToggleWidth;
+		const auto switchLeft = width() - padding.right() - st::settingsToggleWidth - ToggleOverhang().right();
 		const auto textWidth = std::max(switchLeft - 12 - left, 0);
 		if (st::settingsRowFont->width(entry.text) > textWidth) {
 			return entry.text;

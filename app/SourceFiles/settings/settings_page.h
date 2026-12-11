@@ -8,9 +8,11 @@
 #include "ui/rp_widget.h"
 #include "ui/style/style_core_icon.h"
 
+#include <QtCore/QMargins>
 #include <QtCore/QPointer>
 #include <QtCore/QRect>
 #include <QtCore/QRectF>
+#include <QtCore/QSize>
 #include <QtCore/QString>
 
 #include <memory>
@@ -26,6 +28,8 @@ class RippleAnimation;
 
 namespace Window {
 
+[[nodiscard]] QMargins ToggleOverhang();
+[[nodiscard]] QSize ToggleOuterSize();
 void PaintToggle(QPainter &p, QRectF track, double on);
 
 namespace SettingsInternal {
