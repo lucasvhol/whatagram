@@ -2199,6 +2199,36 @@ mod text_preview_tests {
         assert_eq!(ext.preview_type, Some(wa::message::extended_text_message::PreviewType::IMAGE.into()));
     }
 
+    /// Offline, the watchdog tick runs no SQLite statement: 60 ticks (five
+    /// minutes of 5 s ticks) while disconnected leave the archive untouched.
+    /// Before ZF4 each tick read the durable inbox three times.
+    #[test]
+    fn offline_ticks_run_no_store_queries() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let dir = tempfile::tempdir()?;
+        let dirs = AccountDirs { root: dir.path().into() };
+        let key = StoreKey::from_bytes([7; 32]);
+        let store = Store::open(&dirs.archive_db(), &key)?;
+        let media = Arc::new(MediaCache::new(dirs.media_dir(), &key));
+        let config = AccountConfig { id: 1, dirs, device_name: "test".into(), offline: true };
+        struct Quiet;
+        impl EventSink for Quiet {
+            fn emit(&self, _: u32, _: Event) {}
+        }
+        let mut worker = Worker::new(config, store, runtime.handle().clone(), Arc::new(Quiet), mpsc::channel().0, media);
+        assert!(!worker.connected);
+        let before = worker.store.counters();
+
+        for _ in 0..60 {
+            worker.scheduled_tick();
+        }
+
+        let spent = worker.store.counters() - before;
+        assert_eq!(spent.statements, 0, "offline ticks ran {spent:?}");
+        assert_eq!(spent.commits, 0);
+        Ok(())
+    }
+
     /// Events added in whatsapp-rust 8d17998 are ignored: no UI event, no
     /// archive write, no error.
     #[test]
@@ -3070,18 +3100,7 @@ impl Worker {
                         self.emit_call();
                     }
                 }
-                Input::ScheduledTick => {
-                    self.check_pending_sends();
-                    self.sync_groups();
-                    self.refresh_account_state();
-                    self.pump_actions();
-                    self.drain_inbox();
-                    self.replay_history();
-                    self.send_due_scheduled();
-                    self.fetch_business_names();
-                    self.expire_older_requests();
-                    self.pump_prefetch();
-                }
+                Input::ScheduledTick => self.scheduled_tick(),
                 Input::PeerVideo { id, on, token, ended } => {
                     if let Some(call) = self.call.as_mut().filter(|c| c.id == id) {
                         if token.is_some() {
@@ -9796,6 +9815,25 @@ impl Worker {
         if let Err(failure) = result && self.awaiting_ack.contains_key(&id) {
             self.fail_send(&self.canonical_str(&chat), &id, failure);
         }
+    }
+
+    /// The watchdog's periodic pass. Every pump that needs the network
+    /// returns before touching the archive while disconnected, so an offline
+    /// tick costs no SQLite work: the durable inbox is drained by its own
+    /// wake (`DrainDurable`), and the disconnect already reported sync state.
+    fn scheduled_tick(&mut self) {
+        self.check_pending_sends();
+        self.sync_groups();
+        self.refresh_account_state();
+        self.pump_actions();
+        if self.connected {
+            self.drain_inbox();
+        }
+        self.replay_history();
+        self.send_due_scheduled();
+        self.fetch_business_names();
+        self.expire_older_requests();
+        self.pump_prefetch();
     }
 
     fn check_pending_sends(&mut self) {
