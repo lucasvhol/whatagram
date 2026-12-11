@@ -125,7 +125,14 @@ void WizardTests::categoryEditorToggleDoesNotClipAtScales() {
 	const auto pad = 20;
 	const auto innerRect = QRect(pad, pad, editor.width(), editor.height());
 
-	// 1. Grab the widget into a larger transparent image and verify no alpha outside rect().
+	// 1. Grab the widget into a larger transparent image. QWidget::render()
+	// clips to rect(), so alpha outside it can never show a clipped knob on
+	// its own: measure instead how much of the switch survived. Row 0 is on
+	// (knob at the right end), row 1 is off (knob at the left end), and the
+	// editor paints no background, so from the off knob's left edge to the
+	// on knob's right edge spans the whole switch, ToggleOuterSize() wide.
+	// A knob cut at the right edge leaves that span about one overhang
+	// (3-6 px) short.
 	QImage grabbed(editor.width() + 2 * pad, editor.height() + 2 * pad, QImage::Format_ARGB32_Premultiplied);
 	grabbed.fill(Qt::transparent);
 	editor.render(&grabbed, QPoint(pad, pad), QRegion(), QWidget::DrawChildren);
@@ -136,6 +143,33 @@ void WizardTests::categoryEditorToggleDoesNotClipAtScales() {
 			}
 		}
 	}
+	const auto outer = ToggleOuterSize();
+	const auto rowH = st::settingsRowHeight;
+	QCOMPARE(editor.height(), 2 * rowH);
+	const auto scanLeft = pad + editor.width() - outer.width() - 4;
+	const auto scanRight = pad + editor.width(); // exclusive
+	const auto columnsWithAlpha = [&](int row) {
+		auto minX = scanRight;
+		auto maxX = scanLeft - 1;
+		for (int y = pad + row * rowH; y < pad + (row + 1) * rowH; ++y) {
+			for (int x = scanLeft; x < scanRight; ++x) {
+				if (qAlpha(grabbed.pixel(x, y)) > 0) {
+					minX = std::min(minX, x);
+					maxX = std::max(maxX, x);
+				}
+			}
+		}
+		return std::make_pair(minX, maxX);
+	};
+	const auto [onMin, onMax] = columnsWithAlpha(0);
+	const auto [offMin, offMax] = columnsWithAlpha(1);
+	QVERIFY2(onMax >= onMin && offMax >= offMin, "switch not painted");
+	const auto span = onMax - offMin + 1;
+	QVERIFY2(
+		span >= outer.width() - 2,
+		qPrintable(u"switch span %1 px, expected about %2 px (knob clipped?)"_q
+			.arg(span)
+			.arg(outer.width())));
 
 	// 2. Paint PaintToggle directly without widget clipping at the exact position
 	// CategoryEditor uses (switchLeft = width - ToggleOverhang().right() - settingsToggleWidth)
@@ -147,7 +181,6 @@ void WizardTests::categoryEditorToggleDoesNotClipAtScales() {
 		const auto overhang = ToggleOverhang();
 		const auto switchLeft = pad + editor.width() - st::settingsToggleWidth - overhang.right();
 		const auto trackH = double(st::settingsToggleHeight);
-		const auto rowH = st::settingsRowHeight;
 		PaintToggle(
 			p,
 			QRectF(switchLeft, pad + (rowH - trackH) / 2., st::settingsToggleWidth, trackH),
