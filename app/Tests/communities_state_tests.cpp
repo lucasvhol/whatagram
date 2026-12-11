@@ -112,6 +112,20 @@ private Q_SLOTS:
 		QVERIFY(tracker.text(u"b@g.us"_s).contains(u"not allowed"_s));
 	}
 
+	void approvalRequestShowsRequestedUntilAdmitted() {
+		auto tracker = JoinTracker();
+		tracker.start(u"o@g.us"_s);
+		tracker.finish(u"o@g.us"_s, true, u"requested"_s);
+		QCOMPARE(tracker.state(u"o@g.us"_s), JoinState::Requested);
+		QCOMPARE(tracker.text(u"o@g.us"_s), u"Requested"_s);
+		QVERIFY(!tracker.update(Sample()));
+		QCOMPARE(tracker.state(u"o@g.us"_s), JoinState::Requested);
+		auto joined = Sample();
+		joined[0].groups[3].joined = true;
+		QVERIFY(tracker.update(joined));
+		QCOMPARE(tracker.state(u"o@g.us"_s), JoinState::Joined);
+	}
+
 	void texts() {
 		QVERIFY(CommunitiesEmptyText(CommunitiesState::Cached).isEmpty());
 		for (const auto state : { CommunitiesState::Loading, CommunitiesState::Empty, CommunitiesState::Failed }) {

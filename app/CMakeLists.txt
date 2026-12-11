@@ -110,6 +110,8 @@ PRIVATE
     window/communities_model.h
     window/community_overview.cpp
     window/community_overview.h
+    window/community_group_preview.cpp
+    window/community_group_preview.h
     window/communities_list.h
     window/join_requests_box.cpp
     window/status_box.cpp

@@ -532,9 +532,13 @@ void CommunitiesList::activate(int index, Part part) {
 	case Type::Group:
 		if (row.joined) {
 			_opens.fire_copy(row.group);
-		} else {
+		} else if (part == Part::Action) {
 			_core->joinCommunityGroup(row.community, row.group);
 			ShowFeedbackToast(window(), u"Joining “%1”…"_q.arg(row.title));
+		} else {
+			// Only the Join button joins; the row shows the community,
+			// where the group can be previewed first.
+			_overviewRequests.fire_copy(row.community);
 		}
 		break;
 	case Type::Create:

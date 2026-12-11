@@ -78,6 +78,7 @@ public:
 	void showCommunities();
 	// ZF11: a community's overview in the chat area.
 	void showCommunityOverview(const QString &community);
+	void debugCommunityPreview(const QString &group);
 	void hideCommunityOverview();
 	void showNewGroup();
 	// CH-02: a channel we own.

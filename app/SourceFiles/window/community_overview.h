@@ -24,6 +24,8 @@ public:
 	CommunityOverview(QWidget *parent, not_null<Bridge::Core*> core);
 
 	void showCommunity(const QString &community);
+	// Test hook: the preview of a group you can join.
+	void debugPreview(const QString &group);
 	[[nodiscard]] QString community() const {
 		return _community;
 	}

@@ -371,6 +371,11 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--community-overview"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(1800, &window, [&window, community = args[i + 1]] { window.showCommunityOverview(community); });
 	}
+	// --community-preview GROUP: with --community-overview, the preview
+	// of a group you can join.
+	if (const auto i = args.indexOf(u"--community-preview"_q); i > 0 && i + 1 < args.size()) {
+		QTimer::singleShot(2600, &window, [&window, group = args[i + 1]] { window.debugCommunityPreview(group); });
+	}
 	// --main-menu: opens the side menu.
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1500, &window, [&window] { window.debugMainMenu(); });

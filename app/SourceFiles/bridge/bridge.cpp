@@ -1552,6 +1552,12 @@ void Core::joinCommunityGroup(const QString &community, const QString &group) {
 	(*_private->core)->join_community_group(R(c), R(g));
 }
 
+void Core::previewCommunityGroup(const QString &community, const QString &group) {
+	const auto c = community.toUtf8();
+	const auto g = group.toUtf8();
+	(*_private->core)->preview_community_group(R(c), R(g));
+}
+
 QStringList Core::commonGroups(const QString &jid) const {
 	auto result = QStringList();
 	try {

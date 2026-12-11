@@ -742,6 +742,8 @@ public:
 	// {community, name} of a linked group; empty if it is in none.
 	[[nodiscard]] std::pair<QString, QString> communityOf(const QString &group) const;
 	void joinCommunityGroup(const QString &community, const QString &group);
+	// Answered by a syncStatus "community_preview".
+	void previewCommunityGroup(const QString &community, const QString &group);
 	[[nodiscard]] bool isBlocked(const QString &jid) const;
 	[[nodiscard]] rpl::producer<> blockedChanged() const;
 	struct GroupState {

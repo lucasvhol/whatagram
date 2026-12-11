@@ -2282,6 +2282,12 @@ void MainWindow::setupCommunities() {
 	}, lifetime());
 }
 
+void MainWindow::debugCommunityPreview(const QString &group) {
+	if (_overview) {
+		_overview->debugPreview(group);
+	}
+}
+
 void MainWindow::showCommunityOverview(const QString &community) {
 	if (!_overview) {
 		// Owned by the window: it goes with the account's window.

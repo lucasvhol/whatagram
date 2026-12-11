@@ -98,6 +98,7 @@ struct SwitcherEntry {
 enum class JoinState {
 	None,
 	Joining,
+	Requested, // waiting for an admin's approval
 	Joined,
 	Failed,
 };
@@ -105,7 +106,8 @@ enum class JoinState {
 class JoinTracker final {
 public:
 	void start(const QString &group);
-	void finish(const QString &group, bool ok, const QString &reason);
+	// `state` is the core's word after the tab: "requested" or a reason.
+	void finish(const QString &group, bool ok, const QString &state);
 	// A Joining group that now shows as joined becomes Joined. True if
 	// anything changed.
 	bool update(const std::vector<Community> &communities);

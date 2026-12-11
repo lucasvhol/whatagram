@@ -8,6 +8,8 @@
 #include "ui/widgets/scroll_area.h"
 #include "ui/text/text_entity.h"
 #include "window/communities_data.h"
+#include "window/community_group_preview.h"
+#include "ui/qt_object_factory.h"
 #include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -49,6 +51,7 @@ public:
 		QString title;
 		QString status;
 		int unread = 0;
+		int members = 0;
 		bool muted = false;
 		int top = 0;
 		int height = 0;
@@ -82,6 +85,15 @@ public:
 
 	[[nodiscard]] const std::vector<Row> &rows() const {
 		return _rows;
+	}
+
+	void previewGroup(const QString &group) {
+		for (const auto &row : _rows) {
+			if (row.type == Type::Joinable && row.id == group) {
+				preview(row);
+				return;
+			}
+		}
 	}
 
 protected:
@@ -154,7 +166,14 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override {
 		if (e->button() == Qt::LeftButton) {
 			if (const auto index = rowAt(e->pos()); index >= 0) {
-				activate(index);
+				// A group you can join: only its Join button joins; the
+				// rest of the row previews it first.
+				const auto &row = _rows[index];
+				if (row.type == Type::Joinable && !joinRect(row).contains(e->pos())) {
+					preview(row);
+				} else {
+					activate(index);
+				}
 			}
 		}
 	}
@@ -171,7 +190,12 @@ protected:
 				update();
 			}
 		} else if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && _selected >= 0) {
-			activate(_selected);
+			// Enter on a group you can join previews it, never joins.
+			if (_rows[_selected].type == Type::Joinable) {
+				preview(_rows[_selected]);
+			} else {
+				activate(_selected);
+			}
 		} else {
 			RpWidget::keyPressEvent(e);
 		}
@@ -199,15 +223,51 @@ private:
 			_owner->_groupRequests.fire({ _owner->_community, Communities::CommunityTitle(_owner->_data.name) });
 			break;
 		case Type::Joinable:
-			if (_owner->_joins.state(row.id) != Communities::JoinState::Joining) {
-				_owner->_joins.start(row.id);
-				_owner->_core->joinCommunityGroup(_owner->_community, row.id);
-				_owner->reload();
-			}
+			join(row.id);
 			break;
 		case Type::Section:
 			break;
 		}
+	}
+
+	void join(const QString &group) {
+		using Communities::JoinState;
+		const auto state = _owner->_joins.state(group);
+		if (state == JoinState::None || state == JoinState::Failed) {
+			_owner->_joins.start(group);
+			_owner->_core->joinCommunityGroup(_owner->_community, group);
+			_owner->reload();
+		}
+	}
+
+	void preview(const Row &row) {
+		const auto group = row.id;
+		const auto weak = QPointer<Inner>(this);
+		Ui::CreateChild<CommunityGroupPreview>(
+			window(),
+			_owner->_core,
+			_owner->_community,
+			_owner->_data.name,
+			group,
+			row.title,
+			row.members,
+			[=] {
+				if (weak) {
+					weak->join(group);
+				}
+			});
+	}
+
+	// The Join pill (or the state text that replaces it) of a joinable row.
+	[[nodiscard]] QRect joinRect(const Row &row) const {
+		const auto state = _owner->_joins.state(row.id);
+		const auto label = (state == Communities::JoinState::None)
+			? QCoreApplication::translate("Whatagram", "Join")
+			: _owner->_joins.text(row.id);
+		const auto w = width();
+		const auto textWidth = std::min(st::semiboldFont->width(label), w / 3);
+		const auto right = w - kSidePadding;
+		return QRect(right - textWidth - 24, row.top + (row.height - st::semiboldFont->height - 10) / 2, textWidth + 24, st::semiboldFont->height + 10);
 	}
 
 	void paintGroup(QPainter &p, const Row &row) {
@@ -223,8 +283,8 @@ private:
 				: _owner->_joins.text(row.id);
 			const auto failed = (state == Communities::JoinState::Failed);
 			p.setFont(st::semiboldFont);
-			const auto textWidth = std::min(st::semiboldFont->width(label), w / 3);
-			const auto rect = QRect(right - textWidth - 24, row.top + (row.height - st::semiboldFont->height - 10) / 2, textWidth + 24, st::semiboldFont->height + 10);
+			const auto rect = joinRect(row);
+			const auto textWidth = rect.width() - 24;
 			if (state == Communities::JoinState::None) {
 				auto hq = PainterHighQualityEnabler(p);
 				p.setPen(Qt::NoPen);
@@ -386,6 +446,7 @@ void CommunityOverview::reload() {
 				.id = group.id,
 				.title = group.title,
 				.status = (group.members > 0) ? MembersCount(group.members) : QString(),
+				.members = int(group.members),
 			});
 		}
 	}
@@ -396,6 +457,12 @@ void CommunityOverview::reload() {
 		_inner->set(_data.description, std::move(rows));
 	}
 	update();
+}
+
+void CommunityOverview::debugPreview(const QString &group) {
+	if (_inner) {
+		_inner->previewGroup(group);
+	}
 }
 
 void CommunityOverview::refreshNow() {

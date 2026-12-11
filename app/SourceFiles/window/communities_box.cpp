@@ -283,9 +283,13 @@ void CommunitiesBox::mousePressEvent(QMouseEvent *e) {
 		if (row.joined) {
 			_opens.fire_copy(row.group);
 			close();
-		} else {
+		} else if (actionRect(index).contains(e->pos())) {
 			_core->joinCommunityGroup(row.community, row.group);
 			ShowFeedbackToast(parentWidget(), u"Joining “%1”…"_q.arg(row.title));
+		} else {
+			// Only Join joins; elsewhere the community's overview opens.
+			_overviewRequests.fire_copy(row.community);
+			close();
 		}
 		return;
 	}

@@ -149,20 +149,24 @@ void JoinTracker::start(const QString &group) {
 	_states[group] = { JoinState::Joining, QString() };
 }
 
-void JoinTracker::finish(const QString &group, bool ok, const QString &reason) {
+void JoinTracker::finish(const QString &group, bool ok, const QString &state) {
 	const auto i = _states.find(group);
 	if (i == _states.end()) {
 		return;
 	}
-	i->second = ok
-		? std::pair{ JoinState::Joined, QString() }
-		: std::pair{ JoinState::Failed, reason };
+	i->second = !ok
+		? std::pair{ JoinState::Failed, state }
+		: (state == QStringLiteral("requested"))
+		? std::pair{ JoinState::Requested, QString() }
+		: std::pair{ JoinState::Joined, QString() };
 }
 
 bool JoinTracker::update(const std::vector<Community> &communities) {
 	auto changed = false;
 	for (auto &[group, state] : _states) {
-		if (state.first != JoinState::Joining && state.first != JoinState::Joined) {
+		if (state.first != JoinState::Joining
+			&& state.first != JoinState::Requested
+			&& state.first != JoinState::Joined) {
 			continue;
 		}
 		const auto community = FindByGroup(communities, group);
@@ -191,6 +195,7 @@ QString JoinTracker::text(const QString &group) const {
 	}
 	switch (i->second.first) {
 	case JoinState::Joining: return Tr("Joining…");
+	case JoinState::Requested: return Tr("Requested");
 	case JoinState::Joined: return Tr("Joined");
 	case JoinState::Failed: return i->second.second.isEmpty()
 		? Tr("Couldn't join")
