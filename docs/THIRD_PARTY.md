@@ -45,7 +45,10 @@ its own code. Code adapted from ZapFast v0.22.0 carries ZapFast's MIT notice
 
 The older-history coordinator
 (`core/tz-core/src/history.rs`) follows the design of ZapFast's
-`src/backend/worker/prefetch.rs`.
+`src/backend/worker/prefetch.rs`. The deferred played receipts in the
+archive (`deferred_own_played`) follow the idea of ZapFast's
+`src/backend/worker/early_events.rs` (played receipts only), with no code
+copied.
 
 The call audio capture and playback (`core/tz-core/src/calls.rs`) is adapted
 from whatsapp-rust's MIT-licensed `voip-cli` example.
