@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/shared_media_box.h"
 #include "window/auto_download.h"
+#include "ui/image_cache.h"
 #include "window/feedback.h"
 #include "window/shared_media/shared_media_widget.h"
 
@@ -46,7 +47,7 @@ constexpr auto kPage = 80;
 constexpr auto kLoadedItemLimit = 4096;
 constexpr auto kInitialThumbnails = 16;
 constexpr auto kRetainedPreviews = 256;
-constexpr auto kPreviewByteLimit = 32 * 1024 * 1024;
+constexpr auto kPreviewByteLimit = Ui::Whatagram::kSharedMediaPreviewBytes; // ZF7: one header
 constexpr auto kSearchBarHeight = 40;
 constexpr auto kGridStepMin = -2;
 constexpr auto kGridStepMax = 3;

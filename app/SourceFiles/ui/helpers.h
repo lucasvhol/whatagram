@@ -33,13 +33,18 @@ namespace Ui::Whatagram {
 // Where userpics come from: cached picture bytes, and a way to ask for a
 // picture not cached yet (the core then reports it changed).
 struct UserpicSource {
+	// ZF7: called on a pool thread, never during paint.
 	std::function<QByteArray(const QString &jid)> bytes;
 	std::function<void(const QString &jid)> request;
+	// GUI thread: bytes already in memory (they win over `bytes`).
+	std::function<QByteArray(const QString &jid)> memory;
+	// GUI thread: pictures arrived, repaint what shows them (coalesced).
+	std::function<void()> repaint;
 };
 void SetUserpicSource(UserpicSource source);
 // The picture of `jid` changed: reload it on the next paint.
 void ForgetUserpic(const QString &jid);
-// Decodes and caches a userpic synchronously at startup so first menu paint has zero delay.
+// Starts loading a userpic ahead of its first paint (off the UI thread).
 void PrewarmUserpic(const QString &jid, int size, qreal ratio = 1.);
 
 // The contact's or group's picture when there is one, else the initials

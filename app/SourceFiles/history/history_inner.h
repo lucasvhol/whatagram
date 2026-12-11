@@ -8,6 +8,7 @@
 #include "ui/wa_markup.h"
 #include "ui/click_handler.h"
 #include "ui/helpers.h"
+#include "ui/image_cache.h"
 #include "bridge/bridge.h"
 #include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
@@ -437,6 +438,9 @@ private:
 	Fn<QByteArray(const QString &id)> _mediaLoader;
 	Fn<std::unique_ptr<QIODevice>(const QString &id)> _photoStreamLoader;
 	mutable std::set<QString> _decodingPreviews;
+	// ZF7: decoded previews (`Item::full`) by message id, within
+	// kPreviewCacheBytes; the least recently drawn are dropped first.
+	mutable Ui::Whatagram::ByteLru<QString, char> _previewLru{ Ui::Whatagram::kPreviewCacheBytes };
 	mutable std::map<QString, Ui::Whatagram::AudioMetadata> _audioMeta;
 	mutable std::set<QString> _audioMetaChecked;
 	void requestAudioMetadata(const QString &id, const QString &mime) const;

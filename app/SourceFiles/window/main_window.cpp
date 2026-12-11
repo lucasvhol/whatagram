@@ -482,9 +482,21 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			flushNotifications();
 		}
 	}, lifetime());
+	// ZF7: `bytes` runs on the avatar pool: the stored picture only (the
+	// core reads it on its own connection); the in-memory full picture is
+	// read here, on the GUI thread.
+	const auto pictures = _core;
 	Ui::Whatagram::SetUserpicSource({
-		.bytes = [=](const QString &jid) { return _core->pictureBytes(jid); },
+		.bytes = [pictures](const QString &jid) { return pictures->storedPictureBytes(jid); },
 		.request = [=](const QString &jid) { _core->fetchPicture(jid); },
+		.memory = [=](const QString &jid) { return _core->cachedFullPicture(jid); },
+		.repaint = [=] {
+			for (const auto widget : QApplication::topLevelWidgets()) {
+				if (widget->isVisible()) {
+					widget->update();
+				}
+			}
+		},
 	});
 	_core->pictureChanged() | rpl::on_next([=](QString jid) {
 		Ui::Whatagram::ForgetUserpic(jid);
@@ -1226,6 +1238,8 @@ void MainWindow::debugReplyToLast() {
 }
 
 MainWindow::~MainWindow() {
+	// ZF7: the avatar pool calls into the core; stop it first.
+	Ui::Whatagram::SetUserpicSource({});
 	FeedbackController::Uninstall(this);
 	if (parentWidget()) {
 		setParent(nullptr);

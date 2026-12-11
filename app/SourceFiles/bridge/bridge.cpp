@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "bridge/bridge.h"
+#include "bridge/event_coalescing.h"
 #include "perf/perf_probe.h"
 
 #include "rust/cxx.h"
@@ -385,7 +386,26 @@ void Core::drain() {
 	}
 	auto statusMetadataChanged = false;
 	auto statusItemsChanged = false;
+	// ZF7: merge MessagesChanged per chat, ChatsChanged once per drain.
+	auto keys = std::vector<Bridge::DrainKey>();
+	keys.reserve(events.size());
 	for (const auto &e : events) {
+		auto key = Bridge::DrainKey{
+			.kind = int(e.kind),
+			.coalescible = (e.account == 0 || int(e.account) == _private->account),
+		};
+		if (key.coalescible && e.kind == kEventMessagesChanged) {
+			key.chat = Q(e.chat);
+			key.ids.reserve(int(e.ids.size()));
+			for (const auto &id : e.ids) {
+				key.ids.push_back(Q(id));
+			}
+		}
+		keys.push_back(std::move(key));
+	}
+	auto steps = Bridge::CoalesceDrain(keys, int(kEventMessagesChanged), int(kEventChatsChanged));
+	for (auto &step : steps) {
+		const auto &e = events[step.index];
 		if (e.account != 0 && int(e.account) != _private->account) {
 			// Another account, connected in the background.
 			if (e.kind == kEventIncoming && !e.ids.empty()) {
@@ -406,14 +426,9 @@ void Core::drain() {
 			_chatsChanged.fire({});
 			break;
 		case kEventMessagesChanged: {
-			auto ids = QStringList();
-			ids.reserve(int(e.ids.size()));
-			for (const auto &id : e.ids) {
-				ids.push_back(Q(id));
-			}
-			const auto chat = Q(e.chat);
+			auto &chat = keys[step.index].chat;
 			statusItemsChanged |= (chat == kStatusChat);
-			_messagesChanged.fire({ chat, std::move(ids) });
+			_messagesChanged.fire({ std::move(chat), std::move(step.ids) });
 		} break;
 		case kEventTyping:
 			_typing.fire({ Q(e.chat), Q(e.text), e.value != 0 });
@@ -1598,9 +1613,13 @@ void Core::fetchPicture(const QString &jid) {
 }
 
 QByteArray Core::pictureBytes(const QString &jid) const {
-	if (const auto it = _fullPictureCache.find(jid); it != _fullPictureCache.end() && !it->second.isEmpty()) {
-		return it->second;
+	if (auto full = cachedFullPicture(jid); !full.isEmpty()) {
+		return full;
 	}
+	return storedPictureBytes(jid);
+}
+
+QByteArray Core::storedPictureBytes(const QString &jid) const {
 	const auto j = jid.toUtf8();
 	const auto bytes = (*_private->core)->picture_bytes(R(j));
 	return QByteArray(reinterpret_cast<const char*>(bytes.data()), qsizetype(bytes.size()));

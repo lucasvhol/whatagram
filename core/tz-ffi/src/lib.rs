@@ -1140,6 +1140,12 @@ impl account::EventSink for BackgroundSink {
     }
 }
 
+// ZF7: the app reads pictures from pool threads through one Core.
+const _: fn() = || {
+    fn assert_sync<T: Sync>() {}
+    assert_sync::<Core>();
+};
+
 pub struct Core {
     background: Vec<BackgroundAccount>,
     shared: Arc<Shared>,

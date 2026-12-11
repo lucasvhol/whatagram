@@ -813,6 +813,9 @@ public:
 	[[nodiscard]] rpl::producer<NumberCheck> numberChecked() const;
 	[[nodiscard]] rpl::producer<ChatInfo> chatInfo() const;
 	[[nodiscard]] QByteArray pictureBytes(const QString &jid) const;
+	// ZF7: the stored picture only (no in-memory full picture): safe to
+	// call from a pool thread, the core reads with its own connection.
+	[[nodiscard]] QByteArray storedPictureBytes(const QString &jid) const;
 	[[nodiscard]] rpl::producer<int> syncProgress() const;
 	[[nodiscard]] rpl::producer<MediaFailed> mediaFailed() const;
 	[[nodiscard]] rpl::producer<SyncStatus> syncStatus() const;

@@ -2491,11 +2491,21 @@ void Inner::requestPhotoPreview(const Item &item, QSize target, qreal dpr) {
 					qWarning() << "photo decode failed: target" << target;
 					++i->decodeFailures;
 				} else {
+					const auto cost = decoded.sizeInBytes();
 					i->full = QPixmap::fromImage(decoded);
 					i->full.setDevicePixelRatio(dpr);
 					i->previewSize = target;
 					i->previewDpr = dpr;
 					i->decodeFailures = 0;
+					for (const auto &evicted : _previewLru.insert(id, 0, cost)) {
+						const auto j = ranges::find(_items, evicted, [](const Item &item) { return item.message.id; });
+						if (j != end(_items)) {
+							// Decoded again if it comes back into view.
+							j->full = QPixmap();
+							j->previewSize = QSize();
+							j->previewDpr = 0.;
+						}
+					}
 				}
 			}
 			update();
@@ -2552,6 +2562,7 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 		// blurry box that looks like it is still coming.
 		Ui::Whatagram::PaintMediaUnavailable(p, rect, item.thumbnail, st::msgInDateFg->c);
 	} else if (!item.full.isNull()) {
+		(void)_previewLru.find(item.message.id); // drawn: most recent
 		if (item.sticker) {
 			const auto size = item.full.deviceIndependentSize().toSize().scaled(rect.size(), Qt::KeepAspectRatio);
 			p.drawPixmap(QRect(rect.topLeft() + QPoint((rect.width() - size.width()) / 2,

@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui/helpers.h"
 #include "ui/official_avatar.h"
+#include "ui/userpic_loader.h"
+#include "ui/preview_decode.h"
 
 #include "bridge/bridge.h"
 #include <QtCore/QBuffer>
 #include <QtGui/QPainterPath>
 #include <array>
 #include <map>
+#include <memory>
+#include <set>
 
 #include "ui/painter.h"
 #include "ui/effects/animations.h"
@@ -212,38 +216,11 @@ void ReadMediaPreview(
 	auto guard = QPointer<QObject>(context);
 	stream->moveToThread(nullptr);
 	crl::async([guard, stream = std::move(stream), target, contain, done = std::move(done)] {
-		// Read the (small) photo into memory first: QImageReader over the
-		// cache's streaming device failed for every JPEG in chat bubbles
-		// and the viewer strip, while the same bytes decode fine in memory.
-		if (!stream->isSequential()) {
-			stream->seek(0);
-		}
-		auto bytes = stream->readAll();
-		if (bytes.size() != stream->size()) {
-			qWarning() << "media preview: read" << bytes.size() << "of" << stream->size();
-		}
-		auto buffer = QBuffer(&bytes);
-		buffer.open(QIODevice::ReadOnly);
-		auto reader = QImageReader(&buffer);
-		reader.setAutoTransform(true);
-		const auto size = reader.size();
-		if (size.isValid() && !target.isEmpty()) {
-			// reader.size() is before EXIF rotation; the scaled size is too.
-			const auto rotated = (reader.transformation() & QImageIOHandler::TransformationRotate90);
-			const auto box = rotated ? target.transposed() : target;
-			// Contain: fit inside the box. Cover: fill it (the crop follows),
-			// so neither side ends up smaller than the bubble and blurry.
-			const auto scaled = size.scaled(
-				box,
-				contain ? Qt::KeepAspectRatio : Qt::KeepAspectRatioByExpanding
-			).expandedTo(QSize(1, 1));
-			if (scaled.width() < size.width() && scaled.height() < size.height()) {
-				reader.setScaledSize(scaled);
-			}
-		}
-		auto image = reader.read();
+		// ZF7: from the stream at the drawn size; JPEGs (which failed over
+		// the cache's streaming device) in memory, never for huge files.
+		auto image = DecodePreviewImage(*stream, target, contain);
 		if (image.isNull()) {
-			qWarning() << "media preview:" << reader.errorString() << "format" << reader.format() << "bytes" << bytes.size();
+			qWarning() << "media preview: no image from" << stream->size() << "bytes";
 		}
 		if (!image.isNull()) {
 			image = contain
@@ -698,98 +675,84 @@ QString Initials(const QString &title) {
 
 namespace {
 
-struct Userpic {
-	QImage image; // decoded picture, empty when there is none
-	bool loaded = false;
-	std::map<int, QPixmap> scaled; // per device-pixel size, circle-cropped
-};
-
 UserpicSource Source;
-std::map<QString, Userpic> Userpics;
+std::unique_ptr<UserpicLoader> Loader;
+std::set<QString> Requested; // asked the core once per session
+bool RepaintQueued = false;
 
-const QPixmap *CircleUserpic(const QString &id, int size, qreal ratio) {
-	if (!Source.bytes || id.isEmpty()) {
-		return nullptr;
+void QueueRepaint() {
+	if (RepaintQueued || !Source.repaint) {
+		return;
 	}
-	auto &entry = Userpics[id];
-	if (IsOfficialAccount(id)) {
-		// Never fetched (SY S6): the in-house glyph at every size and ratio.
-		const auto pixels = std::max(int(size * ratio), 1);
-		auto i = entry.scaled.find(pixels);
-		if (i == entry.scaled.end()) {
-			auto pixmap = QPixmap::fromImage(OfficialAvatarImage(pixels));
-			pixmap.setDevicePixelRatio(ratio);
-			i = entry.scaled.emplace(pixels, std::move(pixmap)).first;
+	RepaintQueued = true;
+	// One repaint for a burst of arrivals.
+	QTimer::singleShot(16, qApp, [] {
+		RepaintQueued = false;
+		if (Source.repaint) {
+			Source.repaint();
 		}
-		return &i->second;
-	}
-	if (!entry.loaded) {
-		entry.loaded = true;
-		const auto bytes = Source.bytes(id);
-		if (!bytes.isEmpty()) {
-			entry.image.loadFromData(bytes);
-		}
-		// Asks the core either way: it skips fresh pictures (checked daily).
-		if (Source.request) {
-			Source.request(id);
-		}
-	}
-	if (entry.image.isNull()) {
-		if (IsAnnouncementGroup(id)) {
-			// No photo of its own: the megaphone (ZF11), shared by size.
-			static auto glyphs = std::map<int, QPixmap>();
-			const auto pixels = std::max(int(size * ratio), 1);
-			auto g = glyphs.find(pixels);
-			if (g == glyphs.end()) {
-				auto pixmap = QPixmap::fromImage(AnnouncementsAvatarImage(pixels));
-				pixmap.setDevicePixelRatio(ratio);
-				g = glyphs.emplace(pixels, std::move(pixmap)).first;
-			}
-			return &g->second;
-		}
-		return nullptr;
-	}
-	const auto pixels = int(size * ratio);
-	auto i = entry.scaled.find(pixels);
-	if (i == entry.scaled.end()) {
-		auto circle = QImage(pixels, pixels, QImage::Format_ARGB32_Premultiplied);
-		circle.fill(Qt::transparent);
-		{
-			auto q = QPainter(&circle);
-			q.setRenderHint(QPainter::Antialiasing);
-			q.setRenderHint(QPainter::SmoothPixmapTransform);
-			auto path = QPainterPath();
-			path.addEllipse(QRectF(0, 0, pixels, pixels));
-			q.setClipPath(path);
-			q.drawImage(
-				QRect(0, 0, pixels, pixels),
-				entry.image.scaled(pixels, pixels, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
-		}
-		auto pixmap = QPixmap::fromImage(std::move(circle));
+	});
+}
+
+const QPixmap *GlyphPixmap(std::map<int, QPixmap> &cache, QImage (*make)(int), int pixels, qreal ratio) {
+	auto i = cache.find(pixels);
+	if (i == cache.end()) {
+		auto pixmap = QPixmap::fromImage(make(pixels));
 		pixmap.setDevicePixelRatio(ratio);
-		i = entry.scaled.emplace(pixels, std::move(pixmap)).first;
+		i = cache.emplace(pixels, std::move(pixmap)).first;
 	}
 	return &i->second;
+}
+
+// ZF7: never reads or decodes during paint. A miss draws the initials (or
+// a glyph) and schedules a load; the circle comes from the cache next time.
+const QPixmap *CircleUserpic(const QString &id, int size, qreal ratio) {
+	if (!Source.bytes || !Loader || id.isEmpty()) {
+		return nullptr;
+	}
+	const auto pixels = std::max(int(size * ratio), 1);
+	if (IsOfficialAccount(id)) {
+		// Never fetched (SY S6): the in-house glyph at every size and ratio.
+		static auto glyphs = std::map<int, QPixmap>();
+		return GlyphPixmap(glyphs, &OfficialAvatarImage, pixels, ratio);
+	}
+	if (Requested.insert(id).second && Source.request) {
+		// Asks the core once: it skips fresh pictures (checked daily).
+		Source.request(id);
+	}
+	if (const auto cached = Loader->find(id, pixels)) {
+		return cached;
+	}
+	if (!Loader->missing(id)) {
+		Loader->request(id, pixels, ratio, Source.memory ? Source.memory(id) : QByteArray());
+	}
+	if (IsAnnouncementGroup(id)) {
+		// No photo (yet): the megaphone (ZF11), shared by size.
+		static auto glyphs = std::map<int, QPixmap>();
+		return GlyphPixmap(glyphs, &AnnouncementsAvatarImage, pixels, ratio);
+	}
+	return nullptr;
 }
 
 } // namespace
 
 void SetUserpicSource(UserpicSource source) {
+	// The old loader waits for its tasks: they may call the old source.
+	Loader.reset();
+	Requested.clear();
 	Source = std::move(source);
-	Userpics.clear();
+	if (Source.bytes) {
+		Loader = std::make_unique<UserpicLoader>(
+			Source.bytes,
+			[](const QString &) { QueueRepaint(); });
+	}
 }
 
 void ForgetUserpic(const QString &jid) {
-	const auto i = Userpics.find(jid);
-	if (i != Userpics.end()) {
-		// Reload the bytes, but do not ask the core again.
-		auto &entry = i->second;
-		entry.scaled.clear();
-		entry.image = QImage();
-		const auto bytes = Source.bytes ? Source.bytes(jid) : QByteArray();
-		if (!bytes.isEmpty()) {
-			entry.image.loadFromData(bytes);
-		}
+	// Every size goes; the next paint loads it again (without asking the
+	// core again).
+	if (Loader) {
+		Loader->forget(jid);
 	}
 }
 

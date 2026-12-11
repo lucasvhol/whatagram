@@ -142,3 +142,7 @@ upstream artwork at its stroke weight. A gap is cut around the motif. Locked
 Chats and Add Account keep their standard icons. Calls, invite, help and
 secret are bundled for completeness, and the current menu does not use them.
 
+
+The off-thread avatar loader, the byte-budgeted image caches and the merging
+of message-change events per drain follow the approach of ZapFast v0.22.0
+(commits da29afc, 8ab5143 and a4b5d95, MIT). No ZapFast code was copied.

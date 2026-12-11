@@ -24,6 +24,7 @@ PRIVATE
     perf/perf_probe.cpp
     perf/perf_probe.h
     bridge/bridge.h
+    bridge/event_coalescing.h
     ui/fallback_title.cpp
     ui/fallback_title.h
     ui/official_avatar.cpp
@@ -31,6 +32,11 @@ PRIVATE
     ui/communities_state.cpp
     ui/communities_state.h
     ui/helpers.cpp
+    ui/image_cache.h
+    ui/preview_decode.cpp
+    ui/preview_decode.h
+    ui/userpic_loader.cpp
+    ui/userpic_loader.h
     ui/box_chrome.cpp
     ui/box_chrome.h
     ui/toggle_row.cpp
@@ -526,6 +532,33 @@ if (WIN32)
     )
 endif()
 add_test(NAME IdentityTests COMMAND WhatagramIdentityTests)
+
+add_executable(WhatagramImageCacheTests
+    SourceFiles/bridge/event_coalescing.h
+    SourceFiles/ui/image_cache.h
+    SourceFiles/ui/preview_decode.cpp
+    SourceFiles/ui/preview_decode.h
+    SourceFiles/ui/userpic_loader.cpp
+    SourceFiles/ui/userpic_loader.h
+    Tests/image_cache_tests.cpp
+)
+init_target(WhatagramImageCacheTests)
+set_target_properties(WhatagramImageCacheTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramImageCacheTests PRIVATE ${src_loc})
+target_link_libraries(WhatagramImageCacheTests
+PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramImageCacheTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramImageCacheTests> $<TARGET_FILE_DIR:WhatagramImageCacheTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME ImageCacheTests COMMAND WhatagramImageCacheTests)
 
 add_executable(WhatagramCommunitiesStateTests
     SourceFiles/ui/communities_state.cpp
