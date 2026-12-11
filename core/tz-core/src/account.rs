@@ -3399,6 +3399,11 @@ impl Worker {
                 let events = tx.clone();
                 let bot = Bot::builder()
                     .with_backend(store)
+                    // Resolves on every dial and races the address families,
+                    // so a broken IPv6 path or a network change can't pin the
+                    // reconnect to a dead address. Only the protocol socket:
+                    // the VoIP relay dials its own.
+                    .with_transport_factory(crate::transport::HappyEyeballsTransportFactory::new())
                     .with_inbound_durability_hook(inbox.clone())
                     .with_history_sync_durability_hook(inbox)
                     .with_device_props(

@@ -16,6 +16,7 @@ mod outgoing;
 mod privacy;
 mod refresh;
 mod session;
+pub(crate) mod transport;
 pub mod store;
 
 pub use whatsapp_rust;
