@@ -60,6 +60,8 @@ PRIVATE
     media/waveform.cpp
     media/waveform.h
     history/voice_recorder.h
+    history/auto_capitalize.cpp
+    history/auto_capitalize.h
     history/send_files_box.cpp
     history/send_files_box.h
     history/schedule_box.cpp
@@ -450,6 +452,31 @@ if (WIN32)
     )
 endif()
 add_test(NAME FeedbackTests COMMAND WhatagramFeedbackTests)
+
+add_executable(WhatagramAutoCapitalizeTests
+    SourceFiles/history/auto_capitalize.cpp
+    SourceFiles/history/auto_capitalize.h
+    Tests/auto_capitalize_tests.cpp
+)
+init_target(WhatagramAutoCapitalizeTests)
+set_target_properties(WhatagramAutoCapitalizeTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramAutoCapitalizeTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramAutoCapitalizeTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramAutoCapitalizeTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramAutoCapitalizeTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramAutoCapitalizeTests> $<TARGET_FILE_DIR:WhatagramAutoCapitalizeTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME AutoCapitalizeTests COMMAND WhatagramAutoCapitalizeTests)
+set_tests_properties(AutoCapitalizeTests PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>")
 
 add_executable(WhatagramThemeTests
     SourceFiles/core/application.cpp
