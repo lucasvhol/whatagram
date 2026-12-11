@@ -11,6 +11,8 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <vector>
+#include <algorithm>
 
 #include "ui/painter.h"
 #include "ui/effects/animations.h"
@@ -42,6 +44,34 @@
 #include <crl/crl_on_main.h>
 
 namespace Ui::Whatagram {
+
+QColor TextSelectionBg() {
+	auto result = st::windowBgActive->c;
+	result.setAlpha(115);
+	return result;
+}
+
+const style::TextPalette &WithTextSelection(const style::TextPalette &base) {
+	struct Entry {
+		const style::TextPalette *base = nullptr;
+		style::owned_color color = style::owned_color(QColor());
+		style::TextPalette palette;
+	};
+	static auto entries = std::vector<std::unique_ptr<Entry>>();
+	auto i = std::find_if(entries.begin(), entries.end(), [&](const auto &e) {
+		return e->base == &base;
+	});
+	if (i == entries.end()) {
+		entries.push_back(std::make_unique<Entry>());
+		entries.back()->base = &base;
+		i = entries.end() - 1;
+	}
+	const auto entry = i->get();
+	entry->color.update(TextSelectionBg());
+	entry->palette = base;
+	entry->palette.selectBg = entry->color.color();
+	return entry->palette;
+}
 
 QRectF CoverSourceRect(QSize source, QSize target) {
 	const auto scale = std::max(target.width() / double(source.width()), target.height() / double(source.height()));

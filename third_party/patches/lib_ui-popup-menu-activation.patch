@@ -1,0 +1,14 @@
+diff --git a/ui/widgets/popup_menu.cpp b/ui/widgets/popup_menu.cpp
+--- a/ui/widgets/popup_menu.cpp
++++ b/ui/widgets/popup_menu.cpp
+@@ -1224,7 +1224,9 @@ void PopupMenu::showPrepared(TriggeredSource source) {
+ 	}
+ 	Platform::ShowOverAll(this);
+ 	raise();
+-	activateWindow();
++	if (!_parent) {
++		activateWindow();
++	}
+ 	if (Ui::ScreenReaderModeActive()) {
+ 		_menu->setShowSource(TriggeredSource::Keyboard);
+ 	} else {

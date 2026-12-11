@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/emoji_panel.h"
+#include "ui/system_emoji.h"
 #include "ui/box_chrome.h"
 #include "ui/sticker_player.h"
 #include "base/unique_qptr.h"
@@ -219,7 +220,6 @@ void EmojiList::paintEvent(QPaintEvent *e) {
 	p.fillRect(clip, st::emojiPanBg);
 
 	const auto shown = st::emojiPanEmojiSize;
-	const auto size = shown * style::DevicePixelRatio();
 	const auto skip = (st::emojiPanCell - shown) / 2;
 	for (auto i = 0; i != int(_blocks.size()); ++i) {
 		const auto &block = _blocks[i];
@@ -251,10 +251,10 @@ void EmojiList::paintEvent(QPaintEvent *e) {
 					st::emojiPanHoverRadius,
 					st::emojiPanHoverRadius);
 			}
-			Ui::Emoji::Draw(
+			Ui::Whatagram::DrawEmoji(
 				p,
 				block.emoji[index],
-				size,
+				shown,
 				rect.x() + skip,
 				rect.y() + skip);
 		}

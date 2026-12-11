@@ -11,9 +11,20 @@
 #include "window/main_window.h"
 #include "window/media_view.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/menu/menu_item_base.h"
+#include <qpa/qwindowsysteminterface.h>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QTextEdit>
 #include "ui/main_queue_processor.h"
 #include "ui/emoji_config.h"
 #include "ui/system_emoji.h"
+#include "ui/helpers.h"
+
+namespace Ui {
+// lib_ui-input-field-line-height.patch: the selected text background.
+extern QColor (*InputFieldSelectionBg)();
+} // namespace Ui
 #include "window/settings_box.h"
 #include "window/tray.h"
 #include "window/seasonal.h"
@@ -291,6 +302,7 @@ int main(int argc, char *argv[]) {
 	// Fixed for the process: a change in Settings asks for a restart.
 	Ui::Whatagram::SetTelegramAnimationProfile(Window::TelegramAnimationStyle());
 	Ui::Whatagram::InitEmoji(uiIntegration.emojiCacheFolder());
+	Ui::InputFieldSelectionBg = &Ui::Whatagram::TextSelectionBg;
 	Ui::Animations::Manager animations;
 	const auto updateMotionPreference = [] { anim::SetDisabled(!Window::EffectiveAnimationsEnabled()); };
 	updateMotionPreference();
@@ -510,6 +522,140 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--settings-click"_q); i >= 0 && i + 1 < args.size()) {
 		const auto y = args[i + 1].toInt();
 		QTimer::singleShot(2300, &window, [&window, y] { window.debugSettingsClick(y); });
+	}
+	// --format-menu-test: types into the composer, selects it, opens its
+	// context menu and clicks Formatting > Bold with window-system mouse
+	// events; logs the field's tags (app.log) before and after.
+	if (args.contains(u"--format-menu-test"_q)) {
+		QTimer::singleShot(2500, &window, [&window] {
+			Ui::InputField *field = nullptr;
+			for (const auto w : window.findChildren<QWidget*>()) {
+				const auto f = dynamic_cast<Ui::InputField*>(w);
+				if (!f) continue;
+				if (f->isVisible() && (!field
+						|| f->mapTo(&window, QPoint()).y() > field->mapTo(&window, QPoint()).y())) {
+					field = f;
+				}
+			}
+			if (!field) {
+				qWarning("[fmt-test] no field");
+				return;
+			}
+			field->setText(u"hello world"_q);
+			auto cursor = field->rawTextEdit()->textCursor();
+			cursor.select(QTextCursor::Document);
+			field->rawTextEdit()->setTextCursor(cursor);
+			field->setFocus();
+			const auto edit = field->rawTextEdit();
+			const auto local = QPoint(10, edit->height() / 2);
+			if (qEnvironmentVariable("FMT_TEST_KEY") == u"2"_q) {
+				// No OS popups: build the menu, trigger Formatting > Bold.
+				auto event = QContextMenuEvent(QContextMenuEvent::Mouse, local, edit->mapToGlobal(local));
+				QCoreApplication::sendEvent(edit, &event);
+				for (const auto top : QApplication::topLevelWidgets()) {
+					for (const auto w : top->findChildren<QWidget*>()) {
+						const auto item = dynamic_cast<Ui::Menu::ItemBase*>(w);
+						if (item && item->action()->text().startsWith(u"Bold"_q)) {
+							item->action()->trigger();
+						}
+					}
+				}
+				qWarning("[fmt-test] direct text after: '%s'", field->getTextWithTags().text.toUtf8().constData());
+				return;
+			}
+			auto timer = QElapsedTimer();
+			timer.start();
+			{
+				const auto global = edit->viewport()->mapToGlobal(local);
+				const auto handle = edit->window()->windowHandle();
+				const auto at = QPointF(handle->mapFromGlobal(global));
+				using W = QWindowSystemInterface;
+				W::handleMouseEvent<W::SynchronousDelivery>(handle, at, QPointF(global),
+					Qt::MouseButtons(Qt::RightButton), Qt::RightButton, QEvent::MouseButtonPress);
+				W::handleMouseEvent<W::SynchronousDelivery>(handle, at, QPointF(global),
+					Qt::MouseButtons(), Qt::RightButton, QEvent::MouseButtonRelease);
+				W::handleContextMenuEvent<W::SynchronousDelivery>(handle, true, at.toPoint(), global, {});
+				qWarning("[fmt-test] selection after right click: %d",
+					int(edit->textCursor().hasSelection()));
+			}
+			qWarning("[fmt-test] context menu shown in %lld ms", qint64(timer.elapsed()));
+			const auto click = [](QWidget *widget, bool press) {
+				const auto global = widget->mapToGlobal(widget->rect().center());
+				// Like the OS: to the topmost popup window under the cursor.
+				auto target = QApplication::widgetAt(global);
+				const auto window = (target ? target->window() : widget->window())->windowHandle();
+				const auto localPos = window->mapFromGlobal(global);
+				QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+					window, QPointF(localPos), QPointF(global),
+					press ? Qt::MouseButtons(Qt::LeftButton) : Qt::MouseButtons(),
+					Qt::LeftButton,
+					press ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease);
+			};
+			const auto move = [](QWidget *widget) {
+				const auto global = widget->mapToGlobal(widget->rect().center());
+				auto target = QApplication::widgetAt(global);
+				const auto window = (target ? target->window() : widget->window())->windowHandle();
+				QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+					window, QPointF(window->mapFromGlobal(global)), QPointF(global),
+					Qt::MouseButtons(), Qt::NoButton, QEvent::MouseMove);
+			};
+			const auto find = [](const QString &prefix) -> Ui::Menu::ItemBase* {
+				for (const auto top : QApplication::topLevelWidgets()) {
+					if (!top->isVisible()) {
+						continue;
+					}
+					for (const auto w : top->findChildren<QWidget*>()) {
+						const auto item = dynamic_cast<Ui::Menu::ItemBase*>(w);
+						if (item && item->isVisible() && item->action()->text().startsWith(prefix)) {
+							return item;
+						}
+					}
+				}
+				return nullptr;
+			};
+			if (qEnvironmentVariable("FMT_TEST_KEY") == u"1"_q) {
+				QTimer::singleShot(600, field, [=] {
+					if (const auto popup = QApplication::activePopupWidget()) {
+						popup->hide();
+					}
+					auto press = QKeyEvent(QEvent::KeyPress, Qt::Key_B, Qt::ControlModifier);
+					QCoreApplication::sendEvent(field->rawTextEdit(), &press);
+					qWarning("[fmt-test] key tags: %d", int(field->getTextWithTags().tags.size()));
+				});
+				return;
+			}
+			QTimer::singleShot(600, field, [=] {
+				const auto formatting = find(u"Formatting"_q);
+				qWarning("[fmt-test] formatting item %s", formatting ? "found" : "missing");
+				if (!formatting) {
+					return;
+				}
+				move(formatting);
+				if (qEnvironmentVariable("FMT_TEST_CLICK") == u"1"_q) {
+					click(formatting, true);
+					click(formatting, false);
+				}
+				QTimer::singleShot(900, field, [=] {
+					const auto bold = find(u"Bold"_q);
+					qWarning("[fmt-test] bold item %s", bold ? "found" : "missing");
+					if (!bold) {
+						return;
+					}
+					move(bold);
+					QTimer::singleShot(200, field, [=] {
+						click(bold, true);
+						click(bold, false);
+						QTimer::singleShot(500, field, [=] {
+							const auto result = field->getTextWithTags();
+							qWarning("[fmt-test] text after: '%s'", field->getTextWithTags().text.toUtf8().constData());
+							qWarning("[fmt-test] tags after: %d first=%s",
+								int(result.tags.size()),
+								result.tags.isEmpty() ? "" : result.tags.front().id.toUtf8().constData());
+						});
+					});
+				});
+			});
+		});
 	}
 	if (args.contains(u"--tray-menu"_q)) {
 		QTimer::singleShot(1500, &window, [&window] { window.debugTrayMenu(); });

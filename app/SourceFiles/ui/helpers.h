@@ -19,11 +19,22 @@ class QObject;
 class QPainter;
 class QUrl;
 
+namespace style {
+struct TextPalette;
+} // namespace style
+
 namespace Bridge {
 struct Media;
 } // namespace Bridge
 
 namespace Ui::Whatagram {
+
+// Selected text, in messages and in input fields: the theme's accent,
+// translucent, so it reads on any bubble or field in every theme (the
+// selected-message tints it used before were nearly the bubble color).
+[[nodiscard]] QColor TextSelectionBg();
+// A message text palette with that selection color.
+[[nodiscard]] const style::TextPalette &WithTextSelection(const style::TextPalette &base);
 
 // Stable 0..7 color index for an id (like tdesktop's peer color index).
 [[nodiscard]] int ColorIndex(const QString &id);

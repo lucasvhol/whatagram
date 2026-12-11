@@ -17,6 +17,19 @@ CategoryPreview::CategoryPreview(QWidget *parent)
 , _tabs(Ui::CreateChild<Dialogs::FilterTabs>(this)) {
 	setAttribute(Qt::WA_TransparentForMouseEvents);
 	_tabs->setAttribute(Qt::WA_TransparentForMouseEvents);
+	// More tabs than fit: they run on under a fade (the "more" chip
+	// would read as a clipped strip in a preview).
+	_fade = Ui::CreateChild<Ui::RpWidget>(this);
+	_fade->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_fade->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(_fade);
+		auto gradient = QLinearGradient(0, 0, _fade->width(), 0);
+		auto clear = st::windowBg->c;
+		clear.setAlpha(0);
+		gradient.setColorAt(0., clear);
+		gradient.setColorAt(1., st::windowBg->c);
+		p.fillRect(_fade->rect(), gradient);
+	}, _fade->lifetime());
 	refresh();
 	Window::SettingsChanges() | rpl::on_next([=] {
 		refresh();
@@ -34,16 +47,24 @@ void CategoryPreview::refresh() {
 	_tabs->setCategories(std::move(tabs));
 	_shown = Window::CategoryBarShown();
 	_tabs->setVisible(_shown);
+	resizeToWidth(width());
 	update();
 }
 
 int CategoryPreview::resizeGetHeight(int newWidth) {
 	const auto pad = st::introPrefsCategoryPreviewPadding;
+	const auto available = std::max(newWidth - 2 * pad, 0);
+	const auto required = _tabs->requiredWidth();
+	const auto overflow = (required > available);
 	_tabs->setGeometry(
 		pad,
 		pad,
-		std::max(newWidth - 2 * pad, 0),
+		overflow ? required : available,
 		st::dialogsFiltersHeight);
+	const auto fadeW = st::introPrefsCategoryPreviewFade;
+	_fade->setGeometry(newWidth - pad - fadeW, pad, fadeW + pad - 1, st::dialogsFiltersHeight);
+	_fade->setVisible(overflow && _shown);
+	_fade->raise();
 	return pad
 		+ st::dialogsFiltersHeight
 		+ 2 * st::introPrefsCategoryPreviewChat

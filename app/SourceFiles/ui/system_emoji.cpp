@@ -2,7 +2,9 @@
 #include "ui/system_emoji.h"
 
 #include "ui/emoji_config.h"
+#include "ui/style/style_core_scale.h"
 
+#include <QtCore/QCache>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDataStream>
 #include <QtCore/QDir>
@@ -16,6 +18,8 @@
 #include <QtGui/QImage>
 #include <QtGui/QImageWriter>
 #include <QtGui/QPainter>
+#include <QtGui/QPaintDevice>
+#include <QtGui/QPixmap>
 
 #include <algorithm>
 #include <atomic>
@@ -297,6 +301,77 @@ int Generate(const QString &folder) {
 	return 0;
 }
 
+// The generator's rendering, one glyph at a time, at any pixel size.
+struct SharpRenderer {
+	SharpRenderer() {
+		font.setStyleStrategy(QFont::PreferAntialias);
+		const auto reference = InkOf(Rasterize(QString::fromUtf8("\xF0\x9F\x98\x80"), kRasterSize));
+		referenceRatio = reference.isEmpty()
+			? 1.
+			: (std::max(reference.width(), reference.height()) / double(kRasterSize));
+	}
+	static QRect InkOf(const QImage &image) {
+		auto left = image.width(), top = image.height(), right = -1, bottom = -1;
+		for (auto y = 0; y != image.height(); ++y) {
+			const auto line = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+			for (auto x = 0; x != image.width(); ++x) {
+				if (qAlpha(line[x]) > 8) {
+					left = std::min(left, x);
+					right = std::max(right, x);
+					top = std::min(top, y);
+					bottom = std::max(bottom, y);
+				}
+			}
+		}
+		return (right < left) ? QRect() : QRect(QPoint(left, top), QPoint(right, bottom));
+	}
+	QImage Rasterize(const QString &text, int raster) const {
+		const auto canvas = 2 * raster;
+		auto image = QImage(canvas, canvas, QImage::Format_ARGB32_Premultiplied);
+		image.fill(Qt::transparent);
+		auto q = QPainter(&image);
+		q.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+		auto sized = font;
+		sized.setPixelSize(raster);
+		q.setFont(sized);
+		q.setPen(Qt::black);
+		q.drawText(QPointF(canvas / 4., canvas * 0.7), text);
+		q.end();
+		return image;
+	}
+	QImage render(const QString &text, int px) const {
+		auto result = QImage(px, px, QImage::Format_ARGB32_Premultiplied);
+		result.fill(Qt::transparent);
+		// Twice the target is enough to area-average cleanly and keeps the
+		// color glyph rasterization (the cost) small on first paint.
+		const auto raster = std::clamp(px * 2, 32, kRasterSize);
+		const auto glyph = Rasterize(text, raster);
+		const auto ink = InkOf(glyph);
+		if (ink.isEmpty()) {
+			return QImage();
+		}
+		// Same margin as the sheets' cells, so sizes match lib_ui's text.
+		const auto available = px * (kCell - 2. * kCellPadding) / kCell;
+		const auto scale = std::min({
+			available / (referenceRatio * raster),
+			available / ink.width(),
+			available / ink.height(),
+		});
+		const auto scaled = glyph.copy(ink).scaled(
+			std::max(int(std::lround(ink.width() * scale)), 1),
+			std::max(int(std::lround(ink.height() * scale)), 1),
+			Qt::IgnoreAspectRatio,
+			Qt::SmoothTransformation);
+		auto q = QPainter(&result);
+		q.drawImage(
+			QPoint((px - scaled.width()) / 2, (px - scaled.height()) / 2),
+			scaled);
+		return result;
+	}
+	QFont font = QFont(u"Segoe UI Emoji"_q);
+	double referenceRatio = 1.;
+};
+
 } // namespace
 
 int MaybeRunEmojiGenerator(const QStringList &args) {
@@ -336,6 +411,40 @@ void InitEmoji(const QString &cache) {
 	if (ReadConfig(folder)[u"emoji"_q].toInt() != Ui::Emoji::internal::FullCount()) {
 		QDir(folder).removeRecursively();
 	}
+}
+
+void DrawEmoji(
+		QPainter &p,
+		const Ui::Emoji::One *emoji,
+		int size,
+		int x,
+		int y) {
+	if (!emoji || size <= 0) {
+		return;
+	}
+	static const auto renderer = SharpRenderer();
+	// About 2.5k pixmaps of 32 px; plenty for the panel and the chat.
+	static auto cache = QCache<quint64, QPixmap>(12 * 1024 * 1024);
+	static auto failed = QCache<quint64, bool>(4096);
+	const auto dpr = p.device()->devicePixelRatioF();
+	const auto px = std::max(int(std::lround(size * dpr)), 1);
+	const auto key = (quint64(px) << 32) | quint64(emoji->index());
+	const auto target = QRectF(x, y, size, size);
+	if (const auto cached = cache.object(key)) {
+		p.drawPixmap(target, *cached, QRectF(cached->rect()));
+		return;
+	}
+	if (!failed.contains(key)) {
+		auto image = renderer.render(emoji->text(), px);
+		if (!image.isNull()) {
+			const auto pixmap = new QPixmap(QPixmap::fromImage(std::move(image)));
+			p.drawPixmap(target, *pixmap, QRectF(pixmap->rect()));
+			cache.insert(key, pixmap, 4 * px * px);
+			return;
+		}
+		failed.insert(key, new bool(true));
+	}
+	Ui::Emoji::Draw(p, emoji, int(std::lround(size * style::DevicePixelRatio())), x, y);
 }
 
 } // namespace Ui::Whatagram

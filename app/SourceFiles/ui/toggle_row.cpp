@@ -96,6 +96,11 @@ void ToggleRow::setIcon(Fn<void(QPainter&, QRect)> paint) {
 	update();
 }
 
+void ToggleRow::setDimmedWhenOff(bool dimmed) {
+	_dimmedWhenOff = dimmed;
+	update();
+}
+
 rpl::producer<bool> ToggleRow::checkedChanges() const {
 	return _checkedChanges.events();
 }
@@ -171,7 +176,10 @@ void ToggleRow::paintEvent(QPaintEvent *e) {
 		- st::settingsToggleWidth
 		- Window::ToggleOverhang().right();
 
-	p.setOpacity(isEnabled() ? 1. : 0.5);
+	const auto on = _toggleAnim.value(_checked ? 1. : 0.);
+	const auto contentOpacity = (isEnabled() ? 1. : 0.5)
+		* (_dimmedWhenOff ? (0.5 + 0.5 * on) : 1.);
+	p.setOpacity(contentOpacity);
 	p.setFont(st::settingsRowFont);
 	p.setPen(st::windowBoldFg);
 
@@ -206,7 +214,7 @@ void ToggleRow::paintEvent(QPaintEvent *e) {
 	}
 
 	const auto trackH = double(st::settingsToggleHeight);
-	const auto on = _toggleAnim.value(_checked ? 1. : 0.);
+	p.setOpacity(isEnabled() ? 1. : 0.5);
 	Window::PaintToggle(
 		p,
 		QRectF(switchLeft, (height() - trackH) / 2., st::settingsToggleWidth, trackH),

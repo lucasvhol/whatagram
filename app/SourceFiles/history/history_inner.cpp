@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/history_inner.h"
+#include "ui/system_emoji.h"
 #include "ui/fade.h"
 #include "window/link_preview.h"
 #include "window/settings_box.h"
@@ -174,8 +175,29 @@ bool IsVisual(Bridge::Kind kind) {
 		|| kind == Bridge::Kind::Sticker;
 }
 
-int EmojiShownSize() {
-	return Ui::Emoji::GetSizeNormal() / style::DevicePixelRatio();
+// One to three emoji and nothing else (spaces aside), as WhatsApp and
+// tdesktop draw large.
+std::vector<EmojiPtr> BigEmoji(const QString &text) {
+	auto result = std::vector<EmojiPtr>();
+	if (text.size() > 64) {
+		return result;
+	}
+	const auto begin = text.constData();
+	const auto end = begin + text.size();
+	for (auto ch = begin; ch < end;) {
+		if (ch->isSpace()) {
+			++ch;
+			continue;
+		}
+		auto length = 0;
+		const auto emoji = Ui::Emoji::Find(ch, end, &length);
+		if (!emoji || length <= 0 || result.size() == 3) {
+			return {};
+		}
+		result.push_back(emoji);
+		ch += length;
+	}
+	return result;
 }
 
 // Telegram Desktop's InlineList::countOptimalSize: the emoji, then either
@@ -1357,8 +1379,24 @@ void Inner::layoutItem(Item &item, int width) const {
 			+ PillWidth(pillLabel(pill), pill.userpics ? int(pill.senders.size()) : 0);
 	}
 	const auto hasText = !item.text.isEmpty();
-	const auto textWidth = hasText ? item.text.maxWidth() : 0;
-	const auto lineHeight = st::msgTextStyle.font->height;
+	item.bigEmoji = (hasText && !item.message.media && !item.message.preview && !item.poll)
+		? BigEmoji(item.text.toString())
+		: std::vector<EmojiPtr>();
+	item.bigEmojiSize = item.bigEmoji.empty()
+		? 0
+		: (item.bigEmoji.size() == 1)
+		? st::msgBigEmojiSize1
+		: (item.bigEmoji.size() == 2)
+		? st::msgBigEmojiSize2
+		: st::msgBigEmojiSize3;
+	const auto big = !item.bigEmoji.empty();
+	const auto textWidth = big
+		? int(item.bigEmoji.size()) * item.bigEmojiSize
+			+ int(item.bigEmoji.size() - 1) * st::msgBigEmojiSkip
+		: hasText ? item.text.maxWidth() : 0;
+	const auto lineHeight = big
+		? (item.bigEmojiSize + st::msgBigEmojiPadding * 2)
+		: st::msgTextStyle.font->height;
 	auto mediaSize = QSize();
 	if (item.album.size() > 1) {
 		// Rows of the grid by count (tdesktop-like): one wide on top for
@@ -1459,6 +1497,11 @@ void Inner::layoutItem(Item &item, int width) const {
 			? headerWidth // the time sits over the photo
 			: std::max(labelWidth + info, headerWidth);
 		item.textHeight = 0;
+	} else if (big) {
+		// The time under the emoji, like tdesktop's large emoji.
+		content = std::max(std::max(textWidth, info), headerWidth);
+		item.textHeight = lineHeight;
+		item.infoOwnLine = true;
 	} else if (textWidth + info <= maxContent && item.text.countHeight(maxContent) <= lineHeight) {
 		content = std::max(textWidth + info, headerWidth);
 		item.textHeight = lineHeight;
@@ -1578,7 +1621,14 @@ void Inner::layoutItem(Item &item, int width) const {
 	if (needsInfoLine) {
 		y += st::msgDateFont->height;
 	}
-	item.bubbleHeight = y + ((item.bleed && item.mediaAtBottom) ? 0 : padding.bottom());
+	// Reactions sharing their row with the time: the pills sit low, their
+	// middle level with the time's, not a padding above it.
+	const auto bottomPadding = (item.bleed && item.mediaAtBottom)
+		? 0
+		: (hasPills && !needsInfoLine)
+		? st::msgReactionBottom
+		: padding.bottom();
+	item.bubbleHeight = y + bottomPadding;
 	item.buttonsHeight = int(item.message.buttons.size()) * st::msgBotButtonHeight;
 	item.bubbleHeight += item.buttonsHeight;
 	// The user's extra space goes above every message; a run of one
@@ -1926,8 +1976,6 @@ void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 	// emoji, then the userpics or the count. No flying or effect
 	// animations: hover only deepens the faint fill.
 	const auto out = item.message.fromMe;
-	const auto size = Ui::Emoji::GetSizeNormal();
-	const auto shown = EmojiShownSize();
 	const auto overItem = (_overTarget.item >= 0)
 		&& (_items[_overTarget.item].message.id == item.message.id);
 	const auto fill = (out ? st::msgFileOutBg : st::msgFileInBg)->c;
@@ -1956,12 +2004,9 @@ void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 		const auto boxTop = rect.y() + padding.top();
 		const auto textFg = pill.mine ? chosenFg : otherFg;
 		if (pill.emoji) {
-			Ui::Emoji::Draw(
-				p,
-				pill.emoji,
-				size,
-				boxLeft + (box - shown) / 2,
-				boxTop + (box - shown) / 2);
+			// Rendered at the box's own pixel size: the text-size sprites
+			// scaled up looked soft in the pill.
+			Ui::Whatagram::DrawEmoji(p, pill.emoji, box, boxLeft, boxTop);
 		} else {
 			p.setFont(st::msgReactionFont);
 			p.setPen(textFg);
@@ -2205,6 +2250,14 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		for (auto line = 0; line != count; ++line) {
 			placeholder(QRectF(x, y + line * (height + 4), item.contentWidth * ((line + 1 == count) ? .58 : .92), height));
 		}
+	} else if (!item.bigEmoji.empty()) {
+		item.textPosition = QPoint(x, y) - rect.topLeft();
+		const auto size = item.bigEmojiSize;
+		auto left = x;
+		for (const auto emoji : item.bigEmoji) {
+			Ui::Whatagram::DrawEmoji(p, emoji, size, left, y + st::msgBigEmojiPadding);
+			left += size + st::msgBigEmojiSkip;
+		}
 	} else if (!item.text.isEmpty()) {
 		p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
 		item.textPosition = QPoint(x, y) - rect.topLeft();
@@ -2226,7 +2279,8 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 			.position = { x, y },
 			.outerWidth = width(),
 			.availableWidth = item.contentWidth,
-			.palette = out ? &st::msgOutTextPalette : &st::msgInTextPalette,
+			.palette = &Ui::Whatagram::WithTextSelection(
+				out ? st::msgOutTextPalette : st::msgInTextPalette),
 			.pre = &pre,
 			.blockquote = &quote,
 			.selection = (item.message.id == _textItem) ? _textSelection : TextSelection(),
@@ -2254,7 +2308,9 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 	// msgDateDelta, in the bubble's bottom right corner.
 	const auto right = rect.right() + 1 - padding.right() + st::msgDateDelta.x();
 	const auto infoBaseline = rect.bottom() + 1 - item.buttonsHeight - padding.bottom() + st::msgDateDelta.y()
-		- st::msgDateFont->height + st::msgDateFont->ascent;
+		- st::msgDateFont->height + st::msgDateFont->ascent
+		// On the reactions' row: level with the pills' middle.
+		- ((!item.pills.empty() && !item.infoOwnLine) ? st::msgReactionTimeShift : 0);
 	auto timeRight = right;
 	const auto itemFailed = item.albumFailed || (item.message.status == Bridge::Status::Failed);
 	const auto itemStatus = (item.album.size() > 1) ? item.albumStatus : item.message.status;

@@ -4,6 +4,12 @@
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 
+class QPainter;
+
+namespace Ui::Emoji {
+class One;
+} // namespace Ui::Emoji
+
 namespace Ui::Whatagram {
 
 // lib_ui draws emoji from sprite sheets. Telegram's sheets are not bundled
@@ -20,5 +26,17 @@ void InitEmoji(const QString &emojiCacheFolder);
 // The child process entry: `Whatagram --generate-emoji <set folder>`.
 // Returns the process exit code, or -1 if `args` is not this command.
 [[nodiscard]] int MaybeRunEmojiGenerator(const QStringList &args);
+
+// Paints `emoji` in a `size` x `size` logical box at (x, y), rendered from
+// the system emoji font straight at the device's pixel size and cached.
+// Sharper than the sprite sheets (72 px, lossy, resampled twice) wherever
+// an emoji is shown larger than text: reactions, the emoji panel, quick
+// reactions. Falls back to lib_ui's sheets if the font draws nothing.
+void DrawEmoji(
+	QPainter &p,
+	const Ui::Emoji::One *emoji,
+	int size,
+	int x,
+	int y);
 
 } // namespace Ui::Whatagram

@@ -220,6 +220,7 @@ bool BadgeIncludesMuted() { return Flag(u"badge/muted"_q, false); }
 bool BadgeCountsMessages() { return Flag(u"badge/messages"_q, true); }
 bool TitleCounter() { return Flag(u"badge/title"_q, true); }
 bool TaskbarCounter() { return Flag(u"badge/taskbar"_q, false); }
+void SetTaskbarCounter(bool enabled) { SetBool(u"badge/taskbar"_q, enabled); }
 bool StartMinimized() { return Flag(u"advanced/start_minimized"_q, false); }
 bool CloseToTray() { return Flag(u"advanced/close_to_tray"_q, true); }
 bool AnimationsEnabled() {

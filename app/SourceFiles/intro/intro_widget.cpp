@@ -2,6 +2,8 @@
 #include "intro/intro_widget.h"
 
 #include "intro/category_preview.h"
+#include "intro/menu_card.h"
+#include "window/auto_download.h"
 #include "intro/notification_preview.h"
 #include "window/main_menu_items.h"
 #include "intro/intro_layout.h"
@@ -51,102 +53,6 @@ constexpr auto kPersonalizationSteps = 4;
 // The stage saved since the Layout step (5) was added; "onboarding/step"
 // holds one saved before.
 constexpr auto kOnboardingStageKey = "onboarding/stage";
-
-// A small copy of the side menu showing the entries chosen beside it:
-// rows come and go (folding, 150ms) as they're switched.
-class MenuPreview final : public Ui::RpWidget {
-public:
-	explicit MenuPreview(QWidget *parent) : RpWidget(parent) {
-		setAttribute(Qt::WA_TransparentForMouseEvents);
-		for (const auto &item : Window::MainMenuItems()) {
-			_shown[item.id] = Shown(item) ? 1. : 0.;
-		}
-		Window::SettingsChanges() | rpl::on_next([=] {
-			for (const auto &item : Window::MainMenuItems()) {
-				auto &value = _shown[item.id];
-				const auto now = Shown(item) ? 1. : 0.;
-				if (_animations[item.id].animating() || value != now) {
-					const auto from = _animations[item.id].value(value);
-					value = now;
-					_animations[item.id].start([=] { update(); }, from, now, 150, anim::easeOutCirc);
-				}
-			}
-			update();
-		}, lifetime());
-		resize(st::introPrefsMenuPreviewWidth, naturalHeight());
-	}
-
-	[[nodiscard]] static int naturalHeight() {
-		return st::introPrefsMenuPreviewCover
-			+ st::introPrefsMenuPreviewSkip
-			+ int(Window::MainMenuItems().size()) * st::introPrefsMenuPreviewRow
-			+ st::introPrefsMenuPreviewSkip;
-	}
-
-protected:
-	void paintEvent(QPaintEvent *e) override {
-		auto p = QPainter(this);
-		auto hq = PainterHighQualityEnabler(p);
-		const auto radius = st::introPrefsMenuPreviewRadius;
-		const auto card = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-		auto clip = QPainterPath();
-		clip.addRoundedRect(card, radius, radius);
-		p.setClipPath(clip);
-		p.fillRect(rect(), st::windowBg);
-		// The cover: a photo and two lines (name, number).
-		const auto coverH = st::introPrefsMenuPreviewCover;
-		const auto rowH = st::introPrefsMenuPreviewRow;
-		const auto inset = st::introPrefsMenuPreviewInset;
-		p.fillRect(QRect(0, 0, width(), coverH), st::windowBgOver);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::windowBgActive);
-		const auto photo = st::introPrefsMenuPreviewPhoto;
-		p.drawEllipse(QRectF(inset, inset, photo, photo));
-		p.setBrush(st::windowSubTextFg);
-		p.setOpacity(0.35);
-		const auto line = coverH / 12.;
-		p.drawRoundedRect(QRectF(inset, inset + photo + line, width() * 0.45, line), line / 2., line / 2.);
-		p.drawRoundedRect(QRectF(inset, inset + photo + line * 2.6, width() * 0.3, line * 0.85), line / 2., line / 2.);
-		p.setOpacity(1.);
-		auto y = double(coverH + st::introPrefsMenuPreviewSkip);
-		const auto textLeft = st::introPrefsMenuPreviewTextLeft;
-		for (const auto &item : Window::MainMenuItems()) {
-			const auto shown = _animations[item.id].value(_shown[item.id]);
-			if (shown <= 0.) {
-				continue;
-			}
-			const auto h = rowH * shown;
-			p.save();
-			p.setClipRect(QRectF(0, y, width(), h), Qt::IntersectClip);
-			// Entries that also depend on the account (other accounts,
-			// locked chats...) are marked: they may not be there.
-			const auto conditional = (item.condition != Window::MainMenuCondition::None);
-			p.setOpacity(shown * (conditional ? 0.55 : 1.));
-			const auto top = int(y + (h - rowH) / 2.);
-			item.icon->paint(p, inset - style::ConvertScale(4), top + (rowH - item.icon->height()) / 2, width());
-			p.setFont(conditional ? st::normalFont->italic() : st::normalFont);
-			p.setPen(st::windowFg);
-			p.drawText(
-				QRect(textLeft, top, width() - textLeft - inset, rowH),
-				Qt::AlignVCenter | Qt::AlignLeft,
-				st::normalFont->elided(item.settingsLabel, width() - textLeft - inset));
-			p.restore();
-			y += h;
-		}
-		p.setClipping(false);
-		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(st::shadowFg->c, 1.));
-		p.drawRoundedRect(card, radius, radius);
-	}
-
-private:
-	[[nodiscard]] static bool Shown(const Window::MainMenuItem &item) {
-		return item.key.isEmpty() || Window::MainMenuItemShown(item.key);
-	}
-
-	std::map<QString, double> _shown;
-	std::map<QString, Ui::Animations::Simple> _animations;
-};
 
 // One page sliding over to the next, over the part of the wizard that
 // changes. Telegram style: tdesktop's Window::SlideAnimation, with a fade
@@ -705,30 +611,39 @@ void Widget::buildPreferencesScroll() {
 		u"Capitalize first letter"_q,
 		Window::CapitalizeFirstLetter(),
 		u"Start each message with a capital letter as you type."_q);
+	// Media: one simple choice over Settings > Data and Storage's switches.
+	{
+		using Preset = Window::AutoDownload::Preset;
+		const auto current = Window::AutoDownload::CurrentPreset();
+		_downloadGroup = current
+			? std::make_shared<Ui::RadiobuttonGroup>(int(*current))
+			: std::make_shared<Ui::RadiobuttonGroup>();
+		for (const auto &[preset, text] : {
+				std::pair{ Preset::PhotosAndVoice, u"Photos and voice messages (recommended)"_q },
+				std::pair{ Preset::PrivateEverything, u"Everything up to 16 MB in private chats"_q },
+				std::pair{ Preset::Nothing, u"Nothing \u2014 ask each time"_q } }) {
+			const auto button = Ui::CreateChild<Ui::Radiobutton>(
+				_prefsInner,
+				_downloadGroup,
+				int(preset),
+				text,
+				st::defaultCheckbox);
+			button->setFocusPolicy(Qt::StrongFocus);
+			_downloadOptions.push_back(button);
+		}
+		_downloadGroup->setChangedCallback([](int value) {
+			Window::AutoDownload::ApplyPreset(Preset(value));
+		});
+	}
 
 	// Step 3: Layout (the side menu's items, the chat categories).
-	for (const auto &item : Window::CustomizableMainMenuItems()) {
-		const auto id = item.key;
-		const auto box = Ui::CreateChild<Ui::Checkbox>(
-			_prefsInner,
-			item.settingsLabel,
-			Window::MainMenuItemShown(id),
-			st::defaultCheckbox);
-		// Tab reaches it; Space toggles (lib_ui buttons default to no focus).
-		box->setFocusPolicy(Qt::StrongFocus);
-		box->checkedChanges() | rpl::on_next([=](bool on) {
-			Window::SetMainMenuItemShown(id, on);
-		}, box->lifetime());
-		_menuItems.emplace_back(id, box);
-	}
-	_menuPreview = Ui::CreateChild<MenuPreview>(_prefsInner);
+	_menuCard = Ui::CreateChild<MenuCard>(_prefsInner);
 	_categoryPreview = Ui::CreateChild<CategoryPreview>(_prefsInner);
-	_categoryBar = Ui::CreateChild<Ui::Checkbox>(
+	_categoryBar = Ui::CreateChild<Ui::ToggleRow>(
 		_prefsInner,
-		u"Show the category tabs over the chat list"_q,
+		u"Category tabs"_q,
 		Window::CategoryBarShown(),
-		st::defaultCheckbox);
-	_categoryBar->setFocusPolicy(Qt::StrongFocus);
+		u"Tabs over the chat list sort your chats by type."_q);
 	// The phone's own lists aren't known yet: they join later, at the end.
 	_categoryEditor = Ui::CreateChild<Dialogs::CategoryEditor>(
 		_prefsInner,
@@ -754,6 +669,11 @@ void Widget::buildPreferencesScroll() {
 		u"Show message text"_q,
 		Window::NotificationPreview(),
 		u"When off, notifications only say \u201cNew message\u201d."_q);
+	_taskbarBadge = Ui::CreateChild<Ui::ToggleRow>(
+		_prefsInner,
+		u"Show unread count on the taskbar"_q,
+		Window::TaskbarCounter(),
+		u"A badge on Whatagram's taskbar icon with your unread chats."_q);
 	_notificationPreview = Ui::CreateChild<NotificationPreview>(_prefsInner);
 
 	_seasonal->checkedChanges() | rpl::on_next([](bool on) {
@@ -787,6 +707,9 @@ void Widget::buildPreferencesScroll() {
 	}, lifetime());
 	_showText->checkedChanges() | rpl::on_next([](bool on) {
 		Window::SetNotificationPreview(on);
+	}, lifetime());
+	_taskbarBadge->checkedChanges() | rpl::on_next([](bool on) {
+		Window::SetTaskbarCounter(on);
 	}, lifetime());
 	_soundNotify->checkedChanges() | rpl::on_next([=](bool on) {
 		Window::SetNotificationSound(on);
@@ -879,16 +802,11 @@ void Widget::refreshPreferencesUi() {
 			Ui::ToggleRow::Notify::No);
 		_seasonal->setDescription(FestiveDescription(QDate::currentDate()));
 	}
-	for (const auto &[key, box] : _menuItems) {
-		if (box) {
-			box->setChecked(Window::MainMenuItemShown(key), Ui::Checkbox::NotifyAboutChange::DontNotify);
-		}
-	}
 	if (_categoryEditor) {
 		_categoryEditor->refresh();
 	}
 	if (_categoryBar) {
-		_categoryBar->setChecked(Window::CategoryBarShown(), Ui::Checkbox::NotifyAboutChange::DontNotify);
+		_categoryBar->setChecked(Window::CategoryBarShown(), anim::type::normal, Ui::ToggleRow::Notify::No);
 	}
 	if (_sendWithEnter) {
 		_sendWithEnter->setChecked(Window::SendWithEnter(), anim::type::normal, Ui::ToggleRow::Notify::No);
@@ -904,6 +822,16 @@ void Widget::refreshPreferencesUi() {
 	}
 	if (_showText) {
 		_showText->setChecked(Window::NotificationPreview(), anim::type::normal, Ui::ToggleRow::Notify::No);
+	}
+	if (_taskbarBadge) {
+		_taskbarBadge->setChecked(Window::TaskbarCounter(), anim::type::normal, Ui::ToggleRow::Notify::No);
+	}
+	if (_downloadGroup) {
+		// Changed in Settings: follow it (no choice when it matches none).
+		const auto preset = Window::AutoDownload::CurrentPreset();
+		if (preset && (!_downloadGroup->hasValue() || _downloadGroup->current() != int(*preset))) {
+			_downloadGroup->setValue(int(*preset));
+		}
 	}
 }
 
@@ -940,17 +868,18 @@ void Widget::updateControlsVisibility() {
 	if (_patternCards) _patternCards->setVisible(_stage == Stage::MakeItYours);
 	if (_seasonal) _seasonal->setVisible(_stage == Stage::MakeItYours);
 	if (_layoutCards) _layoutCards->setVisible(_stage == Stage::ChatYourWay);
-	for (const auto &[key, box] : _menuItems) {
-		if (box) box->setVisible(_stage == Stage::Layout);
-	}
+	if (_menuCard) _menuCard->setVisible(_stage == Stage::Layout);
 	if (_categoryBar) _categoryBar->setVisible(_stage == Stage::Layout);
-	if (_menuPreview) _menuPreview->setVisible(_stage == Stage::Layout);
 	if (_categoryPreview) _categoryPreview->setVisible(_stage == Stage::Layout);
 	if (_categoryEditor) {
 		_categoryEditor->setVisible(_stage == Stage::Layout && Window::CategoryBarShown());
 	}
 	if (_sendWithEnter) _sendWithEnter->setVisible(_stage == Stage::ChatYourWay);
 	if (_capitalize) _capitalize->setVisible(_stage == Stage::ChatYourWay);
+	for (const auto &option : _downloadOptions) {
+		if (option) option->setVisible(_stage == Stage::ChatYourWay);
+	}
+	if (_taskbarBadge) _taskbarBadge->setVisible(_stage == Stage::StayConnected);
 	if (_soundSelector) _soundSelector->setVisible(_stage == Stage::StayConnected);
 	if (_desktopNotify) _desktopNotify->setVisible(_stage == Stage::StayConnected);
 	if (_soundNotify) _soundNotify->setVisible(_stage == Stage::StayConnected);
@@ -1123,79 +1052,76 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 		section(u"Sending"_q);
 		placeRow(_sendWithEnter);
 		placeRow(_capitalize);
-	} else if (_stage == Stage::Layout) {
-		// Two groups, the side menu and the chat categories: side by side
-		// when both fit at their natural widths, else one under the other.
-		const auto gap = st::introPrefsGroupGap;
-		auto listNatural = 0;
-		for (const auto &[key, box] : _menuItems) {
-			listNatural = std::max(listNatural, box->naturalWidth());
+		section(
+			u"Media"_q,
+			u"Download automatically. Larger files and other chats wait for a click; change it any time in Data and Storage."_q);
+		for (const auto &option : _downloadOptions) {
+			option->resizeToWidth(width);
+			option->moveToLeft(left, y);
+			y += option->height() + st::introPrefsRowSkip;
 		}
-		const auto previewW = _menuPreview->width();
-		const auto menuNatural = listNatural + gap + previewW;
-		const auto sideBySide = (width >= menuNatural + gap + st::introPrefsCategoryMinWidth);
-		const auto menuW = sideBySide ? menuNatural : width;
+		y -= st::introPrefsRowSkip;
+	} else if (_stage == Stage::Layout) {
+		// Two equal cards side by side, the side menu and the chat
+		// categories, each under its header; one under the other when
+		// the column is too narrow for both.
+		const auto gap = st::introPrefsGroupGap;
+		const auto sideBySide = (width >= 2 * st::introPrefsCategoryMinWidth + gap);
+		const auto groupW = sideBySide ? (width - gap) / 2 : width;
 		const auto groupTop = y;
-		const auto header = [&](int x, int w, const QString &title) {
+		const auto header = [&](int x, int w, const QString &title, const QString &description) {
 			if (!first) {
 				y += st::introPrefsSectionSkip - st::introPrefsHeaderSkip;
 			}
 			first = false;
-			const auto height = SectionHeaderHeight(w, QString());
-			_sectionHeaders.push_back({ .rect = QRect(x, y, w, height), .title = title });
+			const auto height = SectionHeaderHeight(w, description);
+			_sectionHeaders.push_back({
+				.rect = QRect(x, y, w, height),
+				.title = title,
+				.description = description,
+			});
 			y += height;
 		};
+		const auto menuDescription = u"Switch off what you don't use; the menu keeps this order."_q;
+		const auto categoriesDescription = u"Choose and order the tabs over your chats."_q;
+		// Both descriptions take the same height, so the cards line up.
+		const auto descriptionH = std::max(
+			SectionHeaderHeight(groupW, menuDescription),
+			SectionHeaderHeight(groupW, categoriesDescription));
 
-		header(left, menuW, u"Side menu"_q);
-		const auto listTop = y;
-		const auto preview = (menuW >= menuNatural);
-		_menuPreview->setVisible(preview);
-		if (preview) {
-			_menuPreview->moveToLeft(left + menuW - previewW, listTop);
-		}
-		const auto listW = preview ? (menuW - previewW - gap) : menuW;
-		const auto columns = std::clamp(
-			(listW + gap) / std::max(listNatural + gap, 1),
-			1,
-			2);
-		const auto columnW = (listW - (columns - 1) * gap) / columns;
-		auto rowTop = listTop;
-		auto index = 0;
-		for (const auto &[key, box] : _menuItems) {
-			const auto column = index % columns;
-			box->resizeToWidth(columnW);
-			box->moveToLeft(left + column * (columnW + gap), rowTop);
-			if (column == columns - 1 || index + 1 == int(_menuItems.size())) {
-				rowTop += box->height() + st::introPrefsRowSkip;
-			}
-			++index;
-		}
-		auto menuBottom = rowTop - st::introPrefsRowSkip;
-		if (preview) {
-			menuBottom = std::max(menuBottom, _menuPreview->y() + _menuPreview->height());
-		}
+		header(left, groupW, u"Side menu"_q, menuDescription);
+		y = groupTop + descriptionH;
+		_menuCard->resizeToWidth(groupW);
+		_menuCard->moveToLeft(left, y);
+		const auto menuBottom = y + _menuCard->height();
 
-		const auto catLeft = sideBySide ? (left + menuW + gap) : left;
-		const auto catW = sideBySide ? (width - menuW - gap) : width;
+		const auto catLeft = sideBySide ? (left + groupW + gap) : left;
 		if (sideBySide) {
 			y = groupTop;
 			first = true;
 		} else {
 			y = menuBottom;
 		}
-		header(catLeft, catW, u"Chat categories"_q);
-		_categoryBar->resizeToWidth(catW);
-		_categoryBar->moveToLeft(catLeft, y);
-		y += _categoryBar->height() + st::introPrefsRowSkip;
-		_categoryPreview->resizeToWidth(catW);
+		const auto categoriesTop = y;
+		header(catLeft, groupW, u"Chat categories"_q, categoriesDescription);
+		if (sideBySide) {
+			y = categoriesTop + descriptionH;
+		}
+		_categoryPreview->resizeToWidth(groupW);
 		_categoryPreview->moveToLeft(catLeft, y);
-		y += _categoryPreview->height();
+		y += _categoryPreview->height() + st::introPrefsRowSkip;
+		{
+			const auto pad = st::toggleRowPadding.left();
+			_categoryBar->resizeToWidth(groupW + 2 * pad);
+			_categoryBar->moveToLeft(catLeft - pad, y);
+			y += _categoryBar->height();
+		}
 		if (Window::CategoryBarShown()) {
 			// Its hint, painted above the editor.
 			y += st::introPrefsRowSkip;
-			_categoryHint = QRect(catLeft, y, catW, st::normalFont->height);
+			_categoryHint = QRect(catLeft, y, groupW, st::normalFont->height);
 			y += _categoryHint.height() + st::introPrefsHintSkip;
-			_categoryEditor->resizeToWidth(catW);
+			_categoryEditor->resizeToWidth(groupW);
 			_categoryEditor->moveToLeft(catLeft, y);
 			y += _categoryEditor->height();
 		}
@@ -1207,6 +1133,7 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 		placeRow(_desktopNotify);
 		placeRow(_soundNotify);
 		placeRow(_showText);
+		placeRow(_taskbarBadge);
 		y += st::introPrefsRowSkip;
 		{
 			// The card on the column's edge, its shadow in the margin.

@@ -240,6 +240,10 @@ private:
 		int bubbleHeight = 0;
 		int contentWidth = 0;
 		int textHeight = 0;
+		// A text of one to three emoji only: drawn large (WhatsApp,
+		// tdesktop) instead of at the text size.
+		std::vector<EmojiPtr> bigEmoji;
+		int bigEmojiSize = 0;
 		mutable QPoint textPosition; // relative to the bubble, set when painted
 		bool infoOwnLine = false;
 		// Albums (tdesktop's grouped media): the first item of a run draws

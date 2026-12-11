@@ -2,6 +2,7 @@
 #include "window/auto_download.h"
 
 #include "core/application.h"
+#include "settings/settings_preferences.h"
 
 #include <QtCore/QSettings>
 
@@ -54,10 +55,64 @@ bool Enabled(Type type, bool group) {
 	return *cached;
 }
 
-void SetEnabled(Type type, bool group, bool enabled) {
+namespace {
+
+void Write(Type type, bool group, bool enabled) {
 	auto settings = Settings();
 	settings.setValue(Key(type, group), enabled);
 	Cache()[Index(type, group)] = enabled;
+}
+
+constexpr auto kTypes = std::array{
+	Type::Photos,
+	Type::Voice,
+	Type::Videos,
+	Type::Files,
+};
+
+[[nodiscard]] bool PresetEnables(Preset preset, Type type, bool group) {
+	switch (preset) {
+	case Preset::PhotosAndVoice: return Default(type);
+	case Preset::PrivateEverything: return !group || Default(type);
+	case Preset::Nothing: return false;
+	}
+	return false;
+}
+
+} // namespace
+
+void SetEnabled(Type type, bool group, bool enabled) {
+	Write(type, group, enabled);
+	NotifySettingsChanged();
+}
+
+void ApplyPreset(Preset preset) {
+	for (const auto group : { false, true }) {
+		for (const auto type : kTypes) {
+			Write(type, group, PresetEnables(preset, type, group));
+		}
+	}
+	NotifySettingsChanged();
+}
+
+std::optional<Preset> CurrentPreset() {
+	for (const auto preset : {
+			Preset::PhotosAndVoice,
+			Preset::PrivateEverything,
+			Preset::Nothing }) {
+		auto matches = true;
+		for (const auto group : { false, true }) {
+			for (const auto type : kTypes) {
+				if (Enabled(type, group) != PresetEnables(preset, type, group)) {
+					matches = false;
+				}
+			}
+		}
+		if (matches) {
+			return preset;
+		}
+	}
+	return std::nullopt;
 }
 
 bool Allowed(Bridge::Kind kind, int64_t size, bool group) {
