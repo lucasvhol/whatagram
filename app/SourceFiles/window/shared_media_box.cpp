@@ -170,7 +170,7 @@ SharedMediaBox::SharedMediaBox(
 	loadMore();
 	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &failed) {
 		if (failed.chat == _chat) {
-			_requestedDownloads.erase(failed.id);
+			_requestedDownloads.erase(failed.id); _prefetchedDownloads.erase(failed.id);
 			_downloadProgress.remove(failed.id);
 			if (failed.permanent) {
 				_goneDownloads.insert(failed.id);
@@ -196,7 +196,7 @@ SharedMediaBox::SharedMediaBox(
 		}
 		const auto index = _itemIndex.value(progress.id, -1);
 		if (progress.done < 0) {
-			_requestedDownloads.erase(progress.id);
+			_requestedDownloads.erase(progress.id); _prefetchedDownloads.erase(progress.id);
 			_downloadProgress.remove(progress.id);
 		} else if (index >= 0 && progress.total > 0) {
 			_downloadProgress.insert(progress.id, std::clamp(
@@ -732,7 +732,7 @@ SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
 	if (m.media && m.media->cached) {
 		_failedDownloads.erase(m.id);
 		_goneDownloads.erase(m.id);
-		_requestedDownloads.erase(m.id);
+		_requestedDownloads.erase(m.id); _prefetchedDownloads.erase(m.id);
 		_downloadProgress.remove(m.id);
 	} else if (m.media && m.media->unavailable) {
 		_goneDownloads.insert(m.id);
@@ -1006,7 +1006,7 @@ void SharedMediaBox::rememberPreview(int index) {
 	_previewBytesHighWater = std::max(_previewBytesHighWater, total);
 }
 
-void SharedMediaBox::requestPreview(Item &item, int side) {
+void SharedMediaBox::requestPreview(Item &item, int side, bool visible, QStringList *prefetch) {
 	constexpr auto kMaxConcurrentDecodes = 4;
 	constexpr auto kMaxDecodeFailures = 2;
 	if (!item.message || !item.message->media) {
@@ -1024,9 +1024,19 @@ void SharedMediaBox::requestPreview(Item &item, int side) {
 		if (!_scrollSettle.isActive()
 			&& !_failedDownloads.contains(id)
 			&& !_goneDownloads.contains(id)
-			&& AutoDownload::Allowed(media.kind, media.size, _chat.endsWith(u"@g.us"_q))
-			&& _requestedDownloads.insert(id).second) {
-			QTimer::singleShot(0, this, [=] { _core->downloadMedia(_chat, id); });
+			&& AutoDownload::Allowed(media.kind, media.size, _chat.endsWith(u"@g.us"_q))) {
+			const auto fresh = _requestedDownloads.insert(id).second;
+			if (visible || !prefetch) {
+				// A prefetched item coming into view is asked for again:
+				// the core moves it ahead of background work.
+				if (fresh || _prefetchedDownloads.erase(id)) {
+					QTimer::singleShot(0, this, [=] { _core->downloadMedia(_chat, id); });
+				}
+			} else if (fresh) {
+				// ZF6: one row ahead is background work, like the chat's prefetch.
+				_prefetchedDownloads.insert(id);
+				prefetch->push_back(id);
+			}
 		}
 	}
 	side = std::clamp((side + 31) / 32 * 32, 32, 512);
@@ -1427,25 +1437,30 @@ void SharedMediaBox::scheduleVisiblePreviews() {
 	const auto pad = rowHeight();
 	const auto bottom = _scroll + viewportHeight();
 	const auto [first, last] = visibleRange(_scroll, bottom);
-	const auto request = [&](int index) {
+	auto prefetch = QStringList();
+	const auto request = [&](int index, bool visible) {
 		auto &item = _items[index];
 		if (grid()) {
-			requestPreview(item, qRound(_gridMetrics.side * dpr));
+			requestPreview(item, qRound(_gridMetrics.side * dpr), visible, &prefetch);
 		} else {
 			requestAudioTags(item);
 		}
 	};
 	for (auto i = first; i < last; ++i) {
-		request(i);
+		request(i, true);
 	}
+	// One row around the page, never more (ZF6).
 	if (!_scrollSettle.isActive()) {
 		const auto [before, after] = visibleRange(_scroll - pad, bottom + pad);
 		for (auto i = before; i < first; ++i) {
-			request(i);
+			request(i, false);
 		}
 		for (auto i = last; i < after; ++i) {
-			request(i);
+			request(i, false);
 		}
+	}
+	if (!prefetch.isEmpty()) {
+		QTimer::singleShot(0, this, [=] { _core->prefetchMedia(_chat, prefetch); });
 	}
 }
 

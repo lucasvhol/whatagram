@@ -123,7 +123,9 @@ private:
 	bool trimLoadedItems(int anchorIndex, bool preferBack);
 	void resizeSections();
 	void scheduleVisiblePreviews();
-	void requestPreview(Item &item, int side);
+	// `visible`: on screen, downloads first (as in the chat); otherwise the
+	// row just outside, which goes to `prefetch` as a quiet download.
+	void requestPreview(Item &item, int side, bool visible = true, QStringList *prefetch = nullptr);
 	void requestAudioTags(Item &item);
 	void rememberPreview(int index);
 	void showItemContextMenu(int index, QPoint globalPos);
@@ -195,6 +197,8 @@ private:
 	qsizetype _itemsHighWater = 0;
 	qsizetype _sectionsHighWater = 0;
 	std::set<QString> _requestedDownloads;
+	// Requested as background prefetch, not yet asked for on screen.
+	std::set<QString> _prefetchedDownloads;
 	std::set<QString> _failedDownloads;
 	std::set<QString> _goneDownloads; // the phone no longer has them
 	std::set<QString> _requestedThumbs;
