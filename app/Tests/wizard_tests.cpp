@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/application.h"
 #include "dialogs/category_editor.h"
+#include "intro/intro_widget.h"
 #include "settings/settings_page.h"
 #include "settings/settings_preferences.h"
 #include "settings/settings_search.h"
@@ -17,12 +18,16 @@
 #include "ui/main_queue_processor.h"
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_font.h"
+#include "ui/helpers.h"
 #include "ui/toggle_row.h"
 #include "window/background.h"
 #include "window/seasonal.h"
 #include "window/settings_box.h"
+#include "window/sound.h"
 #include "window/theme.h"
 
+#include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QProcess>
 #include <QtCore/QProcessEnvironment>
 #include <QtCore/QStandardPaths>
@@ -73,9 +78,30 @@ void PaintAppFooter(QPainter&, const QRect&, const QColor&, FooterLink, double) 
 } // namespace Whatagram
 } // namespace Ui
 
+namespace Ui::Whatagram {
+// The wizard's message layout cards (ui/helpers.cpp, not linked here).
+MessageLayoutCards::MessageLayoutCards(QWidget *parent, Fn<bool()>, Fn<void(bool)>, rpl::producer<>) : RpWidget(parent) {}
+void MessageLayoutCards::resizeEvent(QResizeEvent*) {}
+void MessageLayoutCards::paintEvent(QPaintEvent*) {}
+void MessageLayoutCards::mouseMoveEvent(QMouseEvent*) {}
+void MessageLayoutCards::leaveEventHook(QEvent*) {}
+void MessageLayoutCards::mousePressEvent(QMouseEvent*) {}
+void MessageLayoutCards::mouseReleaseEvent(QMouseEvent*) {}
+void MessageLayoutCards::keyPressEvent(QKeyEvent*) {}
+} // namespace Ui::Whatagram
+
+namespace Window {
+SoundPack CurrentSoundPack() { return SoundPack::Telegram; }
+void StopSoundPreview() {}
+} // namespace Window
+
 namespace Window::Background {
 bool HasImage() { return false; }
 PatternMode EffectivePattern() { return PatternMode::None; }
+Mode CurrentMode() { return Mode::Gradient; }
+PatternMode CurrentPattern() { return PatternMode::None; }
+void SetPattern(PatternMode) {}
+void PaintPatternPreview(QPainter&, QRect, Mode, PatternMode, int, int) {}
 } // namespace Window::Background
 
 using namespace Window;
@@ -86,6 +112,7 @@ class WizardTests final : public QObject {
 private Q_SLOTS:
 	void initTestCase();
 	void categoryEditorToggleDoesNotClipAtScales();
+	void prefsChromeStaysPutBetweenSteps();
 	void toggleRowTogglesOnClickAndSpaceAndEmitsOnce();
 };
 
@@ -95,21 +122,49 @@ void WizardTests::initTestCase() {
 	Theme::SetCurrent(Theme::Kind::Green);
 }
 
-void WizardTests::categoryEditorToggleDoesNotClipAtScales() {
-	if (!qEnvironmentVariableIsSet("WHATAGRAM_TEST_SCALE")) {
-		for (const auto scale : { 150, 200 }) {
-			QProcess proc;
-			auto env = QProcessEnvironment::systemEnvironment();
-			env.insert(u"WHATAGRAM_TEST_SCALE"_q, QString::number(scale));
-			proc.setProcessEnvironment(env);
-			proc.start(
-				QCoreApplication::applicationFilePath(),
-				{ u"categoryEditorToggleDoesNotClipAtScales"_q });
-			QVERIFY2(proc.waitForFinished(15000), qPrintable(proc.errorString()));
-			QCOMPARE(proc.exitStatus(), QProcess::NormalExit);
-			QCOMPARE(proc.exitCode(), 0);
+// A child run's QtTest log (the last of it), removed once read.
+[[nodiscard]] QString TakeLog(const QString &path) {
+	auto result = QString();
+	{
+		auto file = QFile(path);
+		if (file.open(QIODevice::ReadOnly)) {
+			result = QString::fromUtf8(file.readAll()).right(2000);
 		}
 	}
+	QFile::remove(path);
+	return result;
+}
+
+// The interface scale is fixed for a process (style::StartManager), so a
+// test run at 100% reruns `test` alone in child processes at 150 and 200.
+#define RERUN_AT_OTHER_SCALES(test) \
+	do { \
+		if (!qEnvironmentVariableIsSet("WHATAGRAM_TEST_SCALE")) { \
+			for (const auto scale : { 150, 200 }) { \
+				QProcess proc; \
+				auto env = QProcessEnvironment::systemEnvironment(); \
+				env.insert(u"WHATAGRAM_TEST_SCALE"_q, QString::number(scale)); \
+				proc.setProcessEnvironment(env); \
+				const auto log = QDir::temp().filePath( \
+					u"wizard_tests_%1_%2.txt"_q \
+						.arg(scale) \
+						.arg(QCoreApplication::applicationPid())); \
+				proc.start( \
+					QCoreApplication::applicationFilePath(), \
+					{ u"" #test ""_q, u"-o"_q, log + u",txt"_q }); \
+				const auto finished = proc.waitForFinished(30000); \
+				const auto output = TakeLog(log); \
+				QVERIFY2(finished, qPrintable(proc.errorString())); \
+				QCOMPARE(proc.exitStatus(), QProcess::NormalExit); \
+				QVERIFY2( \
+					proc.exitCode() == 0, \
+					qPrintable(u"at %1%: "_q.arg(scale) + output)); \
+			} \
+		} \
+	} while (false)
+
+void WizardTests::categoryEditorToggleDoesNotClipAtScales() {
+	RERUN_AT_OTHER_SCALES(categoryEditorToggleDoesNotClipAtScales);
 
 	const auto source = [] {
 		return std::vector<CategoryInfo>{
@@ -202,6 +257,79 @@ void WizardTests::categoryEditorToggleDoesNotClipAtScales() {
 		}
 		QVERIFY(hasAlphaInside);
 	}
+}
+
+void WizardTests::prefsChromeStaysPutBetweenSteps() {
+	RERUN_AT_OTHER_SCALES(prefsChromeStaysPutBetweenSteps);
+
+	anim::SetDisabled(true);
+	const auto steps = {
+		Intro::Stage::MakeItYours,
+		Intro::Stage::ChatYourWay,
+		Intro::Stage::Layout,
+		Intro::Stage::StayConnected,
+	};
+	const auto scaled = [](int w, int h) {
+		return QSize(style::ConvertScale(w), style::ConvertScale(h));
+	};
+	// 900x640, 1280x800 and a maximized 1920x1032 window at 100%; the
+	// same in logical pixels at the other scales.
+	for (const auto size : { scaled(900, 640), scaled(1280, 800), scaled(1920, 1032), QSize(1920, 1032) }) {
+		Intro::Widget widget(nullptr);
+		widget.resize(size);
+		auto first = std::optional<Intro::Widget::PrefsGeometry>();
+		for (const auto stage : steps) {
+			widget.setStage(stage);
+			QCOMPARE(widget.stage(), stage);
+			const auto g = widget.prefsGeometry();
+			const auto whereBytes = u"%1x%2, step %3"_q
+				.arg(size.width())
+				.arg(size.height())
+				.arg(int(stage))
+				.toUtf8();
+			const auto where = whereBytes.constData();
+
+			// Header, footer and content share the column's edges, and
+			// the column keeps the window margins.
+			QVERIFY2(g.header.left() >= st::introPrefsMargin, where);
+			QVERIFY2(size.width() - g.header.right() - 1 >= st::introPrefsMargin, where);
+			QVERIFY2(g.header.width() <= st::introPrefsWidth, where);
+			QCOMPARE(g.footer.left(), g.header.left());
+			QCOMPARE(g.footer.right(), g.header.right());
+			QCOMPARE(g.content.left(), g.header.left());
+			QCOMPARE(g.content.right(), g.header.right());
+			QCOMPARE(g.primary.right(), g.footer.right());
+			QVERIFY2(g.skip.right() < g.primary.left(), where);
+			QVERIFY2(g.back.left() >= 0 && g.back.left() < g.header.left(), where);
+			QVERIFY2(g.footer.contains(g.primary.center()), where);
+			QVERIFY2(g.footer.contains(g.back.center()), where);
+
+			// Content that fits the viewport sits in it a little high
+			// (40/60), never at its very top.
+			if (g.content.height() + 2 * st::introPrefsContentMargin < g.viewport.height()) {
+				const auto above = g.content.top() - g.viewport.top();
+				const auto below = g.viewport.bottom() - g.content.bottom();
+				QVERIFY2(above > st::introPrefsContentMargin, where);
+				QVERIFY2(above <= below, where);
+			} else {
+				QCOMPARE(g.content.top() - g.viewport.top(), st::introPrefsContentMargin);
+			}
+
+			if (!first) {
+				first = g;
+				continue;
+			}
+			QCOMPARE(g.header, first->header);
+			QCOMPARE(g.footer, first->footer);
+			QCOMPARE(g.back, first->back);
+			QCOMPARE(g.skip, first->skip);
+			QCOMPARE(g.primary, first->primary);
+			QCOMPARE(g.viewport, first->viewport);
+			QCOMPARE(g.content.left(), first->content.left());
+			QCOMPARE(g.content.width(), first->content.width());
+		}
+	}
+	anim::SetDisabled(false);
 }
 
 void WizardTests::toggleRowTogglesOnClickAndSpaceAndEmitsOnce() {

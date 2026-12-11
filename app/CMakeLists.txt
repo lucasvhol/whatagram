@@ -605,6 +605,10 @@ add_executable(WhatagramWizardTests
     SourceFiles/core/application.h
     SourceFiles/dialogs/category_editor.cpp
     SourceFiles/dialogs/category_editor.h
+    SourceFiles/intro/intro_layout.cpp
+    SourceFiles/intro/intro_layout.h
+    SourceFiles/intro/intro_widget.cpp
+    SourceFiles/intro/intro_widget.h
     SourceFiles/settings/settings_page.cpp
     SourceFiles/settings/settings_page.h
     SourceFiles/settings/settings_preferences.cpp
@@ -623,6 +627,8 @@ add_executable(WhatagramWizardTests
     SourceFiles/window/seasonal.h
     SourceFiles/window/theme.cpp
     SourceFiles/window/theme.h
+    SourceFiles/window/window_slide_animation.cpp
+    SourceFiles/window/window_slide_animation.h
     Tests/wizard_tests.cpp
 )
 init_target(WhatagramWizardTests)
@@ -634,6 +640,7 @@ target_include_directories(WhatagramWizardTests PRIVATE ${src_loc})
 target_precompile_headers(WhatagramWizardTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
 target_link_libraries(WhatagramWizardTests
 PRIVATE
+    desktop-app::lib_qr
     desktop-app::lib_ui
     Qt6::Multimedia
     Qt6::Test
