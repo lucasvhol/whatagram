@@ -8,6 +8,7 @@ pub mod video;
 pub mod actions;
 pub mod content;
 mod call_history;
+mod full_history;
 mod history;
 mod inbox;
 pub mod keystore;

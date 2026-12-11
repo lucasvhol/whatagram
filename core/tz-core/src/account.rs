@@ -401,6 +401,11 @@ pub enum Command {
     /// Read again everything the phone keeps in sync (pinned, muted and
     /// archived chats, stars, contacts' names, favorite stickers…).
     SyncWithPhone,
+    /// Ask the phone for the history the original link never sent (manual,
+    /// at most once a day). Answers with `SyncStatus { kind: "full_history" }`.
+    RequestFullHistory,
+    /// Report the full-history request's state (`SyncStatus "full_history"`).
+    FullHistoryStatus,
     /// Pin a chat on this computer only (beyond WhatsApp's 3 pins).
     LocalPin { chat: String, pinned: bool },
     /// The full-size profile photo of a person or group (FullPicture follows).
@@ -749,6 +754,8 @@ enum Input {
     /// The one-time favorite-sticker resync failed: try it on the next connect.
     StickerReplayFailed,
     PhoneSyncFinished { generation: u64, ok: bool, synced: Vec<String> },
+    /// The full-history request could not be sent.
+    FullHistorySendFailed { id: String },
     PairCodeDone { generation: u64, result: Result<String, whatsapp_rust::pair_code::PairError> },
     LogoutFinished { confirmed: bool },
     StatusPublished { id: String, message: Box<wa::Message> },
@@ -2473,6 +2480,151 @@ mod text_preview_tests {
         Ok(())
     }
 
+    fn full_history_events(sink: &FeedbackLog) -> Vec<(bool, bool, String)> {
+        sink.0.lock().unwrap().drain(..).filter_map(|e| match e {
+            Event::SyncStatus { kind, active, ok, text } if kind == "full_history" => Some((active, ok, text)),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn full_history_request_is_refused_offline_and_while_cooling_down() -> Result<()> {
+        use crate::full_history as fh;
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        worker.command(Command::RequestFullHistory)?;
+        assert_eq!(full_history_events(&sink), [(false, false, "Not requested · offline".to_owned())]);
+        assert_eq!(worker.store.meta(fh::REQUEST_ID)?, None);
+        assert_eq!(worker.store.meta(fh::REQUESTED_AT)?, None);
+
+        // Online, but asked an hour ago: refused, nothing changes.
+        worker.connected = true;
+        let earlier = (now_secs() - 3600).to_string();
+        worker.store.batch(|b| {
+            b.set_meta(fh::REQUESTED_AT, &earlier)?;
+            b.set_meta(fh::STATE, fh::State::Accepted.as_str())
+        })?;
+        worker.command(Command::RequestFullHistory)?;
+        assert_eq!(full_history_events(&sink), [(false, false, "Phone is sending history".to_owned())]);
+        assert_eq!(worker.store.meta(fh::REQUEST_ID)?, None);
+        assert_eq!(worker.store.meta(fh::REQUESTED_AT)?, Some(earlier));
+        Ok(())
+    }
+
+    #[test]
+    fn full_history_answer_correlates_by_id_and_times_out() -> Result<()> {
+        use crate::full_history as fh;
+        use whatsapp_rust::types::events::{Event as E, FullHistorySyncOnDemandResponse};
+        use wa::message::peer_data_operation_request_response_message::peer_data_operation_result::FullHistorySyncOnDemandResponseCode as Code;
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        worker.connected = true;
+        let now = now_secs();
+        worker.store.batch(|b| {
+            b.set_meta(fh::REQUEST_ID, "REQ1")?;
+            b.set_meta(fh::REQUESTED_AT, &now.to_string())?;
+            b.set_meta(fh::STATE, fh::State::Requested.as_str())
+        })?;
+        // A stale answer is ignored.
+        let stale = FullHistorySyncOnDemandResponse::builder()
+            .request_id("OLD".into()).response_code(Code::DeclinedSharingHistory).build();
+        worker.protocol_event(&E::FullHistorySyncOnDemandResponse(stale))?;
+        assert!(full_history_events(&sink).is_empty());
+        assert_eq!(worker.store.meta(fh::REQUEST_ID)?.as_deref(), Some("REQ1"));
+        // Not yet timed out.
+        worker.expire_full_history(now + fh::TIMEOUT_SECS - 1)?;
+        assert!(full_history_events(&sink).is_empty());
+
+        let answer = FullHistorySyncOnDemandResponse::builder()
+            .request_id("REQ1".into()).response_code(Code::RequestSuccess).build();
+        worker.protocol_event(&E::FullHistorySyncOnDemandResponse(answer))?;
+        assert_eq!(full_history_events(&sink), [(false, false, "Phone is sending history".to_owned())]);
+        assert_eq!(worker.store.meta(fh::REQUEST_ID)?.as_deref(), Some(""));
+        assert_eq!(worker.store.meta(fh::STATE)?.as_deref(), Some("accepted"));
+
+        // A second request whose answer never comes is given up after 5 min,
+        // and leaves no cooldown.
+        worker.store.batch(|b| {
+            b.set_meta(fh::REQUEST_ID, "REQ2")?;
+            b.set_meta(fh::REQUESTED_AT, &(now - fh::TIMEOUT_SECS).to_string())?;
+            b.set_meta(fh::STATE, fh::State::Requested.as_str())
+        })?;
+        worker.expire_full_history(now)?;
+        assert_eq!(full_history_events(&sink), [(false, true, "Phone did not answer".to_owned())]);
+        assert_eq!(worker.store.meta(fh::REQUEST_ID)?.as_deref(), Some(""));
+        // A late answer to it is stale now.
+        worker.finish_full_history("REQ2", fh::State::Accepted)?;
+        assert!(full_history_events(&sink).is_empty());
+        assert_eq!(worker.store.meta(fh::STATE)?.as_deref(), Some("timeout"));
+        Ok(())
+    }
+
+    /// The phone's answer arrives as an ordinary history chunk: it is filed
+    /// through the durable inbox once, a repeat of it is not projected again,
+    /// and a played receipt that came first marks its voice note played.
+    #[test]
+    fn requested_history_is_projected_once_and_applies_early_played() -> Result<()> {
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
+        use whatsapp_rust::types::events::{Event as E, LazyHistorySync};
+        let (_runtime, dir, mut worker, _sink) = feedback_worker()?;
+        let chat = "15550001111@s.whatsapp.net";
+        let now = now_secs();
+        let mut history = wa::HistorySync::default();
+        history.sync_type = wa::history_sync::HistorySyncType::ON_DEMAND;
+        let mut conversation = wa::Conversation::default();
+        conversation.id = chat.into();
+        for id in ["VOICE1", "VOICE2"] {
+            let mut audio = wa::message::AudioMessage::default();
+            audio.ptt = Some(true);
+            audio.seconds = Some(3);
+            audio.mimetype = Some("audio/ogg; codecs=opus".into());
+            audio.media_key = Some(vec![1; 32]);
+            audio.file_sha256 = Some(vec![2; 32]);
+            audio.file_enc_sha256 = Some(vec![3; 32]);
+            audio.direct_path = Some("/v/t62.7117-24/x".into());
+            audio.file_length = Some(100);
+            let mut message = wa::Message::default();
+            message.audio_message = Some(audio).into();
+            let mut key = wa::MessageKey::default();
+            key.id = Some(id.into());
+            key.remote_jid = Some(chat.into());
+            key.from_me = Some(false);
+            let mut info = wa::WebMessageInfo::default();
+            info.key = Some(key).into();
+            info.message_timestamp = Some(now as u64 - 3600);
+            info.message = Some(message).into();
+            let mut record = wa::HistorySyncMsg::default();
+            record.message = Some(info).into();
+            conversation.messages.push(record);
+        }
+        history.conversations.push(conversation);
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&history.encode_to_vec())?;
+        let bytes = encoder.finish()?;
+
+        // Our phone played VOICE1 before the chunk arrived.
+        worker.store.batch(|b| b.own_played_receipt(chat, "VOICE1", now).map(|_| ()))?;
+        let inbox = Inbox::open(&dir.path().join("archive.db"), &StoreKey::from_bytes([8; 32]), || {})?;
+        let key = whatsapp_rust::HistorySyncKey::new("1@s.whatsapp.net", "1@s.whatsapp.net", "full");
+        inbox.save_history(&key, &bytes, Some("REQ1"), now)?;
+        while worker.drain_inbox_batch() {}
+        let reader = Reader::open(&dir.path().join("archive.db"), &StoreKey::from_bytes([8; 32]))?;
+        let rows = reader.messages_by_id(chat, &["VOICE1".into(), "VOICE2".into()])?;
+        assert_eq!(rows.len(), 2);
+        let played = |id: &str| rows.iter().find(|r| r.id == id).unwrap().played;
+        assert!(played("VOICE1"));
+        assert!(!played("VOICE2"));
+
+        // The same chunk again (the phone resending it) changes nothing.
+        worker.store.batch(|b| b.set_played(chat, "VOICE1", true).map(|_| ()))?;
+        let lazy = LazyHistorySync::new(bytes.clone().into(), 0, history.sync_type as i32, None, None);
+        worker.protocol_event(&E::HistorySync(Box::new(lazy)))?;
+        inbox.save_history(&key, &bytes, Some("REQ1"), now)?;
+        assert!(!worker.store.inbox_pending()?);
+        assert_eq!(reader.message_count(chat)?, 2);
+        Ok(())
+    }
+
     #[derive(Default)]
     struct FeedbackLog(Mutex<Vec<Event>>);
 
@@ -3197,6 +3349,11 @@ impl Worker {
                         log::warn!("saving read-receipt preference: {e:#}");
                     }
                     self.emit(event);
+                }
+                Input::FullHistorySendFailed { id } => {
+                    if let Err(e) = self.finish_full_history(&id, crate::full_history::State::Failed) {
+                        log::warn!("full history: {e:#}");
+                    }
                 }
                 Input::PhoneSyncFinished { generation, ok, synced } => {
                     for name in &synced {
@@ -6121,6 +6278,13 @@ impl Worker {
                     self.refresh_account_state();
                 }
             }
+            E::FullHistorySyncOnDemandResponse(response) => {
+                let id = response.request_id.as_deref().or(response.stanza_id.as_deref());
+                let code = response.response_code.map(|c| c as i32);
+                if let Some(id) = id {
+                    self.finish_full_history(id, crate::full_history::outcome(code))?;
+                }
+            }
             E::HistorySync(lazy) => {
                 if !self.store.history_captured(lazy.compressed_bytes())? {
                     self.project_history(
@@ -6555,15 +6719,13 @@ impl Worker {
                 }
             }
             // Added in whatsapp-rust 8d17998 and deliberately ignored for now:
-            // - FullHistorySyncOnDemandResponse: ZF5 wires it into history.rs.
             // - ScheduledMessageRevealed/Posted: SDK-native scheduled messages;
             //   Whatagram keeps its own `scheduled` table and never creates them.
             // - ChatThemeUpdate, NoteEditUpdate: no UI for per-chat themes or
             //   chat notes yet.
             // - CompanionCodeRequest: a primary-device pairing flow; Whatagram
             //   only ever links as a companion.
-            E::FullHistorySyncOnDemandResponse(_)
-            | E::ScheduledMessageRevealed(_)
+            E::ScheduledMessageRevealed(_)
             | E::ScheduledMessagePosted(_)
             | E::ChatThemeUpdate(_)
             | E::NoteEditUpdate(_)
@@ -7225,7 +7387,7 @@ impl Worker {
                 let changed: Vec<String> = self.store.batch(|b| {
                     let mut out = Vec::new();
                     for id in &ids {
-                        if b.set_played(&chat, id, true)? {
+                        if b.own_played_receipt(&chat, id, now_secs())? {
                             out.push(id.clone());
                         }
                     }
@@ -7584,6 +7746,8 @@ impl Worker {
                 self.store.batch(|b| b.set_local_pin(&chat, pinned))?;
                 self.emit(Event::ChatsChanged);
             }
+            Command::RequestFullHistory => self.request_full_history()?,
+            Command::FullHistoryStatus => self.report_full_history()?,
             Command::SyncWithPhone => {
                 if self.phone_sync_task.is_some() {
                     return Ok(());
@@ -9834,6 +9998,79 @@ impl Worker {
         self.fetch_business_names();
         self.expire_older_requests();
         self.pump_prefetch();
+        // Offline ticks touch no store (ZF4); a timeout is noticed on the
+        // first tick after reconnecting.
+        if self.connected && let Err(e) = self.expire_full_history(now_secs()) {
+            log::warn!("full history timeout: {e:#}");
+        }
+    }
+
+    fn full_history_status(&self, now: i64) -> Result<crate::full_history::Status> {
+        use crate::full_history as fh;
+        let state = fh::State::parse(&self.store.meta(fh::STATE)?.unwrap_or_default());
+        let at = self.store.meta(fh::REQUESTED_AT)?.and_then(|v| v.parse().ok());
+        let in_flight = self.store.meta(fh::REQUEST_ID)?.is_some_and(|v| !v.is_empty());
+        Ok(fh::status(state, at, in_flight, self.connected, now))
+    }
+
+    /// `active`: a request is in flight; `ok`: the row may ask now.
+    fn report_full_history(&mut self) -> Result<()> {
+        let s = self.full_history_status(now_secs())?;
+        self.emit(Event::SyncStatus { kind: "full_history".into(), active: s.in_flight, ok: s.can_request, text: s.text });
+        Ok(())
+    }
+
+    fn request_full_history(&mut self) -> Result<()> {
+        use crate::full_history as fh;
+        let now = now_secs();
+        let client = self.client.clone().filter(|_| self.connected);
+        if !self.full_history_status(now)?.can_request || client.is_none() {
+            log::info!("full history request refused (connected={})", self.connected);
+            return self.report_full_history();
+        }
+        let client = client.expect("checked above");
+        // Stored before the send, so an answer racing it still correlates.
+        let id = client.generate_message_id();
+        let id_text = id.as_str().to_owned();
+        self.store.batch(|b| {
+            b.set_meta(fh::REQUEST_ID, &id_text)?;
+            b.set_meta(fh::REQUESTED_AT, &now.to_string())?;
+            b.set_meta(fh::STATE, fh::State::Requested.as_str())
+        })?;
+        log::info!("full history requested ({} days)", fh::DAYS);
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            if let Err(e) = client.request_full_history_sync_with_id(None, Some(fh::DAYS), &id).await {
+                log::warn!("full history request failed: {e:?}");
+                let _ = tx.send(Input::FullHistorySendFailed { id: id.as_str().to_owned() });
+            }
+        });
+        self.report_full_history()
+    }
+
+    /// The phone answered (or the send failed). A stale id is ignored.
+    fn finish_full_history(&mut self, id: &str, state: crate::full_history::State) -> Result<()> {
+        use crate::full_history as fh;
+        if self.store.meta(fh::REQUEST_ID)?.as_deref() != Some(id) {
+            log::info!("ignoring a stale full history answer");
+            return Ok(());
+        }
+        log::info!("full history answer: {}", state.as_str());
+        self.store.batch(|b| {
+            b.set_meta(fh::REQUEST_ID, "")?;
+            b.set_meta(fh::STATE, state.as_str())
+        })?;
+        self.report_full_history()
+    }
+
+    fn expire_full_history(&mut self, now: i64) -> Result<()> {
+        use crate::full_history as fh;
+        let Some(id) = self.store.meta(fh::REQUEST_ID)?.filter(|v| !v.is_empty()) else { return Ok(()) };
+        let at: i64 = self.store.meta(fh::REQUESTED_AT)?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        if now - at >= fh::TIMEOUT_SECS {
+            self.finish_full_history(&id, fh::State::TimedOut)?;
+        }
+        Ok(())
     }
 
     fn check_pending_sends(&mut self) {
