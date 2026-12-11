@@ -2,6 +2,7 @@
 #include "intro/intro_widget.h"
 
 #include "intro/category_preview.h"
+#include "intro/notification_preview.h"
 #include "window/main_menu_items.h"
 #include "intro/intro_layout.h"
 
@@ -735,16 +736,22 @@ void Widget::buildPreferencesScroll() {
 	_soundSelector = Ui::CreateChild<Window::SoundPackSelector>(_prefsInner, false, [=] {
 		update();
 	});
-	_desktopNotify = Ui::CreateChild<Ui::Checkbox>(
+	_desktopNotify = Ui::CreateChild<Ui::ToggleRow>(
 		_prefsInner,
 		u"Desktop notifications"_q,
 		Window::DesktopNotifications(),
-		st::defaultCheckbox);
-	_soundNotify = Ui::CreateChild<Ui::Checkbox>(
+		u"Show a popup when a message arrives."_q);
+	_soundNotify = Ui::CreateChild<Ui::ToggleRow>(
 		_prefsInner,
 		u"Notification sounds"_q,
 		Window::NotificationSound(),
-		st::defaultCheckbox);
+		u"Play the sound pack's alert for new messages."_q);
+	_showText = Ui::CreateChild<Ui::ToggleRow>(
+		_prefsInner,
+		u"Show message text"_q,
+		Window::NotificationPreview(),
+		u"When off, notifications only say \u201cNew message\u201d."_q);
+	_notificationPreview = Ui::CreateChild<NotificationPreview>(_prefsInner);
 
 	_seasonal->checkedChanges() | rpl::on_next([](bool on) {
 		auto prefs = Window::CurrentSeasonalPrefs();
@@ -774,6 +781,9 @@ void Widget::buildPreferencesScroll() {
 	}, lifetime());
 	_desktopNotify->checkedChanges() | rpl::on_next([](bool on) {
 		Window::SetDesktopNotifications(on);
+	}, lifetime());
+	_showText->checkedChanges() | rpl::on_next([](bool on) {
+		Window::SetNotificationPreview(on);
 	}, lifetime());
 	_soundNotify->checkedChanges() | rpl::on_next([=](bool on) {
 		Window::SetNotificationSound(on);
@@ -884,10 +894,13 @@ void Widget::refreshPreferencesUi() {
 		_capitalize->setChecked(Window::CapitalizeFirstLetter(), anim::type::normal, Ui::ToggleRow::Notify::No);
 	}
 	if (_desktopNotify) {
-		_desktopNotify->setChecked(Window::DesktopNotifications(), Ui::Checkbox::NotifyAboutChange::DontNotify);
+		_desktopNotify->setChecked(Window::DesktopNotifications(), anim::type::normal, Ui::ToggleRow::Notify::No);
 	}
 	if (_soundNotify) {
-		_soundNotify->setChecked(Window::NotificationSound(), Ui::Checkbox::NotifyAboutChange::DontNotify);
+		_soundNotify->setChecked(Window::NotificationSound(), anim::type::normal, Ui::ToggleRow::Notify::No);
+	}
+	if (_showText) {
+		_showText->setChecked(Window::NotificationPreview(), anim::type::normal, Ui::ToggleRow::Notify::No);
 	}
 }
 
@@ -938,6 +951,8 @@ void Widget::updateControlsVisibility() {
 	if (_soundSelector) _soundSelector->setVisible(_stage == Stage::StayConnected);
 	if (_desktopNotify) _desktopNotify->setVisible(_stage == Stage::StayConnected);
 	if (_soundNotify) _soundNotify->setVisible(_stage == Stage::StayConnected);
+	if (_showText) _showText->setVisible(_stage == Stage::StayConnected);
+	if (_notificationPreview) _notificationPreview->setVisible(_stage == Stage::StayConnected);
 
 	if (isWelcome) {
 		_primaryButton->setText(rpl::single(u"Start Messaging"_q));
@@ -1186,9 +1201,17 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 		section(u"Sound pack"_q);
 		place(_soundSelector);
 		section(u"Notifications"_q);
-		place(_desktopNotify);
+		placeRow(_desktopNotify);
+		placeRow(_soundNotify);
+		placeRow(_showText);
 		y += st::introPrefsRowSkip;
-		place(_soundNotify);
+		{
+			// The card on the column's edge, its shadow in the margin.
+			const auto shadow = st::introPrefsNotificationPreviewShadow;
+			_notificationPreview->resizeToWidth(width + 2 * shadow);
+			_notificationPreview->moveToLeft(left - shadow, y - shadow);
+			y += _notificationPreview->height() - 2 * shadow;
+		}
 	}
 	return y - top;
 }

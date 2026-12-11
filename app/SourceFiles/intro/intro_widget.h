@@ -192,8 +192,10 @@ private:
 	QPointer<Ui::ToggleRow> _sendWithEnter;
 	QPointer<Ui::ToggleRow> _capitalize;
 	QPointer<Window::SoundPackSelector> _soundSelector;
-	QPointer<Ui::Checkbox> _desktopNotify;
-	QPointer<Ui::Checkbox> _soundNotify;
+	QPointer<Ui::ToggleRow> _desktopNotify;
+	QPointer<Ui::ToggleRow> _soundNotify;
+	QPointer<Ui::ToggleRow> _showText;
+	QPointer<Ui::RpWidget> _notificationPreview;
 
 	// Painted over the steps' controls, kept by layoutPreferencesStage().
 	struct SectionHeader {

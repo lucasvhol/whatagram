@@ -3,6 +3,9 @@
 #include "dialogs/category_editor.h"
 #include "intro/category_preview.h"
 #include "intro/intro_widget.h"
+#include "intro/notification_preview.h"
+#include "window/notification_content.h"
+#include "window/notifications.h"
 #include "settings/settings_page.h"
 #include "settings/settings_preferences.h"
 #include "settings/settings_search.h"
@@ -123,6 +126,8 @@ private Q_SLOTS:
 	void wizardAndSettingsStayInSync();
 	void mainMenuTableIsTheOneOrder();
 	void layoutStepFollowsTheTable();
+	void notificationContentHidesWhatPolicyHides();
+	void stayConnectedStepSyncsAndPreviews();
 };
 
 void WizardTests::initTestCase() {
@@ -569,6 +574,113 @@ void WizardTests::layoutStepFollowsTheTable() {
 	const auto bar = labels.indexOf(u"Show the category tabs over the chat list"_q);
 	QVERIFY(bar >= 0);
 	QCOMPARE(boxes[bar]->y(), boxes[labels.indexOf(items.front().settingsLabel)]->y());
+}
+
+void WizardTests::notificationContentHidesWhatPolicyHides() {
+	auto reads = 0;
+	const auto message = [&] {
+		++reads;
+		return std::make_optional(NotificationMessage{
+			.text = u"secret plans"_q,
+			.kindLabel = QString(),
+			.sender = u"Bob"_q,
+		});
+	};
+	// Everything shown.
+	auto all = BuildNotificationContent({ true, true }, u"Team"_q, message);
+	QCOMPARE(all.title, u"Team"_q);
+	QCOMPARE(all.text, u"Bob: secret plans"_q);
+	QCOMPARE(all.namelessText, u"secret plans"_q);
+	QVERIFY(all.messageRead);
+	QCOMPARE(reads, 1);
+
+	// Text hidden: the message is never read.
+	reads = 0;
+	const auto hidden = BuildNotificationContent({ true, false }, u"Team"_q, message);
+	QCOMPARE(reads, 0);
+	QCOMPARE(hidden.title, u"Team"_q);
+	QCOMPARE(hidden.text, HiddenNotificationText());
+	QVERIFY(!hidden.text.contains(u"secret"_q));
+	QVERIFY(!hidden.namelessText.contains(u"secret"_q));
+
+	// Names hidden: no chat or sender name.
+	const auto nameless = BuildNotificationContent({ false, true }, u"Team"_q, message, u"Whatagram → Work"_q);
+	QCOMPARE(nameless.title, u"Whatagram → Work"_q);
+	QCOMPARE(nameless.text, u"secret plans"_q);
+
+	// Kind labels: "Photo, caption" and a bare "Photo".
+	const auto photo = BuildNotificationContent({ true, true }, u"Ann"_q, [] {
+		return std::make_optional(NotificationMessage{ .kindLabel = u"Photo"_q });
+	});
+	QCOMPARE(photo.text, u"Photo"_q);
+	const auto caption = BuildNotificationContent({ true, true }, u"Ann"_q, [] {
+		return std::make_optional(NotificationMessage{ .text = u"look"_q, .kindLabel = u"Photo"_q });
+	});
+	QCOMPARE(caption.text, u"Photo, look"_q);
+
+	// Not loaded yet: empty, not read.
+	const auto missing = BuildNotificationContent({ true, true }, u"Ann"_q, [] {
+		return std::optional<NotificationMessage>();
+	});
+	QVERIFY(!missing.messageRead);
+
+	// An open popup made more private loses exactly what is hidden.
+	const auto noText = RestrictNotificationContent(all, { true, false });
+	QCOMPARE(noText.title, u"Team"_q);
+	QCOMPARE(noText.text, HiddenNotificationText());
+	const auto noName = RestrictNotificationContent(all, { false, true });
+	QCOMPARE(noName.title, HiddenNotificationTitle());
+	QCOMPARE(noName.text, u"secret plans"_q);
+	const auto neither = RestrictNotificationContent(noName, { false, false });
+	QVERIFY(!neither.text.contains(u"secret"_q));
+	// Never more than before: restoring the policy shows nothing back.
+	const auto again = RestrictNotificationContent(noText, { true, true });
+	QCOMPARE(again.text, HiddenNotificationText());
+
+	QVERIFY((NotificationPolicy{ false, false }).atLeastAsPrivateAs({ true, true }));
+	QVERIFY(!(NotificationPolicy{ true, false }).atLeastAsPrivateAs({ false, true }));
+}
+
+void WizardTests::stayConnectedStepSyncsAndPreviews() {
+	anim::SetDisabled(true);
+	SetDesktopNotifications(true);
+	SetNotificationPreview(true);
+
+	Intro::Widget widget(nullptr);
+	widget.resize(1280, 800);
+	widget.setStage(Intro::Stage::StayConnected);
+	const auto showText = FindToggleRow(&widget, u"Show message text"_q);
+	const auto desktop = FindToggleRow(&widget, u"Desktop notifications"_q);
+	QVERIFY(showText && desktop && FindToggleRow(&widget, u"Notification sounds"_q));
+	auto preview = (Intro::NotificationPreview*)nullptr;
+	for (const auto child : widget.findChildren<QWidget*>()) {
+		if (const auto found = dynamic_cast<Intro::NotificationPreview*>(child)) {
+			preview = found;
+		}
+	}
+	QVERIFY(preview && preview->isVisibleTo(&widget));
+	QVERIFY(showText->checked());
+	const auto sample = preview->data().text;
+	QVERIFY(sample != HiddenNotificationText());
+
+	// Wizard -> setting -> preview.
+	showText->setChecked(false);
+	QVERIFY(!NotificationPreview());
+	QCOMPARE(preview->data().text, HiddenNotificationText());
+
+	// Settings -> wizard.
+	SetNotificationPreview(true);
+	QVERIFY(showText->checked());
+	QCOMPARE(preview->data().text, sample);
+	SetDesktopNotifications(false);
+	QVERIFY(!desktop->checked());
+	SetDesktopNotifications(true);
+
+	// The card's left edge is the column's.
+	const auto g = widget.prefsGeometry();
+	QCOMPARE(
+		preview->mapTo(&widget, QPoint(st::introPrefsNotificationPreviewShadow, 0)).x(),
+		g.content.left());
 }
 
 int main(int argc, char **argv) {

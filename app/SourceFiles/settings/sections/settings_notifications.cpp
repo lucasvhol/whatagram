@@ -78,8 +78,9 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 		SetBool(u"notifications/show_name"_q, on);
 	});
 	raw->addToggle(nullptr, u"Show message text"_q, [] { return NotificationPreview(); }, [](bool on) {
-		SetBool(u"notifications/preview"_q, on);
+		SetNotificationPreview(on);
 	});
+	raw->setLastEntryId(u"notifications.preview"_q);
 	raw->addDivider();
 	raw->addHeader(u"Badge counter"_q);
 	raw->setLastEntryId(u"notifications.badge"_q);

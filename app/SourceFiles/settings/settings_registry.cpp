@@ -255,6 +255,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.depth = 1,
 		},
 		{
+			.id = u"notifications.preview"_q,
+			.title = u"Show message text"_q,
+			.section = u"Notifications and Sounds"_q,
+			.keywords = u"preview message text privacy hide content notifications"_q,
+			.page = P::Notifications,
+			.targetId = u"notifications.preview"_q,
+			.icon = &st::menuIconNotifications,
+			.depth = 1,
+		},
+		{
 			.id = u"notifications.desktop"_q,
 			.title = u"Desktop notifications"_q,
 			.section = u"Notifications"_q,
