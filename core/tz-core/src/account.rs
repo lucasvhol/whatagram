@@ -934,7 +934,34 @@ enum PictureOutcome {
 
 /// One community from `list_participating`: (jid, name, subgroups), the
 /// subgroups `None` when their lookup failed (SY S7).
-type CommunityListing = (String, String, Option<Vec<(String, String, i64, Option<i64>)>>);
+#[derive(Debug, Clone)]
+struct CommunityListing {
+    jid: String,
+    name: String,
+    /// ZF10: from `fetch_participating_metadata`; None after the overview fallback.
+    description: Option<String>,
+    members: Option<i64>,
+    groups: Option<Vec<(String, String, i64, Option<i64>)>>,
+}
+
+/// ZF10: a group's link facts as its metadata states them.
+fn group_link_of(meta: &whatsapp_rust::features::GroupMetadata) -> store::GroupLink {
+    store::GroupLink {
+        group: meta.id.to_non_ad_string(),
+        parent: meta.parent_group_jid.as_ref().map(Jid::to_non_ad_string),
+        is_parent: meta.is_parent_group,
+        announcements: meta.is_default_sub_group,
+        subject: meta.subject.clone().filter(|s| !s.trim().is_empty()),
+    }
+}
+
+/// ZF10: the other group named by a `<link>`/`<unlink>`/`<create>` notice.
+fn notice_group(raw: &whatsapp_rust::wacore_binary::node::Node) -> Option<(String, Option<String>)> {
+    let group = raw.get_optional_child("group")?;
+    let mut attrs = group.attrs();
+    let jid = attrs.optional_jid("jid")?;
+    Some((jid.to_non_ad_string(), attrs.optional_string("subject").map(|s| s.to_string())))
+}
 
 /// Meta key and values the Communities UI reads (SY S7). Missing: never
 /// listed yet, so the UI says "Loading…".
@@ -996,6 +1023,8 @@ enum Input {
     CommunityChanged { text: String },
     /// Channels this account follows (CH-01, read-only).
     ChannelsListed(Vec<whatsapp_rust::features::NewsletterMetadata>),
+    /// ZF10: link facts from group metadata, fetched under `link_gen`.
+    GroupLinksFetched { epoch: u64, link_gen: u64, links: Vec<store::GroupLink> },
     /// SY S7 audit: listing followed channels failed on this connection.
     ChannelsListFailed { epoch: u64 },
     /// A page of one channel's posts, newest first or older than a cursor.
@@ -1546,6 +1575,10 @@ struct Worker {
     communities_refresh: Refresh,
     communities_run: u64,
     communities_failures: u32,
+    /// ZF10: bumped by every live link change; a metadata fetch or a
+    /// communities pass started before it must not undo it.
+    link_generation: u64,
+    communities_pass_generation: u64,
     /// SY S7 audit: followed channels, retried with backoff on failure.
     channels_refresh: Refresh,
     channels_failures: u32,
@@ -3359,7 +3392,10 @@ mod text_preview_tests {
     }
 
     fn community(jid: &str, name: &str, groups: Option<&[&str]>) -> CommunityListing {
-        (jid.into(), name.into(), groups.map(|g| g.iter().map(|c| (c.to_string(), "G".to_string(), 0, Some(2))).collect()))
+        CommunityListing {
+            jid: jid.into(), name: name.into(), description: None, members: None,
+            groups: groups.map(|g| g.iter().map(|c| (c.to_string(), "G".to_string(), 0, Some(2))).collect()),
+        }
     }
 
     fn communities_status(worker: &Worker) -> Option<String> {
@@ -3464,6 +3500,69 @@ mod text_preview_tests {
         Ok(())
     }
 
+    fn link_notice(tag: &'static str, link_type: &str, group: &str) -> whatsapp_rust::wacore_binary::node::Node {
+        use whatsapp_rust::NodeBuilder;
+        NodeBuilder::new(tag).attr(if tag == "link" { "link_type" } else { "unlink_type" }, link_type)
+            .children([NodeBuilder::new("group").attr("jid", group).attr("subject", "Garden").build()])
+            .build()
+    }
+
+    fn events_since(sink: &FeedbackLog, from: usize) -> Vec<Event> {
+        sink.0.lock().unwrap()[from..].to_vec()
+    }
+
+    #[test]
+    fn live_link_unlink_and_delete_update_communities() -> Result<()> {
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        worker.store.batch(|b| {
+            b.ensure_chat("g@g.us", chat_kind::GROUP)?;
+            b.set_community("p@g.us", "P", &[])
+        })?;
+        // From the community, naming the subgroup.
+        let mark = sink.0.lock().unwrap().len();
+        worker.community_link_notice("p@g.us", "sub_group", &link_notice("link", "sub_group", "g@g.us"), true)?;
+        assert_eq!(worker.store.community_of("g@g.us")?.map(|c| c.0), Some("p@g.us".into()));
+        let events = events_since(&sink, mark);
+        assert!(events.iter().any(|e| matches!(e, Event::ChatsChanged)));
+        assert!(events.iter().any(|e| matches!(e, Event::GroupChanged { chat } if chat == "g@g.us")));
+        assert!(worker.store.communities()?.iter().any(|r| r.group == "g@g.us" && r.subject == "Garden"));
+        // From the group, naming its parent.
+        let mark = sink.0.lock().unwrap().len();
+        worker.community_link_notice("g@g.us", "parent_group", &link_notice("unlink", "parent_group", "p@g.us"), false)?;
+        assert_eq!(worker.store.community_of("g@g.us")?, None);
+        assert!(events_since(&sink, mark).iter().any(|e| matches!(e, Event::ChatsChanged)));
+        // A deleted community goes.
+        let mark = sink.0.lock().unwrap().len();
+        worker.community_deleted("p@g.us")?;
+        assert!(worker.store.communities()?.is_empty());
+        assert!(events_since(&sink, mark).iter().any(|e| matches!(e, Event::ChatsChanged)));
+        assert_eq!(worker.link_generation, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn an_older_fetch_does_not_undo_a_live_unlink() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let epoch = worker.connection_epoch;
+        worker.store.batch(|b| {
+            b.ensure_chat("g@g.us", chat_kind::GROUP)?;
+            b.set_community("p@g.us", "P", &[("g@g.us".into(), "G".into(), 0, None)])
+        })?;
+        // A metadata fetch and a communities pass start, then the unlink lands.
+        let link_gen = worker.link_generation;
+        let run = worker.begin_communities(Instant::now()).unwrap();
+        worker.community_link_notice("p@g.us", "sub_group", &link_notice("unlink", "sub_group", "g@g.us"), false)?;
+        let stale = store::GroupLink { group: "g@g.us".into(), parent: Some("p@g.us".into()), is_parent: false, announcements: false, subject: None };
+        worker.apply_group_links(epoch, link_gen, vec![stale.clone()]);
+        assert_eq!(worker.store.community_of("g@g.us")?, None, "the stale metadata is dropped");
+        worker.communities_listed(epoch, run, Some(vec![community("p@g.us", "P", Some(&["g@g.us"]))]));
+        assert_eq!(worker.store.community_of("g@g.us")?, None, "the stale pass is dropped");
+        // A fetch started after the unlink applies.
+        worker.apply_group_links(epoch, worker.link_generation, vec![stale]);
+        assert_eq!(worker.store.community_of("g@g.us")?.map(|c| c.0), Some("p@g.us".into()));
+        Ok(())
+    }
+
     #[test]
     fn community_parents_take_the_community_route() {
         assert_eq!(picture_route(true, true), PictureRoute::Community);
@@ -3511,7 +3610,7 @@ mod text_preview_tests {
         assert_eq!(worker.sync_counters.pictures_stale, 1);
 
         let run = worker.communities_run;
-        worker.communities_listed(old, run, Some(vec![("120363000000000001@g.us".into(), "C".into(), Some(Vec::new()))]));
+        worker.communities_listed(old, run, Some(vec![community("120363000000000001@g.us", "C", Some(&[]))]));
         assert!(worker.store.communities()?.is_empty());
         assert_eq!(worker.sync_counters.communities_ok, 0);
         assert!(!sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::PictureChanged { .. })));
@@ -3820,6 +3919,8 @@ impl Worker {
             communities_refresh: Refresh::new(crate::sync_policy::COMMUNITIES_FRESHNESS),
             communities_run: 0,
             communities_failures: 0,
+            link_generation: 0,
+            communities_pass_generation: 0,
             channels_refresh: Refresh::new(crate::sync_policy::CHANNELS_FRESHNESS),
             channels_failures: 0,
             contact_sync_wanted: false,
@@ -4105,6 +4206,7 @@ impl Worker {
                 Input::GroupsSynced { epoch, completed, groups } if epoch == self.connection_epoch => {
                     self.apply_group_refresh(completed, groups);
                 }
+                Input::GroupLinksFetched { epoch, link_gen, links } => self.apply_group_links(epoch, link_gen, links),
                 Input::Blocklist { epoch, jids } if epoch == self.connection_epoch => {
                     let mut committed = false;
                     if let Some(jids) = jids.filter(|_| !self.blocklist_refresh.obsolete()) {
@@ -6311,6 +6413,7 @@ impl Worker {
         self.refresh_requests += 1;
         let tx = self.tx.clone();
         let epoch = self.connection_epoch;
+        let link_gen = self.link_generation;
         let remaining = self.group_remaining.as_ref().map(|ids| ids.iter().take(128).cloned().collect::<Vec<_>>());
         self.runtime.spawn(async move {
             use whatsapp_rust::features::GroupLookupResult as Lookup;
@@ -6322,11 +6425,13 @@ impl Worker {
             };
             let mut completed = Vec::new();
             let mut groups = Vec::new();
+            let mut links = Vec::new();
             if let Ok(results) = api.fetch_metadata_batch(&remaining).await {
                 for result in results {
                     match result {
                         Lookup::Found(meta) => {
                             completed.push(meta.id.clone());
+                            links.push(group_link_of(&meta));
                             groups.push((meta.id.to_non_ad_string(), meta.subject.clone(), meta.description.clone().unwrap_or_default(),
                                 meta_members(&meta), group_settings(&meta)));
                         }
@@ -6336,6 +6441,9 @@ impl Worker {
                 }
             }
             let _ = tx.send(Input::GroupsSynced { epoch, completed, groups });
+            if !links.is_empty() {
+                let _ = tx.send(Input::GroupLinksFetched { epoch, link_gen, links });
+            }
         });
     }
 
@@ -6972,15 +7080,24 @@ impl Worker {
             }
             return;
         };
+        if self.communities_pass_generation != self.link_generation {
+            // ZF10: a live link change landed meanwhile; this list may
+            // predate it. List again instead of undoing it.
+            self.communities_refresh.finish(now, false);
+            self.communities_refresh.request();
+            self.refresh_communities();
+            return;
+        }
         self.sync_counters.communities_ok += 1;
-        let keep: Vec<String> = list.iter().map(|(jid, _, _)| jid.clone()).collect();
+        let keep: Vec<String> = list.iter().map(|c| c.jid.clone()).collect();
         let result = self.store.batch(|b| {
             b.retain_communities(&keep)?;
-            for (jid, name, groups) in &list {
-                match groups {
-                    Some(groups) => b.set_community(jid, name, groups)?,
-                    None => b.set_community_parent(jid, name)?,
+            for c in &list {
+                match &c.groups {
+                    Some(groups) => b.set_community(&c.jid, &c.name, groups)?,
+                    None => b.set_community_parent(&c.jid, &c.name)?,
                 }
+                b.set_community_details(&c.jid, c.description.as_deref(), c.members)?;
             }
             b.set_meta(COMMUNITIES_STATUS, COMMUNITIES_LISTED)
         });
@@ -6988,7 +7105,7 @@ impl Worker {
             Ok(()) => {
                 self.communities_failures = 0;
                 // A parent whose groups failed asks again soon.
-                if list.iter().any(|(_, _, groups)| groups.is_none()) {
+                if list.iter().any(|c| c.groups.is_none()) {
                     self.communities_refresh.retry_after(now, crate::sync_policy::COMMUNITIES_RETRY_BACKOFF[1]);
                 } else {
                     self.communities_refresh.finish(now, true);
@@ -7016,6 +7133,81 @@ impl Worker {
         }
     }
 
+    /// ZF10: link facts from group metadata. Dropped when a live link
+    /// change landed after the fetch started (the notice is newer).
+    fn apply_group_links(&mut self, epoch: u64, link_gen: u64, links: Vec<store::GroupLink>) {
+        if epoch != self.connection_epoch || link_gen != self.link_generation || links.is_empty() {
+            return;
+        }
+        let result = self.store.batch(|b| {
+            let (mut changed, mut unknown) = (Vec::new(), false);
+            for link in &links {
+                let (c, u) = b.set_group_link(link)?;
+                if c { changed.push(link.group.clone()); }
+                unknown |= u;
+            }
+            Ok((changed, unknown))
+        });
+        match result {
+            Ok((changed, unknown)) => {
+                if !changed.is_empty() {
+                    self.emit(Event::ChatsChanged);
+                    for chat in changed {
+                        self.emit(Event::GroupChanged { chat });
+                    }
+                }
+                if unknown {
+                    // A community we had not listed: fetch its name and groups.
+                    self.invalidate_communities();
+                }
+            }
+            Err(e) => log::warn!("saving group links failed: {e:#}"),
+        }
+    }
+
+    /// ZF10: a group linked to a community, or unlinked, live. `notice` is
+    /// the group the notification came from; the other one is in `raw`.
+    fn community_link_notice(&mut self, notice: &str, link_type: &str, raw: &whatsapp_rust::wacore_binary::node::Node, link: bool) -> Result<()> {
+        let Some((other, subject)) = notice_group(raw) else { return Ok(()) };
+        let (parent, child) = match link_type {
+            // From the community: the subgroup is named.
+            "sub_group" => (notice.to_owned(), other),
+            // From the group: its new parent is named.
+            "parent_group" => (other, notice.to_owned()),
+            _ => {
+                self.invalidate_communities();
+                return Ok(());
+            }
+        };
+        self.link_generation += 1;
+        let changed = self.store.batch(|b| if link {
+            let announcements = b.group_link_announcements(&child)?;
+            b.set_group_link(&store::GroupLink {
+                group: child.clone(), parent: Some(parent.clone()), is_parent: false, announcements,
+                subject: if link_type == "sub_group" { subject } else { None },
+            }).map(|(changed, _)| changed)
+        } else {
+            b.unlink_group(&parent, &child)
+        })?;
+        if changed {
+            self.emit(Event::ChatsChanged);
+        }
+        self.emit(Event::GroupChanged { chat: child });
+        self.emit(Event::GroupChanged { chat: parent });
+        // Single-flight: refreshes the counts and names.
+        self.invalidate_communities();
+        Ok(())
+    }
+
+    /// ZF10: a deleted group; if it was a community, it goes with its links.
+    fn community_deleted(&mut self, chat: &str) -> Result<()> {
+        self.link_generation += 1;
+        if self.store.batch(|b| b.remove_community(chat))? {
+            self.emit(Event::ChatsChanged);
+        }
+        Ok(())
+    }
+
     /// A community changed here or on the server: list again now.
     fn invalidate_communities(&mut self) {
         self.communities_refresh.invalidate();
@@ -7028,6 +7220,7 @@ impl Worker {
             return None;
         }
         self.communities_run += 1;
+        self.communities_pass_generation = self.link_generation;
         Some(self.communities_run)
     }
 
@@ -7041,20 +7234,32 @@ impl Worker {
         let epoch = self.connection_epoch;
         self.runtime.spawn(async move {
             let community = client.community();
-            let parents = match community.list_participating().await {
-                Ok(parents) => parents,
+            // ZF10 (ZapFast order): full metadata first, for the description
+            // and member count; the slim overview if that fails.
+            let parents: Vec<(Jid, String, Option<String>, Option<i64>)> = match community.fetch_participating_metadata().await {
+                Ok(map) => map.into_iter().map(|(id, meta)| {
+                    let description = meta.description.filter(|d| !d.trim().is_empty());
+                    (id, meta.subject.unwrap_or_default(), description, meta.participant_count.map(i64::from))
+                }).collect(),
                 Err(e) => {
-                    log::warn!("listing communities failed: {e:?}");
-                    let _ = tx.send(Input::CommunitiesListed { epoch, run, list: None });
-                    return;
+                    log::warn!("community metadata failed, listing overviews: {e:?}");
+                    match community.list_participating().await {
+                        Ok(parents) => parents.into_iter()
+                            .map(|p| (p.id, p.subject.unwrap_or_default(), None, p.participant_count.map(i64::from)))
+                            .collect(),
+                        Err(e) => {
+                            log::warn!("listing communities failed: {e:?}");
+                            let _ = tx.send(Input::CommunitiesListed { epoch, run, list: None });
+                            return;
+                        }
+                    }
                 }
             };
             let mut result = Vec::new();
             let mut failed = 0usize;
-            for parent in parents {
-                let jid = parent.id.to_string();
-                let name = parent.subject.clone().unwrap_or_default();
-                let groups = match community.get_subgroups(&parent.id).await {
+            for (id, name, description, members) in parents {
+                let jid = id.to_string();
+                let groups = match community.get_subgroups(&id).await {
                     Ok(groups) => Some(groups.into_iter().map(|g| {
                         let flags = i64::from(g.is_default_sub_group) | (i64::from(g.is_general_chat) << 1)
                             | (i64::from(g.is_hidden_group) << 2);
@@ -7066,7 +7271,7 @@ impl Worker {
                         None
                     }
                 };
-                result.push((jid, name, groups));
+                result.push(CommunityListing { jid, name, description, members, groups });
             }
             log::info!("communities: {} (subgroups failed: {failed})", result.len());
             let _ = tx.send(Input::CommunitiesListed { epoch, run, list: Some(result) });
@@ -7948,6 +8153,39 @@ impl Worker {
                         b.set_chat_name(&chat, subject)
                     })?;
                     self.emit(Event::ChatsChanged);
+                }
+                // ZF10: community structure changes, live.
+                match u.action.as_ref() {
+                    G::Link { link_type, raw, .. } => self.community_link_notice(&chat, link_type, raw, true)?,
+                    G::Unlink { unlink_type, raw, .. } => self.community_link_notice(&chat, unlink_type, raw, false)?,
+                    G::LinkedGroupPromote { .. } | G::LinkedGroupDemote { .. } => {
+                        // Roles in the community changed: its groups' facts follow.
+                        self.invalidate_communities();
+                        self.emit(Event::GroupChanged { chat: chat.clone() });
+                    }
+                    G::Create { raw, .. } => {
+                        if let Some(group) = raw.get_optional_child("group") {
+                            let is_parent = group.get_optional_child("parent").is_some();
+                            let parent = group.get_optional_child("linked_parent")
+                                .and_then(|n| n.attrs().optional_jid("jid")).map(|j| j.to_non_ad_string());
+                            if is_parent || parent.is_some() {
+                                self.link_generation += 1;
+                                let subject = group.attrs().optional_string("subject").map(|s| s.to_string());
+                                let link = store::GroupLink {
+                                    group: chat.clone(), parent, is_parent,
+                                    announcements: group.get_optional_child("default_sub_group").is_some(), subject,
+                                };
+                                self.store.batch(|b| {
+                                    b.ensure_chat(&chat, chat_kind::GROUP)?;
+                                    b.set_group_link(&link)
+                                })?;
+                                self.emit(Event::ChatsChanged);
+                                self.invalidate_communities();
+                            }
+                        }
+                    }
+                    G::Delete { .. } => self.community_deleted(&chat)?,
+                    _ => {}
                 }
                 // zapfastX: an admin removing us is a leave, as our own is;
                 // the notice names us and nothing else marks the group left.
@@ -9622,10 +9860,14 @@ impl Worker {
                 };
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 let tx = self.tx.clone();
+                let epoch = self.connection_epoch;
+                let link_gen = self.link_generation;
                 self.runtime.spawn(async move {
+                    let mut link = None;
                     let fetched = if jid.server == Server::Group {
                         match client.groups().fetch_metadata(&jid).await {
                             Ok(meta) => {
+                                link = Some(group_link_of(&meta));
                                 use whatsapp_rust::features::ParticipantType as P;
                                 let members = meta
                                     .participants
@@ -9711,6 +9953,9 @@ impl Worker {
                         Input::ChatInfoFetched { chat, subject: None, about, members: Vec::new(), settings: 0 }
                     };
                     let _ = tx.send(fetched);
+                    if let Some(link) = link {
+                        let _ = tx.send(Input::GroupLinksFetched { epoch, link_gen, links: vec![link] });
+                    }
                 });
             }
             Command::Group { chat, op } => self.group_command(chat, op)?,
