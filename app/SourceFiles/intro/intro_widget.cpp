@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "intro/intro_widget.h"
+#include "intro/intro_layout.h"
 
 #include "core/application.h"
 #include "dialogs/category_editor.h"
@@ -636,51 +637,20 @@ void Widget::buildPreferencesScroll() {
 	_prefsInner->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(_prefsInner);
 		p.fillRect(_prefsInner->rect(), st::windowBg);
-		const auto drawHeader = [&](int x, int y, const QString &text) {
-			p.setFont(st::semiboldFont);
-			p.setPen(st::windowActiveTextFg);
-			p.drawText(x, y + st::semiboldFont->ascent, text);
-		};
-		if (_stage == Stage::MakeItYours) {
-			if (_themeCards && _themeCards->isVisible()) {
-				drawHeader(_themeCards->x(), _themeCards->y() - st::introPrefsHeaderSkip, u"Theme"_q);
-			}
-			if (_patternCards && _patternCards->isVisible()) {
-				drawHeader(_patternCards->x(), _patternCards->y() - st::introPrefsHeaderSkip, u"Wallpaper pattern"_q);
-			}
-			if (_seasonal && _seasonal->isVisible()) {
-				drawHeader(_seasonal->x(), _seasonal->y() - st::introPrefsHeaderSkip, u"Holidays"_q);
-			}
-		} else if (_stage == Stage::ChatYourWay) {
-			if (_layoutCards && _layoutCards->isVisible()) {
-				drawHeader(_layoutCards->x(), _layoutCards->y() - st::introPrefsHeaderSkip, u"Message layout"_q);
-			}
-			if (_sendWithEnter && _sendWithEnter->isVisible()) {
-				drawHeader(_sendWithEnter->x(), _sendWithEnter->y() - st::introPrefsHeaderSkip, u"Sending"_q);
-			}
-		} else if (_stage == Stage::Layout) {
-			if (!_menuItems.empty() && _menuItems.front().second) {
-				const auto first = _menuItems.front().second;
-				drawHeader(first->x(), first->y() - st::introPrefsHeaderSkip, u"Side menu"_q);
-			}
-			if (_categoryBar && _categoryBar->isVisible()) {
-				drawHeader(_categoryBar->x(), _categoryBar->y() - st::introPrefsHeaderSkip, u"Chat categories"_q);
-			}
-			if (_categoryEditor && _categoryEditor->isVisible()) {
-				p.setFont(st::normalFont);
-				p.setPen(st::windowSubTextFg);
-				p.drawText(
-					_categoryEditor->x(),
-					_categoryEditor->y() - 8,
-					u"Switch tabs on or off; drag a handle to reorder them."_q);
-			}
-		} else if (_stage == Stage::StayConnected) {
-			if (_soundSelector && _soundSelector->isVisible()) {
-				drawHeader(_soundSelector->x(), _soundSelector->y() - 24, u"Sound pack"_q);
-			}
-			if (_desktopNotify && _desktopNotify->isVisible()) {
-				drawHeader(_desktopNotify->x(), _desktopNotify->y() - 24, u"Notifications"_q);
-			}
+		for (const auto &header : _sectionHeaders) {
+			PaintSectionHeader(p, header.rect, header.title, header.description);
+		}
+		if (!_categoryHint.isEmpty()
+			&& _categoryEditor
+			&& _categoryEditor->isVisible()) {
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(
+				_categoryHint,
+				Qt::AlignLeft | Qt::AlignVCenter,
+				st::normalFont->elided(
+					u"Switch tabs on or off; drag a handle to reorder them."_q,
+					_categoryHint.width()));
 		}
 	}, _prefsInner->lifetime());
 
@@ -885,124 +855,7 @@ void Widget::layoutControls() {
 			: (_primaryButton->y() + _primaryButton->height() + 14);
 		_skipLink->moveToLeft((width() - _skipLink->width()) / 2, skipTop);
 	} else if (isPersonalizationStage()) {
-		const auto scrollTop = st::introPrefsHeaderHeight;
-		const auto scrollH = std::max(height() - scrollTop - st::introPrefsFooterHeight, style::ConvertScale(120));
-		_prefsScroll->setGeometry(0, scrollTop, width(), scrollH);
-
-		const auto innerW = std::max(width() - style::ConvertScale(12), style::ConvertScale(320));
-		const auto containerW = std::min(
-			(innerW >= st::introPrefsWideBreakpoint) ? st::introPrefsWideMaxWidth : st::introPrefsMaxWidth,
-			std::max(innerW - style::ConvertScale(48), style::ConvertScale(280)));
-		const auto cLeft = (innerW - containerW) / 2;
-		auto y = (scrollH < style::ConvertScale(480)) ? style::ConvertScale(28) : style::ConvertScale(36);
-
-		if (_stage == Stage::MakeItYours) {
-			if (_themeCards) {
-				_themeCards->resizeToWidth(containerW);
-				_themeCards->moveToLeft(cLeft, y);
-				y += _themeCards->height() + st::introPrefsSectionSkip;
-			}
-			if (_patternCards) {
-				_patternCards->resizeToWidth(containerW);
-				_patternCards->moveToLeft(cLeft, y);
-				y += _patternCards->height() + st::introPrefsSectionSkip;
-			}
-			if (_seasonal) {
-				_seasonal->resizeToWidth(containerW);
-				_seasonal->moveToLeft(cLeft, y);
-				y += _seasonal->height() + st::introPrefsHeaderSkip;
-			}
-		} else if (_stage == Stage::ChatYourWay) {
-			if (_layoutCards) {
-				_layoutCards->resizeToWidth(containerW);
-				_layoutCards->moveToLeft(cLeft, y);
-				y += _layoutCards->height() + st::introPrefsSectionSkip;
-			}
-			if (_sendWithEnter) {
-				_sendWithEnter->resizeToWidth(containerW);
-				_sendWithEnter->moveToLeft(cLeft, y);
-				y += _sendWithEnter->height() + st::introPrefsHeaderSkip;
-			}
-		} else if (_stage == Stage::Layout) {
-			// The side menu's entries, with a preview of the menu beside
-			// them when there's room (then one column), else two columns.
-			const auto preview = _menuPreview && (containerW >= style::ConvertScale(600));
-			const auto listW = preview
-				? (containerW - _menuPreview->width() - style::ConvertScale(32))
-				: containerW;
-			if (_menuPreview) {
-				_menuPreview->setVisible(preview && _stage == Stage::Layout);
-				if (preview) {
-					_menuPreview->moveToLeft(cLeft + containerW - _menuPreview->width(), y);
-				}
-			}
-			const auto columns = (!preview && listW >= style::ConvertScale(440)) ? 2 : 1;
-			const auto colGap = st::introPrefsHeaderSkip;
-			const auto columnW = (listW - (columns - 1) * colGap) / columns;
-			auto rowTop = y;
-			auto index = 0;
-			for (const auto &[key, box] : _menuItems) {
-				if (!box) {
-					continue;
-				}
-				const auto column = index % columns;
-				box->resizeToWidth(columnW);
-				box->moveToLeft(cLeft + column * (columnW + colGap), rowTop);
-				if (column == columns - 1 || index + 1 == int(_menuItems.size())) {
-					rowTop += box->height() + st::introPrefsRowSkip;
-				}
-				++index;
-			}
-			y = rowTop - st::introPrefsRowSkip;
-			if (preview) {
-				y = std::max(y, _menuPreview->y() + _menuPreview->height());
-			}
-			y += st::introPrefsSectionSkip;
-			if (_categoryBar) {
-				_categoryBar->resizeToWidth(containerW);
-				_categoryBar->moveToLeft(cLeft, y);
-				y += _categoryBar->height() + st::introPrefsRowSkip;
-			}
-			if (_categoryEditor && Window::CategoryBarShown()) {
-				y += st::normalFont->height + style::ConvertScale(4); // its hint, painted above it
-				_categoryEditor->resizeToWidth(containerW);
-				_categoryEditor->moveToLeft(cLeft, y);
-				y += _categoryEditor->height();
-			}
-			y += st::introPrefsHeaderSkip;
-		} else if (_stage == Stage::StayConnected) {
-			if (_soundSelector) {
-				_soundSelector->resizeToWidth(containerW);
-				_soundSelector->moveToLeft(cLeft, y);
-				y += _soundSelector->height() + style::ConvertScale(36);
-			}
-			if (_desktopNotify) {
-				_desktopNotify->resizeToWidth(containerW);
-				_desktopNotify->moveToLeft(cLeft, y);
-				y += _desktopNotify->height() + st::introPrefsRowSkip;
-			}
-			if (_soundNotify) {
-				_soundNotify->resizeToWidth(containerW);
-				_soundNotify->moveToLeft(cLeft, y);
-				y += _soundNotify->height() + st::introPrefsHeaderSkip;
-			}
-		}
-		_prefsInner->resize(innerW, std::max(y, scrollH));
-
-		// Footer: Back on the left; Skip and Continue on the right, all
-		// centered in the bar on one line.
-		const auto footerTop = height() - st::introPrefsFooterHeight;
-		_backButton->resizeToWidth(style::ConvertScale(92));
-		_backButton->moveToLeft(
-			st::introPrefsHeaderSkip,
-			footerTop + (st::introPrefsFooterHeight - _backButton->height()) / 2);
-		_primaryButton->resizeToWidth(style::ConvertScale(148));
-		_primaryButton->moveToRight(
-			st::introPrefsHeaderSkip,
-			footerTop + (st::introPrefsFooterHeight - _primaryButton->height()) / 2);
-		_skipLink->moveToLeft(
-			_primaryButton->x() - _skipLink->width() - style::ConvertScale(20),
-			footerTop + (st::introPrefsFooterHeight - _skipLink->height()) / 2);
+		layoutPreferences();
 	} else if (_stage == Stage::Complete) {
 		const auto centerY = std::max(height() / 2 - 110, 48);
 		_primaryButton->resizeToWidth(std::min(220, columnWidth));
@@ -1010,6 +863,145 @@ void Widget::layoutControls() {
 		_backButton->resizeToWidth(92);
 		_backButton->moveToLeft(24, height() - st::introPrefsFooterHeight + 16);
 	}
+}
+
+void Widget::layoutPreferences() {
+	const auto chrome = ComputePrefsChrome(size());
+	_prefsScroll->setGeometry(chrome.viewport);
+
+	const auto contentW = PrefsContentWidth(_stage, chrome);
+	const auto contentLeft = chrome.column.x()
+		+ (chrome.column.width() - contentW) / 2;
+	const auto viewportH = chrome.viewport.height();
+	// Lay the step out once to measure it, then again where it belongs:
+	// centred (a little high) when it fits, else from the top, scrolling.
+	// The inner widget is never shorter than the viewport, so content
+	// that fits has nothing to scroll or overscroll.
+	const auto natural = layoutPreferencesStage(contentLeft, contentW, 0);
+	const auto top = BalancedContentTop(natural, viewportH);
+	layoutPreferencesStage(contentLeft, contentW, top);
+	_prefsInner->resize(
+		chrome.viewport.width(),
+		BalancedContentHeight(natural, viewportH));
+	_prefsContent = QRect(
+		contentLeft,
+		chrome.viewport.y() + top,
+		contentW,
+		natural);
+
+	_backButton->resizeToWidth(
+		_backButton->contentWidth() + 2 * st::introPrefsBackPadding);
+	_primaryButton->resizeToWidth(st::introPrefsPrimaryWidth);
+	const auto footer = ComputePrefsFooter(
+		chrome.footer,
+		_backButton->size(),
+		st::introPrefsBackPadding,
+		_skipLink->size(),
+		_primaryButton->size());
+	_backButton->moveToLeft(footer.back.x(), footer.back.y());
+	_skipLink->moveToLeft(footer.skip.x(), footer.skip.y());
+	_primaryButton->moveToLeft(footer.primary.x(), footer.primary.y());
+}
+
+int Widget::layoutPreferencesStage(int left, int width, int top) {
+	_sectionHeaders.clear();
+	_categoryHint = QRect();
+	auto y = top;
+	auto first = true;
+	// Each section: its header (with an optional description), then its
+	// controls; introPrefsSectionSkip apart, header included.
+	const auto section = [&](const QString &title, const QString &description = QString()) {
+		if (!first) {
+			y += st::introPrefsSectionSkip - st::introPrefsHeaderSkip;
+		}
+		first = false;
+		const auto height = SectionHeaderHeight(width, description);
+		_sectionHeaders.push_back({
+			.rect = QRect(left, y, width, height),
+			.title = title,
+			.description = description,
+		});
+		y += height;
+	};
+	const auto place = [&](Ui::RpWidget *widget) {
+		widget->resizeToWidth(width);
+		widget->moveToLeft(left, y);
+		y += widget->height();
+	};
+
+	if (_stage == Stage::MakeItYours) {
+		section(u"Theme"_q);
+		place(_themeCards);
+		section(u"Wallpaper pattern"_q);
+		place(_patternCards);
+		section(u"Holidays"_q);
+		place(_seasonal);
+	} else if (_stage == Stage::ChatYourWay) {
+		section(u"Message layout"_q);
+		place(_layoutCards);
+		section(u"Sending"_q);
+		place(_sendWithEnter);
+	} else if (_stage == Stage::Layout) {
+		// The side menu's entries, with a preview of the menu beside
+		// them when there's room (then one column), else two columns.
+		section(u"Side menu"_q);
+		const auto preview = (width >= style::ConvertScale(600));
+		const auto listW = preview
+			? (width - _menuPreview->width() - style::ConvertScale(32))
+			: width;
+		_menuPreview->setVisible(preview);
+		if (preview) {
+			_menuPreview->moveToLeft(left + width - _menuPreview->width(), y);
+		}
+		const auto columns = (!preview && listW >= style::ConvertScale(440)) ? 2 : 1;
+		const auto colGap = st::introPrefsHeaderSkip;
+		const auto columnW = (listW - (columns - 1) * colGap) / columns;
+		auto rowTop = y;
+		auto index = 0;
+		for (const auto &[key, box] : _menuItems) {
+			const auto column = index % columns;
+			box->resizeToWidth(columnW);
+			box->moveToLeft(left + column * (columnW + colGap), rowTop);
+			if (column == columns - 1 || index + 1 == int(_menuItems.size())) {
+				rowTop += box->height() + st::introPrefsRowSkip;
+			}
+			++index;
+		}
+		y = rowTop - st::introPrefsRowSkip;
+		if (preview) {
+			y = std::max(y, _menuPreview->y() + _menuPreview->height());
+		}
+		section(u"Chat categories"_q);
+		place(_categoryBar);
+		if (Window::CategoryBarShown()) {
+			// Its hint, painted above the editor.
+			y += st::introPrefsRowSkip;
+			_categoryHint = QRect(left, y, width, st::normalFont->height);
+			y += _categoryHint.height() + st::introPrefsHintSkip;
+			place(_categoryEditor);
+		}
+	} else if (_stage == Stage::StayConnected) {
+		section(u"Sound pack"_q);
+		place(_soundSelector);
+		section(u"Notifications"_q);
+		place(_desktopNotify);
+		y += st::introPrefsRowSkip;
+		place(_soundNotify);
+	}
+	return y - top;
+}
+
+Widget::PrefsGeometry Widget::prefsGeometry() const {
+	const auto chrome = ComputePrefsChrome(size());
+	return {
+		.header = chrome.header,
+		.footer = chrome.footer,
+		.back = _backButton->geometry(),
+		.skip = _skipLink->geometry(),
+		.primary = _primaryButton->geometry(),
+		.viewport = _prefsScroll->geometry(),
+		.content = _prefsContent,
+	};
 }
 
 void Widget::resizeEvent(QResizeEvent *e) {
@@ -1517,10 +1509,8 @@ void Widget::paintSync(QPainter &p) {
 }
 
 void Widget::paintPersonalizationChrome(QPainter &p) {
-	const auto columnWidth = std::min(st::introPrefsMaxWidth, std::max(width() - style::ConvertScale(48), style::ConvertScale(280)));
-	const auto left = (width() - columnWidth) / 2;
-
-	const auto stepIndex = int(_stage) - int(Stage::MakeItYours) + 1;
+	const auto chrome = ComputePrefsChrome(size());
+	const auto step = int(_stage) - int(Stage::MakeItYours);
 	const auto title = (_stage == Stage::MakeItYours)
 		? u"Make it yours"_q
 		: (_stage == Stage::ChatYourWay)
@@ -1536,23 +1526,24 @@ void Widget::paintPersonalizationChrome(QPainter &p) {
 		? u"Choose what the side menu offers and which tabs sort your chats."_q
 		: u"Select your notification sound pack and alert preferences."_q;
 
-	p.setFont(st::semiboldFont);
-	p.setPen(st::windowActiveTextFg);
-	p.drawText(QRect(left, 12, columnWidth, st::semiboldFont->height), Qt::AlignCenter, u"Step %1 of %2"_q.arg(stepIndex).arg(kPersonalizationSteps));
+	PaintStepProgress(p, chrome.progress, step, kPersonalizationSteps);
 
 	p.setFont(st::introTitleFont);
 	p.setPen(st::windowBoldFg);
-	p.drawText(QRect(left, 32, columnWidth, st::introTitleFont->height), Qt::AlignCenter, title);
+	p.drawText(
+		chrome.title,
+		Qt::AlignLeft | Qt::AlignVCenter,
+		st::introTitleFont->elided(title, chrome.title.width()));
 
 	p.setFont(st::normalFont);
 	p.setPen(st::windowSubTextFg);
 	p.drawText(
-		QRect(left, 34 + st::introTitleFont->height, columnWidth, st::normalFont->height + 4),
-		Qt::AlignCenter,
-		subtitle);
+		chrome.subtitle,
+		Qt::AlignLeft | Qt::AlignVCenter,
+		st::normalFont->elided(subtitle, chrome.subtitle.width()));
 
-	p.fillRect(0, st::introPrefsHeaderHeight - 1, width(), st::lineWidth, st::shadowFg);
-	p.fillRect(0, height() - st::introPrefsFooterHeight, width(), st::lineWidth, st::shadowFg);
+	p.fillRect(0, chrome.header.bottom(), width(), st::lineWidth, st::shadowFg);
+	p.fillRect(0, chrome.footer.top(), width(), st::lineWidth, st::shadowFg);
 }
 
 void Widget::paintComplete(QPainter &p) {

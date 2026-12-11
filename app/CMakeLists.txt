@@ -76,6 +76,8 @@ PRIVATE
     history/composer_preview.h
     history/history_widget.cpp
     history/history_widget.h
+    intro/intro_layout.cpp
+    intro/intro_layout.h
     intro/intro_widget.cpp
     intro/intro_widget.h
     window/auto_download.cpp

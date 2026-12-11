@@ -1099,12 +1099,28 @@ introSpinner: InfiniteRadialAnimation(defaultInfiniteRadialAnimation) {
 	size: size(36px, 36px);
 }
 introPrefsMaxWidth: 500px;
-introPrefsWideMaxWidth: 820px;
-introPrefsWideBreakpoint: 860px;
+// Steps 3-6: one column (header, content, footer) of introPrefsWidth,
+// narrower windows keeping introPrefsMargin on each side.
+introPrefsWidth: 840px;
+introPrefsMargin: 24px;
+introPrefsContentMargin: 24px;
 introPrefsHeaderHeight: 88px;
+introPrefsProgressTop: 14px;
+introPrefsProgressHeight: 4px;
+introPrefsProgressSegment: 24px;
+introPrefsProgressCurrent: 40px;
+introPrefsProgressGap: 6px;
+introPrefsProgressLabelSkip: 10px;
+introPrefsTitleTop: 36px;
+introPrefsSubtitleSkip: 2px;
 introPrefsFooterHeight: 66px;
+introPrefsBackPadding: 10px;
+introPrefsPrimaryWidth: 148px;
+introPrefsSkipGap: 20px;
 introPrefsSectionSkip: 42px;
 introPrefsHeaderSkip: 24px;
+introPrefsSectionDescSkip: 2px;
+introPrefsHintSkip: 4px;
 introPrefsRowSkip: 10px;
 introPrefsMenuPreviewWidth: 220px;
 introPrefsMenuPreviewCover: 88px;

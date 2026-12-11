@@ -86,6 +86,19 @@ public:
 	[[nodiscard]] rpl::producer<> retryClicks() const;
 	[[nodiscard]] rpl::producer<> completed() const;
 
+	// Steps 3-6's chrome and content as laid out now (tests compare it
+	// between steps): widget coordinates.
+	struct PrefsGeometry {
+		QRect header;
+		QRect footer;
+		QRect back;
+		QRect skip;
+		QRect primary;
+		QRect viewport;
+		QRect content;
+	};
+	[[nodiscard]] PrefsGeometry prefsGeometry() const;
+
 protected:
 	void resizeEvent(QResizeEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
@@ -98,6 +111,10 @@ private:
 	void syncSpinner();
 	void updateControlsVisibility();
 	void layoutControls();
+	void layoutPreferences();
+	// Places the current step's controls `width` wide from `left`, from
+	// `top` down, and returns the height they take.
+	int layoutPreferencesStage(int left, int width, int top);
 	void refreshPreferencesUi();
 	void submitInlinePhone();
 	[[nodiscard]] bool isPersonalizationStage() const;
@@ -168,6 +185,16 @@ private:
 	QPointer<Window::SoundPackSelector> _soundSelector;
 	QPointer<Ui::Checkbox> _desktopNotify;
 	QPointer<Ui::Checkbox> _soundNotify;
+
+	// Painted over the steps' controls, kept by layoutPreferencesStage().
+	struct SectionHeader {
+		QRect rect;
+		QString title;
+		QString description;
+	};
+	std::vector<SectionHeader> _sectionHeaders;
+	QRect _categoryHint;
+	QRect _prefsContent;
 };
 
 } // namespace Intro
