@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/communities_data.h"
 
+#include "ui/official_avatar.h"
+
 namespace Window::Communities {
 
 std::vector<Community> Load(not_null<Bridge::Core*> core) {
 	auto rows = std::vector<Row>();
+	auto announcements = QStringList();
 	for (const auto &g : core->communityGroups()) {
+		if (g.announcements) {
+			announcements.push_back(g.group);
+		}
 		rows.push_back({
 			.community = g.community,
 			.communityName = g.communityName,
@@ -19,6 +25,7 @@ std::vector<Community> Load(not_null<Bridge::Core*> core) {
 			.communityMembers = g.communityMembers,
 		});
 	}
+	Ui::Whatagram::SetAnnouncementGroups(announcements);
 	return Build(rows);
 }
 

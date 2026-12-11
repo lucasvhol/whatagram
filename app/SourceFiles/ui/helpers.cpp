@@ -735,6 +735,18 @@ const QPixmap *CircleUserpic(const QString &id, int size, qreal ratio) {
 		}
 	}
 	if (entry.image.isNull()) {
+		if (IsAnnouncementGroup(id)) {
+			// No photo of its own: the megaphone (ZF11), shared by size.
+			static auto glyphs = std::map<int, QPixmap>();
+			const auto pixels = std::max(int(size * ratio), 1);
+			auto g = glyphs.find(pixels);
+			if (g == glyphs.end()) {
+				auto pixmap = QPixmap::fromImage(AnnouncementsAvatarImage(pixels));
+				pixmap.setDevicePixelRatio(ratio);
+				g = glyphs.emplace(pixels, std::move(pixmap)).first;
+			}
+			return &g->second;
+		}
 		return nullptr;
 	}
 	const auto pixels = int(size * ratio);

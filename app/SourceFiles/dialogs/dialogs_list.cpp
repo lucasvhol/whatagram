@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dialogs/dialogs_list.h"
 #include "ui/fade.h"
+#include "ui/official_avatar.h"
 #include "window/status_box.h"
 
 #include "ui/helpers.h"
@@ -208,6 +209,15 @@ void List::refresh() {
 	}
 	_archive = _core->archiveSummary();
 	_communityBadges = _core->communityBadges();
+	{
+		auto announcements = QStringList();
+		for (const auto &[group, badge] : _communityBadges) {
+			if (badge.announcements) {
+				announcements.push_back(group);
+			}
+		}
+		Ui::Whatagram::SetAnnouncementGroups(announcements);
+	}
 	const auto newFolderHeight = folderHeight();
 	const auto id = &Bridge::Chat::id;
 	if (sameView && oldFolderHeight == newFolderHeight && ranges::equal(_chats, next, std::equal_to<>(), id, id)) {

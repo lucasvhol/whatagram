@@ -27,6 +27,24 @@ private Q_SLOTS:
 		QCOMPARE(OfficialAvatarImage(0).size(), QSize(1, 1));
 	}
 
+	void announcementsGlyphIsAMegaphone() {
+		QVERIFY(!IsAnnouncementGroup(u"120363000000000098@g.us"_s));
+		SetAnnouncementGroups({ u"120363000000000098@g.us"_s });
+		QVERIFY(IsAnnouncementGroup(u"120363000000000098@g.us"_s));
+		SetAnnouncementGroups({}); // adds only: still known
+		QVERIFY(IsAnnouncementGroup(u"120363000000000098@g.us"_s));
+		for (const auto pixels : { 16, 42, 46, 92, 160 }) {
+			const auto image = AnnouncementsAvatarImage(pixels);
+			QCOMPARE(image.size(), QSize(pixels, pixels));
+			QCOMPARE(qAlpha(image.pixel(0, 0)), 0);
+			// The horn is white; above it is the teal circle.
+			const auto horn = image.pixelColor(pixels * 50 / 100, pixels * 50 / 100);
+			QVERIFY2(horn.red() > 200 && horn.blue() > 200, qPrintable(QString::number(pixels)));
+			const auto bg = image.pixelColor(pixels / 2, pixels / 10);
+			QVERIFY(bg.green() > bg.red());
+		}
+	}
+
 	void phoneNumberShowsTheNumber() {
 		QCOMPARE(FallbackTitle(u"15550001111@s.whatsapp.net"_s), u"+15550001111"_s);
 		QCOMPARE(FallbackTitle(u"0@s.whatsapp.net"_s), u"WhatsApp"_s);
