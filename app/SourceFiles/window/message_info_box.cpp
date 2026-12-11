@@ -17,6 +17,9 @@ namespace Window {
 namespace {
 
 QString When(int64_t ts) {
+	if (ts <= 0) {
+		return {};
+	}
 	const auto date = QDateTime::fromSecsSinceEpoch(ts);
 	const auto today = QDate::currentDate();
 	const auto time = Ui::Whatagram::MessageTime(ts);
@@ -59,8 +62,8 @@ public:
 			if (receipt.played > 0) {
 				_played.push_back({ receipt.participant, name, receipt.played });
 			}
-			if (receipt.read > 0) {
-				_read.push_back({ receipt.participant, name, receipt.read });
+			if (receipt.read > 0 || receipt.played > 0) {
+				_read.push_back({ receipt.participant, name, receipt.read > 0 ? receipt.read : receipt.played });
 			} else if (receipt.delivered > 0) {
 				_delivered.push_back({ receipt.participant, name, receipt.delivered });
 			}

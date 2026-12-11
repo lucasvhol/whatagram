@@ -8,6 +8,8 @@
 #include <QtGui/QFontDatabase>
 #include "history/history_widget.h"
 
+#include "history/receipt_menu_state.h"
+
 #include <QtGui/QTextCursor>
 #include <QtGui/QTextDocument>
 #include "history/schedule_box.h"
@@ -514,144 +516,49 @@ private:
 	int _pressed = -1;
 };
 
-[[nodiscard]] QString FormatReceiptTime(int64_t ts) {
-	const auto date = QDateTime::fromSecsSinceEpoch(ts);
-	const auto today = QDate::currentDate();
-	const auto time = Ui::Whatagram::MessageTime(ts);
-	if (date.date() == today) {
-		return time;
-	} else if (date.date() == today.addDays(-1)) {
-		return u"Yesterday, "_q + time;
+using History::ReceiptMenuState;
+using History::ReceiptStatusIcon;
+using History::ReceiptViewerRow;
+
+[[nodiscard]] const style::icon *ReceiptIcon(ReceiptStatusIcon kind) {
+	switch (kind) {
+	case ReceiptStatusIcon::Sending: return &st::historySendingIcon;
+	case ReceiptStatusIcon::Sent: return &st::historySentIcon;
+	case ReceiptStatusIcon::Delivered: return &st::historyReceivedIcon;
+	case ReceiptStatusIcon::Read: return &st::historyReadIcon;
+	case ReceiptStatusIcon::Failed:
+	case ReceiptStatusIcon::None: return nullptr;
 	}
-	return QLocale().toString(date.date(), QLocale::ShortFormat) + u", "_q + time;
+	return nullptr;
 }
 
-struct ReceiptViewerRow {
-	QString jid;
-	QString name;
-	int64_t readTs = 0;
-	int64_t playedTs = 0;
-	int64_t deliveredTs = 0;
-};
-
-struct ReceiptMenuState {
-	QString title;
-	QString subtitle;
-	const style::icon *icon = nullptr;
-	std::vector<ReceiptViewerRow> readers;
-	std::vector<ReceiptViewerRow> delivered;
-	Bridge::Core::ReceiptSummary summary;
-	int awaitingCount = 0;
-};
-
-[[nodiscard]] ReceiptMenuState BuildReceiptMenuState(
+[[nodiscard]] ReceiptMenuState BuildResolvedReceiptState(
 		not_null<Bridge::Core*> core,
 		const QString &chat,
 		const QString &id,
 		int64_t messageTs,
 		int64_t fallbackStatus,
 		bool isGroup) {
-	auto state = ReceiptMenuState();
-	state.summary = core->receiptSummary(chat, id);
-	const auto receipts = core->messageReceipts(chat, id);
-	auto latestDelivered = int64_t(0);
-	for (const auto &r : receipts) {
-		auto name = core->chatTitle(r.participant);
-		if (name.isEmpty()) {
-			name = Ui::Whatagram::FallbackTitle(r.participant);
+	const auto myJid = core->myJid();
+	const auto isSelfChat = !myJid.isEmpty() && (chat == myJid);
+	auto state = History::BuildReceiptMenuState(
+		core->messageReceipts(chat, id),
+		core->receiptSummary(chat, id),
+		fallbackStatus,
+		messageTs,
+		isGroup,
+		isSelfChat);
+	const auto resolveName = [&](ReceiptViewerRow &row) {
+		row.name = core->chatTitle(row.jid);
+		if (row.name.isEmpty()) {
+			row.name = Ui::Whatagram::FallbackTitle(row.jid);
 		}
-		if (r.read > 0 || r.played > 0) {
-			state.readers.push_back({ r.participant, name, r.read, r.played, r.delivered });
-		} else if (r.delivered > 0) {
-			state.delivered.push_back({ r.participant, name, 0, 0, r.delivered });
-			latestDelivered = std::max(latestDelivered, r.delivered);
-		}
+	};
+	for (auto &row : state.readers) {
+		resolveName(row);
 	}
-	std::sort(state.readers.begin(), state.readers.end(), [](const ReceiptViewerRow &a, const ReceiptViewerRow &b) {
-		return std::max(a.playedTs, a.readTs) > std::max(b.playedTs, b.readTs);
-	});
-	std::sort(state.delivered.begin(), state.delivered.end(), [](const ReceiptViewerRow &a, const ReceiptViewerRow &b) {
-		return a.deliveredTs > b.deliveredTs;
-	});
-
-	const auto effectiveStatus = (state.summary.aggregateStatus != Bridge::Status::None)
-		? state.summary.aggregateStatus
-		: fallbackStatus;
-	state.icon = (effectiveStatus == Bridge::Status::Read)
-		? &st::historyReadIcon
-		: (effectiveStatus >= Bridge::Status::Delivered)
-		? &st::historyReceivedIcon
-		: &st::historySentIcon;
-
-	if (!isGroup) {
-		if (!state.readers.empty()) {
-			const auto &v = state.readers.front();
-			state.title = (v.playedTs > 0) ? u"Played"_q : u"Seen"_q;
-			state.subtitle = FormatReceiptTime(v.playedTs > 0 ? v.playedTs : v.readTs);
-		} else if (latestDelivered > 0) {
-			state.title = u"Delivered"_q;
-			state.subtitle = FormatReceiptTime(latestDelivered);
-		} else if (effectiveStatus == Bridge::Status::Read) {
-			state.title = u"Seen"_q;
-		} else if (effectiveStatus >= Bridge::Status::Delivered) {
-			state.title = u"Delivered"_q;
-		} else {
-			state.title = u"Sent"_q;
-			if (messageTs > 0) {
-				state.subtitle = FormatReceiptTime(messageTs);
-			}
-		}
-		return state;
-	}
-
-	const auto total = state.summary.applicableRecipients;
-	const auto known = state.summary.membershipKnown && total > 0;
-	const auto readCount = std::max(state.summary.readCount, int(state.readers.size()));
-	const auto delivCount = std::max(
-		state.summary.deliveredCount,
-		int(state.readers.size() + state.delivered.size()));
-	state.awaitingCount = known ? std::max(total - delivCount, 0) : 0;
-
-	if (effectiveStatus == Bridge::Status::Read && known) {
-		state.title = u"Seen by everyone"_q;
-		state.subtitle = (total == 1)
-			? u"1 of 1 participant"_q
-			: u"%1 of %2 participants"_q.arg(readCount).arg(total);
-	} else if (readCount > 0) {
-		if (known) {
-			state.title = u"Seen by %1 of %2"_q.arg(readCount).arg(total);
-			state.subtitle = (state.awaitingCount == 0)
-				? u"Delivered to everyone"_q
-				: u"Awaiting delivery to %1"_q.arg(state.awaitingCount);
-		} else {
-			state.title = u"Seen by %1"_q.arg(readCount);
-			if (delivCount > readCount) {
-				state.subtitle = u"Delivered to %1"_q.arg(delivCount);
-			}
-		}
-	} else if (delivCount > 0) {
-		if (known) {
-			if (state.awaitingCount == 0) {
-				state.title = u"Delivered to everyone"_q;
-				state.subtitle = (total == 1)
-					? u"1 of 1 participant"_q
-					: u"%1 of %2 participants"_q.arg(delivCount).arg(total);
-			} else {
-				state.title = u"Delivered to %1 of %2"_q.arg(delivCount).arg(total);
-				state.subtitle = u"Awaiting delivery to %1"_q.arg(state.awaitingCount);
-			}
-		} else {
-			state.title = u"Delivered to %1"_q.arg(delivCount);
-		}
-	} else if (effectiveStatus == Bridge::Status::Read) {
-		state.title = u"Seen"_q;
-	} else if (effectiveStatus >= Bridge::Status::Delivered) {
-		state.title = u"Delivered"_q;
-	} else {
-		state.title = u"Sent"_q;
-		if (messageTs > 0) {
-			state.subtitle = FormatReceiptTime(messageTs);
-		}
+	for (auto &row : state.delivered) {
+		resolveName(row);
 	}
 	return state;
 }
@@ -875,7 +782,7 @@ private:
 	bool _hasSubmenu = false;
 };
 
-// One viewer row inside the "N Seen" submenu: userpic, name, and read/played time.
+// One viewer row inside the "Read by" submenu: userpic, name, and read/played time.
 class ReceiptViewerItem final : public Ui::Menu::ItemBase {
 public:
 	ReceiptViewerItem(
@@ -891,8 +798,12 @@ public:
 		const auto ts = _row.playedTs > 0
 			? _row.playedTs
 			: (_row.readTs > 0 ? _row.readTs : _row.deliveredTs);
-		_subtitle = (_row.playedTs > 0 ? u"Played "_q : (_row.readTs > 0 ? u"Read "_q : u"Delivered "_q))
-			+ FormatReceiptTime(ts);
+		const auto label = _row.playedTs > 0
+			? u"Played"_q
+			: (_row.readTs > 0 ? u"Read"_q : u"Delivered"_q);
+		_subtitle = (ts > 0)
+			? (label + u" "_q + History::FormatReceiptTime(ts))
+			: label;
 		const auto textW = std::max(
 			st::semiboldFont->width(_row.name),
 			st::normalFont->width(_subtitle));
@@ -2634,19 +2545,18 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			}));
 		needSeparator = true;
 	}
-	if (message.fromMe && !revoked && !pending) {
+	if (message.fromMe && !revoked) {
 		beginGroup();
-		auto state = BuildReceiptMenuState(_core, chat, id, message.ts, message.status, _group);
-		auto avatars = _group
+		auto state = BuildResolvedReceiptState(_core, chat, id, message.ts, message.status, _group);
+		const auto hasSubmenu = state.hasSubmenu;
+		auto avatars = hasSubmenu
 			? (!state.readers.empty() ? state.readers : state.delivered)
 			: std::vector<ReceiptViewerRow>();
-		const auto hasSubmenu = _group
-			&& (!state.readers.empty() || !state.delivered.empty() || state.awaitingCount > 0);
 		auto receiptWidget = base::make_unique_q<ReadReceiptsItem>(
 			_menu->menu(),
 			state.title,
 			state.subtitle,
-			state.icon,
+			ReceiptIcon(state.iconKind),
 			std::move(avatars),
 			hasSubmenu,
 			[=] {
@@ -2739,18 +2649,16 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			if (!change.ids.isEmpty() && !change.ids.contains(id)) {
 				return;
 			}
-			auto updated = BuildReceiptMenuState(_core, chat, id, msgTs, msgStatus, isGroup);
-			auto updatedAvatars = isGroup
+			auto updated = BuildResolvedReceiptState(_core, chat, id, msgTs, msgStatus, isGroup);
+			auto updatedAvatars = updated.hasSubmenu
 				? (!updated.readers.empty() ? updated.readers : updated.delivered)
 				: std::vector<ReceiptViewerRow>();
-			const auto updatedSub = isGroup
-				&& (!updated.readers.empty() || !updated.delivered.empty() || updated.awaitingCount > 0);
 			receiptItem->refresh(
 				updated.title,
 				updated.subtitle,
-				updated.icon,
+				ReceiptIcon(updated.iconKind),
 				std::move(updatedAvatars),
-				updatedSub);
+				updated.hasSubmenu);
 		}, receiptItem->lifetime());
 		needSeparator = true;
 	}
