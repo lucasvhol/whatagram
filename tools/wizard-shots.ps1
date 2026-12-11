@@ -6,7 +6,14 @@ param(
     [int[]]$Stages = @(3, 4, 5, 6),
     [int[]]$Scales = @(100, 150, 200),
     [string[]]$Themes = @("forest-day", "forest-dusk", "forest-night", "ocean-day", "ocean-night", "christmas"),
-    [string[]]$Sizes = @("1280x800", "maximized")
+    [string[]]$Sizes = @("1280x800", "maximized"),
+    # "offscreen" renders without showing windows (Qt's qoffscreen plugin,
+    # found through the build's CMAKE_PREFIX_PATH or -QtDir); "windows"
+    # shows each window on the desktop. "maximized" is the primary
+    # screen's working area either way.
+    [ValidateSet("offscreen", "windows")]
+    [string]$Platform = "offscreen",
+    [string]$QtDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,6 +29,23 @@ if (-not $ExePath -or -not (Test-Path $ExePath)) {
     throw "Whatagram.exe not found. Pass -ExePath."
 }
 $ExePath = (Resolve-Path $ExePath).Path
+
+$pluginPath = ""
+if ($Platform -eq "offscreen") {
+    if (-not $QtDir) {
+        # <build>/app/<Config>/Whatagram.exe -> <build>/CMakeCache.txt
+        $buildDir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ExePath))
+        $cache = Join-Path $buildDir "CMakeCache.txt"
+        if (Test-Path $cache) {
+            $line = Select-String -Path $cache -Pattern "^CMAKE_PREFIX_PATH:[^=]*=(.+)$" | Select-Object -First 1
+            if ($line) { $QtDir = $line.Matches[0].Groups[1].Value.Split(";")[0] }
+        }
+    }
+    if ($QtDir) { $pluginPath = Join-Path $QtDir "plugins/platforms" }
+    if (-not $pluginPath -or -not (Test-Path (Join-Path $pluginPath "qoffscreen.dll"))) {
+        throw "qoffscreen.dll not found. Pass -QtDir (the Qt install) or -Platform windows."
+    }
+}
 
 if (-not [System.IO.Path]::IsPathRooted($OutDir)) {
     $OutDir = Join-Path $RepoRoot $OutDir
@@ -83,12 +107,16 @@ for ($i = 0; $i -lt $tasks.Count; $i++) {
 Write-Host "Capturing $($tasks.Count) wizard screenshots to $OutDir using $workerCount worker(s)..."
 
 $scriptBlock = {
-    param($WorkerId, $Bucket, $ExePath, $WorkRoot, $DelayMs, $ThemeMap)
+    param($WorkerId, $Bucket, $ExePath, $WorkRoot, $DelayMs, $ThemeMap, $PluginPath)
     $dataDir = Join-Path $WorkRoot "w$WorkerId"
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     $env:WHATAGRAM_DEBUG_HOOKS = "1"
     $env:WHATAGRAM_OFFLINE = "1"
     $env:WHATAGRAM_DATA_DIR = $dataDir
+    if ($PluginPath) {
+        $env:QT_QPA_PLATFORM = "offscreen"
+        $env:QT_QPA_PLATFORM_PLUGIN_PATH = $PluginPath
+    }
 
     foreach ($item in $Bucket) {
         $t = $ThemeMap[$item.Theme]
@@ -114,7 +142,7 @@ $scriptBlock = {
 
 $jobObjs = @()
 for ($w = 0; $w -lt $workerCount; $w++) {
-    $jobObjs += Start-Job -ScriptBlock $scriptBlock -ArgumentList $w, $buckets[$w], $ExePath, $workRoot, $DelayMs, $themeMap
+    $jobObjs += Start-Job -ScriptBlock $scriptBlock -ArgumentList $w, $buckets[$w], $ExePath, $workRoot, $DelayMs, $themeMap, $pluginPath
 }
 
 $jobObjs | Wait-Job | Out-Null
