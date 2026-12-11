@@ -83,6 +83,8 @@ PRIVATE
     intro/category_preview.cpp
     intro/category_preview.h
     intro/intro_widget.cpp
+    intro/notification_preview.cpp
+    intro/notification_preview.h
     intro/intro_widget.h
     window/auto_download.cpp
     window/auto_download.h
@@ -209,6 +211,10 @@ PRIVATE
     window/main_menu_items.cpp
     window/main_menu_items.h
     window/main_window.cpp
+    window/notification_card.cpp
+    window/notification_card.h
+    window/notification_content.cpp
+    window/notification_content.h
     window/main_window.h
     whatagram.style
 )
@@ -641,6 +647,9 @@ add_executable(WhatagramWizardTests
     SourceFiles/intro/category_preview.cpp
     SourceFiles/dialogs/filter_tabs.cpp
     SourceFiles/intro/intro_widget.cpp
+    SourceFiles/intro/notification_preview.cpp
+    SourceFiles/window/notification_card.cpp
+    SourceFiles/window/notification_content.cpp
     SourceFiles/window/main_menu_items.cpp
     SourceFiles/intro/intro_widget.h
     SourceFiles/settings/settings_page.cpp

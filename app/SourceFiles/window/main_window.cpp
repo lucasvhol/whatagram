@@ -2,6 +2,7 @@
 #include "window/main_window.h"
 
 #include "window/main_menu_items.h"
+#include "window/notification_content.h"
 #include "window/user_verify.h"
 
 #include <QtGui/QDesktopServices>
@@ -440,6 +441,19 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}
 	_notifyBatch.setSingleShot(true);
 	connect(&_notifyBatch, &QTimer::timeout, [=] { flushNotifications(); });
+	// Popups already open follow the notification privacy settings when
+	// they get more private (names or message text hidden).
+	_notificationPolicy = CurrentNotificationPolicy();
+	SettingsChanges() | rpl::on_next([=] {
+		const auto now = CurrentNotificationPolicy();
+		if (now == _notificationPolicy) {
+			return;
+		}
+		_notificationPolicy = now;
+		if (_notifications) {
+			_notifications->restrict(now);
+		}
+	}, lifetime());
 	_notifyRetry.setSingleShot(true);
 	connect(&_notifyRetry, &QTimer::timeout, [=] { flushNotifications(); });
 	_core->chatsChanged() | rpl::on_next([=] {
@@ -1271,32 +1285,40 @@ NotificationData MainWindow::popupData(const QString &chat, const QString &id, b
 	const auto info = _core->chat(chat);
 	const auto named = info && !info->title.isEmpty();
 	const auto title = named ? info->title : Ui::Whatagram::FallbackTitle(chat);
-	auto text = QString();
-	const auto rows = _core->messagesById(chat, { id });
-	if (!rows.empty()) {
-		const auto &m = rows.front();
-		const auto label = Bridge::KindLabel(m.kind);
-		text = m.text.isEmpty()
-			? label
-			: label.isEmpty()
-			? m.text
-			: (label + u", "_q + m.text);
-		if (info && info->kind == 1 && NotifyShowName()) {
-			const auto name = m.senderName.isEmpty()
-				? Ui::Whatagram::FallbackTitle(m.sender)
-				: m.senderName;
-			text = name + u": "_q + text;
-		}
-	}
-	*complete = (named || !NotifyShowName()) && (!rows.empty() || !NotificationPreview());
-	if (!NotificationPreview()) {
-		text = u"New message"_q;
-	}
+	const auto policy = CurrentNotificationPolicy();
+	const auto content = BuildNotificationContent(policy, title, [&] {
+		return notificationMessage(info, chat, id);
+	});
+	*complete = (named || !policy.showName)
+		&& (content.messageRead || !policy.showText);
 	return {
 		.chat = chat,
-		.title = NotifyShowName() ? title : u"Whatagram"_q,
-		.text = text,
+		.title = content.title,
+		.text = content.text,
+		.namelessTitle = content.namelessTitle,
+		.namelessText = content.namelessText,
 	};
+}
+
+std::optional<NotificationMessage> MainWindow::notificationMessage(
+		const std::optional<Bridge::Chat> &info,
+		const QString &chat,
+		const QString &id) const {
+	const auto rows = _core->messagesById(chat, { id });
+	if (rows.empty()) {
+		return std::nullopt;
+	}
+	const auto &m = rows.front();
+	auto result = NotificationMessage{
+		.text = m.text,
+		.kindLabel = Bridge::KindLabel(m.kind),
+	};
+	if (info && info->kind == 1) {
+		result.sender = m.senderName.isEmpty()
+			? Ui::Whatagram::FallbackTitle(m.sender)
+			: m.senderName;
+	}
+	return result;
 }
 
 void MainWindow::refreshIncompletePopups(const QString &chat) {
@@ -1503,30 +1525,12 @@ void MainWindow::flushNotifications() {
 		? info->title
 		: Ui::Whatagram::FallbackTitle(last.chat);
 	// The newest message, without counts (as Telegram).
-	auto text = QString();
-	{
-		const auto rows = _core->messagesById(last.chat, { last.id });
-		if (!rows.empty()) {
-			const auto &m = rows.front();
-			const auto label = Bridge::KindLabel(m.kind);
-			text = m.text.isEmpty()
-				? label
-				: label.isEmpty()
-				? m.text
-				: (label + u", "_q + m.text);
-			if (info && info->kind == 1 && NotifyShowName()) {
-				const auto name = m.senderName.isEmpty()
-					? Ui::Whatagram::FallbackTitle(m.sender)
-					: m.senderName;
-				text = name + u": "_q + text;
-			}
-		}
-	}
-	if (!NotificationPreview()) {
-		text = u"New message"_q;
-	}
+	const auto content = BuildNotificationContent(
+		CurrentNotificationPolicy(),
+		title,
+		[&] { return notificationMessage(info, last.chat, last.id); });
 	const auto chat = last.chat;
-	_tray->notify(NotifyShowName() ? title : u"Whatagram"_q, text, [=] {
+	_tray->notify(content.title, content.text, [=] {
 		showAndActivate();
 		openChat(chat);
 	});
@@ -2178,18 +2182,28 @@ void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
 		.eventKey = u"msg:%1:"_q.arg(incoming.account) + incoming.chat + u':' + incoming.id,
 	});
 	// Which account it came to, as Telegram does with several.
-	const auto title = (NotifyShowName() ? data->title : u"Whatagram"_q)
-		+ u" → "_q + accountLabel(incoming.account);
-	auto text = data->preview;
-	if (!data->sender.isEmpty() && NotifyShowName()) {
-		text = data->sender + u": "_q + text;
-	}
-	if (!NotificationPreview()) {
-		text = u"New message"_q;
-	}
+	const auto suffix = u" → "_q + accountLabel(incoming.account);
+	const auto content = BuildNotificationContent(
+		CurrentNotificationPolicy(),
+		data->title + suffix,
+		[&] {
+			return std::make_optional(NotificationMessage{
+				.text = data->preview,
+				.sender = data->sender,
+			});
+		},
+		HiddenNotificationTitle() + suffix);
+	const auto &title = content.title;
+	const auto &text = content.text;
 	const auto key = kBackgroundChatPrefix.arg(incoming.account) + incoming.chat;
 	if (!_nativeNotifications || !_tray) {
-		_notifications->show({ .chat = key, .title = title, .text = text });
+		_notifications->show({
+			.chat = key,
+			.title = title,
+			.text = text,
+			.namelessTitle = content.namelessTitle,
+			.namelessText = content.namelessText,
+		});
 	} else {
 		const auto account = incoming.account;
 		const auto chat = incoming.chat;

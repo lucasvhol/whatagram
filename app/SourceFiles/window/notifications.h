@@ -10,6 +10,7 @@
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
 #include "base/object_ptr.h"
+#include "window/notification_content.h"
 
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
@@ -31,6 +32,9 @@ struct NotificationData {
 	QString chat;
 	QString title;
 	QString text;
+	// The same with the sender's names hidden (NotificationContent).
+	QString namelessTitle;
+	QString namelessText;
 };
 
 class NotificationPopup;
@@ -48,6 +52,9 @@ public:
 	// New title or text for the chat's open popup, if any (nothing else
 	// changes: no new popup, its timer runs on).
 	void refresh(const NotificationData &data);
+	// Settings got more private: open popups stop showing what they no
+	// longer may (names, message text), at once.
+	void restrict(const NotificationPolicy &policy);
 	void clear();
 	// Debug: an image of the newest popup.
 	[[nodiscard]] QPixmap grabNewest() const;
@@ -66,6 +73,9 @@ public:
 	NotificationPopup(not_null<Notifications*> manager, const NotificationData &data);
 
 	[[nodiscard]] const QString &chat() const;
+	[[nodiscard]] const NotificationData &data() const {
+		return _data;
+	}
 	[[nodiscard]] QRect cardRect() const;
 	[[nodiscard]] int cardHeight() const;
 	void update(const NotificationData &data);

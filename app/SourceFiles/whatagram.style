@@ -799,6 +799,7 @@ notifyHeight: 82px;
 notifyMargin: 16px;
 notifySkip: 8px;
 notifyPadding: margins(12px, 12px, 12px, 10px);
+notifyCardRadius: 10px;
 notifyPhotoSize: 52px;
 notifyClose: IconButton(defaultIconButton) {
 	width: 32px;
@@ -1138,6 +1139,9 @@ introPrefsMenuPreviewInset: 16px;
 introPrefsMenuPreviewPhoto: 36px;
 introPrefsMenuPreviewTextLeft: 52px;
 introPrefsGroupGap: 32px;
+introPrefsNotificationPreviewWidth: 360px;
+introPrefsNotificationPreviewHeight: 96px;
+introPrefsNotificationPreviewShadow: 10px;
 introPrefsCategoryMinWidth: 300px;
 introPrefsCategoryPreviewPadding: 8px;
 introPrefsCategoryPreviewRadius: 8px;

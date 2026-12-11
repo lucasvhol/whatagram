@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "window/notification_content.h"
+
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
@@ -201,9 +203,15 @@ private:
 	void clearSearch();
 	void updateUnread();
 	void flushNotifications();
+	NotificationPolicy _notificationPolicy;
 	// A popup's title and text for a chat's newest message; `complete` is
 	// false while the title or the message itself has not arrived yet.
 	[[nodiscard]] NotificationData popupData(const QString &chat, const QString &id, bool *complete) const;
+	// The message for a notification (read only when its text is shown).
+	[[nodiscard]] std::optional<NotificationMessage> notificationMessage(
+		const std::optional<Bridge::Chat> &info,
+		const QString &chat,
+		const QString &id) const;
 	void refreshIncompletePopups(const QString &chat = QString());
 	void updateGeometries();
 	void refreshSeasonalOverlays();
