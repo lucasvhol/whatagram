@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "bridge/bridge.h"
+#include "perf/perf_probe.h"
 
 #include "rust/cxx.h"
 #include "tz-ffi/src/lib.rs.h"
@@ -248,6 +249,7 @@ Core::Core() : _private(std::make_unique<Private>()) {
 	connect(&_private->statusExpiry, &QTimer::timeout, this, [=] {
 		refreshStatuses(true);
 	});
+	Perf::Start(this);
 }
 
 Core::~Core() {
@@ -374,6 +376,13 @@ void Core::scheduleMuteExpiry() {
 
 void Core::drain() {
 	const auto events = (*_private->core)->poll_events(1024);
+	if (Perf::Enabled()) {
+		auto byKind = std::map<int, int>();
+		for (const auto &e : events) {
+			++byKind[int(e.kind)];
+		}
+		Perf::NoteDrain(int(events.size()), byKind);
+	}
 	auto statusMetadataChanged = false;
 	auto statusItemsChanged = false;
 	for (const auto &e : events) {

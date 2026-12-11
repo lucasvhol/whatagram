@@ -21,6 +21,8 @@ PRIVATE
     core/application.cpp
     core/application.h
     bridge/bridge.cpp
+    perf/perf_probe.cpp
+    perf/perf_probe.h
     bridge/bridge.h
     ui/helpers.cpp
     ui/box_chrome.cpp
@@ -437,6 +439,29 @@ if (WIN32)
     )
 endif()
 add_test(NAME SoundTests COMMAND WhatagramSoundTests)
+
+# ZF1: the WHATAGRAM_PERF probe's stall and drain statistics.
+add_executable(WhatagramPerfTests
+    SourceFiles/perf/perf_probe.cpp
+    SourceFiles/perf/perf_probe.h
+    Tests/perf_tests.cpp
+)
+init_target(WhatagramPerfTests)
+set_target_properties(WhatagramPerfTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramPerfTests PRIVATE ${src_loc})
+target_link_libraries(WhatagramPerfTests
+PRIVATE
+    Qt6::Core
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramPerfTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramPerfTests> $<TARGET_FILE_DIR:WhatagramPerfTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME PerfTests COMMAND WhatagramPerfTests)
 
 add_executable(WhatagramFeedbackTests
     SourceFiles/core/application.cpp
