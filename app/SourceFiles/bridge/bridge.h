@@ -683,12 +683,31 @@ public:
 		// SY S7: an empty `group` is a community without a visible group;
 		// false until its list was fetched ("Loading…").
 		bool subgroupsKnown = true;
+		// ZF10: the community's own description and member count (-1 unknown).
+		QString communityDescription;
+		int64_t communityMembers = -1;
 	};
 	[[nodiscard]] std::vector<CommunityGroup> communityGroups() const;
 	// SY S7: 0 never listed, 1 listed, 2 the last list failed.
 	[[nodiscard]] int communitiesStatus() const;
 	// Refreshes when stale; after a failure, retries now.
 	void refreshCommunities();
+	// ZF10: one community at a glance; nullopt when unknown.
+	struct CommunitySummary {
+		QString name;
+		QString description;
+		int64_t members = -1;
+		int groupsJoined = 0;
+		int groupsTotal = 0;
+		QString announcements; // the announcements group, if any
+	};
+	[[nodiscard]] std::optional<CommunitySummary> communitySummary(const QString &jid) const;
+	// ZF10: every linked group's community, for chat list badges.
+	struct CommunityBadge {
+		QString communityName;
+		bool announcements = false;
+	};
+	[[nodiscard]] std::map<QString, CommunityBadge> communityBadges() const;
 	struct Label {
 		QString id;
 		QString name;

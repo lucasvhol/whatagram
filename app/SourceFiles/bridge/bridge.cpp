@@ -1398,6 +1398,8 @@ std::vector<Core::CommunityGroup> Core::communityGroups() const {
 				.members = f[5].toLongLong(),
 				.joined = (f[6] == u"1"_q),
 				.subgroupsKnown = (f.size() < 8) || (f[7] == u"1"_q),
+				.communityDescription = (f.size() > 8) ? f[8] : QString(),
+				.communityMembers = (f.size() > 9) ? f[9].toLongLong() : -1,
 			});
 		}
 	} catch (const rust::Error &e) {
@@ -1506,6 +1508,42 @@ int Core::communitiesStatus() const {
 
 void Core::refreshCommunities() {
 	(*_private->core)->refresh_communities();
+}
+
+std::optional<Core::CommunitySummary> Core::communitySummary(const QString &jid) const {
+	try {
+		const auto j = jid.toUtf8();
+		const auto f = (*_private->core)->community_summary(R(j));
+		if (f.size() < 6) {
+			return std::nullopt;
+		}
+		return CommunitySummary{
+			.name = Q(f[0]),
+			.description = Q(f[1]),
+			.members = Q(f[2]).toLongLong(),
+			.groupsJoined = Q(f[3]).toInt(),
+			.groupsTotal = Q(f[4]).toInt(),
+			.announcements = Q(f[5]),
+		};
+	} catch (const rust::Error &e) {
+		qWarning() << "community_summary:" << e.what();
+	}
+	return std::nullopt;
+}
+
+std::map<QString, Core::CommunityBadge> Core::communityBadges() const {
+	auto result = std::map<QString, CommunityBadge>();
+	try {
+		for (const auto &row : (*_private->core)->community_badges()) {
+			const auto f = Q(row).split(QChar(0x1f));
+			if (f.size() >= 3) {
+				result[f[0]] = { .communityName = f[1], .announcements = (f[2] == u"1"_q) };
+			}
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "community_badges:" << e.what();
+	}
+	return result;
 }
 
 void Core::joinCommunityGroup(const QString &community, const QString &group) {

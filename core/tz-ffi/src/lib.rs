@@ -554,6 +554,12 @@ mod ffi {
         fn communities_status(self: &Core) -> i32;
         /// SY S7: refreshes when stale; after a failure, retries now.
         fn refresh_communities(self: &Core);
+        /// ZF10: [name, description, members, groups_joined, groups_total,
+        /// announcements_jid]; empty when the community is unknown.
+        fn community_summary(self: &Core, jid: &str) -> Result<Vec<String>>;
+        /// ZF10: "group\x1fcommunity name\x1fannouncements(0/1)" per linked
+        /// group, in one query, for the chat list.
+        fn community_badges(self: &Core) -> Result<Vec<String>>;
         /// Labels from the phone: id, name, color, chat count (U+001F joined).
         fn labels(self: &Core) -> Result<Vec<String>>;
         /// The phone turned link previews off (synced privacy setting).
@@ -2021,8 +2027,22 @@ impl Core {
     fn communities(&self) -> anyhow::Result<Vec<String>> {
         self.with_reader(|r| Ok(r.communities()?.into_iter().map(|row| {
             [row.community, row.name, row.group, row.subject, row.flags.to_string(), row.members.to_string(),
-             u8::from(row.joined).to_string(), u8::from(row.subgroups_known).to_string()].join("\u{1f}")
+             u8::from(row.joined).to_string(), u8::from(row.subgroups_known).to_string(),
+             row.description, row.community_members.to_string()].join("\u{1f}")
         }).collect()))
+    }
+
+    fn community_summary(&self, jid: &str) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.community_summary(jid)?.map(|s| vec![
+            s.name, s.description, s.members.to_string(), s.groups_joined.to_string(),
+            s.groups_total.to_string(), s.announcements,
+        ]).unwrap_or_default()))
+    }
+
+    fn community_badges(&self) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| Ok(r.community_badges()?.into_iter()
+            .map(|(group, name, announcements)| [group, name, u8::from(announcements).to_string()].join("\u{1f}"))
+            .collect()))
     }
 
     fn communities_status(&self) -> i32 {

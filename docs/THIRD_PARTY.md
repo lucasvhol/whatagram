@@ -50,6 +50,12 @@ archive (`deferred_own_played`) follow the idea of ZapFast's
 `src/backend/worker/early_events.rs` (played receipts only), with no code
 copied.
 
+Community storage (`communities`, `community_groups` and the group-level
+link facts in `group_info`) follows the semantics of ZapFast's
+`src/archive.rs` `save_communities` and `set_group_community_meta`, and the
+participating-metadata-then-overview order of its `refresh_communities`
+(`src/backend/worker.rs`), with no code copied.
+
 The call audio capture and playback (`core/tz-core/src/calls.rs`) is adapted
 from whatsapp-rust's MIT-licensed `voip-cli` example.
 
