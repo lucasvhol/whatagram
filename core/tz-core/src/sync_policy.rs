@@ -29,3 +29,12 @@ pub const BUSINESS_PASS_THROTTLE: Duration = Duration::from_secs(60);
 /// doubling per failure up to `BUSINESS_RETRY_MAX`.
 pub const BUSINESS_RETRY_BASE: Duration = Duration::from_secs(30);
 pub const BUSINESS_RETRY_MAX: Duration = Duration::from_secs(600);
+
+/// A failed picture lookup is asked again after these waits (the last one
+/// repeats), or after the server's own backoff when it is longer (SY S6).
+pub const PICTURE_RETRY_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(600),
+    Duration::from_secs(3600),
+];

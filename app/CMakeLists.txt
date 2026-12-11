@@ -26,6 +26,8 @@ PRIVATE
     bridge/bridge.h
     ui/fallback_title.cpp
     ui/fallback_title.h
+    ui/official_avatar.cpp
+    ui/official_avatar.h
     ui/helpers.cpp
     ui/box_chrome.cpp
     ui/box_chrome.h
@@ -493,6 +495,8 @@ add_test(NAME FeedbackTests COMMAND WhatagramFeedbackTests)
 add_executable(WhatagramIdentityTests
     SourceFiles/ui/fallback_title.cpp
     SourceFiles/ui/fallback_title.h
+    SourceFiles/ui/official_avatar.cpp
+    SourceFiles/ui/official_avatar.h
     Tests/identity_tests.cpp
 )
 init_target(WhatagramIdentityTests)
@@ -501,6 +505,7 @@ target_include_directories(WhatagramIdentityTests PRIVATE ${src_loc})
 target_link_libraries(WhatagramIdentityTests
 PRIVATE
     Qt6::Core
+    Qt6::Gui
     Qt6::Test
 )
 if (WIN32)

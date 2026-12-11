@@ -918,11 +918,28 @@ fn replay_verdict_for(
 /// How one profile-picture lookup ended, for the sync counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PictureOutcome {
+    /// Found and downloaded.
     Found,
     Unchanged,
-    /// No picture, or hidden by privacy.
-    None,
+    /// The contact has no picture.
+    NotFound,
+    /// Hidden from us by privacy.
+    NotAuthorized,
+    /// The lookup or the download failed: keep what we have, ask again.
     Failed,
+}
+
+/// Which lookup a picture takes (SY S6): community parents need the
+/// Community route, there is no automatic fallback upstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PictureRoute { Contact, Group, Community }
+
+fn picture_route(is_group: bool, is_community_parent: bool) -> PictureRoute {
+    match (is_group, is_community_parent) {
+        (true, true) => PictureRoute::Community,
+        (true, false) => PictureRoute::Group,
+        _ => PictureRoute::Contact,
+    }
 }
 
 /// Per-connection counts for the `scoped sync cycle` log line. Counts only:
@@ -946,10 +963,10 @@ impl SyncCounters {
         let pic = |o| self.pictures.get(&o).copied().unwrap_or(0);
         format!(
             "unresolved lid chats={unresolved_lid_chats}, business asked={} checked={} retry={} unanswered={}, \
-             pictures found={} unchanged={} none={} failed={} stale={}, communities ok={} failed={}, lid conflicts={}, contact syncs={}",
+             pictures found={} unchanged={} none={} hidden={} failed={} stale={}, communities ok={} failed={}, lid conflicts={}, contact syncs={}",
             self.business_asked, self.business_checked, self.business_retry, self.business_unanswered,
-            pic(PictureOutcome::Found), pic(PictureOutcome::Unchanged), pic(PictureOutcome::None),
-            pic(PictureOutcome::Failed), self.pictures_stale, self.communities_ok, self.communities_failed,
+            pic(PictureOutcome::Found), pic(PictureOutcome::Unchanged), pic(PictureOutcome::NotFound),
+            pic(PictureOutcome::NotAuthorized), pic(PictureOutcome::Failed), self.pictures_stale, self.communities_ok, self.communities_failed,
             self.lid_conflicts, self.contact_syncs,
         )
     }
@@ -1009,7 +1026,11 @@ enum Input {
     BotReady(Result<(Arc<Client>, BotHandle), String>),
     Uploaded { chat: String, id: String, message: Box<wa::Message> },
     UploadFailed { chat: String, id: String, error: String },
-    PictureFetched { epoch: u64, jid: String, pic_id: String, cache_name: String, profile_revision: u64, outcome: PictureOutcome },
+    PictureFetched {
+        epoch: u64, jid: String, pic_id: String, cache_name: String, profile_revision: u64, outcome: PictureOutcome,
+        /// Seconds the server asked us to wait (a 429).
+        backoff: Option<u32>,
+    },
     ChatInfoFetched {
         chat: String,
         subject: Option<String>,
@@ -1538,6 +1559,8 @@ struct Worker {
     picture_queue: std::collections::VecDeque<String>,
     picture_pending: HashSet<String>,
     pictures_in_flight: usize,
+    /// SY S6: failed lookups waiting to be asked again: (attempts, when).
+    picture_retry: HashMap<String, (usize, Instant)>,
     profile_photo_revision: u64,
     newsletter_picture_urls: HashMap<String, String>,
 }
@@ -3256,7 +3279,7 @@ mod text_preview_tests {
         let (runtime, dir, mut worker, rx, _calls) =
             business_worker(vec![badge_pass(chat, true), failed_pass(), badge_pass(chat, false)])?;
         seed_direct_chat(&mut worker, chat)?;
-        let mut run = |worker: &mut Worker| {
+        let run = |worker: &mut Worker| {
             worker.business_refresh.request();
             // Stand in for the week-long check expiring.
             worker.store.batch(|b| b.tx_exec_test("DELETE FROM business_checks")).unwrap();
@@ -3269,6 +3292,63 @@ mod text_preview_tests {
         assert!(badge(&dir, chat)?, "a failed lookup keeps the badge");
         run(&mut worker); // explicit low
         assert!(!badge(&dir, chat)?, "low after high removes the badge");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_picture_lookup_keeps_the_picture_unstamped_and_retries() -> Result<()> {
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        worker.connected = true;
+        let epoch = worker.connection_epoch;
+        let jid = "15550008888@s.whatsapp.net".to_string();
+        worker.store.batch(|b| b.set_picture(&jid, "p1", "cache1", 100))?;
+        worker.picture_pending.insert(jid.clone());
+        worker.pictures_in_flight = 1;
+        worker.picture_fetched(epoch, jid.clone(), String::new(), String::new(), worker.profile_photo_revision,
+            PictureOutcome::Failed, Some(900));
+        assert_eq!(worker.store.picture(&jid)?, Some(("p1".into(), "cache1".into(), 100)), "kept and not stamped");
+        let (attempts, at) = worker.picture_retry[&jid];
+        assert_eq!(attempts, 1);
+        assert!(at >= Instant::now() + Duration::from_secs(800), "the server's 429 backoff is honoured");
+        assert!(!sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::PictureChanged { .. })));
+        // Once due, the tick asks again.
+        worker.picture_retry.insert(jid.clone(), (1, Instant::now()));
+        worker.retry_pictures();
+        assert!(worker.picture_queue.contains(&jid));
+        Ok(())
+    }
+
+    #[test]
+    fn a_hidden_or_missing_picture_is_cleared_and_stamped() -> Result<()> {
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        worker.connected = true;
+        let epoch = worker.connection_epoch;
+        for (jid, outcome) in [("15550008881@s.whatsapp.net", PictureOutcome::NotAuthorized),
+                               ("15550008882@s.whatsapp.net", PictureOutcome::NotFound)] {
+            worker.store.batch(|b| b.set_picture(jid, "p1", "cache1", 100))?;
+            worker.picture_fetched(epoch, jid.into(), String::new(), String::new(), worker.profile_photo_revision, outcome, None);
+            let (id, name, checked) = worker.store.picture(jid)?.unwrap();
+            assert_eq!((id.as_str(), name.as_str()), ("", ""));
+            assert!(checked > 100);
+        }
+        assert_eq!(sink.0.lock().unwrap().iter().filter(|e| matches!(e, Event::PictureChanged { .. })).count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn community_parents_take_the_community_route() {
+        assert_eq!(picture_route(true, true), PictureRoute::Community);
+        assert_eq!(picture_route(true, false), PictureRoute::Group);
+        assert_eq!(picture_route(false, false), PictureRoute::Contact);
+    }
+
+    #[test]
+    fn the_official_account_is_never_queued_for_a_picture() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        assert!(!worker.queue_picture(store::OFFICIAL_WHATSAPP_JID.into()));
+        assert!(worker.picture_queue.is_empty() && worker.picture_pending.is_empty());
+        assert!(worker.queue_picture("15550008883@s.whatsapp.net".into()));
+        assert!(!worker.queue_picture("15550008883@s.whatsapp.net".into()), "queued once");
         Ok(())
     }
 
@@ -3295,7 +3375,7 @@ mod text_preview_tests {
         assert_eq!(worker.sync_counters.business_asked, 0);
 
         worker.picture_fetched(old, jid.clone(), "p1".into(), "cache1".into(), worker.profile_photo_revision,
-            PictureOutcome::Found);
+            PictureOutcome::Found, None);
         assert!(worker.store.picture(&jid)?.is_none());
         assert!(worker.picture_pending.contains(&jid), "the lookup is asked again");
         assert_eq!(worker.picture_queue.iter().filter(|j| **j == jid).count(), 1);
@@ -3312,7 +3392,7 @@ mod text_preview_tests {
         assert_eq!(worker.sync_counters.business_checked, 1);
         worker.pictures_in_flight = 1;
         worker.picture_fetched(live, jid.clone(), "p1".into(), "cache1".into(), worker.profile_photo_revision,
-            PictureOutcome::Found);
+            PictureOutcome::Found, None);
         assert!(worker.store.picture(&jid)?.is_some());
         assert_eq!(worker.sync_counters.pictures.get(&PictureOutcome::Found), Some(&1));
         worker.communities_listed(live, None);
@@ -3383,7 +3463,7 @@ mod text_preview_tests {
         counters.communities_failed = 1;
         let line = counters.line(4);
         assert_eq!(line, "unresolved lid chats=4, business asked=3 checked=1 retry=1 unanswered=1, \
-            pictures found=2 unchanged=0 none=0 failed=0 stale=0, communities ok=0 failed=1, lid conflicts=0, contact syncs=0");
+            pictures found=2 unchanged=0 none=0 hidden=0 failed=0 stale=0, communities ok=0 failed=1, lid conflicts=0, contact syncs=0");
         assert!(!line.contains('@'));
     }
 
@@ -3637,6 +3717,7 @@ impl Worker {
             picture_queue: std::collections::VecDeque::new(),
             picture_pending: HashSet::new(),
             pictures_in_flight: 0,
+            picture_retry: HashMap::new(),
             profile_photo_revision: 0,
             newsletter_picture_urls: HashMap::new(),
         }
@@ -4088,8 +4169,8 @@ impl Worker {
                     self.finish_phone_sync(generation, ok);
                     self.report_sync();
                 }
-                Input::PictureFetched { epoch, jid, pic_id, cache_name, profile_revision, outcome } => {
-                    self.picture_fetched(epoch, jid, pic_id, cache_name, profile_revision, outcome);
+                Input::PictureFetched { epoch, jid, pic_id, cache_name, profile_revision, outcome, backoff } => {
+                    self.picture_fetched(epoch, jid, pic_id, cache_name, profile_revision, outcome, backoff);
                 }
                 Input::FullPictureFetched { jid, pic_id, cache_name, unchanged, profile_revision } => {
                     if jid == self.me() && profile_revision != self.profile_photo_revision {
@@ -4821,8 +4902,7 @@ impl Worker {
         let watched = self.watched.as_deref() == Some(jid.as_str());
         let cached = self.store.picture(&jid)?.is_some();
         self.store.batch(|b| b.expire_picture(&jid))?;
-        if (watched || cached) && self.picture_pending.insert(jid.clone()) {
-            self.picture_queue.push_back(jid.clone());
+        if (watched || cached) && self.queue_picture(jid.clone()) {
             self.pump_pictures();
         }
         self.emit(Event::IdentityChanged { jid, alias: None });
@@ -6260,8 +6340,7 @@ impl Worker {
             }
             GroupOutcome::Picture => {
                 self.store.batch(|b| b.expire_picture(&chat))?;
-                if self.picture_pending.insert(chat.clone()) {
-                    self.picture_queue.push_back(chat.clone());
+                if self.queue_picture(chat.clone()) {
                     self.pump_pictures();
                 }
                 self.emit(Event::GroupChanged { chat });
@@ -6875,8 +6954,8 @@ impl Worker {
                 .map(|(id, name, _)| name.is_empty() || id != url)
                 .unwrap_or(true);
             self.newsletter_picture_urls.insert(chat.clone(), url);
-            if needs_fetch && self.picture_pending.insert(chat.clone()) {
-                self.picture_queue.push_back(chat);
+            if needs_fetch {
+                self.queue_picture(chat);
             }
         }
         self.pump_pictures();
@@ -7356,8 +7435,7 @@ impl Worker {
             E::PictureUpdate(u) => {
                 let jid = self.canonical(&u.jid);
                 self.store.batch(|b| b.expire_picture(&jid))?;
-                if self.picture_pending.insert(jid.clone()) {
-                    self.picture_queue.push_back(jid);
+                if self.queue_picture(jid) {
                     self.pump_pictures();
                 }
             }
@@ -9562,8 +9640,7 @@ impl Worker {
                         now_secs() - checked < ttl
                     }
                 );
-                if !fresh && self.picture_pending.insert(jid.clone()) {
-                    self.picture_queue.push_back(jid);
+                if !fresh && self.queue_picture(jid) {
                     self.pump_pictures();
                 }
             }
@@ -10527,7 +10604,9 @@ impl Worker {
     }
 
     /// A picture lookup ended. One started on a dead connection is dropped
-    /// (its slot was freed when the link went) and asked again.
+    /// (its slot was freed when the link went) and asked again. A failure
+    /// keeps the stored picture unstamped and retries with backoff (SY S6).
+    #[allow(clippy::too_many_arguments)]
     fn picture_fetched(
         &mut self,
         epoch: u64,
@@ -10536,6 +10615,7 @@ impl Worker {
         cache_name: String,
         profile_revision: u64,
         outcome: PictureOutcome,
+        backoff: Option<u32>,
     ) {
         if epoch != self.connection_epoch {
             self.sync_counters.pictures_stale += 1;
@@ -10552,12 +10632,53 @@ impl Worker {
             self.pump_pictures();
             return;
         }
-        let changed = !cache_name.is_empty();
+        if outcome == PictureOutcome::Failed {
+            use crate::sync_policy::PICTURE_RETRY_BACKOFF;
+            let attempts = self.picture_retry.get(&jid).map_or(0, |(n, _)| *n) + 1;
+            let wait = PICTURE_RETRY_BACKOFF[(attempts - 1).min(PICTURE_RETRY_BACKOFF.len() - 1)]
+                .max(Duration::from_secs(backoff.unwrap_or(0).into()));
+            self.picture_retry.insert(jid, (attempts, Instant::now() + wait));
+            self.pump_pictures();
+            return;
+        }
+        self.picture_retry.remove(&jid);
+        let had = self.store.picture(&jid).ok().flatten().is_some_and(|(_, name, _)| !name.is_empty());
         if let Err(e) = self.store.batch(|b| b.set_picture(&jid, &pic_id, &cache_name, now_secs())) {
             log::warn!("saving picture failed: {e:#}");
         }
+        let changed = match outcome {
+            PictureOutcome::Found => !cache_name.is_empty(),
+            PictureOutcome::NotFound | PictureOutcome::NotAuthorized => had,
+            _ => false,
+        };
         if changed {
             self.emit(Event::PictureChanged { jid });
+        }
+        self.pump_pictures();
+    }
+
+    /// Queues a picture lookup once. The official WhatsApp account is never
+    /// asked: it has no picture on the server, the app draws its own.
+    fn queue_picture(&mut self, jid: String) -> bool {
+        if jid == store::OFFICIAL_WHATSAPP_JID || !self.picture_pending.insert(jid.clone()) {
+            return false;
+        }
+        self.picture_queue.push_back(jid);
+        true
+    }
+
+    /// Asks again for pictures whose lookup failed, once their wait ran out.
+    fn retry_pictures(&mut self) {
+        let now = Instant::now();
+        let due: Vec<String> = self.picture_retry.iter()
+            .filter(|(_, (_, at))| *at <= now)
+            .map(|(jid, _)| jid.clone())
+            .collect();
+        for jid in due {
+            if let Some(entry) = self.picture_retry.get_mut(&jid) {
+                entry.1 = now + Duration::from_secs(24 * 3600); // until it answers
+            }
+            self.queue_picture(jid);
         }
         self.pump_pictures();
     }
@@ -10599,37 +10720,39 @@ impl Worker {
             let epoch = self.connection_epoch;
             self.runtime.spawn(async move {
                 use whatsapp_rust::{ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
-                let mut outcome = PictureOutcome::Found;
                 use whatsapp_rust::ProfilePictureLookup as L;
-                let (pic_id, cache_name) = if let Some(url) = newsletter_url {
-                    if known_id.as_deref() == Some(url.as_str()) && !known_name.is_empty() {
-                        (url, known_name)
-                    } else {
+                // Fetches a picture's bytes into the cache: its cache name.
+                let fetch = |url: String| {
+                    let client = client.clone();
+                    let cache = cache.clone();
+                    async move {
                         let bytes = client
                             .http_client()
-                            .execute(whatsapp_rust::wacore::net::HttpRequest::get(url.clone()))
+                            .execute(whatsapp_rust::wacore::net::HttpRequest::get(url))
                             .await
                             .ok()
                             .filter(|r| r.status_code == 200 && !r.body.is_empty())
-                            .map(|r| r.body);
-                        match bytes {
-                            Some(bytes) => {
-                                let (_, name) = media::content_name(&bytes);
-                                match cache.put(&name, &bytes) {
-                                    Ok(()) => (url, name),
-                                    Err(_) => (String::new(), String::new()),
-                                }
-                            }
-                            None => (known_id.unwrap_or_default(), known_name),
+                            .map(|r| r.body)?;
+                        let (_, name) = media::content_name(&bytes);
+                        cache.put(&name, &bytes).ok().map(|_| name)
+                    }
+                };
+                // SY S6: every answer is kept apart; only a found picture, a
+                // confirmed absence or an unchanged one is stamped.
+                let (pic_id, cache_name, outcome, backoff) = if let Some(url) = newsletter_url {
+                    if known_id.as_deref() == Some(url.as_str()) && !known_name.is_empty() {
+                        (url, known_name, PictureOutcome::Unchanged, None)
+                    } else {
+                        match fetch(url.clone()).await {
+                            Some(name) => (url, name, PictureOutcome::Found, None),
+                            None => (String::new(), String::new(), PictureOutcome::Failed, None),
                         }
                     }
                 } else {
-                    let target = if is_community {
-                        ProfilePictureTarget::Community(&jid)
-                    } else if jid.server == Server::Group {
-                        ProfilePictureTarget::Group(&jid)
-                    } else {
-                        ProfilePictureTarget::Contact(&jid)
+                    let target = match picture_route(jid.server == Server::Group, is_community) {
+                        PictureRoute::Community => ProfilePictureTarget::Community(&jid),
+                        PictureRoute::Group => ProfilePictureTarget::Group(&jid),
+                        PictureRoute::Contact => ProfilePictureTarget::Contact(&jid),
                     };
                     let request = ProfilePictureRequest::new(target, ProfilePictureType::Preview)
                         .existing_id(known_id.as_deref())
@@ -10651,44 +10774,27 @@ impl Worker {
                         other => other,
                     };
                     match lookup {
-                        Ok(L::Found(picture)) => {
-                            let bytes = client
-                                .http_client()
-                                .execute(whatsapp_rust::wacore::net::HttpRequest::get(picture.url.clone()))
-                                .await
-                                .ok()
-                                .filter(|r| r.status_code == 200 && !r.body.is_empty())
-                                .map(|r| r.body);
-                            match bytes {
-                                Some(bytes) => {
-                                    let (_, name) = media::content_name(&bytes);
-                                    match cache.put(&name, &bytes) {
-                                        Ok(()) => (picture.id, name),
-                                        Err(_) => (String::new(), String::new()),
-                                    }
-                                }
-                                None => (String::new(), known_name.clone()),
-                            }
-                        }
-                        Ok(L::Unchanged) => {
-                            outcome = PictureOutcome::Unchanged;
-                            (known_id.clone().unwrap_or_default(), known_name.clone())
-                        }
-                        Ok(_) => {
-                            outcome = PictureOutcome::None;
-                            (String::new(), String::new()) // none, or hidden by privacy
-                        }
+                        Ok(L::Found(picture)) => match fetch(picture.url.clone()).await {
+                            Some(name) => (picture.id, name, PictureOutcome::Found, None),
+                            None => (String::new(), String::new(), PictureOutcome::Failed, None),
+                        },
+                        Ok(L::Unchanged) => (known_id.clone().unwrap_or_default(), known_name.clone(), PictureOutcome::Unchanged, None),
+                        Ok(L::NotFound) => (String::new(), String::new(), PictureOutcome::NotFound, None),
+                        Ok(L::NotAuthorized) => (String::new(), String::new(), PictureOutcome::NotAuthorized, None),
+                        Ok(_) => (String::new(), String::new(), PictureOutcome::NotFound, None),
                         Err(e) => {
-                            log::debug!("picture lookup failed: {e:?}");
-                            outcome = PictureOutcome::Failed;
-                            (known_id.clone().unwrap_or_default(), known_name.clone())
+                            let backoff = match &e {
+                                whatsapp_rust::ContactError::Iq(whatsapp_rust::IqError::ServerError { code: 429, backoff, .. }) => {
+                                    Some(backoff.unwrap_or(300))
+                                }
+                                _ => None,
+                            };
+                            log::debug!("picture lookup failed (rate limited: {})", backoff.is_some());
+                            (String::new(), String::new(), PictureOutcome::Failed, backoff)
                         }
                     }
                 };
-                if cache_name.is_empty() && outcome == PictureOutcome::Found {
-                    outcome = PictureOutcome::Failed;
-                }
-                let _ = tx.send(Input::PictureFetched { epoch, jid: jid_text, pic_id, cache_name, profile_revision, outcome });
+                let _ = tx.send(Input::PictureFetched { epoch, jid: jid_text, pic_id, cache_name, profile_revision, outcome, backoff });
             });
         }
     }
@@ -11021,6 +11127,7 @@ impl Worker {
         if self.connected {
             self.retry_unresolved_lids(false);
             self.pump_contact_sync();
+            self.retry_pictures();
         }
         self.expire_older_requests();
         self.pump_prefetch();

@@ -32,6 +32,7 @@ impl Refresh {
 
     pub(crate) fn obsolete(&self) -> bool { self.invalidated }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn running(&self) -> bool { self.running }
 
     /// Ends a run that should be tried again after `wait` (a backoff the
