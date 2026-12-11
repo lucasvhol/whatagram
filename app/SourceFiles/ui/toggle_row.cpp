@@ -20,19 +20,19 @@ namespace {
 constexpr auto kRowKey = 0;
 
 [[nodiscard]] int HorizontalPadding() {
-	return style::ConvertScale(12);
+	return st::toggleRowPadding.left();
 }
 
 [[nodiscard]] int VerticalPadding() {
-	return style::ConvertScale(10);
+	return st::toggleRowPadding.top();
 }
 
 [[nodiscard]] int DescriptionGap() {
-	return style::ConvertScale(4);
+	return st::toggleRowDescriptionSkip;
 }
 
 [[nodiscard]] int ToggleGap() {
-	return style::ConvertScale(12);
+	return st::toggleRowToggleSkip;
 }
 
 } // namespace
@@ -51,7 +51,7 @@ ToggleRow::ToggleRow(
 	setCursor(style::cur_pointer);
 }
 
-void ToggleRow::setChecked(bool checked, anim::type animated) {
+void ToggleRow::setChecked(bool checked, anim::type animated, Notify notify) {
 	if (_checked == checked) {
 		return;
 	}
@@ -68,7 +68,9 @@ void ToggleRow::setChecked(bool checked, anim::type animated) {
 			anim::easeOutCirc);
 	}
 	update();
-	_checkedChanges.fire_copy(_checked);
+	if (notify == Notify::Yes) {
+		_checkedChanges.fire_copy(_checked);
+	}
 }
 
 void ToggleRow::setTitle(const QString &title) {
@@ -88,17 +90,27 @@ void ToggleRow::setDescription(const QString &description) {
 	update();
 }
 
+void ToggleRow::setIcon(Fn<void(QPainter&, QRect)> paint) {
+	_icon = std::move(paint);
+	resizeToWidth(width());
+	update();
+}
+
 rpl::producer<bool> ToggleRow::checkedChanges() const {
 	return _checkedChanges.events();
 }
 
+int ToggleRow::textLeft() const {
+	return HorizontalPadding()
+		+ (_icon ? (st::toggleRowIconSize + st::toggleRowIconSkip) : 0);
+}
+
 int ToggleRow::textWidthFor(int totalWidth) const {
-	const auto padX = HorizontalPadding();
 	const auto switchLeft = totalWidth
-		- padX
+		- HorizontalPadding()
 		- st::settingsToggleWidth
 		- Window::ToggleOverhang().right();
-	return std::max(switchLeft - ToggleGap() - padX, 0);
+	return std::max(switchLeft - ToggleGap() - textLeft(), 0);
 }
 
 int ToggleRow::resizeGetHeight(int newWidth) {
@@ -115,7 +127,7 @@ int ToggleRow::resizeGetHeight(int newWidth) {
 	}
 	const auto minH = std::max(
 		st::settingsRowHeight,
-		Window::ToggleOuterSize().height() + 2 * style::ConvertScale(4));
+		Window::ToggleOuterSize().height() + 2 * st::toggleRowMinSkip);
 	return std::max(2 * VerticalPadding() + contentH, minH);
 }
 
@@ -123,7 +135,7 @@ void ToggleRow::paintEvent(QPaintEvent *e) {
 	Q_UNUSED(e);
 	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
-	const auto radius = style::ConvertScale(8);
+	const auto radius = st::toggleRowRadius;
 
 	if (const auto over = _hover.value(kRowKey); over > 0.) {
 		p.setPen(Qt::NoPen);
@@ -164,21 +176,31 @@ void ToggleRow::paintEvent(QPaintEvent *e) {
 	p.setPen(st::windowBoldFg);
 
 	const auto titleH = st::settingsRowFont->height;
+	const auto left = textLeft();
+	if (_icon) {
+		const auto size = st::toggleRowIconSize;
+		const auto iconTop = _description.isEmpty()
+			? (height() - size) / 2
+			: (padY + (titleH - size) / 2);
+		_icon(p, QRect(padX, iconTop, size, size));
+		p.setPen(st::windowBoldFg);
+		p.setFont(st::settingsRowFont);
+	}
 	if (_description.isEmpty()) {
 		p.drawText(
-			QRect(padX, 0, textW, height()),
+			QRect(left, 0, textW, height()),
 			Qt::AlignVCenter | Qt::AlignLeft,
 			st::settingsRowFont->elided(_title, textW));
 	} else {
 		p.drawText(
-			QRect(padX, padY, textW, titleH),
+			QRect(left, padY, textW, titleH),
 			Qt::AlignVCenter | Qt::AlignLeft,
 			st::settingsRowFont->elided(_title, textW));
 		p.setFont(st::normalFont);
 		p.setPen(st::windowSubTextFg);
 		const auto descTop = padY + titleH + DescriptionGap();
 		p.drawText(
-			QRect(padX, descTop, textW, std::max(height() - descTop - padY, 0)),
+			QRect(left, descTop, textW, std::max(height() - descTop - padY, 0)),
 			Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop,
 			_description);
 	}

@@ -25,10 +25,21 @@ public:
 	[[nodiscard]] bool checked() const {
 		return _checked;
 	}
-	void setChecked(bool checked, anim::type animated = anim::type::normal);
+	// Programmatic changes notify checkedChanges() too, unless told not
+	// to (syncing the row from the stored setting).
+	enum class Notify {
+		Yes,
+		No,
+	};
+	void setChecked(
+		bool checked,
+		anim::type animated = anim::type::normal,
+		Notify notify = Notify::Yes);
 
 	void setTitle(const QString &title);
 	void setDescription(const QString &description);
+	// An icon before the title, painted in a toggleRowIconSize square.
+	void setIcon(Fn<void(QPainter&, QRect)> paint);
 
 	[[nodiscard]] rpl::producer<bool> checkedChanges() const;
 
@@ -45,10 +56,12 @@ protected:
 
 private:
 	void toggle();
+	[[nodiscard]] int textLeft() const;
 	[[nodiscard]] int textWidthFor(int totalWidth) const;
 
 	QString _title;
 	QString _description;
+	Fn<void(QPainter&, QRect)> _icon;
 	bool _checked = false;
 	bool _pressed = false;
 	Ui::Animations::Simple _toggleAnim;
