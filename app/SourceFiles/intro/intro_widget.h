@@ -4,6 +4,8 @@
 // Desktop's intro & settings components).
 #pragma once
 
+#include <QtCore/QDate>
+
 #include "base/object_ptr.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
@@ -60,6 +62,10 @@ void SetOnboardingCompleted(bool completed);
 void SetSavedOnboardingStage(Stage stage);
 
 class WallpaperPatternCards;
+
+// The festive row's description on `today` (what it does, what is
+// paused, or which season comes next).
+[[nodiscard]] QString FestiveDescription(QDate today);
 
 class Widget final : public Ui::RpWidget {
 public:

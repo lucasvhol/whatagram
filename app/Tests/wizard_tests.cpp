@@ -115,6 +115,8 @@ private Q_SLOTS:
 	void categoryEditorToggleDoesNotClipAtScales();
 	void prefsChromeStaysPutBetweenSteps();
 	void toggleRowTogglesOnClickAndSpaceAndEmitsOnce();
+	void festiveRowIsTruthfulInAndOutOfSeason();
+	void wizardAndSettingsStayInSync();
 };
 
 void WizardTests::initTestCase() {
@@ -369,6 +371,97 @@ void WizardTests::toggleRowTogglesOnClickAndSpaceAndEmitsOnce() {
 
 	row.setChecked(true, anim::type::instant);
 	QCOMPARE(emissions, 3);
+}
+
+[[nodiscard]] Ui::ToggleRow *FindToggleRow(QWidget *parent, const QString &title) {
+	for (const auto child : parent->findChildren<QWidget*>()) {
+		const auto row = dynamic_cast<Ui::ToggleRow*>(child);
+		if (row && row->title() == title) {
+			return row;
+		}
+	}
+	return nullptr;
+}
+
+void WizardTests::festiveRowIsTruthfulInAndOutOfSeason() {
+	const auto christmas = QDate(2026, 12, 24);
+	const auto july = QDate(2026, 7, 15);
+	QVERIFY(AutomaticSeason(christmas, QDate()) != Season::None);
+	QVERIFY(AutomaticSeason(july, QDate()) == Season::None);
+
+	auto prefs = CurrentSeasonalPrefs();
+	prefs.birthday = QDate();
+	prefs.mode = SeasonalMode::Automatic;
+	prefs.seasonalThemes = true;
+	SetSeasonalPrefs(prefs);
+	QVERIFY(FestiveEnabled());
+
+	// In season: no "Next" teaser and nothing paused.
+	const auto inSeason = Intro::FestiveDescription(christmas);
+	QVERIFY2(!inSeason.contains(u"Next:"_q), qPrintable(inSeason));
+	QVERIFY2(!inSeason.contains(u"paused"_q), qPrintable(inSeason));
+
+	// Out of season: the upcoming season and its first day.
+	const auto next = NextAutomaticSeason(july, QDate());
+	QVERIFY(next.season != Season::None);
+	QVERIFY(next.date > july);
+	const auto outOfSeason = Intro::FestiveDescription(july);
+	QVERIFY2(outOfSeason.contains(u"Next: "_q + SeasonName(next.season)), qPrintable(outOfSeason));
+
+	// D3: a base theme picked in season pauses the holiday theme; the row
+	// reads off and says so, but only while a season is on.
+	prefs.seasonalThemes = false;
+	SetSeasonalPrefs(prefs);
+	QVERIFY(!FestiveEnabled());
+	QVERIFY(Intro::FestiveDescription(christmas).contains(u"paused"_q));
+	QVERIFY(!Intro::FestiveDescription(july).contains(u"paused"_q));
+
+	// Disabled: off and never "paused".
+	prefs.mode = SeasonalMode::Disabled;
+	SetSeasonalPrefs(prefs);
+	QVERIFY(!FestiveEnabled());
+	QVERIFY(!Intro::FestiveDescription(christmas).contains(u"paused"_q));
+}
+
+void WizardTests::wizardAndSettingsStayInSync() {
+	anim::SetDisabled(true);
+	SetCapitalizeFirstLetter(false);
+	SetSendWithEnter(true);
+	auto prefs = CurrentSeasonalPrefs();
+	prefs.mode = SeasonalMode::Disabled;
+	SetSeasonalPrefs(prefs);
+
+	Intro::Widget widget(nullptr);
+	widget.resize(1280, 800);
+	widget.setStage(Intro::Stage::ChatYourWay);
+	const auto capitalize = FindToggleRow(&widget, u"Capitalize first letter"_q);
+	const auto enter = FindToggleRow(&widget, u"Send messages with Enter"_q);
+	const auto festive = FindToggleRow(&widget, u"Festive themes & effects"_q);
+	QVERIFY(capitalize && enter && festive);
+	QVERIFY(!capitalize->checked());
+	QVERIFY(enter->checked());
+	QVERIFY(!festive->checked());
+
+	// Settings -> wizard: the stored setting changes, the rows follow.
+	SetCapitalizeFirstLetter(true);
+	SetSendWithEnter(false);
+	prefs.mode = SeasonalMode::Automatic;
+	prefs.seasonalThemes = true;
+	SetSeasonalPrefs(prefs);
+	QVERIFY(capitalize->checked());
+	QVERIFY(!enter->checked());
+	QVERIFY(festive->checked());
+
+	// Wizard -> settings: toggling a row writes the typed setting.
+	capitalize->setChecked(false);
+	QVERIFY(!CapitalizeFirstLetter());
+	enter->setChecked(true);
+	QVERIFY(SendWithEnter());
+	festive->setChecked(false);
+	QVERIFY(!FestiveEnabled());
+	QCOMPARE(CurrentSeasonalPrefs().mode, SeasonalMode::Disabled);
+	festive->setChecked(true);
+	QVERIFY(FestiveEnabled());
 }
 
 int main(int argc, char **argv) {

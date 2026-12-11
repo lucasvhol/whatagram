@@ -36,6 +36,9 @@ public:
 		anim::type animated = anim::type::normal,
 		Notify notify = Notify::Yes);
 
+	[[nodiscard]] const QString &title() const {
+		return _title;
+	}
 	void setTitle(const QString &title);
 	void setDescription(const QString &description);
 	// An icon before the title, painted in a toggleRowIconSize square.
