@@ -7525,4 +7525,42 @@ mod tests {
         assert_eq!(s.aggregate_status, status::SENT);
     }
 
+    #[test]
+    fn group_receipt_summary_excludes_sender_pn_and_lid() {
+        let (_dir, path, mut store) = open_tmp(53);
+        let group = "77777@g.us";
+        let me_pn = "15550000000@s.whatsapp.net";
+        let me_lid = "123456789@lid";
+        let alice = "15550000001@s.whatsapp.net";
+
+        store.batch(|b| {
+            b.set_meta("me_pn", me_pn)?;
+            b.set_meta("me_lid", me_lid)?;
+            b.ensure_chat(group, chat_kind::GROUP)?;
+            b.set_group_info(group, &GroupInfo {
+                members: vec![(me_pn.into(), 2), (me_lid.into(), 0), (alice.into(), 0)],
+                ..Default::default()
+            })?;
+            b.upsert_message(&NewMessage {
+                sender: me_pn,
+                from_me: true,
+                status: status::SENT,
+                ..msg(group, "m3", 300, "exclude self")
+            })?;
+            // Even if self-receipts exist, neither me_pn nor me_lid is counted.
+            b.set_receipt(group, "m3", me_pn, status::READ, 310)?;
+            b.set_receipt(group, "m3", me_lid, status::DELIVERED, 311)?;
+            b.recompute_group_status(group, "m3")?;
+            Ok(())
+        }).unwrap();
+
+        let reader = Reader::open(&path, &key(53)).unwrap();
+        let s = reader.receipt_summary(group, "m3").unwrap();
+        assert!(s.membership_known);
+        assert_eq!(s.applicable_recipients, 1);
+        assert_eq!(s.delivered_count, 0);
+        assert_eq!(s.read_count, 0);
+        assert_eq!(s.aggregate_status, status::SENT);
+    }
+
 }
