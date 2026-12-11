@@ -29,6 +29,7 @@ private:
 	void refresh();
 
 	Dialogs::FilterTabs *_tabs = nullptr;
+	Ui::RpWidget *_fade = nullptr;
 	bool _shown = true;
 };
 

@@ -3,6 +3,7 @@
 #include "dialogs/category_editor.h"
 #include "intro/category_preview.h"
 #include "intro/intro_widget.h"
+#include "intro/menu_card.h"
 #include "intro/notification_preview.h"
 #include "window/notification_content.h"
 #include "window/notifications.h"
@@ -25,7 +26,9 @@
 #include "ui/helpers.h"
 #include "ui/toggle_row.h"
 #include "ui/widgets/checkbox.h"
+#include <algorithm>
 #include "dialogs/filter_tabs.h"
+#include "window/auto_download.h"
 #include "window/background.h"
 #include "window/main_menu_items.h"
 #include "window/seasonal.h"
@@ -127,6 +130,8 @@ private Q_SLOTS:
 	void wizardAndSettingsStayInSync();
 	void mainMenuTableIsTheOneOrder();
 	void layoutStepFollowsTheTable();
+	void autoDownloadPresetsRoundTrip();
+	void mediaAndBadgeStayInSync();
 	void notificationContentHidesWhatPolicyHides();
 	void stayConnectedStepSyncsAndPreviews();
 	void keyboardReachesEveryControl();
@@ -524,59 +529,136 @@ void WizardTests::layoutStepFollowsTheTable() {
 	widget.resize(1280, 800);
 	widget.setStage(Intro::Stage::Layout);
 
-	// One checkbox per customizable entry, in the table's order.
-	auto boxes = std::vector<Ui::Checkbox*>();
-	for (const auto child : widget.findChildren<QWidget*>()) {
-		if (const auto box = dynamic_cast<Ui::Checkbox*>(child)) {
-			boxes.push_back(box);
-		}
-	}
-	const auto items = CustomizableMainMenuItems();
-	auto labels = QStringList();
-	for (const auto box : boxes) {
-		labels.push_back(box->accessibilityName());
-	}
-	for (const auto &item : items) {
-		QVERIFY2(labels.contains(item.settingsLabel), qPrintable(item.settingsLabel));
-	}
-	// Rows go down (then across) in table order.
-	auto previous = QPoint(-1, -1);
-	for (const auto &item : items) {
-		const auto i = labels.indexOf(item.settingsLabel);
-		const auto pos = boxes[i]->pos();
-		QVERIFY2(pos.y() > previous.y() || pos.x() > previous.x(), qPrintable(item.settingsLabel));
-		previous = pos;
-	}
-	// Switching one off in the wizard hides it in the menu.
-	const auto newChat = labels.indexOf(u"New Chat"_q);
-	QVERIFY(newChat >= 0);
-	boxes[newChat]->setChecked(false);
-	QVERIFY(!MainMenuItemShown(u"new_chat"_q));
-	boxes[newChat]->setChecked(true);
-
-	// The category preview is the real tab strip and follows Settings.
+	auto card = (Intro::MenuCard*)nullptr;
 	auto preview = (Intro::CategoryPreview*)nullptr;
 	for (const auto child : widget.findChildren<QWidget*>()) {
-		if (const auto found = dynamic_cast<Intro::CategoryPreview*>(child)) {
+		if (const auto found = dynamic_cast<Intro::MenuCard*>(child)) {
+			card = found;
+		} else if (const auto found = dynamic_cast<Intro::CategoryPreview*>(child)) {
 			preview = found;
 		}
 	}
+	QVERIFY(card != nullptr);
 	QVERIFY(preview != nullptr);
+	QVERIFY(card->isVisibleTo(&widget));
 	QVERIFY(preview->isVisibleTo(&widget));
+
+	// The card is the control: one toggle row per customizable entry, in order.
+	const auto items = CustomizableMainMenuItems();
+	const auto &rows = card->rows();
+	QCOMPARE(int(rows.size()), int(items.size()));
+	auto previousY = -1;
+	auto newChat = (Ui::ToggleRow*)nullptr;
+	for (auto i = 0; i != int(items.size()); ++i) {
+		QCOMPARE(rows[i]->title(), items[i].settingsLabel);
+		QVERIFY(rows[i]->y() > previousY);
+		previousY = rows[i]->y();
+		if (items[i].key == u"new_chat"_q) {
+			newChat = rows[i];
+		}
+	}
+	QVERIFY(newChat != nullptr);
+	newChat->setChecked(false, anim::type::instant);
+	QVERIFY(!MainMenuItemShown(u"new_chat"_q));
+	SetMainMenuItemShown(u"new_chat"_q, true);
+	QVERIFY(newChat->checked());
+
+	// The category preview is the real tab strip and follows Settings.
 	const auto tabs = preview->tabs();
 	const auto withGroups = tabs->requiredWidth();
 	SetCategoryShown(u"groups"_q, false);
 	QVERIFY(tabs->requiredWidth() < withGroups);
 	SetCategoryShown(u"groups"_q, true);
 	QCOMPARE(tabs->requiredWidth(), withGroups);
-	SetCategoryBarShown(false);
+	// Every tab is laid out (fade at the edge, no "more" chip).
+	QVERIFY(tabs->width() >= tabs->requiredWidth());
+
+	const auto bar = FindToggleRow(&widget, u"Category tabs"_q);
+	QVERIFY(bar != nullptr);
+	QVERIFY(bar->checked());
+	bar->setChecked(false, anim::type::instant);
+	QVERIFY(!CategoryBarShown());
 	QVERIFY(!tabs->isVisibleTo(preview));
 	SetCategoryBarShown(true);
+	QVERIFY(bar->checked());
 
-	// Side by side at 1280: the two groups share a top.
-	const auto bar = labels.indexOf(u"Show the category tabs over the chat list"_q);
-	QVERIFY(bar >= 0);
-	QCOMPARE(boxes[bar]->y(), boxes[labels.indexOf(items.front().settingsLabel)]->y());
+	// Side by side at 1280: two equal cards sharing a top.
+	QCOMPARE(card->width(), preview->width());
+	QCOMPARE(card->y(), preview->y());
+	QVERIFY(preview->x() > card->x());
+
+	// Narrow: stacked.
+	// Narrow: stacked (hidden widgets defer resize events, so show it).
+	widget.show();
+	widget.resize(640, 640);
+	QCoreApplication::processEvents();
+	QVERIFY(preview->y() >= card->y() + card->height());
+}
+
+void WizardTests::autoDownloadPresetsRoundTrip() {
+	using namespace Window::AutoDownload;
+	using T = Type;
+	const auto types = { T::Photos, T::Voice, T::Videos, T::Files };
+	for (const auto preset : { Preset::Nothing, Preset::PrivateEverything, Preset::PhotosAndVoice }) {
+		ApplyPreset(preset);
+		QVERIFY(CurrentPreset() == preset);
+		for (const auto type : { T::Videos, T::Files }) {
+			QVERIFY(!Enabled(type, true));
+		}
+	}
+	ApplyPreset(Preset::PrivateEverything);
+	for (const auto type : types) {
+		QVERIFY(Enabled(type, false));
+	}
+	QVERIFY(Enabled(T::Photos, true));
+	ApplyPreset(Preset::Nothing);
+	for (const auto type : types) {
+		QVERIFY(!Enabled(type, false));
+		QVERIFY(!Enabled(type, true));
+	}
+	// A custom mix from Settings matches no preset.
+	SetEnabled(T::Files, false, true);
+	QVERIFY(!CurrentPreset().has_value());
+	ApplyPreset(Preset::PhotosAndVoice);
+	QVERIFY(Enabled(T::Photos, false) && Enabled(T::Voice, true));
+	QVERIFY(!Enabled(T::Videos, false));
+}
+
+void WizardTests::mediaAndBadgeStayInSync() {
+	using namespace Window::AutoDownload;
+	anim::SetDisabled(true);
+	ApplyPreset(Preset::PhotosAndVoice);
+	SetTaskbarCounter(false);
+
+	Intro::Widget widget(nullptr);
+	widget.resize(1280, 800);
+	widget.setStage(Intro::Stage::ChatYourWay);
+	auto radios = std::vector<Ui::Radiobutton*>();
+	for (const auto child : widget.findChildren<QWidget*>()) {
+		if (const auto radio = dynamic_cast<Ui::Radiobutton*>(child)) {
+			radios.push_back(radio);
+		}
+	}
+	QCOMPARE(int(radios.size()), 3);
+	std::sort(radios.begin(), radios.end(), [](auto a, auto b) { return a->y() < b->y(); });
+	QVERIFY(static_cast<Ui::Checkbox*>(radios[0])->checked());
+	QVERIFY(radios[0]->isVisibleTo(&widget));
+	QTest::mouseClick(radios[2], Qt::LeftButton, {}, QPoint(10, radios[2]->height() / 2));
+	QVERIFY(CurrentPreset() == Preset::Nothing);
+	ApplyPreset(Preset::PrivateEverything);
+	QVERIFY(static_cast<Ui::Checkbox*>(radios[1])->checked());
+	ApplyPreset(Preset::PhotosAndVoice);
+	QVERIFY(static_cast<Ui::Checkbox*>(radios[0])->checked());
+
+	widget.setStage(Intro::Stage::StayConnected);
+	const auto badge = FindToggleRow(&widget, u"Show unread count on the taskbar"_q);
+	QVERIFY(badge != nullptr);
+	QVERIFY(badge->isVisibleTo(&widget));
+	QVERIFY(!badge->checked());
+	badge->setChecked(true, anim::type::instant);
+	QVERIFY(TaskbarCounter());
+	SetTaskbarCounter(false);
+	QVERIFY(!badge->checked());
 }
 
 void WizardTests::notificationContentHidesWhatPolicyHides() {

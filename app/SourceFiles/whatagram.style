@@ -1146,6 +1146,8 @@ introPrefsCategoryMinWidth: 300px;
 introPrefsCategoryPreviewPadding: 8px;
 introPrefsCategoryPreviewRadius: 8px;
 introPrefsCategoryPreviewChat: 52px;
+introPrefsCategoryPreviewFade: 48px;
+introPrefsMenuCardInset: 4px;
 introPrefsPatternHeight: 102px;
 introPrefsPatternGap: 10px;
 introPrefsPatternPad: 4px;
