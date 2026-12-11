@@ -735,10 +735,75 @@ fn batchable(event: &whatsapp_rust::types::events::Event) -> bool {
         | E::LoggedOut(_) | E::PairSuccess(_) | E::StreamReplaced(_) | E::OfflineSyncCompleted(_))
 }
 
+/// What a one-time app-state replay achieved (SY S1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayVerdict {
+    /// The collection synced (or the phone was asked to rebuild it): keep the marker.
+    Done,
+    /// Not synced, a later connection can finish it: leave the marker unset.
+    Retry,
+    /// The server refused the collection: give up, keep the marker, log it.
+    Fatal,
+}
+
+/// Reads a replay's verdict from the SDK's per-collection report. A
+/// snapshot MAC mismatch counts as done: the library asks the phone for its
+/// copy and rebuilds from that.
+fn replay_verdict(
+    name: whatsapp_rust::WAPatchName,
+    result: &std::result::Result<whatsapp_rust::AppStateResyncReport, String>,
+) -> ReplayVerdict {
+    match result {
+        Ok(report) if report.synced.contains(&name) => ReplayVerdict::Done,
+        Ok(report) if report.fatal.contains(&name) => ReplayVerdict::Fatal,
+        Ok(_) => ReplayVerdict::Retry,
+        Err(e) if e.contains("MAC mismatch") => ReplayVerdict::Done,
+        Err(_) => ReplayVerdict::Retry,
+    }
+}
+
+/// How one profile-picture lookup ended, for the sync counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PictureOutcome {
+    Found,
+    Unchanged,
+    /// No picture, or hidden by privacy.
+    None,
+    Failed,
+}
+
+/// Per-connection counts for the `scoped sync cycle` log line. Counts only:
+/// never names, numbers or JIDs.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct SyncCounters {
+    business_asked: usize,
+    business_checked: usize,
+    business_retry: usize,
+    business_unanswered: usize,
+    pictures: HashMap<PictureOutcome, usize>,
+    pictures_stale: usize,
+    communities_ok: usize,
+    communities_failed: usize,
+}
+
+impl SyncCounters {
+    fn line(&self, unresolved_lid_chats: i64) -> String {
+        let pic = |o| self.pictures.get(&o).copied().unwrap_or(0);
+        format!(
+            "unresolved lid chats={unresolved_lid_chats}, business asked={} checked={} retry={} unanswered={}, \
+             pictures found={} unchanged={} none={} failed={} stale={}, communities ok={} failed={}",
+            self.business_asked, self.business_checked, self.business_retry, self.business_unanswered,
+            pic(PictureOutcome::Found), pic(PictureOutcome::Unchanged), pic(PictureOutcome::None),
+            pic(PictureOutcome::Failed), self.pictures_stale, self.communities_ok, self.communities_failed,
+        )
+    }
+}
+
 enum Input {
     DrainDurable,
-    /// Communities and their linked groups (GRP-01).
-    CommunitiesListed(Vec<(String, String, Vec<(String, String, i64, Option<i64>)>)>),
+    /// Communities and their linked groups (GRP-01); `None` when the
+    /// participating list itself failed.
+    CommunitiesListed { epoch: u64, list: Option<Vec<(String, String, Vec<(String, String, i64, Option<i64>)>)>> },
     CommunitiesRefresh,
     ChatLabelFailed { chat: String, label: String, on: bool },
     EventAnswered { key: String, going: bool },
@@ -751,8 +816,8 @@ enum Input {
     RetryDownload { chat: String, id: String },
     HistoryReplayFinished,
     OlderSent { request_id: String, result: std::result::Result<(), String> },
-    /// The one-time favorite-sticker resync failed: try it on the next connect.
-    StickerReplayFailed,
+    /// A one-time app-state replay ended: `key` is its meta marker.
+    ReplayFinished { key: &'static str, verdict: ReplayVerdict },
     PhoneSyncFinished { generation: u64, ok: bool, synced: Vec<String> },
     /// The full-history request could not be sent.
     FullHistorySendFailed { id: String },
@@ -764,6 +829,9 @@ enum Input {
     /// Business identities returned by a contact lookup.
     BusinessNames(Vec<(String, Option<String>, Option<bool>)>),
     BusinessRefreshDone {
+        epoch: u64,
+        /// Chats looked up in this pass.
+        asked: usize,
         names: Vec<(String, Option<String>, Option<bool>)>,
         checked: Vec<String>,
         /// Businesses whose verification level didn't come back: asked
@@ -777,7 +845,7 @@ enum Input {
     BotReady(Result<(Arc<Client>, BotHandle), String>),
     Uploaded { chat: String, id: String, message: Box<wa::Message> },
     UploadFailed { chat: String, id: String, error: String },
-    PictureFetched { jid: String, pic_id: String, cache_name: String, profile_revision: u64 },
+    PictureFetched { epoch: u64, jid: String, pic_id: String, cache_name: String, profile_revision: u64, outcome: PictureOutcome },
     ChatInfoFetched {
         chat: String,
         subject: Option<String>,
@@ -1260,6 +1328,10 @@ struct Worker {
     refresh_writes: u32,
     refresh_updates: u32,
     refresh_peak_group_bytes: usize,
+    /// SY S1: counts for this connection's `scoped sync cycle` line.
+    sync_counters: SyncCounters,
+    /// One-time app-state replays already started on this connection.
+    replays_attempted: HashSet<&'static str>,
     business_refresh_running: bool,
     business_refresh_pending: bool,
     business_refresh_at: Option<Instant>,
@@ -2672,6 +2744,122 @@ mod text_preview_tests {
     }
 
     #[test]
+    fn stale_epoch_results_are_ignored() -> Result<()> {
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        worker.connected = true;
+        let old = worker.connection_epoch;
+        let jid = "15550000003@s.whatsapp.net".to_string();
+        worker.picture_pending.insert(jid.clone());
+        worker.pictures_in_flight = 1;
+        worker.business_refresh_running = true;
+        worker.link_lost();
+        assert_eq!(worker.pictures_in_flight, 0);
+        assert!(!worker.business_refresh_running);
+        let live = worker.connection_epoch;
+        assert_ne!(old, live);
+
+        // A new pass started on the new link; the old one's answer must not end it.
+        worker.business_refresh_running = true;
+        worker.business_refresh_done(old, 1, vec![(jid.clone(), Some("Shop".into()), Some(true))],
+            vec![jid.clone()], Vec::new(), false);
+        assert!(worker.business_refresh_running);
+        assert_eq!(worker.sync_counters.business_asked, 0);
+
+        worker.picture_fetched(old, jid.clone(), "p1".into(), "cache1".into(), worker.profile_photo_revision,
+            PictureOutcome::Found);
+        assert!(worker.store.picture(&jid)?.is_none());
+        assert!(worker.picture_pending.contains(&jid), "the lookup is asked again");
+        assert_eq!(worker.picture_queue.iter().filter(|j| **j == jid).count(), 1);
+        assert_eq!(worker.sync_counters.pictures_stale, 1);
+
+        worker.communities_listed(old, Some(vec![("120363000000000001@g.us".into(), "C".into(), Vec::new())]));
+        assert!(worker.store.communities()?.is_empty());
+        assert_eq!(worker.sync_counters.communities_ok, 0);
+        assert!(!sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::PictureChanged { .. })));
+
+        // The same answers on the live epoch are applied and counted.
+        worker.business_refresh_done(live, 1, Vec::new(), vec![jid.clone()], Vec::new(), false);
+        assert!(!worker.business_refresh_running);
+        assert_eq!(worker.sync_counters.business_checked, 1);
+        worker.pictures_in_flight = 1;
+        worker.picture_fetched(live, jid.clone(), "p1".into(), "cache1".into(), worker.profile_photo_revision,
+            PictureOutcome::Found);
+        assert!(worker.store.picture(&jid)?.is_some());
+        assert_eq!(worker.sync_counters.pictures.get(&PictureOutcome::Found), Some(&1));
+        worker.communities_listed(live, None);
+        assert_eq!(worker.sync_counters.communities_failed, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn business_pass_runs_again_after_a_disconnect_mid_flight() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        worker.connected = true;
+        worker.business_refresh_running = true;
+        let old = worker.connection_epoch;
+        worker.link_lost();
+        // Reconnected: the flag no longer blocks a pass, and the dead pass's
+        // answer can't clear a new one.
+        assert!(!worker.business_refresh_running);
+        worker.connected = true;
+        worker.business_refresh_at = None;
+        // No client in the fixture, so the pass can't start; what matters is
+        // that only the epoch-current answer ends one.
+        worker.business_refresh_running = true;
+        worker.business_refresh_done(old, 0, Vec::new(), Vec::new(), Vec::new(), true);
+        assert!(worker.business_refresh_running);
+        let live = worker.connection_epoch;
+        worker.business_refresh_done(live, 0, Vec::new(), Vec::new(), Vec::new(), false);
+        assert!(!worker.business_refresh_running);
+        Ok(())
+    }
+
+    #[test]
+    fn replay_marker_is_set_only_when_the_report_says_synced() -> Result<()> {
+        use whatsapp_rust::{AppStateResyncReport, WAPatchName as N};
+        let report = |synced: &[N], fatal: &[N], retryable: &[N]| {
+            let mut r = AppStateResyncReport::default();
+            r.synced = synced.to_vec();
+            r.fatal = fatal.to_vec();
+            r.retryable = retryable.to_vec();
+            Ok::<_, String>(r)
+        };
+        assert_eq!(replay_verdict(N::RegularLow, &report(&[N::RegularLow], &[], &[])), ReplayVerdict::Done);
+        assert_eq!(replay_verdict(N::RegularLow, &report(&[N::Regular], &[], &[N::RegularLow])), ReplayVerdict::Retry);
+        assert_eq!(replay_verdict(N::RegularLow, &report(&[], &[N::RegularLow], &[])), ReplayVerdict::Fatal);
+        assert_eq!(replay_verdict(N::RegularLow, &report(&[], &[], &[])), ReplayVerdict::Retry);
+        assert_eq!(replay_verdict(N::Regular, &Err("NotConnected".into())), ReplayVerdict::Retry);
+        assert_eq!(replay_verdict(N::Regular, &Err("SnapshotMACMismatch: MAC mismatch".into())), ReplayVerdict::Done);
+
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        worker.replays_attempted.insert(FAVORITE_STICKERS_REPLAYED);
+        worker.replay_finished(FAVORITE_STICKERS_REPLAYED, ReplayVerdict::Retry);
+        assert!(worker.store.meta(FAVORITE_STICKERS_REPLAYED)?.is_none());
+        worker.link_lost();
+        assert!(worker.replays_attempted.is_empty(), "the next connection tries again");
+        worker.replay_finished(FAVORITE_STICKERS_REPLAYED, ReplayVerdict::Fatal);
+        assert!(worker.store.meta(FAVORITE_STICKERS_REPLAYED)?.is_some());
+        worker.replay_finished("regular_replayed_v37", ReplayVerdict::Done);
+        assert!(worker.store.meta("regular_replayed_v37")?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn sync_counter_line_has_counts_only() {
+        let mut counters = SyncCounters::default();
+        counters.business_asked = 3;
+        counters.business_checked = 1;
+        counters.business_retry = 1;
+        counters.business_unanswered = 1;
+        counters.pictures.insert(PictureOutcome::Found, 2);
+        counters.communities_failed = 1;
+        let line = counters.line(4);
+        assert_eq!(line, "unresolved lid chats=4, business asked=3 checked=1 retry=1 unanswered=1, \
+            pictures found=2 unchanged=0 none=0 failed=0 stale=0, communities ok=0 failed=1");
+        assert!(!line.contains('@'));
+    }
+
+    #[test]
     fn cleanup_requires_confirmed_explicit_logout() -> Result<()> {
         let (_runtime, dir, mut worker, _sink) = feedback_worker()?;
         worker.finish_logout(true);
@@ -2884,6 +3072,8 @@ impl Worker {
             refresh_writes: 0,
             refresh_updates: 0,
             refresh_peak_group_bytes: 0,
+            sync_counters: SyncCounters::default(),
+            replays_attempted: HashSet::new(),
             business_refresh_running: false,
             business_refresh_pending: false,
             business_refresh_at: None,
@@ -3068,9 +3258,7 @@ impl Worker {
                     self.inbox_wake.store(false, Ordering::Release);
                     self.drain_inbox();
                 }
-                Input::StickerReplayFailed => {
-                    let _ = self.store.batch(|b| b.delete_meta(FAVORITE_STICKERS_REPLAYED));
-                }
+                Input::ReplayFinished { key, verdict } => self.replay_finished(key, verdict),
                 Input::HistoryReplayFinished => {
                     self.replaying_history = false;
                     self.report_sync();
@@ -3143,14 +3331,8 @@ impl Worker {
                 Input::BusinessNames(names) => {
                     self.save_business_names(names, Vec::new());
                 }
-                Input::BusinessRefreshDone { names, checked, retry, more } => {
-                    self.business_refresh_running = false;
-                    self.save_business_names(names, checked);
-                    self.retry_business_checks(retry);
-                    if more || std::mem::take(&mut self.business_refresh_pending) {
-                        self.business_refresh_at = None;
-                        self.fetch_business_names();
-                    }
+                Input::BusinessRefreshDone { epoch, asked, names, checked, retry, more } => {
+                    self.business_refresh_done(epoch, asked, names, checked, retry, more);
                 }
                 Input::GroupInventory { epoch, ids } if epoch == self.connection_epoch => {
                     self.group_refresh.finish(Instant::now(), ids.is_some());
@@ -3362,21 +3544,8 @@ impl Worker {
                     self.finish_phone_sync(generation, ok);
                     self.report_sync();
                 }
-                Input::PictureFetched { jid, pic_id, cache_name, profile_revision } => {
-                    self.pictures_in_flight = self.pictures_in_flight.saturating_sub(1);
-                    self.picture_pending.remove(&jid);
-                    if jid == self.me() && profile_revision != self.profile_photo_revision {
-                        self.pump_pictures();
-                        continue;
-                    }
-                    let changed = !cache_name.is_empty();
-                    if let Err(e) = self.store.batch(|b| b.set_picture(&jid, &pic_id, &cache_name, now_secs())) {
-                        log::warn!("saving picture failed: {e:#}");
-                    }
-                    if changed {
-                        self.emit(Event::PictureChanged { jid });
-                    }
-                    self.pump_pictures();
+                Input::PictureFetched { epoch, jid, pic_id, cache_name, profile_revision, outcome } => {
+                    self.picture_fetched(epoch, jid, pic_id, cache_name, profile_revision, outcome);
                 }
                 Input::FullPictureFetched { jid, pic_id, cache_name, unchanged, profile_revision } => {
                     if jid == self.me() && profile_revision != self.profile_photo_revision {
@@ -3404,20 +3573,7 @@ impl Worker {
                         }
                     }
                 }
-                Input::CommunitiesListed(list) => {
-                    let keep: Vec<String> = list.iter().map(|(jid, _, _)| jid.clone()).collect();
-                    let result = self.store.batch(|b| {
-                        b.retain_communities(&keep)?;
-                        for (jid, name, groups) in &list {
-                            b.set_community(jid, name, groups)?;
-                        }
-                        Ok(())
-                    });
-                    match result {
-                        Ok(()) => self.emit(Event::ChatsChanged),
-                        Err(e) => log::warn!("saving communities failed: {e:#}"),
-                    }
-                }
+                Input::CommunitiesListed { epoch, list } => self.communities_listed(epoch, list),
                 Input::CommunitiesRefresh => self.refresh_communities(),
                 Input::CommunityChanged { text } => {
                     self.refresh_communities();
@@ -4034,67 +4190,57 @@ impl Worker {
     /// Labels set before this version were applied and dropped: read the
     /// collection that holds them once more, one time.
     fn replay_labels(&mut self) {
-        const KEY: &str = "regular_replayed_v37"; // labels (v36) and chat locks (v37)
-        if self.store.meta(KEY).ok().flatten().is_some() {
-            return;
-        }
-        let Some(client) = self.client.clone() else { return };
-        let _ = self.store.batch(|b| b.set_meta(KEY, "1"));
-        self.runtime.spawn(async move {
-            match client.resync_app_state_collection(whatsapp_rust::WAPatchName::Regular).await {
-                Ok(_) => log::info!("labels replayed"),
-                Err(e) => log::warn!("label replay failed: {e}"),
-            }
-        });
+        // labels (v36) and chat locks (v37)
+        self.replay_collection("regular_replayed_v37", whatsapp_rust::WAPatchName::Regular, "labels");
     }
 
     /// Favorites and the unarchive setting live in regular_high, synced
     /// before we read them: fetch that collection again once.
     fn replay_favorites(&mut self) {
-        const KEY: &str = "regular_high_replayed_v38";
-        if self.store.meta(KEY).ok().flatten().is_some() {
-            return;
-        }
-        let Some(client) = self.client.clone() else { return };
-        let _ = self.store.batch(|b| b.set_meta(KEY, "1"));
-        self.runtime.spawn(async move {
-            use whatsapp_rust::features::AppStateResyncMode;
-            match client.resync_app_state([whatsapp_rust::WAPatchName::RegularHigh], AppStateResyncMode::Snapshot).await {
-                Ok(_) => log::info!("favorites replayed"),
-                // The phone rebuilds a snapshot the server holds broken.
-                Err(e) if format!("{e:?}").contains("MAC mismatch") => log::info!("favorites: the phone is asked for its copy"),
-                Err(e) => log::warn!("favorites replay failed: {e:?}"),
-            }
-        });
+        self.replay_collection("regular_high_replayed_v38", whatsapp_rust::WAPatchName::RegularHigh, "favorites");
     }
 
     fn replay_sticker_sync(&mut self) {
-        const KEY: &str = FAVORITE_STICKERS_REPLAYED;
-        if self.store.meta(KEY).ok().flatten().is_some() {
+        self.replay_collection(FAVORITE_STICKERS_REPLAYED, whatsapp_rust::WAPatchName::RegularLow, "sticker sync");
+    }
+
+    /// Replays one app-state collection from a snapshot, once. The marker
+    /// is set only when the SDK's report says the collection synced (or the
+    /// server refused it for good); anything else tries on the next
+    /// connection (SY S1).
+    fn replay_collection(&mut self, key: &'static str, name: whatsapp_rust::WAPatchName, what: &'static str) {
+        if self.store.meta(key).ok().flatten().is_some() || self.replays_attempted.contains(key) {
             return;
         }
         let Some(client) = self.client.clone() else { return };
-        // Set first so one connection runs it once; a failure clears it.
-        let _ = self.store.batch(|b| b.set_meta(KEY, "1"));
+        self.replays_attempted.insert(key);
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
             use whatsapp_rust::features::AppStateResyncMode;
-            match client
-                .resync_app_state([whatsapp_rust::WAPatchName::RegularLow], AppStateResyncMode::Snapshot)
+            let result = client
+                .resync_app_state([name], AppStateResyncMode::Snapshot)
                 .await
-            {
-                Ok(_) => log::info!("sticker sync replayed"),
-                // A snapshot that fails its MAC on the server is rebuilt from
-                // the phone by the library (peer snapshot recovery): done.
-                Err(e) if format!("{e:?}").contains("MAC mismatch") => {
-                    log::info!("sticker sync: the server's copy was bad; the phone is asked for it");
+                .map_err(|e| format!("{e:?}"));
+            let verdict = replay_verdict(name, &result);
+            match (&result, verdict) {
+                (Err(e), ReplayVerdict::Done) if e.contains("MAC mismatch") => {
+                    log::info!("{what} replay: the server's copy was bad; the phone is asked for it");
                 }
-                Err(e) => {
-                    log::warn!("sticker sync replay failed: {e:?}");
-                    let _ = tx.send(Input::StickerReplayFailed);
-                }
+                (_, ReplayVerdict::Done) => log::info!("{what} replayed"),
+                (_, ReplayVerdict::Retry) => log::warn!("{what} replay did not finish; trying on the next connection"),
+                (_, ReplayVerdict::Fatal) => log::warn!("{what} replay refused by the server; giving up"),
             }
+            let _ = tx.send(Input::ReplayFinished { key, verdict });
         });
+    }
+
+    fn replay_finished(&mut self, key: &'static str, verdict: ReplayVerdict) {
+        if verdict == ReplayVerdict::Retry {
+            return;
+        }
+        if let Err(e) = self.store.batch(|b| b.set_meta(key, "1")) {
+            log::warn!("saving a replay marker failed: {e:#}");
+        }
     }
 
     /// Favorites and recent stickers download in the background, so the
@@ -5038,7 +5184,9 @@ impl Worker {
         }
         self.business_refresh_at = Some(Instant::now());
         let more = chats.len() >= 300;
+        let asked = chats.len();
         self.business_refresh_running = true;
+        let epoch = self.connection_epoch;
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
             let jids: Vec<Jid> = chats.iter().filter_map(|c| c.parse().ok()).collect();
@@ -5112,8 +5260,36 @@ impl Worker {
                 }
             }
             let has_more = more && !checked.is_empty();
-            let _ = tx.send(Input::BusinessRefreshDone { names, checked, retry, more: has_more });
+            let _ = tx.send(Input::BusinessRefreshDone { epoch, asked, names, checked, retry, more: has_more });
         });
+    }
+
+    /// A business pass ended. One from a dead connection is dropped: its
+    /// flag was cleared when the link went, and a newer pass may be running.
+    fn business_refresh_done(
+        &mut self,
+        epoch: u64,
+        asked: usize,
+        names: Vec<(String, Option<String>, Option<bool>)>,
+        checked: Vec<String>,
+        retry: Vec<String>,
+        more: bool,
+    ) {
+        if epoch != self.connection_epoch {
+            return;
+        }
+        self.business_refresh_running = false;
+        let counters = &mut self.sync_counters;
+        counters.business_asked += asked;
+        counters.business_checked += checked.len();
+        counters.business_retry += retry.len();
+        counters.business_unanswered += asked.saturating_sub(checked.len() + retry.len());
+        self.save_business_names(names, checked);
+        self.retry_business_checks(retry);
+        if more || std::mem::take(&mut self.business_refresh_pending) {
+            self.business_refresh_at = None;
+            self.fetch_business_names();
+        }
     }
 
     fn retry_business_checks(&mut self, retry: Vec<String>) {
@@ -5825,11 +6001,41 @@ impl Worker {
         }
     }
 
+    /// A participating-communities answer. Stale ones (an older connection)
+    /// are dropped; a failed list keeps what is stored.
+    fn communities_listed(
+        &mut self,
+        epoch: u64,
+        list: Option<Vec<(String, String, Vec<(String, String, i64, Option<i64>)>)>>,
+    ) {
+        if epoch != self.connection_epoch {
+            return;
+        }
+        let Some(list) = list else {
+            self.sync_counters.communities_failed += 1;
+            return;
+        };
+        self.sync_counters.communities_ok += 1;
+        let keep: Vec<String> = list.iter().map(|(jid, _, _)| jid.clone()).collect();
+        let result = self.store.batch(|b| {
+            b.retain_communities(&keep)?;
+            for (jid, name, groups) in &list {
+                b.set_community(jid, name, groups)?;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => self.emit(Event::ChatsChanged),
+            Err(e) => log::warn!("saving communities failed: {e:#}"),
+        }
+    }
+
     /// GRP-01: the communities we are in and each one's visible groups.
     /// A community whose group list fails keeps its last known links.
     fn refresh_communities(&mut self) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
         let tx = self.tx.clone();
+        let epoch = self.connection_epoch;
         let known: HashMap<String, (String, Vec<(String, String, i64, Option<i64>)>)> = self.store.communities()
             .unwrap_or_default()
             .into_iter()
@@ -5844,6 +6050,7 @@ impl Worker {
                 Ok(parents) => parents,
                 Err(e) => {
                     log::warn!("listing communities failed: {e:?}");
+                    let _ = tx.send(Input::CommunitiesListed { epoch, list: None });
                     return;
                 }
             };
@@ -5869,7 +6076,7 @@ impl Worker {
                 }
             }
             log::info!("communities: {}", result.len());
-            let _ = tx.send(Input::CommunitiesListed(result));
+            let _ = tx.send(Input::CommunitiesListed { epoch, list: Some(result) });
         });
     }
 
@@ -6100,8 +6307,15 @@ impl Worker {
         self.group_refresh.disconnect();
         self.privacy_refresh.disconnect();
         self.blocklist_refresh.disconnect();
-        log::info!("scoped sync cycle: requests={}, state writes={}, UI updates={}, peak group payload bytes~{}",
-            self.refresh_requests, self.refresh_writes, self.refresh_updates, self.refresh_peak_group_bytes);
+        // Lookups started on the dead link answer with its epoch and are
+        // dropped, so nothing would ever clear these (SY S1).
+        self.business_refresh_running = false;
+        self.pictures_in_flight = 0;
+        self.replays_attempted.clear();
+        let unresolved = self.store.unresolved_lid_chats().unwrap_or(-1);
+        log::info!("scoped sync cycle: requests={}, state writes={}, UI updates={}, peak group payload bytes~{}, {}",
+            self.refresh_requests, self.refresh_writes, self.refresh_updates, self.refresh_peak_group_bytes,
+            std::mem::take(&mut self.sync_counters).line(unresolved));
         self.refresh_requests = 0;
         self.refresh_writes = 0;
         self.refresh_updates = 0;
@@ -9552,6 +9766,42 @@ impl Worker {
         Ok(())
     }
 
+    /// A picture lookup ended. One started on a dead connection is dropped
+    /// (its slot was freed when the link went) and asked again.
+    fn picture_fetched(
+        &mut self,
+        epoch: u64,
+        jid: String,
+        pic_id: String,
+        cache_name: String,
+        profile_revision: u64,
+        outcome: PictureOutcome,
+    ) {
+        if epoch != self.connection_epoch {
+            self.sync_counters.pictures_stale += 1;
+            if self.picture_pending.contains(&jid) && !self.picture_queue.contains(&jid) {
+                self.picture_queue.push_back(jid);
+            }
+            self.pump_pictures();
+            return;
+        }
+        *self.sync_counters.pictures.entry(outcome).or_default() += 1;
+        self.pictures_in_flight = self.pictures_in_flight.saturating_sub(1);
+        self.picture_pending.remove(&jid);
+        if jid == self.me() && profile_revision != self.profile_photo_revision {
+            self.pump_pictures();
+            return;
+        }
+        let changed = !cache_name.is_empty();
+        if let Err(e) = self.store.batch(|b| b.set_picture(&jid, &pic_id, &cache_name, now_secs())) {
+            log::warn!("saving picture failed: {e:#}");
+        }
+        if changed {
+            self.emit(Event::PictureChanged { jid });
+        }
+        self.pump_pictures();
+    }
+
     /// Starts queued picture lookups, a few at a time.
     fn pump_pictures(&mut self) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
@@ -9586,8 +9836,10 @@ impl Worker {
             let tx = self.tx.clone();
             let client = client.clone();
             let profile_revision = self.profile_photo_revision;
+            let epoch = self.connection_epoch;
             self.runtime.spawn(async move {
                 use whatsapp_rust::{ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
+                let mut outcome = PictureOutcome::Found;
                 use whatsapp_rust::ProfilePictureLookup as L;
                 let (pic_id, cache_name) = if let Some(url) = newsletter_url {
                     if known_id.as_deref() == Some(url.as_str()) && !known_name.is_empty() {
@@ -9658,15 +9910,25 @@ impl Worker {
                                 None => (String::new(), known_name.clone()),
                             }
                         }
-                        Ok(L::Unchanged) => (known_id.clone().unwrap_or_default(), known_name.clone()),
-                        Ok(_) => (String::new(), String::new()), // none, or hidden by privacy
+                        Ok(L::Unchanged) => {
+                            outcome = PictureOutcome::Unchanged;
+                            (known_id.clone().unwrap_or_default(), known_name.clone())
+                        }
+                        Ok(_) => {
+                            outcome = PictureOutcome::None;
+                            (String::new(), String::new()) // none, or hidden by privacy
+                        }
                         Err(e) => {
                             log::debug!("picture lookup failed: {e:?}");
+                            outcome = PictureOutcome::Failed;
                             (known_id.clone().unwrap_or_default(), known_name.clone())
                         }
                     }
                 };
-                let _ = tx.send(Input::PictureFetched { jid: jid_text, pic_id, cache_name, profile_revision });
+                if cache_name.is_empty() && outcome == PictureOutcome::Found {
+                    outcome = PictureOutcome::Failed;
+                }
+                let _ = tx.send(Input::PictureFetched { epoch, jid: jid_text, pic_id, cache_name, profile_revision, outcome });
             });
         }
     }

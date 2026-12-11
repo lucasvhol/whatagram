@@ -1759,6 +1759,12 @@ impl Store {
             .optional()?)
     }
 
+    /// Chats still keyed by a LID (no phone number known to merge them into),
+    /// for the sync counters.
+    pub fn unresolved_lid_chats(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM chats WHERE id LIKE '%@lid'", [], |r| r.get(0))?)
+    }
+
     /// LID user → PN user mappings, loaded once at startup.
     pub fn lid_map(&self) -> Result<HashMap<String, String>> {
         let mut stmt = self.conn.prepare("SELECT lid, pn FROM lids")?;
