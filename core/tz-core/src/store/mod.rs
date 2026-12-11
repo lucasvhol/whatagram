@@ -2594,7 +2594,7 @@ impl Batch<'_> {
     }
 
     /// ZF10: the community's description and member count from its metadata.
-    pub(crate) fn set_community_details(&self, jid: &str, description: Option<&str>, members: Option<i64>) -> Result<()> {
+    pub fn set_community_details(&self, jid: &str, description: Option<&str>, members: Option<i64>) -> Result<()> {
         self.tx.prepare_cached(
             "UPDATE communities SET description = coalesce(?2, description), members = coalesce(?3, members) WHERE jid = ?1",
         )?.execute(params![jid, description, members])?;

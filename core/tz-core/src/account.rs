@@ -7065,6 +7065,7 @@ impl Worker {
         if epoch != self.connection_epoch || run != self.communities_run {
             return;
         }
+        self.emit(Event::SyncStatus { kind: "communities".into(), active: false, ok: list.is_some(), text: String::new() });
         let now = Instant::now();
         // A change during the pass (join, link) asks again right after it.
         let again = self.communities_refresh.obsolete();
@@ -7230,6 +7231,8 @@ impl Worker {
     fn refresh_communities(&mut self) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
         let Some(run) = self.begin_communities(Instant::now()) else { return };
+        // ZF11: the overview's Refresh shows progress until the pass ends.
+        self.emit(Event::SyncStatus { kind: "communities".into(), active: true, ok: true, text: String::new() });
         let tx = self.tx.clone();
         let epoch = self.connection_epoch;
         self.runtime.spawn(async move {
@@ -10050,11 +10053,21 @@ impl Worker {
                 };
                 let tx = self.tx.clone();
                 self.runtime.spawn(async move {
+                    // ZF11: the overview shows the outcome on the group's row.
+                    let group = child.to_non_ad_string();
                     match client.community().join_subgroup(&parent, &child).await {
                         Ok(_) => {
                             let _ = tx.send(Input::CommunitiesRefresh);
+                            let _ = tx.send(Input::Emit(Event::SyncStatus {
+                                kind: "community_join".into(), active: false, ok: true, text: group,
+                            }));
                         }
-                        Err(e) => log::warn!("joining a community group failed: {e:?}"),
+                        Err(e) => {
+                            log::warn!("joining a community group failed: {e:?}");
+                            let _ = tx.send(Input::Emit(Event::SyncStatus {
+                                kind: "community_join".into(), active: false, ok: false, text: format!("{group}\t{e}"),
+                            }));
+                        }
                     }
                 });
             }

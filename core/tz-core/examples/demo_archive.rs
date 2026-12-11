@@ -84,6 +84,8 @@ fn main() -> anyhow::Result<()> {
             ("120363000000000001@g.us".into(), "Analytical Engine Club".into(), 0, Some(5)),
             ("120363000000000097@g.us".into(), "Difference Engine Builders".into(), 0, Some(12)),
         ])?;
+        b.set_community_details("120363000000000099@g.us",
+            Some("Builders of calculating engines. Plans and notes: https://example.org/engines"), Some(57))?;
         // CH-02: a channel we own (its role, followers and description).
         b.ensure_chat("120363000000000088@newsletter", chat_kind::NEWSLETTER)?;
         b.set_chat_name("120363000000000088@newsletter", "Engine Notes")?;
