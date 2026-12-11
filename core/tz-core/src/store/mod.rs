@@ -125,16 +125,32 @@ pub struct OutboxRow {
     pub raw: Option<Vec<u8>>,
 }
 
+/// SY S2: the one display-name precedence, as a SQL expression. `$c` is a
+/// `contacts` alias joined on `$jid`. Saved full name, saved first name,
+/// business name, then push name (as `~Name` for a LID nobody resolved yet).
+/// Empty strings never count. NULL means the UI's fallback title: the
+/// phone number for a PN, "Unknown contact" for a LID.
+macro_rules! display_name {
+    ($c:literal, $jid:literal) => {
+        concat!(
+            "coalesce(nullif(", $c, ".full_name, ''), nullif(", $c, ".first_name, ''), ",
+            "(SELECT nullif(name, '') FROM business_names WHERE jid = ", $jid, "), ",
+            "CASE WHEN ", $jid, " LIKE '%@lid' THEN '~' || nullif(", $c, ".push_name, '') ",
+            "ELSE nullif(", $c, ".push_name, '') END)"
+        )
+    };
+}
+
 /// The chat list's columns (see `chat_list_row`).
-const CHAT_LIST_SELECT: &str = "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
-                    coalesce(ch.name, ct.full_name, ct.first_name, nullif(bn.name, ''), ct.push_name),
+const CHAT_LIST_SELECT: &str = concat!("SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
+                    coalesce(nullif(ch.name, ''), ", display_name!("ct", "ch.id"), "),
                     -- A kept deletion shown covered stays covered here too.
                     CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
                          THEN NULL ELSE m.text END,
                     CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
                          THEN 10 ELSE m.kind END,
                     m.from_me, m.status,
-                    coalesce(mc.full_name, mc.first_name, mc.push_name),
+                    ", display_name!("mc", "m.sender"), ",
                     d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL, coalesce(bn.verified, 0), ch.local_muted_until
              FROM chats ch
              LEFT JOIN local_pins lp ON lp.chat = ch.id
@@ -144,7 +160,7 @@ const CHAT_LIST_SELECT: &str = "SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.u
              LEFT JOIN messages m ON m.seq = (
                 SELECT seq FROM messages WHERE chat = ch.id AND (expires_at IS NULL OR expires_at > unixepoch())
                 ORDER BY ts DESC, seq DESC LIMIT 1)
-             LEFT JOIN contacts mc ON mc.jid = m.sender";
+             LEFT JOIN contacts mc ON mc.jid = m.sender");
 
 /// Chats the list shows: not communities' hidden parents, not status, not
 /// locked on the phone.
@@ -1838,7 +1854,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT coalesce(full_name, first_name, push_name) FROM contacts WHERE jid = ?1",
+                concat!("SELECT ", display_name!("c", "c.jid"), " FROM contacts c WHERE c.jid = ?1"),
                 [jid],
                 |r| r.get(0),
             )
@@ -3836,14 +3852,14 @@ pub struct Reader {
     conn: Connection,
 }
 
-const MESSAGE_COLUMNS: &str = "m.seq, m.chat, m.id, m.sender, coalesce(c.full_name, c.first_name, c.push_name), \
+const MESSAGE_COLUMNS: &str = concat!("m.seq, m.chat, m.id, m.sender, ", display_name!("c", "m.sender"), ", \
      m.from_me, m.ts, m.kind, m.text, m.status, m.edited, m.forwarded, m.reply_id, \
-     coalesce(q.sender, m.reply_sender), coalesce(rc.full_name, rc.first_name, rc.push_name), \
+     coalesce(q.sender, m.reply_sender), ", display_name!("rc", "coalesce(q.sender, m.reply_sender)"), ", \
      coalesce(q.from_me, coalesce(m.reply_sender, '') IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), \
      coalesce(q.kind, m.reply_kind), CASE WHEN q.expires_at <= unixepoch() OR q.kind = 12 THEN NULL \
                                         WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
      CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2, \
-     CASE WHEN m.revoked = 2 THEN coalesce(rv.full_name, rv.first_name, rv.push_name, m.revoked_by) END, m.expires_at,      EXISTS(SELECT 1 FROM media_unavailable mu WHERE mu.chat = m.chat AND mu.id = m.id)";
+     CASE WHEN m.revoked = 2 THEN coalesce(", display_name!("rv", "m.revoked_by"), ", m.revoked_by) END, m.expires_at,      EXISTS(SELECT 1 FROM media_unavailable mu WHERE mu.chat = m.chat AND mu.id = m.id)");
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -4387,15 +4403,15 @@ impl Reader {
         let b = *buckets.get(1).unwrap_or(&a);
         let c = *buckets.get(2).unwrap_or(&a);
         let mut stmt = self.conn.prepare_cached(
-            "SELECT m.id, m.ts, m.seq, m.kind, m.from_me, m.sender,
-                    coalesce(c.full_name, c.first_name, c.push_name), m.text, m.raw,
+            concat!("SELECT m.id, m.ts, m.seq, m.kind, m.from_me, m.sender,
+                    ", display_name!("c", "m.sender"), ", m.text, m.raw,
                     (m.kind != ?6 AND m.expires_at IS NULL AND m.revoked = 0),
                     EXISTS(SELECT 1 FROM media_unavailable u WHERE u.chat = m.chat AND u.id = m.id)
              FROM messages m LEFT JOIN contacts c ON c.jid = m.sender
              WHERE m.chat = ?1 AND m.id = ?2
                AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
                AND EXISTS (SELECT 1 FROM shared_media_index s
-                           WHERE s.chat = m.chat AND s.msg_id = m.id AND s.category IN (?3, ?4, ?5))",
+                           WHERE s.chat = m.chat AND s.msg_id = m.id AND s.category IN (?3, ?4, ?5))"),
         )?;
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
@@ -4831,11 +4847,10 @@ impl Reader {
             .conn
             .query_row(
                 // A contact without a chat (yet) still has a name.
-                "SELECT coalesce(
-                     (SELECT name FROM chats WHERE id = ?1),
-                     (SELECT coalesce(nullif(full_name, ''), first_name) FROM contacts WHERE jid = ?1),
-                     (SELECT name FROM business_names WHERE jid = ?1 AND name != ''),
-                     (SELECT push_name FROM contacts WHERE jid = ?1))",
+                concat!("SELECT coalesce(nullif(ch.name, ''), ", display_name!("c", "k.jid"), ")
+                 FROM (SELECT ?1 AS jid) k
+                 LEFT JOIN chats ch ON ch.id = k.jid
+                 LEFT JOIN contacts c ON c.jid = k.jid"),
                 [chat],
                 |r| r.get(0),
             )
@@ -4850,7 +4865,7 @@ impl Reader {
     /// we know a name for.
     pub fn contacts(&self) -> Result<Vec<(String, String)>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT jid, coalesce(nullif(full_name, ''), first_name) AS saved_name FROM contacts
+            "SELECT jid, coalesce(nullif(full_name, ''), nullif(first_name, '')) AS saved_name FROM contacts
              WHERE jid LIKE '%@s.whatsapp.net' AND saved_name IS NOT NULL
              ORDER BY saved_name COLLATE NOCASE",
         )?;
@@ -4860,7 +4875,7 @@ impl Reader {
             return Ok(saved);
         }
         let mut stmt = self.conn.prepare_cached(
-            "SELECT jid, coalesce(nullif(full_name, ''), first_name, push_name) AS name FROM contacts
+            "SELECT jid, coalesce(nullif(full_name, ''), nullif(first_name, ''), push_name) AS name FROM contacts
              WHERE jid LIKE '%@s.whatsapp.net' AND name IS NOT NULL AND name != ''
              ORDER BY name COLLATE NOCASE",
         )?;
@@ -4872,7 +4887,7 @@ impl Reader {
         Ok(self
             .conn
             .query_row(
-                "SELECT coalesce(full_name, first_name, push_name) FROM contacts WHERE jid = ?1",
+                concat!("SELECT ", display_name!("c", "c.jid"), " FROM contacts c WHERE c.jid = ?1"),
                 [jid],
                 |r| r.get(0),
             )
@@ -5064,8 +5079,8 @@ impl Reader {
     fn search(&self, query: &str, chat: &str, limit: i64) -> Result<Vec<SearchHit>> {
         let Some(fts) = fts_query(query) else { return Ok(Vec::new()) };
         let mut stmt = self.conn.prepare_cached(
-            "SELECT m.chat, coalesce(ch.name, cc.full_name, cc.first_name, cc.push_name), m.id, m.seq, m.ts,
-                    m.from_me, m.sender, coalesce(c.full_name, c.first_name, c.push_name), m.text
+            concat!("SELECT m.chat, coalesce(nullif(ch.name, ''), ", display_name!("cc", "m.chat"), "), m.id, m.seq, m.ts,
+                    m.from_me, m.sender, ", display_name!("c", "m.sender"), ", m.text
              FROM messages_fts f
              JOIN messages m ON m.seq = f.rowid
              LEFT JOIN contacts c ON c.jid = m.sender
@@ -5077,7 +5092,7 @@ impl Reader {
                AND (?3 != '' OR NOT EXISTS (SELECT 1 FROM chats lc WHERE lc.id = m.chat AND lc.locked = 1))
                     AND m.chat != 'status@broadcast' AND m.kind != 12
                     AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
-             ORDER BY m.ts DESC, m.seq DESC LIMIT ?2",
+             ORDER BY m.ts DESC, m.seq DESC LIMIT ?2"),
         )?;
         let rows = stmt
             .query_map(params![fts, limit, chat], |r| {
@@ -5110,15 +5125,15 @@ impl Reader {
     /// Starred messages across chats, newest first (shaped like search hits).
     pub fn starred_messages(&self, limit: i64) -> Result<Vec<SearchHit>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT m.chat, coalesce(ch.name, cc.full_name, cc.first_name, cc.push_name), m.id, m.seq, m.ts,
-                    m.from_me, m.sender, coalesce(c.full_name, c.first_name, c.push_name), coalesce(m.text, '')
+            concat!("SELECT m.chat, coalesce(nullif(ch.name, ''), ", display_name!("cc", "m.chat"), "), m.id, m.seq, m.ts,
+                    m.from_me, m.sender, ", display_name!("c", "m.sender"), ", coalesce(m.text, '')
              FROM messages m
              LEFT JOIN contacts c ON c.jid = m.sender
              LEFT JOIN chats ch ON ch.id = m.chat
              LEFT JOIN contacts cc ON cc.jid = m.chat
              WHERE m.starred = 1 AND m.revoked = 0 AND m.kind != 12 AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
                AND coalesce(ch.locked, 0) = 0
-             ORDER BY m.ts DESC, m.seq DESC LIMIT ?1",
+             ORDER BY m.ts DESC, m.seq DESC LIMIT ?1"),
         )?;
         let rows = stmt
             .query_map(params![limit], |r| {
@@ -5731,6 +5746,50 @@ mod tests {
         assert_eq!(row(&path, 13, "c", "p").status, status::READ);
         let outbox: Vec<String> = store.outbox().unwrap().into_iter().map(|o| o.id).collect();
         assert_eq!(outbox, ["q"]);
+    }
+
+    #[test]
+    fn display_name_precedence_is_one_rule_everywhere() {
+        let (_d, path, mut store) = open_tmp(14);
+        let saved = "100@s.whatsapp.net";
+        let empty_full = "200@s.whatsapp.net";
+        let business = "300@s.whatsapp.net";
+        let lid = "400@lid";
+        let bare_lid = "500@lid";
+        store
+            .batch(|b| {
+                for (jid, text) in [(saved, "a"), (empty_full, "b"), (business, "c"), (lid, "d"), (bare_lid, "e")] {
+                    b.ensure_chat(jid, chat_kind::USER)?;
+                    b.upsert_message(&NewMessage { sender: jid, ..msg(jid, text, 1, "hi") })?;
+                }
+                // A push name never outranks a saved name.
+                b.set_push_name(saved, "Pushy")?;
+                b.contact_names(saved, Some("Saved Full"), Some("Saved"), 1)?;
+                // An empty full name falls through to the first name.
+                b.contact_names(empty_full, Some(""), Some("First"), 1)?;
+                b.set_push_name(empty_full, "Pushy")?;
+                // A business name beats the push name.
+                b.set_push_name(business, "Pushy")?;
+                b.set_business_name(business, Some("Shop"), None)?;
+                b.set_push_name(lid, "Lid Push")?;
+                Ok(())
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(14)).unwrap();
+        let titles: HashMap<String, Option<String>> = reader.chat_list(false, 0, 10).unwrap().into_iter()
+            .map(|r| (r.chat.id, r.title)).collect();
+        assert_eq!(titles[saved].as_deref(), Some("Saved Full"));
+        assert_eq!(titles[empty_full].as_deref(), Some("First"));
+        assert_eq!(titles[business].as_deref(), Some("Shop"));
+        assert_eq!(titles[lid].as_deref(), Some("~Lid Push"));
+        assert_eq!(titles[bare_lid], None, "the UI shows Unknown contact");
+        // Senders follow the same rule.
+        assert_eq!(row(&path, 14, empty_full, "b").sender_name.as_deref(), Some("First"));
+        assert_eq!(row(&path, 14, business, "c").sender_name.as_deref(), Some("Shop"));
+        assert_eq!(row(&path, 14, lid, "d").sender_name.as_deref(), Some("~Lid Push"));
+        assert_eq!(store.contact_name(saved).unwrap().as_deref(), Some("Saved Full"));
+        assert_eq!(reader.chat_title(empty_full).unwrap().as_deref(), Some("First"));
+        assert_eq!(reader.chat_title(lid).unwrap().as_deref(), Some("~Lid Push"));
     }
 
     #[test]
