@@ -34,10 +34,16 @@ ZapFast (https://github.com/crmne/zapfast, MIT) and zapfastX
 re-implements several of their features (scheduled messages, ghost mode,
 screen privacy, kept deletions, edit history, media cleanup, and others) in
 its own code. Code adapted from ZapFast v0.22.0 carries ZapFast's MIT notice
-(Copyright (c) 2026 Carmine Paolino) and an origin comment. So far that is the
-synthetic history generator in the benchmarks (`core/tz-core/src/bench.rs`, from
-ZapFast's `src/backend/worker/write_batching.rs`), which is test-only and not part
-of the shipped program. The older-history coordinator
+(Copyright (c) 2026 Carmine Paolino) and an origin comment. So far that is:
+
+- the Happy Eyeballs WebSocket transport (`core/tz-core/src/transport.rs`, from
+  ZapFast's `src/transport.rs`, including its connection-race spin fix), which
+  ships in the program and dials the protocol connection; and
+- the synthetic history generator in the benchmarks (`core/tz-core/src/bench.rs`,
+  from ZapFast's `src/backend/worker/write_batching.rs`), which is test-only and
+  not part of the shipped program.
+
+The older-history coordinator
 (`core/tz-core/src/history.rs`) follows the design of ZapFast's
 `src/backend/worker/prefetch.rs`.
 
