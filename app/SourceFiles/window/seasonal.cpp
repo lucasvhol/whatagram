@@ -308,6 +308,11 @@ SeasonalPrefs CurrentSeasonalPrefs() {
 	return ReadSeasonalPrefs(settings);
 }
 
+bool FestiveEnabled() {
+	const auto prefs = CurrentSeasonalPrefs();
+	return (prefs.mode != SeasonalMode::Disabled) && prefs.seasonalThemes;
+}
+
 void SetSeasonalPrefs(const SeasonalPrefs &prefs) {
 	{
 		auto settings = AppSettings();

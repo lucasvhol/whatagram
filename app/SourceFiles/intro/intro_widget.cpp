@@ -549,7 +549,7 @@ void Widget::buildPreferencesScroll() {
 	_seasonal = Ui::CreateChild<Ui::Checkbox>(
 		_prefsInner,
 		u"Festive themes and effects around holidays"_q,
-		Window::CurrentSeasonalPrefs().mode != Window::SeasonalMode::Disabled,
+		Window::FestiveEnabled(),
 		st::defaultCheckbox);
 
 	// Step 2: Chat your way (Layout + Enter).
@@ -609,6 +609,9 @@ void Widget::buildPreferencesScroll() {
 		prefs.mode = on ? Window::SeasonalMode::Automatic : Window::SeasonalMode::Disabled;
 		prefs.seasonalThemes = on;
 		Window::SetSeasonalPrefs(prefs);
+	}, lifetime());
+	Window::SeasonalChanges() | rpl::on_next([=] {
+		refreshPreferencesUi();
 	}, lifetime());
 	_categoryBar->checkedChanges() | rpl::on_next([=](bool on) {
 		SetIniBool(u"dialogs/category_bar"_q, on);
@@ -740,7 +743,7 @@ void Widget::refreshPreferencesUi() {
 	if (_layoutCards) _layoutCards->update();
 	if (_seasonal) {
 		_seasonal->setChecked(
-			Window::CurrentSeasonalPrefs().mode != Window::SeasonalMode::Disabled,
+			Window::FestiveEnabled(),
 			Ui::Checkbox::NotifyAboutChange::DontNotify);
 	}
 	for (const auto &[key, box] : _menuItems) {

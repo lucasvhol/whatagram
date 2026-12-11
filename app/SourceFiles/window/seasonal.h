@@ -141,6 +141,7 @@ void WriteLastCelebration(QSettings &settings, Season season, qint64 secs);
 
 // The app's current state (its settings and today's local date).
 [[nodiscard]] SeasonalPrefs CurrentSeasonalPrefs();
+[[nodiscard]] bool FestiveEnabled();
 void SetSeasonalPrefs(const SeasonalPrefs &prefs);
 [[nodiscard]] Season CurrentSeason();
 // Whether the menu should play its celebration now (and remember it).
