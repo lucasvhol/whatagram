@@ -7,8 +7,8 @@ param(
     # and wizard-shots.sh pass them.
     [string[]]$Stages = @("3", "4", "5", "6"),
     [string[]]$Scales = @("100", "150", "200"),
-    [string[]]$Themes = @("forest-day", "forest-dusk", "forest-night", "ocean-day", "ocean-night", "christmas"),
-    [string[]]$Sizes = @("1280x800", "maximized"),
+    [string[]]$Themes = @("forest-day", "forest-dusk", "forest-night", "ocean-day", "ocean-dusk", "ocean-night", "christmas", "new-year", "valentine", "halloween"),
+    [string[]]$Sizes = @("900x640", "1280x800", "maximized"),
     # "offscreen" renders without showing windows (Qt's qoffscreen plugin,
     # found through the build's CMAKE_PREFIX_PATH or -QtDir); "windows"
     # shows each window on the desktop. "maximized" is the primary
@@ -66,13 +66,18 @@ $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $maxSize = "$($wa.Width)x$($wa.Height)"
 
 # Window::Theme::Kind values from app/SourceFiles/window/theme.h
+# Festive ones are a base theme plus a custom season with its theme on.
 $themeMap = @{
-    "ocean-day"    = @{ id = 0; christmas = $false }
-    "ocean-night"  = @{ id = 1; christmas = $false }
-    "forest-night" = @{ id = 2; christmas = $false }
-    "forest-dusk"  = @{ id = 3; christmas = $false }
-    "forest-day"   = @{ id = 4; christmas = $false }
-    "christmas"    = @{ id = 3; christmas = $true  }
+    "ocean-day"    = @{ id = 0; season = "" }
+    "ocean-night"  = @{ id = 1; season = "" }
+    "forest-night" = @{ id = 2; season = "" }
+    "forest-dusk"  = @{ id = 3; season = "" }
+    "forest-day"   = @{ id = 4; season = "" }
+    "ocean-dusk"   = @{ id = 5; season = "" }
+    "christmas"    = @{ id = 3; season = "christmas" }
+    "new-year"     = @{ id = 3; season = "new_year" }
+    "valentine"    = @{ id = 3; season = "valentine" }
+    "halloween"    = @{ id = 3; season = "halloween" }
 }
 
 $tasks = New-Object System.Collections.Generic.List[object]
@@ -129,8 +134,8 @@ $scriptBlock = {
 
     foreach ($item in $Bucket) {
         $t = $ThemeMap[$item.Theme]
-        $seasonalBlock = if ($t.christmas) {
-            "[seasonal]`r`nmode=1`r`ncustom=christmas`r`nchristmas_theme=true"
+        $seasonalBlock = if ($t.season) {
+            "[seasonal]`r`nmode=1`r`ncustom=$($t.season)`r`nchristmas_theme=true"
         } else {
             "[seasonal]`r`nmode=2`r`nchristmas_theme=false"
         }
