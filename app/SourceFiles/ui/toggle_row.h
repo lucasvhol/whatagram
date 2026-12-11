@@ -43,6 +43,9 @@ public:
 	void setDescription(const QString &description);
 	// An icon before the title, painted in a toggleRowIconSize square.
 	void setIcon(Fn<void(QPainter&, QRect)> paint);
+	// The icon and text fade while switched off (a list of things shown
+	// or hidden, such as the side menu's entries).
+	void setDimmedWhenOff(bool dimmed);
 
 	[[nodiscard]] rpl::producer<bool> checkedChanges() const;
 
@@ -66,6 +69,7 @@ private:
 	QString _description;
 	Fn<void(QPainter&, QRect)> _icon;
 	bool _checked = false;
+	bool _dimmedWhenOff = false;
 	bool _pressed = false;
 	Ui::Animations::Simple _toggleAnim;
 	Ui::Whatagram::HoverAnimator<int> _hover;
