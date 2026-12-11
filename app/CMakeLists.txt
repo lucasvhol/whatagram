@@ -74,6 +74,8 @@ PRIVATE
     history/composer_preview.h
     history/history_widget.cpp
     history/history_widget.h
+    history/receipt_menu_state.cpp
+    history/receipt_menu_state.h
     intro/intro_widget.cpp
     intro/intro_widget.h
     window/auto_download.cpp
@@ -589,3 +591,30 @@ endif()
 add_test(NAME SettingsTests COMMAND WhatagramSettingsTests)
 set_tests_properties(SettingsTests PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>")
+
+add_executable(WhatagramMenuTests
+    SourceFiles/core/application.cpp
+    SourceFiles/core/application.h
+    SourceFiles/history/receipt_menu_state.cpp
+    SourceFiles/history/receipt_menu_state.h
+    Tests/menu_tests.cpp
+)
+init_target(WhatagramMenuTests)
+set_target_properties(WhatagramMenuTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramMenuTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramMenuTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramMenuTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Multimedia
+    Qt6::Test
+    Qt6::Widgets
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramMenuTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramMenuTests> $<TARGET_FILE_DIR:WhatagramMenuTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME MenuTests COMMAND WhatagramMenuTests)
