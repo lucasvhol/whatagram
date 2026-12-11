@@ -61,6 +61,10 @@ public:
 	Widget(QWidget *parent, not_null<Bridge::Core*> core);
 
 	void showChat(const QString &chat, const QString &title, bool group, const QString &messageId = {});
+	// SY S3: the open chat was merged into `jid` (a LID resolved to its
+	// number). Carries the scroll position and the unsent text over, so
+	// reopening it under the new id changes nothing visible.
+	void adoptAlias(const QString &alias, const QString &jid);
 	[[nodiscard]] QString chat() const;
 
 	void messagesChanged(const Bridge::MessagesChanged &update);

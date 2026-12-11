@@ -4474,6 +4474,25 @@ void Widget::saveDraft() {
 		_previewController.draftSuppressedToSave(_chat));
 }
 
+void Widget::adoptAlias(const QString &alias, const QString &jid) {
+	if (_chat != alias || alias == jid) {
+		return;
+	}
+	if (const auto position = readingPosition()) {
+		_readingPositions[jid] = *position;
+	}
+	_readingPositions.erase(alias);
+	if (_editing.isEmpty()) {
+		_core->setDraft(
+			jid,
+			Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()),
+			_replyTo,
+			_previewController.draftSuppressedToSave(alias));
+		// The alias's chat is gone: leaving it must not write a draft back.
+		_field->clear();
+	}
+}
+
 void Widget::loadDraft() {
 	const auto draft = _core->draft(_chat);
 	_previewController.restoreDraftSuppressed(_chat, draft.suppressedPreview);

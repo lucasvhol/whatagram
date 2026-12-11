@@ -463,11 +463,18 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_core->identityChanged() | rpl::on_next([=](const std::pair<QString, QString> &identity) {
 		const auto &[jid, alias] = identity;
+		Ui::Whatagram::ForgetUserpic(jid);
+		if (!alias.isEmpty()) {
+			Ui::Whatagram::ForgetUserpic(alias);
+		}
 		if (!alias.isEmpty() && _history->chat() == alias) {
+			// SY S3: the open chat stays open, at the same place.
+			_history->adoptAlias(alias, jid);
 			openChat(jid);
 		} else if (_history->chat() == jid) {
 			_core->fetchPicture(jid);
 		}
+		_dialogs->update();
 	}, lifetime());
 	_core->messagesChanged() | rpl::on_next([=] {
 		if (!_deferredNotify.empty()) {
