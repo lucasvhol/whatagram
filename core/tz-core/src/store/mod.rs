@@ -263,7 +263,7 @@ pub struct SharedMediaRow {
     pub media_unavailable: bool,
 }
 
-const SCHEMA_VERSION: i64 = 40;
+const SCHEMA_VERSION: i64 = 41;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -520,6 +520,12 @@ CREATE TABLE IF NOT EXISTS read_watermarks (
     chat TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, position INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS deferred_own_reads (
+    chat TEXT NOT NULL, id TEXT NOT NULL, observed INTEGER NOT NULL,
+    PRIMARY KEY(chat, id)
+);
+-- v41: a voice note our own other device played before it was filed here.
+-- Applied when the note lands; purged after PENDING_OP_TTL_SECS.
+CREATE TABLE IF NOT EXISTS deferred_own_played (
     chat TEXT NOT NULL, id TEXT NOT NULL, observed INTEGER NOT NULL,
     PRIMARY KEY(chat, id)
 );
@@ -1570,6 +1576,7 @@ impl Store {
             conn.execute("DELETE FROM pending_ops WHERE created < ?1", [now_secs() - PENDING_OP_TTL_SECS])?;
             conn.execute("DELETE FROM sync_inbox WHERE dead = 1 AND inserted < ?1", [now_secs() - 7 * 86_400])?;
             conn.execute("DELETE FROM deferred_own_reads WHERE observed < ?1", [now_secs() - PENDING_OP_TTL_SECS])?;
+            conn.execute("DELETE FROM deferred_own_played WHERE observed < ?1", [now_secs() - PENDING_OP_TTL_SECS])?;
             Ok(())
         })();
         match migrated {
@@ -2152,6 +2159,20 @@ impl Batch<'_> {
             |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         if let Some((ts, seq)) = point { return self.advance_read(chat, ts, seq); }
         self.tx.execute("INSERT INTO deferred_own_reads VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING", params![chat, id, now])?;
+        Ok(false)
+    }
+
+    /// A played receipt from our own device. Returns true when it changed a
+    /// stored message; for a message not filed yet it is kept until it lands
+    /// (ZapFast's early events, played only).
+    pub(crate) fn own_played_receipt(&self, chat: &str, id: &str, now: i64) -> Result<bool> {
+        if self.set_played(chat, id, true)? { return Ok(true); }
+        let filed = self.tx.prepare_cached("SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2")?
+            .exists(params![chat, id])?;
+        if !filed {
+            self.tx.prepare_cached("INSERT INTO deferred_own_played VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING")?
+                .execute(params![chat, id, now])?;
+        }
         Ok(false)
     }
 
@@ -3382,8 +3403,14 @@ impl Batch<'_> {
         Ok(())
     }
 
-    /// Marks a voice note as listened to (or, for a new one, not yet).
+    /// Marks a voice note as listened to (or, for a new one, not yet). A new
+    /// note our own other device already played (see `own_played_receipt`)
+    /// is filed as played instead.
     pub fn set_played(&self, chat: &str, id: &str, played: bool) -> Result<bool> {
+        let played = played || self
+            .tx
+            .prepare_cached("DELETE FROM deferred_own_played WHERE chat = ?1 AND id = ?2")?
+            .execute(params![chat, id])? != 0;
         let n = self
             .tx
             .prepare_cached("UPDATE messages SET played = ?3 WHERE chat = ?1 AND id = ?2 AND played != ?3")?
@@ -3649,7 +3676,7 @@ impl Batch<'_> {
                     .execute(params![from, to])?;
                 self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
             }
-            for table in ["drafts", "edit_ids", "deferred_own_reads", "synced_stars"] {
+            for table in ["drafts", "edit_ids", "deferred_own_reads", "deferred_own_played", "synced_stars"] {
                 self.tx.prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
                     .execute(params![from, to])?;
                 self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
@@ -7643,6 +7670,82 @@ mod tests {
         drop(store);
         // Reopening at v40 neither reseeds nor double counts.
         assert_eq!(totals(&Store::open(&path, &key(48)).unwrap()), (2, 1002));
+    }
+
+    /// v40 → v41: the early played table appears; nothing else is touched.
+    #[test]
+    fn migrates_v40_to_v41_adding_deferred_played() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v40.db");
+        drop(Store::open(&path, &key(49)).unwrap());
+        {
+            let conn = open_keyed(&path, &key(49), OpenFlags::default()).unwrap();
+            conn.execute_batch(
+                "DROP TABLE deferred_own_played;
+                 INSERT INTO deferred_own_reads VALUES ('c', 'r', strftime('%s','now'));
+                 PRAGMA user_version = 40;",
+            ).unwrap();
+        }
+        let mut store = Store::open(&path, &key(49)).unwrap();
+        let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let reads: i64 = store.conn.query_row("SELECT count(*) FROM deferred_own_reads", [], |r| r.get(0)).unwrap();
+        assert_eq!(reads, 1);
+        store.batch(|b| b.own_played_receipt("c", "v", 1).map(|_| ())).unwrap();
+        let played: i64 = store.conn.query_row("SELECT count(*) FROM deferred_own_played", [], |r| r.get(0)).unwrap();
+        assert_eq!(played, 1);
+    }
+
+    fn voice<'a>(chat: &'a str, id: &'a str) -> NewMessage<'a> {
+        NewMessage { kind: content::kind::VOICE, sender: chat, ..msg(chat, id, 10, "") }
+    }
+
+    fn played(store: &Store, chat: &str, id: &str) -> bool {
+        store.conn.query_row("SELECT played FROM messages WHERE chat = ?1 AND id = ?2", params![chat, id], |r| r.get(0)).unwrap()
+    }
+
+    /// A played receipt from our own device that names a voice note not
+    /// filed yet is applied when the note lands (live or from history, both
+    /// file it and then mark it unplayed).
+    #[test]
+    fn played_before_filed_applies_when_the_note_lands() {
+        let (_d, _path, mut store) = open_tmp(52);
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            assert!(!b.own_played_receipt("c", "early", 5)?);
+            assert!(!b.own_played_receipt("c", "early", 6)?);
+            b.upsert_message(&voice("c", "early"))?;
+            b.set_played("c", "early", false)?;
+            b.upsert_message(&voice("c", "other"))?;
+            b.set_played("c", "other", false)?;
+            Ok(())
+        }).unwrap();
+        assert!(played(&store, "c", "early"));
+        assert!(!played(&store, "c", "other"));
+        let left: i64 = store.conn.query_row("SELECT count(*) FROM deferred_own_played", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        // A filed note is played directly, and nothing is deferred.
+        store.batch(|b| { assert!(b.own_played_receipt("c", "other", 7)?); Ok(()) }).unwrap();
+        assert!(played(&store, "c", "other"));
+        let left: i64 = store.conn.query_row("SELECT count(*) FROM deferred_own_played", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn played_before_filed_survives_a_lid_merge() {
+        let (_d, _path, mut store) = open_tmp(53);
+        let lid = "999@lid";
+        let pn = "555@s.whatsapp.net";
+        store.batch(|b| {
+            b.ensure_chat(lid, chat_kind::USER)?;
+            assert!(!b.own_played_receipt(lid, "v", 5)?);
+            b.ensure_chat(pn, chat_kind::USER)?;
+            assert!(b.merge_lid("999", "555")?);
+            b.upsert_message(&voice(pn, "v"))?;
+            b.set_played(pn, "v", false)?;
+            Ok(())
+        }).unwrap();
+        assert!(played(&store, pn, "v"));
     }
 
     #[test]
