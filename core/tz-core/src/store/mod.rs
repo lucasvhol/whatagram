@@ -1034,6 +1034,9 @@ pub struct MessageInfo {
     pub expires_at: Option<i64>,
 }
 
+/// (chat, id, raw protobuf) of media marked unavailable (ZF6 recheck).
+pub type UnavailableMedia = (String, String, Option<Vec<u8>>);
+
 /// A message found by search.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
@@ -2086,6 +2089,20 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?)
+    }
+
+    /// ZF6: media marked unavailable before `cutoff` (unix seconds), with
+    /// the message's raw protobuf, for the one-time availability recheck.
+    pub fn media_unavailable_marked_before(&self, cutoff: i64) -> Result<Vec<UnavailableMedia>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT u.chat, u.id, m.raw FROM media_unavailable u
+             LEFT JOIN messages m ON m.chat = u.chat AND m.id = u.id
+             WHERE u.at < ?1",
+        )?;
+        let rows = stmt
+            .query_map([cutoff], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// What commands need about a stored message (to quote, edit, react…).

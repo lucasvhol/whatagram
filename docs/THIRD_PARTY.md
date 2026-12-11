@@ -56,6 +56,11 @@ link facts in `group_info`) follows the semantics of ZapFast's
 participating-metadata-then-overview order of its `refresh_communities`
 (`src/backend/worker.rs`), with no code copied.
 
+The media download ceiling (120 s plus the size at 128 KiB/s, in
+`core/tz-core/src/account.rs`) takes its numbers from ZapFast's
+`download_media`, with no code copied; the download pipeline itself is
+Whatagram's own.
+
 The call audio capture and playback (`core/tz-core/src/calls.rs`) is adapted
 from whatsapp-rust's MIT-licensed `voip-cli` example.
 

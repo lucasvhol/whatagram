@@ -44,8 +44,30 @@ const PICTURES_IN_FLIGHT: usize = 3;
 /// Messages older than this when they arrive (an offline backlog) update
 /// the chat but do not notify.
 const NOTIFY_MAX_AGE_SECS: i64 = 10 * 60;
-/// Largest media file downloaded into the cache (memory-held for now).
-const MAX_MEDIA_BYTES: u64 = 200 * 1024 * 1024;
+/// ZF6 caps. Sending is unchanged at 200 MB.
+const MAX_SEND_BYTES: u64 = 200 * 1024 * 1024;
+/// Downloads nobody clicked (arrival, prefetch, stickers).
+const MAX_AUTO_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
+/// The app's auto-download size limit for videos and files
+/// (`window/auto_download.h` kSizeLimit): larger ones wait for a click.
+const AUTO_DOWNLOAD_SIZE_LIMIT: u64 = 16 * 1024 * 1024;
+/// A download the user asked for (it streams to disk, never into memory).
+const MAX_MANUAL_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// A transfer with no bytes for this long gives its slot back.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
+/// Arrival downloads remembered during catch-up (oldest dropped: they
+/// download when viewed anyway).
+const MAX_DEFERRED_DOWNLOADS: usize = 500;
+/// Background (quiet) items waiting in `download_queue`.
+const MAX_BACKGROUND_QUEUED: usize = 200;
+/// Deferred arrivals refill the queue only up to here, leaving room for
+/// sticker prefetch and sticker sounds.
+const ARRIVAL_QUEUE_FILL: usize = 150;
+/// Meta key: "1" once `media_unavailable` was re-evaluated (ZF6); cleared
+/// by a relink so it runs again.
+const MEDIA_RECHECK_MARKER: &str = "media_unavailable_recheck_v1";
+/// Marks younger than this are kept by the recheck.
+const MEDIA_RECHECK_MIN_AGE_SECS: i64 = 7 * 24 * 3600;
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
 const MAX_DOWNLOAD_RETRIES: usize = 3;
 const DOWNLOAD_RETRY_BACKOFF_MS: [u64; MAX_DOWNLOAD_RETRIES] = [500, 1500, 3500];
@@ -1565,6 +1587,8 @@ struct Worker {
     active_downloads: HashMap<String, ActiveDownload>,
     /// Bounded-concurrency queue of pending media downloads.
     download_queue: std::collections::VecDeque<QueuedDownload>,
+    /// ZF6: arrival auto-downloads held until the offline backlog drained.
+    deferred_downloads: std::collections::VecDeque<(String, String)>,
     /// Shared active cache names protected from media cleanup.
     active_download_names: Arc<Mutex<HashSet<String>>>,
     /// Running media uploads by message id.
@@ -1918,50 +1942,172 @@ impl Drop for TempDownloadGuard {
     }
 }
 
-/// Streams a download to a temp file (`.dlpart`) with a fixed 64 KiB buffer
-/// and reports progress at most every 100 ms.
-struct StreamingProgressWriter {
-    file: std::io::BufWriter<std::fs::File>,
-    len: u64,
-    pos: u64,
-    tx: mpsc::Sender<Input>,
-    name: String,
-    total: i64,
-    last: Instant,
+/// ZF6: the size cap of a download: what the user clicked may be large,
+/// what downloads on its own is held to the auto-download limits.
+fn download_cap(priority: bool) -> u64 {
+    if priority { MAX_MANUAL_DOWNLOAD_BYTES } else { MAX_AUTO_DOWNLOAD_BYTES }
 }
 
-impl StreamingProgressWriter {
-    fn new(path: &std::path::Path, tx: mpsc::Sender<Input>, name: String, total: i64) -> std::io::Result<Self> {
+fn over_download_cap(size: u64, priority: bool) -> bool {
+    size > download_cap(priority)
+}
+
+/// ZF6: the cap for media downloading on arrival: videos and files follow
+/// the app's auto-download size limit, the rest the automatic cap.
+fn arrival_download_cap(kind: i64) -> u64 {
+    match kind {
+        content::kind::VIDEO | content::kind::DOCUMENT => AUTO_DOWNLOAD_SIZE_LIMIT.min(MAX_AUTO_DOWNLOAD_BYTES),
+        _ => MAX_AUTO_DOWNLOAD_BYTES,
+    }
+}
+
+/// ZF6 (ZapFast's ceiling): even a moving transfer ends after
+/// 120 s + size at 128 KiB/s.
+fn download_ceiling(total: i64) -> Duration {
+    Duration::from_secs(120 + total.max(0) as u64 / (128 * 1024))
+}
+
+/// Why a running download should stop, if it should: no bytes for
+/// `DOWNLOAD_STALL` (not while the phone re-uploads), or past the ceiling.
+fn download_verdict(elapsed: Duration, since_progress: Duration, paused: bool, total: i64) -> Option<&'static str> {
+    if elapsed >= download_ceiling(total) {
+        Some("download timed out")
+    } else if !paused && since_progress >= DOWNLOAD_STALL {
+        Some("download stalled (no data for a minute)")
+    } else {
+        None
+    }
+}
+
+/// When a transfer last moved, in ms since it started; shared between the
+/// writer and the watchdog. `paused` while waiting on the phone.
+struct TransferClock {
+    start: Instant,
+    last_ms: std::sync::atomic::AtomicU64,
+    paused: std::sync::atomic::AtomicBool,
+}
+
+impl TransferClock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            start: Instant::now(),
+            last_ms: std::sync::atomic::AtomicU64::new(0),
+            paused: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn touch(&self) {
+        let ms = self.start.elapsed().as_millis() as u64;
+        self.last_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn pause(&self, paused: bool) {
+        self.paused.store(paused, std::sync::atomic::Ordering::Relaxed);
+        self.touch();
+    }
+
+    fn verdict(&self, total: i64) -> Option<&'static str> {
+        let elapsed = self.start.elapsed();
+        let last = Duration::from_millis(self.last_ms.load(std::sync::atomic::Ordering::Relaxed));
+        download_verdict(elapsed, elapsed.saturating_sub(last), self.paused.load(std::sync::atomic::Ordering::Relaxed), total)
+    }
+}
+
+/// Runs `transfer` until it ends or the clock says it stalled or ran too long.
+async fn with_download_watchdog<T>(
+    clock: Arc<TransferClock>,
+    total: i64,
+    transfer: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let watchdog = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if let Some(reason) = clock.verdict(total) {
+                return reason;
+            }
+        }
+    };
+    tokio::select! {
+        result = transfer => result,
+        reason = watchdog => Err(anyhow!(reason)),
+    }
+}
+
+/// The plaintext staging file (`.dlpart`): used when the size is unknown
+/// or the message declared it wrongly.
+struct StagingFile(std::io::BufWriter<std::fs::File>);
+
+impl StagingFile {
+    fn create(path: &std::path::Path) -> std::io::Result<Self> {
         let file = std::fs::File::options()
             .create(true)
             .write(true)
             .read(true)
             .truncate(true)
             .open(path)?;
-        Ok(Self {
-            file: std::io::BufWriter::with_capacity(64 * 1024, file),
-            len: 0,
-            pos: 0,
-            tx,
-            name,
-            total,
-            last: Instant::now(),
-        })
-    }
-
-    fn finish(mut self) -> std::io::Result<()> {
-        use std::io::Write as _;
-        self.file.flush()?;
-        Ok(())
+        Ok(Self(std::io::BufWriter::with_capacity(64 * 1024, file)))
     }
 }
 
-impl std::io::Write for StreamingProgressWriter {
+impl std::io::Write for StagingFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.file.write(buf)?;
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl std::io::Seek for StagingFile {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl whatsapp_rust::download::DownloadWriter for StagingFile {
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        use std::io::Write as _;
+        self.0.flush()?;
+        self.0.get_ref().set_len(len)
+    }
+}
+
+/// Wraps a download's sink: reports progress at most every 100 ms and
+/// stamps the transfer clock on every write.
+struct StreamingProgressWriter<W> {
+    inner: W,
+    len: u64,
+    pos: u64,
+    tx: mpsc::Sender<Input>,
+    name: String,
+    total: i64,
+    last: Instant,
+    clock: Arc<TransferClock>,
+}
+
+impl<W> StreamingProgressWriter<W> {
+    fn new(inner: W, tx: mpsc::Sender<Input>, name: String, total: i64, clock: Arc<TransferClock>) -> Self {
+        Self { inner, len: 0, pos: 0, tx, name, total, last: Instant::now(), clock }
+    }
+}
+
+impl<W: std::io::Write> StreamingProgressWriter<W> {
+    fn finish(mut self) -> std::io::Result<W> {
+        self.inner.flush()?;
+        Ok(self.inner)
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for StreamingProgressWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
         self.pos += n as u64;
         if self.pos > self.len {
             self.len = self.pos;
+        }
+        if n > 0 {
+            self.clock.touch();
         }
         if self.last.elapsed() >= Duration::from_millis(100) {
             self.last = Instant::now();
@@ -1975,26 +2121,24 @@ impl std::io::Write for StreamingProgressWriter {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
+        self.inner.flush()
     }
 }
 
-impl std::io::Seek for StreamingProgressWriter {
+impl<W: std::io::Seek> std::io::Seek for StreamingProgressWriter<W> {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        let new_pos = self.file.seek(pos)?;
+        let new_pos = self.inner.seek(pos)?;
         self.pos = new_pos;
         Ok(new_pos)
     }
 }
 
-impl whatsapp_rust::download::DownloadWriter for StreamingProgressWriter {
+impl<W: whatsapp_rust::download::DownloadWriter> whatsapp_rust::download::DownloadWriter for StreamingProgressWriter<W> {
     fn truncate(&mut self, len: u64) -> std::io::Result<()> {
-        use std::io::{Seek as _, Write as _};
-        self.file.flush()?;
-        self.file.get_ref().set_len(len)?;
+        self.inner.truncate(len)?;
         self.len = len;
         if self.pos > len {
-            self.pos = self.file.seek(std::io::SeekFrom::Start(len))?;
+            self.pos = len;
         }
         Ok(())
     }
@@ -2010,6 +2154,8 @@ struct ActiveDownload {
 }
 
 struct QueuedDownload {
+    /// Largest size accepted (`download_cap`): raised when promoted.
+    limit: u64,
     expires_at: Option<i64>,
     cache_name: String,
     chat: String,
@@ -3801,6 +3947,199 @@ mod text_preview_tests {
         Ok(())
     }
 
+    fn stored_image(worker: &mut Worker, chat: &str, id: &str, sha: u8, size: u64, direct_path: Option<&str>) -> Result<String> {
+        use whatsapp_rust::waproto::protobuf::Message as _;
+        let mut image = wa::message::ImageMessage::default();
+        image.file_sha256 = Some(vec![sha; 32]);
+        image.file_length = Some(size);
+        image.media_key = Some(vec![7; 32]);
+        image.direct_path = direct_path.map(str::to_owned);
+        let mut message = wa::Message::default();
+        message.image_message = image.into();
+        let raw = message.encode_to_vec();
+        worker.store.batch(|b| {
+            b.ensure_chat(chat, chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                chat,
+                id,
+                sender: chat,
+                ts: 100,
+                kind: content::kind::IMAGE,
+                raw: Some(&raw),
+                ..Default::default()
+            })?;
+            Ok(())
+        })?;
+        Ok(media::meta(&raw, chat, id).unwrap().cache_name)
+    }
+
+    fn fake_queued(name: &str, priority: bool) -> QueuedDownload {
+        QueuedDownload {
+            limit: download_cap(priority),
+            expires_at: None,
+            cache_name: name.into(),
+            chat: "q@s.whatsapp.net".into(),
+            id: name.into(),
+            raw: Vec::new(),
+            audio: false,
+            from_me: false,
+            sender: String::new(),
+            total: 1,
+            consumers: vec![("q@s.whatsapp.net".into(), name.into())],
+            priority,
+        }
+    }
+
+    fn failures(sink: &FeedbackLog) -> Vec<String> {
+        sink.0.lock().unwrap().iter().filter_map(|e| match e {
+            Event::MediaFailed { id, .. } => Some(id.clone()),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn download_caps_follow_who_asked() -> Result<()> {
+        assert_eq!(MAX_SEND_BYTES, 200 * 1024 * 1024);
+        assert_eq!(download_cap(true), 2 * 1024 * 1024 * 1024);
+        assert_eq!(download_cap(false), 200 * 1024 * 1024);
+        assert_eq!(arrival_download_cap(content::kind::VIDEO), AUTO_DOWNLOAD_SIZE_LIMIT);
+        assert_eq!(arrival_download_cap(content::kind::DOCUMENT), AUTO_DOWNLOAD_SIZE_LIMIT);
+        assert_eq!(arrival_download_cap(content::kind::IMAGE), MAX_AUTO_DOWNLOAD_BYTES);
+
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        let chat = "caps@s.whatsapp.net";
+        stored_image(&mut worker, chat, "BIG", 1, 300 * 1024 * 1024, Some("/p"))?;
+        stored_image(&mut worker, chat, "HUGE", 2, 3 * 1024 * 1024 * 1024, Some("/p"))?;
+        // 300 MB on its own: skipped silently.
+        worker.quiet_downloads.insert("BIG".into());
+        worker.enqueue_download(chat.into(), "BIG".into(), false)?;
+        assert!(worker.quiet_downloads.is_empty());
+        assert!(sink.0.lock().unwrap().is_empty());
+        // By click, 300 MB is within the cap and 3 GB over it; both end as a
+        // failure here (this worker is offline), never silently.
+        assert!(!over_download_cap(300 * 1024 * 1024, true));
+        assert!(over_download_cap(300 * 1024 * 1024, false));
+        assert!(over_download_cap(3 * 1024 * 1024 * 1024, true));
+        worker.enqueue_download(chat.into(), "BIG".into(), true)?;
+        worker.enqueue_download(chat.into(), "HUGE".into(), true)?;
+        assert_eq!(failures(&sink), vec!["BIG".to_owned(), "HUGE".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
+    fn stalled_downloads_stop_and_slow_ones_finish() {
+        let s = Duration::from_secs;
+        let total = 20 * 1024 * 1024; // ceiling: 120 + 160 s
+        assert_eq!(download_ceiling(total), s(280));
+        // Slow but moving: bytes every few seconds, well past the old 90 s.
+        assert_eq!(download_verdict(s(250), s(5), false, total), None);
+        // No bytes for a minute: stalled.
+        assert!(download_verdict(s(100), s(60), false, total).unwrap().contains("stalled"));
+        // Waiting on the phone's re-upload is not a stall.
+        assert_eq!(download_verdict(s(100), s(90), true, total), None);
+        // Past the ceiling even while moving.
+        assert!(download_verdict(s(281), s(1), false, total).unwrap().contains("timed out"));
+
+        // The writer stamps the clock on every write.
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let clock = TransferClock::new();
+        std::thread::sleep(Duration::from_millis(20));
+        let before = clock.last_ms.load(std::sync::atomic::Ordering::Relaxed);
+        let mut writer = StreamingProgressWriter::new(
+            StagingFile::create(&dir.path().join("x.dlpart")).unwrap(), tx, "x".into(), 10, clock.clone());
+        writer.write_all(b"0123456789").unwrap();
+        assert!(clock.last_ms.load(std::sync::atomic::Ordering::Relaxed) > before);
+        assert_eq!(clock.verdict(10), None);
+    }
+
+    #[test]
+    fn same_file_from_two_chats_is_one_transfer_with_two_consumers() -> Result<()> {
+        let (runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let name = stored_image(&mut worker, "a@s.whatsapp.net", "A1", 9, 1000, Some("/p"))?;
+        let same = stored_image(&mut worker, "b@g.us", "B1", 9, 1000, Some("/p"))?;
+        assert_eq!(name, same, "named by the file hash");
+        let task = runtime.spawn(std::future::pending::<()>());
+        worker.active_downloads.insert(name.clone(), ActiveDownload {
+            consumers: vec![("a@s.whatsapp.net".into(), "A1".into())],
+            abort: task.abort_handle(),
+            last_done: 0,
+            last_total: 1000,
+            priority: true,
+        });
+        worker.enqueue_download("b@g.us".into(), "B1".into(), true)?;
+        assert_eq!(worker.active_downloads.len(), 1);
+        assert!(worker.download_queue.is_empty());
+        assert_eq!(worker.active_downloads[&name].consumers.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn arrival_downloads_wait_for_the_backlog_and_the_queue_is_bounded() -> Result<()> {
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        // During catch-up: remembered, at most 500, oldest dropped.
+        worker.offline_drained = false;
+        for i in 0..(MAX_DEFERRED_DOWNLOADS + 1) {
+            worker.run_held(Held::Download { chat: "d@s.whatsapp.net".into(), id: format!("M{i}") });
+        }
+        assert_eq!(worker.deferred_downloads.len(), MAX_DEFERRED_DOWNLOADS);
+        assert_eq!(worker.deferred_downloads.front().unwrap().1, "M1");
+        assert!(worker.download_queue.is_empty() && worker.active_downloads.is_empty());
+        assert!(worker.active_download_names.lock().unwrap().is_empty());
+        // Drained (and connected): released into the queue.
+        worker.offline_drained = true;
+        worker.connected = true;
+        worker.release_deferred_downloads();
+        assert!(worker.deferred_downloads.is_empty());
+        drop(sink);
+
+        // The quiet part of the queue holds at most 200.
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        for i in 0..MAX_BACKGROUND_QUEUED {
+            worker.download_queue.push_back(fake_queued(&format!("{i:04x}"), false));
+        }
+        stored_image(&mut worker, "e@s.whatsapp.net", "E1", 4, 1000, Some("/p"))?;
+        worker.quiet_downloads.insert("E1".into());
+        worker.enqueue_download("e@s.whatsapp.net".into(), "E1".into(), false)?;
+        assert_eq!(worker.download_queue.len(), MAX_BACKGROUND_QUEUED);
+        assert!(!worker.quiet_downloads.contains("E1"));
+        assert!(failures(&sink).is_empty(), "dropped quietly");
+        // A click is never bounded (here it reaches the offline check).
+        worker.enqueue_download("e@s.whatsapp.net".into(), "E1".into(), true)?;
+        assert_eq!(failures(&sink), vec!["E1".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
+    fn media_unavailable_recheck_runs_once_and_downloads_nothing() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let chat = "r@s.whatsapp.net";
+        stored_image(&mut worker, chat, "KEYED", 1, 1000, Some("/v/t62/abc"))?;
+        stored_image(&mut worker, chat, "NOPATH", 2, 1000, None)?;
+        worker.store.batch(|b| {
+            b.set_media_unavailable(chat, "KEYED", true)?;
+            b.set_media_unavailable(chat, "NOPATH", true)
+        })?;
+        let marked = |w: &Worker, id: &str| w.store.media_unavailable_marked_before(i64::MAX).unwrap()
+            .iter().any(|(_, i, _)| i == id);
+        // Marks younger than a week stay.
+        assert_eq!(worker.recheck_media_unavailable_at(now_secs())?, 0);
+        assert!(marked(&worker, "KEYED"));
+        // The marker is set by that run: re-arm it as a relink does.
+        worker.store.batch(|b| b.set_meta(MEDIA_RECHECK_MARKER, "0"))?;
+        let later = now_secs() + 8 * 24 * 3600;
+        assert_eq!(worker.recheck_media_unavailable_at(later)?, 1);
+        assert!(!marked(&worker, "KEYED"));
+        assert!(marked(&worker, "NOPATH"), "no direct path: still unavailable");
+        assert!(worker.download_queue.is_empty() && worker.active_downloads.is_empty());
+        // Once only.
+        worker.store.batch(|b| b.set_media_unavailable(chat, "KEYED", true))?;
+        assert_eq!(worker.recheck_media_unavailable_at(later)?, 0);
+        assert!(marked(&worker, "KEYED"));
+        Ok(())
+    }
+
     #[test]
     fn download_backoff_schedule_is_exponential() {
         assert_eq!(MAX_CONCURRENT_DOWNLOADS, 4);
@@ -3941,6 +4280,7 @@ impl Worker {
             action_ack: None,
             active_downloads: HashMap::new(),
             download_queue: std::collections::VecDeque::new(),
+            deferred_downloads: std::collections::VecDeque::new(),
             active_download_names: Arc::new(Mutex::new(HashSet::new())),
             upload_tasks: HashMap::new(),
             action_backoff_until: None,
@@ -4024,10 +4364,16 @@ impl Worker {
         match action {
             Held::Event(event) => self.sink.emit(self.config.id, event),
             Held::Download { chat, id } => {
-                self.quiet_downloads.insert(id.clone());
-                if let Err(e) = self.enqueue_download(chat, id, false) {
-                    log::debug!("automatic media download: {e:#}");
+                // ZF6: during catch-up the backlog's media waits, so the
+                // drain is not competing with dozens of downloads.
+                if !self.offline_drained {
+                    if self.deferred_downloads.len() >= MAX_DEFERRED_DOWNLOADS {
+                        self.deferred_downloads.pop_front();
+                    }
+                    self.deferred_downloads.push_back((chat, id));
+                    return;
                 }
+                self.start_arrival_download(chat, id);
             }
             Held::PollVote { chat, poll_id, voter, enc_payload, enc_iv, ts_ms, inbox_seq } => {
                 self.open_poll_vote(chat, poll_id, voter, enc_payload, enc_iv, ts_ms, inbox_seq);
@@ -5485,18 +5831,18 @@ impl Worker {
         self.active_download_names.lock().unwrap().insert(name.clone());
         let task_name = name.clone();
         let task = self.runtime.spawn(async move {
-            let result = async {
+            let clock = TransferClock::new();
+            let result = with_download_watchdog(clock.clone(), 0, async {
                 let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
-                let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
+                let limits = whatsapp_rust::download::DownloadLimits::new(MAX_AUTO_DOWNLOAD_BYTES, MAX_AUTO_DOWNLOAD_BYTES);
                 let dlpart = cache.download_temp_path(&name)?;
-                let mut guard = TempDownloadGuard { path: dlpart.clone(), keep: false };
-                let writer = StreamingProgressWriter::new(&dlpart, tx.clone(), name.clone(), 0)?;
+                let _guard = TempDownloadGuard { path: dlpart.clone(), keep: false };
+                let writer = StreamingProgressWriter::new(StagingFile::create(&dlpart)?, tx.clone(), name.clone(), 0, clock.clone());
                 let writer = client.download_to_writer(source, writer, limits).await.map_err(|e| anyhow!("{e:?}"))?;
                 writer.finish()?;
                 cache.put_from_file(&name, &dlpart)?;
-                guard.keep = false;
                 Ok::<_, anyhow::Error>(())
-            }
+            })
             .await;
             let gone = match &result {
                 Err(e) => {
@@ -6390,6 +6736,42 @@ impl Worker {
     /// Once per login, after the first offline sync: every chat that is not
     /// yet a verified business is looked up again, so a fresh install gets its
     /// badges without opening each profile (history carries no levels).
+    fn recheck_media_unavailable(&mut self) -> Result<usize> {
+        self.recheck_media_unavailable_at(now_secs())
+    }
+
+    /// ZF6: once (and again after a relink), clears "unavailable" marks
+    /// older than a week whose message still has a media key and a direct
+    /// path. Nothing downloads: they retry when viewed, and the phone's
+    /// answer marks them again if they really are gone. Never bulk-asks
+    /// the phone for re-uploads.
+    fn recheck_media_unavailable_at(&mut self, now: i64) -> Result<usize> {
+        if self.store.meta(MEDIA_RECHECK_MARKER)?.as_deref() == Some("1") {
+            return Ok(0);
+        }
+        use whatsapp_rust::waproto::protobuf::Message as _;
+        let rows = self.store.media_unavailable_marked_before(now - MEDIA_RECHECK_MIN_AGE_SECS)?;
+        let total = rows.len();
+        let clear: Vec<(String, String)> = rows
+            .into_iter()
+            .filter_map(|(chat, id, raw)| {
+                let message = wa::Message::decode_from_slice(&raw?).ok()?;
+                let source = media::downloadable(&message)?;
+                let usable = source.media_key().is_some_and(|k| !k.is_empty())
+                    && source.direct_path().is_some_and(|p| !p.is_empty());
+                usable.then_some((chat, id))
+            })
+            .collect();
+        self.store.batch(|b| {
+            for (chat, id) in &clear {
+                b.set_media_unavailable(chat, id, false)?;
+            }
+            b.set_meta(MEDIA_RECHECK_MARKER, "1")
+        })?;
+        log::info!("media availability recheck: cleared {} of {total} old marks", clear.len());
+        Ok(clear.len())
+    }
+
     fn initial_business_sync(&mut self) {
         let key = format!("business_initial_sync:{}", self.me());
         match self.store.meta(&key).ok().flatten().as_deref() {
@@ -6828,6 +7210,7 @@ impl Worker {
                 }
                 if priority && !q.priority {
                     q.priority = true;
+                    q.limit = download_cap(true);
                     promoted = true;
                 }
             }
@@ -6838,12 +7221,33 @@ impl Worker {
             }
             return Ok(());
         }
+        // ZF6: the cap follows who asked (a click, or the app on its own).
+        let limit = download_cap(priority);
+        if over_download_cap(meta.size, priority) {
+            if priority {
+                self.report_download_failure(chat, id, &DownloadError::other(format!(
+                    "Files up to {} MB download here.", limit / (1024 * 1024)
+                )));
+            } else {
+                self.quiet_downloads.remove(&base_id);
+                log::debug!("automatic media download skipped: over the {} MB cap", limit / (1024 * 1024));
+            }
+            return Ok(());
+        }
+        // ZF6: the quiet part of the queue is bounded; what is dropped
+        // downloads when it is viewed.
+        if !priority && self.background_queued() >= MAX_BACKGROUND_QUEUED {
+            self.quiet_downloads.remove(&base_id);
+            log::debug!("media queue full: background download dropped");
+            return Ok(());
+        }
         if self.client.is_none() || !self.connected {
             self.report_download_failure(chat, id, &DownloadError::other("offline"));
             return Ok(());
         }
         self.active_download_names.lock().unwrap().insert(meta.cache_name.clone());
         let queued = QueuedDownload {
+            limit,
             expires_at,
             cache_name: meta.cache_name,
             chat,
@@ -6863,6 +7267,29 @@ impl Worker {
         }
         self.pump_downloads();
         Ok(())
+    }
+
+    fn start_arrival_download(&mut self, chat: String, id: String) {
+        self.quiet_downloads.insert(id.clone());
+        if let Err(e) = self.enqueue_download(chat, id, false) {
+            log::debug!("automatic media download: {e:#}");
+        }
+    }
+
+    fn background_queued(&self) -> usize {
+        self.download_queue.iter().filter(|q| !q.priority).count()
+    }
+
+    /// ZF6: moves deferred arrival downloads into the queue once the
+    /// backlog drained, a batch at a time (refilled as downloads finish).
+    fn release_deferred_downloads(&mut self) {
+        if !self.offline_drained || !self.connected {
+            return;
+        }
+        while self.background_queued() < ARRIVAL_QUEUE_FILL {
+            let Some((chat, id)) = self.deferred_downloads.pop_front() else { break };
+            self.start_arrival_download(chat, id);
+        }
     }
 
     fn pump_downloads(&mut self) {
@@ -6915,27 +7342,54 @@ impl Worker {
             let total = item.total;
             let consumers = item.consumers;
             let task_name = name.clone();
-            // A stalled connection must not hold a slot forever: a minute
-            // and a half plus time for the size at a slow 50 KB/s.
-            let deadline = Duration::from_secs(90 + (total.max(0) as u64) / 50_000);
+            let limit = item.limit;
+            // ZF6: a stalled transfer (no bytes for a minute) gives its slot
+            // back; a slow but moving one finishes, up to a ceiling.
+            let clock = TransferClock::new();
             let task = self.runtime.spawn(async move {
-                let result = tokio::time::timeout(deadline, async {
+                let result = with_download_watchdog(clock.clone(), total, async {
                     let available = || item.expires_at.is_none_or(|at| at > now_secs());
                     anyhow::ensure!(available(), "message media expired");
-                    let limits = whatsapp_rust::download::DownloadLimits::new(MAX_MEDIA_BYTES, MAX_MEDIA_BYTES);
+                    let limits = whatsapp_rust::download::DownloadLimits::new(limit, limit);
                     let dlpart = cache.download_temp_path(&name)?;
-                    let mut guard = TempDownloadGuard { path: dlpart.clone(), keep: false };
+                    let _guard = TempDownloadGuard { path: dlpart.clone(), keep: false };
                     let mut attempt = 0usize;
                     let mut reuploaded = false;
+                    // Straight into the encrypted cache when the size is
+                    // known; a wrong declared size falls back to staging.
+                    let mut staged = total <= 0;
                     loop {
                         anyhow::ensure!(available(), "message media expired");
+                        clock.touch();
                         let source = media::downloadable(&message).ok_or_else(|| anyhow!("no media"))?;
-                        let writer = StreamingProgressWriter::new(&dlpart, tx.clone(), name.clone(), total)?;
-                        match client.download_to_writer(source, writer, limits).await {
-                            Ok(w) => {
-                                w.finish()?;
-                                break;
+                        let outcome = if staged {
+                            let writer = StreamingProgressWriter::new(StagingFile::create(&dlpart)?, tx.clone(), name.clone(), total, clock.clone());
+                            match client.download_to_writer(source, writer, limits).await {
+                                Ok(w) => {
+                                    w.finish()?;
+                                    cache.put_from_file(&name, &dlpart)?;
+                                    Ok(())
+                                }
+                                Err(e) => Err(e),
                             }
+                        } else {
+                            let sink = cache.writer(&name, total as u64)?;
+                            let writer = StreamingProgressWriter::new(sink, tx.clone(), name.clone(), total, clock.clone());
+                            match client.download_to_writer(source, writer, limits).await {
+                                Ok(w) => match w.finish()?.commit() {
+                                    Ok(()) => Ok(()),
+                                    Err(e) if e.downcast_ref::<media::SizeMismatch>().is_some() => {
+                                        log::debug!("media download: declared size was wrong, staging instead");
+                                        staged = true;
+                                        continue;
+                                    }
+                                    Err(e) => return Err(e),
+                                },
+                                Err(e) => Err(e),
+                            }
+                        };
+                        match outcome {
+                            Ok(()) => break,
                             Err(whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_)) if !reuploaded => {
                                 anyhow::ensure!(available(), "message media expired");
                                 let media_key: [u8; 32] = media::downloadable(&message)
@@ -6948,10 +7402,14 @@ impl Worker {
                                     target,
                                     media_key: &media_key,
                                 };
+                                // Waiting on the phone is not a stall.
+                                clock.pause(true);
                                 let retry = client
                                     .media_reupload()
                                     .request(&request)
-                                    .await
+                                    .await;
+                                clock.pause(false);
+                                let retry = retry
                                     .map_err(|e| anyhow::Error::new(MediaFailure(
                                         FailKind::PhoneSilent,
                                         "phone re-upload failed (keep your phone online and try again)",
@@ -6972,19 +7430,20 @@ impl Worker {
                             Err(e) if is_transient_download_error(&e) && attempt < MAX_DOWNLOAD_RETRIES => {
                                 let delay = Duration::from_millis(DOWNLOAD_RETRY_BACKOFF_MS[attempt]);
                                 attempt += 1;
+                                clock.pause(true);
                                 tokio::time::sleep(delay).await;
+                                clock.pause(false);
                             }
                             Err(e) => return Err(anyhow!("{e:?}")),
                         }
                     }
-                    anyhow::ensure!(available(), "message media expired");
-                    cache.put_from_file(&name, &dlpart)?;
-                    if !available() { cache.discard(&name)?; }
-                    guard.keep = false;
+                    if !available() {
+                        cache.discard(&name)?;
+                        anyhow::bail!("message media expired");
+                    }
                     Ok::<_, anyhow::Error>(())
                 })
-                .await
-                .unwrap_or_else(|_| Err(anyhow!("download timed out (stalled connection)")));
+                .await;
                 let _ = tx.send(Input::Downloaded { name, error: result.err().map(|e| DownloadError::from_error(&e)) });
             });
             self.active_downloads.insert(
@@ -7042,6 +7501,7 @@ impl Worker {
                 Some(e) => self.report_download_failure(chat, msg_id, e),
             }
         }
+        self.release_deferred_downloads();
         self.pump_downloads();
     }
 
@@ -7677,7 +8137,9 @@ impl Worker {
                 self.reset_pair_flow();
                 self.store.batch(|b| {
                     b.set_meta("me_pn", &pair.id.to_non_ad_string())?;
-                    b.set_meta("me_lid", &pair.lid.to_non_ad_string())
+                    b.set_meta("me_lid", &pair.lid.to_non_ad_string())?;
+                    // ZF6: a relinked phone may have what the old link lost.
+                    b.set_meta(MEDIA_RECHECK_MARKER, "0")
                 })?;
                 self.me_pn = Some(pair.id.to_non_ad_string());
                 self.me_lid = Some(pair.lid.to_non_ad_string());
@@ -7809,6 +8271,13 @@ impl Worker {
             E::OfflineSyncCompleted(_) => {
                 self.offline_drained = true;
                 self.report_sync();
+                if !self.deferred_downloads.is_empty() {
+                    log::info!("catch-up done: {} deferred media downloads", self.deferred_downloads.len());
+                }
+                self.release_deferred_downloads();
+                if let Err(e) = self.recheck_media_unavailable() {
+                    log::warn!("media availability recheck failed: {e:#}");
+                }
                 self.initial_business_sync();
             }
             E::OfflineSyncInterrupted(_) => {
@@ -8896,7 +9365,7 @@ impl Worker {
                 Ok(changed)
             })?;
             if download && !self.has_download_consumer(&chat, &id) && let Some(meta) = raw.as_deref().and_then(|raw| media::meta(raw, &chat, &id))
-                && meta.size <= MAX_MEDIA_BYTES && !self.media.contains(&meta.cache_name) {
+                && meta.size <= arrival_download_cap(meta.kind) && !self.media.contains(&meta.cache_name) {
                 self.after_commit(Held::Download { chat: chat.clone(), id: id.clone() });
             }
             if fresh_unread && now_secs() - ts < NOTIFY_MAX_AGE_SECS
@@ -11421,8 +11890,8 @@ impl Worker {
     }
 
     fn prepare_media(&self, m: OutgoingMedia, id: String) -> Result<QueuedMedia> {
-        if m.bytes.is_empty() || m.bytes.len() as u64 > MAX_MEDIA_BYTES {
-            return Err(anyhow!("Files up to {} MB can be sent.", MAX_MEDIA_BYTES / (1024 * 1024)));
+        if m.bytes.is_empty() || m.bytes.len() as u64 > MAX_SEND_BYTES {
+            return Err(anyhow!("Files up to {} MB can be sent.", MAX_SEND_BYTES / (1024 * 1024)));
         }
         let (hash, name) = media::content_name(&m.bytes);
         // Shown from the cache at once; the upload reads it from there too
