@@ -42,35 +42,6 @@ $themeMap = @{
     "christmas"    = @{ id = 3; christmas = $true  }
 }
 
-function Write-WizardSettings {
-    param([string]$DataDir, [string]$ThemeKey, [int]$Scale)
-    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
-    $t = $themeMap[$ThemeKey]
-    $seasonalBlock = if ($t.christmas) {
-        @"
-[seasonal]
-mode=1
-custom=christmas
-christmas_theme=true
-"@
-    } else {
-        @"
-[seasonal]
-mode=2
-christmas_theme=false
-"@
-    }
-    $ini = @"
-[ui]
-scale=$Scale
-theme=$($t.id)
-whatsapp_theme_offered=true
-
-$seasonalBlock
-"@
-    Set-Content -Path (Join-Path $DataDir "settings.ini") -Value $ini -Encoding Ascii
-}
-
 $tasks = New-Object System.Collections.Generic.List[object]
 foreach ($theme in $Themes) {
     if (-not $themeMap.ContainsKey($theme)) {
