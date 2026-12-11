@@ -18,7 +18,7 @@ void SettingsBox::buildAboutPage(not_null<SettingsPage*> raw) {
 	raw->addHeader(u"Application"_q);
 	const auto version = QCoreApplication::applicationVersion();
 	raw->addRow(&st::menuIconInfo, u"Version"_q, [version] {
-		return version.isEmpty() ? u"1.8.1"_q : version;
+		return version.isEmpty() ? u"1.8.2"_q : version;
 	}, [] {});
 	raw->addRow(&st::menuIconSync, u"Updates"_q, nullptr, [=] {
 		checkForUpdates();
