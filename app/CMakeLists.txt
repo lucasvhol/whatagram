@@ -80,6 +80,8 @@ PRIVATE
     history/history_widget.h
     intro/intro_layout.cpp
     intro/intro_layout.h
+    intro/category_preview.cpp
+    intro/category_preview.h
     intro/intro_widget.cpp
     intro/intro_widget.h
     window/auto_download.cpp
@@ -204,6 +206,8 @@ PRIVATE
     window/viewer_helpers.cpp
     window/viewer_helpers.h
     window/forward_box.h
+    window/main_menu_items.cpp
+    window/main_menu_items.h
     window/main_window.cpp
     window/main_window.h
     whatagram.style
@@ -634,7 +638,10 @@ add_executable(WhatagramWizardTests
     SourceFiles/dialogs/category_editor.h
     SourceFiles/intro/intro_layout.cpp
     SourceFiles/intro/intro_layout.h
+    SourceFiles/intro/category_preview.cpp
+    SourceFiles/dialogs/filter_tabs.cpp
     SourceFiles/intro/intro_widget.cpp
+    SourceFiles/window/main_menu_items.cpp
     SourceFiles/intro/intro_widget.h
     SourceFiles/settings/settings_page.cpp
     SourceFiles/settings/settings_page.h

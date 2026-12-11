@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "intro/intro_widget.h"
+
+#include "intro/category_preview.h"
+#include "window/main_menu_items.h"
 #include "intro/intro_layout.h"
 
 #include "core/application.h"
@@ -48,35 +51,23 @@ constexpr auto kPersonalizationSteps = 4;
 // holds one saved before.
 constexpr auto kOnboardingStageKey = "onboarding/stage";
 
-// The side menu's optional entries, as Settings > Main menu lists them.
-const auto kMenuItems = std::array{
-	std::pair{ "new_group", "New Group" },
-	std::pair{ "new_channel", "New Channel" },
-	std::pair{ "join", "Join Group or Channel" },
-	std::pair{ "status", "Status" },
-	std::pair{ "communities", "Communities" },
-	std::pair{ "starred", "Favorites" },
-	std::pair{ "locked", "Locked Chats" },
-	std::pair{ "shortcuts", "Keyboard Shortcuts" },
-};
-
 // A small copy of the side menu showing the entries chosen beside it:
 // rows come and go (folding, 150ms) as they're switched.
 class MenuPreview final : public Ui::RpWidget {
 public:
 	explicit MenuPreview(QWidget *parent) : RpWidget(parent) {
 		setAttribute(Qt::WA_TransparentForMouseEvents);
-		for (const auto &[key, text] : kMenuItems) {
-			const auto id = QString::fromLatin1(key);
-			_shown[id] = Window::MainMenuItemShown(id) ? 1. : 0.;
+		for (const auto &item : Window::MainMenuItems()) {
+			_shown[item.id] = Shown(item) ? 1. : 0.;
 		}
 		Window::SettingsChanges() | rpl::on_next([=] {
-			for (auto &[id, value] : _shown) {
-				const auto now = Window::MainMenuItemShown(id) ? 1. : 0.;
-				if (_animations[id].animating() || value != now) {
-					const auto from = _animations[id].value(value);
+			for (const auto &item : Window::MainMenuItems()) {
+				auto &value = _shown[item.id];
+				const auto now = Shown(item) ? 1. : 0.;
+				if (_animations[item.id].animating() || value != now) {
+					const auto from = _animations[item.id].value(value);
 					value = now;
-					_animations[id].start([=] { update(); }, from, now, 150, anim::easeOutCirc);
+					_animations[item.id].start([=] { update(); }, from, now, 150, anim::easeOutCirc);
 				}
 			}
 			update();
@@ -86,15 +77,16 @@ public:
 
 	[[nodiscard]] static int naturalHeight() {
 		return st::introPrefsMenuPreviewCover
-			+ (int(kMenuItems.size()) + 3) * st::introPrefsMenuPreviewRow
-			+ style::ConvertScale(12);
+			+ st::introPrefsMenuPreviewSkip
+			+ int(Window::MainMenuItems().size()) * st::introPrefsMenuPreviewRow
+			+ st::introPrefsMenuPreviewSkip;
 	}
 
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
 		auto hq = PainterHighQualityEnabler(p);
-		const auto radius = style::ConvertScale(12);
+		const auto radius = st::introPrefsMenuPreviewRadius;
 		const auto card = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
 		auto clip = QPainterPath();
 		clip.addRoundedRect(card, radius, radius);
@@ -103,60 +95,43 @@ protected:
 		// The cover: a photo and two lines (name, number).
 		const auto coverH = st::introPrefsMenuPreviewCover;
 		const auto rowH = st::introPrefsMenuPreviewRow;
+		const auto inset = st::introPrefsMenuPreviewInset;
 		p.fillRect(QRect(0, 0, width(), coverH), st::windowBgOver);
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::windowBgActive);
-		p.drawEllipse(QRectF(
-			style::ConvertScale(16),
-			style::ConvertScale(14),
-			style::ConvertScale(36),
-			style::ConvertScale(36)));
+		const auto photo = st::introPrefsMenuPreviewPhoto;
+		p.drawEllipse(QRectF(inset, inset, photo, photo));
 		p.setBrush(st::windowSubTextFg);
 		p.setOpacity(0.35);
-		p.drawRoundedRect(
-			QRectF(
-				style::ConvertScale(16),
-				style::ConvertScale(58),
-				style::ConvertScale(96),
-				style::ConvertScale(7)),
-			3.5,
-			3.5);
-		p.drawRoundedRect(
-			QRectF(
-				style::ConvertScale(16),
-				style::ConvertScale(70),
-				style::ConvertScale(64),
-				style::ConvertScale(6)),
-			3,
-			3);
+		const auto line = coverH / 12.;
+		p.drawRoundedRect(QRectF(inset, inset + photo + line, width() * 0.45, line), line / 2., line / 2.);
+		p.drawRoundedRect(QRectF(inset, inset + photo + line * 2.6, width() * 0.3, line * 0.85), line / 2., line / 2.);
 		p.setOpacity(1.);
-		auto y = double(coverH + style::ConvertScale(6));
-		const auto row = [&](const style::icon &icon, const QString &text, double shown) {
+		auto y = double(coverH + st::introPrefsMenuPreviewSkip);
+		const auto textLeft = st::introPrefsMenuPreviewTextLeft;
+		for (const auto &item : Window::MainMenuItems()) {
+			const auto shown = _animations[item.id].value(_shown[item.id]);
 			if (shown <= 0.) {
-				return;
+				continue;
 			}
 			const auto h = rowH * shown;
 			p.save();
 			p.setClipRect(QRectF(0, y, width(), h), Qt::IntersectClip);
-			p.setOpacity(shown);
+			// Entries that also depend on the account (other accounts,
+			// locked chats...) are marked: they may not be there.
+			const auto conditional = (item.condition != Window::MainMenuCondition::None);
+			p.setOpacity(shown * (conditional ? 0.55 : 1.));
 			const auto top = int(y + (h - rowH) / 2.);
-			icon.paint(p, style::ConvertScale(12), top + (rowH - icon.height()) / 2, width());
-			p.setFont(st::normalFont);
+			item.icon->paint(p, inset - style::ConvertScale(4), top + (rowH - item.icon->height()) / 2, width());
+			p.setFont(conditional ? st::normalFont->italic() : st::normalFont);
 			p.setPen(st::windowFg);
 			p.drawText(
-				QRect(style::ConvertScale(52), top, width() - style::ConvertScale(60), rowH),
+				QRect(textLeft, top, width() - textLeft - inset, rowH),
 				Qt::AlignVCenter | Qt::AlignLeft,
-				text);
+				st::normalFont->elided(item.settingsLabel, width() - textLeft - inset));
 			p.restore();
 			y += h;
-		};
-		row(st::menuIconProfile, u"My Profile"_q, 1.);
-		row(st::menuIconNewChat, u"New Chat"_q, Window::MainMenuItemShown(u"new_chat"_q) ? 1. : 0.);
-		for (const auto &[key, text] : kMenuItems) {
-			const auto id = QString::fromLatin1(key);
-			row(IconFor(id), QString::fromLatin1(text), _animations[id].value(_shown[id]));
 		}
-		row(st::menuIconSettings, u"Settings"_q, 1.);
 		p.setClipping(false);
 		p.setBrush(Qt::NoBrush);
 		p.setPen(QPen(st::shadowFg->c, 1.));
@@ -164,15 +139,8 @@ protected:
 	}
 
 private:
-
-	[[nodiscard]] static const style::icon &IconFor(const QString &id) {
-		if (id == u"new_channel"_q) return st::menuIconChannel;
-		if (id == u"join"_q) return st::menuIconLink;
-		if (id == u"status"_q) return st::menuIconStatus;
-		if (id == u"starred"_q) return st::menuIconStar;
-		if (id == u"locked"_q) return st::menuIconLock;
-		if (id == u"shortcuts"_q) return st::menuIconShortcuts;
-		return st::menuIconGroups; // new_group, communities
+	[[nodiscard]] static bool Shown(const Window::MainMenuItem &item) {
+		return item.key.isEmpty() || Window::MainMenuItemShown(item.key);
 	}
 
 	std::map<QString, double> _shown;
@@ -738,11 +706,11 @@ void Widget::buildPreferencesScroll() {
 		u"Start each message with a capital letter as you type."_q);
 
 	// Step 3: Layout (the side menu's items, the chat categories).
-	for (const auto &[key, text] : kMenuItems) {
-		const auto id = QString::fromLatin1(key);
+	for (const auto &item : Window::CustomizableMainMenuItems()) {
+		const auto id = item.key;
 		const auto box = Ui::CreateChild<Ui::Checkbox>(
 			_prefsInner,
-			QString::fromLatin1(text),
+			item.settingsLabel,
 			Window::MainMenuItemShown(id),
 			st::defaultCheckbox);
 		box->checkedChanges() | rpl::on_next([=](bool on) {
@@ -751,6 +719,7 @@ void Widget::buildPreferencesScroll() {
 		_menuItems.emplace_back(id, box);
 	}
 	_menuPreview = Ui::CreateChild<MenuPreview>(_prefsInner);
+	_categoryPreview = Ui::CreateChild<CategoryPreview>(_prefsInner);
 	_categoryBar = Ui::CreateChild<Ui::Checkbox>(
 		_prefsInner,
 		u"Show the category tabs over the chat list"_q,
@@ -960,6 +929,7 @@ void Widget::updateControlsVisibility() {
 	}
 	if (_categoryBar) _categoryBar->setVisible(_stage == Stage::Layout);
 	if (_menuPreview) _menuPreview->setVisible(_stage == Stage::Layout);
+	if (_categoryPreview) _categoryPreview->setVisible(_stage == Stage::Layout);
 	if (_categoryEditor) {
 		_categoryEditor->setVisible(_stage == Stage::Layout && Window::CategoryBarShown());
 	}
@@ -1136,44 +1106,82 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 		placeRow(_sendWithEnter);
 		placeRow(_capitalize);
 	} else if (_stage == Stage::Layout) {
-		// The side menu's entries, with a preview of the menu beside
-		// them when there's room (then one column), else two columns.
-		section(u"Side menu"_q);
-		const auto preview = (width >= style::ConvertScale(600));
-		const auto listW = preview
-			? (width - _menuPreview->width() - style::ConvertScale(32))
-			: width;
+		// Two groups, the side menu and the chat categories: side by side
+		// when both fit at their natural widths, else one under the other.
+		const auto gap = st::introPrefsGroupGap;
+		auto listNatural = 0;
+		for (const auto &[key, box] : _menuItems) {
+			listNatural = std::max(listNatural, box->naturalWidth());
+		}
+		const auto previewW = _menuPreview->width();
+		const auto menuNatural = listNatural + gap + previewW;
+		const auto sideBySide = (width >= menuNatural + gap + st::introPrefsCategoryMinWidth);
+		const auto menuW = sideBySide ? menuNatural : width;
+		const auto groupTop = y;
+		const auto header = [&](int x, int w, const QString &title) {
+			if (!first) {
+				y += st::introPrefsSectionSkip - st::introPrefsHeaderSkip;
+			}
+			first = false;
+			const auto height = SectionHeaderHeight(w, QString());
+			_sectionHeaders.push_back({ .rect = QRect(x, y, w, height), .title = title });
+			y += height;
+		};
+
+		header(left, menuW, u"Side menu"_q);
+		const auto listTop = y;
+		const auto preview = (menuW >= menuNatural);
 		_menuPreview->setVisible(preview);
 		if (preview) {
-			_menuPreview->moveToLeft(left + width - _menuPreview->width(), y);
+			_menuPreview->moveToLeft(left + menuW - previewW, listTop);
 		}
-		const auto columns = (!preview && listW >= style::ConvertScale(440)) ? 2 : 1;
-		const auto colGap = st::introPrefsHeaderSkip;
-		const auto columnW = (listW - (columns - 1) * colGap) / columns;
-		auto rowTop = y;
+		const auto listW = preview ? (menuW - previewW - gap) : menuW;
+		const auto columns = std::clamp(
+			(listW + gap) / std::max(listNatural + gap, 1),
+			1,
+			2);
+		const auto columnW = (listW - (columns - 1) * gap) / columns;
+		auto rowTop = listTop;
 		auto index = 0;
 		for (const auto &[key, box] : _menuItems) {
 			const auto column = index % columns;
 			box->resizeToWidth(columnW);
-			box->moveToLeft(left + column * (columnW + colGap), rowTop);
+			box->moveToLeft(left + column * (columnW + gap), rowTop);
 			if (column == columns - 1 || index + 1 == int(_menuItems.size())) {
 				rowTop += box->height() + st::introPrefsRowSkip;
 			}
 			++index;
 		}
-		y = rowTop - st::introPrefsRowSkip;
+		auto menuBottom = rowTop - st::introPrefsRowSkip;
 		if (preview) {
-			y = std::max(y, _menuPreview->y() + _menuPreview->height());
+			menuBottom = std::max(menuBottom, _menuPreview->y() + _menuPreview->height());
 		}
-		section(u"Chat categories"_q);
-		place(_categoryBar);
+
+		const auto catLeft = sideBySide ? (left + menuW + gap) : left;
+		const auto catW = sideBySide ? (width - menuW - gap) : width;
+		if (sideBySide) {
+			y = groupTop;
+			first = true;
+		} else {
+			y = menuBottom;
+		}
+		header(catLeft, catW, u"Chat categories"_q);
+		_categoryBar->resizeToWidth(catW);
+		_categoryBar->moveToLeft(catLeft, y);
+		y += _categoryBar->height() + st::introPrefsRowSkip;
+		_categoryPreview->resizeToWidth(catW);
+		_categoryPreview->moveToLeft(catLeft, y);
+		y += _categoryPreview->height();
 		if (Window::CategoryBarShown()) {
 			// Its hint, painted above the editor.
 			y += st::introPrefsRowSkip;
-			_categoryHint = QRect(left, y, width, st::normalFont->height);
+			_categoryHint = QRect(catLeft, y, catW, st::normalFont->height);
 			y += _categoryHint.height() + st::introPrefsHintSkip;
-			place(_categoryEditor);
+			_categoryEditor->resizeToWidth(catW);
+			_categoryEditor->moveToLeft(catLeft, y);
+			y += _categoryEditor->height();
 		}
+		y = std::max(y, sideBySide ? menuBottom : y);
 	} else if (_stage == Stage::StayConnected) {
 		section(u"Sound pack"_q);
 		place(_soundSelector);

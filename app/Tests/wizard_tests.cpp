@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/application.h"
 #include "dialogs/category_editor.h"
+#include "intro/category_preview.h"
 #include "intro/intro_widget.h"
 #include "settings/settings_page.h"
 #include "settings/settings_preferences.h"
@@ -20,7 +21,10 @@
 #include "ui/style/style_core_font.h"
 #include "ui/helpers.h"
 #include "ui/toggle_row.h"
+#include "ui/widgets/checkbox.h"
+#include "dialogs/filter_tabs.h"
 #include "window/background.h"
+#include "window/main_menu_items.h"
 #include "window/seasonal.h"
 #include "window/settings_box.h"
 #include "window/sound.h"
@@ -117,6 +121,8 @@ private Q_SLOTS:
 	void toggleRowTogglesOnClickAndSpaceAndEmitsOnce();
 	void festiveRowIsTruthfulInAndOutOfSeason();
 	void wizardAndSettingsStayInSync();
+	void mainMenuTableIsTheOneOrder();
+	void layoutStepFollowsTheTable();
 };
 
 void WizardTests::initTestCase() {
@@ -462,6 +468,107 @@ void WizardTests::wizardAndSettingsStayInSync() {
 	QCOMPARE(CurrentSeasonalPrefs().mode, SeasonalMode::Disabled);
 	festive->setChecked(true);
 	QVERIFY(FestiveEnabled());
+}
+
+void WizardTests::mainMenuTableIsTheOneOrder() {
+	// The side menu's order (MainWindow::showMainMenu walks this table).
+	auto ids = QStringList();
+	auto seen = QSet<QString>();
+	for (const auto &item : MainMenuItems()) {
+		ids.push_back(item.id);
+		QVERIFY2(!seen.contains(item.id), qPrintable(item.id));
+		seen.insert(item.id);
+		QVERIFY(item.icon != nullptr);
+		QVERIFY(!item.settingsLabel.isEmpty());
+		QVERIFY(item.key.isEmpty() || item.key == item.id);
+		QVERIFY(!item.label.isEmpty() || item.condition == MainMenuCondition::OtherAccounts);
+	}
+	QCOMPARE(ids, (QStringList{
+		u"profile"_q, u"accounts"_q, u"add_account"_q, u"archived"_q,
+		u"locked"_q, u"new_chat"_q, u"new_group"_q, u"new_channel"_q,
+		u"join"_q, u"status"_q, u"communities"_q, u"starred"_q,
+		u"settings"_q, u"shortcuts"_q }));
+	// Profile and Settings are always there; New Chat can be hidden.
+	auto keys = QStringList();
+	for (const auto &item : CustomizableMainMenuItems()) {
+		keys.push_back(item.key);
+	}
+	QVERIFY(!keys.contains(u"profile"_q));
+	QVERIFY(!keys.contains(u"settings"_q));
+	QVERIFY(keys.contains(u"new_chat"_q));
+	// Conditional entries carry a hint; plain ones don't.
+	for (const auto &item : MainMenuItems()) {
+		QCOMPARE(
+			MainMenuConditionHint(item.condition).isEmpty(),
+			item.condition == MainMenuCondition::None);
+	}
+}
+
+void WizardTests::layoutStepFollowsTheTable() {
+	anim::SetDisabled(true);
+	for (const auto &item : CustomizableMainMenuItems()) {
+		SetMainMenuItemShown(item.key, true);
+	}
+	SetCategoryBarShown(true);
+	SetCategoryShown(u"groups"_q, true);
+
+	Intro::Widget widget(nullptr);
+	widget.resize(1280, 800);
+	widget.setStage(Intro::Stage::Layout);
+
+	// One checkbox per customizable entry, in the table's order.
+	auto boxes = std::vector<Ui::Checkbox*>();
+	for (const auto child : widget.findChildren<QWidget*>()) {
+		if (const auto box = dynamic_cast<Ui::Checkbox*>(child)) {
+			boxes.push_back(box);
+		}
+	}
+	const auto items = CustomizableMainMenuItems();
+	auto labels = QStringList();
+	for (const auto box : boxes) {
+		labels.push_back(box->accessibilityName());
+	}
+	for (const auto &item : items) {
+		QVERIFY2(labels.contains(item.settingsLabel), qPrintable(item.settingsLabel));
+	}
+	// Rows go down (then across) in table order.
+	auto previous = QPoint(-1, -1);
+	for (const auto &item : items) {
+		const auto i = labels.indexOf(item.settingsLabel);
+		const auto pos = boxes[i]->pos();
+		QVERIFY2(pos.y() > previous.y() || pos.x() > previous.x(), qPrintable(item.settingsLabel));
+		previous = pos;
+	}
+	// Switching one off in the wizard hides it in the menu.
+	const auto newChat = labels.indexOf(u"New Chat"_q);
+	QVERIFY(newChat >= 0);
+	boxes[newChat]->setChecked(false);
+	QVERIFY(!MainMenuItemShown(u"new_chat"_q));
+	boxes[newChat]->setChecked(true);
+
+	// The category preview is the real tab strip and follows Settings.
+	auto preview = (Intro::CategoryPreview*)nullptr;
+	for (const auto child : widget.findChildren<QWidget*>()) {
+		if (const auto found = dynamic_cast<Intro::CategoryPreview*>(child)) {
+			preview = found;
+		}
+	}
+	QVERIFY(preview != nullptr);
+	QVERIFY(preview->isVisibleTo(&widget));
+	const auto tabs = preview->tabs();
+	const auto withGroups = tabs->requiredWidth();
+	SetCategoryShown(u"groups"_q, false);
+	QVERIFY(tabs->requiredWidth() < withGroups);
+	SetCategoryShown(u"groups"_q, true);
+	QCOMPARE(tabs->requiredWidth(), withGroups);
+	SetCategoryBarShown(false);
+	QVERIFY(!tabs->isVisibleTo(preview));
+	SetCategoryBarShown(true);
+
+	// Side by side at 1280: the two groups share a top.
+	const auto bar = labels.indexOf(u"Show the category tabs over the chat list"_q);
+	QVERIFY(bar >= 0);
+	QCOMPARE(boxes[bar]->y(), boxes[labels.indexOf(items.front().settingsLabel)]->y());
 }
 
 int main(int argc, char **argv) {

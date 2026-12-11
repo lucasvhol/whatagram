@@ -187,6 +187,7 @@ private:
 	std::vector<std::pair<QString, QPointer<Ui::Checkbox>>> _menuItems;
 	QPointer<Dialogs::CategoryEditor> _categoryEditor;
 	QPointer<Ui::RpWidget> _menuPreview;
+	QPointer<Ui::RpWidget> _categoryPreview;
 	QPointer<Ui::RpWidget> _slide;
 	QPointer<Ui::ToggleRow> _sendWithEnter;
 	QPointer<Ui::ToggleRow> _capitalize;
