@@ -141,6 +141,16 @@ macro_rules! display_name {
     };
 }
 
+/// What recording a LID↔PN pair did (SY S3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LidLink {
+    New,
+    /// Already stored, same pair.
+    Known,
+    /// The LID or the number is mapped to something else: first wins.
+    Conflict,
+}
+
 /// The chat list's columns (see `chat_list_row`).
 const CHAT_LIST_SELECT: &str = concat!("SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
                     coalesce(nullif(ch.name, ''), ", display_name!("ct", "ch.id"), "),
@@ -2878,8 +2888,31 @@ impl Batch<'_> {
     }
 
     pub fn set_lid(&self, lid_user: &str, pn_user: &str) -> Result<bool> {
-        Ok(self.tx.prepare_cached("INSERT OR IGNORE INTO lids (lid, pn) SELECT ?1, ?2
-            WHERE NOT EXISTS (SELECT 1 FROM lids WHERE pn = ?2 AND lid != ?1)")?.execute(params![lid_user, pn_user])? > 0)
+        Ok(self.link_lid(lid_user, pn_user)? == LidLink::New)
+    }
+
+    /// Records a LID↔PN pair, first wins (SY S3). A pair that disagrees
+    /// with a stored one is not applied and reported as a conflict.
+    pub fn link_lid(&self, lid_user: &str, pn_user: &str) -> Result<LidLink> {
+        let inserted = self.tx.prepare_cached("INSERT OR IGNORE INTO lids (lid, pn) SELECT ?1, ?2
+            WHERE NOT EXISTS (SELECT 1 FROM lids WHERE pn = ?2 AND lid != ?1)")?.execute(params![lid_user, pn_user])? > 0;
+        if inserted {
+            return Ok(LidLink::New);
+        }
+        let known = self.tx.prepare_cached("SELECT 1 FROM lids WHERE lid = ?1 AND pn = ?2")?
+            .query_row(params![lid_user, pn_user], |_| Ok(()))
+            .optional()?
+            .is_some();
+        Ok(if known { LidLink::Known } else { LidLink::Conflict })
+    }
+
+    /// A number change the server announced with old and new values: the
+    /// LID now belongs to `pn_user` (SY S3). True when the mapping moved.
+    pub fn relink_lid(&self, lid_user: &str, pn_user: &str) -> Result<bool> {
+        self.tx.prepare_cached("DELETE FROM lids WHERE pn = ?2 AND lid != ?1")?.execute(params![lid_user, pn_user])?;
+        Ok(self.tx.prepare_cached("INSERT INTO lids (lid, pn) VALUES (?1, ?2)
+            ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn WHERE lids.pn != excluded.pn")?
+            .execute(params![lid_user, pn_user])? > 0)
     }
 
     pub(crate) fn contact_names(&self, jid: &str, full: Option<&str>, first: Option<&str>, at: i64) -> Result<bool> {
@@ -3723,6 +3756,19 @@ impl Batch<'_> {
             self.tx.prepare_cached("UPDATE OR IGNORE poll_votes SET chat = ?2 WHERE chat = ?1")?
                 .execute(params![from, to])?;
             self.tx.prepare_cached("DELETE FROM poll_votes WHERE chat = ?1")?.execute([&from])?;
+            // SY S3: per-message and per-chat marks follow the chat.
+            for table in ["media_unavailable", "pins", "chat_labels"] {
+                self.tx.prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
+                    .execute(params![from, to])?;
+                self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
+            }
+            // The triggers moved the counts with the index; recount the
+            // target from the index anyway, so a merge never leaves it off.
+            self.tx.prepare_cached("DELETE FROM shared_media_counts WHERE chat IN (?1, ?2)")?.execute(params![from, to])?;
+            self.tx.prepare_cached(
+                "INSERT INTO shared_media_counts (chat, category, count)
+                 SELECT chat, category, count(*) FROM shared_media_index WHERE chat = ?1 GROUP BY category",
+            )?.execute([&to])?;
         }
         self.tx.prepare_cached("UPDATE OR IGNORE pending_ops SET chat = ?2 WHERE chat = ?1")?.execute(params![from, to])?;
         self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1")?.execute([&from])?;
@@ -3762,6 +3808,30 @@ impl Batch<'_> {
         self.tx
             .prepare_cached("UPDATE OR IGNORE pending_ops SET author = ?2 WHERE author = ?1")?
             .execute(params![from, to])?;
+        // SY S3: pictures follow the person: a cached file beats none, then
+        // the newer check wins.
+        for table in ["pictures", "full_pictures"] {
+            self.tx.prepare_cached(&format!(
+                "INSERT INTO {table} (jid, pic_id, cache_name, checked)
+                 SELECT ?2, pic_id, cache_name, checked FROM {table} WHERE jid = ?1
+                 ON CONFLICT(jid) DO UPDATE SET
+                    pic_id = CASE WHEN (excluded.cache_name != '') > ({table}.cache_name != '')
+                                    OR ((excluded.cache_name != '') = ({table}.cache_name != '') AND excluded.checked > {table}.checked)
+                                  THEN excluded.pic_id ELSE {table}.pic_id END,
+                    cache_name = CASE WHEN (excluded.cache_name != '') > ({table}.cache_name != '')
+                                    OR ((excluded.cache_name != '') = ({table}.cache_name != '') AND excluded.checked > {table}.checked)
+                                  THEN excluded.cache_name ELSE {table}.cache_name END,
+                    checked = max({table}.checked, excluded.checked)"))?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE jid = ?1"))?.execute([&from])?;
+        }
+        self.tx.prepare_cached(
+            "INSERT INTO contact_ephemeral (jid, duration, changed_at)
+             SELECT ?2, duration, changed_at FROM contact_ephemeral WHERE jid = ?1
+             ON CONFLICT(jid) DO UPDATE SET duration = excluded.duration, changed_at = excluded.changed_at
+             WHERE excluded.changed_at > contact_ephemeral.changed_at",
+        )?.execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM contact_ephemeral WHERE jid = ?1")?.execute([&from])?;
         self.tx
             .prepare_cached(
                 "INSERT INTO contacts (jid, push_name, full_name, first_name, about)
@@ -3794,7 +3864,8 @@ impl Batch<'_> {
              SELECT ?2, name, verified, ts FROM business_names WHERE jid = ?1
              ON CONFLICT(jid) DO UPDATE SET
                 name = coalesce(nullif(business_names.name, ''), excluded.name),
-                verified = max(business_names.verified, excluded.verified),
+                -- SY S3: the newer lookup decides, so a revoked badge stays revoked.
+                verified = CASE WHEN excluded.ts > business_names.ts THEN excluded.verified ELSE business_names.verified END,
                 ts = max(business_names.ts, excluded.ts)",
         )?.execute(params![from, to])?;
         self.tx.prepare_cached("DELETE FROM business_names WHERE jid = ?1")?.execute([&from])?;
@@ -5790,6 +5861,92 @@ mod tests {
         assert_eq!(store.contact_name(saved).unwrap().as_deref(), Some("Saved Full"));
         assert_eq!(reader.chat_title(empty_full).unwrap().as_deref(), Some("First"));
         assert_eq!(reader.chat_title(lid).unwrap().as_deref(), Some("~Lid Push"));
+    }
+
+    fn count(store: &mut Store, sql: &str) -> i64 {
+        store.batch(|b| Ok(b.tx.query_row(sql, [], |r| r.get::<_, i64>(0))?)).unwrap()
+    }
+
+    #[test]
+    fn merge_lid_moves_pictures_marks_labels_pins_counts_and_timers() {
+        let (_d, _path, mut store) = open_tmp(14);
+        let lid = "900@lid";
+        let pn = "955@s.whatsapp.net";
+        store.batch(|b| {
+            b.ensure_chat(lid, chat_kind::USER)?;
+            b.upsert_message(&NewMessage { sender: lid, kind: content::kind::IMAGE, ..msg(lid, "img", 1, "") })?;
+            b.upsert_message(&NewMessage { sender: lid, ..msg(lid, "txt", 2, "hi") })?;
+            b.set_media_unavailable(lid, "img", true)?;
+            b.set_pin(lid, "txt", true, 10, 0)?;
+            b.tx.execute("INSERT INTO chat_labels (label, chat) VALUES ('7', ?1)", [lid])?;
+            b.tx.execute("INSERT OR IGNORE INTO shared_media_index (chat, category, ts, seq, msg_id)
+                SELECT chat, 1, ts, seq, id FROM messages WHERE chat = ?1 AND id = 'img'", [lid])?;
+            // The LID has the newer picture with a file; the PN an older, empty one.
+            b.set_picture(lid, "p-new", "cache-new", 200)?;
+            b.set_picture(pn, "p-old", "", 100)?;
+            b.set_full_picture(lid, "f1", "full-1", 50)?;
+            b.set_contact_ephemeral(lid, 86_400, 30)?;
+            b.set_contact_ephemeral(pn, 604_800, 20)?;
+            // An outgoing op still pending under the LID.
+            b.tx.execute("INSERT INTO pending_ops (chat, target, op, author, created) VALUES (?1, 'txt', 1, ?1, 1)", [lid])?;
+            assert!(b.set_lid("900", "955")?);
+            b.merge_lid("900", "955")
+        }).unwrap();
+        let snapshot = |store: &mut Store| -> Vec<i64> {
+            vec![
+                count(store, "SELECT count(*) FROM media_unavailable WHERE chat = '955@s.whatsapp.net' AND id = 'img'"),
+                count(store, "SELECT count(*) FROM pins WHERE chat = '955@s.whatsapp.net'"),
+                count(store, "SELECT count(*) FROM chat_labels WHERE chat = '955@s.whatsapp.net' AND label = '7'"),
+                count(store, "SELECT coalesce(sum(count), 0) FROM shared_media_counts WHERE chat = '955@s.whatsapp.net'"),
+                count(store, "SELECT count(*) FROM pictures WHERE jid = '955@s.whatsapp.net' AND cache_name = 'cache-new' AND checked = 200"),
+                count(store, "SELECT count(*) FROM full_pictures WHERE jid = '955@s.whatsapp.net' AND cache_name = 'full-1'"),
+                count(store, "SELECT count(*) FROM contact_ephemeral WHERE jid = '955@s.whatsapp.net' AND duration = 86400"),
+                count(store, "SELECT count(*) FROM pending_ops WHERE chat = '955@s.whatsapp.net' AND author = '955@s.whatsapp.net'"),
+                // No orphans left under the LID.
+                count(store, "SELECT (SELECT count(*) FROM media_unavailable WHERE chat = '900@lid')
+                    + (SELECT count(*) FROM pins WHERE chat = '900@lid') + (SELECT count(*) FROM chat_labels WHERE chat = '900@lid')
+                    + (SELECT count(*) FROM shared_media_counts WHERE chat = '900@lid') + (SELECT count(*) FROM pictures WHERE jid = '900@lid')
+                    + (SELECT count(*) FROM full_pictures WHERE jid = '900@lid') + (SELECT count(*) FROM contact_ephemeral WHERE jid = '900@lid')
+                    + (SELECT count(*) FROM pending_ops WHERE chat = '900@lid')"),
+            ]
+        };
+        let first = snapshot(&mut store);
+        assert_eq!(first, vec![1, 1, 1, 1, 1, 1, 1, 1, 0]);
+        // Merging twice changes nothing.
+        assert!(!store.batch(|b| b.merge_lid("900", "955")).unwrap());
+        assert_eq!(snapshot(&mut store), first);
+        assert_eq!(store.batch(|b| b.link_lid("900", "955")).unwrap(), LidLink::Known);
+    }
+
+    #[test]
+    fn a_conflicting_lid_mapping_does_not_merge() {
+        let (_d, _path, mut store) = open_tmp(14);
+        store.batch(|b| {
+            b.ensure_chat("911@lid", chat_kind::USER)?;
+            b.upsert_message(&NewMessage { sender: "911@lid", ..msg("911@lid", "a", 1, "x") })?;
+            assert_eq!(b.link_lid("910", "1555")?, LidLink::New);
+            // The number is taken by another LID, and the LID by another number.
+            assert_eq!(b.link_lid("911", "1555")?, LidLink::Conflict);
+            assert_eq!(b.link_lid("910", "1666")?, LidLink::Conflict);
+            Ok(())
+        }).unwrap();
+        assert_eq!(count(&mut store, "SELECT count(*) FROM chats WHERE id = '911@lid'"), 1);
+        assert_eq!(count(&mut store, "SELECT count(*) FROM lids"), 1);
+        // An announced number change moves the LID explicitly.
+        assert!(store.batch(|b| b.relink_lid("910", "1666")).unwrap());
+        assert_eq!(count(&mut store, "SELECT count(*) FROM lids WHERE lid = '910' AND pn = '1666'"), 1);
+    }
+
+    #[test]
+    fn merged_business_badge_follows_the_newer_lookup() {
+        let (_d, _path, mut store) = open_tmp(14);
+        store.batch(|b| {
+            b.tx.execute("INSERT INTO business_names (jid, name, verified, ts) VALUES ('920@lid', 'Shop', 1, 10)", [])?;
+            b.tx.execute("INSERT INTO business_names (jid, name, verified, ts) VALUES ('1920@s.whatsapp.net', 'Shop', 0, 20)", [])?;
+            b.merge_lid("920", "1920")
+        }).unwrap();
+        assert_eq!(count(&mut store, "SELECT verified FROM business_names WHERE jid = '1920@s.whatsapp.net'"), 0,
+            "a newer lookup that revoked the badge wins over an older verified one");
     }
 
     #[test]
