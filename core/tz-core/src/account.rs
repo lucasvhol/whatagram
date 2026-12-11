@@ -443,6 +443,9 @@ pub enum Command {
     CreateCommunityGroup { community: String, name: String },
     /// GRP-02: links a group we admin to a community, or unlinks it.
     LinkCommunityGroup { community: String, group: String, link: bool },
+    /// SY S7: the Communities UI opened (refreshes when stale) or its
+    /// Retry was pressed.
+    RefreshCommunities,
     /// Adds or removes a WhatsApp label on a chat (synced to the phone).
     SetChatLabel { chat: String, label: String, on: bool },
     /// Block or unblock a contact (online only).
@@ -929,6 +932,16 @@ enum PictureOutcome {
     Failed,
 }
 
+/// One community from `list_participating`: (jid, name, subgroups), the
+/// subgroups `None` when their lookup failed (SY S7).
+type CommunityListing = (String, String, Option<Vec<(String, String, i64, Option<i64>)>>);
+
+/// Meta key and values the Communities UI reads (SY S7). Missing: never
+/// listed yet, so the UI says "Loading…".
+pub(crate) const COMMUNITIES_STATUS: &str = "communities_status";
+pub(crate) const COMMUNITIES_LISTED: &str = "listed";
+pub(crate) const COMMUNITIES_FAILED: &str = "failed";
+
 /// Which lookup a picture takes (SY S6): community parents need the
 /// Community route, there is no automatic fallback upstream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -976,13 +989,15 @@ enum Input {
     DrainDurable,
     /// Communities and their linked groups (GRP-01); `None` when the
     /// participating list itself failed.
-    CommunitiesListed { epoch: u64, list: Option<Vec<(String, String, Vec<(String, String, i64, Option<i64>)>)>> },
+    CommunitiesListed { epoch: u64, run: u64, list: Option<Vec<CommunityListing>> },
     CommunitiesRefresh,
     ChatLabelFailed { chat: String, label: String, on: bool },
     EventAnswered { key: String, going: bool },
     CommunityChanged { text: String },
     /// Channels this account follows (CH-01, read-only).
     ChannelsListed(Vec<whatsapp_rust::features::NewsletterMetadata>),
+    /// SY S7 audit: listing followed channels failed on this connection.
+    ChannelsListFailed { epoch: u64 },
     /// A page of one channel's posts, newest first or older than a cursor.
     ChannelMessages { chat: String, messages: Vec<whatsapp_rust::features::NewsletterMessage> },
     /// A phone re-upload that went unanswered: ask again (backoff).
@@ -1526,6 +1541,14 @@ struct Worker {
     lid_unresolved_order: std::collections::VecDeque<String>,
     /// SY S4: the phone asked for a contact resync; one per 30 s window.
     contacts_refresh: Refresh,
+    /// SY S7: one communities pass at a time, retried with backoff; `run`
+    /// tags each pass so only the latest answer lands.
+    communities_refresh: Refresh,
+    communities_run: u64,
+    communities_failures: u32,
+    /// SY S7 audit: followed channels, retried with backoff on failure.
+    channels_refresh: Refresh,
+    channels_failures: u32,
     contact_sync_wanted: bool,
     /// This run linked a new device: its first sync carries first names.
     paired_this_run: bool,
@@ -3335,6 +3358,112 @@ mod text_preview_tests {
         Ok(())
     }
 
+    fn community(jid: &str, name: &str, groups: Option<&[&str]>) -> CommunityListing {
+        (jid.into(), name.into(), groups.map(|g| g.iter().map(|c| (c.to_string(), "G".to_string(), 0, Some(2))).collect()))
+    }
+
+    fn communities_status(worker: &Worker) -> Option<String> {
+        worker.store.meta(COMMUNITIES_STATUS).unwrap()
+    }
+
+    #[test]
+    fn communities_fill_after_a_failed_first_list_without_restart() -> Result<()> {
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        let epoch = worker.connection_epoch;
+        let now = Instant::now();
+        assert_eq!(communities_status(&worker), None, "never listed: Loading");
+        let run = worker.begin_communities(now).unwrap();
+        worker.communities_listed(epoch, run, None);
+        assert_eq!(communities_status(&worker).as_deref(), Some(COMMUNITIES_FAILED));
+        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::ChatsChanged)), "the UI shows Failed");
+        assert!(worker.begin_communities(now).is_none(), "backoff");
+        let run = worker.begin_communities(now + Duration::from_secs(11)).expect("retried after the backoff");
+        worker.communities_listed(epoch, run, Some(vec![community("c@g.us", "Club", Some(&["a@g.us"]))]));
+        let rows = worker.store.communities()?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(communities_status(&worker).as_deref(), Some(COMMUNITIES_LISTED));
+        assert_eq!(worker.communities_failures, 0);
+        // A good list stays fresh: opening the UI does not ask again.
+        assert!(worker.begin_communities(now + Duration::from_secs(60)).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_parent_whose_subgroups_failed_is_kept() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let epoch = worker.connection_epoch;
+        worker.store.batch(|b| b.set_community("old@g.us", "Old", &[("o1@g.us".into(), "O".into(), 0, None)]))?;
+        let run = worker.begin_communities(Instant::now()).unwrap();
+        worker.communities_listed(epoch, run, Some(vec![
+            community("new@g.us", "New", None),
+            community("old@g.us", "Old", None),
+        ]));
+        let rows = worker.store.communities()?;
+        let view: Vec<_> = rows.iter().map(|r| (r.community.as_str(), r.group.as_str(), r.subgroups_known)).collect();
+        assert_eq!(view, [("new@g.us", "", false), ("old@g.us", "o1@g.us", true)]);
+        // The missing subgroups are asked again soon, not in ten minutes.
+        assert!(worker.begin_communities(Instant::now() + Duration::from_secs(31)).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_latest_communities_pass_lands() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let first_epoch = worker.connection_epoch;
+        let first = worker.begin_communities(Instant::now()).unwrap();
+        // The link drops mid-flight and a new connection lists again.
+        worker.communities_refresh.disconnect();
+        worker.connection_epoch += 1;
+        let epoch = worker.connection_epoch;
+        let second = worker.begin_communities(Instant::now()).unwrap();
+        worker.communities_listed(epoch, second, Some(vec![community("new@g.us", "New", Some(&["n@g.us"]))]));
+        worker.communities_listed(first_epoch, first, Some(vec![community("stale@g.us", "Stale", Some(&["s@g.us"]))]));
+        // Same connection, an older pass answering late.
+        worker.communities_listed(epoch, first, Some(Vec::new()));
+        let rows = worker.store.communities()?;
+        assert_eq!(rows.iter().map(|r| r.community.as_str()).collect::<Vec<_>>(), ["new@g.us"]);
+        Ok(())
+    }
+
+    #[test]
+    fn cached_communities_survive_a_failed_list() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let epoch = worker.connection_epoch;
+        worker.store.batch(|b| b.set_community("c@g.us", "Club", &[("a@g.us".into(), "A".into(), 0, None)]))?;
+        let run = worker.begin_communities(Instant::now()).unwrap();
+        worker.communities_listed(epoch, run, None);
+        assert_eq!(worker.store.communities()?.len(), 1);
+        assert_eq!(worker.communities_failures, 1);
+        // The next failures wait longer, capped.
+        for _ in 0..5 {
+            worker.communities_refresh.request();
+            let run = worker.begin_communities(Instant::now()).unwrap();
+            worker.communities_listed(epoch, run, None);
+        }
+        assert!(worker.begin_communities(Instant::now() + Duration::from_secs(299)).is_none());
+        assert!(worker.begin_communities(Instant::now() + Duration::from_secs(301)).is_some());
+        assert_eq!(worker.store.communities()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_channels_list_is_retried_with_backoff() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let now = Instant::now();
+        assert!(worker.channels_refresh.begin(now));
+        worker.channels_listed(false);
+        assert_eq!(worker.channels_failures, 1);
+        assert!(!worker.channels_refresh.begin(now), "backoff");
+        assert!(worker.channels_refresh.begin(now + Duration::from_secs(11)), "retried without reconnecting");
+        worker.channels_listed(true);
+        assert_eq!(worker.channels_failures, 0);
+        assert!(!worker.channels_refresh.begin(Instant::now() + Duration::from_secs(600)), "fresh after a good list");
+        // A follow made here lists again at once.
+        worker.channels_refresh.invalidate();
+        assert!(worker.channels_refresh.begin(Instant::now()));
+        Ok(())
+    }
+
     #[test]
     fn community_parents_take_the_community_route() {
         assert_eq!(picture_route(true, true), PictureRoute::Community);
@@ -3381,7 +3510,8 @@ mod text_preview_tests {
         assert_eq!(worker.picture_queue.iter().filter(|j| **j == jid).count(), 1);
         assert_eq!(worker.sync_counters.pictures_stale, 1);
 
-        worker.communities_listed(old, Some(vec![("120363000000000001@g.us".into(), "C".into(), Vec::new())]));
+        let run = worker.communities_run;
+        worker.communities_listed(old, run, Some(vec![("120363000000000001@g.us".into(), "C".into(), Some(Vec::new()))]));
         assert!(worker.store.communities()?.is_empty());
         assert_eq!(worker.sync_counters.communities_ok, 0);
         assert!(!sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::PictureChanged { .. })));
@@ -3395,7 +3525,7 @@ mod text_preview_tests {
             PictureOutcome::Found, None);
         assert!(worker.store.picture(&jid)?.is_some());
         assert_eq!(worker.sync_counters.pictures.get(&PictureOutcome::Found), Some(&1));
-        worker.communities_listed(live, None);
+        worker.communities_listed(live, run, None);
         assert_eq!(worker.sync_counters.communities_failed, 1);
         Ok(())
     }
@@ -3687,6 +3817,11 @@ impl Worker {
             lid_unresolved: HashMap::new(),
             lid_unresolved_order: std::collections::VecDeque::new(),
             contacts_refresh: Refresh::new(crate::sync_policy::CONTACT_SYNC_WINDOW),
+            communities_refresh: Refresh::new(crate::sync_policy::COMMUNITIES_FRESHNESS),
+            communities_run: 0,
+            communities_failures: 0,
+            channels_refresh: Refresh::new(crate::sync_policy::CHANNELS_FRESHNESS),
+            channels_failures: 0,
             contact_sync_wanted: false,
             paired_this_run: false,
             business_refresh: Refresh::new(crate::sync_policy::BUSINESS_PASS_THROTTLE),
@@ -4198,10 +4333,10 @@ impl Worker {
                         }
                     }
                 }
-                Input::CommunitiesListed { epoch, list } => self.communities_listed(epoch, list),
-                Input::CommunitiesRefresh => self.refresh_communities(),
+                Input::CommunitiesListed { epoch, run, list } => self.communities_listed(epoch, run, list),
+                Input::CommunitiesRefresh => self.invalidate_communities(),
                 Input::CommunityChanged { text } => {
-                    self.refresh_communities();
+                    self.invalidate_communities();
                     self.emit(Event::SyncStatus { kind: "notice".into(), active: false, ok: true, text });
                 }
                 Input::EventAnswered { key, going } => {
@@ -4216,8 +4351,18 @@ impl Worker {
                     self.emit(Event::Error("Could not change the chat's label. Try again.".into()));
                 }
                 Input::ChannelsListed(channels) => {
-                    if let Err(e) = self.project_channels(channels) {
-                        log::warn!("channels: {e:#}");
+                    let ok = match self.project_channels(channels) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            log::warn!("channels: {e:#}");
+                            false
+                        }
+                    };
+                    self.channels_listed(ok);
+                }
+                Input::ChannelsListFailed { epoch } => {
+                    if epoch == self.connection_epoch {
+                        self.channels_listed(false);
                     }
                 }
                 Input::ChannelMessages { chat, messages } => {
@@ -6297,7 +6442,7 @@ impl Worker {
                     b.ensure_chat(&chat, chat_kind::NEWSLETTER)?;
                     b.set_chat_name(&chat, &name)
                 })?;
-                self.refresh_channels();
+                self.invalidate_channels();
                 self.emit(Event::ChatsChanged);
                 self.emit(Event::OpenChat { chat });
             }
@@ -6327,7 +6472,7 @@ impl Worker {
             }
             GroupOutcome::Joined if chat.ends_with("@newsletter") => {
                 self.store.batch(|b| b.ensure_chat(&chat, chat_kind::NEWSLETTER))?;
-                self.refresh_channels(); // name, then its newest posts
+                self.invalidate_channels(); // name, then its newest posts
                 self.emit(Event::ChatsChanged);
                 self.emit(Event::OpenChat { chat });
             }
@@ -6804,18 +6949,27 @@ impl Worker {
         }
     }
 
-    /// A participating-communities answer. Stale ones (an older connection)
-    /// are dropped; a failed list keeps what is stored.
-    fn communities_listed(
-        &mut self,
-        epoch: u64,
-        list: Option<Vec<(String, String, Vec<(String, String, i64, Option<i64>)>)>>,
-    ) {
-        if epoch != self.connection_epoch {
+    /// A participating-communities answer (SY S7). Answers from an older
+    /// connection or an older pass are dropped. A failed list keeps what is
+    /// stored and retries with backoff; `retain_communities` runs only on a
+    /// good list. A parent whose subgroups failed is still stored.
+    fn communities_listed(&mut self, epoch: u64, run: u64, list: Option<Vec<CommunityListing>>) {
+        if epoch != self.connection_epoch || run != self.communities_run {
             return;
         }
+        let now = Instant::now();
+        // A change during the pass (join, link) asks again right after it.
+        let again = self.communities_refresh.obsolete();
         let Some(list) = list else {
             self.sync_counters.communities_failed += 1;
+            self.communities_failures += 1;
+            let backoff = &crate::sync_policy::COMMUNITIES_RETRY_BACKOFF;
+            let wait = backoff[(self.communities_failures as usize - 1).min(backoff.len() - 1)];
+            self.communities_refresh.retry_after(now, wait);
+            self.set_communities_status(COMMUNITIES_FAILED);
+            if again {
+                self.refresh_communities();
+            }
             return;
         };
         self.sync_counters.communities_ok += 1;
@@ -6823,63 +6977,99 @@ impl Worker {
         let result = self.store.batch(|b| {
             b.retain_communities(&keep)?;
             for (jid, name, groups) in &list {
-                b.set_community(jid, name, groups)?;
+                match groups {
+                    Some(groups) => b.set_community(jid, name, groups)?,
+                    None => b.set_community_parent(jid, name)?,
+                }
             }
-            Ok(())
+            b.set_meta(COMMUNITIES_STATUS, COMMUNITIES_LISTED)
         });
         match result {
-            Ok(()) => self.emit(Event::ChatsChanged),
-            Err(e) => log::warn!("saving communities failed: {e:#}"),
+            Ok(()) => {
+                self.communities_failures = 0;
+                // A parent whose groups failed asks again soon.
+                if list.iter().any(|(_, _, groups)| groups.is_none()) {
+                    self.communities_refresh.retry_after(now, crate::sync_policy::COMMUNITIES_RETRY_BACKOFF[1]);
+                } else {
+                    self.communities_refresh.finish(now, true);
+                }
+                self.emit(Event::ChatsChanged);
+            }
+            Err(e) => {
+                log::warn!("saving communities failed: {e:#}");
+                self.communities_refresh.finish(now, false);
+            }
+        }
+        if again {
+            self.refresh_communities();
         }
     }
 
+    /// Stores the list's state for the UI (Loading / Empty / Failed) and
+    /// tells it when it changed.
+    fn set_communities_status(&mut self, status: &str) {
+        if self.store.meta(COMMUNITIES_STATUS).ok().flatten().as_deref() == Some(status) {
+            return;
+        }
+        if self.store.batch(|b| b.set_meta(COMMUNITIES_STATUS, status)).is_ok() {
+            self.emit(Event::ChatsChanged);
+        }
+    }
+
+    /// A community changed here or on the server: list again now.
+    fn invalidate_communities(&mut self) {
+        self.communities_refresh.invalidate();
+        self.refresh_communities();
+    }
+
+    /// Starts a pass when one is due: returns its run tag.
+    fn begin_communities(&mut self, now: Instant) -> Option<u64> {
+        if !self.communities_refresh.begin(now) {
+            return None;
+        }
+        self.communities_run += 1;
+        Some(self.communities_run)
+    }
+
     /// GRP-01: the communities we are in and each one's visible groups.
-    /// A community whose group list fails keeps its last known links.
+    /// Runs on connect, when the Communities UI opens and the list is stale,
+    /// and on the tick while a failure waits to be retried.
     fn refresh_communities(&mut self) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        let Some(run) = self.begin_communities(Instant::now()) else { return };
         let tx = self.tx.clone();
         let epoch = self.connection_epoch;
-        let known: HashMap<String, (String, Vec<(String, String, i64, Option<i64>)>)> = self.store.communities()
-            .unwrap_or_default()
-            .into_iter()
-            .fold(HashMap::new(), |mut map, (parent, name, child, subject, flags, members, _)| {
-                map.entry(parent).or_insert_with(|| (name, Vec::new())).1
-                    .push((child, subject, flags, (members >= 0).then_some(members)));
-                map
-            });
         self.runtime.spawn(async move {
             let community = client.community();
             let parents = match community.list_participating().await {
                 Ok(parents) => parents,
                 Err(e) => {
                     log::warn!("listing communities failed: {e:?}");
-                    let _ = tx.send(Input::CommunitiesListed { epoch, list: None });
+                    let _ = tx.send(Input::CommunitiesListed { epoch, run, list: None });
                     return;
                 }
             };
             let mut result = Vec::new();
+            let mut failed = 0usize;
             for parent in parents {
                 let jid = parent.id.to_string();
                 let name = parent.subject.clone().unwrap_or_default();
-                match community.get_subgroups(&parent.id).await {
-                    Ok(groups) => {
-                        let groups = groups.into_iter().map(|g| {
-                            let flags = i64::from(g.is_default_sub_group) | (i64::from(g.is_general_chat) << 1)
-                                | (i64::from(g.is_hidden_group) << 2);
-                            (g.id.to_string(), g.subject, flags, g.participant_count.map(i64::from))
-                        }).collect();
-                        result.push((jid, name, groups));
-                    }
+                let groups = match community.get_subgroups(&parent.id).await {
+                    Ok(groups) => Some(groups.into_iter().map(|g| {
+                        let flags = i64::from(g.is_default_sub_group) | (i64::from(g.is_general_chat) << 1)
+                            | (i64::from(g.is_hidden_group) << 2);
+                        (g.id.to_string(), g.subject, flags, g.participant_count.map(i64::from))
+                    }).collect()),
                     Err(e) => {
+                        failed += 1;
                         log::warn!("community groups failed: {e:?}");
-                        if let Some((_, groups)) = known.get(&jid) {
-                            result.push((jid, name, groups.clone()));
-                        }
+                        None
                     }
-                }
+                };
+                result.push((jid, name, groups));
             }
-            log::info!("communities: {}", result.len());
-            let _ = tx.send(Input::CommunitiesListed { epoch, list: Some(result) });
+            log::info!("communities: {} (subgroups failed: {failed})", result.len());
+            let _ = tx.send(Input::CommunitiesListed { epoch, run, list: Some(result) });
         });
     }
 
@@ -6898,16 +7088,49 @@ impl Worker {
     /// CH-01: list followed channels, then fetch each one's newest posts.
     fn refresh_channels(&mut self) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
+        if !self.channels_refresh.begin(Instant::now()) {
+            return;
+        }
         let tx = self.tx.clone();
+        let epoch = self.connection_epoch;
         self.runtime.spawn(async move {
             match client.newsletter().list_subscribed().await {
                 Ok(list) => {
                     log::info!("channels: {} followed", list.len());
                     let _ = tx.send(Input::ChannelsListed(list));
                 }
-                Err(e) => log::warn!("listing channels failed: {e:?}"),
+                Err(e) => {
+                    log::warn!("listing channels failed: {e:?}");
+                    let _ = tx.send(Input::ChannelsListFailed { epoch });
+                }
             }
         });
+    }
+
+    /// A channel was followed or created here: list again now.
+    fn invalidate_channels(&mut self) {
+        self.channels_refresh.invalidate();
+        self.refresh_channels();
+    }
+
+    /// SY S7 audit: a failed channels list was only retried on the next
+    /// connection. Now it backs off and retries on the tick.
+    fn channels_listed(&mut self, ok: bool) {
+        let now = Instant::now();
+        // A follow during the pass asks again right after it.
+        let again = self.channels_refresh.obsolete();
+        if ok {
+            self.channels_failures = 0;
+            self.channels_refresh.finish(now, true);
+        } else {
+            self.channels_failures += 1;
+            let backoff = &crate::sync_policy::CHANNELS_RETRY_BACKOFF;
+            let wait = backoff[(self.channels_failures as usize - 1).min(backoff.len() - 1)];
+            self.channels_refresh.retry_after(now, wait);
+        }
+        if again {
+            self.refresh_channels();
+        }
     }
 
     fn fetch_channel_page(&mut self, chat: String, before: Option<u64>) {
@@ -7116,6 +7339,8 @@ impl Worker {
         self.pictures_in_flight = 0;
         self.replays_attempted.clear();
         self.contacts_refresh.disconnect();
+        self.communities_refresh.disconnect();
+        self.channels_refresh.disconnect();
         let unresolved = self.store.unresolved_lid_chats().unwrap_or(-1);
         log::info!("scoped sync cycle: requests={}, state writes={}, UI updates={}, peak group payload bytes~{}, {}",
             self.refresh_requests, self.refresh_writes, self.refresh_updates, self.refresh_peak_group_bytes,
@@ -7223,6 +7448,7 @@ impl Worker {
                 self.emit(Event::Link(LinkState::Connected));
                 self.report_sync();
                 self.pump_thumbs();
+                self.channels_refresh.request();
                 self.refresh_channels();
                 self.refresh_communities();
                 self.replay_labels();
@@ -9587,6 +9813,13 @@ impl Worker {
                     }
                 });
             }
+            Command::RefreshCommunities => {
+                if self.communities_failures > 0 {
+                    // Retry pressed: skip the backoff.
+                    self.communities_refresh.request();
+                }
+                self.refresh_communities();
+            }
             Command::StartCall { peer, video } => self.start_call(peer, video),
             Command::DownloadFavorite { hash } => self.download_favorite(hash)?,
             Command::AcceptCall => self.accept_call(),
@@ -11128,6 +11361,12 @@ impl Worker {
             self.retry_unresolved_lids(false);
             self.pump_contact_sync();
             self.retry_pictures();
+            if self.communities_failures > 0 {
+                self.refresh_communities();
+            }
+            if self.channels_failures > 0 {
+                self.refresh_channels();
+            }
         }
         self.expire_older_requests();
         self.pump_prefetch();

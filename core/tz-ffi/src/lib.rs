@@ -550,6 +550,10 @@ mod ffi {
         /// Communities' linked groups, one row each, fields joined by U+001F:
         /// community, community name, group, subject, flags, members, joined (0/1).
         fn communities(self: &Core) -> Result<Vec<String>>;
+        /// SY S7: 0 never listed (Loading), 1 listed, 2 the last list failed.
+        fn communities_status(self: &Core) -> i32;
+        /// SY S7: refreshes when stale; after a failure, retries now.
+        fn refresh_communities(self: &Core);
         /// Labels from the phone: id, name, color, chat count (U+001F joined).
         fn labels(self: &Core) -> Result<Vec<String>>;
         /// The phone turned link previews off (synced privacy setting).
@@ -2015,9 +2019,22 @@ impl Core {
     }
 
     fn communities(&self) -> anyhow::Result<Vec<String>> {
-        self.with_reader(|r| Ok(r.communities()?.into_iter().map(|(c, name, g, subject, flags, members, joined)| {
-            [c, name, g, subject, flags.to_string(), members.to_string(), u8::from(joined).to_string()].join("\u{1f}")
+        self.with_reader(|r| Ok(r.communities()?.into_iter().map(|row| {
+            [row.community, row.name, row.group, row.subject, row.flags.to_string(), row.members.to_string(),
+             u8::from(row.joined).to_string(), u8::from(row.subgroups_known).to_string()].join("\u{1f}")
         }).collect()))
+    }
+
+    fn communities_status(&self) -> i32 {
+        self.with_reader(|r| Ok(match r.meta("communities_status")?.as_deref() {
+            Some("listed") => 1,
+            Some("failed") => 2,
+            _ => 0,
+        })).unwrap_or(0)
+    }
+
+    fn refresh_communities(&self) {
+        self.command(Command::RefreshCommunities);
     }
 
     fn link_previews_disabled(&self) -> bool {

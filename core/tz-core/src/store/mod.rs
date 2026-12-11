@@ -289,7 +289,7 @@ pub struct SharedMediaRow {
     pub media_unavailable: bool,
 }
 
-const SCHEMA_VERSION: i64 = 41;
+const SCHEMA_VERSION: i64 = 42;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -646,7 +646,9 @@ CREATE TABLE IF NOT EXISTS group_info (
 CREATE TABLE IF NOT EXISTS communities (
     jid     TEXT PRIMARY KEY,
     name    TEXT NOT NULL DEFAULT '',
-    fetched INTEGER NOT NULL DEFAULT 0
+    fetched INTEGER NOT NULL DEFAULT 0,
+    -- v42 (SY S7): 1 once a subgroup list was stored; 0 shows Loading.
+    subgroups_known INTEGER NOT NULL DEFAULT 0
 );
 -- WhatsApp labels synced from the phone (v36, FOLD-01, read-only here).
 CREATE TABLE IF NOT EXISTS labels (
@@ -1158,21 +1160,59 @@ pub mod counters {
     }
 }
 
-/// Communities and their linked groups, one row per group:
-/// (community, community name, group, subject, flags, members, joined).
+/// One row of `communities_rows`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommunityRow {
+    pub community: String,
+    pub name: String,
+    /// Empty for a parent with no visible subgroup (SY S7).
+    pub group: String,
+    pub subject: String,
+    pub flags: i64,
+    pub members: i64,
+    pub joined: bool,
+    /// False until a subgroup list was stored: the UI says "Loading…".
+    pub subgroups_known: bool,
+}
+
+/// Communities and their linked groups, one row per group, and one row
+/// with an empty group for a parent without any (SY S7: the parent shows).
 /// Hidden groups are listed only when we are in them.
-fn communities_rows(conn: &rusqlite::Connection) -> Result<Vec<(String, String, String, String, i64, i64, bool)>> {
+fn communities_rows(conn: &rusqlite::Connection) -> Result<Vec<CommunityRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT c.jid, c.name, g.child, coalesce(nullif(ch.name, ''), g.subject), g.flags, coalesce(g.members, -1),
-                coalesce(gi.my_role, -1) >= 0 OR ch.id IS NOT NULL AND gi.jid IS NULL
-         FROM communities c JOIN community_groups g ON g.parent = c.jid
+        "SELECT c.jid, c.name, coalesce(g.child, ''), coalesce(nullif(ch.name, ''), g.subject, ''), coalesce(g.flags, 0),
+                coalesce(g.members, -1),
+                g.child IS NOT NULL AND (coalesce(gi.my_role, -1) >= 0 OR ch.id IS NOT NULL AND gi.jid IS NULL),
+                c.subgroups_known
+         FROM communities c LEFT JOIN community_groups g ON g.parent = c.jid
          LEFT JOIN chats ch ON ch.id = g.child
          LEFT JOIN group_info gi ON gi.jid = g.child
          ORDER BY lower(c.name), (g.flags & 1) DESC, (g.flags & 2) DESC, lower(g.subject)",
     )?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?;
-    let rows: Vec<(String, String, String, String, i64, i64, bool)> = rows.collect::<rusqlite::Result<_>>()?;
-    Ok(rows.into_iter().filter(|row| row.6 || row.4 & 4 == 0).collect())
+    let rows = stmt.query_map([], |r| Ok(CommunityRow {
+        community: r.get(0)?, name: r.get(1)?, group: r.get(2)?, subject: r.get(3)?, flags: r.get(4)?,
+        members: r.get(5)?, joined: r.get(6)?, subgroups_known: r.get(7)?,
+    }))?;
+    let rows: Vec<CommunityRow> = rows.collect::<rusqlite::Result<_>>()?;
+    // Hidden groups we are not in drop out; a parent whose every group was
+    // hidden keeps one empty row so it still shows.
+    let mut out: Vec<CommunityRow> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let visible = row.joined || row.flags & 4 == 0;
+        if visible {
+            out.push(row);
+        } else if !rows_has(&out, &row.community) {
+            out.push(CommunityRow { group: String::new(), subject: String::new(), flags: 0, members: -1, joined: false, ..row });
+        }
+    }
+    // An empty placeholder gives way to a real group of the same parent.
+    let real: std::collections::HashSet<String> = out.iter().filter(|r| !r.group.is_empty()).map(|r| r.community.clone()).collect();
+    out.retain(|r| !r.group.is_empty() || !real.contains(&r.community));
+    Ok(out)
+}
+
+fn rows_has(rows: &[CommunityRow], community: &str) -> bool {
+    rows.iter().any(|r| r.community == community)
 }
 
 
@@ -1187,7 +1227,7 @@ impl Store {
         Ok(self.conn.prepare_cached("SELECT 1 FROM chats WHERE id = ?1")?.exists([id])?)
     }
 
-    pub fn communities(&self) -> Result<Vec<(String, String, String, String, i64, i64, bool)>> {
+    pub fn communities(&self) -> Result<Vec<CommunityRow>> {
         communities_rows(&self.conn)
     }
 
@@ -1590,6 +1630,13 @@ impl Store {
             }
             if !conn.prepare("SELECT 1 FROM pragma_table_info('sync_inbox') WHERE name = 'session_id'")?.exists([])? {
                 conn.execute_batch("ALTER TABLE sync_inbox ADD COLUMN session_id TEXT;")?;
+            }
+            // v42 (SY S7): a parent can be stored before its subgroups are
+            // known. Every older row was stored with its list.
+            if version > 0 && version < 42
+                && !conn.prepare("SELECT 1 FROM pragma_table_info('communities') WHERE name = 'subgroups_known'")?.exists([])? {
+                conn.execute_batch("ALTER TABLE communities ADD COLUMN subgroups_known INTEGER NOT NULL DEFAULT 0;
+                                    UPDATE communities SET subgroups_known = 1;")?;
             }
             // v40: seed the inbox totals from one scan (the triggers keep them
             // from here). The same transaction created the triggers, so no
@@ -2435,11 +2482,21 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// A community whose subgroup list could not be fetched (SY S7): the
+    /// parent is stored (or renamed) and its known links stay as they are.
+    pub(crate) fn set_community_parent(&self, jid: &str, name: &str) -> Result<()> {
+        self.tx.prepare_cached(
+            "INSERT INTO communities (jid, name, fetched) VALUES (?1, ?2, unixepoch())
+             ON CONFLICT(jid) DO UPDATE SET name = excluded.name",
+        )?.execute(params![jid, name])?;
+        Ok(())
+    }
+
     /// One community's name and its full list of visible linked groups.
     pub fn set_community(&self, jid: &str, name: &str, groups: &[(String, String, i64, Option<i64>)]) -> Result<()> {
         self.tx.prepare_cached(
-            "INSERT INTO communities (jid, name, fetched) VALUES (?1, ?2, unixepoch())
-             ON CONFLICT(jid) DO UPDATE SET name = excluded.name, fetched = excluded.fetched",
+            "INSERT INTO communities (jid, name, fetched, subgroups_known) VALUES (?1, ?2, unixepoch(), 1)
+             ON CONFLICT(jid) DO UPDATE SET name = excluded.name, fetched = excluded.fetched, subgroups_known = 1",
         )?.execute(params![jid, name])?;
         self.tx.prepare_cached("DELETE FROM community_groups WHERE parent = ?1")?.execute([jid])?;
         for (child, subject, flags, members) in groups {
@@ -4664,7 +4721,7 @@ impl Reader {
 
     /// Groups we are in that `jid` is in too (as last fetched).
     /// Communities and their linked groups (see `communities_rows`).
-    pub fn communities(&self) -> Result<Vec<(String, String, String, String, i64, i64, bool)>> {
+    pub fn communities(&self) -> Result<Vec<CommunityRow>> {
         communities_rows(&self.conn)
     }
 
@@ -6403,8 +6460,8 @@ mod tests {
         }).unwrap();
         let rows = store.communities().unwrap();
         // The hidden group is not listed while we are not in it.
-        assert_eq!(rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(), ["a@g.us", "o@g.us"]);
-        assert!(rows.iter().all(|r| !r.6));
+        assert_eq!(rows.iter().map(|r| r.group.as_str()).collect::<Vec<_>>(), ["a@g.us", "o@g.us"]);
+        assert!(rows.iter().all(|r| !r.joined && r.subgroups_known));
         let reader = Reader::open(&path, &key(35)).unwrap();
         assert_eq!(reader.community_of("o@g.us").unwrap(), Some(("c@g.us".into(), "Club".into())));
         store.batch(|b| b.retain_communities(&[])).unwrap();
@@ -7952,6 +8009,54 @@ mod tests {
         drop(store);
         // Reopening at v40 neither reseeds nor double counts.
         assert_eq!(totals(&Store::open(&path, &key(48)).unwrap()), (2, 1002));
+    }
+
+    /// SY S7: a parent with no visible subgroup still shows, and a parent
+    /// stored before its list says so; a later list fills it.
+    #[test]
+    fn communities_show_parents_without_groups() {
+        let (_d, _path, mut store) = open_tmp(53);
+        store.batch(|b| {
+            b.set_community("e@g.us", "Empty", &[])?;
+            b.set_community_parent("p@g.us", "Pending")?;
+            b.set_community("h@g.us", "Hidden only", &[("x@g.us".into(), "X".into(), 4, None)])
+        }).unwrap();
+        let rows = store.communities().unwrap();
+        let view: Vec<_> = rows.iter().map(|r| (r.community.as_str(), r.group.as_str(), r.subgroups_known)).collect();
+        assert_eq!(view, [("e@g.us", "", true), ("h@g.us", "", true), ("p@g.us", "", false)]);
+        // A failed list later keeps a known list and its flag.
+        store.batch(|b| {
+            b.set_community("p@g.us", "Pending", &[("g@g.us".into(), "G".into(), 0, Some(2))])?;
+            b.set_community_parent("p@g.us", "Renamed")
+        }).unwrap();
+        let rows = store.communities().unwrap();
+        let p: Vec<_> = rows.iter().filter(|r| r.community == "p@g.us").collect();
+        assert_eq!(p.len(), 1);
+        assert_eq!((p[0].name.as_str(), p[0].group.as_str(), p[0].subgroups_known), ("Renamed", "g@g.us", true));
+    }
+
+    /// v41 → v42: stored communities count as having a known list.
+    #[test]
+    fn migrates_v41_to_v42_marking_known_subgroups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v41.db");
+        drop(Store::open(&path, &key(54)).unwrap());
+        {
+            let conn = open_keyed(&path, &key(54), OpenFlags::default()).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE communities DROP COLUMN subgroups_known;
+                 INSERT INTO communities (jid, name) VALUES ('c@g.us', 'Club');
+                 INSERT INTO community_groups (parent, child, subject) VALUES ('c@g.us', 'a@g.us', 'A');
+                 PRAGMA user_version = 41;",
+            ).unwrap();
+        }
+        let store = Store::open(&path, &key(54)).unwrap();
+        let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let rows = store.communities().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].subgroups_known);
+        assert_eq!(rows[0].group, "a@g.us");
     }
 
     /// v40 → v41: the early played table appears; nothing else is touched.

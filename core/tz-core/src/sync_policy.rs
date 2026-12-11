@@ -38,3 +38,18 @@ pub const PICTURE_RETRY_BACKOFF: [Duration; 4] = [
     Duration::from_secs(600),
     Duration::from_secs(3600),
 ];
+
+/// Communities (SY S7): how long a good list is fresh when the Communities
+/// UI opens, and the waits after a failed `list_participating`.
+pub const COMMUNITIES_FRESHNESS: Duration = Duration::from_secs(10 * 60);
+pub const COMMUNITIES_RETRY_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
+
+/// Followed channels (SY S7 audit): listed on connect and after a
+/// follow; a failed list retries on the same backoff as communities.
+pub const CHANNELS_FRESHNESS: Duration = Duration::from_secs(6 * 3600);
+pub const CHANNELS_RETRY_BACKOFF: [Duration; 4] = COMMUNITIES_RETRY_BACKOFF;
