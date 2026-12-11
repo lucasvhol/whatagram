@@ -182,6 +182,47 @@ fn merge_verification(first: Option<bool>, second: Option<bool>) -> Option<bool>
     }
 }
 
+/// ZF11: a short, id-free reason for a failed community join, shown on the
+/// group's row and logged.
+fn join_failure_reason(error: &str) -> &'static str {
+    let e = error.to_ascii_lowercase();
+    if e.contains("not-authorized") || e.contains("forbidden") || e.contains("401") || e.contains("403") {
+        "not allowed"
+    } else if e.contains("full") || e.contains("resource-limit") || e.contains("resource_limit") {
+        "group is full"
+    } else if e.contains("item-not-found") || e.contains("not found") || e.contains("404") || e.contains("gone") {
+        "group no longer exists"
+    } else if e.contains("timeout") || e.contains("timed out") || e.contains("disconnect") || e.contains("not connected") {
+        "no connection, try again"
+    } else {
+        "try again later"
+    }
+}
+
+/// ZF11: "group\tmembers\tapproval\tdescription" for the join preview.
+fn community_preview_text(group: &str, meta: &whatsapp_rust::features::GroupMetadata) -> String {
+    let members = meta.participants.len();
+    let approval = u8::from(meta.membership_approval);
+    let description = meta.description.as_deref().unwrap_or("");
+    format!("{group}\t{members}\t{approval}\t{description}")
+}
+
+#[cfg(test)]
+mod join_text_tests {
+    use super::join_failure_reason;
+
+    #[test]
+    fn join_failure_reasons_never_carry_ids() {
+        assert_eq!(join_failure_reason("iq error 403 forbidden for 120363000000000001@g.us"), "not allowed");
+        assert_eq!(join_failure_reason("resource-limit"), "group is full");
+        assert_eq!(join_failure_reason("item-not-found"), "group no longer exists");
+        assert_eq!(join_failure_reason("request timed out"), "no connection, try again");
+        let other = join_failure_reason("strange 5511999999999@s.whatsapp.net");
+        assert_eq!(other, "try again later");
+        assert!(!other.contains('@'));
+    }
+}
+
 #[cfg(test)]
 #[path = "bench.rs"]
 mod bench;
@@ -437,6 +478,9 @@ pub enum Command {
     Group { chat: String, op: GroupOp },
     /// GRP-01: join a group linked to a community we are in.
     JoinCommunityGroup { community: String, group: String },
+    /// A group of a community you're not in: its members, approval mode
+    /// and description, for the preview before joining.
+    PreviewCommunityGroup { community: String, group: String },
     /// GRP-02: creates a community (with its announcements group).
     CreateCommunity { name: String },
     /// GRP-02 (community admins): a new group inside the community.
@@ -10055,20 +10099,50 @@ impl Worker {
                 self.runtime.spawn(async move {
                     // ZF11: the overview shows the outcome on the group's row.
                     let group = child.to_non_ad_string();
-                    match client.community().join_subgroup(&parent, &child).await {
+                    // The text is "group" or "group\tstate": the state is a
+                    // fixed word (requested) or a short reason, never ids.
+                    let (ok, text) = match client.community().join_subgroup(&parent, &child).await {
                         Ok(_) => {
                             let _ = tx.send(Input::CommunitiesRefresh);
-                            let _ = tx.send(Input::Emit(Event::SyncStatus {
-                                kind: "community_join".into(), active: false, ok: true, text: group,
-                            }));
+                            (true, group)
                         }
+                        // The request reached the admins: not an error.
+                        Err(whatsapp_rust::features::CommunityError::MembershipApprovalRequired(_)) => (true, format!("{group}\trequested")),
                         Err(e) => {
-                            log::warn!("joining a community group failed: {e:?}");
-                            let _ = tx.send(Input::Emit(Event::SyncStatus {
-                                kind: "community_join".into(), active: false, ok: false, text: format!("{group}\t{e}"),
-                            }));
+                            let reason = join_failure_reason(&e.to_string());
+                            log::warn!("joining a community group failed: {reason}");
+                            (false, format!("{group}\t{reason}"))
                         }
-                    }
+                    };
+                    let _ = tx.send(Input::Emit(Event::SyncStatus {
+                        kind: "community_join".into(), active: false, ok, text,
+                    }));
+                });
+            }
+            Command::PreviewCommunityGroup { community, group } => {
+                let parsed = (community.parse::<Jid>(), group.parse::<Jid>());
+                let (Some(client), (Ok(parent), Ok(child))) = (self.client.clone().filter(|_| self.connected), parsed) else {
+                    // Offline: the preview says so instead of loading forever.
+                    self.emit(Event::SyncStatus {
+                        kind: "community_preview".into(), active: false, ok: false, text: group,
+                    });
+                    return Ok(());
+                };
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    // "group\tmembers\tapproval(0|1)\tdescription": the
+                    // description is last, so its own tabs survive.
+                    let group = child.to_non_ad_string();
+                    let (ok, text) = match client.community().query_linked_group(&parent, &child).await {
+                        Ok(meta) => (true, community_preview_text(&group, &meta)),
+                        Err(e) => {
+                            log::warn!("previewing a community group failed: {}", join_failure_reason(&e.to_string()));
+                            (false, group)
+                        }
+                    };
+                    let _ = tx.send(Input::Emit(Event::SyncStatus {
+                        kind: "community_preview".into(), active: false, ok, text,
+                    }));
                 });
             }
             Command::RefreshCommunities => {

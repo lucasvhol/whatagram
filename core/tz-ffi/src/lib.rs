@@ -458,6 +458,7 @@ mod ffi {
         fn channel_followers(self: &Core, chat: &str) -> i64;
         fn join_group(self: &Core, link: &str);
         fn join_community_group(self: &Core, community: &str, group: &str);
+        fn preview_community_group(self: &Core, community: &str, group: &str);
         fn create_community(self: &Core, name: &str);
         /// GRP-02: a new group inside a community (its admins).
         fn create_community_group(self: &Core, community: &str, name: &str);
@@ -2107,6 +2108,10 @@ impl Core {
 
     fn join_community_group(&self, community: &str, group: &str) {
         self.command(Command::JoinCommunityGroup { community: community.to_owned(), group: group.to_owned() });
+    }
+
+    fn preview_community_group(&self, community: &str, group: &str) {
+        self.command(Command::PreviewCommunityGroup { community: community.to_owned(), group: group.to_owned() });
     }
 
     fn common_groups(&self, jid: &str) -> anyhow::Result<Vec<String>> {
