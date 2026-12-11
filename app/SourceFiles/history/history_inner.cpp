@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/history_inner.h"
+#include "ui/system_emoji.h"
 #include "ui/fade.h"
 #include "window/link_preview.h"
 #include "window/settings_box.h"
@@ -172,10 +173,6 @@ bool IsVisual(Bridge::Kind kind) {
 	return kind == Bridge::Kind::Image
 		|| kind == Bridge::Kind::Video
 		|| kind == Bridge::Kind::Sticker;
-}
-
-int EmojiShownSize() {
-	return Ui::Emoji::GetSizeNormal() / style::DevicePixelRatio();
 }
 
 // Telegram Desktop's InlineList::countOptimalSize: the emoji, then either
@@ -1926,8 +1923,6 @@ void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 	// emoji, then the userpics or the count. No flying or effect
 	// animations: hover only deepens the faint fill.
 	const auto out = item.message.fromMe;
-	const auto size = Ui::Emoji::GetSizeNormal();
-	const auto shown = EmojiShownSize();
 	const auto overItem = (_overTarget.item >= 0)
 		&& (_items[_overTarget.item].message.id == item.message.id);
 	const auto fill = (out ? st::msgFileOutBg : st::msgFileInBg)->c;
@@ -1956,12 +1951,9 @@ void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 		const auto boxTop = rect.y() + padding.top();
 		const auto textFg = pill.mine ? chosenFg : otherFg;
 		if (pill.emoji) {
-			Ui::Emoji::Draw(
-				p,
-				pill.emoji,
-				size,
-				boxLeft + (box - shown) / 2,
-				boxTop + (box - shown) / 2);
+			// Rendered at the box's own pixel size: the text-size sprites
+			// scaled up looked soft in the pill.
+			Ui::Whatagram::DrawEmoji(p, pill.emoji, box, boxLeft, boxTop);
 		} else {
 			p.setFont(st::msgReactionFont);
 			p.setPen(textFg);

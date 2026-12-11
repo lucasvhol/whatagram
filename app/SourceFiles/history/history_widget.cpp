@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QtCore/QRegularExpression>
+#include "ui/system_emoji.h"
 #include "ui/fade.h"
 #include <QtCore/QScopedValueRollback>
 #include <QtWidgets/QTextEdit>
@@ -476,7 +477,6 @@ private:
 		// The menu's own background: one surface with the items below.
 		p.fillRect(rect(), _st.itemBg);
 		const auto shown = st::historyQuickReactionEmojiSize;
-		const auto size = shown * style::DevicePixelRatio();
 		const auto cell = st::historyQuickReactionSize;
 		const auto top = st::historyQuickReactionPadding.top();
 		for (auto i = 0; i != int(kQuickReactions.size()); ++i) {
@@ -488,10 +488,10 @@ private:
 				p.drawEllipse(rect.marginsRemoved({ 2, 2, 2, 2 }));
 			}
 			if (const auto emoji = Ui::Emoji::Find(kQuickReactions[i])) {
-				Ui::Emoji::Draw(
+				Ui::Whatagram::DrawEmoji(
 					p,
 					emoji,
-					size,
+					shown,
 					rect.x() + (cell - shown) / 2,
 					rect.y() + (cell - shown) / 2);
 			}
@@ -1337,6 +1337,25 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 	});
 	_barCancel->hide();
+	// Warm the first message menu: its quick reactions were the cold-start
+	// stall (rendering their emoji on first show). Done once, when idle.
+	QTimer::singleShot(1500, this, [=] {
+		auto image = QImage(
+			QSize(st::historyQuickReactionEmojiSize, st::historyQuickReactionEmojiSize)
+				* style::DevicePixelRatio(),
+			QImage::Format_ARGB32_Premultiplied);
+		image.setDevicePixelRatio(style::DevicePixelRatio());
+		image.fill(Qt::transparent);
+		auto p = QPainter(&image);
+		for (const auto &text : kQuickReactions) {
+			Ui::Whatagram::DrawEmoji(
+				p,
+				Ui::Emoji::Find(text),
+				st::historyQuickReactionEmojiSize,
+				0,
+				0);
+		}
+	});
 	_attachButton->setClickedCallback([=] {
 		// tdesktop's attach menu: files, or a poll.
 		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
