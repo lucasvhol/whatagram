@@ -350,6 +350,20 @@ fn media_cache_bench() -> Result<()> {
         let back = cache.get(&name)?.unwrap();
         let get = t.elapsed();
         assert_eq!(back.len(), bytes.len());
+        // ZF6: the encrypting writer, fed in 64 KiB pieces like the SDK.
+        let direct_name = format!("{:064x}", mb + 1_000_000);
+        let t = Instant::now();
+        {
+            let mut writer = cache.writer(&direct_name, bytes.len() as u64)?;
+            for piece in bytes.chunks(64 * 1024) {
+                writer.write_all(piece)?;
+            }
+            writer.commit()?;
+        }
+        let direct = t.elapsed();
+        assert_eq!(cache.get(&direct_name)?.unwrap().len(), bytes.len());
+        println!("media_cache_bench {mb} MB: encrypting writer {direct:?} ({:.0} MB/s)", mb_s(mb, direct));
+        bench_row("ZF6", &format!("media {mb} MB direct encrypt"), format!("{:.1} ms", direct.as_secs_f64() * 1e3));
         println!("media_cache_bench {mb} MB: plain write {plain_write:?} ({:.0} MB/s); stage {stage:?} + put_from_file {put:?} = {:?} ({:.0} MB/s); get {get:?} ({:.0} MB/s)",
             mb_s(mb, plain_write), stage + put, mb_s(mb, stage + put), mb_s(mb, get));
         bench_row("ZF1", &format!("media {mb} MB plain write"), format!("{:.1} ms", plain_write.as_secs_f64() * 1e3));

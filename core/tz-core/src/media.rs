@@ -19,6 +19,14 @@ use zeroize::Zeroizing;
 use crate::content::kind;
 use crate::store::StoreKey;
 
+/// Staging files older than this belong to no transfer (ZF6).
+const TEMP_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// A download's plaintext staging file or an encrypting writer's file.
+fn is_temp_name(name: &str) -> bool {
+    name.ends_with(".dlpart") || name.ends_with(".part")
+}
+
 /// v1: one AES-256-GCM seal of the whole file (still read).
 const MAGIC: &[u8; 4] = b"TZM1";
 /// v2: sealed in 64 KiB chunks, so audio and video can be read (and
@@ -395,7 +403,34 @@ impl MediaCache {
         // The cache's key derivation label (from the Telezap days): changing
         // it would invalidate every cached file.
         hk.expand(b"telezap media cache v1", &mut *key).expect("32 bytes is a valid HKDF length");
-        Self { dir, key }
+        let cache = Self { dir, key };
+        // ZF6: a crash mid-download leaves a staging file behind, which may
+        // be plaintext. Anything older than an hour belongs to no transfer.
+        let (files, _) = cache.sweep_stale_temps(TEMP_MAX_AGE, std::time::SystemTime::now());
+        if files > 0 {
+            log::info!("media cache: removed {files} stale temp files");
+        }
+        cache
+    }
+
+    /// Removes `.dlpart`/`.part` temp files last written before `now - max_age`.
+    pub fn sweep_stale_temps(&self, max_age: std::time::Duration, now: std::time::SystemTime) -> (u64, u64) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return (0, 0) };
+        let cutoff = now.checked_sub(max_age).unwrap_or(std::time::UNIX_EPOCH);
+        let mut removed = (0, 0);
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !is_temp_name(&name) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let stale = meta.modified().is_ok_and(|m| m < cutoff);
+            if meta.is_file() && stale && std::fs::remove_file(entry.path()).is_ok() {
+                removed.0 += 1;
+                removed.1 += meta.len();
+            }
+        }
+        removed
     }
 
     fn path(&self, name: &str) -> Result<PathBuf> {
@@ -447,6 +482,10 @@ impl MediaCache {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
+            // In-flight or stale transfers are not stored media (ZF6).
+            if is_temp_name(&name) {
+                continue;
+            }
             let stem = name.split('.').next().unwrap_or("");
             let cat = if stem.bytes().all(|b| b.is_ascii_hexdigit()) {
                 categories.get(stem).copied().unwrap_or(StorageCategory::Other)
@@ -524,6 +563,28 @@ impl MediaCache {
             }
         }
         removed
+    }
+
+    /// A writer that encrypts a download of `declared` plaintext bytes
+    /// straight into `name` (ZF6).
+    pub fn writer(&self, name: &str, declared: u64) -> Result<CacheWriter> {
+        let path = self.path(name)?;
+        std::fs::create_dir_all(&self.dir).with_context(|| format!("create {}", self.dir.display()))?;
+        let mut writer = CacheWriter {
+            cipher: self.cipher()?,
+            header: [0u8; HEADER_V2],
+            prefix: [0u8; 8],
+            declared,
+            tmp: path.with_extension("part"),
+            path,
+            out: None,
+            pending: Zeroizing::new(Vec::with_capacity(CHUNK)),
+            index: 0,
+            written: 0,
+            rewound: false,
+        };
+        writer.start()?;
+        Ok(writer)
     }
 
     /// Path for a temporary plaintext download file before encryption.
@@ -655,6 +716,152 @@ fn chunk_nonce(prefix: &[u8; 8], index: usize) -> Nonce<aes_gcm::aead::consts::U
     nonce[..8].copy_from_slice(prefix);
     nonce[8..].copy_from_slice(&(index as u32).to_be_bytes());
     Nonce::from(nonce)
+}
+
+/// ZF6: writes a download straight into the v2 format, so no plaintext
+/// touches the disk. The header (part of every chunk's AAD) carries the
+/// plaintext length, so it is declared up front; a download that turns out
+/// longer or shorter fails at `commit` (`SizeMismatch`) and the caller
+/// stages instead.
+///
+/// Implements what the SDK's `DownloadWriter` needs: sequential writes,
+/// `truncate(0)` + rewind before each attempt, and a rewind after success.
+pub struct CacheWriter {
+    cipher: Aes256Gcm,
+    header: [u8; HEADER_V2],
+    prefix: [u8; 8],
+    declared: u64,
+    tmp: PathBuf,
+    path: PathBuf,
+    out: Option<std::io::BufWriter<std::fs::File>>,
+    pending: Zeroizing<Vec<u8>>,
+    index: usize,
+    written: u64,
+    rewound: bool,
+}
+
+/// The download was not the size its message declared.
+#[derive(Debug)]
+pub struct SizeMismatch;
+
+impl std::fmt::Display for SizeMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("download size differs from the declared size")
+    }
+}
+
+impl std::error::Error for SizeMismatch {}
+
+impl CacheWriter {
+    fn start(&mut self) -> std::io::Result<()> {
+        use std::io::Write as _;
+        getrandom::fill(&mut self.prefix).map_err(|e| std::io::Error::other(format!("random nonce: {e}")))?;
+        self.header[..4].copy_from_slice(MAGIC_V2);
+        self.header[4..12].copy_from_slice(&self.prefix);
+        self.header[12..].copy_from_slice(&self.declared.to_le_bytes());
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&self.tmp)?);
+        out.write_all(&self.header)?;
+        self.out = Some(out);
+        self.pending.clear();
+        self.index = 0;
+        self.written = 0;
+        self.rewound = false;
+        Ok(())
+    }
+
+    fn seal(&mut self, len: usize) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let sealed = self
+            .cipher
+            .encrypt(
+                &chunk_nonce(&self.prefix, self.index),
+                aes_gcm::aead::Payload { msg: &self.pending[..len], aad: &self.header },
+            )
+            .map_err(|_| std::io::Error::other("encrypt media"))?;
+        self.out.as_mut().ok_or_else(|| std::io::Error::other("writer closed"))?.write_all(&sealed)?;
+        self.pending.drain(..len);
+        self.index += 1;
+        Ok(())
+    }
+
+    /// Plaintext bytes written so far.
+    pub fn written(&self) -> u64 {
+        self.written
+    }
+
+    /// Seals the last chunk and moves the file into place.
+    pub fn commit(mut self) -> Result<()> {
+        if self.written != self.declared {
+            let _ = std::fs::remove_file(&self.tmp);
+            return Err(SizeMismatch.into());
+        }
+        if !self.pending.is_empty() {
+            let len = self.pending.len();
+            self.seal(len)?;
+        }
+        let out = self.out.take().ok_or_else(|| anyhow!("writer closed"))?;
+        out.into_inner().map_err(|e| anyhow!("write media: {e}"))?.sync_all().ok();
+        std::fs::rename(&self.tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+impl Drop for CacheWriter {
+    fn drop(&mut self) {
+        // Not committed: nothing half-written stays behind.
+        if self.out.take().is_some() {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+impl std::io::Write for CacheWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.rewound {
+            // Rewinding an empty writer (the SDK's truncate + rewind) is fine;
+            // rewriting written chunks is not supported.
+            if self.written > 0 {
+                return Err(std::io::Error::other("write after rewind without truncate"));
+            }
+            self.rewound = false;
+        }
+        self.pending.extend_from_slice(buf);
+        self.written += buf.len() as u64;
+        while self.pending.len() >= CHUNK {
+            self.seal(CHUNK)?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.as_mut().map_or(Ok(()), |out| out.flush())
+    }
+}
+
+impl std::io::Seek for CacheWriter {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        match pos {
+            std::io::SeekFrom::Start(0) => {
+                self.rewound = true;
+                Ok(0)
+            }
+            std::io::SeekFrom::Current(0) | std::io::SeekFrom::End(0) => Ok(self.written),
+            _ => Err(std::io::Error::other("the encrypting cache writer only rewinds")),
+        }
+    }
+}
+
+impl whatsapp_rust::download::DownloadWriter for CacheWriter {
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        if len == 0 {
+            // A new attempt: a fresh nonce prefix and an empty file.
+            self.start()
+        } else if len == self.written {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("the encrypting cache writer only empties"))
+        }
+    }
 }
 
 /// Random-access reads from a chunked cache file; keeps the last chunk
@@ -817,6 +1024,85 @@ mod tests {
         cache.put_from_file("ab12", &dlpart).unwrap();
         std::fs::remove_file(&dlpart).unwrap();
         assert_eq!(cache.get("ab12").unwrap().unwrap(), data);
+    }
+
+    #[test]
+    fn cache_writer_encrypts_straight_into_the_v2_format() {
+        use std::io::{Seek as _, Write as _};
+        use whatsapp_rust::download::DownloadWriter as _;
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(dir.path().to_owned(), &StoreKey::from_bytes([5; 32]));
+        let data: Vec<u8> = (0..(CHUNK * 3 + 77)).map(|i| (i % 251) as u8).collect();
+        let mut writer = cache.writer("cafe", data.len() as u64).unwrap();
+        // A first attempt that fails half way, then the SDK's reset.
+        writer.write_all(&data[..CHUNK + 10]).unwrap();
+        writer.truncate(0).unwrap();
+        writer.rewind().unwrap();
+        for piece in data.chunks(10_000) {
+            writer.write_all(piece).unwrap();
+        }
+        writer.flush().unwrap();
+        writer.rewind().unwrap(); // the SDK's rewind after success
+        assert!(!dir.path().join("cafe").exists(), "visible only after commit");
+        writer.commit().unwrap();
+        assert_eq!(cache.get("cafe").unwrap().unwrap(), data);
+        assert!(!dir.path().join("cafe.part").exists());
+        // The same bytes through put() read back the same.
+        cache.put("beef", &data).unwrap();
+        assert_eq!(cache.get("beef").unwrap().unwrap(), data);
+        // An empty file.
+        cache.writer("dd", 0).unwrap().commit().unwrap();
+        assert_eq!(cache.get("dd").unwrap().unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn cache_writer_size_mismatch_leaves_nothing() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(dir.path().to_owned(), &StoreKey::from_bytes([5; 32]));
+        // Shorter than declared: commit refuses.
+        let mut writer = cache.writer("aa", 100).unwrap();
+        writer.write_all(&[1; 60]).unwrap();
+        let error = writer.commit().unwrap_err();
+        assert!(error.downcast_ref::<SizeMismatch>().is_some());
+        // Longer than declared: commit refuses too.
+        let mut writer = cache.writer("bb", 10).unwrap();
+        writer.write_all(&[1; CHUNK + 11]).unwrap();
+        assert!(writer.commit().unwrap_err().downcast_ref::<SizeMismatch>().is_some());
+        // Dropped without commit: removed too.
+        let mut writer = cache.writer("cc", 10).unwrap();
+        writer.write_all(&[1; 10]).unwrap();
+        drop(writer);
+        assert!(!cache.contains("aa") && !cache.contains("bb") && !cache.contains("cc"));
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert!(left.is_empty(), "no temp files left");
+    }
+
+    #[test]
+    fn stale_temps_are_swept_and_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(dir.path().to_owned(), &StoreKey::from_bytes([4; 32]));
+        cache.put("aa11", b"stored").unwrap();
+        std::fs::write(dir.path().join("bb22.dlpart"), b"plaintext").unwrap();
+        std::fs::write(dir.path().join("cc33.part"), b"sealed").unwrap();
+        std::fs::write(dir.path().join("dd44.txt"), b"other").unwrap();
+        // Not yet an hour old: kept.
+        let now = std::time::SystemTime::now();
+        assert_eq!(cache.sweep_stale_temps(TEMP_MAX_AGE, now).0, 0);
+        // Temp files count for no category and are not "clearable" either.
+        let stats = cache.breakdown(&Default::default(), &Default::default());
+        assert_eq!(stats.iter().map(|s| s.files).sum::<u64>(), 2, "aa11 and dd44.txt");
+        // Two hours later: both temps go, nothing else.
+        let later = now + std::time::Duration::from_secs(7200);
+        assert_eq!(cache.sweep_stale_temps(TEMP_MAX_AGE, later).0, 2);
+        assert!(cache.contains("aa11"));
+        assert!(dir.path().join("dd44.txt").exists());
+        assert!(!dir.path().join("bb22.dlpart").exists());
+        assert!(!dir.path().join("cc33.part").exists());
+        // Opening the cache sweeps by itself (here: nothing is old).
+        std::fs::write(dir.path().join("ee55.dlpart"), b"fresh").unwrap();
+        let _ = MediaCache::new(dir.path().to_owned(), &StoreKey::from_bytes([4; 32]));
+        assert!(dir.path().join("ee55.dlpart").exists());
     }
 
     #[test]
