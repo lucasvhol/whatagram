@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/main_window.h"
+
+#include "window/main_menu_items.h"
 #include "window/user_verify.h"
 
 #include <QtGui/QDesktopServices>
@@ -1988,75 +1990,81 @@ void MainWindow::showMainMenu() {
 	// tdesktop's side panel (not a dropdown).
 	// Each entry but My Profile and Settings can be turned off
 	// (Settings > Chat Settings > Chat list and main menu).
-	auto actions = std::vector<MainMenu::Action>();
-	// `id` names the action for the festive icon manifest; `key` is its
-	// show/hide setting (empty: always shown).
-	const auto add = [&](const QString &id, const QString &key, MainMenu::Action action) {
-		if (key.isEmpty() || MainMenuItemShown(key)) {
-			action.key = key;
-			action.id = id;
-			actions.push_back(std::move(action));
-		}
+	// The entries and their order come from MainMenuItems(), which
+	// Settings and the first-run wizard list too.
+	const auto callback = [=](const QString &id) -> Fn<void()> {
+		if (id == u"profile"_q) return [=] { showProfile(); };
+		if (id == u"add_account"_q) return [=] { addAccount(); };
+		if (id == u"archived"_q) return [=] { setArchiveMode(true); };
+		if (id == u"locked"_q) return [=] { openLockedChats(); };
+		if (id == u"new_chat"_q) return [=] { showNewChat(); };
+		if (id == u"new_group"_q) return [=] { showNewGroup(); };
+		if (id == u"new_channel"_q) return [=] { showNewChannel(); };
+		if (id == u"join"_q) return [=] { showJoinGroup(QString()); };
+		if (id == u"status"_q) return [=] { showStatus(); };
+		if (id == u"communities"_q) return [=] { showCommunities(); };
+		if (id == u"settings"_q) return [=] { showSettings(); };
+		if (id == u"shortcuts"_q) return [=] { showShortcuts(); };
+		if (id == u"starred"_q) return [=] {
+			const auto box = Ui::CreateChild<StarredBox>(this, _core);
+			box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
+				openChatAt(target.first, target.second);
+			}, box->lifetime());
+			box->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
+				forwardMessage(target.first, target.second);
+			}, box->lifetime());
+		};
+		return nullptr;
 	};
-	add(u"profile"_q, QString(), { u"My Profile"_q, &st::menuIconProfile, [=] { showProfile(); } });
-	add(u"new_chat"_q, u"new_chat"_q, { u"New Chat"_q, &st::menuIconNewChat, [=] { showNewChat(); } });
-	add(u"new_group"_q, u"new_group"_q, { u"New Group"_q, &st::menuIconGroups, [=] { showNewGroup(); } });
-	add(u"new_channel"_q, u"new_channel"_q, { u"New Channel"_q, &st::menuIconChannel, [=] { showNewChannel(); } });
-	add(u"join"_q, u"join"_q, { u"Join Group or Channel"_q, &st::menuIconLink, [=] { showJoinGroup(QString()); } });
-	add(u"status"_q, u"status"_q, { u"Status"_q, &st::menuIconStatus, [=] { showStatus(); }, true });
-	add(u"communities"_q, u"communities"_q, { u"Communities"_q, &st::menuIconGroups, [=] { showCommunities(); } });
-	add(u"starred"_q, u"starred"_q, { u"Favorites"_q, &st::menuIconStar, [=] {
-		const auto box = Ui::CreateChild<StarredBox>(this, _core);
-		box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
-			openChatAt(target.first, target.second);
-		}, box->lifetime());
-		box->forwardRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
-			forwardMessage(target.first, target.second);
-		}, box->lifetime());
-	} });
-	add(u"settings"_q, QString(), { u"Settings"_q, &st::menuIconSettings, [=] { showSettings(); } });
-	add(u"shortcuts"_q, u"shortcuts"_q, { u"Keyboard Shortcuts"_q, &st::menuIconShortcuts, [=] { showShortcuts(); } });
-	// Other accounts, then Add Account, under My Profile (as tdesktop).
-	auto accountRows = std::vector<MainMenu::Action>();
-	for (const auto &account : Core::Accounts()) {
-		if (account.id == Core::ActiveAccount()) {
+	auto actions = std::vector<MainMenu::Action>();
+	for (const auto &item : MainMenuItems()) {
+		if (!item.key.isEmpty() && !MainMenuItemShown(item.key)) {
 			continue;
 		}
-		const auto number = account.jid.section(u'@', 0, 0).section(u':', 0, 0);
-		const auto label = !account.name.isEmpty()
-			? account.name
-			: !number.isEmpty()
-			? (u"+"_q + number)
-			: u"Account %1 (not logged in)"_q.arg(account.id);
-		const auto unread = _core->backgroundUnread(account.id);
-		const auto text = (unread > 0) ? u"%1 (%2)"_q.arg(label).arg(unread) : label;
-		if (MainMenuItemShown(u"accounts"_q)) {
-			accountRows.push_back({ text, &st::menuIconProfile, [=, id = account.id] { switchAccount(id); }, false, u"accounts"_q });
+		const auto push = [&](QString text, Fn<void()> handler) {
+			auto action = MainMenu::Action{ std::move(text), item.icon, std::move(handler) };
+			action.status = (item.id == u"status"_q);
+			action.key = item.key;
+			action.id = item.id;
+			actions.push_back(std::move(action));
+		};
+		switch (item.condition) {
+		case MainMenuCondition::OtherAccounts:
+			// Other accounts, then Add Account, under My Profile (as tdesktop).
+			for (const auto &account : Core::Accounts()) {
+				if (account.id == Core::ActiveAccount()) {
+					continue;
+				}
+				const auto number = account.jid.section(u'@', 0, 0).section(u':', 0, 0);
+				const auto label = !account.name.isEmpty()
+					? account.name
+					: !number.isEmpty()
+					? (u"+"_q + number)
+					: u"Account %1 (not logged in)"_q.arg(account.id);
+				const auto unread = _core->backgroundUnread(account.id);
+				const auto text = (unread > 0) ? u"%1 (%2)"_q.arg(label).arg(unread) : label;
+				push(text, [=, id = account.id] { switchAccount(id); });
+			}
+			break;
+		case MainMenuCondition::FreeAccountSlot:
+			if (Core::FreeAccountSlot() > 0) {
+				push(item.label, callback(item.id));
+			}
+			break;
+		case MainMenuCondition::ArchiveInMenu:
+			if (ArchiveDisplay() == ArchivePlace::MainMenu && _core->archiveSummary().count > 0) {
+				push(item.label, callback(item.id));
+			}
+			break;
+		case MainMenuCondition::LockedChats:
+			if (const auto locked = _core->lockedSummary(); locked.count > 0) {
+				push(locked.unread > 0 ? u"Locked Chats (%1)"_q.arg(locked.unread) : item.label, callback(item.id));
+			}
+			break;
+		case MainMenuCondition::None:
+			push(item.label, callback(item.id));
+			break;
 		}
-	}
-	if (Core::FreeAccountSlot() > 0 && MainMenuItemShown(u"add_account"_q)) {
-		accountRows.push_back({ u"Add Account"_q, &st::menuIconAddAccount, [=] { addAccount(); }, false, u"add_account"_q });
-	}
-	actions.insert(actions.begin() + 1, accountRows.begin(), accountRows.end());
-	const auto afterAccounts = 1 + int(accountRows.size());
-	if (const auto locked = _core->lockedSummary(); locked.count > 0 && MainMenuItemShown(u"locked"_q)) {
-		actions.insert(actions.begin() + afterAccounts, MainMenu::Action{
-			locked.unread > 0 ? u"Locked Chats (%1)"_q.arg(locked.unread) : u"Locked Chats"_q,
-			&st::menuIconLock,
-			[=] { openLockedChats(); },
-			false,
-			u"locked"_q,
-		});
-	}
-	if (ArchiveDisplay() == ArchivePlace::MainMenu && _core->archiveSummary().count > 0) {
-		actions.insert(actions.begin() + afterAccounts, MainMenu::Action{
-			u"Archived Chats"_q,
-			&st::menuIconArchive,
-			[=] { setArchiveMode(true); },
-			false,
-			QString(),
-			u"archived"_q,
-		});
 	}
 	const auto menu = Ui::CreateChild<MainMenu>(this, _core, std::move(actions), [=] { showProfile(); });
 	_sideMenu = menu;

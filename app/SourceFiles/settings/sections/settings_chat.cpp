@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/settings_box.h"
+#include "window/main_menu_items.h"
 
 #include "dialogs/category_editor.h"
 #include "settings/settings_page.h"
@@ -160,21 +161,10 @@ void SettingsBox::buildMainMenuPage(not_null<SettingsPage*> raw) {
 
 	raw->addHeader(u"Main menu shortcuts"_q);
 	raw->addDescription(u"Choose which shortcuts appear in the main menu. You can also right-click an item in the menu to hide it."_q);
-	for (const auto &[key, label, icon] : {
-		std::tuple{ u"accounts"_q, u"Other accounts"_q, &st::menuIconProfile },
-		std::tuple{ u"add_account"_q, u"Add Account"_q, &st::menuIconAddAccount },
-		std::tuple{ u"locked"_q, u"Locked Chats"_q, &st::menuIconLock },
-		std::tuple{ u"new_chat"_q, u"New Chat"_q, &st::menuIconNewChat },
-		std::tuple{ u"new_group"_q, u"New Group"_q, &st::menuIconGroups },
-		std::tuple{ u"new_channel"_q, u"New Channel"_q, &st::menuIconChannel },
-		std::tuple{ u"join"_q, u"Join Group"_q, &st::menuIconLink },
-		std::tuple{ u"status"_q, u"Status"_q, &st::menuIconStatus },
-		std::tuple{ u"communities"_q, u"Communities"_q, &st::menuIconGroups },
-		std::tuple{ u"starred"_q, u"Favorites"_q, &st::menuIconStar },
-		std::tuple{ u"shortcuts"_q, u"Keyboard Shortcuts"_q, &st::menuIconShortcuts },
-	}) {
-		raw->addToggle(icon, label, [key] { return MainMenuItemShown(key); }, [key](bool on) {
-			SetBool(u"menu/show_"_q + key, on);
+	for (const auto &item : CustomizableMainMenuItems()) {
+		const auto key = item.key;
+		raw->addToggle(item.icon, item.settingsLabel, [key] { return MainMenuItemShown(key); }, [key](bool on) {
+			SetMainMenuItemShown(key, on);
 		});
 	}
 }
