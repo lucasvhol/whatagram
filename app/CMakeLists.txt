@@ -25,6 +25,8 @@ PRIVATE
     ui/helpers.cpp
     ui/box_chrome.cpp
     ui/box_chrome.h
+    ui/toggle_row.cpp
+    ui/toggle_row.h
     ui/fade.cpp
     ui/fade.h
     ui/wa_markup.cpp
