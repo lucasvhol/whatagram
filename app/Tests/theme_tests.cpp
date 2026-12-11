@@ -10,7 +10,9 @@
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_font.h"
 
+#include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
 #include <tuple>
@@ -43,6 +45,8 @@ private Q_SLOTS:
 	void verifiesMediaViewContrastAcrossAllThemes();
 	void hoverResetCancelsAnimation();
 	void festiveThemesBringTheirIconPack();
+	void firstRunDefaultsRespectSystemSchemeAndPreserveExistingSettings();
+	void chosenBaseAndSeasonalSeparationOnDec10AndNewYearExpiry();
 };
 
 void ThemeTests::roundTripsAllThemesAndEmitsPaletteChanged() {
@@ -489,6 +493,147 @@ void ThemeTests::festiveThemesBringTheirIconPack() {
 	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPackForSeason(ResolveSeason(prefs, QDate::currentDate())));
 	SetSeasonalPrefs(SeasonalPrefs());
 	Theme::SetCurrent(Theme::Kind::WhatsAppDark);
+}
+
+void ThemeTests::firstRunDefaultsRespectSystemSchemeAndPreserveExistingSettings() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	// 1. Fresh light -> Forest Day + Disabled
+	{
+		const auto path = dir.filePath(u"light.ini"_q);
+		QSettings s(path, QSettings::IniFormat);
+		Theme::ApplyFirstRunDefaults(s, false);
+		QCOMPARE(s.value(u"ui/theme"_q).toInt(), int(Theme::Kind::WhatsAppLight));
+		QCOMPARE(s.value(u"seasonal/mode"_q).toInt(), int(SeasonalMode::Disabled));
+		QCOMPARE(s.value(u"app/first_run_defaults"_q).toBool(), true);
+	}
+
+	// 2. Fresh dark -> Forest Night (Kind::Green) + dark_theme + whatsapp_theme_offered + Disabled
+	{
+		const auto path = dir.filePath(u"dark.ini"_q);
+		QSettings s(path, QSettings::IniFormat);
+		Theme::ApplyFirstRunDefaults(s, true);
+		QCOMPARE(s.value(u"ui/theme"_q).toInt(), int(Theme::Kind::Green));
+		QCOMPARE(s.value(u"ui/dark_theme"_q).toInt(), int(Theme::Kind::Green));
+		QCOMPARE(s.value(u"ui/whatsapp_theme_offered"_q).toBool(), true);
+		QCOMPARE(s.value(u"seasonal/mode"_q).toInt(), int(SeasonalMode::Disabled));
+		QCOMPARE(s.value(u"app/first_run_defaults"_q).toBool(), true);
+	}
+
+	// 3. Fresh unknown -> Forest Day + Disabled
+	{
+		const auto path = dir.filePath(u"unknown.ini"_q);
+		QSettings s(path, QSettings::IniFormat);
+		Theme::ApplyFirstRunDefaults(s, std::nullopt);
+		QCOMPARE(s.value(u"ui/theme"_q).toInt(), int(Theme::Kind::WhatsAppLight));
+		QCOMPARE(s.value(u"seasonal/mode"_q).toInt(), int(SeasonalMode::Disabled));
+		QCOMPARE(s.value(u"app/first_run_defaults"_q).toBool(), true);
+	}
+
+	// 4. Existing user with ui/theme and no seasonal keys -> stays Automatic, marker only
+	{
+		const auto path = dir.filePath(u"existing_auto.ini"_q);
+		QSettings s(path, QSettings::IniFormat);
+		s.setValue(u"ui/theme"_q, int(Theme::Kind::Day));
+		Theme::ApplyFirstRunDefaults(s, true);
+		QCOMPARE(s.value(u"ui/theme"_q).toInt(), int(Theme::Kind::Day));
+		QVERIFY(!s.contains(u"seasonal/mode"_q));
+		QCOMPARE(ReadSeasonalPrefs(s).mode, SeasonalMode::Automatic);
+		QCOMPARE(s.value(u"app/first_run_defaults"_q).toBool(), true);
+	}
+
+	// 5. Existing user with seasonal/mode = Disabled -> preserved, marker only
+	{
+		const auto path = dir.filePath(u"existing_disabled.ini"_q);
+		QSettings s(path, QSettings::IniFormat);
+		s.setValue(u"seasonal/mode"_q, int(SeasonalMode::Disabled));
+		Theme::ApplyFirstRunDefaults(s, true);
+		QVERIFY(!s.contains(u"ui/theme"_q));
+		QCOMPARE(s.value(u"seasonal/mode"_q).toInt(), int(SeasonalMode::Disabled));
+		QCOMPARE(s.value(u"app/first_run_defaults"_q).toBool(), true);
+	}
+}
+
+void ThemeTests::chosenBaseAndSeasonalSeparationOnDec10AndNewYearExpiry() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto prevDataDir = qEnvironmentVariable("WHATAGRAM_DATA_DIR");
+	qputenv("WHATAGRAM_DATA_DIR", dir.path().toUtf8());
+
+	const auto dec10 = QDate(2026, 12, 10);
+	const auto dec31 = QDate(2026, 12, 31);
+	const auto jan2 = QDate(2027, 1, 2);
+
+	// Fresh install on 10 Dec -> base theme shown, not Christmas.
+	const auto expectedFresh = Theme::SystemPrefersDark().value_or(false)
+		? Theme::Kind::Green
+		: Theme::Kind::WhatsAppLight;
+	Theme::ApplyFirstRunDefaults();
+	Theme::ApplySaved();
+	QCOMPARE(Theme::ChosenBase(), expectedFresh);
+	QVERIFY(!FestiveEnabled());
+	QCOMPARE(Theme::EffectiveForDate(dec10), expectedFresh);
+
+	// Enable festive -> Christmas on 10 Dec, base preserved.
+	{
+		auto prefs = CurrentSeasonalPrefs();
+		prefs.mode = SeasonalMode::Automatic;
+		prefs.seasonalThemes = true;
+		SetSeasonalPrefs(prefs);
+	}
+	QVERIFY(FestiveEnabled());
+	QCOMPARE(Theme::EffectiveForDate(dec10), Theme::Kind::Christmas);
+	QCOMPARE(Theme::ChosenBase(), expectedFresh);
+
+	// Disable festive -> back to chosen base.
+	{
+		auto prefs = CurrentSeasonalPrefs();
+		prefs.mode = SeasonalMode::Disabled;
+		prefs.seasonalThemes = false;
+		SetSeasonalPrefs(prefs);
+	}
+	QVERIFY(!FestiveEnabled());
+	QCOMPARE(Theme::EffectiveForDate(dec10), expectedFresh);
+
+	// Pick Ocean Day during an active season -> D3 pauses seasonalThemes while keeping mode/icons.
+	{
+		auto prefs = CurrentSeasonalPrefs();
+		prefs.mode = SeasonalMode::Custom;
+		prefs.custom = Season::Christmas;
+		prefs.icons = true;
+		prefs.seasonalThemes = true;
+		SetSeasonalPrefs(prefs);
+	}
+	QVERIFY(FestiveEnabled());
+	Theme::SetCurrent(Theme::Kind::Day);
+	QCOMPARE(Theme::Current(), Theme::Kind::Day);
+	QCOMPARE(Theme::ChosenBase(), Theme::Kind::Day);
+	QVERIFY(!FestiveEnabled());
+	QVERIFY(!CurrentSeasonalPrefs().seasonalThemes);
+	QCOMPARE(CurrentSeasonalPrefs().mode, SeasonalMode::Custom);
+	QVERIFY(CurrentSeasonalPrefs().icons);
+
+	// Season expiry: 31 Dec -> New Year, 2 Jan -> restores chosen base.
+	Theme::SetCurrent(Theme::Kind::WhatsAppDark);
+	{
+		auto prefs = CurrentSeasonalPrefs();
+		prefs.mode = SeasonalMode::Automatic;
+		prefs.seasonalThemes = true;
+		SetSeasonalPrefs(prefs);
+	}
+	QCOMPARE(Theme::EffectiveForDate(dec31), Theme::Kind::NewYear);
+	QCOMPARE(Theme::EffectiveForDate(jan2), Theme::Kind::WhatsAppDark);
+
+	// Hand-picked festive Kind maps ChosenBase() to Forest Dusk (WhatsAppDark).
+	Theme::SetCurrent(Theme::Kind::Christmas);
+	QCOMPARE(Theme::ChosenBase(), Theme::Kind::WhatsAppDark);
+
+	if (prevDataDir.isEmpty()) {
+		qunsetenv("WHATAGRAM_DATA_DIR");
+	} else {
+		qputenv("WHATAGRAM_DATA_DIR", prevDataDir.toUtf8());
+	}
 }
 
 #include "theme_tests.moc"
