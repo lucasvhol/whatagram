@@ -41,6 +41,8 @@ CommunitiesBox::CommunitiesBox(QWidget *parent, not_null<Bridge::Core*> core)
 	_core->pictureChanged() | rpl::on_next([=] {
 		update();
 	}, lifetime());
+	// SY S7: list again when stale (and retry a failure) as it opens.
+	_core->refreshCommunities();
 	refresh();
 	relayout();
 	show();
@@ -68,7 +70,13 @@ int CommunitiesBox::preferredWidth() const {
 void CommunitiesBox::refresh() {
 	_rows.clear();
 	auto current = QString();
-	for (const auto &group : _core->communityGroups()) {
+	const auto all = _core->communityGroups();
+	const auto status = _core->communitiesStatus();
+	if (!all.empty() || status != 0) {
+		_retrying = false;
+	}
+	_state = Ui::Whatagram::CommunitiesViewState(status, !all.empty(), _retrying);
+	for (const auto &group : all) {
 		if (group.community != current) {
 			current = group.community;
 			_rows.push_back({
@@ -76,6 +84,15 @@ void CommunitiesBox::refresh() {
 				.community = group.community,
 				.title = group.communityName.isEmpty() ? u"Community"_q : group.communityName,
 			});
+		}
+		if (group.group.isEmpty()) {
+			// A community with no visible group yet (SY S7).
+			_rows.push_back({
+				.community = group.community,
+				.title = Ui::Whatagram::CommunityNoGroupsText(group.subgroupsKnown),
+				.placeholder = true,
+			});
+			continue;
 		}
 		auto status = QString();
 		if (group.announcements) {
@@ -95,6 +112,11 @@ void CommunitiesBox::refresh() {
 	}
 	_scroll = std::clamp(_scroll, 0, std::max(int(_rows.size()) - kMaxVisible, 0));
 	_over = -1;
+}
+
+bool CommunitiesBox::failedTextContains(QPoint point) const {
+	const auto panel = panelRect();
+	return QRect(panel.x() + 20, _listTop, panel.width() - 40, 2 * st::forwardRowHeight).contains(point);
 }
 
 int CommunitiesBox::visibleRows() const {
@@ -133,12 +155,13 @@ void CommunitiesBox::paintContent(QPainter &p, QRect panel) {
 	const auto h = st::forwardRowHeight;
 	const auto left = panel.x() + st::forwardPadding.left();
 	if (_rows.empty()) {
+		const auto failed = (_state == Ui::Whatagram::CommunitiesState::Failed);
 		p.setFont(st::normalFont);
-		p.setPen(st::windowSubTextFg);
+		p.setPen(failed ? st::windowActiveTextFg : st::windowSubTextFg);
 		p.drawText(
 			QRect(panel.x() + 20, _listTop, panel.width() - 40, 2 * h),
 			Qt::AlignCenter | Qt::TextWordWrap,
-			u"You are not in any community yet. Communities bring related groups together."_q);
+			Ui::Whatagram::CommunitiesEmptyText(_state));
 		return;
 	}
 	p.save();
@@ -167,6 +190,12 @@ void CommunitiesBox::paintContent(QPainter &p, QRect panel) {
 				action.x(),
 				top + (h - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
 				u"New group"_q);
+			continue;
+		}
+		if (row.placeholder) {
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(left + kGroupIndent, top + (h - st::normalFont->height) / 2 + st::normalFont->ascent, row.title);
 			continue;
 		}
 		if (i == _over) {
@@ -201,8 +230,12 @@ void CommunitiesBox::paintContent(QPainter &p, QRect panel) {
 
 void CommunitiesBox::mouseMoveEvent(QMouseEvent *e) {
 	auto over = rowAt(e->pos());
-	if (over >= 0 && _rows[over].header && !actionRect(over).contains(e->pos())) {
+	if (over >= 0 && ((_rows[over].header && !actionRect(over).contains(e->pos())) || _rows[over].placeholder)) {
 		over = -1;
+	}
+	if (_rows.empty() && _state == Ui::Whatagram::CommunitiesState::Failed && failedTextContains(e->pos())) {
+		setCursor(style::cur_pointer);
+		return;
 	}
 	if (_over != over) {
 		_over = over;
@@ -218,6 +251,16 @@ void CommunitiesBox::leaveEventHook(QEvent *e) {
 
 void CommunitiesBox::mousePressEvent(QMouseEvent *e) {
 	const auto index = rowAt(e->pos());
+	if (_rows.empty() && _state == Ui::Whatagram::CommunitiesState::Failed && failedTextContains(e->pos())) {
+		_retrying = true;
+		_state = Ui::Whatagram::CommunitiesState::Loading;
+		_core->refreshCommunities();
+		update();
+		return;
+	}
+	if (index >= 0 && _rows[index].placeholder) {
+		return;
+	}
 	if (index >= 0 && _rows[index].header && actionRect(index).contains(e->pos())) {
 		const auto row = _rows[index];
 		_groupRequests.fire({ row.community, row.title });

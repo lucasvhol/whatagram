@@ -680,8 +680,15 @@ public:
 		bool general = false;
 		int64_t members = -1;
 		bool joined = false;
+		// SY S7: an empty `group` is a community without a visible group;
+		// false until its list was fetched ("Loading…").
+		bool subgroupsKnown = true;
 	};
 	[[nodiscard]] std::vector<CommunityGroup> communityGroups() const;
+	// SY S7: 0 never listed, 1 listed, 2 the last list failed.
+	[[nodiscard]] int communitiesStatus() const;
+	// Refreshes when stale; after a failure, retries now.
+	void refreshCommunities();
 	struct Label {
 		QString id;
 		QString name;

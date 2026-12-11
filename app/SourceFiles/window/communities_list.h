@@ -8,6 +8,7 @@
 #include "bridge/bridge.h"
 #include "ui/box_chrome.h"
 #include "ui/rp_widget.h"
+#include "ui/communities_state.h"
 #include "ui/effects/animations.h"
 
 #include <map>
@@ -73,8 +74,13 @@ private:
 	void paintGroup(QPainter &p, const Row &row, double hover, double open);
 	void paintCreate(QPainter &p, const Row &row, double hover);
 
+	[[nodiscard]] bool emptyList() const;
+	void retry();
+
 	const not_null<Bridge::Core*> _core;
 	std::vector<Row> _rows;
+	Ui::Whatagram::CommunitiesState _state = Ui::Whatagram::CommunitiesState::Loading;
+	bool _retrying = false;
 	// Communities folded shut, and their folding animations.
 	QSet<QString> _collapsed;
 	std::map<QString, Ui::Animations::Simple> _folding;

@@ -1397,6 +1397,7 @@ std::vector<Core::CommunityGroup> Core::communityGroups() const {
 				.general = (flags & 2) != 0,
 				.members = f[5].toLongLong(),
 				.joined = (f[6] == u"1"_q),
+				.subgroupsKnown = (f.size() < 8) || (f[7] == u"1"_q),
 			});
 		}
 	} catch (const rust::Error &e) {
@@ -1497,6 +1498,14 @@ void Core::setChatLabel(const QString &chat, const QString &label, bool on) {
 	const auto c = chat.toUtf8();
 	const auto l = label.toUtf8();
 	(*_private->core)->set_chat_label(R(c), R(l), on);
+}
+
+int Core::communitiesStatus() const {
+	return (*_private->core)->communities_status();
+}
+
+void Core::refreshCommunities() {
+	(*_private->core)->refresh_communities();
 }
 
 void Core::joinCommunityGroup(const QString &community, const QString &group) {

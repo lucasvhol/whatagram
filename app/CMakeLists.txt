@@ -28,6 +28,8 @@ PRIVATE
     ui/fallback_title.h
     ui/official_avatar.cpp
     ui/official_avatar.h
+    ui/communities_state.cpp
+    ui/communities_state.h
     ui/helpers.cpp
     ui/box_chrome.cpp
     ui/box_chrome.h
@@ -516,6 +518,28 @@ if (WIN32)
     )
 endif()
 add_test(NAME IdentityTests COMMAND WhatagramIdentityTests)
+
+add_executable(WhatagramCommunitiesStateTests
+    SourceFiles/ui/communities_state.cpp
+    SourceFiles/ui/communities_state.h
+    Tests/communities_state_tests.cpp
+)
+init_target(WhatagramCommunitiesStateTests)
+set_target_properties(WhatagramCommunitiesStateTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramCommunitiesStateTests PRIVATE ${src_loc})
+target_link_libraries(WhatagramCommunitiesStateTests
+PRIVATE
+    Qt6::Core
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramCommunitiesStateTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramCommunitiesStateTests> $<TARGET_FILE_DIR:WhatagramCommunitiesStateTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME CommunitiesStateTests COMMAND WhatagramCommunitiesStateTests)
 
 add_executable(WhatagramAutoCapitalizeTests
     SourceFiles/history/auto_capitalize.cpp

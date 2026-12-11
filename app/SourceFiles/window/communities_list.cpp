@@ -65,6 +65,8 @@ CommunitiesList::CommunitiesList(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 	}, lifetime());
 	shownValue() | rpl::filter([](bool shown) { return shown; }) | rpl::on_next([=] {
+		// SY S7: list again when stale (and retry a failure) as it opens.
+		_core->refreshCommunities();
 		refresh();
 	}, lifetime());
 }
@@ -122,7 +124,13 @@ void CommunitiesList::refresh() {
 		}
 		groups = 0;
 	};
-	for (const auto &group : _core->communityGroups()) {
+	const auto all = _core->communityGroups();
+	const auto status = _core->communitiesStatus();
+	if (!all.empty() || status != 0) {
+		_retrying = false;
+	}
+	_state = Ui::Whatagram::CommunitiesViewState(status, !all.empty(), _retrying);
+	for (const auto &group : all) {
 		if (group.community != current) {
 			finishCommunity();
 			current = group.community;
@@ -131,7 +139,11 @@ void CommunitiesList::refresh() {
 				.type = Type::Community,
 				.community = group.community,
 				.title = group.communityName.isEmpty() ? u"Community"_q : group.communityName,
+				.status = Ui::Whatagram::CommunityNoGroupsText(group.subgroupsKnown),
 			});
+		}
+		if (group.group.isEmpty()) {
+			continue; // a community with no visible group yet
 		}
 		++groups;
 		auto row = Row{
@@ -255,13 +267,14 @@ void CommunitiesList::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto clip = e->rect();
 	p.fillRect(clip, st::dialogsBg);
-	if (_rows.size() <= 1) {
+	if (emptyList()) {
+		const auto failed = (_state == Ui::Whatagram::CommunitiesState::Failed);
 		p.setFont(st::normalFont);
-		p.setPen(st::windowSubTextFg);
+		p.setPen(failed ? st::windowActiveTextFg : st::windowSubTextFg);
 		p.drawText(
 			QRect(st::dialogsPadding.left(), 0, width() - st::dialogsPadding.left() - st::dialogsPadding.right(), 3 * st::dialogsRowHeight),
 			Qt::AlignCenter | Qt::TextWordWrap,
-			u"You are not in any community yet. Communities bring related groups together."_q);
+			Ui::Whatagram::CommunitiesEmptyText(_state));
 	}
 	for (auto i = 0; i != int(_rows.size()); ++i) {
 		const auto &row = _rows[i];
@@ -397,8 +410,24 @@ void CommunitiesList::paintCreate(QPainter &p, const Row &row, double hover) {
 		row.title);
 }
 
+bool CommunitiesList::emptyList() const {
+	return _rows.size() <= 1;
+}
+
+void CommunitiesList::retry() {
+	_retrying = true;
+	_state = Ui::Whatagram::CommunitiesState::Loading;
+	_core->refreshCommunities();
+	update();
+}
+
 void CommunitiesList::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = rowAt(e->pos());
+	if (over < 0 && emptyList() && _state == Ui::Whatagram::CommunitiesState::Failed
+		&& e->pos().y() < 3 * st::dialogsRowHeight) {
+		setCursor(style::cur_pointer);
+		return;
+	}
 	const auto key = (over >= 0) ? std::optional{ over } : std::nullopt;
 	if (_hover.current() != key) {
 		_hover.setOver(key, [=] { update(); });
@@ -416,6 +445,10 @@ void CommunitiesList::mousePressEvent(QMouseEvent *e) {
 	}
 	const auto index = rowAt(e->pos());
 	if (index < 0) {
+		if (emptyList() && _state == Ui::Whatagram::CommunitiesState::Failed
+			&& e->pos().y() < 3 * st::dialogsRowHeight) {
+			retry();
+		}
 		return;
 	}
 	_pressed = index;
