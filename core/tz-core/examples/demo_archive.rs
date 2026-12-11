@@ -134,6 +134,8 @@ print(bernoulli(n))```"),
             (true, 120, kind::TEXT, "Sent"),
             (true, 60, kind::TEXT, "Delivered"),
             (true, 30, kind::TEXT, "Read ✓"),
+            (false, 20, kind::TEXT, "❤️"),
+            (true, 10, kind::TEXT, "😂👍"),
         ];
         for (i, (from_me, ago, k, text)) in script.iter().enumerate() {
             let id = format!("ADA{i:03}");

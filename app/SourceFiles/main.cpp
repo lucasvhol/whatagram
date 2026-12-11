@@ -19,6 +19,12 @@
 #include "ui/main_queue_processor.h"
 #include "ui/emoji_config.h"
 #include "ui/system_emoji.h"
+#include "ui/helpers.h"
+
+namespace Ui {
+// lib_ui-input-field-line-height.patch: the selected text background.
+extern QColor (*InputFieldSelectionBg)();
+} // namespace Ui
 #include "window/settings_box.h"
 #include "window/tray.h"
 #include "window/seasonal.h"
@@ -296,6 +302,7 @@ int main(int argc, char *argv[]) {
 	// Fixed for the process: a change in Settings asks for a restart.
 	Ui::Whatagram::SetTelegramAnimationProfile(Window::TelegramAnimationStyle());
 	Ui::Whatagram::InitEmoji(uiIntegration.emojiCacheFolder());
+	Ui::InputFieldSelectionBg = &Ui::Whatagram::TextSelectionBg;
 	Ui::Animations::Manager animations;
 	const auto updateMotionPreference = [] { anim::SetDisabled(!Window::EffectiveAnimationsEnabled()); };
 	updateMotionPreference();
@@ -582,6 +589,17 @@ int main(int argc, char *argv[]) {
 				}
 				return nullptr;
 			};
+			if (qEnvironmentVariable("FMT_TEST_KEY") == u"1"_q) {
+				QTimer::singleShot(600, field, [=] {
+					if (const auto popup = QApplication::activePopupWidget()) {
+						popup->hide();
+					}
+					auto press = QKeyEvent(QEvent::KeyPress, Qt::Key_B, Qt::ControlModifier);
+					QCoreApplication::sendEvent(field->rawTextEdit(), &press);
+					qWarning("[fmt-test] key tags: %d", int(field->getTextWithTags().tags.size()));
+				});
+				return;
+			}
 			QTimer::singleShot(600, field, [=] {
 				const auto formatting = find(u"Formatting"_q);
 				qWarning("[fmt-test] formatting item %s", formatting ? "found" : "missing");

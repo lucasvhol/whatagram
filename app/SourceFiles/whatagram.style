@@ -232,6 +232,14 @@ msgReactionHeight: 28px; // 3 + 22 + 3
 msgReactionEmojiSkip: 4px; // reactionInlineSkip: emoji to count
 msgReactionSkip: 4px; // reactionInlineBetween: pill to pill, row to row
 msgReactionTop: 6px;
+msgReactionTimeShift: 7px; // the time raised on that row
+msgReactionBottom: 4px; // bubble edge below pills that share the time's row
+// Messages of one to three emoji only, drawn large (by count).
+msgBigEmojiSize1: 48px;
+msgBigEmojiSize2: 40px;
+msgBigEmojiSize3: 34px;
+msgBigEmojiSkip: 4px;
+msgBigEmojiPadding: 2px;
 msgReactionFont: semiboldFont; // as tdesktop's count
 msgReactionUserpicsPadding: margins(4px, 3px, 3px, 3px); // emoji to userpics, then centered
 msgReactionUserpicSize: 22px; // reactionInlineUserpics.size

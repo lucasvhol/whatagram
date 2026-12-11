@@ -1032,12 +1032,19 @@ public:
 			}
 		});
 		connect(&_refresh, &QTimer::timeout, this, [=] {
+			if (!_enabled) {
+				return;
+			}
+			// Also when only formats changed (the Formatting menu): the overlay
+			// must be laid out again over the new char formats, or a toggled
+			// tag stays invisible until the next keystroke.
 			const auto text = this->document()->toPlainText();
-			if (_enabled && text != _raw) {
+			if (text != _raw) {
 				_raw = text;
 				_spans = Ui::Whatagram::WhatsAppDraftSpans(_raw);
-				rehighlight();
 			}
+			const auto blocker = QSignalBlocker(this->document());
+			rehighlight();
 		});
 	}
 
