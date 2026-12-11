@@ -47,3 +47,7 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 [dev-dependencies]
 tempfile = "3"
 rand = "0.9"
+
+[features]
+# Commit and statement counters on Store, for the benches outside `cargo test`.
+bench = []

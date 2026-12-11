@@ -1047,6 +1047,64 @@ pub(crate) fn open_keyed(path: &Path, key: &StoreKey, flags: OpenFlags) -> Resul
 /// The writer side. Exactly one per account archive.
 pub struct Store {
     conn: Connection,
+    #[cfg(any(test, feature = "bench"))]
+    stats: std::sync::Arc<counters::StoreStats>,
+}
+
+/// Commit and statement counters for benchmarks. Compiled only into tests
+/// and `--features bench`; release builds carry no field and no hook.
+#[cfg(any(test, feature = "bench"))]
+pub mod counters {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[derive(Default, Debug)]
+    pub struct StoreStats {
+        pub commits: AtomicU64,
+        pub statements: AtomicU64,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Snapshot {
+        pub commits: u64,
+        pub statements: u64,
+    }
+
+    impl StoreStats {
+        pub fn snapshot(&self) -> Snapshot {
+            Snapshot { commits: self.commits.load(Ordering::Relaxed), statements: self.statements.load(Ordering::Relaxed) }
+        }
+    }
+
+    impl std::ops::Sub for Snapshot {
+        type Output = Snapshot;
+        fn sub(self, o: Snapshot) -> Snapshot {
+            Snapshot { commits: self.commits - o.commits, statements: self.statements - o.statements }
+        }
+    }
+
+    unsafe extern "C" fn on_statement(
+        _mask: std::os::raw::c_uint, context: *mut std::os::raw::c_void,
+        _p: *mut std::os::raw::c_void, _x: *mut std::os::raw::c_void,
+    ) -> std::os::raw::c_int {
+        // SAFETY: `context` is the `StoreStats` kept alive by `install`'s caller
+        // for as long as the connection exists.
+        unsafe { (*(context as *const StoreStats)).statements.fetch_add(1, Ordering::Relaxed) };
+        0
+    }
+
+    /// Counts every statement `conn` starts (SQLITE_TRACE_STMT). The returned
+    /// stats must outlive the connection; Store keeps both.
+    pub(crate) fn install(conn: &rusqlite::Connection) -> Arc<StoreStats> {
+        let stats = Arc::new(StoreStats::default());
+        // SAFETY: the handle is valid while `conn` lives; the context pointer
+        // stays valid because the Store holds the Arc next to the connection.
+        unsafe {
+            rusqlite::ffi::sqlite3_trace_v2(conn.handle(), rusqlite::ffi::SQLITE_TRACE_STMT as _,
+                Some(on_statement), Arc::as_ptr(&stats) as *mut _);
+        }
+        stats
+    }
 }
 
 /// Communities and their linked groups, one row per group:
@@ -1500,7 +1558,13 @@ impl Store {
         if version > 0 && version < 29 {
             conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         }
-        let mut store = Self { conn };
+        #[cfg(any(test, feature = "bench"))]
+        let stats = counters::install(&conn);
+        let mut store = Self {
+            conn,
+            #[cfg(any(test, feature = "bench"))]
+            stats,
+        };
         store.backfill_albums()?;
         Ok(store)
     }
@@ -1546,7 +1610,21 @@ impl Store {
         let tx = self.conn.transaction()?;
         let out = f(&Batch { tx: &tx })?;
         tx.commit()?;
+        #[cfg(any(test, feature = "bench"))]
+        self.stats.commits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(out)
+    }
+
+    /// Stored message rows (tests and benches only).
+    #[cfg(any(test, feature = "bench"))]
+    pub fn message_rows(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT count(*) FROM messages", [], |r| r.get(0))?)
+    }
+
+    /// Commits and statements so far on this writer (tests and benches only).
+    #[cfg(any(test, feature = "bench"))]
+    pub fn counters(&self) -> counters::Snapshot {
+        self.stats.snapshot()
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
