@@ -249,6 +249,12 @@ protected:
 			p.fillRect(0, divider, width(), st::infoDividerHeight, st::boxDividerBg);
 		}
 		paintLabeled(p);
+		if (_cardHeaderTop >= 0) {
+			// tdesktop's subsection title.
+			p.setFont(st::semiboldFont);
+			p.setPen(st::windowActiveTextFg);
+			p.drawText(st::infoIconLeft, _cardHeaderTop + (st::infoMembersHeader - 8 - st::semiboldFont->height) / 2 + st::semiboldFont->ascent, u"Community"_q);
+		}
 		for (auto i = 0; i != int(_actions.size()); ++i) {
 			paintAction(p, i);
 		}
@@ -284,7 +290,7 @@ protected:
 		_pressed = _over;
 		if (_over < int(_actions.size())) {
 			const auto top = _actions[_over].top;
-			_ripple.start(_over, QSize(width(), st::infoActionHeight), e->pos() - QPoint(0, top), [=] { update(); });
+			_ripple.start(_over, QSize(width(), RowHeight(_actions[_over])), e->pos() - QPoint(0, top), [=] { update(); });
 		} else {
 			const auto index = _over - int(_actions.size());
 			if (index < int(_filteredMembers.size())) {
@@ -353,7 +359,13 @@ private:
 		int top = 0;
 		QString target; // the card's rows: a group, or the community
 		QString text;
+		int height = 0; // 0: st::infoActionHeight
 	};
+	[[nodiscard]] static int RowHeight(const ActionRow &row) {
+		return row.height ? row.height : st::infoActionHeight;
+	}
+	// ZF15: the "Community" subsection title's top (-1: none).
+	int _cardHeaderTop = -1;
 	struct Labeled {
 		QString value;
 		QString label;
@@ -384,7 +396,17 @@ private:
 		auto card = CommunityCard{
 			.id = community->id,
 			.name = CommunityTitle(community->name),
-			.meta = CommunityMeta(int(community->groups.size()), community->members),
+			// "N groups · M members": the row already says it's a community.
+			.meta = [&] {
+				auto parts = QStringList();
+				if (!community->groups.empty()) {
+					parts.push_back(GroupsCount(int(community->groups.size())));
+				}
+				if (community->members > 0) {
+					parts.push_back(MembersCount(community->members));
+				}
+				return parts.join(u" \u00b7 "_q);
+			}(),
 		};
 		for (const auto &entry : SwitcherEntries(*community, VisibleUnread(_core))) {
 			if (entry.id != _chat) {
@@ -514,10 +536,6 @@ private:
 			&& _chat != u"0@s.whatsapp.net"_q) { // The official account has no number.
 			rows.push_back({ Ui::Whatagram::FallbackTitle(_chat), u"Mobile"_q });
 		}
-		if (_card) {
-			// ZF11: the community card (photo, name and counts).
-			rows.push_back({ _card->name, _card->meta });
-		}
 		const auto channel = _chat.endsWith(u"@newsletter"_q);
 		if (channel) {
 			// Kept by the core as last fetched (ChatInfo packs group bits).
@@ -541,7 +559,7 @@ private:
 			y += st::infoDividerHeight + st::infoSectionPadding;
 			for (const auto &[value, label] : rows) {
 				const auto valueHeight = TextHeight(value, textWidth);
-				const auto avatar = (_card && value == _card->name && label == _card->meta) ? _card->id : QString();
+				const auto avatar = QString();
 				_labeled.push_back({ value, label, y, valueHeight, avatar });
 				y += st::infoLabeledPadding.top()
 					+ valueHeight
@@ -552,16 +570,21 @@ private:
 			y += st::infoSectionPadding;
 		}
 
-		// ZF11: the card's sibling groups, the overview, and unlinking.
+		// ZF15 (tdesktop's linked-chat block): a "Community" subsection with
+		// the community as a row that opens its overview, the sibling groups
+		// as member rows, and the admin's unlink at the bottom.
+		_cardHeaderTop = -1;
 		if (_card) {
 			_dividers.push_back(y);
 			y += st::infoDividerHeight + st::infoSectionPadding;
+			_cardHeaderTop = y;
+			y += st::infoMembersHeader - 8;
+			_actions.push_back({ Action::ViewCommunity, y, _card->id, _card->name, st::communityInfoRowHeight });
+			y += st::communityInfoRowHeight;
 			for (const auto &[id, title] : _card->siblings) {
-				_actions.push_back({ Action::CommunityGroup, y, id, title });
-				y += st::infoActionHeight;
+				_actions.push_back({ Action::CommunityGroup, y, id, title, st::infoMemberHeight });
+				y += st::infoMemberHeight;
 			}
-			_actions.push_back({ Action::ViewCommunity, y, _card->id });
-			y += st::infoActionHeight;
 			if (_myRole > 0) {
 				_actions.push_back({ Action::LeaveCommunity, y, _card->id });
 				y += st::infoActionHeight;
@@ -715,12 +738,45 @@ private:
 		}
 	}
 
+	void paintCommunityRow(QPainter &p, const ActionRow &row) {
+		// The community: photo, name, counts and a chevron; a sibling group:
+		// photo and name (tdesktop's infoMember rows).
+		const auto community = (row.kind == Action::ViewCommunity);
+		const auto h = RowHeight(row);
+		const auto size = st::infoMemberPhotoSize;
+		Ui::Whatagram::PaintInitialsUserpic(p, st::infoMemberPhotoLeft, row.top + (h - size) / 2, size, row.target, row.text);
+		const auto left = st::infoMemberPhotoLeft + size + st::infoMemberPhotoLeft;
+		auto right = width() - st::infoRowRight;
+		if (community) {
+			const auto &chevron = st::communityInfoChevron;
+			chevron.paint(p, right - chevron.width(), row.top + (h - chevron.height()) / 2, width());
+			right -= chevron.width() + 8;
+		}
+		const auto available = std::max(right - left, 1);
+		if (community && _card) {
+			p.setFont(st::semiboldFont);
+			p.setPen(st::windowBoldFg);
+			p.drawText(left, row.top + h / 2 - 2 - st::semiboldFont->descent, st::semiboldFont->elided(row.text, available));
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(left, row.top + h / 2 + 2 + st::normalFont->ascent, st::normalFont->elided(_card->meta, available));
+		} else {
+			p.setFont(st::infoActionFont);
+			p.setPen(st::windowBoldFg);
+			p.drawText(left, row.top + (h - st::infoActionFont->height) / 2 + st::infoActionFont->ascent, st::infoActionFont->elided(row.text, available));
+		}
+	}
+
 	void paintAction(QPainter &p, int index) {
 		const auto &row = _actions[index];
 		if (const auto over = _hover.value(index); over > 0.) {
-			p.fillRect(0, row.top, width(), st::infoActionHeight, anim::color(st::boxBg, st::windowBgOver, over));
+			p.fillRect(0, row.top, width(), RowHeight(row), anim::color(st::boxBg, st::windowBgOver, over));
 		}
 		_ripple.paint(p, index, 0, row.top, width());
+		if (row.kind == Action::ViewCommunity || row.kind == Action::CommunityGroup) {
+			paintCommunityRow(p, row);
+			return;
+		}
 		const auto &icon = [&]() -> const style::icon& {
 			switch (row.kind) {
 			case Action::SendMessage: return st::menuIconChats;
@@ -745,7 +801,7 @@ private:
 			case Action::CommonGroups: return st::infoIconCommonGroups;
 			case Action::CommunityGroup: return st::menuIconGroups;
 			case Action::ViewCommunity: return st::menuIconInfo;
-			case Action::LeaveCommunity: return st::menuIconLeaveAttention;
+			case Action::LeaveCommunity: return st::communityRemoveIcon;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -944,7 +1000,7 @@ private:
 		}
 		for (auto i = 0; i != int(_actions.size()); ++i) {
 			const auto top = _actions[i].top;
-			if (point.y() >= top && point.y() < top + st::infoActionHeight) {
+			if (point.y() >= top && point.y() < top + RowHeight(_actions[i])) {
 				return i;
 			}
 		}

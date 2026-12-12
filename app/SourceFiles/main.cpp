@@ -402,6 +402,11 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--community-preview"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(2600, &window, [&window, group = args[i + 1]] { window.debugCommunityPreview(group); });
 	}
+	// --community-switcher: with --open-chat of a community group, its
+	// header's switcher (ZF15 captures).
+	if (args.contains(u"--community-switcher"_q)) {
+		QTimer::singleShot(2800, &window, [&window] { window.debugCommunitySwitcher(); });
+	}
 	// --main-menu: opens the side menu.
 	if (args.contains(u"--main-menu"_q)) {
 		QTimer::singleShot(1500, &window, [&window] { window.debugMainMenu(); });

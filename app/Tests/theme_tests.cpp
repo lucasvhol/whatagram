@@ -4,6 +4,7 @@
 #include "core/application.h"
 #include "styles/palette.h"
 #include "styles/style_widgets.h"
+#include "styles/style_whatagram.h"
 #include "ui/box_chrome.h"
 #include "ui/effects/animations.h"
 #include "ui/main_queue_processor.h"
@@ -15,6 +16,7 @@
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <cmath>
 #include <tuple>
 #include <vector>
 
@@ -47,6 +49,7 @@ private Q_SLOTS:
 	void festiveThemesBringTheirIconPack();
 	void firstRunDefaultsRespectSystemSchemeAndPreserveExistingSettings();
 	void chosenBaseAndSeasonalSeparationOnDec10AndNewYearExpiry();
+	void communityTagsAndButtonsAreReadableInEveryTheme();
 };
 
 void ThemeTests::roundTripsAllThemesAndEmitsPaletteChanged() {
@@ -633,6 +636,71 @@ void ThemeTests::chosenBaseAndSeasonalSeparationOnDec10AndNewYearExpiry() {
 		qunsetenv("WHATAGRAM_DATA_DIR");
 	} else {
 		qputenv("WHATAGRAM_DATA_DIR", prevDataDir.toUtf8());
+	}
+}
+
+namespace {
+
+// WCAG 2.x relative luminance and contrast, computed here so the test
+// doesn't lean on the code it checks.
+double Luminance(QColor color) {
+	const auto channel = [](double c) {
+		return (c <= 0.03928) ? (c / 12.92) : std::pow((c + 0.055) / 1.055, 2.4);
+	};
+	return 0.2126 * channel(color.redF())
+		+ 0.7152 * channel(color.greenF())
+		+ 0.0722 * channel(color.blueF());
+}
+
+double Contrast(QColor a, QColor b) {
+	const auto la = Luminance(a);
+	const auto lb = Luminance(b);
+	return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+}
+
+// The tag colour at 15% over the row, as the chat list paints it.
+QColor Over(QColor top, double alpha, QColor bottom) {
+	return QColor::fromRgbF(
+		float(bottom.redF() + (top.redF() - bottom.redF()) * alpha),
+		float(bottom.greenF() + (top.greenF() - bottom.greenF()) * alpha),
+		float(bottom.blueF() + (top.blueF() - bottom.blueF()) * alpha));
+}
+
+} // namespace
+
+void ThemeTests::communityTagsAndButtonsAreReadableInEveryTheme() {
+	// ZF15: every new token resolves in every theme, and the community tag
+	// (text in the tag colour on a 15% fill of it) reads at 3:1 or better.
+	gModernLook = false;
+	for (const auto kind : {
+		Theme::Kind::Day,
+		Theme::Kind::Night,
+		Theme::Kind::Green,
+		Theme::Kind::WhatsAppDark,
+		Theme::Kind::WhatsAppLight,
+		Theme::Kind::OceanDusk,
+		Theme::Kind::Christmas,
+		Theme::Kind::Valentine,
+		Theme::Kind::Halloween,
+		Theme::Kind::NewYear,
+	}) {
+		Theme::SetCurrent(kind);
+		const auto name = qPrintable(QString::number(int(kind)));
+		const auto tag = st::dialogsCommunityTagFg->c;
+		QVERIFY2(tag.isValid() && tag.alpha() == 255, name);
+		for (const auto &icon : {
+				&st::dialogsForumIcon, &st::dialogsChannelIcon, &st::communityCreateIcon,
+				&st::communityTopicArrow, &st::communityMenuIcon, &st::communityRemoveIcon }) {
+			QVERIFY2(!icon->empty() && icon->width() > 0, name);
+		}
+		const auto fill = Over(tag, .15, st::dialogsBg->c);
+		QVERIFY2(Contrast(tag, fill) >= 3., qPrintable(u"tag %1: %2"_q.arg(int(kind)).arg(Contrast(tag, fill))));
+		// The selected row outlines it in the name colour, on the row itself:
+		// exactly the name's contrast, which must stay a readable 2:1+.
+		QVERIFY2(Contrast(st::dialogsNameFgActive->c, st::dialogsBgActive->c) >= 2., name);
+		// The Join button and the section bar.
+		QVERIFY2(Contrast(st::activeButtonFg->c, st::activeButtonBg->c) >= 2.5, name);
+		QVERIFY2(Contrast(st::windowFg->c, st::searchedBarBg->c) >= 4.5, qPrintable(u"bar %1: %2"_q.arg(int(kind)).arg(Contrast(st::windowFg->c, st::searchedBarBg->c))));
 	}
 }
 

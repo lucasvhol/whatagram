@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui/communities_state.h"
 #include "window/communities_model.h"
+#include "window/communities_layout.h"
 
 #include <QtTest/QtTest>
 
@@ -133,6 +134,159 @@ private Q_SLOTS:
 		}
 		QVERIFY(CommunitiesEmptyText(CommunitiesState::Failed).contains(QStringLiteral("retry")));
 		QVERIFY(CommunityNoGroupsText(false) != CommunityNoGroupsText(true));
+	}
+
+	// ---- ZF15: the Telegram-style layout helpers.
+
+	void topicsLineOrderUnreadAndElision() {
+		const auto all = Sample();
+		const auto visible = std::map<QString, int>{
+			{ u"ann@g.us"_s, 0 }, { u"a@g.us"_s, 0 }, { u"b@g.us"_s, 3 },
+		};
+		const auto topics = Topics(all[0], visible);
+		QCOMPARE(topics.size(), size_t(3));
+		QCOMPARE(topics[0].title, u"Announcements"_s); // first
+		QCOMPARE(topics[1].title, u"Ants"_s);
+		QCOMPARE(topics[2].title, u"Bees"_s);
+		QVERIFY(!topics[1].unread && topics[2].unread);
+		const auto bold = [](const QString &text) { return int(text.size()) * 7; };
+		const auto elideBold = [](const QString &text, int width) {
+			return text.left(std::max(width / 7 - 1, 0)) + QChar(0x2026);
+		};
+		const auto wide = TopicsLine(topics, 1000, Measure, bold, Elide, elideBold);
+		QCOMPARE(wide.size(), size_t(3));
+		QCOMPARE(wide[0].text, u"Announcements, "_s);
+		QCOMPARE(wide[2].text, u"Bees"_s);
+		QVERIFY(wide[2].unread && !wide[0].unread);
+		// "Announcements, " is 90 px: "Ants, " is cut, Bees dropped.
+		const auto narrow = TopicsLine(topics, 110, Measure, bold, Elide, elideBold);
+		QCOMPARE(narrow.size(), size_t(2));
+		QVERIFY(narrow[1].text.endsWith(QChar(0x2026)));
+		auto width = 0;
+		for (const auto &part : narrow) {
+			width += part.unread ? bold(part.text) : Measure(part.text);
+		}
+		QVERIFY(width <= 110);
+		// No joined groups: an empty line.
+		QVERIFY(TopicsLine(Topics(all[1], visible), 1000, Measure, bold, Elide, elideBold).empty());
+	}
+
+	void drillRowsOrderAndHiddenRules() {
+		const auto all = Sample();
+		// "a@g.us" locked (not visible): left out like the switcher does.
+		const auto visible = std::map<QString, int>{ { u"ann@g.us"_s, 0 }, { u"b@g.us"_s, 1 } };
+		const auto rows = DrillRows(all[0], visible);
+		QCOMPARE(rows.size(), size_t(4));
+		QCOMPARE(rows[0].kind, RowKind::Announcements);
+		QCOMPARE(rows[1].kind, RowKind::Group);
+		QCOMPARE(rows[1].id, u"b@g.us"_s);
+		QCOMPARE(rows[2].kind, RowKind::Section);
+		QCOMPARE(rows[3].kind, RowKind::Joinable);
+		QCOMPARE(rows[3].id, u"o@g.us"_s);
+		for (const auto &row : rows) {
+			QVERIFY(row.id != all[0].id); // the parent never shows
+		}
+		const auto switcher = SwitcherEntries(all[0], visible);
+		QCOMPARE(int(switcher.size()), 2); // same joined rows as the switcher
+		// An Announcements group we're not in is a joinable row.
+		auto notIn = all[0];
+		notIn.groups[0].joined = false;
+		const auto other = DrillRows(notIn, visible);
+		QCOMPARE(other[0].kind, RowKind::Group);
+		QCOMPARE(other[1].kind, RowKind::Section);
+		QCOMPARE(other[2].id, u"ann@g.us"_s);
+		// Nothing to join: no section bar.
+		auto none = all[0];
+		none.groups.pop_back();
+		for (const auto &row : DrillRows(none, visible)) {
+			QVERIFY(row.kind != RowKind::Section && row.kind != RowKind::Joinable);
+		}
+	}
+
+	void clickContractNeverJoinsFromTheRow() {
+		QCOMPARE(ActionFor(RowKind::Joinable, Part::Row, false), Action::Preview);
+		QCOMPARE(ActionFor(RowKind::Joinable, Part::JoinButton, false), Action::Join);
+		QCOMPARE(ActionFor(RowKind::Group, Part::Row, true), Action::Open);
+		QCOMPARE(ActionFor(RowKind::Announcements, Part::Row, true), Action::Open);
+		QCOMPARE(ActionFor(RowKind::Community, Part::Row, false), Action::Overview);
+		QCOMPARE(ActionFor(RowKind::Create, Part::Row, false), Action::Create);
+		QCOMPARE(ActionFor(RowKind::Section, Part::Row, false), Action::None);
+		for (const auto kind : { RowKind::Community, RowKind::Announcements, RowKind::Group,
+				RowKind::Section, RowKind::Joinable, RowKind::Create }) {
+			for (const auto joined : { false, true }) {
+				QVERIFY(ActionFor(kind, Part::Row, joined) != Action::Join);
+			}
+		}
+	}
+
+	void tagSitsBeforeTheBadgesOnTheMessageLine() {
+		// Line from 68 to 300; unread, mute and pin take 300..340.
+		const auto tag = PlaceTag(u"Garden club"_s, 68, 300, 4, 6, 24, Measure, Elide);
+		QVERIFY(tag.width > 0);
+		QVERIFY(tag.x + tag.width <= 300); // never over the badges
+		QVERIFY(tag.x >= 68);
+		QVERIFY(tag.textRight <= tag.x - 4); // the preview shrinks
+		QVERIFY(tag.width <= (300 - 68) * 2 / 5);
+		// A long name is cut, still clear of the badges.
+		const auto longTag = PlaceTag(u"The neighbourhood garden and allotment society"_s, 68, 300, 4, 6, 24, Measure, Elide);
+		QVERIFY(longTag.text.endsWith(QChar(0x2026)));
+		QVERIFY(longTag.x + longTag.width <= 300);
+		// Too narrow: hidden, the preview keeps the line.
+		const auto hidden = PlaceTag(u"Garden club"_s, 68, 120, 4, 6, 24, Measure, Elide);
+		QCOMPARE(hidden.width, 0);
+		QCOMPARE(hidden.textRight, 120);
+	}
+
+	void headerStatusKeepsTheCommunity() {
+		const auto sep = u" · "_s;
+		const auto arrow = 10;
+		// Room for both: nothing cut.
+		const auto wide = LayoutHeaderStatus(u"Garden club"_s, u"12 members"_s, 400, arrow, sep, Measure, Elide);
+		QCOMPARE(wide.community, u"Garden club"_s);
+		QCOMPARE(wide.members, u"12 members"_s);
+		// Tighter: the members part elides first.
+		const auto tight = LayoutHeaderStatus(u"Garden club"_s, u"12 members"_s, 130, arrow, sep, Measure, Elide);
+		QCOMPARE(tight.community, u"Garden club"_s);
+		QVERIFY(tight.members.isEmpty() || tight.members.endsWith(QChar(0x2026)));
+		QVERIFY(tight.communityWidth + (tight.members.isEmpty() ? 0 : Measure(sep) + Measure(tight.members)) <= 130);
+		// A long community name: at most 60% while the members fit.
+		const auto longName = u"The neighbourhood garden and allotment society"_s;
+		const auto longMembers = u"1,204 members, 37 online"_s;
+		const auto capped = LayoutHeaderStatus(longName, longMembers, 300, arrow, sep, Measure, Elide);
+		QVERIFY(capped.communityWidth <= 300 * 3 / 5);
+		QVERIFY(!capped.members.isEmpty());
+		// Short members: the community may use what they leave.
+		const auto roomy = LayoutHeaderStatus(longName, u"12 members"_s, 300, arrow, sep, Measure, Elide);
+		QCOMPARE(roomy.members, u"12 members"_s);
+		QVERIFY(roomy.communityWidth >= 300 * 3 / 5);
+		QVERIFY(roomy.communityWidth + Measure(sep) + Measure(roomy.members) <= 300);
+		// Very narrow: never an empty community part.
+		for (const auto width : { 0, 4, 12, 30, 60 }) {
+			const auto narrow = LayoutHeaderStatus(longName, u"12 members"_s, width, arrow, sep, Measure, Elide);
+			QVERIFY(!narrow.community.isEmpty());
+		}
+		// No community: the members line alone.
+		const auto plain = LayoutHeaderStatus(QString(), u"12 members"_s, 300, arrow, sep, Measure, Elide);
+		QVERIFY(plain.community.isEmpty());
+		QCOMPARE(plain.members, u"12 members"_s);
+	}
+
+	void stateViewForEveryStateAndRefresh() {
+		for (const auto refreshing : { false, true }) {
+			const auto loading = StateView(CommunitiesState::Loading, refreshing);
+			QVERIFY(loading.spinner && loading.label.isEmpty() && loading.link.isEmpty());
+			const auto empty = StateView(CommunitiesState::Empty, refreshing);
+			QVERIFY(!empty.spinner && !empty.label.isEmpty());
+			QCOMPARE(empty.link, u"New community"_s);
+			const auto failed = StateView(CommunitiesState::Failed, refreshing);
+			QVERIFY(!failed.spinner && !failed.label.isEmpty());
+			QCOMPARE(failed.link, u"Retry"_s);
+			const auto cached = StateView(CommunitiesState::Cached, refreshing);
+			QVERIFY(!cached.spinner && cached.label.isEmpty() && cached.link.isEmpty());
+			QCOMPARE(cached.headerStatus.isEmpty(), !refreshing);
+			// No error wall and no "updating…" while loading or failed.
+			QVERIFY(loading.headerStatus.isEmpty() && failed.headerStatus.isEmpty());
+		}
 	}
 };
 

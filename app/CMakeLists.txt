@@ -118,6 +118,10 @@ PRIVATE
     window/communities_data.h
     window/communities_model.cpp
     window/communities_model.h
+    window/communities_layout.cpp
+    window/communities_layout.h
+    window/community_joins.cpp
+    window/community_joins.h
     window/community_overview.cpp
     window/community_overview.h
     window/community_group_preview.cpp
@@ -571,6 +575,8 @@ add_executable(WhatagramCommunitiesStateTests
     SourceFiles/ui/communities_state.h
     SourceFiles/window/communities_model.cpp
     SourceFiles/window/communities_model.h
+    SourceFiles/window/communities_layout.cpp
+    SourceFiles/window/communities_layout.h
     Tests/communities_state_tests.cpp
 )
 init_target(WhatagramCommunitiesStateTests)

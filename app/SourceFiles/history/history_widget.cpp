@@ -26,6 +26,8 @@
 #include "media/player_bar.h"
 #include "window/poll_box.h"
 #include "window/communities_data.h"
+#include "window/communities_layout.h"
+#include "window/communities_list.h"
 #include "window/event_box.h"
 #include "window/forward_box.h"
 #include "window/confirm_box.h"
@@ -1024,6 +1026,85 @@ private:
 	QString _name;
 	QString _emojiText;
 	EmojiPtr _emoji = nullptr;
+};
+
+// ZF15 (tdesktop's topic menus): one group of the community switcher, its
+// 20px photo (Announcements: the megaphone), its name, and its unread count
+// on the right. The open group's name is bold.
+class CommunitySwitcherItem final : public Ui::Menu::ItemBase {
+public:
+	CommunitySwitcherItem(
+		not_null<Ui::Menu::Menu*> menu,
+		QString id,
+		QString title,
+		int unread,
+		bool current,
+		Fn<void()> onClick)
+	: ItemBase(menu, menu->st())
+	, _st(menu->st())
+	, _action(Ui::CreateChild<QAction>(menu.get()))
+	, _id(std::move(id))
+	, _title(std::move(title))
+	, _unread(unread)
+	, _current(current) {
+		enableMouseSelecting();
+		setActionTriggered(std::move(onClick));
+		const auto &font = _current ? st::semiboldFont : _st.itemStyle.font;
+		setMinWidth(_st.itemPadding.left() + st::communitySwitcherPhotoSize + kGap
+			+ font->width(_title) + kGap + unreadWidth() + _st.itemPadding.right());
+		fitToMenuWidth();
+		paintRequest() | rpl::on_next([=] { paint(); }, lifetime());
+	}
+
+	not_null<QAction*> action() const override {
+		return _action;
+	}
+	bool isEnabled() const override {
+		return true;
+	}
+
+protected:
+	int contentHeight() const override {
+		return _st.itemPadding.top() + _st.itemStyle.font->height + _st.itemPadding.bottom();
+	}
+
+private:
+	static constexpr auto kGap = 12;
+
+	[[nodiscard]] int unreadWidth() const {
+		if (_unread <= 0) {
+			return 0;
+		}
+		const auto h = st::dialogsUnreadHeight;
+		return std::max(st::dialogsUnreadFont->width(QString::number(_unread)) + 2 * st::dialogsUnreadPadding, h);
+	}
+
+	void paint() {
+		auto p = QPainter(this);
+		const auto selected = isSelected();
+		p.fillRect(rect(), selected ? _st.itemBgOver : _st.itemBg);
+		paintRipple(p, 0, 0);
+		const auto size = st::communitySwitcherPhotoSize;
+		const auto left = _st.itemPadding.left();
+		Ui::Whatagram::PaintInitialsUserpic(p, left, (height() - size) / 2, size, _id, _title);
+		auto right = width() - _st.itemPadding.right();
+		right = Window::PaintCommunityUnread(p, right, height() / 2, _unread, false, false);
+		if (_unread > 0) {
+			right -= kGap;
+		}
+		const auto &font = _current ? st::semiboldFont : _st.itemStyle.font;
+		const auto x = left + size + kGap;
+		p.setFont(font);
+		p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+		p.drawText(x, (height() - font->height) / 2 + font->ascent, font->elided(_title, std::max(right - x, 0)));
+	}
+
+	const style::Menu &_st;
+	const not_null<QAction*> _action;
+	QString _id;
+	QString _title;
+	int _unread = 0;
+	bool _current = false;
 };
 
 class DraftHighlighter final : public QSyntaxHighlighter {
@@ -2599,18 +2680,19 @@ void Widget::showCommunitySwitcher() {
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	for (const auto &entry : SwitcherEntries(*community, VisibleUnread(_core))) {
 		const auto id = entry.id;
-		const auto text = (entry.unread > 0)
-			? u"%1  (%2)"_q.arg(entry.title).arg(entry.unread)
-			: entry.title;
-		_menu->addAction(text, [=] {
-			_communityOpens.fire_copy(id);
-		}, (entry.id == _chat) ? &st::menuIconSelect : &st::menuIconGroups);
+		_menu->addAction(base::make_unique_q<CommunitySwitcherItem>(
+			_menu->menu(),
+			entry.id,
+			entry.title,
+			entry.unread,
+			entry.id == _chat,
+			[=] { _communityOpens.fire_copy(id); }));
 	}
 	_menu->addSeparator();
 	const auto overview = _communityId;
 	_menu->addAction(u"Community overview"_q, [=] {
 		_communityOverviewRequests.fire_copy(overview);
-	}, &st::menuIconInfo);
+	}, &st::communityMenuIcon);
 	_menu->popup(mapToGlobal(_switcherRect.bottomLeft()));
 }
 
@@ -5592,22 +5674,39 @@ void Widget::paintEvent(QPaintEvent *e) {
 		const auto typing = !_typingText.isEmpty() && !anim::Disabled();
 		const auto dotsWidth = typing ? 16 : 0;
 		const auto switcher = !_communityId.isEmpty() && (&status == &_membersText) && !selectedCount;
-		const auto switcherText = switcher ? (_communityName + u" \u25BE"_q) : QString();
-		const auto switcherWidth = switcher
-			? std::min(st::historyTopBarStatusFont->width(switcherText), textWidth / 2)
-			: 0;
-		const auto sep = switcher ? u" \u00b7 "_q : QString();
-		const auto shown = st::historyTopBarStatusFont->elided(status, textWidth - dotsWidth - switcherWidth - st::historyTopBarStatusFont->width(sep));
-		p.drawText(textLeft, baseline, shown);
+		const auto &font = st::historyTopBarStatusFont;
+		auto shown = QString();
 		_switcherRect = QRect();
 		if (switcher) {
-			// ZF11: "· Community ▾" opens the switcher.
-			auto x = textLeft + st::historyTopBarStatusFont->width(shown);
-			p.drawText(x, baseline, sep);
-			x += st::historyTopBarStatusFont->width(sep);
+			// ZF15 (tdesktop's topic header): "Community › · N members". The
+			// community comes first and keeps its room; the members elide.
+			const auto &arrow = st::communityTopicArrow;
+			const auto arrowSkip = 2;
+			const auto sep = u" \u00b7 "_q;
+			const auto layout = Window::Communities::LayoutHeaderStatus(
+				_communityName,
+				status,
+				textWidth - dotsWidth,
+				arrow.width() + 2 * arrowSkip,
+				sep,
+				[&](const QString &text) { return font->width(text); },
+				[&](const QString &text, int width) { return font->elided(text, width); });
+			const auto pen = p.pen();
 			p.setPen(st::windowActiveTextFg);
-			p.drawText(x, baseline, st::historyTopBarStatusFont->elided(switcherText, switcherWidth));
-			_switcherRect = QRect(x, baseline - st::historyTopBarStatusFont->ascent - 2, switcherWidth, st::historyTopBarStatusFont->height + 4);
+			p.drawText(textLeft, baseline, layout.community);
+			const auto textEnd = textLeft + font->width(layout.community);
+			arrow.paint(p, textEnd + arrowSkip, baseline - font->ascent + (font->height - arrow.height()) / 2, width());
+			_switcherRect = QRect(textLeft, baseline - font->ascent - 2, layout.communityWidth, font->height + 4);
+			p.setPen(pen);
+			if (!layout.members.isEmpty()) {
+				auto x = textLeft + layout.communityWidth;
+				p.drawText(x, baseline, sep);
+				x += font->width(sep);
+				p.drawText(x, baseline, layout.members);
+			}
+		} else {
+			shown = font->elided(status, textWidth - dotsWidth);
+			p.drawText(textLeft, baseline, shown);
 		}
 		if (typing) {
 			// tdesktop's typing dots: a wave running through three dots.

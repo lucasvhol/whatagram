@@ -86,6 +86,10 @@ public:
 	// ZF11: the header's community switcher picked a group, or the overview.
 	[[nodiscard]] rpl::producer<QString> communityOpens() const;
 	[[nodiscard]] rpl::producer<QString> communityOverviewRequests() const;
+	// Test hook: opens the community switcher of the open group.
+	void debugCommunitySwitcher() {
+		showCommunitySwitcher();
+	}
 	// The call button in the top bar (private chats).
 	// (chat, video)
 	[[nodiscard]] rpl::producer<std::pair<QString, bool>> callRequests() const;

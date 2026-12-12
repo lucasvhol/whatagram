@@ -19,8 +19,8 @@
 namespace Window {
 namespace {
 
-constexpr auto kPhoto = 56;
 constexpr auto kHeaderSkip = 18;
+constexpr auto kTitleSkip = 12;
 constexpr auto kButtonsSkip = 22;
 constexpr auto kButtonsBottom = 10;
 constexpr auto kDescriptionLines = 8;
@@ -80,7 +80,8 @@ void CommunityGroupPreview::applyPreview(const QString &text, bool ok) {
 }
 
 void CommunityGroupPreview::refreshButton() {
-	const auto label = _approval ? Tr("Request to join") : Tr("Join group");
+	// tdesktop ConfirmInviteBox labels.
+	const auto label = _approval ? Tr("Request to Join") : Tr("Join Group");
 	_confirm.create(this, rpl::single(label), st::defaultBoxButton);
 	_confirm->setClickedCallback([=] {
 		const auto callback = _join;
@@ -118,8 +119,13 @@ int CommunityGroupPreview::descriptionHeight() const {
 
 QRect CommunityGroupPreview::panelRect() const {
 	const auto w = std::min(st::forwardWidth, width() - 2 * st::forwardMargin);
-	const auto h = kHeaderSkip
-		+ kPhoto
+	// tdesktop ConfirmInviteBox: the photo, title and members centred.
+	const auto h = st::communityPreviewPhotoTop
+		+ st::communityPreviewPhotoSize
+		+ kTitleSkip
+		+ st::forwardTitleFont->height
+		+ 4
+		+ st::normalFont->height
 		+ kHeaderSkip
 		+ descriptionHeight()
 		+ kButtonsSkip
@@ -144,17 +150,20 @@ void CommunityGroupPreview::paintEvent(QPaintEvent *e) {
 	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
 	const auto left = panel.x() + st::forwardPadding.left();
 	const auto width = textWidth();
-	auto top = panel.y() + kHeaderSkip;
-	Ui::Whatagram::PaintInitialsUserpic(p, left, top, kPhoto, _group, _title);
-	const auto nameLeft = left + kPhoto + 14;
-	const auto nameWidth = std::max(panel.right() - st::forwardPadding.right() - nameLeft, 1);
+	auto top = panel.y() + st::communityPreviewPhotoTop;
+	const auto photo = st::communityPreviewPhotoSize;
+	Ui::Whatagram::PaintInitialsUserpic(p, panel.x() + (panel.width() - photo) / 2, top, photo, _group, _title);
+	top += photo + kTitleSkip;
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
-	p.drawText(nameLeft, top + 8 + st::forwardTitleFont->ascent, st::forwardTitleFont->elided(_title, nameWidth));
+	p.drawText(QRect(left, top, width, st::forwardTitleFont->height), Qt::AlignHCenter | Qt::AlignTop,
+		st::forwardTitleFont->elided(_title, width));
+	top += st::forwardTitleFont->height + 4;
 	p.setFont(st::normalFont);
 	p.setPen(st::windowSubTextFg);
-	p.drawText(nameLeft, top + kPhoto - 8 - st::normalFont->descent, st::normalFont->elided(subtitle(), nameWidth));
-	top += kPhoto + kHeaderSkip;
+	p.drawText(QRect(left, top, width, st::normalFont->height), Qt::AlignHCenter | Qt::AlignTop,
+		st::normalFont->elided(subtitle(), width));
+	top += st::normalFont->height + kHeaderSkip;
 	const auto line = st::boxTextStyle.font->height;
 	if (_loading || _failed || _description.isEmpty()) {
 		p.setFont(st::boxTextStyle.font);

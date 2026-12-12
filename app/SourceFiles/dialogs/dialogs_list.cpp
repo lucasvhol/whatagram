@@ -6,6 +6,7 @@
 
 #include "ui/helpers.h"
 #include "window/communities_model.h"
+#include "window/communities_layout.h"
 #include "ui/wa_markup.h"
 #include "ui/painter.h"
 #include "window/settings_box.h"
@@ -860,35 +861,20 @@ void List::paintRow(
 		icon->paint(p, nameRight, top + st::dialogsNameTop, w);
 	}
 
-	// ZF11 (ZapFast chat_badge): a subgroup's community, or Announcements,
-	// as a pill right-aligned before the time. Hidden when there is no room.
-	if (const auto i = _communityBadges.find(chat.id); i != _communityBadges.end()) {
-		const auto &font = st::dialogsCommunityBadgeFont;
-		const auto badge = Window::Communities::LayoutBadge(
-			Window::Communities::BadgeText(i->second.communityName, i->second.announcements),
-			(nameRight - left) * 2 / 5,
-			st::dialogsCommunityBadgePadding,
-			24,
-			[&](const QString &text) { return font->width(text); },
-			[&](const QString &text, int width) { return font->elided(text, width); });
-		if (badge.width > 0 && !hide(Window::PrivacyPart::Names)) {
-			const auto h = st::dialogsCommunityBadgeHeight;
-			const auto rect = QRect(nameRight - badge.width, top + st::dialogsNameTop + (st::dialogsNameFont->height - h) / 2, badge.width, h);
-			auto hq = PainterHighQualityEnabler(p);
-			p.setPen(Qt::NoPen);
-			p.setBrush(active ? st::dialogsUnreadBgActive : st::dialogsCommunityBadgeBg);
-			p.drawRoundedRect(rect, h / 2., h / 2.);
-			p.setFont(font);
-			p.setPen(active ? st::dialogsUnreadFgActive : i->second.announcements ? st::windowActiveTextFg : st::dialogsCommunityBadgeFg);
-			p.drawText(rect, Qt::AlignCenter, badge.text);
-			nameRight = rect.x() - st::dialogsDateSkip;
-		}
-	}
-
 	// Name: a group icon before it, a mute icon after it (tdesktop).
 	auto nameLeft = left;
+	const auto community = _communityBadges.find(chat.id);
 	if (chat.kind == 1) {
-		const auto &icon = active
+		// ZF15: an Announcements group shows tdesktop's channel glyph.
+		const auto announcements = (community != _communityBadges.end())
+			&& community->second.announcements;
+		const auto &icon = announcements
+			? (active
+				? st::dialogsChannelIconActive
+				: over
+				? st::dialogsChannelIconOver
+				: st::dialogsChannelIcon)
+			: active
 			? st::dialogsChatIconActive
 			: over
 			? st::dialogsChatIconOver
@@ -954,6 +940,42 @@ void List::paintRow(
 		const auto x = textRight - icon.width() - ((textRight == right) ? 0 : st::dialogsMuteIconSkip);
 		icon.paint(p, x, top + st::dialogsTextTop + (st::dialogsDateFont->height - icon.height()) / 2, w);
 		textRight = x - st::dialogsUnreadPadding;
+	}
+
+	// ZF15 (tdesktop's chats filter tag): a subgroup's community, or
+	// Announcements, as a small tag on the message line, right-aligned before
+	// the unread, mute and pin badges. Hidden when there is no room.
+	if (community != _communityBadges.end() && !hide(Window::PrivacyPart::Names)) {
+		const auto &font = st::dialogsCommunityTagFont;
+		const auto tag = Window::Communities::PlaceTag(
+			Window::Communities::BadgeText(community->second.communityName, community->second.announcements),
+			left,
+			textRight,
+			st::dialogsUnreadPadding,
+			st::dialogsCommunityTagPadding,
+			st::dialogsCommunityTagMinText,
+			[&](const QString &text) { return font->width(text); },
+			[&](const QString &text, int width) { return font->elided(text, width); });
+		if (tag.width > 0) {
+			const auto h = font->height + 2;
+			const auto rect = QRect(tag.x, top + st::dialogsTextTop + (st::dialogsDateFont->height - h) / 2, tag.width, h);
+			// The selected row outlines it in the name colour: its text then
+			// reads exactly as well as the row's own name.
+			const auto color = active ? st::dialogsNameFgActive->c : st::dialogsCommunityTagFg->c;
+			auto hq = PainterHighQualityEnabler(p);
+			if (active) {
+				p.setPen(QPen(anim::with_alpha(color, .6), st::lineWidth));
+				p.setBrush(Qt::NoBrush);
+			} else {
+				p.setPen(Qt::NoPen);
+				p.setBrush(anim::with_alpha(color, .15));
+			}
+			p.drawRoundedRect(QRectF(rect).adjusted(.5, .5, -.5, -.5), h / 3., h / 3.);
+			p.setFont(font);
+			p.setPen(color);
+			p.drawText(rect, Qt::AlignCenter, tag.text);
+			textRight = tag.textRight;
+		}
 	}
 
 	// Typing (tdesktop): in the active color, with running dots.

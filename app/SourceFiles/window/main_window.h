@@ -53,6 +53,7 @@ class StatusList;
 class StatusLayer;
 class CommunitiesList;
 class CommunityOverview;
+class CommunityJoins;
 class InfoColumn;
 class SharedMediaBox;
 enum class SharedKind;
@@ -79,6 +80,7 @@ public:
 	// ZF11: a community's overview in the chat area.
 	void showCommunityOverview(const QString &community);
 	void debugCommunityPreview(const QString &group);
+	void debugCommunitySwitcher();
 	void hideCommunityOverview();
 	void showNewGroup();
 	// CH-02: a channel we own.
@@ -250,7 +252,9 @@ private:
 	object_ptr<Ui::ElasticScroll> _communitiesScroll;
 	QPointer<CommunitiesList> _communitiesList;
 	QPointer<CommunityOverview> _overview;
+	std::shared_ptr<CommunityJoins> _communityJoins;
 	void setupCommunities();
+	void showCommunityGroupPreview(const QString &community, const QString &group);
 	void requestNewCommunity();
 	void requestNewCommunityGroup(const QString &community, const QString &name);
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;

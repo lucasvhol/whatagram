@@ -4,14 +4,21 @@
 #include "dialogs/dialogs_list.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/communities_state.h"
+#include "ui/effects/radial_animation.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
+#include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/text/text_entity.h"
 #include "window/communities_data.h"
-#include "window/community_group_preview.h"
+#include "window/communities_layout.h"
+#include "window/communities_list.h"
+#include "window/community_joins.h"
 #include "ui/qt_object_factory.h"
 #include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
+#include "styles/style_layers.h"
 #include "styles/palette.h"
 
 #include <QtGui/QtEvents>
@@ -19,19 +26,8 @@
 namespace Window {
 namespace {
 
-constexpr auto kGroupPhoto = 42;
-constexpr auto kSidePadding = 24;
-
-[[nodiscard]] int RowHeight() {
-	return st::dialogsRowHeight;
-}
-
-[[nodiscard]] int SectionHeight() {
-	return st::semiboldFont->height + 20;
-}
-
-[[nodiscard]] int ActionHeight() {
-	return st::normalFont->height + 22;
+[[nodiscard]] QString Tr(const char *text) {
+	return QCoreApplication::translate("Whatagram", text);
 }
 
 } // namespace
@@ -39,20 +35,24 @@ constexpr auto kSidePadding = 24;
 class CommunityOverview::Inner final : public Ui::RpWidget {
 public:
 	enum class Type {
-		Section,
-		OpenAnnouncements,
-		NewGroup,
+		Divider,
+		Header, // a counted subsection title with its icon
+		Announcements, // action: open the Announcements group
+		NewGroup, // action: a new group in this community
 		Group,
 		Joinable,
+		Note, // "Loading groups…"
 	};
 	struct Row {
 		Type type = Type::Group;
 		QString id;
 		QString title;
+		QString sender;
 		QString status;
 		int unread = 0;
 		int members = 0;
 		bool muted = false;
+		const style::icon *icon = nullptr;
 		int top = 0;
 		int height = 0;
 	};
@@ -77,20 +77,58 @@ public:
 		const auto key = [](const Row &row) { return std::pair(int(row.type), row.id); };
 		if (!ranges::equal(rows, _rows, std::equal_to<>(), key, key)) {
 			_selected = -1;
+			_over = -1;
 		}
 		_rows = std::move(rows);
+		refreshJoinStates();
 		resizeToWidth(width());
+		layoutButtons(); // the rows have their new places now
 		update();
 	}
 
-	[[nodiscard]] const std::vector<Row> &rows() const {
-		return _rows;
+	void refreshJoinStates() {
+		using Communities::JoinState;
+		const auto &joins = _owner->_joins;
+		auto buttons = std::map<QString, std::unique_ptr<Ui::RoundButton>>();
+		auto joining = std::map<QString, std::unique_ptr<Ui::InfiniteRadialAnimation>>();
+		for (const auto &row : _rows) {
+			if (row.type != Type::Joinable) {
+				continue;
+			}
+			const auto state = joins->state(row.id);
+			if (state == JoinState::None || state == JoinState::Failed) {
+				const auto label = joins->approval(row.id) ? Tr("Request") : Tr("Join");
+				auto i = _buttons.find(row.id);
+				auto button = (i != end(_buttons)) ? std::move(i->second) : nullptr;
+				if (!button || button->property("label").toString() != label) {
+					button = std::make_unique<Ui::RoundButton>(this, rpl::single(label), st::communityJoinButton);
+					button->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
+					button->setProperty("label", label);
+					const auto group = row.id;
+					button->setClickedCallback([=] { join(group); });
+					button->show();
+				}
+				buttons.emplace(row.id, std::move(button));
+			} else if (state == JoinState::Joining) {
+				auto i = _joining.find(row.id);
+				auto spinner = (i != end(_joining)) ? std::move(i->second) : nullptr;
+				if (!spinner) {
+					spinner = std::make_unique<Ui::InfiniteRadialAnimation>([=] { update(); }, st::communityJoinSpinner);
+					spinner->start();
+				}
+				joining.emplace(row.id, std::move(spinner));
+			}
+		}
+		_buttons = std::move(buttons);
+		_joining = std::move(joining);
+		layoutButtons();
+		update();
 	}
 
 	void previewGroup(const QString &group) {
 		for (const auto &row : _rows) {
 			if (row.type == Type::Joinable && row.id == group) {
-				preview(row);
+				_owner->_previewRequests.fire_copy(group);
 				return;
 			}
 		}
@@ -98,52 +136,77 @@ public:
 
 protected:
 	int resizeGetHeight(int newWidth) override {
-		auto y = 12;
+		// tdesktop's Info cover: photo, name and counts.
+		auto y = st::infoCoverHeight;
+		_descriptionTop = -1;
 		if (!_description->isHidden()) {
-			_description->resizeToWidth(std::max(newWidth - 2 * kSidePadding, 1));
-			_description->moveToLeft(kSidePadding, y);
-			y += _description->height() + 16;
+			// A divider, then the description block with its icon.
+			y += st::infoDividerHeight + st::infoSectionPadding;
+			_descriptionTop = y;
+			const auto padding = st::infoLabeledPadding;
+			_description->resizeToWidth(std::max(newWidth - padding.left() - padding.right(), 1));
+			_description->moveToLeft(padding.left(), y + padding.top());
+			y += padding.top() + _description->height() + st::infoLabelSkip
+				+ st::infoLabelFont->height + padding.bottom() + st::infoSectionPadding;
 		}
 		for (auto &row : _rows) {
 			row.top = y;
-			row.height = (row.type == Type::Section)
-				? SectionHeight()
-				: (row.type == Type::Group || row.type == Type::Joinable)
-				? RowHeight()
-				: ActionHeight();
+			row.height = [&] {
+				switch (row.type) {
+				case Type::Divider: return st::infoDividerHeight + 2 * st::infoSectionPadding;
+				case Type::Header: return st::infoMembersHeader;
+				case Type::Announcements:
+				case Type::NewGroup: return st::infoActionHeight;
+				case Type::Group:
+				case Type::Joinable: return st::infoMemberHeight + 6;
+				case Type::Note: return st::infoActionHeight;
+				}
+				return st::infoActionHeight;
+			}();
 			y += row.height;
 		}
-		return y + 12;
+		return y + st::infoSectionPadding;
+	}
+
+	void resizeEvent(QResizeEvent *e) override {
+		layoutButtons();
+		RpWidget::resizeEvent(e);
 	}
 
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
-		p.fillRect(e->rect(), st::dialogsBg);
-		const auto w = width();
+		p.fillRect(e->rect(), st::windowBg);
+		paintCover(p);
+		if (_descriptionTop >= 0) {
+			p.fillRect(0, _descriptionTop - st::infoDividerHeight - st::infoSectionPadding, width(), st::infoDividerHeight, st::boxDividerBg);
+			const auto padding = st::infoLabeledPadding;
+			st::infoIconInformation.paint(p, st::infoIconLeft, _descriptionTop + st::infoIconTop, width());
+			p.setFont(st::infoLabelFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(padding.left(), _description->y() + _description->height() + st::infoLabelSkip + st::infoLabelFont->ascent, Tr("Description"));
+		}
 		for (auto i = 0; i != int(_rows.size()); ++i) {
 			const auto &row = _rows[i];
 			if (row.top >= e->rect().bottom() + 1 || row.top + row.height <= e->rect().top()) {
 				continue;
 			}
-			const auto over = (i == _over || i == _selected) && row.type != Type::Section;
-			if (over) {
-				p.fillRect(0, row.top, w, row.height, st::dialogsBgOver);
+			const auto selectable = isSelectable(row);
+			if (selectable && (i == _over || i == _selected)) {
+				p.fillRect(0, row.top, width(), row.height, st::windowBgOver);
 			}
 			switch (row.type) {
-			case Type::Section:
-				p.setFont(st::semiboldFont);
-				p.setPen(st::windowActiveTextFg);
-				p.drawText(kSidePadding, row.top + row.height - 8 - st::semiboldFont->descent, row.title);
+			case Type::Divider:
+				p.fillRect(0, row.top + st::infoSectionPadding, width(), st::infoDividerHeight, st::boxDividerBg);
 				break;
-			case Type::OpenAnnouncements:
-			case Type::NewGroup:
-				p.setFont(st::normalFont);
-				p.setPen(st::windowActiveTextFg);
-				p.drawText(kSidePadding, row.top + (row.height - st::normalFont->height) / 2 + st::normalFont->ascent, row.title);
-				break;
+			case Type::Header: paintHeader(p, row); break;
+			case Type::Announcements:
+			case Type::NewGroup: paintAction(p, row); break;
 			case Type::Group:
-			case Type::Joinable:
-				paintGroup(p, row);
+			case Type::Joinable: paintGroup(p, row); break;
+			case Type::Note:
+				p.setFont(st::infoActionFont);
+				p.setPen(st::windowSubTextFg);
+				p.drawText(st::infoRowLeft, row.top + (row.height - st::infoActionFont->height) / 2 + st::infoActionFont->ascent, row.title);
 				break;
 			}
 		}
@@ -166,14 +229,7 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override {
 		if (e->button() == Qt::LeftButton) {
 			if (const auto index = rowAt(e->pos()); index >= 0) {
-				// A group you can join: only its Join button joins; the
-				// rest of the row previews it first.
-				const auto &row = _rows[index];
-				if (row.type == Type::Joinable && !joinRect(row).contains(e->pos())) {
-					preview(row);
-				} else {
-					activate(index);
-				}
+				activate(index);
 			}
 		}
 	}
@@ -184,28 +240,31 @@ protected:
 			auto next = _selected;
 			do {
 				next += step;
-			} while (next >= 0 && next < int(_rows.size()) && _rows[next].type == Type::Section);
+			} while (next >= 0 && next < int(_rows.size()) && !isSelectable(_rows[next]));
 			if (next >= 0 && next < int(_rows.size())) {
 				_selected = next;
 				update();
 			}
 		} else if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && _selected >= 0) {
 			// Enter on a group you can join previews it, never joins.
-			if (_rows[_selected].type == Type::Joinable) {
-				preview(_rows[_selected]);
-			} else {
-				activate(_selected);
-			}
+			activate(_selected);
 		} else {
 			RpWidget::keyPressEvent(e);
 		}
 	}
 
 private:
+	[[nodiscard]] static bool isSelectable(const Row &row) {
+		return row.type == Type::Announcements
+			|| row.type == Type::NewGroup
+			|| row.type == Type::Group
+			|| row.type == Type::Joinable;
+	}
+
 	[[nodiscard]] int rowAt(QPoint point) const {
 		for (auto i = 0; i != int(_rows.size()); ++i) {
 			const auto &row = _rows[i];
-			if (row.type != Type::Section && point.y() >= row.top && point.y() < row.top + row.height) {
+			if (isSelectable(row) && point.y() >= row.top && point.y() < row.top + row.height) {
 				return i;
 			}
 		}
@@ -213,129 +272,155 @@ private:
 	}
 
 	void activate(int index) {
+		using namespace Communities;
 		const auto row = _rows[index];
 		switch (row.type) {
-		case Type::OpenAnnouncements:
+		case Type::Announcements:
 		case Type::Group:
 			_owner->_opens.fire_copy(row.id);
 			break;
 		case Type::NewGroup:
-			_owner->_groupRequests.fire({ _owner->_community, Communities::CommunityTitle(_owner->_data.name) });
+			_owner->_groupRequests.fire({ _owner->_community, CommunityTitle(_owner->_data.name) });
 			break;
 		case Type::Joinable:
-			join(row.id);
+			// The click contract: the row previews, only the button joins.
+			if (ActionFor(RowKind::Joinable, Part::Row, false) == Action::Preview) {
+				_owner->_previewRequests.fire_copy(row.id);
+			}
 			break;
-		case Type::Section:
+		case Type::Divider:
+		case Type::Header:
+		case Type::Note:
 			break;
 		}
 	}
 
 	void join(const QString &group) {
-		using Communities::JoinState;
-		const auto state = _owner->_joins.state(group);
-		if (state == JoinState::None || state == JoinState::Failed) {
-			_owner->_joins.start(group);
-			_owner->_core->joinCommunityGroup(_owner->_community, group);
-			_owner->reload();
+		_owner->_joins->join(_owner->_community, group);
+	}
+
+	[[nodiscard]] QRect joinArea(const Row &row) const {
+		const auto right = width() - st::infoRowRight;
+		if (const auto i = _buttons.find(row.id); i != end(_buttons)) {
+			const auto &button = i->second;
+			return QRect(right - button->width(), row.top + (row.height - button->height()) / 2, button->width(), button->height());
+		} else if (_joining.contains(row.id)) {
+			const auto size = st::communityJoinSpinner.size;
+			return QRect(right - size.width() - 8, row.top + (row.height - size.height()) / 2, size.width(), size.height());
+		}
+		return QRect();
+	}
+
+	void layoutButtons() {
+		for (const auto &row : _rows) {
+			if (const auto i = _buttons.find(row.id); i != end(_buttons) && row.type == Type::Joinable) {
+				const auto area = joinArea(row);
+				i->second->moveToLeft(area.x(), area.y());
+			}
 		}
 	}
 
-	void preview(const Row &row) {
-		const auto group = row.id;
-		const auto weak = QPointer<Inner>(this);
-		Ui::CreateChild<CommunityGroupPreview>(
-			window(),
-			_owner->_core,
-			_owner->_community,
-			_owner->_data.name,
-			group,
-			row.title,
-			row.members,
-			[=] {
-				if (weak) {
-					weak->join(group);
-				}
-			});
+	void paintCover(QPainter &p) {
+		const auto title = Communities::CommunityTitle(_owner->_data.name);
+		Ui::Whatagram::PaintInitialsUserpic(p, st::infoCoverPhotoLeft, st::infoCoverPhotoTop, st::infoCoverPhotoSize, _owner->_community, title);
+		const auto left = st::infoCoverNameLeft;
+		const auto available = std::max(width() - left - st::infoRowRight, 1);
+		p.setFont(st::infoNameFont);
+		p.setPen(st::windowBoldFg);
+		p.drawText(left, st::infoCoverNameTop + st::infoNameFont->ascent, st::infoNameFont->elided(title, available));
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		const auto meta = Communities::CommunityMeta(int(_owner->_data.groups.size()), _owner->_data.members);
+		p.drawText(left, st::infoCoverStatusTop + st::normalFont->ascent, st::normalFont->elided(meta, available));
 	}
 
-	// The Join pill (or the state text that replaces it) of a joinable row.
-	[[nodiscard]] QRect joinRect(const Row &row) const {
-		const auto state = _owner->_joins.state(row.id);
-		const auto label = (state == Communities::JoinState::None)
-			? QCoreApplication::translate("Whatagram", "Join")
-			: _owner->_joins.text(row.id);
-		const auto w = width();
-		const auto textWidth = std::min(st::semiboldFont->width(label), w / 3);
-		const auto right = w - kSidePadding;
-		return QRect(right - textWidth - 24, row.top + (row.height - st::semiboldFont->height - 10) / 2, textWidth + 24, st::semiboldFont->height + 10);
+	void paintHeader(QPainter &p, const Row &row) {
+		if (row.icon) {
+			row.icon->paint(p, st::infoIconLeft, row.top + (row.height - row.icon->height()) / 2, width());
+		}
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowBoldFg);
+		p.drawText(st::infoRowLeft, row.top + (row.height - st::semiboldFont->height) / 2 + st::semiboldFont->ascent, row.title);
+	}
+
+	void paintAction(QPainter &p, const Row &row) {
+		if (row.icon) {
+			row.icon->paint(p, st::infoIconLeft, row.top + (row.height - row.icon->height()) / 2, width());
+		}
+		p.setFont(st::infoActionFont);
+		p.setPen(st::windowBoldFg);
+		p.drawText(st::infoRowLeft, row.top + (row.height - st::infoActionFont->height) / 2 + st::infoActionFont->ascent,
+			st::infoActionFont->elided(row.title, std::max(width() - st::infoRowLeft - st::infoRowRight, 1)));
 	}
 
 	void paintGroup(QPainter &p, const Row &row) {
+		using Communities::JoinState;
 		const auto w = width();
-		const auto photoTop = row.top + (row.height - kGroupPhoto) / 2;
-		Ui::Whatagram::PaintInitialsUserpic(p, kSidePadding, photoTop, kGroupPhoto, row.id, row.title);
-		const auto left = kSidePadding + kGroupPhoto + 12;
-		auto right = w - kSidePadding;
+		const auto size = st::infoMemberPhotoSize;
+		Ui::Whatagram::PaintInitialsUserpic(p, st::infoMemberPhotoLeft, row.top + (row.height - size) / 2, size, row.id, row.title);
+		const auto left = st::infoMemberPhotoLeft + size + st::infoMemberPhotoLeft;
+		auto right = w - st::infoRowRight;
+		auto status = row.status;
+		auto attention = false;
 		if (row.type == Type::Joinable) {
-			const auto state = _owner->_joins.state(row.id);
-			const auto label = (state == Communities::JoinState::None)
-				? QCoreApplication::translate("Whatagram", "Join")
-				: _owner->_joins.text(row.id);
-			const auto failed = (state == Communities::JoinState::Failed);
-			p.setFont(st::semiboldFont);
-			const auto rect = joinRect(row);
-			const auto textWidth = rect.width() - 24;
-			if (state == Communities::JoinState::None) {
-				auto hq = PainterHighQualityEnabler(p);
-				p.setPen(Qt::NoPen);
-				p.setBrush(st::windowBgActive);
-				p.drawRoundedRect(rect, rect.height() / 2., rect.height() / 2.);
-				p.setPen(st::windowFgActive);
-			} else {
-				p.setPen(failed ? st::attentionButtonFg : st::windowSubTextFg);
+			if (const auto area = joinArea(row); !area.isEmpty()) {
+				right = area.x() - st::dialogsDateSkip;
+				if (const auto i = _joining.find(row.id); i != end(_joining)) {
+					i->second->draw(p, area.topLeft(), w);
+				}
 			}
-			p.drawText(rect, Qt::AlignCenter, st::semiboldFont->elided(label, textWidth));
-			right = rect.x() - 8;
-		} else if (row.unread > 0) {
-			const auto text = QString::number(row.unread);
-			const auto font = st::dialogsUnreadFont;
-			const auto bh = st::dialogsUnreadHeight;
-			const auto bw = std::max(font->width(text) + 2 * st::dialogsUnreadPadding, bh);
-			const auto rect = QRect(right - bw, row.top + (row.height - bh) / 2, bw, bh);
-			auto hq = PainterHighQualityEnabler(p);
-			p.setPen(Qt::NoPen);
-			p.setBrush(row.muted ? st::dialogsUnreadBgMuted : st::dialogsUnreadBg);
-			p.drawRoundedRect(rect, bh / 2., bh / 2.);
-			p.setFont(font);
-			p.setPen(st::dialogsUnreadFg);
-			p.drawText(rect, Qt::AlignCenter, text);
-			right = rect.x() - 8;
+			const auto state = _owner->_joins->state(row.id);
+			if (state != JoinState::None) {
+				status = _owner->_joins->text(row.id);
+				attention = (state == JoinState::Failed);
+			}
+		} else {
+			const auto badge = PaintCommunityUnread(p, right, row.top + row.height / 2, row.unread, row.muted, false);
+			if (badge < right) {
+				right = badge - st::dialogsUnreadPadding;
+			}
 		}
 		const auto available = std::max(right - left, 1);
-		p.setFont(st::dialogsNameFont);
-		p.setPen(st::dialogsNameFg);
-		p.drawText(left, row.top + st::dialogsNameTop + st::dialogsNameFont->ascent,
-			st::dialogsNameFont->elided(row.title, available));
-		p.setFont(st::dialogsDateFont);
-		p.setPen(st::dialogsTextFg);
-		p.drawText(left, row.top + st::dialogsTextTop + st::dialogsDateFont->ascent,
-			st::dialogsDateFont->elided(row.status, available));
+		const auto nameTop = row.top + row.height / 2 - st::semiboldFont->height;
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowBoldFg);
+		p.drawText(left, nameTop + st::semiboldFont->ascent, st::semiboldFont->elided(row.title, available));
+		const auto baseline = row.top + row.height / 2 + 2 + st::normalFont->ascent;
+		auto x = left;
+		p.setFont(st::normalFont);
+		if (!row.sender.isEmpty() && row.type == Type::Group) {
+			p.setPen(st::dialogsTextFgService);
+			const auto shown = st::normalFont->elided(row.sender, available);
+			p.drawText(x, baseline, shown);
+			x += st::normalFont->width(shown);
+		}
+		p.setPen(attention ? st::attentionButtonFg : st::windowSubTextFg);
+		p.drawText(x, baseline, st::normalFont->elided(status, std::max(left + available - x, 0)));
 	}
 
 	const not_null<CommunityOverview*> _owner;
 	object_ptr<Ui::FlatLabel> _description;
+	int _descriptionTop = -1;
 	std::vector<Row> _rows;
+	std::map<QString, std::unique_ptr<Ui::RoundButton>> _buttons;
+	std::map<QString, std::unique_ptr<Ui::InfiniteRadialAnimation>> _joining;
 	int _over = -1;
 	int _selected = -1;
 };
 
-CommunityOverview::CommunityOverview(QWidget *parent, not_null<Bridge::Core*> core)
+CommunityOverview::CommunityOverview(
+	QWidget *parent,
+	not_null<Bridge::Core*> core,
+	std::shared_ptr<CommunityJoins> joins)
 : RpWidget(parent)
 , _core(core)
+, _joins(std::move(joins))
+, _more(this, st::historyTopBarMore)
 , _scroll(this, st::dialogsScrollArea) {
 	setMouseTracking(true);
 	setFocusPolicy(Qt::StrongFocus);
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), this));
+	_more->setClickedCallback([=] { showMenu(); });
 	// Survives every change while open: it re-reads and keeps its place.
 	_core->chatsChanged() | rpl::on_next([=] {
 		if (!_community.isEmpty()) {
@@ -349,16 +434,26 @@ CommunityOverview::CommunityOverview(QWidget *parent, not_null<Bridge::Core*> co
 		}
 	}, lifetime());
 	_core->syncStatus() | rpl::on_next([=](const Bridge::SyncStatus &status) {
-		if (status.kind == u"community_join"_q) {
-			const auto parts = status.text.split(QChar('\t'));
-			_joins.finish(parts.value(0), status.ok, parts.value(1));
-			reload();
-		} else if (status.kind == u"communities"_q && !status.active && _refreshing) {
-			_refreshing = false;
+		if (status.kind == u"communities"_q) {
+			// tdesktop's top bar: "updating…" in the status line.
+			_refreshing = status.active;
+			if (!status.active) {
+				_retrying = false;
+				if (!_known && !_community.isEmpty()) {
+					reload();
+				}
+			}
 			update();
 		}
 	}, lifetime());
+	_joins->changes() | rpl::on_next([=] {
+		if (_inner) {
+			_inner->refreshJoinStates();
+		}
+	}, lifetime());
 }
+
+CommunityOverview::~CommunityOverview() = default;
 
 rpl::producer<QString> CommunityOverview::opens() const {
 	return _opens.events();
@@ -372,11 +467,13 @@ rpl::producer<> CommunityOverview::closeRequests() const {
 	return _closeRequests.events();
 }
 
+rpl::producer<QString> CommunityOverview::previewRequests() const {
+	return _previewRequests.events();
+}
+
 void CommunityOverview::showCommunity(const QString &community) {
 	if (_community != community) {
 		_community = community;
-		_joins = {};
-		_refreshing = false;
 		_scroll->scrollToY(0);
 	}
 	reload();
@@ -387,9 +484,12 @@ void CommunityOverview::showCommunity(const QString &community) {
 
 void CommunityOverview::reload() {
 	using namespace Communities;
+	using Type = Inner::Type;
 	const auto all = Load(_core);
+	_joins->update(all);
 	const auto found = Find(all, _community);
 	_known = (found != nullptr);
+	_scroll->setVisible(_known);
 	if (!found) {
 		_data = Community{ .id = _community };
 		if (_inner) {
@@ -399,24 +499,32 @@ void CommunityOverview::reload() {
 		return;
 	}
 	_data = *found;
-	_joins.update(all);
 	auto chats = std::map<QString, Bridge::Chat>();
 	for (auto &chat : _core->chats(false, 0, 5000)) {
 		chats.emplace(chat.id, std::move(chat));
 	}
-	const auto tr = [](const char *text) { return QCoreApplication::translate("Whatagram", text); };
 	const auto split = SplitGroups(_data);
 	auto rows = std::vector<Inner::Row>();
+	// Actions with icons (tdesktop's info_profile_actions).
+	rows.push_back({ .type = Type::Divider });
 	if (split.announcements && split.announcements->joined) {
-		rows.push_back({ .type = Inner::Type::OpenAnnouncements, .id = split.announcements->id, .title = tr("Open Announcements") });
+		rows.push_back({ .type = Type::Announcements, .id = split.announcements->id, .title = Tr("Announcements"), .icon = &st::communityInfoIconChannel });
 	}
-	rows.push_back({ .type = Inner::Type::NewGroup, .title = tr("New group in this community") });
+	rows.push_back({ .type = Type::NewGroup, .title = Tr("New group in this community"), .icon = &st::communityInfoIconAddMember });
 	const auto groupRow = [&](const Group &group) {
-		auto row = Inner::Row{ .type = Inner::Type::Group, .id = group.id, .title = group.title };
+		auto row = Inner::Row{ .type = Type::Group, .id = group.id, .title = group.title };
 		if (const auto i = chats.find(group.id); i != end(chats)) {
-			row.status = Dialogs::LastMessagePreview(i->second);
-			row.unread = int(i->second.unread);
-			row.muted = i->second.muted;
+			const auto &chat = i->second;
+			row.status = Dialogs::LastMessagePreview(chat);
+			row.unread = int(chat.unread);
+			row.muted = chat.muted;
+			if (!row.status.isEmpty() && chat.lastKind >= 0) {
+				row.sender = chat.lastFromMe
+					? Tr("You") + u": "_q
+					: chat.lastSender.isEmpty()
+					? QString()
+					: chat.lastSender.section(' ', 0, 0) + u": "_q;
+			}
 		}
 		if (row.status.isEmpty() && group.members > 0) {
 			row.status = MembersCount(group.members);
@@ -431,7 +539,9 @@ void CommunityOverview::reload() {
 		joined.push_back(groupRow(group));
 	}
 	if (!joined.empty()) {
-		rows.push_back({ .type = Inner::Type::Section, .title = tr("Groups you're in (%1)").arg(joined.size()) });
+		// tdesktop's members block: a counted header, then the rows.
+		rows.push_back({ .type = Type::Divider });
+		rows.push_back({ .type = Type::Header, .title = GroupsCount(int(joined.size())), .icon = &st::infoIconCommonGroups });
 		rows.insert(end(rows), begin(joined), end(joined));
 	}
 	auto joinable = split.joinable;
@@ -439,10 +549,11 @@ void CommunityOverview::reload() {
 		joinable.insert(begin(joinable), *split.announcements);
 	}
 	if (!joinable.empty()) {
-		rows.push_back({ .type = Inner::Type::Section, .title = tr("Groups you can join (%1)").arg(joinable.size()) });
+		rows.push_back({ .type = Type::Divider });
+		rows.push_back({ .type = Type::Header, .title = Tr("Groups you can join"), .icon = &st::infoIconMembers });
 		for (const auto &group : joinable) {
 			rows.push_back({
-				.type = Inner::Type::Joinable,
+				.type = Type::Joinable,
 				.id = group.id,
 				.title = group.title,
 				.status = (group.members > 0) ? MembersCount(group.members) : QString(),
@@ -451,7 +562,7 @@ void CommunityOverview::reload() {
 		}
 	}
 	if (!_data.subgroupsKnown && _data.groups.empty()) {
-		rows.push_back({ .type = Inner::Type::Section, .title = tr("Loading groups…") });
+		rows.push_back({ .type = Type::Note, .title = Tr("Loading groups…") });
 	}
 	if (_inner) {
 		_inner->set(_data.description, std::move(rows));
@@ -471,15 +582,42 @@ void CommunityOverview::refreshNow() {
 	update();
 }
 
-QRect CommunityOverview::refreshRect() const {
-	const auto text = _refreshing
-		? QCoreApplication::translate("Whatagram", "Refreshing…")
-		: QCoreApplication::translate("Whatagram", "Refresh");
-	const auto w = st::semiboldFont->width(text) + 24;
-	return QRect(width() - st::historyTopBarPadding.right() - w, (st::historyTopBarHeight - 30) / 2, w, 30);
+void CommunityOverview::showMenu() {
+	// tdesktop's top bar ⋮ menu.
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	_menu->addAction(Tr("Refresh"), [=] { refreshNow(); });
+	const auto split = Communities::SplitGroups(_data);
+	if (split.announcements && split.announcements->joined) {
+		const auto id = split.announcements->id;
+		_menu->addAction(Tr("Open Announcements"), [=] { _opens.fire_copy(id); }, &st::communityInfoIconChannel);
+	}
+	if (_known) {
+		_menu->addAction(Tr("New group in this community"), [=] {
+			_groupRequests.fire({ _community, Communities::CommunityTitle(_data.name) });
+		}, &st::communityMenuIconGroupCreate);
+	}
+	_menu->popup(_more->mapToGlobal(QPoint(_more->width(), _more->height())) - QPoint(_menu->width(), 0));
+}
+
+QString CommunityOverview::status() const {
+	using namespace Communities;
+	if (_refreshing) {
+		return Tr("updating…");
+	} else if (!_known) {
+		return QString();
+	}
+	auto parts = QStringList();
+	if (!_data.groups.empty()) {
+		parts.push_back(GroupsCount(int(_data.groups.size())));
+	}
+	if (_data.members > 0) {
+		parts.push_back(MembersCount(_data.members));
+	}
+	return parts.join(u" · "_q);
 }
 
 void CommunityOverview::resizeEvent(QResizeEvent *e) {
+	_more->moveToRight(st::historyTopBarRight, (st::historyTopBarHeight - _more->height()) / 2);
 	_scroll->setGeometry(0, st::historyTopBarHeight, width(), std::max(height() - st::historyTopBarHeight, 0));
 	if (_inner) {
 		_inner->resizeToWidth(width());
@@ -495,44 +633,51 @@ void CommunityOverview::paintEvent(QPaintEvent *e) {
 	const auto title = Communities::CommunityTitle(_data.name);
 	Ui::Whatagram::PaintInitialsUserpic(p, padding.left(), (st::historyTopBarHeight - photo) / 2, photo, _community, title);
 	const auto left = padding.left() + photo + st::historyTopBarPhotoSkip;
-	const auto refresh = refreshRect();
-	const auto available = std::max(refresh.x() - 12 - left, 1);
+	const auto available = std::max(_more->x() - 8 - left, 1);
+	const auto shown = status();
 	p.setFont(st::historyTopBarNameFont);
 	p.setPen(st::windowBoldFg);
-	p.drawText(left, padding.top() + st::historyTopBarNameFont->ascent, st::historyTopBarNameFont->elided(title, available));
-	const auto meta = _known
-		? Communities::CommunityMeta(int(_data.groups.size()), _data.members)
-		: QCoreApplication::translate("Whatagram", "You are no longer in this community");
-	p.setFont(st::historyTopBarStatusFont);
-	p.setPen(st::windowSubTextFg);
-	p.drawText(left, st::historyTopBarHeight - padding.bottom() - st::historyTopBarStatusFont->descent,
-		st::historyTopBarStatusFont->elided(meta, available));
-	p.setFont(st::semiboldFont);
-	p.setPen(_refreshing ? st::windowSubTextFg : st::windowActiveTextFg);
-	if (_refreshOver && !_refreshing) {
-		p.fillRect(refresh, st::windowBgOver);
+	p.drawText(left, shown.isEmpty()
+		? (st::historyTopBarHeight - st::historyTopBarNameFont->height) / 2 + st::historyTopBarNameFont->ascent
+		: padding.top() + st::historyTopBarNameFont->ascent,
+		st::historyTopBarNameFont->elided(title, available));
+	if (!shown.isEmpty()) {
+		p.setFont(st::historyTopBarStatusFont);
+		p.setPen(_refreshing ? st::windowActiveTextFg : st::windowSubTextFg);
+		p.drawText(left, st::historyTopBarHeight - padding.bottom() - st::historyTopBarStatusFont->descent,
+			st::historyTopBarStatusFont->elided(shown, available));
 	}
-	p.drawText(refresh, Qt::AlignCenter, _refreshing
-		? QCoreApplication::translate("Whatagram", "Refreshing…")
-		: QCoreApplication::translate("Whatagram", "Refresh"));
 	// The pane is opaque: the chat wallpaper never shows under short lists.
-	if (height() > st::historyTopBarHeight) {
-		p.fillRect(0, st::historyTopBarHeight, width(), height() - st::historyTopBarHeight, st::dialogsBg);
+	const auto body = QRect(0, st::historyTopBarHeight, width(), std::max(height() - st::historyTopBarHeight, 0));
+	p.fillRect(body, st::windowBg);
+	if (!_known && !_community.isEmpty()) {
+		// The four states, drawn as an Info block in the middle.
+		const auto state = Ui::Whatagram::CommunitiesViewState(_core->communitiesStatus(), false, _retrying || _refreshing);
+		const auto view = Communities::StateView(state, _refreshing);
+		const auto text = view.label.isEmpty()
+			? (view.spinner ? Tr("Loading…") : Tr("You are no longer in this community"))
+			: view.label;
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(body.adjusted(0, 0, 0, -st::normalFont->height * 2), Qt::AlignCenter, text);
+		if (view.link == Tr("Retry")) {
+			p.setPen(st::windowActiveTextFg);
+			p.drawText(body.adjusted(0, st::normalFont->height * 2, 0, 0), Qt::AlignCenter, view.link);
+		}
 	}
-}
-
-void CommunityOverview::mouseMoveEvent(QMouseEvent *e) {
-	const auto over = refreshRect().contains(e->pos());
-	if (_refreshOver != over) {
-		_refreshOver = over;
-		update(refreshRect());
-	}
-	setCursor((over && !_refreshing) ? style::cur_pointer : style::cur_default);
 }
 
 void CommunityOverview::mousePressEvent(QMouseEvent *e) {
-	if (e->button() == Qt::LeftButton && refreshRect().contains(e->pos()) && !_refreshing) {
-		refreshNow();
+	// The failed state's Retry (the same refresh as the folder's).
+	if (e->button() == Qt::LeftButton
+		&& !_known
+		&& !_community.isEmpty()
+		&& e->pos().y() > st::historyTopBarHeight
+		&& _core->communitiesStatus() == 2
+		&& !_retrying) {
+		_retrying = true;
+		_core->refreshCommunities();
+		update();
 	}
 }
 

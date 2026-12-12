@@ -46,6 +46,9 @@
 #include "window/communities_box.h"
 #include "window/communities_list.h"
 #include "window/community_overview.h"
+#include "window/community_group_preview.h"
+#include "window/community_joins.h"
+#include "window/communities_data.h"
 #include "window/account_boxes.h"
 #include "window/sound.h"
 #include "window/main_menu.h"
@@ -397,7 +400,15 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		}
 	}, lifetime());
 	_back->hide();
-	_back->setClickedCallback([=] { setArchiveMode(false); });
+	_back->setClickedCallback([=] {
+		// ZF15: in a community, the arrow goes back to the communities.
+		if (_dialogs->folder() == Dialogs::Folder::Communities
+			&& _communitiesList
+			&& _communitiesList->back()) {
+			return;
+		}
+		setArchiveMode(false);
+	});
 	_shell->setWindowIcon(AppIcon());
 	_core->setEchoSuppression(CallEchoSuppression());
 	_core->setCallDevices(SelectedAudioInputId(), SelectedAudioOutputId());
@@ -2282,16 +2293,14 @@ void MainWindow::addAccount() {
 }
 
 void MainWindow::setupCommunities() {
+	_communityJoins = std::make_shared<CommunityJoins>(_core);
 	_communitiesList = _communitiesScroll->setOwnedWidget(
-		object_ptr<CommunitiesList>(_communitiesScroll.data(), _core));
+		object_ptr<CommunitiesList>(_communitiesScroll.data(), _core, _communityJoins));
 	_communitiesList->show();
 	_communitiesScroll->hide();
 	_communitiesList->opens() | rpl::on_next([=](QString group) {
 		// The folder stays open beside the chat (Telegram's forum).
 		openChat(group);
-	}, lifetime());
-	_communitiesList->groupRequests() | rpl::on_next([=](std::pair<QString, QString> community) {
-		requestNewCommunityGroup(community.first, community.second);
 	}, lifetime());
 	_communitiesList->createRequests() | rpl::on_next([=] {
 		requestNewCommunity();
@@ -2300,8 +2309,50 @@ void MainWindow::setupCommunities() {
 		setFolder(Dialogs::Folder::None);
 	}, lifetime());
 	_communitiesList->overviewRequests() | rpl::on_next([=](QString community) {
-		showCommunityOverview(community);
+		if (community.isEmpty()) {
+			hideCommunityOverview();
+		} else {
+			showCommunityOverview(community);
+		}
 	}, lifetime());
+	_communitiesList->previewRequests() | rpl::on_next([=](std::pair<QString, QString> group) {
+		showCommunityGroupPreview(group.first, group.second);
+	}, lifetime());
+	_communitiesList->scrollRequests() | rpl::on_next([=](std::pair<int, int> range) {
+		_communitiesScroll->scrollToY(range.first, range.second);
+	}, lifetime());
+	_communitiesList->headerChanges() | rpl::on_next([=] {
+		update(0, 0, dialogsWidth(), st::dialogsHeaderHeight);
+	}, lifetime());
+}
+
+void MainWindow::showCommunityGroupPreview(const QString &community, const QString &group) {
+	// The same preview for the folder and the overview: only its button
+	// joins, through the shared join state.
+	const auto all = Communities::Load(_core);
+	const auto found = Communities::Find(all, community);
+	if (!found) {
+		return;
+	}
+	for (const auto &g : found->groups) {
+		if (g.id == group) {
+			const auto joins = _communityJoins;
+			Ui::CreateChild<CommunityGroupPreview>(
+				this,
+				_core,
+				community,
+				found->name,
+				group,
+				g.title,
+				int(std::max(g.members, int64_t(0))),
+				[=] { joins->join(community, group); });
+			return;
+		}
+	}
+}
+
+void MainWindow::debugCommunitySwitcher() {
+	_history->debugCommunitySwitcher();
 }
 
 void MainWindow::debugCommunityPreview(const QString &group) {
@@ -2311,9 +2362,21 @@ void MainWindow::debugCommunityPreview(const QString &group) {
 }
 
 void MainWindow::showCommunityOverview(const QString &community) {
+	if (_communitiesList
+		&& _dialogs->folder() == Dialogs::Folder::Communities
+		&& _communitiesList->shownCommunity() != community) {
+		// ZF15: the folder drills into it as well (it shows us back here).
+		_communitiesList->showCommunity(community);
+		if (_communitiesList->shownCommunity() == community) {
+			return;
+		}
+	}
 	if (!_overview) {
 		// Owned by the window: it goes with the account's window.
-		_overview = Ui::CreateChild<CommunityOverview>(this, _core);
+		_overview = Ui::CreateChild<CommunityOverview>(this, _core, _communityJoins);
+		_overview->previewRequests() | rpl::on_next([=](QString group) {
+			showCommunityGroupPreview(_overview->community(), group);
+		}, _overview->lifetime());
 		_overview->opens() | rpl::on_next([=](QString group) {
 			openChat(group);
 		}, _overview->lifetime());
@@ -3269,8 +3332,25 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 			(_dialogs->folder() == Dialogs::Folder::Locked)
 				? u"Locked Chats"_q
 				: (_dialogs->folder() == Dialogs::Folder::Communities)
-				? u"Communities"_q
+				? ((_communitiesList && !_communitiesList->headerStatus().isEmpty())
+					? QString() // drawn below with its status line
+					: _communitiesList ? _communitiesList->headerTitle() : u"Communities"_q)
 				: u"Archived Chats"_q); // tdesktop: the folder's name
+		if (_dialogs->folder() == Dialogs::Folder::Communities
+			&& _communitiesList
+			&& !_communitiesList->headerStatus().isEmpty()) {
+			// ZF15: tdesktop's top bar "updating…" under the title.
+			const auto textWidth = dialogsWidth - textLeft - st::dialogsPadding.left();
+			const auto nameTop = (st::dialogsHeaderHeight - st::dialogsHeaderFont->height - st::historyTopBarStatusFont->height) / 2;
+			p.setFont(st::dialogsHeaderFont);
+			p.setPen(st::windowBoldFg);
+			p.drawText(textLeft, nameTop + st::dialogsHeaderFont->ascent,
+				st::dialogsHeaderFont->elided(_communitiesList->headerTitle(), textWidth));
+			p.setFont(st::historyTopBarStatusFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(textLeft, nameTop + st::dialogsHeaderFont->height + st::historyTopBarStatusFont->ascent,
+				st::historyTopBarStatusFont->elided(_communitiesList->headerStatus(), textWidth));
+		}
 	}
 	// Separator and empty history placeholder.
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);
