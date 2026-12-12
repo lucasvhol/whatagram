@@ -225,6 +225,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.depth = 1,
 		},
 		{
+			.id = u"chats.translation"_q,
+			.title = u"Translation"_q,
+			.section = u"Chat Settings"_q,
+			.keywords = u"translate translation language google libretranslate"_q,
+			.page = P::Chats,
+			.targetId = u"chats.translation"_q,
+			.icon = &st::menuIconTranslate,
+			.depth = 1,
+		},
+		{
 			.id = u"chats.community_tags"_q,
 			.title = u"Show community tags"_q,
 			.section = u"Chat Settings"_q,

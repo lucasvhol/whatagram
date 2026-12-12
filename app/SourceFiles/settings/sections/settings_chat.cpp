@@ -9,9 +9,13 @@
 #include "styles/style_basic.h"
 #include "styles/style_whatagram.h"
 #include "ui/helpers.h"
+#include "ui/qt_object_factory.h"
 #include "ui/widgets/checkbox.h"
 #include "window/background.h"
 #include "window/link_preview.h"
+#include "window/feedback.h"
+#include "window/group_boxes.h"
+#include "window/translation.h"
 #include "window/theme.h"
 
 #include <QtCore/QTimer>
@@ -118,6 +122,56 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	});
 	raw->addDescription(u"The small tag with the community's name on a group's row in the chat list."_q);
 	raw->addDivider();
+	{
+		// Translation (from zapfast-plus): off until chosen, asked first.
+		namespace T = Translation;
+		raw->addHeader(u"Translation"_q);
+		raw->setLastEntryId(u"chats.translation"_q);
+		raw->addRadio(u"Off"_q, [] { return T::CurrentProvider() == T::Provider::Off; }, [] {
+			T::SetProvider(T::Provider::Off);
+		});
+		raw->addRadio(u"Google Translate"_q, [] { return T::CurrentProvider() == T::Provider::Google; }, [=] {
+			if (T::CurrentProvider() == T::Provider::Google) {
+				return;
+			}
+			T::ConfirmProvider(this, T::Provider::Google, [] { T::SetProvider(T::Provider::Google); });
+			NotifySettingsChanged();
+		});
+		raw->addRadio(u"My LibreTranslate server…"_q, [] { return T::CurrentProvider() == T::Provider::Libre; }, [=] {
+			Ui::CreateChild<InputBox>(
+				this,
+				u"LibreTranslate server"_q,
+				u"Address, like https://translate.example.org"_q,
+				T::LibreServer(),
+				u"Next"_q,
+				[=](QString url) {
+					const auto server = T::NormalizeServer(url);
+					if (server.isEmpty()) {
+						ShowFeedbackToast(window(), u"That is not a web address (https://…)."_q, FeedbackCategory::Action, FeedbackSeverity::Warning);
+						return;
+					}
+					T::ConfirmProvider(this, T::Provider::Libre, [=] {
+						T::SetLibreServer(server);
+						T::SetProvider(T::Provider::Libre);
+					});
+				});
+			NotifySettingsChanged();
+		});
+		raw->addRow(nullptr, u"Translate to"_q, [] {
+			const auto code = T::TargetLanguage();
+			return code.isEmpty() ? u"This computer's language"_q : T::LanguageName(code);
+		}, [=] {
+			Ui::CreateChild<InputBox>(
+				this,
+				u"Translate to"_q,
+				u"Language code, like en, pt or es (empty: this computer's)"_q,
+				T::TargetLanguage(),
+				u"Save"_q,
+				[](QString code) { T::SetTargetLanguage(code.left(8)); });
+		});
+		raw->addDescription(u"Adds Translate to a message's menu. The text of each message you translate is sent to the service you pick; nothing is sent otherwise."_q);
+		raw->addDivider();
+	}
 	raw->addHeader(u"Status"_q);
 	raw->addToggle(&st::menuIconStatus, u"Use Status"_q, [] { return StatusEnabled(); }, [=](bool on) {
 		SetBool(u"status/enabled"_q, on);

@@ -32,6 +32,7 @@
 #include "window/forward_box.h"
 #include "window/confirm_box.h"
 #include "window/group_boxes.h"
+#include "window/translation.h"
 #include "history/chat_search_bar.h"
 #include "ui/wa_markup.h"
 #include "ui/basic_click_handlers.h"
@@ -3197,6 +3198,12 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 				_menu->addAction(u"Copy Text"_q, [text = message.text] {
 					QGuiApplication::clipboard()->setText(text);
 				}, &st::menuIconCopy);
+			}
+			if (Window::Translation::CurrentProvider() != Window::Translation::Provider::Off
+				&& !message.text.trimmed().isEmpty()) {
+				_menu->addAction(u"Translate"_q, [=, text = message.text] {
+					Window::Translation::ShowTranslation(window(), text);
+				}, &st::menuIconTranslate);
 			}
 		}
 		if (canEdit) {

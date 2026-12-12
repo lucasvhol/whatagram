@@ -29,8 +29,9 @@ Whatagram (formerly Telezap) is GPL-3.0-or-later (see `LICENSE`). Components it 
 | KDE Ocean sound samples and synthesized Whatagram tones | `app/Resources/sounds/whatagram-day/`, `app/Resources/sounds/whatagram-night/` | CC BY-SA 4.0 (KDE samples), GPL-3.0-or-later (Whatagram tones) | Bundled WAVs |
 | Pidgin's message and alert sounds | `third_party/Resources/sounds` | GPL (as Pidgin distributes them) | Bundled data files (see [resource provenance](#resource-provenance)) |
 
-ZapFast (https://github.com/crmne/zapfast, MIT) and zapfastX
-(https://github.com/Goodly58/zapfastX, MIT) are design references: Whatagram
+ZapFast (https://github.com/crmne/zapfast, MIT), zapfastX
+(https://github.com/Goodly58/zapfastX, MIT) and zapfast-plus
+(https://github.com/lucasapolinarioo/zapfast-plus, MIT) are design references: Whatagram
 re-implements several of their features (scheduled messages, ghost mode,
 screen privacy, kept deletions, edit history, media cleanup, and others) in
 its own code. Code adapted from ZapFast v0.22.0 carries ZapFast's MIT notice
@@ -42,6 +43,12 @@ its own code. Code adapted from ZapFast v0.22.0 carries ZapFast's MIT notice
 - the synthetic history generator in the benchmarks (`core/tz-core/src/bench.rs`,
   from ZapFast's `src/backend/worker/write_batching.rs`), which is test-only and
   not part of the shipped program.
+
+Behaviour adapted from the forks, re-implemented in Whatagram's own code:
+deleted messages folded to one line (zapfastX patch 0023), kept deleted
+statuses, per-chat read-receipt and typing overrides, and opt-in message
+translation (zapfast-plus). The translation files (`app/SourceFiles/window/translation*.cpp`)
+carry the MIT notice and an origin comment.
 
 The older-history coordinator
 (`core/tz-core/src/history.rs`) follows the design of ZapFast's

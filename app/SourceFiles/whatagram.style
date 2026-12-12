@@ -614,6 +614,7 @@ menuIconExport: icon {{ "menu/export", menuIconFg }};
 menuIconLocation: icon {{ "menu/payment_address", menuIconFg }};
 menuIconRetry: icon {{ "menu/send", menuIconFg }};
 menuIconCopy: icon {{ "menu/copy", menuIconFg }};
+menuIconTranslate: icon {{ "menu/translate", menuIconFg }};
 menuIconEdit: icon {{ "menu/edit", menuIconFg }};
 menuIconDelete: icon {{ "menu/delete", attentionButtonFg }};
 menuIconDeleteMe: icon {{ "menu/delete", menuIconFg }};

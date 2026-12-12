@@ -188,6 +188,9 @@ PRIVATE
     window/chat_notifications_box.h
     window/chat_privacy_box.cpp
     window/chat_privacy_box.h
+    window/translation.cpp
+    window/translation.h
+    window/translation_format.cpp
     window/settings_box.cpp
     window/settings_box.h
     settings/settings_page.cpp
@@ -620,6 +623,29 @@ if (WIN32)
     )
 endif()
 add_test(NAME AutoCapitalizeTests COMMAND WhatagramAutoCapitalizeTests)
+
+add_executable(WhatagramTranslationTests
+    SourceFiles/window/translation_format.cpp
+    SourceFiles/window/translation.h
+    Tests/translation_tests.cpp
+)
+init_target(WhatagramTranslationTests)
+set_target_properties(WhatagramTranslationTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramTranslationTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramTranslationTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramTranslationTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramTranslationTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramTranslationTests> $<TARGET_FILE_DIR:WhatagramTranslationTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME TranslationTests COMMAND WhatagramTranslationTests)
 set_tests_properties(AutoCapitalizeTests PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>")
 
