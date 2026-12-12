@@ -228,7 +228,9 @@ public:
 			}[std::clamp(index, 0, 8)]);
 			return;
 		}
-		const auto action = (name == u"edit"_q)
+		const auto action = (name == u"privacy"_q)
+			? Action::Privacy
+			: (name == u"edit"_q)
 			? Action::EditGroup
 			: (name == u"add"_q)
 			? Action::AddMembers

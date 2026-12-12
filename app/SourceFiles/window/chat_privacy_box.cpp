@@ -11,6 +11,7 @@
 #include "styles/palette.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
+#include "styles/style_whatagram.h"
 
 namespace Window {
 namespace {
@@ -25,9 +26,9 @@ public:
 	, _chat(chat)
 	, _flags(core->chatPrivacy(chat))
 	, _receipts(this, u"Don't send read receipts"_q, (_flags & Bridge::ChatPrivacy::NoReceipts) != 0, st::defaultCheckbox)
-	, _receiptsAbout(this, st::defaultSubTextLabel)
+	, _receiptsAbout(this, st::boxAboutLabel)
 	, _typing(this, u"Don't show when I'm typing"_q, (_flags & Bridge::ChatPrivacy::NoTyping) != 0, st::defaultCheckbox)
-	, _typingAbout(this, st::defaultSubTextLabel)
+	, _typingAbout(this, st::boxAboutLabel)
 	, _save(this, rpl::single(u"Save"_q), st::defaultBoxButton)
 	, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
 		_receiptsAbout->setText(u"Messages you read here stay read on your phone, but this chat sees no blue ticks and no played voice messages."_q);
@@ -45,14 +46,14 @@ private:
 	int layoutContent(int left, int top, int width) override {
 		const auto start = top;
 		const auto place = [&](Ui::Checkbox *box, Ui::FlatLabel *about) {
-			const auto margins = box->getMargins();
 			box->resizeToWidth(width);
-			box->moveToLeft(left - margins.left(), top - margins.top());
-			top += box->heightNoMargins() + 4;
+			box->moveToLeft(left, top);
+			top += box->height();
 			about->resizeToWidth(width);
 			about->moveToLeft(left, top);
 			top += about->height() + 2 * kRowSkip;
 		};
+		top += kRowSkip;
 		place(_receipts, _receiptsAbout);
 		place(_typing, _typingAbout);
 		_save->moveToLeft(left + width - _save->width(), top);

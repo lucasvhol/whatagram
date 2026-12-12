@@ -516,6 +516,10 @@ int main(int argc, char *argv[]) {
 		const auto page = args[i + 1].toInt();
 		QTimer::singleShot(1600, &window, [&window, page] { window.debugSettingsPage(page); });
 	}
+	if (const auto i = args.indexOf(u"--settings-entry"_q); i >= 0 && i + 1 < args.size()) {
+		const auto id = args[i + 1];
+		QTimer::singleShot(1600, &window, [&window, id] { window.debugSettingsEntry(id); });
+	}
 	if (const auto i = args.indexOf(u"--onboarding-step"_q); i >= 0 && i + 1 < args.size()) {
 		const auto step = args[i + 1].toInt();
 		const auto withQr = args.contains(u"--onboarding-qr"_q);

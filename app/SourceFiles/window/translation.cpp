@@ -153,7 +153,7 @@ public:
 	TranslationBox(QWidget *parent, const QString &text)
 	: LayerPanel(parent, u"Translation"_q)
 	, _text(this, st::communityDescriptionLabel)
-	, _about(this, st::defaultSubTextLabel)
+	, _about(this, st::boxAboutLabel)
 	, _copy(this, rpl::single(u"Copy"_q), st::defaultBoxButton)
 	, _close(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
 		_text->setSelectable(true);

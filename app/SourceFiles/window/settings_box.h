@@ -80,6 +80,8 @@ public:
 
 	// Screenshots: 0 main, 1 notifications, 2 chats, 3 data, 4 appearance.
 	void debugPage(int page);
+	// Screenshots: open a registry entry's page and highlight it, as search does.
+	void debugEntry(Page page, const QString &targetId);
 	// Settings > Chat Settings > Main menu.
 	void openMainMenuSettings();
 	// Settings > Chat Settings > Chat categories.

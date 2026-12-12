@@ -803,6 +803,10 @@ void SettingsBox::debugPage(int page) {
 	showPage(Page(std::clamp(page, 0, int(Page::About))), true);
 }
 
+void SettingsBox::debugEntry(Page page, const QString &targetId) {
+	navigateToSetting(page, targetId);
+}
+
 void SettingsBox::setSearchExpanded(bool expanded) {
 	if (_searchExpanded == expanded) {
 		if (expanded && _search) {

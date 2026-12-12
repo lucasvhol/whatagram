@@ -32,6 +32,7 @@
 #include "dialogs/filter_tabs.h"
 #include "ui/widgets/fields/input_field.h"
 #include "window/notifications.h"
+#include "settings/settings_registry.h"
 #include "window/settings_box.h"
 #include "window/info_box.h"
 #include "window/shared_media_box.h"
@@ -2624,6 +2625,18 @@ void MainWindow::debugSettingsClick(int y) {
 void MainWindow::debugSettingsPage(int page) {
 	if (_debugSettings) {
 		_debugSettings->debugPage(page);
+	}
+}
+
+void MainWindow::debugSettingsEntry(const QString &id) {
+	if (!_debugSettings) {
+		return;
+	}
+	for (const auto &entry : Window::Settings::AllSearchEntries()) {
+		if (entry.id == id) {
+			_debugSettings->debugEntry(entry.page, entry.targetId);
+			return;
+		}
 	}
 }
 

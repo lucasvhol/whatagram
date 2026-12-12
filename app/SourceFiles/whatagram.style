@@ -82,6 +82,10 @@ communityPreviewPhotoTop: 28px;
 communityDescriptionLabel: FlatLabel(defaultFlatLabel) {
 	minWidth: 120px;
 }
+// Grey explanation under a box's option; wraps (lib_ui wraps only with minWidth).
+boxAboutLabel: FlatLabel(defaultSubTextLabel) {
+	minWidth: 120px;
+}
 dialogsVerifiedBadgeBg: icon {{ "dialogs/dialogs_verified_star", dialogsVerifiedIconBg }};
 dialogsVerifiedBadge: icon {{ "dialogs/dialogs_verified_check", dialogsVerifiedIconFg }};
 dialogsVerifiedBadgeBgActive: icon {{ "dialogs/dialogs_verified_star", dialogsVerifiedIconBgActive }};

@@ -110,6 +110,7 @@ public:
 	void debugCall(const QString &state);
 	void debugCallShot(const QString &path);
 	void debugSettingsPage(int page);
+	void debugSettingsEntry(const QString &id);
 	void debugOnboardingStep(int step, bool withQr = false);
 	void debugSettingsClick(int y);
 	void debugSchedule(int which);
