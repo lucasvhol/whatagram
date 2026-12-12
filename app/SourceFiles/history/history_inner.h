@@ -435,9 +435,11 @@ private:
 	[[nodiscard]] double appearProgress(const QString &id) const;
 	// Running downloads: message id -> fraction 0..1 (0 until known).
 	std::map<QString, double> _progress;
+	mutable std::map<QString, QRect> _ringRects; // widget coordinates, last paint
 	mutable std::map<QString, std::unique_ptr<Ui::RadialAnimation>> _downloadRadials;
 	// tdesktop's round download control over media: an arrow to start,
 	// a progress ring with a cross to cancel.
+	void updateRing(const QString &id);
 	void paintDownloadControl(QPainter &p, QRect circle, const QString &id, bool overMedia) const;
 	Fn<QByteArray(const QString &id)> _mediaLoader;
 	Fn<std::unique_ptr<QIODevice>(const QString &id)> _photoStreamLoader;

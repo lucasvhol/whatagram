@@ -387,17 +387,29 @@ void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
 					return false;
 				}
 				r->second->update(p->second, false, now);
-				if (const auto top = bubbleTop(id)) {
-					update(0, *top, width(), height() - *top);
-				}
+				updateRing(id);
 				return true;
 			});
 			radial->start(prg);
 		} else {
+			// The animation repaints the ring; nothing else changed.
 			radial->update(prg, false, crl::now());
+			updateRing(id);
+			return;
 		}
 	}
+	_ringRects.erase(id);
 	if (const auto top = bubbleTop(id)) {
+		update(0, *top, width(), height() - *top);
+	}
+}
+
+void Inner::updateRing(const QString &id) {
+	// Only the ring: repainting everything below the bubble 60 times a
+	// second made the animation stutter in long chats.
+	if (const auto i = _ringRects.find(id); i != _ringRects.end()) {
+		update(i->second);
+	} else if (const auto top = bubbleTop(id)) {
 		update(0, *top, width(), height() - *top);
 	}
 }
@@ -445,6 +457,7 @@ void Inner::retryFailedMedia() {
 
 void Inner::setMediaFailed(const QString &id, bool permanent) {
 	_progress.erase(id);
+	_ringRects.erase(id);
 	_downloadRadials.erase(id);
 	_requested.erase(id);
 	_priorityRequested.erase(id);
@@ -474,6 +487,8 @@ void Inner::paintDownloadControl(QPainter &p, QRect circle, const QString &id, b
 	pen.setCapStyle(Qt::RoundCap);
 	p.setBrush(Qt::NoBrush);
 	if (const auto i = _progress.find(id); i != _progress.end()) {
+		// Where the ring was drawn, so its animation repaints only that.
+		_ringRects[id] = p.transform().mapRect(circle).adjusted(-2, -2, 2, 2);
 		// Rotating radial ring (tdesktop's RadialAnimation) and a cross.
 		const auto ring = QRectF(c.x() - r + 4, c.y() - r + 4, 2 * r - 8, 2 * r - 8);
 		pen.setWidthF(2.5);
