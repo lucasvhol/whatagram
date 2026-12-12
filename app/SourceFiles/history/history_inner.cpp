@@ -2666,7 +2666,11 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
 		p.drawImage(rect, item.thumbnail, Ui::Whatagram::CoverSourceRect(item.thumbnail.size(), rect.size()));
 	} else if (!item.sticker) {
-		p.fillRect(rect, item.message.fromMe ? st::msgOutBgSelected : st::msgInBgSelected);
+		// No preview came with it (most photos on linked devices): a soft
+		// blurred wash instead of a flat box.
+		const auto base = (item.message.fromMe ? st::msgOutBgSelected : st::msgInBgSelected)->c;
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(rect, Ui::Whatagram::PlaceholderBlur(item.message.id, base));
 	}
 	if (!item.sticker) {
 		p.restore();

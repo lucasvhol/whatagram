@@ -242,6 +242,28 @@ private Q_SLOTS:
 		QVERIFY(BlurThumbnail(QImage()).isNull());
 	}
 
+	void placeholderIsSoftStableAndNearTheBase() {
+		const auto base = QColor(42, 47, 50);
+		const auto a = PlaceholderBlur(u"3EB0A1"_q, base);
+		QVERIFY(!a.isNull());
+		QCOMPARE(a, PlaceholderBlur(u"3EB0A1"_q, base)); // same message, same wash
+		auto differs = false;
+		for (const auto &seed : { u"X1"_q, u"X2"_q, u"X3"_q, u"X4"_q }) {
+			differs |= (PlaceholderBlur(seed, base) != a);
+		}
+		QVERIFY(differs);
+		// Never far from the bubble colour: no bright pattern.
+		auto sum = 0.;
+		for (auto y = 0; y != a.height(); ++y) {
+			for (auto x = 0; x != a.width(); ++x) {
+				const auto c = QColor::fromRgba(a.pixel(x, y));
+				QVERIFY(std::abs(c.lightness() - base.lightness()) < 60);
+				sum += c.lightness();
+			}
+		}
+		QVERIFY(std::abs(sum / (a.width() * a.height()) - base.lightness()) < 30);
+	}
+
 	void drainMergesPerChatAndKeepsOrder() {
 		constexpr auto kChats = 2;
 		constexpr auto kMessages = 3;

@@ -2,6 +2,7 @@
 #include "window/shared_media_box.h"
 #include "window/auto_download.h"
 #include "ui/image_cache.h"
+#include "ui/thumbnail_blur.h"
 #include "window/feedback.h"
 #include "window/shared_media/shared_media_widget.h"
 
@@ -1587,7 +1588,13 @@ void SharedMediaBox::paintList(QPainter &p, QRect panel, QRect clip) {
 			if (gone) {
 				Ui::Whatagram::PaintMediaUnavailable(p, rect, item.thumb, st::windowSubTextFg->c);
 			} else if (image.isNull()) {
-				p.fillRect(rect, st::sharedMediaPlaceholderBg);
+				if (uncached) {
+					// No preview came with it: a soft blurred wash.
+					p.setRenderHint(QPainter::SmoothPixmapTransform);
+					p.drawImage(rect, Ui::Whatagram::PlaceholderBlur(item.id, st::sharedMediaPlaceholderBg->c));
+				} else {
+					p.fillRect(rect, st::sharedMediaPlaceholderBg);
+				}
 				if (!uncached && !item.video) {
 					st::infoIconMediaPhoto.paintInCenter(p, rect);
 				}
