@@ -123,6 +123,7 @@ public:
 	void debugShowEmojiPanel();
 	void debugShowMessageMenu();
 	void debugSelectLast(int count);
+	void debugRingTest();
 	void debugLockChat(const QString &chat);
 	void debugMainMenu();
 	void debugReportBox(const QString &chat);

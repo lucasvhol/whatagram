@@ -2959,6 +2959,10 @@ void MainWindow::debugSelectLast(int count) {
 	_history->debugSelectLast(count);
 }
 
+void MainWindow::debugRingTest() {
+	_history->debugRingTest();
+}
+
 void MainWindow::debugShowMessageMenu() {
 	_history->debugShowMenuForLast();
 }

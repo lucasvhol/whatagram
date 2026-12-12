@@ -12,6 +12,7 @@
 
 #include "ui/helpers.h"
 #include "ui/thumbnail_blur.h"
+#include "perf/perf_probe.h"
 #include "window/background.h"
 #include "ui/basic_click_handlers.h"
 #include "media/waveform.h"
@@ -365,6 +366,14 @@ void Inner::setUnreadBar(const QString &id) {
 
 void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
 	if (done < 0) {
+		if (Perf::Enabled() && _progress.contains(id) && _progress.size() == 1 && _ringStarted > 0) {
+			// WHATAGRAM_PERF: how often the rings were painted while any
+			// download showed one.
+			const auto elapsed = std::max<crl::time>(crl::now() - _ringStarted, 1);
+			qInfo().noquote() << QString("perf: download ring %1 paints in %2 ms (%3 fps)")
+				.arg(_ringPaints).arg(elapsed).arg(_ringPaints * 1000. / elapsed, 0, 'f', 1);
+			_ringStarted = 0;
+		}
 		_progress.erase(id);
 		_downloadRadials.erase(id);
 		// The transfer stopped without the file (a quiet prefetch failed or
@@ -377,6 +386,10 @@ void Inner::setProgress(const QString &id, int64_t done, int64_t total) {
 		_requested.insert(id);
 		_failedMedia.erase(id);
 		const auto prg = (total > 0) ? std::clamp(double(done) / total, 0., 1.) : 0.;
+		if (_progress.empty()) {
+			_ringStarted = crl::now();
+			_ringPaints = 0;
+		}
 		_progress[id] = prg;
 		auto &radial = _downloadRadials[id];
 		if (!radial) {
@@ -489,6 +502,7 @@ void Inner::paintDownloadControl(QPainter &p, QRect circle, const QString &id, b
 	if (const auto i = _progress.find(id); i != _progress.end()) {
 		// Where the ring was drawn, so its animation repaints only that.
 		_ringRects[id] = p.transform().mapRect(circle).adjusted(-2, -2, 2, 2);
+		++_ringPaints;
 		// Rotating radial ring (tdesktop's RadialAnimation) and a cross.
 		const auto ring = QRectF(c.x() - r + 4, c.y() - r + 4, 2 * r - 8, 2 * r - 8);
 		pen.setWidthF(2.5);

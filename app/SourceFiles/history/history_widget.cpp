@@ -2012,6 +2012,38 @@ void Widget::debugSelectLast(int count) {
 	}
 }
 
+void Widget::debugRingTest() {
+	// Fakes a 3 s download on the newest media that is not here, with
+	// progress every 100 ms like the core, and logs the ring's paint rate.
+	auto id = QString();
+	for (const auto &message : _core->messagesBefore(_chat, std::nullopt, 50)) {
+		if (message.media && !message.media->cached) {
+			id = message.id;
+		}
+	}
+	if (id.isEmpty() || !_inner) {
+		qWarning() << "ring test: no media to fake";
+		return;
+	}
+	(void)_inner->takeRingPaints();
+	const auto started = crl::now();
+	const auto timer = new QTimer(this);
+	timer->setInterval(100);
+	connect(timer, &QTimer::timeout, this, [=] {
+		const auto elapsed = crl::now() - started;
+		if (elapsed >= 3000) {
+			timer->deleteLater();
+			const auto paints = _inner->takeRingPaints();
+			qWarning().noquote() << QString("ring test: %1 paints in %2 ms (%3 fps)")
+				.arg(paints).arg(elapsed).arg(paints * 1000. / elapsed, 0, 'f', 1);
+			_inner->setProgress(id, -1, 0);
+			return;
+		}
+		_inner->setProgress(id, elapsed * 1000 / 3000, 1000);
+	});
+	timer->start();
+}
+
 void Widget::debugShowMenuForLast() {
 	if (!_inner || _inner->empty()) {
 		return;

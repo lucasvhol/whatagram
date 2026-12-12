@@ -113,6 +113,7 @@ public:
 	void debugShowMenuForLast();
 	void debugReplyToLast();
 	void debugSelectLast(int count);
+	void debugRingTest();
 	void debugSelectText(const QString &id);
 	void debugType(const QString &text);
 	void debugScrollBottom() { scrollToBottom(); }

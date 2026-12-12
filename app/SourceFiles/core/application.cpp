@@ -28,13 +28,26 @@ QtMessageHandler PreviousHandler_ = nullptr;
 // worse; Qt's debug/info chatter stays out.
 void QtMessageToLog(QtMsgType type, const QMessageLogContext &context, const QString &message) {
 	// Windows' timer downgrade notice is harmless and frequent.
-	if (type != QtDebugMsg
-		&& type != QtInfoMsg
+	// Windows ran out of precise timers: animations then tick on the coarse
+	// 15.6 ms clock. Logged once a run, with how many came before.
+	static auto downgrades = 0;
+	if (message.startsWith(u"QEventDispatcherWin32Private::registerTimer"_q)) {
+		if (++downgrades == 1 || downgrades == 100 || downgrades == 10000) {
+			if (base::Integration::Exists()) {
+				base::Integration::Instance().logMessage(
+					u"Qt timers: %1 precise timer(s) downgraded to coarse"_q.arg(downgrades));
+			}
+		}
+	}
+	// WHATAGRAM_PERF's "perf:" summaries are info, and wanted in the log.
+	const auto perf = (type == QtInfoMsg) && message.startsWith(u"perf:"_q);
+	if ((perf || (type != QtDebugMsg && type != QtInfoMsg))
 		&& !message.startsWith(u"QEventDispatcherWin32Private::registerTimer"_q)) {
 		const auto category = (context.category && *context.category)
 			? QString::fromLatin1(context.category)
 			: u"default"_q;
-		const auto level = (type == QtWarningMsg) ? u"warning"_q
+		const auto level = (type == QtInfoMsg) ? u"info"_q
+			: (type == QtWarningMsg) ? u"warning"_q
 			: (type == QtCriticalMsg) ? u"critical"_q
 			: u"fatal"_q;
 		if (base::Integration::Exists()) {

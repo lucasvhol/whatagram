@@ -106,6 +106,8 @@ public:
 	[[nodiscard]] TextForMimeData selectedText() const;
 	void clearTextSelection();
 	[[nodiscard]] const QString &textSelectionItem() const { return _textItem; }
+	// Debug hook: ring paints since the last call.
+	[[nodiscard]] int takeRingPaints() { return std::exchange(_ringPaints, 0); }
 	void debugSelectText(const QString &id, int from, int till) {
 		_textItem = id;
 		_textSelection = TextSelection(uint16(from), uint16(till));
@@ -435,6 +437,8 @@ private:
 	[[nodiscard]] double appearProgress(const QString &id) const;
 	// Running downloads: message id -> fraction 0..1 (0 until known).
 	std::map<QString, double> _progress;
+	mutable int _ringPaints = 0;
+	crl::time _ringStarted = 0;
 	mutable std::map<QString, QRect> _ringRects; // widget coordinates, last paint
 	mutable std::map<QString, std::unique_ptr<Ui::RadialAnimation>> _downloadRadials;
 	// tdesktop's round download control over media: an arrow to start,
