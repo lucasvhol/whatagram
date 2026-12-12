@@ -17,6 +17,7 @@
 #include <QtCore/QTimer>
 #include "ui/box_chrome.h"
 #include "ui/effects/animations.h"
+#include "ui/effects/radial_animation.h"
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
 
@@ -167,7 +168,12 @@ private:
 	Nav _overNav = Nav::None;
 	Nav _pressedNav = Nav::None;
 	Ui::Whatagram::HoverAnimator<int> _navHover;
-	QTimer _loadingTimer;
+	// The busy ring: tdesktop's radial animation, ticking with the other
+	// animations and repainting only itself.
+	Ui::RadialAnimation _loadingRadial{ [this](crl::time now) { return loadingTick(now); } };
+	void syncLoadingRadial();
+	bool loadingTick(crl::time now);
+	[[nodiscard]] QRect loadingRect() const;
 	int _bottomActionsLeft = 0;
 	int _wheelAccumulated = 0; // plain wheel: one item per notch
 	std::unique_ptr<QIODevice> _stream; // video, decrypted as played

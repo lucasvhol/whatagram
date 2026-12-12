@@ -162,15 +162,6 @@ MediaView::MediaView(
 	connect(&_controlsHideTimer, &QTimer::timeout, this, [=] {
 		updateControlsVisibility();
 	});
-	_loadingTimer.setInterval(33);
-	connect(&_loadingTimer, &QTimer::timeout, this, [=] {
-		if (_loading && _downloadProgress <= 0.) {
-			const auto c = fitRect().center();
-			update(QRect(c.x() - 34, c.y() - 34, 68, 68));
-		} else {
-			_loadingTimer.stop();
-		}
-	});
 	_zoomBadgeTimer.setSingleShot(true);
 	_zoomBadgeTimer.setInterval(1200);
 	connect(&_zoomBadgeTimer, &QTimer::timeout, this, [=] {
@@ -224,7 +215,14 @@ MediaView::MediaView(
 			_downloadProgress = (progress.total > 0)
 				? std::clamp(double(progress.done) / progress.total, 0., 1.)
 				: 0.;
+			if (_loading) {
+				// The ring animates toward it; nothing else changed.
+				syncLoadingRadial();
+				update(loadingRect());
+				return;
+			}
 		}
+		_loadingRadial.stop();
 		update();
 	}, lifetime());
 	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &failed) {
@@ -300,7 +298,7 @@ void MediaView::clearMedia() {
 	_controlsAnimation.stop();
 	_controlsVisible = true;
 	applyControlsOpacity(1.);
-	_loadingTimer.stop();
+	_loadingRadial.stop();
 	_centerFeedbackAnimation.stop();
 	_zoomBadgeTimer.stop();
 	_showZoomBadge = false;
@@ -419,15 +417,15 @@ void MediaView::loadCurrent() {
 		}
 		if (_loading) {
 			_core->downloadMedia(_chat, _message.id);
-			_loadingTimer.start();
+			syncLoadingRadial();
 		} else {
-			_loadingTimer.stop();
+			_loadingRadial.stop();
 		}
 		resizeEvent(nullptr);
 		update();
 		return;
 	}
-	_loadingTimer.stop();
+	_loadingRadial.stop();
 	_loading = false;
 	_downloadFailed = false;
 	_failedDownloads.erase(_message.id);
@@ -813,6 +811,34 @@ void MediaView::resizeEvent(QResizeEvent *e) {
 	update();
 }
 
+void MediaView::syncLoadingRadial() {
+	if (!_loading || _downloadFailed) {
+		_loadingRadial.stop();
+		return;
+	}
+	const auto progress = std::max(_downloadProgress, 0.);
+	if (!_loadingRadial.animating()) {
+		_loadingRadial.start(progress);
+	} else {
+		_loadingRadial.update(progress, false, crl::now());
+	}
+}
+
+bool MediaView::loadingTick(crl::time now) {
+	if (!_loading || _downloadFailed) {
+		return false;
+	}
+	_loadingRadial.update(std::max(_downloadProgress, 0.), false, now);
+	update(loadingRect());
+	return true;
+}
+
+QRect MediaView::loadingRect() const {
+	// The busy circle (58 px) in the middle of the media, with the pen.
+	const auto c = fitRect().center();
+	return QRect(c.x() - 32, c.y() - 32, 64, 64);
+}
+
 void MediaView::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	p.fillRect(rect(), (isVideo() && _madeFullscreen) ? st::mediaviewVideoBg : st::mediaviewBg);
@@ -904,12 +930,11 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		pen.setCapStyle(Qt::RoundCap);
 		p.setPen(pen);
 		p.setBrush(Qt::NoBrush);
-		if (_downloadProgress > 0.) {
-			p.drawArc(circle.marginsRemoved({ 10, 10, 10, 10 }), 90 * 16, -int(std::lround(_downloadProgress * 360 * 16)));
-		} else {
-			const auto angle = int((QDateTime::currentMSecsSinceEpoch() / 3) % 360);
-			p.drawArc(circle.marginsRemoved({ 10, 10, 10, 10 }), -angle * 16, 100 * 16);
+		if (!_loadingRadial.animating()) {
+			syncLoadingRadial();
 		}
+		const auto state = _loadingRadial.computeState();
+		p.drawArc(circle.marginsRemoved({ 10, 10, 10, 10 }), state.arcFrom, state.arcLength);
 	} else if (!isVideo()) {
 		p.setPen(st::mediaviewControlFg);
 		p.drawText(rect(), Qt::AlignCenter, u"This file cannot be shown here."_q);
@@ -1465,7 +1490,7 @@ void MediaView::mousePressEvent(QMouseEvent *e) {
 		_loading = true;
 		_downloadProgress = -1.;
 		_core->downloadMedia(_chat, _message.id);
-		_loadingTimer.start();
+		syncLoadingRadial();
 		resizeEvent(nullptr);
 		update();
 	} else if (const auto nav = navAt(pos); nav != Nav::None && (!zoomed() || !imageRect().contains(pos))) {
