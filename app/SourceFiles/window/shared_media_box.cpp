@@ -172,6 +172,15 @@ SharedMediaBox::SharedMediaBox(
 		}, lifetime());
 	}
 	loadMore();
+	_hideGone = Window::CompactMissingMedia();
+	Window::SettingsChanges() | rpl::on_next([=] {
+		if (const auto on = Window::CompactMissingMedia(); on != _hideGone) {
+			_hideGone = on;
+			if (grid()) {
+				refreshItems(false); // bring them back, or leave them out
+			}
+		}
+	}, lifetime());
 	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &failed) {
 		if (failed.chat == _chat) {
 			_requestedDownloads.erase(failed.id); _prefetchedDownloads.erase(failed.id);
@@ -431,6 +440,10 @@ void SharedMediaBox::showHeaderMenu() {
 		}) {
 			const auto text = (kind == _kind) ? label + u"  \u2713"_q : label;
 			menu->addAction(text, [=] { switchKind(kind); })->setEnabled(count > 0 || kind == _kind);
+		}
+		if (grid()) {
+			menu->addSeparator();
+			addHideGoneAction(menu);
 		}
 		menu->popup(_more->mapToGlobal(QPoint(0, _more->height())));
 	});
@@ -1971,7 +1984,24 @@ void SharedMediaBox::showItemContextMenu(int index, QPoint globalPos) {
 			ShowFeedbackToast(parentWidget(), u"Message deleted."_q);
 		}, &st::menuIconDeleteMe);
 	}
+	if (grid()) {
+		menu->addSeparator();
+		addHideGoneAction(menu);
+	}
 	menu->popup(globalPos);
+}
+
+void SharedMediaBox::addHideGoneAction(not_null<Ui::PopupMenu*> menu) {
+	// The same switch as Data and Storage › Compact missing photos.
+	const auto hidden = Window::CompactMissingMedia();
+	menu->addAction(
+		hidden ? u"Show unavailable photos"_q : u"Hide unavailable photos"_q,
+		[] {
+			Window::SettingsInternal::SetBool(
+				u"data/compact_missing_media"_q,
+				!Window::CompactMissingMedia());
+		},
+		hidden ? &st::menuIconShowInChat : &st::menuIconPhoto);
 }
 
 void SharedMediaBox::mousePressEvent(QMouseEvent *e) {

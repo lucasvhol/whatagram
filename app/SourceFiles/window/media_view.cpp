@@ -2,6 +2,7 @@
 #include "window/media_view.h"
 
 #include "window/auto_download.h"
+#include "settings/settings_preferences.h"
 #include "media/audio_output.h"
 
 #include "core/application.h"
@@ -366,6 +367,12 @@ void MediaView::refreshWindow() {
 		ids = { _message.id };
 	}
 	ids.removeIf([&](const QString &id) { return _pendingDeletes.contains(id); });
+	_hiddenGone = 0;
+	if (Window::CompactMissingMedia()) {
+		_hiddenGone = int(ids.removeIf([&](const QString &id) {
+			return (id != _message.id) && _goneDownloads.contains(id);
+		}));
+	}
 	_index = int(ids.indexOf(_message.id));
 	_ids = std::move(ids);
 	if (!_moreOlder && !_moreNewer) {
@@ -383,7 +390,7 @@ void MediaView::refreshWindow() {
 				total += counts[bit];
 			}
 		}
-		_totalCount = std::max(total, int(_ids.size()));
+		_totalCount = std::max(total - _hiddenGone, int(_ids.size()));
 	}
 	std::erase_if(_stripThumbs, [&](const auto &entry) { return !_ids.contains(entry.first); });
 	std::erase_if(_failedDownloads, [&](const QString &id) { return !_ids.contains(id); });
@@ -1172,9 +1179,72 @@ void MediaView::step(int delta) {
 	if (_windowDirty && (_index + delta < 0 || _index + delta >= _ids.size())) {
 		refreshWindow();
 	}
-	const auto next = _index + delta;
-	if (next >= 0 && next < _ids.size()) {
-		showIndex(next);
+	for (auto refilled = false;;) {
+		const auto next = _index + delta;
+		if (next < 0 || next >= _ids.size()) {
+			// Skipped to the window's edge: load more once, then stop.
+			const auto more = (delta < 0) ? _moreOlder : _moreNewer;
+			if (refilled || !more) {
+				return;
+			}
+			refilled = true;
+			refreshWindow();
+			continue;
+		}
+		if (!hidesGone(_ids[next])) {
+			showIndex(next);
+			return;
+		}
+		dropFromWindow(next);
+	}
+}
+
+bool MediaView::hidesGone(const QString &id) {
+	if (!Window::CompactMissingMedia() || id == _message.id) {
+		return false;
+	} else if (_goneDownloads.contains(id)) {
+		return true;
+	}
+	// The one row a step would read anyway (showIndex does the same).
+	const auto rows = _core->messagesById(_chat, { id });
+	if (rows.empty() || !rows.front().media) {
+		return false;
+	}
+	const auto &media = *rows.front().media;
+	if (!media.cached && media.unavailable) {
+		_goneDownloads.insert(id);
+		return true;
+	}
+	return false;
+}
+
+void MediaView::dropFromWindow(int index) {
+	const auto id = _ids[index];
+	_ids.removeAt(index);
+	_stripThumbs.erase(id);
+	_stripSharp.erase(id);
+	if (index < _index) {
+		--_index;
+	}
+	++_hiddenGone;
+	_totalCount = (!_moreOlder && !_moreNewer)
+		? int(_ids.size())
+		: std::max(_totalCount - 1, int(_ids.size()));
+}
+
+void MediaView::dropGoneNeighbours() {
+	if (!Window::CompactMissingMedia()) {
+		return;
+	}
+	auto dropped = false;
+	for (auto i = int(_ids.size()) - 1; i >= 0; --i) {
+		if (_ids[i] != _message.id && _goneDownloads.contains(_ids[i])) {
+			dropFromWindow(i);
+			dropped = true;
+		}
+	}
+	if (dropped) {
+		update();
 	}
 }
 
@@ -1740,6 +1810,7 @@ void MediaView::ensureStripThumbs() {
 			}
 		}
 	}
+	dropGoneNeighbours();
 	update(stripRect());
 }
 

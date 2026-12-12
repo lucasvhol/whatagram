@@ -118,6 +118,8 @@ private:
 	// (Data and Storage › Compact missing photos).
 	[[nodiscard]] bool hidesGone(const Bridge::SharedItem &summary) const;
 	void dropGone(const QString &id);
+	void addHideGoneAction(not_null<Ui::PopupMenu*> menu);
+	bool _hideGone = true;
 	[[nodiscard]] std::pair<QString, int> scrollAnchor() const;
 	void restoreScrollAnchor(const std::pair<QString, int> &anchor);
 	void positionScrollAnchor(const std::pair<QString, int> &anchor);

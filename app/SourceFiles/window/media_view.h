@@ -116,6 +116,11 @@ private:
 	void animateZoomTo(double targetZoom, QPointF targetPan);
 	void setZoom(double zoom, QPointF around);
 	void step(int delta);
+	// Compact missing photos: neighbours the phone no longer has are left
+	// out of ←/→ and the strip (the one opened stays).
+	[[nodiscard]] bool hidesGone(const QString &id);
+	void dropFromWindow(int index);
+	void dropGoneNeighbours();
 	void startVideoPlayback();
 	void togglePlay();
 	void seekTo(int x);
@@ -141,6 +146,7 @@ private:
 	QStringList _ids; // bounded window around the current item, oldest first
 	int _index = 0;
 	int _totalCount = 0;
+	int _hiddenGone = 0; // left out of the window by dropGoneNeighbours
 	bool _moreOlder = false;
 	bool _moreNewer = false;
 	bool _windowDirty = false;
