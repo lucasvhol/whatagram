@@ -127,6 +127,7 @@ private:
 	// ZF11: linked groups' community pills, re-read on each refresh.
 	std::map<QString, Bridge::Core::CommunityBadge> _communityBadges;
 	std::map<QString, std::vector<bool>> _statusRings;
+	bool _communityTags = true; // Chat Settings › Communities
 	std::vector<Bridge::Chat> _chats;
 	Bridge::Core::ArchiveSummary _archive;
 	Folder _folder = Folder::None;

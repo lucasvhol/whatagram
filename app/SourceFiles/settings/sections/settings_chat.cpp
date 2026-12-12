@@ -109,6 +109,15 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 		});
 	}
 	raw->addDivider();
+	raw->addHeader(u"Communities"_q);
+	raw->setLastEntryId(u"chats.community_tags"_q);
+	raw->addToggle(&st::communityMenuIcon, u"Show community tags"_q, [] {
+		return CommunityTagsShown();
+	}, [](bool on) {
+		SetBool(u"dialogs/community_tags"_q, on);
+	});
+	raw->addDescription(u"The small tag with the community's name on a group's row in the chat list."_q);
+	raw->addDivider();
 	raw->addHeader(u"Status"_q);
 	raw->addToggle(&st::menuIconStatus, u"Use Status"_q, [] { return StatusEnabled(); }, [=](bool on) {
 		SetBool(u"status/enabled"_q, on);

@@ -225,6 +225,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.depth = 1,
 		},
 		{
+			.id = u"chats.community_tags"_q,
+			.title = u"Show community tags"_q,
+			.section = u"Chat Settings"_q,
+			.keywords = u"community communities tag tags badge label chat list groups hide"_q,
+			.page = P::Chats,
+			.targetId = u"chats.community_tags"_q,
+			.icon = &st::communityMenuIcon,
+			.depth = 1,
+		},
+		{
 			.id = u"chats.status"_q,
 			.title = u"Use Status"_q,
 			.section = u"Chat Settings"_q,

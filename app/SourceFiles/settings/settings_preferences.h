@@ -129,6 +129,8 @@ struct CategoryInfo {
 [[nodiscard]] bool StatusEnabled();
 // The rings on photos of contacts with an unseen Status.
 [[nodiscard]] bool StatusRingsShown();
+// ZF15: a subgroup's community tag on its chat-list row (on by default).
+[[nodiscard]] bool CommunityTagsShown();
 [[nodiscard]] bool AutoSidebarResize();
 // Stickers with sound show their speaker and can play (on by default).
 [[nodiscard]] bool StickerSounds();

@@ -104,6 +104,7 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 	setMouseTracking(true);
 	setAcceptDrops(true);
 	const auto refreshStatus = [=] {
+		_communityTags = Window::CommunityTagsShown();
 		_statusRings = Window::StatusRingsShown()
 			? Window::StatusRings(_core)
 			: decltype(_statusRings)();
@@ -945,7 +946,7 @@ void List::paintRow(
 	// ZF15 (tdesktop's chats filter tag): a subgroup's community, or
 	// Announcements, as a small tag on the message line, right-aligned before
 	// the unread, mute and pin badges. Hidden when there is no room.
-	if (community != _communityBadges.end() && !hide(Window::PrivacyPart::Names)) {
+	if (community != _communityBadges.end() && _communityTags && !hide(Window::PrivacyPart::Names)) {
 		const auto &font = st::dialogsCommunityTagFont;
 		const auto tag = Window::Communities::PlaceTag(
 			Window::Communities::BadgeText(community->second.communityName, community->second.announcements),
