@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/shared_media_box.h"
+
+#include "settings/settings_preferences.h"
 #include "window/auto_download.h"
 #include "ui/image_cache.h"
 #include "ui/thumbnail_blur.h"
@@ -176,6 +178,10 @@ SharedMediaBox::SharedMediaBox(
 			_downloadProgress.remove(failed.id);
 			if (failed.permanent) {
 				_goneDownloads.insert(failed.id);
+				if (grid() && Window::CompactMissingMedia()) {
+					dropGone(failed.id);
+					return;
+				}
 			} else {
 				_failedDownloads.insert(failed.id);
 			}
@@ -684,6 +690,12 @@ void SharedMediaBox::appendPage(
 	}
 	auto loaded = std::vector<Item>();
 	loaded.reserve(rows.size());
+	const auto before = rows.size();
+	std::erase_if(rows, [&](const Bridge::SharedItem &row) { return hidesGone(row); });
+	if (rows.empty() && before > 0 && (newer ? _newerCursor.has_value() : !_exhausted)) {
+		// A whole page the phone no longer has: go on to the next one.
+		QTimer::singleShot(0, this, [=] { loadMore(newer); });
+	}
 	for (auto &row : rows) {
 		if (!_itemIndex.contains(row.id)) {
 			auto item = makeItem(std::move(row));
@@ -728,6 +740,30 @@ bool SharedMediaBox::trimLoadedItems(int anchorIndex, bool preferBack) {
 		_exhausted = false;
 	}
 	return true;
+}
+
+bool SharedMediaBox::hidesGone(const Bridge::SharedItem &m) const {
+	return grid()
+		&& Window::CompactMissingMedia()
+		&& m.media
+		&& !m.media->cached
+		&& (m.media->unavailable || _goneDownloads.contains(m.id));
+}
+
+void SharedMediaBox::dropGone(const QString &id) {
+	const auto i = ranges::find(_items, id, &Item::id);
+	if (i == _items.end()) {
+		return;
+	}
+	const auto anchor = scrollAnchor();
+	_selectedIds.erase(id);
+	if (_selectionAnchor == id) {
+		_selectionAnchor.clear();
+	}
+	_items.erase(i);
+	rebuildSections();
+	positionScrollAnchor(anchor);
+	relayout();
 }
 
 SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
@@ -858,7 +894,7 @@ void SharedMediaBox::applyRows(const QStringList &ids, const std::vector<Bridge:
 	for (const auto &id : ids) {
 		auto existing = ranges::find(_items, id, &Item::id);
 		const auto row = ranges::find(rows, id, &Bridge::SharedItem::id);
-		if (row == rows.end()) {
+		if (row == rows.end() || hidesGone(*row)) {
 			_selectedIds.erase(id);
 			if (_selectionAnchor == id) {
 				_selectionAnchor.clear();

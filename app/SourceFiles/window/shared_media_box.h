@@ -114,6 +114,10 @@ private:
 	void applyChanges(const QStringList &ids);
 	void applyRows(const QStringList &ids, const std::vector<Bridge::SharedItem> &rows);
 	[[nodiscard]] Item makeItem(Bridge::SharedItem summary);
+	// A grid photo/video the phone no longer has: left out of the grid
+	// (Data and Storage › Compact missing photos).
+	[[nodiscard]] bool hidesGone(const Bridge::SharedItem &summary) const;
+	void dropGone(const QString &id);
 	[[nodiscard]] std::pair<QString, int> scrollAnchor() const;
 	void restoreScrollAnchor(const std::pair<QString, int> &anchor);
 	void positionScrollAnchor(const std::pair<QString, int> &anchor);

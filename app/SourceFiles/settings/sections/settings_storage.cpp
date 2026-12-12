@@ -62,7 +62,7 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 	}, [](bool on) {
 		SetBool(u"data/compact_missing_media"_q, on);
 	});
-	raw->addDescription(u"Photos and videos your phone no longer has show as one short line instead of a full-size tile. Click the line to ask the phone again."_q);
+	raw->addDescription(u"Photos and videos your phone no longer has show as one short line in chats (click it to ask the phone again) and are left out of a chat's Media tab."_q);
 	raw->addDivider();
 	raw->addHeader(u"Storage"_q);
 	raw->addRow(&st::menuIconStorage, u"Storage usage"_q, [=] {
