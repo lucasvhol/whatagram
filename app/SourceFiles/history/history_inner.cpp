@@ -11,6 +11,7 @@
 #include <QtGui/QGuiApplication>
 
 #include "ui/helpers.h"
+#include "ui/thumbnail_blur.h"
 #include "window/background.h"
 #include "ui/basic_click_handlers.h"
 #include "media/waveform.h"
@@ -805,6 +806,12 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		}
 		if (!media->thumbnail.isEmpty()) {
 			item.thumbnail.loadFromData(media->thumbnail);
+			// The tiny embedded JPEG reads as blocky when stretched over the
+			// bubble: soften it, as WhatsApp and Telegram do until the file
+			// is here. (At most 100x100 px: well under a millisecond.)
+			if (item.visual && !item.sticker && Ui::Whatagram::ShouldBlurThumbnail(item.thumbnail)) {
+				item.thumbnail = Ui::Whatagram::BlurThumbnail(item.thumbnail);
+			}
 		}
 	}
 	item.pills = makePills(message);

@@ -34,6 +34,8 @@ PRIVATE
     ui/helpers.cpp
     ui/image_cache.h
     ui/preview_decode.cpp
+    ui/thumbnail_blur.cpp
+    ui/thumbnail_blur.h
     ui/preview_decode.h
     ui/userpic_loader.cpp
     ui/userpic_loader.h
@@ -540,6 +542,8 @@ add_executable(WhatagramImageCacheTests
     SourceFiles/ui/image_cache.h
     SourceFiles/ui/preview_decode.cpp
     SourceFiles/ui/preview_decode.h
+    SourceFiles/ui/thumbnail_blur.cpp
+    SourceFiles/ui/thumbnail_blur.h
     SourceFiles/ui/userpic_loader.cpp
     SourceFiles/ui/userpic_loader.h
     Tests/image_cache_tests.cpp

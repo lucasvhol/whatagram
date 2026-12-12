@@ -5,6 +5,7 @@
 #include "bridge/event_coalescing.h"
 #include "ui/image_cache.h"
 #include "ui/preview_decode.h"
+#include "ui/thumbnail_blur.h"
 #include "ui/userpic_loader.h"
 
 #include <QtCore/QBuffer>
@@ -202,6 +203,43 @@ private Q_SLOTS:
 		auto brokenBuffer = QBuffer(&broken);
 		brokenBuffer.open(QIODevice::ReadOnly);
 		QVERIFY(DecodePreviewImage(brokenBuffer, QSize(100, 100), true, 100).isNull());
+	}
+
+	void onlyTinyThumbnailsAreBlurred() {
+		QVERIFY(!ShouldBlurThumbnail(QImage()));
+		QVERIFY(ShouldBlurThumbnail(QImage(72, 48, QImage::Format_RGB32)));
+		QVERIFY(ShouldBlurThumbnail(QImage(100, 100, QImage::Format_RGB32)));
+		// The server's sharp thumbnail stays as it is.
+		QVERIFY(!ShouldBlurThumbnail(QImage(240, 160, QImage::Format_RGB32)));
+	}
+
+	void blurSoftensEdgesAndKeepsSizeAndColour() {
+		auto checker = QImage(64, 48, QImage::Format_RGB32);
+		for (auto y = 0; y != checker.height(); ++y) {
+			for (auto x = 0; x != checker.width(); ++x) {
+				checker.setPixel(x, y, ((x / 4 + y / 4) % 2) ? qRgb(255, 255, 255) : qRgb(0, 0, 0));
+			}
+		}
+		const auto blurred = BlurThumbnail(checker);
+		QCOMPARE(blurred.size(), checker.size());
+		const auto spread = [](const QImage &image) {
+			auto low = 255, high = 0;
+			for (auto y = 8; y != image.height() - 8; ++y) {
+				for (auto x = 8; x != image.width() - 8; ++x) {
+					const auto v = qGray(image.pixel(x, y));
+					low = std::min(low, v);
+					high = std::max(high, v);
+				}
+			}
+			return high - low;
+		};
+		QCOMPARE(spread(checker), 255);
+		QVERIFY(spread(blurred) < 64);
+		auto flat = QImage(40, 30, QImage::Format_RGB32);
+		flat.fill(qRgb(10, 140, 126));
+		const auto same = BlurThumbnail(flat).pixel(20, 15);
+		QVERIFY(std::abs(qRed(same) - 10) <= 1 && std::abs(qGreen(same) - 140) <= 1 && std::abs(qBlue(same) - 126) <= 1);
+		QVERIFY(BlurThumbnail(QImage()).isNull());
 	}
 
 	void drainMergesPerChatAndKeepsOrder() {
