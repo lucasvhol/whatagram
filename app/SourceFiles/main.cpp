@@ -45,6 +45,7 @@ extern QColor (*InputFieldSelectionBg)();
 #include <QtCore/QFile>
 #include <QtCore/QDir>
 #include <QtCore/QSettings>
+#include <QtCore/QRegularExpression>
 #include "history/voice_recorder.h"
 #include <QtCore/QLockFile>
 #include <QtCore/QSysInfo>
@@ -103,9 +104,9 @@ std::vector<char*> ProductionArguments(int argc, char *argv[]) {
 }
 
 // After a logout the core removes the account's folder on this start. The
-// app's own traces of that account go with it: its JIDs in settings.ini
-// (profile, viewed statuses) and the logs, which name chats and contacts.
-// Preferences stay.
+// app's own traces of that account go with it: the logs, which name chats
+// and contacts, and its JIDs in settings.ini (profile, viewed statuses).
+// When it was the only account, settings and caches go too (a first run).
 void WipeLoggedOutAppData(const QString &dataDir) {
 	// Other accounts keep their state in their own folder, removed with it.
 	const auto account = dataDir + u"/accounts/1"_q;
@@ -113,7 +114,20 @@ void WipeLoggedOutAppData(const QString &dataDir) {
 		&& !QFile::exists(account + u".logged-out"_q)) {
 		return;
 	}
-	{
+	const auto accounts = QDir(dataDir + u"/accounts"_q);
+	const auto others = accounts.entryList(QDir::Dirs | QDir::NoDotAndDotDot).filter(
+		QRegularExpression(u"^[2-9]$"_q));
+	if (others.isEmpty()) {
+		// The only account logged out: start over as a first run, as
+		// WhatsApp does. The core removes the account folder and its keys
+		// when it opens; settings, caches and logs go here. (instance.lock
+		// is held by this run and stays.)
+		static_cast<void>(QFile::remove(dataDir + u"/settings.ini"_q));
+		static_cast<void>(QDir(dataDir + u"/cache"_q).removeRecursively());
+		for (const auto &name : accounts.entryList({ u"*.session.lock"_q }, QDir::Files)) {
+			static_cast<void>(QFile::remove(accounts.filePath(name)));
+		}
+	} else {
 		auto settings = QSettings(dataDir + u"/settings.ini"_q, QSettings::IniFormat);
 		for (const auto &group : { u"profile"_q, u"status_viewed"_q, u"status_seen"_q }) {
 			settings.remove(group);
@@ -477,6 +491,9 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--select-last"_q); i >= 0 && i + 1 < args.size()) {
 		const auto count = args[i + 1].toInt();
 		QTimer::singleShot(1000, &window, [&window, count] { window.debugSelectLast(count); });
+	}
+	if (args.contains(u"--ring-test"_q)) {
+		QTimer::singleShot(1500, &window, [&window] { window.debugRingTest(); });
 	}
 	if (const auto i = args.indexOf(u"--type"_q); i >= 0 && i + 1 < args.size()) {
 		const auto text = args[i + 1];
