@@ -134,6 +134,9 @@ struct CategoryInfo {
 // A photo or video the phone no longer has: a one-line note instead of a
 // full-size "unavailable" tile (on by default).
 [[nodiscard]] bool CompactMissingMedia();
+// Small notices for downloads that failed (not for files the phone no
+// longer has; on by default).
+[[nodiscard]] bool DownloadNotices();
 [[nodiscard]] bool AutoSidebarResize();
 // Stickers with sound show their speaker and can play (on by default).
 [[nodiscard]] bool StickerSounds();

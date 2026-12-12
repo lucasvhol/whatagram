@@ -1,5 +1,7 @@
 #include "window/feedback.h"
 
+#include <QtCore/QDateTime>
+
 #include "core/application.h"
 
 #include "ui/toast/toast.h"
@@ -192,11 +194,22 @@ bool FeedbackController::reportBatchErrors(const QStringList &errors, int64_t no
 		nowMs);
 }
 
+void FeedbackController::setMediaNoticePolicy(MediaNoticePolicy policy) {
+	_mediaPolicy = policy;
+}
+
 void FeedbackController::reportMediaDownloadFailed(
 		const QString &chat,
 		const QString &id,
 		bool permanent) {
 	const auto key = MediaKey{ chat, id };
+	if (!_mediaPolicy.enabled) {
+		return;
+	} else if (permanent && _mediaPolicy.quietGone) {
+		// The chat already says "no longer on your phone": no toast.
+		clearMediaFailure(chat, id);
+		return;
+	}
 	const auto it = _failedMedia.find(key);
 	if (it != _failedMedia.end()) {
 		if (permanent && !it->second) {
@@ -240,9 +253,18 @@ void FeedbackController::scheduleMediaSummary(bool newFailure) {
 }
 
 void FeedbackController::flushMediaSummary() {
-	const auto updateOnly = !std::exchange(_mediaHasNewFailure, false);
+	auto updateOnly = !std::exchange(_mediaHasNewFailure, false);
 	if (!_toastSink) {
 		return;
+	}
+	if (!updateOnly && _mediaPolicy.cooldownMs > 0) {
+		// Shown recently: refresh a visible one, never pop a new one.
+		const auto now = QDateTime::currentMSecsSinceEpoch();
+		if (_lastMediaToastMs && now - _lastMediaToastMs < _mediaPolicy.cooldownMs) {
+			updateOnly = true;
+		} else {
+			_lastMediaToastMs = now;
+		}
 	}
 	const auto total = failedMediaCount();
 	const auto expired = expiredMediaCount();
@@ -262,10 +284,10 @@ void FeedbackController::flushMediaSummary() {
 	}
 	_toastSink({
 		.category = FeedbackCategory::MediaDownload,
-		.severity = FeedbackSeverity::Warning,
+		.severity = _mediaPolicy.severity,
 		.dedupKey = kMediaSummary,
 		.text = std::move(text),
-		.durationMs = DefaultDuration(FeedbackSeverity::Warning),
+		.durationMs = DefaultDuration(_mediaPolicy.severity),
 		.updateOnly = updateOnly,
 	});
 }

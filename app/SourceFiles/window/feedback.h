@@ -78,6 +78,15 @@ struct ToastRequest {
  * Classifies, deduplicates, coalesces, and throttles operational user feedback
  * alongside the persistent connection/sync status model.
  */
+// How failed media downloads are announced. The defaults keep the old
+// behaviour; the app passes a quieter one (Data and Storage).
+struct MediaNoticePolicy {
+	bool enabled = true; // false: never a toast for a failed download
+	bool quietGone = false; // no toast for files the phone no longer has
+	int64_t cooldownMs = 0; // a new toast at most this often (updates still go)
+	FeedbackSeverity severity = FeedbackSeverity::Warning;
+};
+
 class FeedbackController final {
 public:
 	using ToastSink = std::function<void(const ToastRequest &)>;
@@ -107,6 +116,7 @@ public:
 	bool reportBatchErrors(const QStringList &errors, int64_t nowMs = -1);
 
 	/** Schedules one summary update for the current burst of failures. */
+	void setMediaNoticePolicy(MediaNoticePolicy policy);
 	void reportMediaDownloadFailed(
 		const QString &chat,
 		const QString &id,
@@ -149,6 +159,8 @@ private:
 	QTimer _mediaIdle;
 	bool _mediaOverflow = false;
 	bool _mediaHasNewFailure = false;
+	MediaNoticePolicy _mediaPolicy;
+	int64_t _lastMediaToastMs = 0;
 	ConnectionKind _connection = ConnectionKind::Unknown;
 	QString _connectionDetail;
 	int _historySyncPercent = -1;

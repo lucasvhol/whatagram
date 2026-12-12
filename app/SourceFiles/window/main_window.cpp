@@ -706,6 +706,17 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_core->errors() | rpl::on_next([=](QString text) {
 		_feedback.reportError(text);
 	}, lifetime());
+	const auto applyNoticePolicy = [=] {
+		// Quiet: the photo itself shows the state; a notice is only a hint.
+		_feedback.setMediaNoticePolicy({
+			.enabled = DownloadNotices(),
+			.quietGone = true,
+			.cooldownMs = 120 * 1000,
+			.severity = FeedbackSeverity::RoutineInfo,
+		});
+	};
+	applyNoticePolicy();
+	SettingsChanges() | rpl::on_next(applyNoticePolicy, lifetime());
 	_core->mediaFailed() | rpl::on_next([=](const Bridge::MediaFailed &failed) {
 		_feedback.reportMediaDownloadFailed(failed.chat, failed.id, failed.permanent);
 	}, lifetime());

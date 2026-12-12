@@ -447,6 +447,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.depth = 1,
 		},
 		{
+			.id = u"storage.download_notices"_q,
+			.title = u"Notices for failed downloads"_q,
+			.section = u"Data and Storage"_q,
+			.keywords = u"download failed error errors notice notices toast popup pop-up message quiet hide media"_q,
+			.page = P::Data,
+			.targetId = u"storage.missing_media"_q,
+			.icon = &st::menuIconInfo,
+			.depth = 1,
+		},
+		{
 			.id = u"storage.usage"_q,
 			.title = u"Storage Usage"_q,
 			.section = u"Data and Storage > Storage Usage"_q,

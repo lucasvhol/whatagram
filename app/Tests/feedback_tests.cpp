@@ -20,6 +20,7 @@ private Q_SLOTS:
 	void aggregatesUniqueMediaDownloadFailures();
 	void aggregatesUniqueMediaDownloadFailures_data();
 	void clearsMediaFailuresWhenRetried();
+	void quietMediaPolicySkipsGoneAndThrottles();
 	void tracksConnectionAndSyncStatesWithoutClobbering();
 	void coalescesBatchAttachmentErrors();
 };
@@ -113,6 +114,37 @@ void FeedbackTests::aggregatesUniqueMediaDownloadFailures() {
 		controller.clearMediaFailure(u"c1"_q, QString::number(i));
 	}
 	QTRY_VERIFY(visibleLabels().empty());
+}
+
+void FeedbackTests::quietMediaPolicySkipsGoneAndThrottles() {
+	FeedbackController controller;
+	std::vector<ToastRequest> emitted;
+	controller.setToastSink([&](const ToastRequest &req) { emitted.push_back(req); });
+	controller.setMediaNoticePolicy({
+		.enabled = true,
+		.quietGone = true,
+		.cooldownMs = 120 * 1000,
+		.severity = FeedbackSeverity::RoutineInfo,
+	});
+	// Gone from the phone: never a toast.
+	controller.reportMediaDownloadFailed(u"c1"_q, u"gone"_q, true);
+	QTest::qWait(250);
+	QVERIFY(emitted.empty());
+	QCOMPARE(controller.failedMediaCount(), 0);
+	// A timeout: one small notice.
+	controller.reportMediaDownloadFailed(u"c1"_q, u"t1"_q, false);
+	QTRY_COMPARE(int(emitted.size()), 1);
+	QVERIFY(!emitted.back().updateOnly);
+	QCOMPARE(emitted.back().severity, FeedbackSeverity::RoutineInfo);
+	// Another within the cooldown only updates the one shown.
+	controller.reportMediaDownloadFailed(u"c1"_q, u"t2"_q, false);
+	QTRY_COMPARE(int(emitted.size()), 2);
+	QVERIFY(emitted.back().updateOnly);
+	// Turned off: nothing at all.
+	controller.setMediaNoticePolicy({ .enabled = false });
+	controller.reportMediaDownloadFailed(u"c1"_q, u"t3"_q, false);
+	QTest::qWait(250);
+	QCOMPARE(int(emitted.size()), 2);
 }
 
 void FeedbackTests::clearsMediaFailuresWhenRetried() {

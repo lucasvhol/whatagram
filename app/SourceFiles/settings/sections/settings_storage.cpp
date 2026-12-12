@@ -63,6 +63,12 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 		SetBool(u"data/compact_missing_media"_q, on);
 	});
 	raw->addDescription(u"Photos and videos your phone no longer has show as one short line in chats (click it to ask the phone again) and are left out of a chat's Media tab."_q);
+	raw->addToggle(&st::menuIconInfo, u"Notices for failed downloads"_q, [] {
+		return DownloadNotices();
+	}, [](bool on) {
+		SetBool(u"data/download_notices"_q, on);
+	});
+	raw->addDescription(u"A small notice when a download fails, at most every two minutes. Files your phone no longer has never get one."_q);
 	raw->addDivider();
 	raw->addHeader(u"Storage"_q);
 	raw->addRow(&st::menuIconStorage, u"Storage usage"_q, [=] {

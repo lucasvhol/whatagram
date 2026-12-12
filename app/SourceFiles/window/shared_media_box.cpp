@@ -128,8 +128,8 @@ SharedMediaBox::SharedMediaBox(
 	_calendar->setAccessibleName(u"Jump to date"_q);
 	_calendar->setToolTip(u"Jump to date"_q);
 	_calendar->setClickedCallback([=] { toggleCalendar(); });
-	_more->setAccessibleName(u"More categories"_q);
-	_more->setToolTip(u"More categories"_q);
+	_more->setAccessibleName(u"More"_q);
+	_more->setToolTip(u"More"_q);
 	_more->setClickedCallback([=] { showHeaderMenu(); });
 	_forward->hide();
 	_forward->setToolTip(u"Forward selected messages"_q);
@@ -433,6 +433,17 @@ void SharedMediaBox::showHeaderMenu() {
 		}
 		_contextMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 		const auto menu = _contextMenu.get();
+		if (grid()) {
+			// First: the switch people come here for (a check when on).
+			const auto hidden = Window::CompactMissingMedia();
+			menu->addAction(
+				u"Hide unavailable photos"_q + (hidden ? u"  \u2713"_q : QString()),
+				[=] {
+					Window::SettingsInternal::SetBool(u"data/compact_missing_media"_q, !hidden);
+				},
+				&st::menuIconPhoto);
+			menu->addSeparator();
+		}
 		for (const auto &[kind, label, count] : {
 			std::tuple{ SharedKind::Photos, u"Photos"_q, counts[0] },
 			std::tuple{ SharedKind::Videos, u"Videos"_q, counts[1] },
@@ -440,10 +451,6 @@ void SharedMediaBox::showHeaderMenu() {
 		}) {
 			const auto text = (kind == _kind) ? label + u"  \u2713"_q : label;
 			menu->addAction(text, [=] { switchKind(kind); })->setEnabled(count > 0 || kind == _kind);
-		}
-		if (grid()) {
-			menu->addSeparator();
-			addHideGoneAction(menu);
 		}
 		menu->popup(_more->mapToGlobal(QPoint(0, _more->height())));
 	});
