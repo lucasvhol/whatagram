@@ -1652,7 +1652,21 @@ void MainWindow::setFolder(Dialogs::Folder folder) {
 	}
 	const auto sidebar = QRect(0, 0, dialogsWidth(), height() - feedbackStatusHeight());
 	const auto animate = _mainShown && isVisible() && !anim::Disabled();
-	auto from = animate ? Ui::GrabWidget(this, sidebar, st::dialogsBg->c) : QPixmap();
+	// Opened from the main menu, the panel is still closing over the list:
+	// keep it out of both snapshots and above the slide, or it is baked in
+	// and slides away with the list.
+	const auto menu = (_sideMenu && _sideMenu->isVisible()) ? _sideMenu.data() : nullptr;
+	const auto grab = [&] {
+		if (menu) {
+			menu->hide();
+		}
+		auto result = Ui::GrabWidget(this, sidebar, st::dialogsBg->c);
+		if (menu) {
+			menu->show();
+		}
+		return result;
+	};
+	auto from = animate ? grab() : QPixmap();
 	delete _archiveSlide.data();
 	clearSearch();
 	_search->setVisible(!archive && _mainShown);
@@ -1664,8 +1678,11 @@ void MainWindow::setFolder(Dialogs::Folder folder) {
 	update(0, 0, dialogsWidth(), st::dialogsHeaderHeight);
 	updateArchiveButton();
 	if (!from.isNull() && sidebar.size() == QSize(dialogsWidth(), height() - feedbackStatusHeight())) {
-		auto to = Ui::GrabWidget(this, sidebar, st::dialogsBg->c);
+		auto to = grab();
 		_archiveSlide = Ui::CreateChild<ArchiveSlide>(this, sidebar, std::move(from), std::move(to), archive);
+		if (menu) {
+			menu->raise();
+		}
 	}
 }
 
