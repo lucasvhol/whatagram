@@ -154,6 +154,9 @@ void SettingsTests::preferencesPreserveDefaultsAndRoundTrip() {
 	QCOMPARE(GhostMode(), false);
 
 	// Kept deletions: 3 (folded to one line) is valid; nonsense clamps.
+	// Settings() is QtTest's sandboxed settings.ini, which outlives a run.
+	SettingsInternal::Settings().remove(u"chats/keep_deleted"_q);
+	SettingsInternal::Settings().remove(u"privacy/keep_deleted_statuses"_q);
 	QCOMPARE(KeepDeleted(), 0);
 	SettingsInternal::Settings().setValue(u"chats/keep_deleted"_q, 3);
 	QCOMPARE(KeepDeleted(), 3);
@@ -162,6 +165,8 @@ void SettingsTests::preferencesPreserveDefaultsAndRoundTrip() {
 	QCOMPARE(KeepDeletedStatuses(), false);
 	SettingsInternal::SetBool(u"privacy/keep_deleted_statuses"_q, true);
 	QCOMPARE(KeepDeletedStatuses(), true);
+	SettingsInternal::Settings().remove(u"chats/keep_deleted"_q);
+	SettingsInternal::Settings().remove(u"privacy/keep_deleted_statuses"_q);
 }
 
 void SettingsTests::settingsPageKeyboardNavigationAndHighlight() {

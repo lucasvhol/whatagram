@@ -53,6 +53,8 @@ void SetLinkPreviewsEnabled(bool enabled);
 	const QByteArray &contentType = {});
 
 // Detects HTTP errors, non-HTML responses, and anti-bot challenge/interstitial pages.
+[[nodiscard]] bool PrefersPreviewBot(const QUrl &url);
+[[nodiscard]] bool IsBareBrandShell(const LinkPreviewData &parsed, const QUrl &url);
 [[nodiscard]] bool IsChallengeOrErrorResponse(
 	int httpStatus,
 	const QByteArray &contentType,

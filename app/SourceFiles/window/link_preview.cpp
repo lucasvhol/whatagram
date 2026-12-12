@@ -542,6 +542,31 @@ LinkPreviewData ParsePreview(
 	return result;
 }
 
+bool PrefersPreviewBot(const QUrl &url) {
+	// Sites that answer browsers with a script-only check page but give
+	// link-preview bots the page's OpenGraph tags. Ask as a bot first.
+	const auto host = url.host().toLower();
+	return host == u"reddit.com"_q
+		|| host.endsWith(u".reddit.com"_q)
+		|| host == u"redd.it"_q;
+}
+
+bool IsBareBrandShell(const LinkPreviewData &parsed, const QUrl &url) {
+	// "Reddit", "X", "Instagram": a title that is only the site's name,
+	// with nothing else, is a script shell or check page, not a preview.
+	if (!parsed.description.isEmpty() || parsed.title.isEmpty()) {
+		return false;
+	}
+	auto labels = url.host().toLower().split(u'.', Qt::SkipEmptyParts);
+	if (labels.size() < 2) {
+		return false;
+	}
+	const auto name = labels.at(labels.size() - 2);
+	auto title = parsed.title.trimmed().toLower();
+	title.remove(u' ');
+	return (title == name) || (title == name + u"."_q + labels.back());
+}
+
 bool IsChallengeOrErrorResponse(
 		int httpStatus,
 		const QByteArray &contentType,
@@ -576,7 +601,9 @@ bool IsChallengeOrErrorResponse(
 		|| lower.contains("window._cf_chl_opt")
 		|| lower.contains("cf_chl_opt")
 		|| lower.contains("ddos-guard")
-		|| lower.contains("px-captcha")) {
+		|| lower.contains("px-captcha")
+		|| lower.contains("name=\"js_challenge\"") // Reddit
+		|| lower.contains("name=\"jsc_token\"")) {
 		return true;
 	}
 	// Captcha interstitial shells without real OpenGraph description.
@@ -645,6 +672,7 @@ public:
 		bool allowPrivateForTesting = false;
 		bool cancelled = false;
 		bool retriedCompat = false;
+		bool botFirst = false; // PrefersPreviewBot(initialUrl)
 		QNetworkReply *reply = nullptr;
 		int dnsLookupId = -1;
 		QTimer *dnsTimer = nullptr;
@@ -843,19 +871,23 @@ private:
 				finishJob(locked, std::nullopt);
 				return;
 			}
+			locked->botFirst = PrefersPreviewBot(locked->initialUrl);
 			beginPageRequest(locked);
 		});
 	}
 
-	void beginPageRequest(const std::shared_ptr<InFlight> &job, bool compatFallback = false) {
+	// `retry` is the second try, with the other User-Agent: the bot one
+	// after the browser one, or the reverse for PrefersPreviewBot sites.
+	void beginPageRequest(const std::shared_ptr<InFlight> &job, bool retry = false) {
+		const auto asBot = (retry != job->botFirst);
 		job->pageBuffer.clear();
 		auto request = QNetworkRequest(job->initialUrl);
 		request.setMaximumRedirectsAllowed(5);
 		request.setTransferTimeout(kTimeoutMs);
-		request.setRawHeader("User-Agent", compatFallback ? kBotFallbackUa : kBrowserUa);
+		request.setRawHeader("User-Agent", asBot ? kBotFallbackUa : kBrowserUa);
 		request.setRawHeader("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
 		request.setRawHeader("Accept-Language", "en-US,en;q=0.9");
-		if (compatFallback) {
+		if (asBot) {
 			request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
 		}
 		auto *reply = _network->get(request);
@@ -920,7 +952,7 @@ private:
 			}
 		});
 
-		connect(reply, &QNetworkReply::finished, this, [this, weakJob, reply, compatFallback] {
+		connect(reply, &QNetworkReply::finished, this, [this, weakJob, reply, retry] {
 			const auto locked = weakJob.lock();
 			if (!locked || locked->cancelled || reply != locked->reply) {
 				reply->deleteLater();
@@ -952,10 +984,12 @@ private:
 			if (transferOk && !body.isEmpty()) {
 				data = ParsePreview(body, finalUrl, &imageUrl, contentType);
 				parsedOk = !IsChallengeOrErrorResponse(statusCode, contentType, cfMitigated, body, data)
-					&& (!data.title.isEmpty() || !data.description.isEmpty());
+					&& (!data.title.isEmpty() || !data.description.isEmpty())
+					// A bare site name is worth the other User-Agent first.
+					&& (retry || locked->allowPrivateForTesting || !IsBareBrandShell(data, finalUrl));
 			}
 			if (!parsedOk) {
-				if (!compatFallback && !locked->retriedCompat && !locked->allowPrivateForTesting) {
+				if (!retry && !locked->retriedCompat && !locked->allowPrivateForTesting) {
 					locked->retriedCompat = true;
 					beginPageRequest(locked, true);
 					return;

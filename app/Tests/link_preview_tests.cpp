@@ -155,6 +155,42 @@ private Q_SLOTS:
 		QVERIFY(Window::IsChallengeOrErrorResponse(200, "application/json", {}, R"({"title":"hi"})", parsed));
 	}
 
+	void redditCheckPageIsNotAPreview() {
+		// The shape of what www.reddit.com sends a browser User-Agent:
+		// a bare "Reddit" title, no OpenGraph, and a js_challenge form.
+		const QByteArray redditCheck = R"(
+			<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" />
+			<title>Reddit</title><style>main{display:flex}</style></head>
+			<body><main><form method="post" action="/r/rust/comments/abc/">
+			<input type="hidden" name="solution" />
+			<input type="hidden" name="js_challenge" value="1"/>
+			<input type="hidden" name="jsc_token" value="x"/></form></main></body></html>
+		)";
+		const auto url = QUrl(u"https://www.reddit.com/r/rust/comments/abc/"_q);
+		const auto parsed = Window::ParsePreview(redditCheck, url, nullptr, "text/html");
+		QCOMPARE(parsed.title, u"Reddit"_q);
+		QVERIFY(Window::IsChallengeOrErrorResponse(200, "text/html", {}, redditCheck, parsed));
+		QVERIFY(Window::IsBareBrandShell(parsed, url));
+
+		// A real post title on the same site is a preview.
+		auto post = parsed;
+		post.title = u"Rolling Stones tour plane"_q;
+		QVERIFY(!Window::IsBareBrandShell(post, url));
+		// A bare name with a description is kept.
+		auto described = parsed;
+		described.description = u"Dive into anything"_q;
+		QVERIFY(!Window::IsBareBrandShell(described, url));
+		auto x = Window::LinkPreviewData();
+		x.title = u"X"_q;
+		QVERIFY(Window::IsBareBrandShell(x, QUrl(u"https://x.com/someone/status/1"_q)));
+
+		QVERIFY(Window::PrefersPreviewBot(QUrl(u"https://www.reddit.com/r/rust/"_q)));
+		QVERIFY(Window::PrefersPreviewBot(QUrl(u"https://old.reddit.com/r/rust/"_q)));
+		QVERIFY(Window::PrefersPreviewBot(QUrl(u"https://redd.it/abc"_q)));
+		QVERIFY(!Window::PrefersPreviewBot(QUrl(u"https://notreddit.com/"_q)));
+		QVERIFY(!Window::PrefersPreviewBot(QUrl(u"https://example.com/reddit.com"_q)));
+	}
+
 	void fetcherRejectsChallengeAndCachesLegitimateDeduplicated() {
 		FixtureServer server;
 		QVERIFY(server.start());
