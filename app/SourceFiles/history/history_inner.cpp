@@ -246,7 +246,13 @@ Inner::Inner(QWidget *parent, bool group)
 	_stickerSounds = Window::StickerSounds();
 	_screenPrivacy = Window::ScreenPrivacy();
 	_modern = Window::ModernLook();
+	_compactMissing = Window::CompactMissingMedia();
 	Window::SettingsChanges() | rpl::on_next([=] {
+		if (const auto on = Window::CompactMissingMedia(); on != _compactMissing) {
+			_compactMissing = on;
+			resizeToWidth(width());
+			update();
+		}
 		if (const auto on = Window::StickerSounds(); on != _stickerSounds) {
 			_stickerSounds = on;
 			update();
@@ -474,8 +480,15 @@ void Inner::setMediaFailed(const QString &id, bool permanent) {
 	_downloadRadials.erase(id);
 	_requested.erase(id);
 	_priorityRequested.erase(id);
+	const auto wasCompact = [&] {
+		const auto i = ranges::find(_items, id, [](const Item &item) { return item.message.id; });
+		return (i != end(_items)) && compactMissing(*i);
+	}();
 	_failedMedia[id] = permanent;
-	if (const auto top = bubbleTop(id)) {
+	if (permanent && _compactMissing && !wasCompact) {
+		resizeToWidth(width()); // the tile becomes a line
+		update();
+	} else if (const auto top = bubbleTop(id)) {
 		update(0, *top, width(), height() - *top);
 	}
 }
@@ -1461,6 +1474,8 @@ void Inner::layoutItem(Item &item, int width) const {
 			y += rowHeight + gap;
 		}
 		mediaSize = QSize(total, y - gap);
+	} else if (compactMissing(item)) {
+		mediaSize = QSize(std::min(st::msgFileMinWidth, maxContent), st::msgMissingHeight);
 	} else if (item.visual) {
 		// Fit the original aspect ratio into the box (tdesktop: photo max
 		// size), never smaller than the minimum on either side.
@@ -1555,7 +1570,7 @@ void Inner::layoutItem(Item &item, int width) const {
 	}
 	// Photos, videos and albums fill the bubble (tdesktop): the bubble is
 	// as wide as the media, a caption wraps to that width.
-	item.bleed = item.visual && !item.sticker && !item.poll && !mediaSize.isEmpty();
+	item.bleed = item.visual && !item.sticker && !item.poll && !mediaSize.isEmpty() && !compactMissing(item);
 	if (item.bleed) {
 		content = std::max(
 			mediaSize.width() - padding.left() - padding.right(),
@@ -2426,11 +2441,57 @@ void Inner::paintMedia(QPainter &p, const Item &item, QRect bubble, const QPaint
 		p.restore();
 		return;
 	}
+	if (compactMissing(item)) {
+		paintMissingLine(p, item, item.mediaRect.translated(bubble.topLeft()));
+		return;
+	}
 	paintVisual(
 		p,
 		item,
 		item.mediaRect.translated(bubble.topLeft()),
 		clip.isEmpty() ? nullptr : &clip);
+}
+
+bool Inner::compactMissing(const Item &item) const {
+	if (!_compactMissing
+		|| !item.visual
+		|| item.sticker
+		|| item.album.size() > 1
+		|| !item.message.media
+		|| item.message.media->cached) {
+		return false;
+	}
+	const auto failed = _failedMedia.find(item.message.id);
+	return item.message.media->unavailable
+		|| (failed != _failedMedia.end() && failed->second);
+}
+
+void Inner::paintMissingLine(QPainter &p, const Item &item, QRect rect) const {
+	const auto &media = *item.message.media;
+	auto fg = (item.message.fromMe ? st::msgOutDateFg : st::msgInDateFg)->c;
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		auto bg = fg;
+		bg.setAlpha(24);
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		p.drawRoundedRect(rect, st::msgMediaRadius, st::msgMediaRadius);
+	}
+	const auto icon = QRect(rect.x(), rect.y(), rect.height(), rect.height());
+	Ui::Whatagram::PaintMediaUnavailable(p, icon, QImage(), fg);
+	const auto video = (media.kind == Bridge::Kind::Video);
+	const auto text = _progress.contains(item.message.id)
+		? u"Asking your phone\u2026"_q
+		: video
+		? u"Video no longer on your phone"_q
+		: u"Photo no longer on your phone"_q;
+	p.setFont(st::msgFileInfoFont);
+	p.setPen(fg);
+	const auto left = icon.right() + 1;
+	p.drawText(
+		QRect(left, rect.y(), std::max(rect.right() - left - 8, 0), rect.height()),
+		Qt::AlignVCenter | Qt::AlignLeft,
+		st::msgFileInfoFont->elided(text, std::max(rect.right() - left - 8, 0)));
 }
 
 bool Inner::paintStickerFrame(QPainter &p, const Item &item, QRect rect) const {

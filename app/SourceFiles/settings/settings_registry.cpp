@@ -437,6 +437,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.depth = 1,
 		},
 		{
+			.id = u"storage.missing_media"_q,
+			.title = u"Compact missing photos"_q,
+			.section = u"Data and Storage"_q,
+			.keywords = u"missing unavailable deleted photos videos pictures images placeholder tile hide phone no longer"_q,
+			.page = P::Data,
+			.targetId = u"storage.missing_media"_q,
+			.icon = &st::menuIconPhoto,
+			.depth = 1,
+		},
+		{
 			.id = u"storage.usage"_q,
 			.title = u"Storage Usage"_q,
 			.section = u"Data and Storage > Storage Usage"_q,

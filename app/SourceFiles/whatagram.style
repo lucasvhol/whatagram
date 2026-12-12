@@ -309,6 +309,7 @@ msgMediaMaxHeight: 400px;
 msgMediaMinSize: 100px;
 msgMediaRadius: 8px;
 msgMediaSkip: 6px;
+msgMissingHeight: 36px; // a photo the phone no longer has, as one line
 msgAlbumSkip: 2px;
 // Polls (tdesktop's poll media).
 msgPollOptionHeight: 40px;

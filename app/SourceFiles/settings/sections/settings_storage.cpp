@@ -55,6 +55,15 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 	}
 	raw->addDescription(u"Videos and files download automatically up to 16 MB."_q);
 	raw->addDivider();
+	raw->addHeader(u"Missing media"_q);
+	raw->setLastEntryId(u"storage.missing_media"_q);
+	raw->addToggle(&st::menuIconPhoto, u"Compact missing photos"_q, [] {
+		return CompactMissingMedia();
+	}, [](bool on) {
+		SetBool(u"data/compact_missing_media"_q, on);
+	});
+	raw->addDescription(u"Photos and videos your phone no longer has show as one short line instead of a full-size tile. Click the line to ask the phone again."_q);
+	raw->addDivider();
 	raw->addHeader(u"Storage"_q);
 	raw->addRow(&st::menuIconStorage, u"Storage usage"_q, [=] {
 		return FormatStorageSize(_core->mediaUsage().second);

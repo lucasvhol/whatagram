@@ -291,6 +291,9 @@ private:
 	// The sender's photo beside the run's last bubble: others' in groups,
 	// everyone's in Telegram's layout.
 	[[nodiscard]] bool hasPhoto(const Item &item) const;
+	// A single photo/video the phone no longer has, drawn as one line.
+	[[nodiscard]] bool compactMissing(const Item &item) const;
+	void paintMissingLine(QPainter &p, const Item &item, QRect rect) const;
 	[[nodiscard]] QRect avatarRect(const Item &item) const;
 	Fn<QString(const QString &jid)> _nameResolver;
 	Fn<std::vector<std::pair<int64_t, QString>>(const QString &id)> _editHistory;
@@ -303,6 +306,7 @@ private:
 	[[nodiscard]] QRect infoRect(const Item &item) const;
 	bool _allLeft = false;
 	int _messageSpacing = 0;
+	bool _compactMissing = true; // Data and Storage › Missing media
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;
 	void paintButtons(QPainter &p, const Item &item, QRect bubble) const;
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;

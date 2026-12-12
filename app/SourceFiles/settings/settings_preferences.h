@@ -131,6 +131,9 @@ struct CategoryInfo {
 [[nodiscard]] bool StatusRingsShown();
 // ZF15: a subgroup's community tag on its chat-list row (on by default).
 [[nodiscard]] bool CommunityTagsShown();
+// A photo or video the phone no longer has: a one-line note instead of a
+// full-size "unavailable" tile (on by default).
+[[nodiscard]] bool CompactMissingMedia();
 [[nodiscard]] bool AutoSidebarResize();
 // Stickers with sound show their speaker and can play (on by default).
 [[nodiscard]] bool StickerSounds();
