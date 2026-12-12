@@ -886,6 +886,11 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 				_intro->setAuthError(u"This linked session was signed out."_q);
 				showIntro();
 			}
+			if (!_loggingOut) {
+				// Removed on the phone or expired: the session in this
+				// folder is dead, and a restart would only reopen it.
+				offerRelinkAfterRemoteLogout();
+			}
 			break;
 		case Link::Failed:
 			_feedback.setConnectionState(ConnectionKind::Failed, update.payload);
@@ -1023,6 +1028,7 @@ void MainWindow::showSettings() {
 				u"Log out of WhatsApp on this computer? Your chats stay on your phone. Whatagram deletes its copy of your chats, media and account data here (your settings stay), and you will need to link it again."_q,
 				u"Log out"_q,
 				[=] {
+					_loggingOut = true;
 					_core->logout();
 					_feedback.notify(
 						u"Logging out\u2026"_q,
@@ -2198,6 +2204,24 @@ void MainWindow::setupAccountBack() {
 		_accountBack->raise();
 	}, _accountBack->lifetime());
 	_accountBack->show();
+}
+
+void MainWindow::offerRelinkAfterRemoteLogout() {
+	if (std::exchange(_remoteLogoutAsked, true)) {
+		return;
+	}
+	Ui::CreateChild<ConfirmBox>(
+		this,
+		u"Logged out"_q,
+		u"This computer was logged out of WhatsApp, from your phone or because the link expired. To link this or another account again, Whatagram removes its copy of this account's chats and media here and restarts. Your chats stay on your phone."_q,
+		u"Link again"_q,
+		[=] {
+			// The same cleanup as Log out: the next start wipes the
+			// folder and its keys, then shows the QR code.
+			Core::DiscardAccount(Core::ActiveAccount());
+			_restartAfterQuit = true;
+			quit();
+		});
 }
 
 void MainWindow::switchAccount(int id, const QString &chat) {

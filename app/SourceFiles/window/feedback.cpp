@@ -358,7 +358,7 @@ void FeedbackController::recomputeStatus() {
 	switch (_connection) {
 	case ConnectionKind::LoggedOut:
 		next.errorTone = true;
-		next.text = u"Logged out — restart to link again"_q;
+		next.text = u"Logged out — restart Whatagram to link again"_q;
 		next.syncText.clear();
 		break;
 	case ConnectionKind::Failed:

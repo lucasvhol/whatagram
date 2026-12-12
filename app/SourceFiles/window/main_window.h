@@ -177,6 +177,7 @@ private:
 	void setArchiveMode(bool archive);
 	void setFolder(Dialogs::Folder folder);
 	// `chat`: opened once the account is shown (a notification's).
+	void offerRelinkAfterRemoteLogout();
 	void switchAccount(int id, const QString &chat = QString());
 	void notifyBackground(const Bridge::BackgroundIncoming &incoming);
 	[[nodiscard]] QString accountLabel(int id) const;
@@ -266,6 +267,8 @@ private:
 	bool _quitting = false;
 	bool _quitComplete = false;
 	bool _restartAfterQuit = false;
+	bool _loggingOut = false; // our own Log out (it restarts by itself)
+	bool _remoteLogoutAsked = false; // once per run
 	QTimer _quitPoll;
 	void finishQuit();
 	// New messages are batched briefly, so a burst is one notification.
