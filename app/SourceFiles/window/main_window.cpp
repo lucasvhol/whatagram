@@ -315,6 +315,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		updateGeometries();
 	}, lifetime());
 	_core->setKeepDeleted(KeepDeleted());
+	_core->setKeepDeletedStatus(KeepDeletedStatuses());
 	_core->setPrivateGroupReads(PrivateGroupReads());
 	const auto syncExtraPreferences = [=] {
 		using Type = AutoDownload::Type;

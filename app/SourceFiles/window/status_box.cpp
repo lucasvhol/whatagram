@@ -1885,7 +1885,9 @@ void StatusViewer::paintEvent(QPaintEvent *) {
 	p.drawText(content.x() + 14, content.y() + 32, st::semiboldFont->elided(name, std::max(content.width() - rightReserved, 0)));
 	p.setFont(st::normalFont);
 	p.setPen(st::mediaviewPlaybackProgressFg);
-	p.drawText(content.x() + 14, content.y() + 50, Ago(item.ts));
+	p.drawText(content.x() + 14, content.y() + 50, item.deleted
+		? (Ago(item.ts) + u" \u00B7 Deleted"_q)
+		: Ago(item.ts));
 
 	if (const auto vRect = volumeSliderRect(); !vRect.isEmpty()) {
 		const auto vTrack = QRect(vRect.x(), vRect.center().y() - 2, vRect.width(), 4);

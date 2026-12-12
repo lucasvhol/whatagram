@@ -186,6 +186,8 @@ PRIVATE
     window/notifications.h
     window/chat_notifications_box.cpp
     window/chat_notifications_box.h
+    window/chat_privacy_box.cpp
+    window/chat_privacy_box.h
     window/settings_box.cpp
     window/settings_box.h
     settings/settings_page.cpp

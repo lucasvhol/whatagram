@@ -125,7 +125,8 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 	for (const auto &[value, text] : {
 			std::pair{ 0, u"Remove them, as WhatsApp does"_q },
 			std::pair{ 1, u"Keep them, marked deleted"_q },
-			std::pair{ 2, u"Keep them, covered until pointed at"_q } }) {
+			std::pair{ 2, u"Keep them, covered until pointed at"_q },
+			std::pair{ 3, u"Keep them, folded to one line"_q } }) {
 		raw->addRadio(text, [value = value] { return KeepDeleted() == value; }, [=, value = value] {
 			auto settings = Settings();
 			settings.setValue(u"chats/keep_deleted"_q, value);
@@ -134,6 +135,12 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 		});
 	}
 	raw->addDescription(u"Only what others delete from now on can be kept; what you delete is always removed (from zapfastX). Photos and voice messages are kept when they downloaded before the deletion."_q);
+	raw->addToggle(nullptr, u"Keep statuses deleted by their sender"_q, [] { return KeepDeletedStatuses(); }, [=](bool on) {
+		SetBool(u"privacy/keep_deleted_statuses"_q, on);
+		_core->setKeepDeletedStatus(on);
+	});
+	raw->setLastEntryId(u"privacy.keep_deleted_statuses"_q);
+	raw->addDescription(u"A status deleted after it reached this computer stays, marked Deleted, until it would have expired (from zapfast-plus)."_q);
 }
 
 void SettingsBox::buildPrivacyChoicePage(not_null<SettingsPage*> raw) {

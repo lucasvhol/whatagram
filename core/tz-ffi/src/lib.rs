@@ -504,6 +504,8 @@ mod ffi {
         /// Messages others delete for everyone: 0 removed, 1 kept, 2 kept
         /// but covered.
         fn set_keep_deleted(self: &Core, mode: u8);
+        /// Keep statuses their sender deletes (shown marked deleted).
+        fn set_keep_deleted_status(self: &Core, on: bool);
         /// Read groups here without sending them read receipts (zapfastX).
         fn set_sync_group_reads(self: &Core, on: bool);
         fn set_arrival_downloads(self: &Core, mask: u32);
@@ -591,6 +593,9 @@ mod ffi {
         fn full_history_status(self: &Core);
         /// Pin a chat on this computer only.
         fn set_local_pin(self: &Core, chat: &str, pinned: bool);
+        /// One chat's privacy overrides: 1 no read/played receipts, 2 no typing.
+        fn set_chat_privacy(self: &Core, chat: &str, flags: i64);
+        fn chat_privacy(self: &Core, chat: &str) -> Result<i64>;
         /// A file of the media cache by its name (a full profile photo).
         fn cached_file(self: &Core, name: &str) -> Vec<u8>;
         /// A downloaded sticker sound as a file to play (empty: not there).
@@ -1902,6 +1907,10 @@ impl Core {
         self.command(Command::SetKeepDeleted(mode));
     }
 
+    fn set_keep_deleted_status(&self, on: bool) {
+        self.command(Command::SetKeepDeletedStatus(on));
+    }
+
     fn mentions_me(&self, chat: &str, id: &str) -> bool {
         self.with_reader(|r| r.mentions_me(chat, id)).unwrap_or(false)
     }
@@ -2516,6 +2525,14 @@ impl Core {
             Ok(path.to_string_lossy().into_owned())
         })();
         result.unwrap_or_default()
+    }
+
+    fn set_chat_privacy(&self, chat: &str, flags: i64) {
+        self.command(Command::SetChatPrivacy { chat: chat.to_owned(), flags });
+    }
+
+    fn chat_privacy(&self, chat: &str) -> anyhow::Result<i64> {
+        self.with_reader(|r| Ok(r.chat_privacy(chat)?))
     }
 
     fn set_local_pin(&self, chat: &str, pinned: bool) {

@@ -904,6 +904,21 @@ void Core::setLocalPinned(const QString &chat, bool pinned) {
 	(*_private->core)->set_local_pin(R(c), pinned);
 }
 
+void Core::setChatPrivacy(const QString &chat, int flags) {
+	const auto c = chat.toUtf8();
+	(*_private->core)->set_chat_privacy(R(c), int64_t(flags));
+}
+
+int Core::chatPrivacy(const QString &chat) const {
+	try {
+		const auto c = chat.toUtf8();
+		return int((*_private->core)->chat_privacy(R(c)));
+	} catch (const rust::Error &e) {
+		qWarning() << "chat_privacy:" << e.what();
+		return 0;
+	}
+}
+
 void Core::syncWithPhone() {
 	(*_private->core)->sync_with_phone();
 }
@@ -1172,7 +1187,11 @@ void Core::setPrivateGroupReads(bool on) {
 }
 
 void Core::setKeepDeleted(int mode) {
-	(*_private->core)->set_keep_deleted(uint8_t(std::clamp(mode, 0, 2)));
+	(*_private->core)->set_keep_deleted(uint8_t(std::clamp(mode, 0, 3)));
+}
+
+void Core::setKeepDeletedStatus(bool on) {
+	(*_private->core)->set_keep_deleted_status(on);
 }
 
 bool Core::mentionsMe(const QString &chat, const QString &id) const {

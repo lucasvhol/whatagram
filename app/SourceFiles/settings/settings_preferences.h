@@ -79,8 +79,11 @@ enum class ArchivePlace {
 [[nodiscard]] bool SendStatusViewReceipts();
 [[nodiscard]] bool GhostMode();
 // zapfastX: messages others delete for everyone. 0 gone (WhatsApp's way),
-// 1 kept and marked deleted, 2 kept but covered until pointed at.
+// 1 kept and marked deleted, 2 kept but covered until pointed at, 3 kept
+// but folded to one line until clicked (zapfastX 0023).
 [[nodiscard]] int KeepDeleted();
+// zapfast-plus: statuses their sender deletes stay, marked deleted.
+[[nodiscard]] bool KeepDeletedStatuses();
 // zapfastX's screen privacy: chats and messages covered until pointed at.
 enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool ScreenPrivacy();

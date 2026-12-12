@@ -471,6 +471,8 @@ pub enum Command {
     FullHistoryStatus,
     /// Pin a chat on this computer only (beyond WhatsApp's 3 pins).
     LocalPin { chat: String, pinned: bool },
+    /// One chat's privacy overrides (`store::chat_privacy` bits).
+    SetChatPrivacy { chat: String, flags: i64 },
     /// The full-size profile photo of a person or group (FullPicture follows).
     FetchFullPicture { jid: String },
     /// Share a contact (`jid`, shown as `name`) as a contact card.
@@ -608,6 +610,9 @@ pub enum Command {
     /// Messages others delete for everyone (zapfastX): 0 removed, 1 kept
     /// and marked deleted, 2 kept but covered (the chat list hides them).
     SetKeepDeleted(u8),
+    /// Keep statuses their sender deletes, shown marked deleted until they
+    /// would have expired (zapfast-plus "anti-delete status").
+    SetKeepDeletedStatus(bool),
     /// Follow this chat's online/last-seen state (the open chat).
     WatchPresence { chat: String },
     Shutdown,
@@ -3156,6 +3161,46 @@ mod text_preview_tests {
         fn emit(&self, _: u32, event: Event) {
             self.0.lock().unwrap().push(event);
         }
+    }
+
+    #[test]
+    fn chat_privacy_keeps_reads_off_the_wire_and_typing_quiet() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let chat = "15550001111@s.whatsapp.net";
+        let group = "120363000000000099@g.us";
+        worker.store.batch(|b| {
+            b.set_meta("read_receipts", "all")?;
+            b.ensure_chat(chat, chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                chat,
+                id: "VOICE1",
+                sender: chat,
+                from_me: false,
+                ts: 100,
+                kind: content::kind::VOICE,
+                ..Default::default()
+            })?;
+            Ok(())
+        })?;
+        assert!(matches!(worker.read_policy(chat)?, ReadPolicy::Receipts));
+        assert!(matches!(worker.read_policy(group)?, ReadPolicy::Receipts));
+
+        let no_receipts = store::chat_privacy::NO_RECEIPTS;
+        worker.command(Command::SetChatPrivacy { chat: chat.into(), flags: no_receipts })?;
+        worker.command(Command::SetChatPrivacy { chat: group.into(), flags: no_receipts })?;
+        // Reads still reach our own phone (app state), never the sender.
+        assert!(matches!(worker.read_policy(chat)?, ReadPolicy::AppState));
+        assert!(matches!(worker.read_policy(group)?, ReadPolicy::AppState));
+        worker.command(Command::MarkPlayed { chat: chat.into(), id: "VOICE1".into() })?;
+        assert!(worker.store.next_action()?.is_none(), "no played receipt is queued");
+
+        assert!(!worker.chat_hides_typing(chat)?);
+        worker.command(Command::SetChatPrivacy { chat: chat.into(), flags: store::chat_privacy::NO_TYPING })?;
+        assert!(worker.chat_hides_typing(chat)?);
+        assert!(matches!(worker.read_policy(chat)?, ReadPolicy::Receipts), "receipts are back on");
+        worker.command(Command::SetChatPrivacy { chat: chat.into(), flags: 0 })?;
+        assert_eq!(worker.store.chat_privacy(chat)?, 0);
+        Ok(())
     }
 
     fn feedback_worker() -> Result<(tokio::runtime::Runtime, tempfile::TempDir, Worker, Arc<FeedbackLog>)> {
@@ -9778,6 +9823,11 @@ impl Worker {
                 self.store.batch(|b| b.set_local_pin(&chat, pinned))?;
                 self.emit(Event::ChatsChanged);
             }
+            Command::SetChatPrivacy { chat, flags } => {
+                let chat = self.canonical_str(&chat);
+                self.store.batch(|b| b.set_chat_privacy(&chat, flags & store::chat_privacy::ALL))?;
+                self.emit(Event::ChatsChanged);
+            }
             Command::RequestFullHistory => self.request_full_history()?,
             Command::FullHistoryStatus => self.report_full_history()?,
             Command::SyncWithPhone => {
@@ -10051,6 +10101,9 @@ impl Worker {
             }
             Command::SetRecording { chat, recording } => {
                 let Some(client) = self.client.clone().filter(|_| self.connected) else { return Ok(()) };
+                if self.chat_hides_typing(&chat)? {
+                    return Ok(());
+                }
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 self.runtime.spawn(async move {
                     let chatstate = client.chatstate();
@@ -10062,6 +10115,9 @@ impl Worker {
             }
             Command::SetComposing { chat, composing } => {
                 let Some(client) = self.client.clone().filter(|_| self.connected) else { return Ok(()) };
+                if self.chat_hides_typing(&chat)? {
+                    return Ok(());
+                }
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 self.runtime.spawn(async move {
                     let chatstate = client.chatstate();
@@ -10188,7 +10244,8 @@ impl Worker {
                     return Ok(());
                 }
                 self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
-                if !info.from_me {
+                let private = self.store.chat_privacy(&self.canonical_str(&chat))? & store::chat_privacy::NO_RECEIPTS != 0;
+                if !info.from_me && !private {
                     // The sender sees the blue microphone.
                     let sender = chat.ends_with("@g.us").then_some(info.sender);
                     self.queue_action(chat, id, Action::Played { sender })?;
@@ -10854,8 +10911,11 @@ impl Worker {
                 self.store.batch(|b| b.set_meta("private_group_reads", if on { "1" } else { "0" }))?;
             }
             Command::SetKeepDeleted(mode) => {
-                self.store.batch(|b| b.set_meta("keep_revoked", &mode.min(2).to_string()))?;
+                self.store.batch(|b| b.set_meta("keep_revoked", &mode.min(3).to_string()))?;
                 self.emit(Event::ChatsChanged);
+            }
+            Command::SetKeepDeletedStatus(on) => {
+                self.store.batch(|b| b.set_meta("keep_revoked_status", if on { "1" } else { "0" }))?;
             }
             Command::Schedule { chat, at, text, reply_to, mentions, files } => {
                 let entry = crate::store::Scheduled {
@@ -11283,6 +11343,11 @@ impl Worker {
         });
     }
 
+    /// Whether `chat` asked to show no typing or recording here.
+    fn chat_hides_typing(&self, chat: &str) -> Result<bool> {
+        Ok(self.store.chat_privacy(&self.canonical_str(chat))? & store::chat_privacy::NO_TYPING != 0)
+    }
+
     fn read_policy(&self, chat: &str) -> Result<ReadPolicy> {
         if chat.ends_with("@newsletter") {
             return Ok(ReadPolicy::Local); // channels: read state stays here
@@ -11294,6 +11359,10 @@ impl Worker {
             self.store.meta("sync_group_reads_without_receipts")?.as_deref() == Some("1"),
         ) {
             return Ok(ReadPolicy::Local);
+        }
+        // Per-chat "no read receipts": the read still syncs to our phone.
+        if self.store.chat_privacy(chat)? & store::chat_privacy::NO_RECEIPTS != 0 {
+            return Ok(ReadPolicy::AppState);
         }
         Ok(if receipts.as_deref() == Some("none") { ReadPolicy::AppState } else { ReadPolicy::Receipts })
     }

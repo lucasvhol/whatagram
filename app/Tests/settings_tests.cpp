@@ -152,6 +152,16 @@ void SettingsTests::preferencesPreserveDefaultsAndRoundTrip() {
 	QCOMPARE(GhostMode(), true);
 	SettingsInternal::SetBool(u"privacy/ghost"_q, false);
 	QCOMPARE(GhostMode(), false);
+
+	// Kept deletions: 3 (folded to one line) is valid; nonsense clamps.
+	QCOMPARE(KeepDeleted(), 0);
+	SettingsInternal::Settings().setValue(u"chats/keep_deleted"_q, 3);
+	QCOMPARE(KeepDeleted(), 3);
+	SettingsInternal::Settings().setValue(u"chats/keep_deleted"_q, 9);
+	QCOMPARE(KeepDeleted(), 3);
+	QCOMPARE(KeepDeletedStatuses(), false);
+	SettingsInternal::SetBool(u"privacy/keep_deleted_statuses"_q, true);
+	QCOMPARE(KeepDeletedStatuses(), true);
 }
 
 void SettingsTests::settingsPageKeyboardNavigationAndHighlight() {

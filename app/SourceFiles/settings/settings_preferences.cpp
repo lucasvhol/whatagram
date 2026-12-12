@@ -465,7 +465,9 @@ bool SyncGroupReadsWithoutReceipts() {
 	return Flag(u"privacy/sync_group_reads_without_receipts"_q, false);
 }
 
-int KeepDeleted() { return std::clamp(Settings().value(u"chats/keep_deleted"_q, 0).toInt(), 0, 2); }
+bool KeepDeletedStatuses() { return Flag(u"privacy/keep_deleted_statuses"_q, false); }
+
+int KeepDeleted() { return std::clamp(Settings().value(u"chats/keep_deleted"_q, 0).toInt(), 0, 3); }
 
 int MessageSpacing() {
 	return std::clamp(Settings().value(u"chats/message_spacing"_q, 0).toInt(), 0, 16);

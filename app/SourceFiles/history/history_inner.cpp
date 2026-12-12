@@ -637,6 +637,23 @@ bool Inner::covered(const Item &item) const {
 	return item.message.deleted && Window::KeepDeleted() == 2;
 }
 
+bool Inner::folded(const Item &item) const {
+	return item.message.deleted
+		&& Window::KeepDeleted() == 3
+		&& !_unfolded.contains(item.message.id);
+}
+
+QString Inner::deletedByText(const Item &item, const QString &action) const {
+	auto name = item.message.revokedBy;
+	if (name.contains(u'@')) {
+		const auto resolved = _nameResolver ? _nameResolver(name) : QString();
+		name = resolved.isEmpty() ? Ui::Whatagram::FallbackTitle(name) : resolved;
+	}
+	return name.isEmpty()
+		? u"Deleted message \u00B7 "_q + action
+		: u"Deleted by %1 \u00B7 "_q.arg(name) + action;
+}
+
 QRect Inner::infoRect(const Item &item) const {
 	// Where the time (and "edited") sits: the bubble's bottom right.
 	const auto rect = bubbleRect(item);
@@ -1395,7 +1412,7 @@ void Inner::layoutItem(Item &item, int width) const {
 		item.height = item.bubbleTop = item.bubbleHeight = item.bubbleWidth = 0;
 		return;
 	}
-	if (item.message.kind == Bridge::Kind::Notice) {
+	if (item.message.kind == Bridge::Kind::Notice || folded(item)) {
 		item.bubbleTop = item.showDate ? dateHeight() : 0;
 		item.bubbleHeight = item.bubbleWidth = 0;
 		item.height = item.bubbleTop + dateHeight();
@@ -1788,6 +1805,10 @@ void Inner::paintEvent(QPaintEvent *e) {
 			paintNotice(p, *i);
 			continue;
 		}
+		if (folded(*i)) {
+			paintPill(p, *i, deletedByText(*i, u"click to show"_q));
+			continue;
+		}
 		paintItem(p, *i);
 		// tdesktop: the sender's photo next to the last bubble of a run.
 		if (hasPhoto(*i) && !i->attachedBottom) {
@@ -1964,10 +1985,14 @@ void Inner::paintDate(QPainter &p, const Item &item) const {
 }
 
 void Inner::paintNotice(QPainter &p, const Item &item) const {
+	paintPill(p, item, item.message.text);
+}
+
+void Inner::paintPill(QPainter &p, const Item &item, const QString &full) const {
 	const auto font = st::msgServiceFont;
 	const auto &padding = st::msgServicePadding;
 	const auto maxWidth = std::max(width() - 2 * st::msgMargin.left(), 40);
-	const auto text = font->elided(item.message.text, maxWidth - padding.left() - padding.right());
+	const auto text = font->elided(full, maxWidth - padding.left() - padding.right());
 	const auto w = font->width(text) + padding.left() + padding.right();
 	const auto h = font->height + padding.top() + padding.bottom();
 	const auto rect = QRect(
@@ -2192,13 +2217,7 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		p.setPen(Qt::NoPen);
 		p.setBrush(out ? st::msgOutBg : st::msgInBg);
 		p.drawRoundedRect(rect, st::msgRadius, st::msgRadius);
-		auto name = item.message.revokedBy;
-		if (name.contains(u'@')) {
-			const auto resolved = _nameResolver ? _nameResolver(name) : QString();
-			name = resolved.isEmpty() ? Ui::Whatagram::FallbackTitle(name) : resolved;
-		}
-		const auto text = name.isEmpty() ? u"Deleted message · point to show"_q
-			: u"Deleted by %1 · point to show"_q.arg(name);
+		const auto text = deletedByText(item, u"point to show"_q);
 		p.setFont(st::msgDateFont);
 		p.setPen(st::attentionButtonFg);
 		p.drawText(rect, Qt::AlignCenter, st::msgDateFont->elided(text, std::max(0, rect.width() - 12)));
@@ -3374,6 +3393,9 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		return {};
 	}
 	const auto &item = _items[index];
+	if (folded(item)) {
+		return Target{ .item = index, .fold = true };
+	}
 	if (_selected.empty() && !item.albumHidden && _hoverRowId == item.message.id) {
 		const auto pill = hoverPillRect(item);
 		if (!pill.isEmpty() && pill.contains(point)) {
@@ -3605,7 +3627,7 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 		_overTarget = target;
 		update();
 	}
-	setCursor((target.hoverAction >= 0 || target.avatar || target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0 || target.sound)
+	setCursor((target.fold || target.hoverAction >= 0 || target.avatar || target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0 || target.sound)
 		? style::cur_pointer
 		: (target.text && _selected.empty())
 		? style::cur_text
@@ -3721,6 +3743,12 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto &item = _items[pressed.item];
+	if (pressed.fold) {
+		_unfolded.insert(item.message.id);
+		resizeToWidth(width());
+		update();
+		return;
+	}
 	if (item.message.fromMe && (item.albumFailed || item.message.status == Bridge::Status::Failed)
 		&& infoRect(item).marginsAdded({ 4, 4, 4, 4 }).contains(e->pos())) {
 		_contextRequests.fire({ item.message, e->globalPos(), QString() });

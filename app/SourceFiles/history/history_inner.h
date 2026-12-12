@@ -299,8 +299,13 @@ private:
 	Fn<std::vector<std::pair<int64_t, QString>>(const QString &id)> _editHistory;
 	// The kept deleted message being pointed at (uncovered).
 	QString _uncovered;
+	std::set<QString> _unfolded;
 	QString _historyShownFor;
 	[[nodiscard]] bool covered(const Item &item) const;
+	// zapfastX 0023: a kept deletion folded to one line until clicked.
+	[[nodiscard]] bool folded(const Item &item) const;
+	[[nodiscard]] QString deletedByText(const Item &item, const QString &action) const;
+	void paintPill(QPainter &p, const Item &item, const QString &text) const;
 	bool _screenPrivacy = false;
 	bool _modern = false;
 	[[nodiscard]] QRect infoRect(const Item &item) const;
@@ -331,6 +336,7 @@ private:
 		int pollOption = -1; // a click on a poll's option
 		int button = -1; // a business message's button
 		bool sound = false; // a sticker's sound badge
+		bool fold = false; // a folded deletion's line
 		explicit operator bool() const { return item >= 0; }
 		friend bool operator==(const Target &, const Target &) = default;
 	};

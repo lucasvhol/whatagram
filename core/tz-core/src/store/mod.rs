@@ -154,10 +154,10 @@ pub enum LidLink {
 /// The chat list's columns (see `chat_list_row`).
 const CHAT_LIST_SELECT: &str = concat!("SELECT ch.id, ch.name, ch.kind, ch.last_ts, ch.unread, ch.pinned, ch.muted_until, ch.archived,
                     coalesce(nullif(ch.name, ''), ", display_name!("ct", "ch.id"), "),
-                    -- A kept deletion shown covered stays covered here too.
-                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
+                    -- A kept deletion shown covered (2) or folded (3) stays hidden here too.
+                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') IN ('2', '3')
                          THEN NULL ELSE m.text END,
-                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') = '2'
+                    CASE WHEN m.revoked = 2 AND (SELECT value FROM meta WHERE key = 'keep_revoked') IN ('2', '3')
                          THEN 10 ELSE m.kind END,
                     m.from_me, m.status,
                     ", display_name!("mc", "m.sender"), ",
@@ -294,7 +294,7 @@ pub struct SharedMediaRow {
     pub media_unavailable: bool,
 }
 
-const SCHEMA_VERSION: i64 = 43;
+const SCHEMA_VERSION: i64 = 44;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
@@ -589,6 +589,12 @@ CREATE TABLE IF NOT EXISTS local_pins (
     chat TEXT PRIMARY KEY,
     ts   INTEGER NOT NULL
 );
+-- Privacy for one chat (v44, zapfast-plus's per-chat overrides): bit 1 = send
+-- no read or played receipts, bit 2 = show no typing or recording.
+CREATE TABLE IF NOT EXISTS chat_privacy (
+    chat  TEXT PRIMARY KEY,
+    flags INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS favorite_stickers (
     hash TEXT PRIMARY KEY,
     raw  BLOB NOT NULL,
@@ -765,6 +771,24 @@ pub mod chat_kind {
 
 /// The chat statuses are stored in.
 pub const STATUS_CHAT: &str = "status@broadcast";
+
+/// Bits of `chat_privacy.flags` (zapfast-plus's per-chat privacy overrides).
+pub mod chat_privacy {
+    /// Send no read or played receipts in this chat; reads still sync to
+    /// our own devices.
+    pub const NO_RECEIPTS: i64 = 1;
+    /// Show no typing or recording in this chat.
+    pub const NO_TYPING: i64 = 2;
+    pub const ALL: i64 = NO_RECEIPTS | NO_TYPING;
+}
+
+fn chat_privacy_of(conn: &Connection, chat: &str) -> Result<i64> {
+    Ok(conn
+        .prepare_cached("SELECT flags FROM chat_privacy WHERE chat = ?1")?
+        .query_row([chat], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0))
+}
 /// The official WhatsApp account that sends service notices.
 pub const OFFICIAL_WHATSAPP_JID: &str = "0@s.whatsapp.net";
 
@@ -1942,6 +1966,11 @@ impl Store {
             .optional()?)
     }
 
+    /// One chat's privacy overrides (`chat_privacy::*` bits, 0 = none).
+    pub fn chat_privacy(&self, chat: &str) -> Result<i64> {
+        chat_privacy_of(&self.conn, chat)
+    }
+
     /// Chats still keyed by a LID (no phone number known to merge them into),
     /// for the sync counters.
     pub fn unresolved_lid_chats(&self) -> Result<i64> {
@@ -2814,6 +2843,19 @@ impl Batch<'_> {
              WHERE jid NOT IN (SELECT jid FROM business_names WHERE verified = 1)",
             [],
         )?;
+        Ok(())
+    }
+
+    /// One chat's privacy overrides (`chat_privacy::*` bits); 0 drops them.
+    pub fn set_chat_privacy(&self, chat: &str, flags: i64) -> Result<()> {
+        if flags == 0 {
+            self.tx.execute("DELETE FROM chat_privacy WHERE chat = ?1", [chat])?;
+        } else {
+            self.tx.execute(
+                "INSERT INTO chat_privacy (chat, flags) VALUES (?1, ?2) ON CONFLICT(chat) DO UPDATE SET flags = ?2",
+                params![chat, flags],
+            )?;
+        }
         Ok(())
     }
 
@@ -3891,13 +3933,22 @@ impl Batch<'_> {
     /// Returns whether the stored message changed.
     pub fn revoke_message(&self, chat: &str, id: &str, author: &str, any_author: bool) -> Result<bool> {
         // zapfastX: what others delete for everyone may stay, marked deleted
-        // (revoked = 2) with its content; ours always goes.
+        // (revoked = 2) with its content; ours always goes. Modes: 1 marked,
+        // 2 covered until pointed at, 3 folded to one line (zapfastX 0023).
         let keep: bool = self
             .tx
-            .prepare_cached("SELECT value IN ('1', '2') FROM meta WHERE key = 'keep_revoked'")?
+            .prepare_cached("SELECT value IN ('1', '2', '3') FROM meta WHERE key = 'keep_revoked'")?
             .query_row([], |r| r.get(0))
             .optional()?
-            .unwrap_or(false);
+            .unwrap_or(false)
+            // Statuses have their own switch (zapfast-plus "anti-delete status").
+            || (chat == STATUS_CHAT
+                && self
+                    .tx
+                    .prepare_cached("SELECT value = '1' FROM meta WHERE key = 'keep_revoked_status'")?
+                    .query_row([], |r| r.get(0))
+                    .optional()?
+                    .unwrap_or(false));
         if keep {
             let kept = self
                 .tx
@@ -3976,6 +4027,12 @@ impl Batch<'_> {
                 .prepare_cached("UPDATE OR IGNORE local_pins SET chat = ?2 WHERE chat = ?1")?
                 .execute(params![from, to])?;
             self.tx.prepare_cached("DELETE FROM local_pins WHERE chat = ?1")?.execute([&from])?;
+            // Per-chat privacy follows the chat; overrides set on both join.
+            self.tx
+                .prepare_cached("INSERT INTO chat_privacy (chat, flags) SELECT ?2, flags FROM chat_privacy WHERE chat = ?1
+                                 ON CONFLICT(chat) DO UPDATE SET flags = chat_privacy.flags | excluded.flags")?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached("DELETE FROM chat_privacy WHERE chat = ?1")?.execute([&from])?;
             self.tx
                 .prepare_cached("UPDATE OR IGNORE messages SET chat = ?2 WHERE chat = ?1")?
                 .execute(params![from, to])?;
@@ -4922,6 +4979,11 @@ impl Reader {
         Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
 
+    /// One chat's privacy overrides (`chat_privacy::*` bits, 0 = none).
+    pub fn chat_privacy(&self, chat: &str) -> Result<i64> {
+        chat_privacy_of(&self.conn, chat)
+    }
+
     /// The phone's lists in its order: (id, name, color, chats labeled,
     /// list type).
     pub fn labels(&self) -> Result<Vec<(String, String, i64, i64, i64)>> {
@@ -5237,7 +5299,9 @@ impl Reader {
     pub fn active_statuses(&self, now: i64) -> Result<Vec<MessageRow>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM}
-             WHERE m.chat = ?1 AND m.expires_at > ?2 AND m.revoked = 0
+             WHERE m.chat = ?1 AND m.expires_at > ?2
+             AND (m.revoked = 0 OR (m.revoked = 2
+                  AND (SELECT value FROM meta WHERE key = 'keep_revoked_status') = '1'))
              AND m.kind BETWEEN 0 AND 4 ORDER BY m.ts, m.seq"
         ))?;
         let mut rows = stmt.query_map(params![STATUS_CHAT, now], message_row)?
@@ -5645,6 +5709,24 @@ mod tests {
     }
 
     #[test]
+    fn folded_deletions_are_kept_and_hidden_in_the_chat_list() {
+        let (_dir, path, mut store) = open_tmp(15);
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            b.set_meta("keep_revoked", "3")?;
+            b.upsert_message(&msg("c", "m", 10, "secret words"))?;
+            assert!(b.revoke_message("c", "m", "s@s.whatsapp.net", false)?);
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(15)).unwrap();
+        let rows = reader.messages_by_id("c", &["m".into()]).unwrap();
+        assert!(rows[0].deleted, "mode 3 keeps the message");
+        assert_eq!(rows[0].text.as_deref(), Some("secret words"));
+        let row = reader.chat_row("c").unwrap().unwrap();
+        assert_eq!(row.last_text, None, "the chat list hides a folded deletion");
+    }
+
+    #[test]
     fn kept_revokes_resolve_the_admin_name_even_when_the_revoke_arrives_first() {
         let (_dir, path, mut store) = open_tmp(14);
         store.batch(|b| {
@@ -5818,6 +5900,54 @@ mod tests {
         assert_eq!(active.first().unwrap().expires_at, Some(86_402));
         assert_eq!(active.last().unwrap().id, "status-1001");
         assert!(reader.active_statuses(87_401).unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleted_statuses_stay_when_their_switch_is_on() {
+        let (_dir, path, mut store) = open_tmp(16);
+        store.batch(|b| {
+            b.ensure_chat(STATUS_CHAT, chat_kind::STATUS)?;
+            for id in ["kept", "plain"] {
+                b.upsert_message(&msg(STATUS_CHAT, id, 10, "status"))?;
+                b.set_expiry(STATUS_CHAT, id, 10 + 86_400)?;
+            }
+            b.set_meta("keep_revoked", "0")?;
+            b.set_meta("keep_revoked_status", "1")?;
+            assert!(b.revoke_message(STATUS_CHAT, "kept", "s@s.whatsapp.net", false)?);
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(16)).unwrap();
+        let active = reader.active_statuses(100).unwrap();
+        assert_eq!(active.len(), 2);
+        let kept = active.iter().find(|row| row.id == "kept").unwrap();
+        assert!(kept.deleted);
+        assert_eq!(kept.text.as_deref(), Some("status"));
+        assert!(reader.active_statuses(10 + 86_400).unwrap().is_empty(), "a kept status still expires");
+
+        // Switched off: kept rows hide again, and new deletions are removed.
+        store.batch(|b| {
+            b.set_meta("keep_revoked_status", "0")?;
+            assert!(b.revoke_message(STATUS_CHAT, "plain", "s@s.whatsapp.net", false)?);
+            Ok(())
+        }).unwrap();
+        let active = reader.active_statuses(100).unwrap();
+        assert!(active.is_empty());
+    }
+
+    #[test]
+    fn deleted_messages_in_chats_ignore_the_status_switch() {
+        let (_dir, path, mut store) = open_tmp(17);
+        store.batch(|b| {
+            b.ensure_chat("c", chat_kind::USER)?;
+            b.set_meta("keep_revoked_status", "1")?;
+            b.upsert_message(&msg("c", "m", 10, "gone"))?;
+            b.revoke_message("c", "m", "s@s.whatsapp.net", false)?;
+            Ok(())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(17)).unwrap();
+        let rows = reader.messages_by_id("c", &["m".into()]).unwrap();
+        assert!(!rows[0].deleted);
+        assert_eq!(rows[0].text, None);
     }
 
     #[test]
@@ -8361,6 +8491,47 @@ mod tests {
             groups_joined: 1, groups_total: 2, announcements: "ann@g.us".into(),
         });
         assert!(store.community_summary("nope@g.us").unwrap().is_none());
+    }
+
+    /// v43 → v44: the per-chat privacy table appears; nothing else moves.
+    #[test]
+    fn migrates_v43_to_v44_adding_chat_privacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v43.db");
+        {
+            let mut store = Store::open(&path, &key(62)).unwrap();
+            store.batch(|b| {
+                b.ensure_chat("c@s.whatsapp.net", chat_kind::USER)?;
+                b.upsert_message(&msg("c@s.whatsapp.net", "m", 5, "kept"))
+            }).unwrap();
+        }
+        {
+            let conn = open_keyed(&path, &key(62), OpenFlags::default()).unwrap();
+            conn.execute_batch("DROP TABLE chat_privacy; PRAGMA user_version = 43;").unwrap();
+        }
+        let mut store = Store::open(&path, &key(62)).unwrap();
+        let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(store.chat_privacy("c@s.whatsapp.net").unwrap(), 0);
+        store.batch(|b| b.set_chat_privacy("c@s.whatsapp.net", chat_privacy::NO_TYPING)).unwrap();
+        assert_eq!(store.chat_privacy("c@s.whatsapp.net").unwrap(), chat_privacy::NO_TYPING);
+        let reader = Reader::open(&path, &key(62)).unwrap();
+        assert_eq!(reader.messages_by_id("c@s.whatsapp.net", &["m".into()]).unwrap()[0].text.as_deref(), Some("kept"));
+    }
+
+    #[test]
+    fn chat_privacy_clears_and_follows_a_lid_merge() {
+        let (_dir, _path, mut store) = open_tmp(63);
+        store.batch(|b| {
+            b.ensure_chat("77@lid", chat_kind::USER)?;
+            b.set_chat_privacy("77@lid", chat_privacy::NO_RECEIPTS)?;
+            b.set_chat_privacy("88@s.whatsapp.net", chat_privacy::NO_TYPING)?;
+            b.merge_lid("77", "88").map(|_| ())
+        }).unwrap();
+        assert_eq!(store.chat_privacy("77@lid").unwrap(), 0);
+        assert_eq!(store.chat_privacy("88@s.whatsapp.net").unwrap(), chat_privacy::ALL);
+        store.batch(|b| b.set_chat_privacy("88@s.whatsapp.net", 0)).unwrap();
+        assert_eq!(store.chat_privacy("88@s.whatsapp.net").unwrap(), 0);
     }
 
     /// v42 → v43: link facts are backfilled from the stored lists.

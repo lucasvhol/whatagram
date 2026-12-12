@@ -499,6 +499,12 @@ struct Presence {
 	int64_t lastSeen = 0; // unix time, 0 = hidden or unknown
 };
 
+// Bits of a chat's privacy overrides (store::chat_privacy in the core).
+namespace ChatPrivacy {
+inline constexpr auto NoReceipts = 1;
+inline constexpr auto NoTyping = 2;
+} // namespace ChatPrivacy
+
 class Core final : public QObject {
 public:
 	Core();
@@ -556,6 +562,9 @@ public:
 	void requestFullHistory();
 	void refreshFullHistoryStatus();
 	void setLocalPinned(const QString &chat, bool pinned);
+	// Per-chat privacy overrides (ChatPrivacy bits).
+	void setChatPrivacy(const QString &chat, int flags);
+	[[nodiscard]] int chatPrivacy(const QString &chat) const;
 	[[nodiscard]] rpl::producer<FullPicture> fullPictures() const;
 	void answerJoinRequests(const QString &chat, const QStringList &members, bool approve);
 	[[nodiscard]] rpl::producer<JoinRequests> joinRequests() const;
@@ -612,6 +621,7 @@ public:
 	// Messages others delete for everyone (zapfastX): 0 removed, 1 kept,
 	// 2 kept but covered.
 	void setKeepDeleted(int mode);
+	void setKeepDeletedStatus(bool on);
 	// Read groups here without sending them read receipts (zapfastX).
 	void setPrivateGroupReads(bool on);
 	void setSyncGroupReads(bool on);

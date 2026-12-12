@@ -5,6 +5,7 @@
 #include "ui/box_chrome.h"
 #include "window/join_requests_box.h"
 #include "window/photo_view.h"
+#include "window/chat_privacy_box.h"
 
 #include "ui/fade.h"
 #include "ui/helpers.h"
@@ -116,8 +117,10 @@ public:
 	, _group(chat.endsWith(u"@g.us"_q)) {
 		setMouseTracking(true);
 		refreshChat();
+		_privacy = _core->chatPrivacy(_chat);
 		_core->chatsChanged() | rpl::on_next([=] {
 			refreshChat();
+			_privacy = _core->chatPrivacy(_chat);
 			relayout();
 		}, lifetime());
 		_core->chatInfo() | rpl::on_next([=](Bridge::ChatInfo info) {
@@ -333,6 +336,7 @@ private:
 		Pin,
 		Archive,
 		Ephemeral,
+		Privacy,
 		EditGroup,
 		AddMembers,
 		InviteLink,
@@ -633,6 +637,7 @@ private:
 		actions.push_back(Action::Archive);
 		if (!channelChat) {
 			actions.push_back(Action::Ephemeral);
+			actions.push_back(Action::Privacy);
 		}
 		if (_group && _myRole >= 0) {
 			if (canEditInfo()) {
@@ -784,6 +789,7 @@ private:
 			case Action::Pin: return _info.pinned ? st::menuIconUnpin : st::menuIconPin;
 			case Action::Archive: return _archived ? st::menuIconUnarchive : st::menuIconArchive;
 			case Action::Ephemeral: return st::infoIconEphemeral;
+			case Action::Privacy: return st::menuIconGhost;
 			case Action::EditGroup: return st::menuIconEdit;
 			case Action::AddMembers: return st::menuIconAddMembers;
 			case Action::InviteLink: return st::menuIconLink;
@@ -813,6 +819,7 @@ private:
 			case Action::Pin: return _info.pinned ? u"Unpin chat"_q : u"Pin chat"_q;
 			case Action::Archive: return _archived ? u"Unarchive chat"_q : u"Archive chat"_q;
 			case Action::Ephemeral: return u"Disappearing messages"_q;
+			case Action::Privacy: return u"Privacy in this chat"_q;
 			case Action::EditGroup: return u"Edit group"_q;
 			case Action::AddMembers: return u"Add members"_q;
 			case Action::InviteLink: return u"Invite link"_q;
@@ -838,9 +845,11 @@ private:
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
-		if (row.kind == Action::Ephemeral || row.kind == Action::Mute) {
+		if (row.kind == Action::Ephemeral || row.kind == Action::Mute || row.kind == Action::Privacy) {
 			// The current setting on the right, as tdesktop's value rows.
-			const auto value = (row.kind == Action::Ephemeral)
+			const auto value = (row.kind == Action::Privacy)
+				? (_privacy ? u"Custom"_q : u"Default"_q)
+				: (row.kind == Action::Ephemeral)
 				? Ui::Whatagram::TtlText(_info.ephemeral)
 				: !_info.muted
 				? u"On"_q
@@ -1028,6 +1037,9 @@ private:
 		case Action::Mute:
 			ShowChatNotifications(window(), _core, _chat);
 			break;
+		case Action::Privacy:
+			ShowChatPrivacy(window(), _core, _chat);
+			break;
 		case Action::EditGroup: {
 			const auto box = Ui::CreateChild<EditGroupBox>(
 				window(),
@@ -1127,6 +1139,7 @@ private:
 	std::vector<std::pair<QString, QString>> _business; // label, value
 	int _myRole = -1;
 	bool _blocked = false;
+	int _privacy = 0; // Bridge::ChatPrivacy bits
 	std::optional<Bridge::Presence> _presence;
 	std::array<int, 8> _shared = {};
 	QTimer _sharedRefresh;
