@@ -1018,7 +1018,12 @@ void List::paintRow(
 	if (draft) {
 		sender = u"Draft: "_q;
 		preview = Ui::Whatagram::WhatsAppPlain(chat.draft).simplified();
-	} else if (chat.lastFromMe && chat.kind == 1) {
+	} else if (chat.lastFromMe
+		&& chat.lastKind >= 0
+		&& Bridge::Kind(chat.lastKind) != Bridge::Kind::Call
+		&& Bridge::Kind(chat.lastKind) != Bridge::Kind::Notice) {
+		// In every chat, not only groups: without it a 1:1 preview reads
+		// the same whoever wrote last (the send-state ticks are too subtle).
 		sender = u"You: "_q;
 	} else if (!chat.lastFromMe && chat.kind == 1 && !chat.lastSender.isEmpty()) {
 		sender = chat.lastSender.section(' ', 0, 0) + u": "_q;
