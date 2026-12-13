@@ -32,6 +32,14 @@ void SettingsBox::buildAdvancedPage(not_null<SettingsPage*> raw) {
 		raw->addDivider();
 	}
 	raw->addHeader(u"Updates"_q);
+	raw->addToggle(nullptr, u"Check for updates automatically"_q, [] {
+		return AutoCheckUpdates();
+	}, [=](bool on) {
+		SetBool(u"advanced/auto_update"_q, on);
+		if (_callbacks.setAutoUpdate) {
+			_callbacks.setAutoUpdate(on);
+		}
+	});
 	raw->addButton(&st::menuIconSync, u"Check for updates"_q, [=] { checkForUpdates(); });
 	raw->setLastEntryId(u"advanced.updates"_q);
 }

@@ -791,6 +791,8 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	item.time = FormatItemTime(message.ts, message.starred, message.deleted, message.edited);
 	item.name = message.senderName.isEmpty()
 		? Ui::Whatagram::FallbackTitle(message.sender)
+		: (!message.senderSaved && message.sender.endsWith(u"@s.whatsapp.net"_q))
+		? (message.senderName + u" \u00B7 "_q + Ui::Whatagram::FallbackTitle(message.sender))
 		: message.senderName;
 	item.nameColor = Ui::Whatagram::ColorIndex(message.sender);
 	if (const auto &quote = message.reply) {

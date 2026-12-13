@@ -90,6 +90,7 @@ Message Convert(const tz::MessageDto &m) {
 		.id = Q(m.id),
 		.sender = Q(m.sender),
 		.senderName = Q(m.sender_name),
+		.senderSaved = m.sender_saved,
 		.fromMe = m.from_me,
 		.ts = m.ts,
 		.expiresAt = m.expires_at,
@@ -1153,6 +1154,34 @@ std::optional<QString> NewerReleaseTag(const QString &current, const QByteArray 
 	try {
 		return Q(tz::newer_release_tag(R(current.toUtf8()), rust::Slice<const uint8_t>(
 			reinterpret_cast<const uint8_t*>(json.constData()), size_t(json.size()))));
+	} catch (const rust::Error &) {
+		return std::nullopt;
+	}
+}
+
+std::optional<ReleaseUpdate> ParseReleaseUpdate(const QString &current, const QByteArray &json) {
+	try {
+		const auto dto = tz::release_update_info(R(current.toUtf8()), rust::Slice<const uint8_t>(
+			reinterpret_cast<const uint8_t*>(json.constData()), size_t(json.size())));
+		return ReleaseUpdate{
+			.tag = Q(dto.tag),
+			.setupName = Q(dto.setup_name),
+			.setupUrl = Q(dto.setup_url),
+			.checksumsUrl = Q(dto.checksums_url),
+			.notes = Q(dto.notes),
+		};
+	} catch (const rust::Error &) {
+		return std::nullopt;
+	}
+}
+
+std::optional<QString> ExpectedAssetSha256(const QByteArray &checksumsJson, const QString &assetName) {
+	try {
+		return Q(tz::expected_asset_sha256(
+			rust::Slice<const uint8_t>(
+				reinterpret_cast<const uint8_t*>(checksumsJson.constData()),
+				size_t(checksumsJson.size())),
+			R(assetName.toUtf8())));
 	} catch (const rust::Error &) {
 		return std::nullopt;
 	}

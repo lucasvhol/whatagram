@@ -34,6 +34,7 @@
 #include "window/notifications.h"
 #include "settings/settings_registry.h"
 #include "window/settings_box.h"
+#include "window/update_checker.h"
 #include "window/info_box.h"
 #include "window/shared_media_box.h"
 #include "window/background.h"
@@ -503,6 +504,8 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			flushNotifications();
 		}
 	}, lifetime());
+	_updater = new UpdateChecker(this);
+	_updater->startAutoCheck();
 	// ZF7: `bytes` runs on the avatar pool: the stored picture only (the
 	// core reads it on its own connection); the in-memory full picture is
 	// read here, on the GUI thread.
@@ -1037,6 +1040,16 @@ void MainWindow::showSettings() {
 						FeedbackCategory::Connection,
 						FeedbackSeverity::RoutineInfo);
 				});
+		},
+		.checkForUpdates = [=](QWidget *toastHost) {
+			if (_updater) {
+				_updater->checkNow(toastHost);
+			}
+		},
+		.setAutoUpdate = [=](bool on) {
+			if (_updater) {
+				_updater->setAutoCheckEnabled(on);
+			}
 		},
 	});
 }

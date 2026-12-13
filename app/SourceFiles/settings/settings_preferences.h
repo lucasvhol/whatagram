@@ -63,6 +63,7 @@ enum class ArchivePlace {
 [[nodiscard]] bool TaskbarCounter();
 // Advanced.
 [[nodiscard]] bool StartMinimized();
+[[nodiscard]] bool AutoCheckUpdates();
 [[nodiscard]] bool CloseToTray();
 [[nodiscard]] bool AnimationsEnabled();
 [[nodiscard]] bool EffectiveAnimationsEnabled();

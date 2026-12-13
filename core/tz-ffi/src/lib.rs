@@ -45,6 +45,15 @@ mod ffi {
         emitted_ns: u64,
     }
 
+    #[derive(Debug, Clone, Default)]
+    struct ReleaseUpdateDto {
+        tag: String,
+        setup_name: String,
+        setup_url: String,
+        checksums_url: String,
+        notes: String,
+    }
+
     #[derive(Debug, Clone)]
     struct ChatDto {
         id: String,
@@ -82,6 +91,7 @@ mod ffi {
         id: String,
         sender: String,
         sender_name: String,
+        sender_saved: bool,
         chat: String,
         status_background: u32,
         status_text_color: u32,
@@ -335,6 +345,8 @@ mod ffi {
         fn messages_before(self: &Core, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
         fn messages_after(self: &Core, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
         fn newer_release_tag(current: &str, json: &[u8]) -> Result<String>;
+        fn release_update_info(current: &str, json: &[u8]) -> Result<ReleaseUpdateDto>;
+        fn expected_asset_sha256(checksums_json: &[u8], asset_name: &str) -> Result<String>;
         /// Would opening a file of this name run code (exe, lnk, js, …)?
         fn is_executable_name(name: &str) -> bool;
         /// Marks a file written from received media as from the Internet.
@@ -765,6 +777,10 @@ fn epoch() -> Instant {
 }
 
 fn newer_release_tag(current: &str, json: &[u8]) -> anyhow::Result<String> {
+    Ok(release_update_info(current, json)?.tag)
+}
+
+fn release_update_info(current: &str, json: &[u8]) -> anyhow::Result<ffi::ReleaseUpdateDto> {
     fn version(raw: &str) -> anyhow::Result<[u32; 3]> {
         let parts: Vec<_> = raw.split('.').collect();
         let [major, minor, patch] = parts.as_slice() else {
@@ -781,12 +797,49 @@ fn newer_release_tag(current: &str, json: &[u8]) -> anyhow::Result<String> {
     anyhow::ensure!(data["draft"].as_bool() == Some(false) && data["prerelease"].as_bool() == Some(false), "expected a stable release");
     let tag = data["tag_name"].as_str().ok_or_else(|| anyhow::anyhow!("missing release tag"))?;
     let latest = version(tag.strip_prefix('v').unwrap_or(tag))?;
-    Ok(if latest > version(current)? { tag.to_owned() } else { String::new() })
+    if latest <= version(current)? {
+        return Ok(ffi::ReleaseUpdateDto::default());
+    }
+    let mut dto = ffi::ReleaseUpdateDto {
+        tag: tag.to_owned(),
+        notes: data["body"].as_str().unwrap_or_default().to_owned(),
+        ..Default::default()
+    };
+    const PREFIX: &str = "https://github.com/lucasvhol/whatagram/releases/download/";
+    if let Some(assets) = data["assets"].as_array() {
+        for asset in assets {
+            let Some(name) = asset["name"].as_str() else { continue };
+            let Some(url) = asset["browser_download_url"].as_str() else { continue };
+            if !url.starts_with(PREFIX) {
+                continue;
+            }
+            if name.starts_with("Whatagram-") && name.ends_with("-x64-Setup.exe") {
+                dto.setup_name = name.to_owned();
+                dto.setup_url = url.to_owned();
+            } else if name.starts_with("Whatagram-") && name.ends_with("-checksums.json") {
+                dto.checksums_url = url.to_owned();
+            }
+        }
+    }
+    Ok(dto)
+}
+
+fn expected_asset_sha256(checksums_json: &[u8], asset_name: &str) -> anyhow::Result<String> {
+    let data: serde_json::Value = serde_json::from_slice(checksums_json)?;
+    let artifacts = data["artifacts"].as_array().ok_or_else(|| anyhow::anyhow!("missing checksums artifacts"))?;
+    for item in artifacts {
+        if item["path"].as_str() == Some(asset_name) {
+            let sha = item["sha256"].as_str().ok_or_else(|| anyhow::anyhow!("missing sha256"))?;
+            anyhow::ensure!(sha.len() == 64 && sha.bytes().all(|c| c.is_ascii_hexdigit()), "invalid sha256");
+            return Ok(sha.to_ascii_lowercase());
+        }
+    }
+    anyhow::bail!("checksum not found for {asset_name}")
 }
 
 #[cfg(test)]
 mod update_tests {
-    use super::newer_release_tag;
+    use super::{expected_asset_sha256, newer_release_tag, release_update_info};
 
     #[test]
     fn stable_release_metadata_is_compared_numerically() {
@@ -797,6 +850,33 @@ mod update_tests {
         assert!(newer_release_tag("1.2.0", json("../evil").as_bytes()).is_err());
         assert!(newer_release_tag("1.2.0", br#"{"draft":false,"prerelease":true,"tag_name":"v2.0.0"}"#).is_err());
         assert!(newer_release_tag("1.2.0", br#"{"message":"rate limit exceeded"}"#).is_err());
+    }
+
+    #[test]
+    fn release_update_extracts_verified_assets_and_checksums() {
+        let payload = br#"{
+            "draft": false,
+            "prerelease": false,
+            "tag_name": "v1.12.0",
+            "body": "Notes",
+            "assets": [
+                {"name": "Whatagram-1.12.0-x64-Setup.exe", "browser_download_url": "https://github.com/lucasvhol/whatagram/releases/download/v1.12.0/Whatagram-1.12.0-x64-Setup.exe"},
+                {"name": "Whatagram-1.12.0-checksums.json", "browser_download_url": "https://github.com/lucasvhol/whatagram/releases/download/v1.12.0/Whatagram-1.12.0-checksums.json"},
+                {"name": "evil.exe", "browser_download_url": "https://evil.example/evil.exe"}
+            ]
+        }"#;
+        let info = release_update_info("1.11.2", payload).unwrap();
+        assert_eq!(info.tag, "v1.12.0");
+        assert_eq!(info.setup_name, "Whatagram-1.12.0-x64-Setup.exe");
+        assert!(info.setup_url.ends_with("Whatagram-1.12.0-x64-Setup.exe"));
+        assert!(info.checksums_url.ends_with("Whatagram-1.12.0-checksums.json"));
+
+        let checksums = br#"{"schema":1,"artifacts":[{"path":"Whatagram-1.12.0-x64-Setup.exe","sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}"#;
+        assert_eq!(
+            expected_asset_sha256(checksums, "Whatagram-1.12.0-x64-Setup.exe").unwrap(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        assert!(expected_asset_sha256(checksums, "missing.exe").is_err());
     }
 }
 
@@ -1237,6 +1317,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         id: m.id,
         sender: m.sender,
         sender_name: m.sender_name.unwrap_or_default(),
+        sender_saved: m.sender_saved,
         chat: m.chat,
         status_background: m.status_text_style.0,
         status_text_color: m.status_text_style.1,

@@ -980,6 +980,7 @@ pub struct MessageRow {
     pub id: String,
     pub sender: String,
     pub sender_name: Option<String>,
+    pub sender_saved: bool,
     pub from_me: bool,
     pub ts: i64,
     pub expires_at: Option<i64>,
@@ -4255,7 +4256,8 @@ const MESSAGE_COLUMNS: &str = concat!("m.seq, m.chat, m.id, m.sender, ", display
      coalesce(q.kind, m.reply_kind), CASE WHEN q.expires_at <= unixepoch() OR q.kind = 12 THEN NULL \
                                         WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
      CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2, \
-     CASE WHEN m.revoked = 2 THEN coalesce(", display_name!("rv", "m.revoked_by"), ", m.revoked_by) END, m.expires_at,      EXISTS(SELECT 1 FROM media_unavailable mu WHERE mu.chat = m.chat AND mu.id = m.id)");
+     CASE WHEN m.revoked = 2 THEN coalesce(", display_name!("rv", "m.revoked_by"), ", m.revoked_by) END, m.expires_at,      EXISTS(SELECT 1 FROM media_unavailable mu WHERE mu.chat = m.chat AND mu.id = m.id), \
+     coalesce(nullif(c.full_name, ''), nullif(c.first_name, '')) IS NOT NULL");
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -4280,6 +4282,7 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         id: r.get(2)?,
         sender: r.get(3)?,
         sender_name: r.get(4)?,
+        sender_saved: r.get(26)?,
         from_me: r.get(5)?,
         ts: r.get(6)?,
         expires_at: r.get(24)?,

@@ -677,6 +677,7 @@ mod tests {
             id: id.into(),
             sender: String::new(),
             sender_name: None,
+            sender_saved: false,
             from_me,
             ts: 0,
             expires_at: None,

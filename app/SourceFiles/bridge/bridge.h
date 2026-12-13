@@ -24,7 +24,17 @@
 
 namespace Bridge {
 
+struct ReleaseUpdate {
+	QString tag;
+	QString setupName;
+	QString setupUrl;
+	QString checksumsUrl;
+	QString notes;
+};
+
 [[nodiscard]] std::optional<QString> NewerReleaseTag(const QString &current, const QByteArray &json);
+[[nodiscard]] std::optional<ReleaseUpdate> ParseReleaseUpdate(const QString &current, const QByteArray &json);
+[[nodiscard]] std::optional<QString> ExpectedAssetSha256(const QByteArray &checksumsJson, const QString &assetName);
 // Would opening a file of this name run code (exe, lnk, js, ...)?
 [[nodiscard]] bool IsExecutableName(const QString &name);
 // Deletes a data folder and its accounts' keys (uninstall); error text.
@@ -190,6 +200,7 @@ struct Quote {
 	QString id;
 	QString sender;
 	QString senderName;
+	bool senderSaved = false;
 	bool fromMe = false;
 	Kind kind = Kind::Text;
 	QString text;
@@ -238,6 +249,7 @@ struct SharedItem {
 	bool fromMe = false;
 	QString sender;
 	QString senderName;
+	bool senderSaved = false;
 	QString text;
 	QString linkTitle;
 	QString linkUrl;
@@ -269,6 +281,7 @@ struct SearchHit {
 	bool fromMe = false;
 	QString sender;
 	QString senderName;
+	bool senderSaved = false;
 	QString text;
 };
 
@@ -289,6 +302,7 @@ struct Message {
 	QString id;
 	QString sender;
 	QString senderName;
+	bool senderSaved = false;
 	bool fromMe = false;
 	int64_t ts = 0;
 	int64_t expiresAt = 0;

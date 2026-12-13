@@ -222,6 +222,7 @@ bool TitleCounter() { return Flag(u"badge/title"_q, true); }
 bool TaskbarCounter() { return Flag(u"badge/taskbar"_q, false); }
 void SetTaskbarCounter(bool enabled) { SetBool(u"badge/taskbar"_q, enabled); }
 bool StartMinimized() { return Flag(u"advanced/start_minimized"_q, false); }
+bool AutoCheckUpdates() { return Flag(u"advanced/auto_update"_q, true); }
 bool CloseToTray() { return Flag(u"advanced/close_to_tray"_q, true); }
 bool AnimationsEnabled() {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)

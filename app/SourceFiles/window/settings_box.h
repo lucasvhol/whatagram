@@ -43,6 +43,8 @@ struct SettingsCallbacks {
 	std::function<void()> showProfile;
 	std::function<void()> showShortcuts;
 	std::function<void()> showLogout;
+	std::function<void(QWidget *toastHost)> checkForUpdates;
+	std::function<void(bool on)> setAutoUpdate;
 };
 
 // tdesktop's on/off switch, drawn in `track` (`on` 0..1, animated).
@@ -122,7 +124,6 @@ private:
 	// Appearance > Seasonal effects (Phase 10G).
 	void addSeasonalSection(not_null<SettingsPage*> page);
 	void checkForUpdates();
-	bool _checkingForUpdates = false;
 	void showMoreMenu();
 	[[nodiscard]] Page parentPage() const;
 	[[nodiscard]] QString pageTitle() const;

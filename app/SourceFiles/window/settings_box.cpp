@@ -696,42 +696,9 @@ void SettingsBox::showMoreMenu() {
 }
 
 void SettingsBox::checkForUpdates() {
-	if (_checkingForUpdates) {
-		return;
+	if (_callbacks.checkForUpdates) {
+		_callbacks.checkForUpdates(this);
 	}
-	_checkingForUpdates = true;
-	ShowFeedbackToast(this, u"Checking for updates…"_q, FeedbackCategory::Update, FeedbackSeverity::RoutineInfo);
-	const auto manager = new QNetworkAccessManager(this);
-	auto request = QNetworkRequest(QUrl(u"https://api.github.com/repos/lucasvhol/whatagram/releases/latest"_q));
-	request.setRawHeader("Accept", "application/vnd.github+json");
-	request.setRawHeader("User-Agent", "Whatagram");
-	request.setTransferTimeout(15000);
-	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-	const auto reply = manager->get(request);
-	reply->setReadBufferSize(1024 * 1024 + 1);
-	connect(reply, &QNetworkReply::readyRead, reply, [=] {
-		if (reply->bytesAvailable() > 1024 * 1024) {
-			reply->abort();
-		}
-	});
-	connect(reply, &QNetworkReply::finished, this, [=] {
-		_checkingForUpdates = false;
-		manager->deleteLater();
-		const auto tag = (reply->error() == QNetworkReply::NoError
-				&& reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200)
-			? Bridge::NewerReleaseTag(QCoreApplication::applicationVersion(), reply->readAll())
-			: std::nullopt;
-		if (!tag) {
-			ShowFeedbackToast(this, u"Could not check for updates. Try again later."_q, FeedbackCategory::Update, FeedbackSeverity::Warning);
-		} else if (!tag->isEmpty()) {
-			Ui::CreateChild<ConfirmBox>(window(), u"Update available"_q,
-				u"Whatagram %1 is available."_q.arg(*tag), u"Open release page"_q, [tag = *tag] {
-					QDesktopServices::openUrl(QUrl(u"https://github.com/lucasvhol/whatagram/releases/tag/"_q + tag));
-				}, false);
-		} else {
-			ShowFeedbackToast(this, u"Whatagram is up to date."_q, FeedbackCategory::Update, FeedbackSeverity::RoutineInfo);
-		}
-	});
 }
 
 SettingsBox::Page SettingsBox::parentPage() const {

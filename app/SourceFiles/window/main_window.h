@@ -44,6 +44,7 @@ class Widget;
 } // namespace Intro
 
 namespace Window {
+class UpdateChecker;
 
 class ArchiveButton;
 class ArchiveSlide;
@@ -262,6 +263,7 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _chatMenu;
 	base::unique_qptr<Ui::PopupMenu> _mainMenu;
 	std::unique_ptr<Tray> _tray;
+	UpdateChecker *_updater = nullptr;
 	std::unique_ptr<Notifications> _notifications;
 	std::map<QString, QString> _incompletePopups; // chat -> message id
 	bool _nativeNotifications = false;
