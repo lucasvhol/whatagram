@@ -1154,6 +1154,8 @@ enum Input {
         members: Vec<(Jid, i64)>,
         settings: i64,
     },
+    /// LID↔PN pairs learned from group metadata.
+    LidPairs(Vec<(Jid, Jid)>),
     /// A group request finished.
     GroupDone { chat: String, outcome: GroupOutcome },
     /// A picture changed: fetch it again.
@@ -1337,6 +1339,13 @@ fn meta_members(meta: &whatsapp_rust::features::GroupMetadata) -> Vec<(Jid, i64)
             };
             (p.phone_number.clone().unwrap_or_else(|| p.jid.clone()), role)
         })
+        .collect()
+}
+
+fn meta_lid_pairs(meta: &whatsapp_rust::features::GroupMetadata) -> Vec<(Jid, Jid)> {
+    meta.participants
+        .iter()
+        .filter_map(|p| Some((p.jid.clone(), p.phone_number.clone()?)))
         .collect()
 }
 
@@ -4797,6 +4806,13 @@ impl Worker {
                         log::warn!("group result: {e:#}");
                     }
                 }
+                Input::LidPairs(pairs) => {
+                    for (a, b) in pairs {
+                        if let Err(e) = self.learn_pair(&a, &b) {
+                            log::warn!("group metadata lid pair failed: {e:#}");
+                        }
+                    }
+                }
                 Input::ChatInfoFetched { chat, subject, about, members, settings } => {
                     if let Some(subject) = subject.filter(|s| !s.is_empty()) {
                         // Group names otherwise only come from history sync.
@@ -6897,12 +6913,14 @@ impl Worker {
             let mut completed = Vec::new();
             let mut groups = Vec::new();
             let mut links = Vec::new();
+            let mut lid_pairs = Vec::new();
             if let Ok(results) = api.fetch_metadata_batch(&remaining).await {
                 for result in results {
                     match result {
                         Lookup::Found(meta) => {
                             completed.push(meta.id.clone());
                             links.push(group_link_of(&meta));
+                            lid_pairs.extend(meta_lid_pairs(&meta));
                             groups.push((meta.id.to_non_ad_string(), meta.subject.clone(), meta.description.clone().unwrap_or_default(),
                                 meta_members(&meta), group_settings(&meta)));
                         }
@@ -6910,6 +6928,9 @@ impl Worker {
                         _ => {}
                     }
                 }
+            }
+            if !lid_pairs.is_empty() {
+                let _ = tx.send(Input::LidPairs(lid_pairs));
             }
             let _ = tx.send(Input::GroupsSynced { epoch, completed, groups });
             if !links.is_empty() {
@@ -8898,7 +8919,12 @@ impl Worker {
             self.learn_pair(&lid, &pn)?;
         }
         let names: Vec<(String, String)> = rest.pushnames.iter()
-            .filter_map(|p| Some((self.canonical_str(p.id.as_ref()?), p.pushname.clone()?))).collect();
+            .filter_map(|p| {
+                let id = p.id.as_ref()?;
+                let name = p.pushname.as_deref()?.trim();
+                (!name.is_empty()).then(|| (self.canonical_str(id), name.to_owned()))
+            })
+            .collect();
         if !names.is_empty() {
             self.store.batch(|b| {
                 for (jid, name) in &names { b.set_push_name(jid, name)?; }
@@ -8952,6 +8978,9 @@ impl Worker {
             self.emit(Event::SyncProgress(progress.min(99)));
         }
         self.emit(Event::ChatsChanged);
+        if !names.is_empty() && touched.is_empty() {
+            self.emit(Event::IdentityChanged { jid: String::new(), alias: None });
+        }
         for chat in &touched {
             self.emit(Event::MessagesChanged { chat: chat.clone(), ids: Vec::new() });
         }
@@ -10441,19 +10470,11 @@ impl Worker {
                         match client.groups().fetch_metadata(&jid).await {
                             Ok(meta) => {
                                 link = Some(group_link_of(&meta));
-                                use whatsapp_rust::features::ParticipantType as P;
-                                let members = meta
-                                    .participants
-                                    .iter()
-                                    .map(|p| {
-                                        let role = match p.participant_type {
-                                            P::SuperAdmin => 2,
-                                            P::Admin => 1,
-                                            _ => 0,
-                                        };
-                                        (p.phone_number.clone().unwrap_or_else(|| p.jid.clone()), role)
-                                    })
-                                    .collect();
+                                let lid_pairs = meta_lid_pairs(&meta);
+                                if !lid_pairs.is_empty() {
+                                    let _ = tx.send(Input::LidPairs(lid_pairs));
+                                }
+                                let members = meta_members(&meta);
                                 Input::ChatInfoFetched {
                                     chat,
                                     subject: meta.subject.clone(),

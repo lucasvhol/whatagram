@@ -236,6 +236,7 @@ private:
 	QString _presenceText;
 	std::optional<Bridge::Presence> _presence;
 	QTimer _presenceRefresh;
+	QTimer _identityRefresh;
 	bool _group = false;
 	bool _loadingOlder = false;
 	bool _storeExhausted = false;

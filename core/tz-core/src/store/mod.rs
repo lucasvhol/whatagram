@@ -3174,6 +3174,10 @@ impl Batch<'_> {
     }
 
     pub fn set_push_name(&self, jid: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(());
+        }
         self.tx
             .prepare_cached(
                 "INSERT INTO contacts (jid, push_name) VALUES (?1, ?2)
@@ -4158,10 +4162,10 @@ impl Batch<'_> {
                 "INSERT INTO contacts (jid, push_name, full_name, first_name, about)
                  SELECT ?2, push_name, full_name, first_name, about FROM contacts WHERE jid = ?1
                  ON CONFLICT(jid) DO UPDATE SET
-                    push_name = coalesce(contacts.push_name, excluded.push_name),
-                    full_name = coalesce(contacts.full_name, excluded.full_name),
-                    first_name = coalesce(contacts.first_name, excluded.first_name),
-                    about = coalesce(contacts.about, excluded.about)",
+                    push_name = coalesce(nullif(contacts.push_name, ''), nullif(excluded.push_name, '')),
+                    full_name = coalesce(nullif(contacts.full_name, ''), nullif(excluded.full_name, '')),
+                    first_name = coalesce(nullif(contacts.first_name, ''), nullif(excluded.first_name, '')),
+                    about = coalesce(nullif(contacts.about, ''), nullif(excluded.about, ''))",
             )?
             .execute(params![from, to])?;
         for field in ["full_name", "first_name", "about"] {
@@ -6423,6 +6427,32 @@ mod tests {
         assert_eq!(list[1].chat.unread, 2);
         let g = row(&path, 14, "g@g.us", "g1");
         assert_eq!((g.sender.as_str(), g.sender_name.as_deref()), (pn, Some("Bob")));
+    }
+
+    #[test]
+    fn empty_push_name_is_ignored_and_merge_lid_recovers_from_empty_row() {
+        let (_d, path, mut store) = open_tmp(16);
+        let lid = "888@lid";
+        let pn = "554199186001@s.whatsapp.net";
+        store
+            .batch(|b| {
+                b.ensure_chat("g@g.us", chat_kind::GROUP)?;
+                b.set_push_name(pn, "Maria")?;
+                b.set_push_name(pn, "")?;
+                b.set_push_name(pn, "   ")?;
+                b.upsert_message(&NewMessage { sender: pn, ..msg("g@g.us", "m1", 1, "oi") })?;
+
+                b.set_push_name(lid, "Joao")?;
+                // Simulate a pre-existing empty push_name on another PN row.
+                let pn2 = "554199687027@s.whatsapp.net";
+                b.tx.execute("INSERT INTO contacts (jid, push_name) VALUES (?1, '')", [pn2])?;
+                b.upsert_message(&NewMessage { sender: pn2, ..msg("g@g.us", "m2", 2, "bom dia") })?;
+                b.merge_lid("888", "554199687027")?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(row(&path, 16, "g@g.us", "m1").sender_name.as_deref(), Some("Maria"));
+        assert_eq!(row(&path, 16, "g@g.us", "m2").sender_name.as_deref(), Some("Joao"));
     }
 
     #[test]

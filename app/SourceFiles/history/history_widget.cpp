@@ -1873,6 +1873,23 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			_core->pinMessage(_chat, _pins[_pinIndex].id, 0);
 		}
 	});
+	_identityRefresh.setSingleShot(true);
+	connect(&_identityRefresh, &QTimer::timeout, [=] {
+		if (!_chat.isEmpty() && _inner) {
+			messagesChanged({ .chat = _chat });
+		}
+	});
+	_core->identityChanged() | rpl::on_next([=](const std::pair<QString, QString> &identity) {
+		if (_chat.isEmpty() || !_inner) {
+			return;
+		}
+		const auto &[jid, alias] = identity;
+		if (_group || jid.isEmpty() || _chat == jid || (!alias.isEmpty() && _chat == alias)) {
+			if (!_identityRefresh.isActive()) {
+				_identityRefresh.start(50);
+			}
+		}
+	}, lifetime());
 	_core->chatsChanged() | rpl::on_next([=] {
 		if (_chat.isEmpty()) {
 			return;
