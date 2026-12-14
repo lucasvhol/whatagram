@@ -199,7 +199,10 @@ private:
 		QString label; // media kind label, drawn above the text
 		QString time;
 		QString name;
+		QString nameSecondary;
+		mutable QRect nameSecondaryRect; // relative to the bubble
 		int nameColor = 0;
+		bool nameUnsaved = false;
 		// Quote of a reply.
 		QString quoteName;
 		QString quoteText;
@@ -312,6 +315,10 @@ private:
 	bool _allLeft = false;
 	int _messageSpacing = 0;
 	bool _compactMissing = true; // Data and Storage › Missing media
+	int _senderDisplay = 0; // Window::GroupSenderDisplay
+	int _senderLayout = 0; // Window::GroupSenderLayout
+	bool _senderUnknownRight = false; // Window::GroupSenderUnknownRight
+	int _unsavedNameStyle = 1; // Window::UnsavedNameStyle
 	void paintPoll(QPainter &p, const Item &item, QRect bubble) const;
 	void paintButtons(QPainter &p, const Item &item, QRect bubble) const;
 	void paintWebPage(QPainter &p, const Item &item, QRect bubble) const;
@@ -337,6 +344,7 @@ private:
 		int button = -1; // a business message's button
 		bool sound = false; // a sticker's sound badge
 		bool fold = false; // a folded deletion's line
+		bool nameSecondary = false; // clickable phone number in sender header
 		explicit operator bool() const { return item >= 0; }
 		friend bool operator==(const Target &, const Target &) = default;
 	};

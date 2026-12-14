@@ -29,8 +29,15 @@
 #include <thread>
 #include <vector>
 
+namespace Ui::Emoji {
+using CustomDrawHook = bool(*)(QPainter &, const One *, int, int, int);
+void SetCustomDraw(CustomDrawHook hook);
+} // namespace Ui::Emoji
+
 namespace Ui::Whatagram {
 namespace {
+
+bool DrawSharpHook(QPainter &p, const Ui::Emoji::One *emoji, int size, int x, int y);
 
 // lib_ui's set format (ui/emoji_config.cpp): 72 px cells, 32 per row,
 // 16 rows per sheet, config.json {"id", "version": 8}, sheets
@@ -42,8 +49,8 @@ constexpr auto kCell = 72;
 constexpr auto kPerRow = 32;
 constexpr auto kRowsPerSheet = 16;
 // Bump to regenerate existing sets (e.g. after changing the rendering).
-// 3: sized and centered by the glyphs' ink, not the font's line box.
-constexpr auto kGeneratorVersion = 3;
+// 4: lossless WebP sheets + crisp SharpRenderer hook.
+constexpr auto kGeneratorVersion = 4;
 // Telegram's sets fill their 72 px cells nearly edge to edge; lib_ui then
 // draws the cell into an emojiSize (18 px) box, so this margin is what is
 // left around the artwork in text (2 px at 72 = 0.5 px at 18).
@@ -51,9 +58,7 @@ constexpr auto kCellPadding = 2;
 // Glyphs are rasterized at this size before being measured and scaled.
 constexpr auto kRasterSize = 128;
 constexpr auto kGenerateTimeoutMs = 120 * 1000;
-// 100 = lossless in Qt's WebP plugin, several times slower to encode; the
-// sheets are downscaled to 18-24 px before display, so lossy is invisible.
-constexpr auto kWebpQuality = 90;
+constexpr auto kWebpQuality = 100;
 constexpr auto kArg = "--generate-emoji";
 
 QString SetFolder(const QString &cache) {
@@ -405,6 +410,7 @@ void InitEmoji(const QString &cache) {
 		QFile::remove(cache + u"/current"_q);
 	}
 	Ui::Emoji::Init();
+	Ui::Emoji::SetCustomDraw(&DrawSharpHook);
 
 	// A lib_ui update can change the emoji list; the sheets would no longer
 	// match. Regenerate on the next start.
@@ -412,6 +418,40 @@ void InitEmoji(const QString &cache) {
 		QDir(folder).removeRecursively();
 	}
 }
+
+namespace {
+
+bool DrawSharpHook(QPainter &p, const Ui::Emoji::One *emoji, int size, int x, int y) {
+	if (!emoji || size <= 0 || !p.device()) {
+		return false;
+	}
+	static const auto renderer = SharpRenderer();
+	static auto cache = QCache<quint64, QPixmap>(12 * 1024 * 1024);
+	static auto failed = QCache<quint64, bool>(4096);
+	const auto styleDpr = std::max(double(style::DevicePixelRatio()), 1.);
+	const auto deviceDpr = std::max(p.device()->devicePixelRatioF(), 1.);
+	const auto logicalSize = size / styleDpr;
+	const auto px = std::max(int(std::lround(logicalSize * deviceDpr)), 1);
+	const auto key = (quint64(px) << 32) | quint64(emoji->index());
+	const auto target = QRectF(x, y, logicalSize, logicalSize);
+	if (const auto cached = cache.object(key)) {
+		p.drawPixmap(target, *cached, QRectF(cached->rect()));
+		return true;
+	}
+	if (!failed.contains(key)) {
+		auto image = renderer.render(emoji->text(), px);
+		if (!image.isNull()) {
+			const auto pixmap = new QPixmap(QPixmap::fromImage(std::move(image)));
+			p.drawPixmap(target, *pixmap, QRectF(pixmap->rect()));
+			cache.insert(key, pixmap, 4 * px * px);
+			return true;
+		}
+		failed.insert(key, new bool(true));
+	}
+	return false;
+}
+
+} // namespace
 
 void DrawEmoji(
 		QPainter &p,

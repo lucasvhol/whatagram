@@ -1,0 +1,12 @@
+diff --git a/ui/style/style_core_font.cpp b/ui/style/style_core_font.cpp
+--- a/ui/style/style_core_font.cpp
++++ b/ui/style/style_core_font.cpp
+@@ -321,6 +321,8 @@
+ 		font.setFamily("Open Sans"_q);
+ 	}
+ 	font.setPixelSize(size);
++	font.setStyleStrategy(QFont::PreferAntialias);
++	font.setHintingPreference(QFont::PreferNoHinting);
+ 
+ 	const auto adjust = (overriden || system);
+ 	const auto metrics = ComputeMetrics(font, adjust);

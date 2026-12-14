@@ -7,6 +7,7 @@
 #include "window/theme.h"
 #include <QtWidgets/QToolTip>
 
+#include <QtGui/QClipboard>
 #include <QtGui/QCursor>
 #include <QtGui/QGuiApplication>
 
@@ -14,6 +15,7 @@
 #include "ui/thumbnail_blur.h"
 #include "perf/perf_probe.h"
 #include "window/background.h"
+#include "window/feedback.h"
 #include "ui/basic_click_handlers.h"
 #include "media/waveform.h"
 #include "window/auto_download.h"
@@ -247,7 +249,69 @@ Inner::Inner(QWidget *parent, bool group)
 	_screenPrivacy = Window::ScreenPrivacy();
 	_modern = Window::ModernLook();
 	_compactMissing = Window::CompactMissingMedia();
+	_senderDisplay = int(Window::GroupSenderNameMode());
+	_senderLayout = int(Window::GroupSenderNumberLayout());
+	_senderUnknownRight = Window::GroupSenderUnknownRight();
+	_unsavedNameStyle = int(Window::GroupUnsavedNameStyle());
 	Window::SettingsChanges() | rpl::on_next([=] {
+		const auto senderDisplay = int(Window::GroupSenderNameMode());
+		const auto senderLayout = int(Window::GroupSenderNumberLayout());
+		const auto unknownRight = Window::GroupSenderUnknownRight();
+		const auto unsavedStyle = int(Window::GroupUnsavedNameStyle());
+		if (senderDisplay != _senderDisplay
+			|| senderLayout != _senderLayout
+			|| unknownRight != _senderUnknownRight
+			|| unsavedStyle != _unsavedNameStyle) {
+			_senderDisplay = senderDisplay;
+			_senderLayout = senderLayout;
+			_senderUnknownRight = unknownRight;
+			_unsavedNameStyle = unsavedStyle;
+			const auto mode = static_cast<Window::GroupSenderDisplay>(_senderDisplay);
+			const auto unsaved = static_cast<Window::UnsavedNameStyle>(_unsavedNameStyle);
+			const auto tilde = (unsaved == Window::UnsavedNameStyle::Tilde
+				|| unsaved == Window::UnsavedNameStyle::TildeItalic);
+			for (auto &item : _items) {
+				const auto phone = item.message.sender.endsWith(u"@s.whatsapp.net"_q)
+					? Ui::Whatagram::FallbackTitle(item.message.sender)
+					: QString();
+				const auto hasName = !item.message.senderName.isEmpty();
+				item.nameSecondary = QString();
+				item.nameSecondaryRect = QRect();
+				item.nameUnsaved = false;
+				if (mode == Window::GroupSenderDisplay::NumberOnly) {
+					item.name = phone.isEmpty()
+						? (hasName ? item.message.senderName : Ui::Whatagram::FallbackTitle(item.message.sender))
+						: phone;
+				} else if (mode == Window::GroupSenderDisplay::NameOnly) {
+					if (hasName) {
+						item.nameUnsaved = !item.message.senderSaved;
+						item.name = (item.nameUnsaved && tilde)
+							? (u"~ "_q + item.message.senderName)
+							: item.message.senderName;
+					} else {
+						item.name = Ui::Whatagram::FallbackTitle(item.message.sender);
+					}
+				} else {
+					if (hasName) {
+						item.nameUnsaved = !item.message.senderSaved;
+						item.name = (item.nameUnsaved && tilde)
+							? (u"~ "_q + item.message.senderName)
+							: item.message.senderName;
+						if (item.nameUnsaved && !phone.isEmpty()) {
+							item.nameSecondary = phone;
+						}
+					} else if (_senderUnknownRight && !phone.isEmpty()) {
+						item.name = u"Unknown"_q;
+						item.nameSecondary = phone;
+						item.nameUnsaved = true;
+					} else {
+						item.name = Ui::Whatagram::FallbackTitle(item.message.sender);
+					}
+				}
+			}
+			resizeToWidth(width());
+			update();
+		}
 		if (const auto on = Window::CompactMissingMedia(); on != _compactMissing) {
 			_compactMissing = on;
 			resizeToWidth(width());
@@ -789,11 +853,44 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		Ui::Whatagram::WhatsAppMarkup(message.text, _mentions),
 		kMarkupTextOptions);
 	item.time = FormatItemTime(message.ts, message.starred, message.deleted, message.edited);
-	item.name = message.senderName.isEmpty()
+	const auto phone = message.sender.endsWith(u"@s.whatsapp.net"_q)
 		? Ui::Whatagram::FallbackTitle(message.sender)
-		: (!message.senderSaved && message.sender.endsWith(u"@s.whatsapp.net"_q))
-		? (message.senderName + u" \u00B7 "_q + Ui::Whatagram::FallbackTitle(message.sender))
-		: message.senderName;
+		: QString();
+	const auto hasName = !message.senderName.isEmpty();
+	const auto senderMode = Window::GroupSenderNameMode();
+	const auto unsavedStyle = Window::GroupUnsavedNameStyle();
+	const auto tilde = (unsavedStyle == Window::UnsavedNameStyle::Tilde
+		|| unsavedStyle == Window::UnsavedNameStyle::TildeItalic);
+	if (senderMode == Window::GroupSenderDisplay::NumberOnly) {
+		item.name = phone.isEmpty()
+			? (hasName ? message.senderName : Ui::Whatagram::FallbackTitle(message.sender))
+			: phone;
+	} else if (senderMode == Window::GroupSenderDisplay::NameOnly) {
+		if (hasName) {
+			item.nameUnsaved = !message.senderSaved;
+			item.name = (item.nameUnsaved && tilde)
+				? (u"~ "_q + message.senderName)
+				: message.senderName;
+		} else {
+			item.name = Ui::Whatagram::FallbackTitle(message.sender);
+		}
+	} else {
+		if (hasName) {
+			item.nameUnsaved = !message.senderSaved;
+			item.name = (item.nameUnsaved && tilde)
+				? (u"~ "_q + message.senderName)
+				: message.senderName;
+			if (item.nameUnsaved && !phone.isEmpty()) {
+				item.nameSecondary = phone;
+			}
+		} else if (Window::GroupSenderUnknownRight() && !phone.isEmpty()) {
+			item.name = u"Unknown"_q;
+			item.nameSecondary = phone;
+			item.nameUnsaved = true;
+		} else {
+			item.name = Ui::Whatagram::FallbackTitle(message.sender);
+		}
+	}
 	item.nameColor = Ui::Whatagram::ColorIndex(message.sender);
 	if (const auto &quote = message.reply) {
 		item.quoteName = quote->fromMe
@@ -1427,7 +1524,19 @@ void Inner::layoutItem(Item &item, int width) const {
 		width - st::msgMargin.left() - st::msgMargin.right() - photoSkip);
 	const auto maxContent = std::max(maxBubble - padding.left() - padding.right(), 1);
 	const auto info = infoWidth(item);
-	const auto nameWidth = item.showName ? st::msgNameFont->width(item.name) : 0;
+	const auto unsavedStyle = static_cast<Window::UnsavedNameStyle>(_unsavedNameStyle);
+	const auto italicName = item.nameUnsaved && (unsavedStyle == Window::UnsavedNameStyle::Italic
+		|| unsavedStyle == Window::UnsavedNameStyle::TildeItalic);
+	const auto &nameFont = italicName ? st::msgNameFont->italic() : st::msgNameFont;
+	const auto nameWidth = item.showName
+		? (nameFont->width(item.name)
+			+ (item.nameSecondary.isEmpty()
+				? 0
+				: ((Window::GroupSenderNumberLayout() == Window::GroupSenderLayout::Split
+					? nameFont->spacew * 2
+					: st::msgDateFont->width(u" \u00B7 "_q))
+					+ st::msgDateFont->width(item.nameSecondary))))
+		: 0;
 	const auto labelWidth = item.label.isEmpty() ? 0 : st::msgServiceFont->width(item.label);
 	const auto forwardedWidth = item.message.forwarded
 		? ForwardHeaderWidth(ForwardHeaderOf(item.message))
@@ -2231,14 +2340,50 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 	auto y = top + padding.top();
 	const auto x = left + padding.left();
 	if (item.showName) {
-		p.setFont(st::msgNameFont);
+		item.nameSecondaryRect = QRect();
+		const auto unsavedStyle = static_cast<Window::UnsavedNameStyle>(_unsavedNameStyle);
+		const auto italicName = item.nameUnsaved && (unsavedStyle == Window::UnsavedNameStyle::Italic
+			|| unsavedStyle == Window::UnsavedNameStyle::TildeItalic);
+		const auto &nameFont = italicName ? st::msgNameFont->italic() : st::msgNameFont;
+		p.setFont(nameFont);
 		p.setPen(Ui::Whatagram::NameFg(item.nameColor));
 		if (masked(Window::PrivacyPart::Names)) {
-			placeholder(QRectF(x, y + 3, std::min(item.contentWidth, 90), st::msgNameFont->height - 5));
+			placeholder(QRectF(x, y + 3, std::min(item.contentWidth, 90), nameFont->height - 5));
+		} else if (item.nameSecondary.isEmpty()) {
+			p.drawText(x, y + nameFont->ascent, nameFont->elided(item.name, item.contentWidth));
+		} else if (Window::GroupSenderNumberLayout() == Window::GroupSenderLayout::Split) {
+			const auto secW = st::msgDateFont->width(item.nameSecondary);
+			const auto gap = nameFont->spacew * 2;
+			const auto availName = std::max(0, item.contentWidth - secW - gap);
+			p.drawText(x, y + nameFont->ascent, nameFont->elided(item.name, availName));
+			if (item.contentWidth > secW + gap) {
+				const auto secX = x + item.contentWidth - secW;
+				p.setFont(st::msgDateFont);
+				p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
+				p.drawText(secX, y + nameFont->ascent, item.nameSecondary);
+				item.nameSecondaryRect = QRect(secX - left, y - top, secW, nameFont->height);
+			}
 		} else {
-			p.drawText(x, y + st::msgNameFont->ascent, st::msgNameFont->elided(item.name, item.contentWidth));
+			const auto sep = u" \u00B7 "_q;
+			const auto secText = sep + item.nameSecondary;
+			const auto secW = st::msgDateFont->width(secText);
+			const auto numW = st::msgDateFont->width(item.nameSecondary);
+			const auto availName = std::max(0, item.contentWidth - secW);
+			const auto shownName = nameFont->elided(item.name, availName);
+			const auto nameW = nameFont->width(shownName);
+			p.drawText(x, y + nameFont->ascent, shownName);
+			if (nameW + secW <= item.contentWidth) {
+				p.setFont(st::msgDateFont);
+				p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
+				p.drawText(x + nameW, y + nameFont->ascent, secText);
+				item.nameSecondaryRect = QRect(
+					x + nameW + (secW - numW) - left,
+					y - top,
+					numW,
+					nameFont->height);
+			}
 		}
-		y += st::msgNameFont->height;
+		y += nameFont->height;
 	}
 	if (item.message.forwarded) {
 		// Its own muted color, following the bubble into its selected
@@ -3414,6 +3559,11 @@ Inner::Target Inner::targetAt(QPoint point) const {
 	}
 	const auto local = point - bubble.topLeft();
 	auto result = Target{ .item = index };
+	if (item.showName && !item.nameSecondaryRect.isEmpty()
+		&& item.nameSecondaryRect.marginsAdded({ 4, 3, 4, 3 }).contains(local)) {
+		result.nameSecondary = true;
+		return result;
+	}
 	if ((item.message.reply || item.albumQuote >= 0) && item.quoteRect.contains(local)) {
 		result.quote = true;
 	}
@@ -3629,7 +3779,7 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 		_overTarget = target;
 		update();
 	}
-	setCursor((target.fold || target.hoverAction >= 0 || target.avatar || target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0 || target.sound)
+	setCursor((target.fold || target.hoverAction >= 0 || target.avatar || target.nameSecondary || target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0 || target.sound)
 		? style::cur_pointer
 		: (target.text && _selected.empty())
 		? style::cur_text
@@ -3788,6 +3938,11 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		const auto &pill = item.pills[pressed.pill];
 		const auto &target = pill.member >= 0 ? _items[pill.member] : item;
 		_reactionClicks.fire({ target.message.id, pill.emojiText, pill.mine });
+	} else if (pressed.nameSecondary) {
+		if (!item.nameSecondary.isEmpty()) {
+			QGuiApplication::clipboard()->setText(item.nameSecondary);
+			Window::ShowFeedbackToast(window(), u"Phone number copied."_q, Window::FeedbackCategory::Clipboard);
+		}
 	} else if (pressed.quote) {
 		const auto &target = item.albumQuote >= 0 ? _items[item.albumQuote] : item;
 		_quoteClicks.fire_copy(target.message.reply->id);

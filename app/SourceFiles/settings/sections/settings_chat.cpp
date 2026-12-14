@@ -53,6 +53,41 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	}, false);
 	raw->addDescription(u"Extra pixels between messages in a chat. 0 is the default."_q);
 	raw->addDivider();
+	raw->addHeader(u"Group sender names"_q);
+	raw->setLastEntryId(u"chats.group_sender_display"_q);
+	for (const auto &[mode, text] : {
+			std::pair{ GroupSenderDisplay::Both, u"Show name & number for non-contacts"_q },
+			std::pair{ GroupSenderDisplay::NameOnly, u"Show name only"_q },
+			std::pair{ GroupSenderDisplay::NumberOnly, u"Show phone number only"_q } }) {
+		raw->addRadio(text, [mode = mode] { return GroupSenderNameMode() == mode; }, [=] {
+			SetGroupSenderNameMode(mode);
+			rebuild();
+		});
+	}
+	if (GroupSenderNameMode() == GroupSenderDisplay::Both) {
+		raw->addToggle(nullptr, u"Align phone number to the right"_q, [] {
+			return GroupSenderNumberLayout() == GroupSenderLayout::Split;
+		}, [](bool split) {
+			SetGroupSenderNumberLayout(split ? GroupSenderLayout::Split : GroupSenderLayout::Inline);
+		});
+		raw->addToggle(nullptr, u"Show \"Unknown\" on left when name is missing"_q, [] {
+			return GroupSenderUnknownRight();
+		}, [](bool on) {
+			SetGroupSenderUnknownRight(on);
+		});
+	}
+	raw->addDescription(u"Choose how non-contact senders appear in group message headers."_q);
+	raw->addHeader(u"Unsaved contact indicator"_q);
+	for (const auto &[style, text] : {
+			std::pair{ UnsavedNameStyle::Tilde, u"Prefix with ~ (e.g. ~ Gustavo)"_q },
+			std::pair{ UnsavedNameStyle::Italic, u"Italicize unsaved names"_q },
+			std::pair{ UnsavedNameStyle::TildeItalic, u"Both ~ prefix and italic"_q },
+			std::pair{ UnsavedNameStyle::Plain, u"Normal (no indicator)"_q } }) {
+		raw->addRadio(text, [style = style] { return GroupUnsavedNameStyle() == style; }, [style = style] {
+			SetGroupUnsavedNameStyle(style);
+		});
+	}
+	raw->addDivider();
 	raw->addHeader(u"Messaging"_q);
 	raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
 		SetBool(u"chats/send_enter"_q, true);

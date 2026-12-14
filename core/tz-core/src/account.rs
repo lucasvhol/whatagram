@@ -840,6 +840,7 @@ fn replay_verdict(
 #[derive(Debug, Default, Clone)]
 struct BusinessPass {
     names: Vec<(String, Option<String>, Option<bool>)>,
+    usernames: Vec<(String, String)>,
     checked: Vec<String>,
     retry: Vec<String>,
     pairs: Vec<(Jid, Jid)>,
@@ -860,6 +861,7 @@ impl BusinessSource for ClientBusiness {
         let client = self.0.clone();
         Box::pin(async move {
             let mut names = Vec::new();
+            let mut usernames = Vec::new();
             let mut checked = Vec::new();
             let mut retry = Vec::new();
                     let mut pairs = Vec::new();
@@ -922,6 +924,14 @@ impl BusinessSource for ClientBusiness {
                         if has_name || verified.is_some() {
                             names.push((jid.to_non_ad_string(), name, verified));
                         }
+                        if let Some(username) = info
+                            .and_then(|i| i.username.as_deref())
+                            .or_else(|| other.and_then(|o| o.username.as_deref()))
+                            .map(str::trim)
+                            .filter(|u| !u.is_empty())
+                        {
+                            usernames.push((jid.to_non_ad_string(), format!("@{username}")));
+                        }
                         let level_found = levels.as_ref().is_some_and(|levels| {
                             std::iter::once(jid).chain(alternate).any(|a| levels.contains_key(&a.to_non_ad()))
                         });
@@ -940,7 +950,7 @@ impl BusinessSource for ClientBusiness {
                         log::debug!("business lookup {jid}: name={has_name} verified={verified:?} level={level_found}");
                     }
                 }
-            BusinessPass { names, checked, retry, pairs, answered }
+            BusinessPass { names, usernames, checked, retry, pairs, answered }
         })
     }
 }
@@ -1129,6 +1139,7 @@ enum Input {
         /// Any lookup in the pass got an answer.
         answered: bool,
         names: Vec<(String, Option<String>, Option<bool>)>,
+        usernames: Vec<(String, String)>,
         checked: Vec<String>,
         /// Businesses whose verification level didn't come back: asked
         /// again soon instead of in a week.
@@ -3489,8 +3500,8 @@ mod text_preview_tests {
             runtime.block_on(tokio::task::yield_now());
         }
         while let Ok(input) = rx.try_recv() {
-            if let Input::BusinessRefreshDone { epoch, asked, pairs: _, answered, names, checked, retry, more } = input {
-                worker.business_refresh_done(epoch, asked, names, checked, retry, more, answered);
+            if let Input::BusinessRefreshDone { epoch, asked, pairs: _, answered, names, usernames, checked, retry, more } = input {
+                worker.business_refresh_done(epoch, asked, names, usernames, checked, retry, more, answered);
             }
         }
     }
@@ -3842,7 +3853,7 @@ mod text_preview_tests {
         // A new pass started on the new link; the old one's answer must not end it.
         assert!(worker.business_refresh.begin(Instant::now()));
         worker.business_refresh_done(old, 1, vec![(jid.clone(), Some("Shop".into()), Some(true))],
-            vec![jid.clone()], Vec::new(), false, true);
+            Vec::new(), vec![jid.clone()], Vec::new(), false, true);
         assert!(worker.business_refresh.running());
         assert_eq!(worker.sync_counters.business_asked, 0);
 
@@ -3860,7 +3871,7 @@ mod text_preview_tests {
         assert!(!sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::PictureChanged { .. })));
 
         // The same answers on the live epoch are applied and counted.
-        worker.business_refresh_done(live, 1, Vec::new(), vec![jid.clone()], Vec::new(), false, true);
+        worker.business_refresh_done(live, 1, Vec::new(), Vec::new(), vec![jid.clone()], Vec::new(), false, true);
         assert!(!worker.business_refresh.running());
         assert_eq!(worker.sync_counters.business_checked, 1);
         worker.pictures_in_flight = 1;
@@ -3887,10 +3898,10 @@ mod text_preview_tests {
         // No client in the fixture, so the pass can't start; what matters is
         // that only the epoch-current answer ends one.
         assert!(worker.business_refresh.begin(Instant::now()));
-        worker.business_refresh_done(old, 0, Vec::new(), Vec::new(), Vec::new(), true, true);
+        worker.business_refresh_done(old, 0, Vec::new(), Vec::new(), Vec::new(), Vec::new(), true, true);
         assert!(worker.business_refresh.running());
         let live = worker.connection_epoch;
-        worker.business_refresh_done(live, 0, Vec::new(), Vec::new(), Vec::new(), false, true);
+        worker.business_refresh_done(live, 0, Vec::new(), Vec::new(), Vec::new(), Vec::new(), false, true);
         assert!(!worker.business_refresh.running());
         Ok(())
     }
@@ -4631,13 +4642,13 @@ impl Worker {
                 Input::BusinessNames(names) => {
                     self.save_business_names(names, Vec::new());
                 }
-                Input::BusinessRefreshDone { epoch, asked, pairs, answered, names, checked, retry, more } => {
+                Input::BusinessRefreshDone { epoch, asked, pairs, answered, names, usernames, checked, retry, more } => {
                     for (a, b) in &pairs {
                         if let Err(e) = self.learn_pair(a, b) {
                             log::warn!("saving a business lookup's identity failed: {e:#}");
                         }
                     }
-                    self.business_refresh_done(epoch, asked, names, checked, retry, more, answered);
+                    self.business_refresh_done(epoch, asked, names, usernames, checked, retry, more, answered);
                 }
                 Input::GroupInventory { epoch, ids } if epoch == self.connection_epoch => {
                     self.group_refresh.finish(Instant::now(), ids.is_some());
@@ -5976,6 +5987,18 @@ impl Worker {
 
     fn incoming_call(&mut self, call: &whatsapp_rust::types::call::IncomingCall) {
         use whatsapp_rust::types::call::CallAction as C;
+        if let Some(name) = call.notify.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            let actor = match &call.action {
+                C::Offer { caller_pn, call_creator, .. } => caller_pn.as_ref().unwrap_or(call_creator),
+                _ => &call.from,
+            };
+            let sender = self.canonical(actor);
+            if sender != self.me() && (sender.ends_with("@s.whatsapp.net") || sender.ends_with("@lid")) {
+                if let Err(e) = self.store.batch(|b| b.set_push_name(&sender, name)) {
+                    log::warn!("saving call push name failed: {e:#}");
+                }
+            }
+        }
         match &call.action {
             C::Offer { call_id, call_creator, caller_pn, is_video, group_jid, .. } => {
                 if self.call.is_some() {
@@ -6711,7 +6734,7 @@ impl Worker {
             let has_more = more && !pass.checked.is_empty();
             let _ = tx.send(Input::BusinessRefreshDone {
                 epoch, asked, pairs: pass.pairs, answered: pass.answered, names: pass.names,
-                checked: pass.checked, retry: pass.retry, more: has_more,
+                usernames: pass.usernames, checked: pass.checked, retry: pass.retry, more: has_more,
             });
         });
     }
@@ -6741,6 +6764,7 @@ impl Worker {
         epoch: u64,
         asked: usize,
         names: Vec<(String, Option<String>, Option<bool>)>,
+        usernames: Vec<(String, String)>,
         checked: Vec<String>,
         retry: Vec<String>,
         more: bool,
@@ -6757,6 +6781,30 @@ impl Worker {
         counters.business_retry += retry.len();
         counters.business_unanswered += unanswered;
         self.save_business_names(names, checked);
+        if !usernames.is_empty() {
+            let usernames: Vec<(String, String)> = usernames
+                .into_iter()
+                .map(|(jid, uname)| (self.canonical_str(&jid), uname))
+                .collect();
+            match self.store.batch(|b| {
+                let mut updated = Vec::new();
+                for (jid, uname) in &usernames {
+                    if b.set_push_name_if_empty(jid, uname)? {
+                        updated.push(jid.clone());
+                    }
+                }
+                Ok(updated)
+            }) {
+                Ok(updated) if !updated.is_empty() => {
+                    for jid in updated {
+                        self.emit(Event::IdentityChanged { jid, alias: None });
+                    }
+                    self.emit(Event::ChatsChanged);
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("saving usync usernames failed: {e:#}"),
+            }
+        }
         self.retry_business_checks(retry);
         let now = Instant::now();
         if !answered || unanswered > 0 {
@@ -8728,6 +8776,17 @@ impl Worker {
             }
             E::GroupUpdate(u) => {
                 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction as G;
+                if let (Some(lid), Some(pn)) = (&u.participant, &u.participant_pn) {
+                    self.learn_pair(lid, pn)?;
+                }
+                if let Some(name) = u.notify.as_deref().map(str::trim).filter(|n| !n.is_empty())
+                    && let Some(actor) = u.participant_pn.as_ref().or(u.participant.as_ref())
+                {
+                    let sender = self.canonical(actor);
+                    if sender != self.me() {
+                        self.store.batch(|b| b.set_push_name(&sender, name))?;
+                    }
+                }
                 let chat = u.group_jid.to_non_ad_string();
                 if let G::Subject { subject, .. } = u.action.as_ref() {
                     self.store.batch(|b| {

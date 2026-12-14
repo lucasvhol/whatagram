@@ -169,6 +169,29 @@ void SetScreenPrivacy(bool on);
 [[nodiscard]] int SavedDialogsWidth();
 void SaveDialogsWidth(int width);
 void SetArchiveDisplay(ArchivePlace place);
+enum class GroupSenderDisplay : int {
+	Both = 0,
+	NameOnly = 1,
+	NumberOnly = 2,
+};
+enum class GroupSenderLayout : int {
+	Split = 0,
+	Inline = 1,
+};
+[[nodiscard]] GroupSenderDisplay GroupSenderNameMode();
+void SetGroupSenderNameMode(GroupSenderDisplay mode);
+[[nodiscard]] GroupSenderLayout GroupSenderNumberLayout();
+void SetGroupSenderNumberLayout(GroupSenderLayout layout);
+[[nodiscard]] bool GroupSenderUnknownRight();
+void SetGroupSenderUnknownRight(bool enabled);
+enum class UnsavedNameStyle : int {
+	Plain = 0,
+	Tilde = 1,
+	Italic = 2,
+	TildeItalic = 3,
+};
+[[nodiscard]] UnsavedNameStyle GroupUnsavedNameStyle();
+void SetGroupUnsavedNameStyle(UnsavedNameStyle style);
 // Fires when one of the above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();
 void NotifySettingsChanged();

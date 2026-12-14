@@ -1899,6 +1899,52 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 				_chatMenu->addAction(u"Add to community"_q, std::move(submenu), &st::menuIconGroups);
 			}
 		}
+		{
+			auto senderMenu = std::make_unique<Ui::PopupMenu>(_chatMenu.get(), st::popupMenuWithIcons);
+			const auto mode = GroupSenderNameMode();
+			const auto layout = GroupSenderNumberLayout();
+			auto mark = [](bool active, const QString &label) {
+				return (active ? u"\u2713 "_q : u"   "_q) + label;
+			};
+			senderMenu->addAction(mark(mode == GroupSenderDisplay::Both, u"Name & number"_q), [=] {
+				SetGroupSenderNameMode(GroupSenderDisplay::Both);
+			});
+			senderMenu->addAction(mark(mode == GroupSenderDisplay::NameOnly, u"Name only"_q), [=] {
+				SetGroupSenderNameMode(GroupSenderDisplay::NameOnly);
+			});
+			senderMenu->addAction(mark(mode == GroupSenderDisplay::NumberOnly, u"Phone number only"_q), [=] {
+				SetGroupSenderNameMode(GroupSenderDisplay::NumberOnly);
+			});
+			if (mode == GroupSenderDisplay::Both) {
+				const auto unknownRight = GroupSenderUnknownRight();
+				senderMenu->addSeparator();
+				senderMenu->addAction(mark(layout == GroupSenderLayout::Split, u"Align number right"_q), [=] {
+					SetGroupSenderNumberLayout(GroupSenderLayout::Split);
+				});
+				senderMenu->addAction(mark(layout == GroupSenderLayout::Inline, u"Inline (Name \u00B7 number)"_q), [=] {
+					SetGroupSenderNumberLayout(GroupSenderLayout::Inline);
+				});
+				senderMenu->addSeparator();
+				senderMenu->addAction(mark(unknownRight, u"\"Unknown\" label when unnamed"_q), [=] {
+					SetGroupSenderUnknownRight(!unknownRight);
+				});
+			}
+			const auto unsavedStyle = GroupUnsavedNameStyle();
+			senderMenu->addSeparator();
+			senderMenu->addAction(mark(unsavedStyle == UnsavedNameStyle::Tilde, u"Unsaved: ~ Name"_q), [=] {
+				SetGroupUnsavedNameStyle(UnsavedNameStyle::Tilde);
+			});
+			senderMenu->addAction(mark(unsavedStyle == UnsavedNameStyle::Italic, u"Unsaved: Italic"_q), [=] {
+				SetGroupUnsavedNameStyle(UnsavedNameStyle::Italic);
+			});
+			senderMenu->addAction(mark(unsavedStyle == UnsavedNameStyle::TildeItalic, u"Unsaved: ~ Name + Italic"_q), [=] {
+				SetGroupUnsavedNameStyle(UnsavedNameStyle::TildeItalic);
+			});
+			senderMenu->addAction(mark(unsavedStyle == UnsavedNameStyle::Plain, u"Unsaved: Normal"_q), [=] {
+				SetGroupUnsavedNameStyle(UnsavedNameStyle::Plain);
+			});
+			_chatMenu->addAction(u"Sender names"_q, std::move(senderMenu), &st::menuIconContact);
+		}
 	}
 	if (id.endsWith(u"@newsletter"_q)) {
 		// CH-02: what our role in the channel allows.

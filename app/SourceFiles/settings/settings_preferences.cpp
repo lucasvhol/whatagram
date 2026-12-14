@@ -538,4 +538,47 @@ QByteArray SelectedCameraId() {
 	return QByteArray::fromHex(Settings().value(u"video/camera_id"_q).toByteArray());
 }
 
+GroupSenderDisplay GroupSenderNameMode() {
+	const auto v = Settings().value(u"chats/group_sender_display"_q, 0).toInt();
+	return (v >= 0 && v <= 2) ? static_cast<GroupSenderDisplay>(v) : GroupSenderDisplay::Both;
+}
+
+void SetGroupSenderNameMode(GroupSenderDisplay mode) {
+	auto s = Settings();
+	s.setValue(u"chats/group_sender_display"_q, int(mode));
+	Changes().fire({});
+}
+
+GroupSenderLayout GroupSenderNumberLayout() {
+	const auto v = Settings().value(u"chats/group_sender_layout"_q, 0).toInt();
+	return (v >= 0 && v <= 1) ? static_cast<GroupSenderLayout>(v) : GroupSenderLayout::Split;
+}
+
+void SetGroupSenderNumberLayout(GroupSenderLayout layout) {
+	auto s = Settings();
+	s.setValue(u"chats/group_sender_layout"_q, int(layout));
+	Changes().fire({});
+}
+
+bool GroupSenderUnknownRight() {
+	return Settings().value(u"chats/group_sender_unknown_right"_q, false).toBool();
+}
+
+void SetGroupSenderUnknownRight(bool enabled) {
+	auto s = Settings();
+	s.setValue(u"chats/group_sender_unknown_right"_q, enabled);
+	Changes().fire({});
+}
+
+UnsavedNameStyle GroupUnsavedNameStyle() {
+	const auto v = Settings().value(u"chats/group_unsaved_name_style"_q, 1).toInt();
+	return (v >= 0 && v <= 3) ? static_cast<UnsavedNameStyle>(v) : UnsavedNameStyle::Tilde;
+}
+
+void SetGroupUnsavedNameStyle(UnsavedNameStyle style) {
+	auto s = Settings();
+	s.setValue(u"chats/group_unsaved_name_style"_q, int(style));
+	Changes().fire({});
+}
+
 } // namespace Window

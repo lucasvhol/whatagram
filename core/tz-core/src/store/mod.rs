@@ -1503,15 +1503,32 @@ impl Store {
             .optional()?)
     }
 
-    /// One-to-one chats due for a business identity lookup, including saved contacts.
+    /// One-to-one chats and unknown group members due for a business/username lookup.
     pub fn business_lookup_chats(&self, limit: i64) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT ch.id FROM chats ch
-             LEFT JOIN business_checks bc ON bc.jid = ch.id
-             WHERE ch.kind = 0 AND (ch.id LIKE '%@s.whatsapp.net' OR ch.id LIKE '%@lid')
-               AND ch.id != '0@s.whatsapp.net'
-               AND (bc.checked_at IS NULL OR bc.checked_at < ?2)
-             ORDER BY ch.last_ts DESC, ch.id LIMIT ?1",
+            "SELECT jid FROM (
+                SELECT ch.id AS jid, ch.last_ts AS ts, 0 AS prio
+                FROM chats ch
+                LEFT JOIN business_checks bc ON bc.jid = ch.id
+                WHERE ch.kind = 0 AND (ch.id LIKE '%@s.whatsapp.net' OR ch.id LIKE '%@lid')
+                  AND ch.id != '0@s.whatsapp.net'
+                  AND (bc.checked_at IS NULL OR bc.checked_at < ?2)
+                UNION ALL
+                SELECT gm.member AS jid, ch.last_ts AS ts, 1 AS prio
+                FROM chats ch
+                JOIN group_members gm ON gm.jid = ch.id
+                LEFT JOIN contacts c ON c.jid = gm.member
+                LEFT JOIN business_checks bc ON bc.jid = gm.member
+                WHERE ch.kind = 1
+                  AND (gm.member LIKE '%@s.whatsapp.net' OR gm.member LIKE '%@lid')
+                  AND gm.member != '0@s.whatsapp.net'
+                  AND coalesce(nullif(c.full_name, ''), nullif(c.first_name, ''), nullif(c.push_name, '')) IS NULL
+                  AND (bc.checked_at IS NULL OR bc.checked_at < ?2)
+                GROUP BY gm.member
+             )
+             GROUP BY jid
+             ORDER BY min(prio), max(ts) DESC, jid
+             LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit, now_secs() - 7 * 86400], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -3186,6 +3203,21 @@ impl Batch<'_> {
             )?
             .execute(params![jid, name])?;
         Ok(())
+    }
+
+    pub fn set_push_name_if_empty(&self, jid: &str, name: &str) -> Result<bool> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(false);
+        }
+        let changed = self.tx
+            .prepare_cached(
+                "INSERT INTO contacts (jid, push_name) VALUES (?1, ?2)
+                 ON CONFLICT(jid) DO UPDATE SET push_name = excluded.push_name
+                 WHERE nullif(contacts.push_name, '') IS NULL",
+            )?
+            .execute(params![jid, name])? > 0;
+        Ok(changed)
     }
 
     pub fn set_full_name(&self, jid: &str, name: &str) -> Result<()> {
@@ -8820,6 +8852,42 @@ mod tests {
         assert_eq!(s.applicable_recipients, 0);
         assert_eq!(s.read_count, 1);
         assert_eq!(s.aggregate_status, status::SENT);
+    }
+
+    #[test]
+    fn business_lookup_chats_includes_unknown_group_members_and_set_push_name_if_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("archive.db"), &key(1)).unwrap();
+        let group = "120363000000000001@g.us";
+        let unknown = "554195728936@s.whatsapp.net";
+        let known = "554199999999@s.whatsapp.net";
+        store.batch(|b| {
+            b.ensure_chat(group, chat_kind::GROUP)?;
+            b.set_push_name(known, "Known")?;
+            b.set_group_info(group, &GroupInfo {
+                description: String::new(),
+                settings: 0,
+                my_role: 0,
+                members: vec![(unknown.into(), 0), (known.into(), 0)],
+            })?;
+            // set_push_name_if_empty sets when missing, never overwrites existing.
+            assert!(b.set_push_name_if_empty(unknown, "@gustavo")?);
+            assert!(!b.set_push_name_if_empty(known, "@known")?);
+            Ok(())
+        }).unwrap();
+        assert!(store.business_lookup_chats(10).unwrap().is_empty());
+
+        // Without a push_name, the unknown group member is queued for lookup.
+        let unknown2 = "554198888888@s.whatsapp.net";
+        store.batch(|b| {
+            b.set_group_info(group, &GroupInfo {
+                description: String::new(),
+                settings: 0,
+                my_role: 0,
+                members: vec![(unknown2.into(), 0), (known.into(), 0)],
+            })
+        }).unwrap();
+        assert_eq!(store.business_lookup_chats(10).unwrap(), vec![unknown2.to_owned()]);
     }
 
 }

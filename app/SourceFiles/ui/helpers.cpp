@@ -684,6 +684,15 @@ QColor NameFg(int index) {
 
 namespace {
 
+bool HasAlphabeticInitial(const QString &title) {
+	for (const auto ch : title) {
+		if (ch.isLetter()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 QString Initials(const QString &title) {
 	auto result = QString();
 	const auto words = title.split(QChar(' '), Qt::SkipEmptyParts);
@@ -699,6 +708,30 @@ QString Initials(const QString &title) {
 		}
 	}
 	return result;
+}
+
+void PaintUnknownSilhouette(QPainter &p, int x, int y, int size) {
+	QPainterPath clip;
+	clip.addEllipse(QRectF(x, y, size, size));
+	p.save();
+	p.setClipPath(clip);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::historyPeerUserpicFg);
+
+	const auto s = qreal(size);
+	const auto cx = x + s * 0.5;
+	// Head circle.
+	const auto headR = s * 0.175;
+	const auto headCy = y + s * 0.37;
+	p.drawEllipse(QPointF(cx, headCy), headR, headR);
+
+	// Rounded shoulders clipped by the avatar circle.
+	const auto bodyW = s * 0.62;
+	const auto bodyH = s * 0.44;
+	const auto bodyX = cx - bodyW * 0.5;
+	const auto bodyY = y + s * 0.62;
+	p.drawEllipse(QRectF(bodyX, bodyY, bodyW, bodyH));
+	p.restore();
 }
 
 } // namespace
@@ -857,11 +890,18 @@ void PaintInitialsUserpic(
 	p.setBrush(UserpicBg(ColorIndex(id)));
 	p.drawEllipse(x, y, size, size);
 
+	const auto letters = HasAlphabeticInitial(title) ? Initials(title) : QString();
+	if (letters.isEmpty()) {
+		PaintUnknownSilhouette(p, x, y, size);
+		return;
+	}
 	auto font = st::semiboldFont->f;
-	font.setPixelSize(size * 2 / 5);
+	font.setPixelSize(std::max(1, size * 2 / 5));
+	font.setStyleStrategy(QFont::PreferAntialias);
+	font.setHintingPreference(QFont::PreferNoHinting);
 	p.setFont(font);
 	p.setPen(st::historyPeerUserpicFg);
-	p.drawText(QRect(x, y, size, size), Qt::AlignCenter, Initials(title));
+	p.drawText(QRect(x, y, size, size), Qt::AlignCenter, letters);
 }
 
 QString DialogDate(int64_t ts) {

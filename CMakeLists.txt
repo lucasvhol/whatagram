@@ -15,7 +15,7 @@ set(VCPKG_TARGET_TRIPLET "x64-windows-static-md" CACHE STRING "")
 
 project(Whatagram
     LANGUAGES C CXX
-    VERSION 1.11.3
+    VERSION 1.11.4
     DESCRIPTION "Native WhatsApp desktop client"
 )
 
@@ -113,6 +113,7 @@ endfunction()
 # Composer line height.
 whatagram_patch_lib_ui(ui/widgets/fields/input_field.cpp lib_ui-input-field-line-height.patch)
 whatagram_patch_lib_ui(ui/emoji_config.cpp lib_ui-emoji-custom-sizes.patch)
+whatagram_patch_lib_ui(ui/style/style_core_font.cpp lib_ui-font-antialias.patch)
 if (WIN32)
     # Window state changes (maximize corners, size constraints) were never
     # connected: "QObject::connect(QWindow, Unknown): invalid nullptr" (LOG-01).
