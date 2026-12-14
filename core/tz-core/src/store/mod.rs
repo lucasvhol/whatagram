@@ -1387,6 +1387,17 @@ impl Store {
         Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_inbox WHERE dead = 0)", [], |r| r.get(0))?)
     }
 
+    /// True if any inbox work is actively pending (live messages/chunks, or a
+    /// history notification not currently sleeping in exponential backoff).
+    pub(crate) fn inbox_active(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_inbox
+              WHERE dead = 0 AND (kind != 2 OR attempts = 0 OR retry_after <= unixepoch()))",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Of `names`, the cache files a live message still uses: a cache file is
     /// named by its content hash, so the same photo can sit in a disappearing
     /// chat and an ordinary one, and expiring one must not delete the other.

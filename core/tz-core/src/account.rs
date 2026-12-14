@@ -3260,6 +3260,74 @@ mod text_preview_tests {
         Ok(())
     }
 
+    #[test]
+    fn sync_progress_reaches_100_when_caught_up() -> Result<()> {
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write as _;
+        use whatsapp_rust::waproto::protobuf::Message as _;
+
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        let mut history = wa::HistorySync::default();
+        history.sync_type = wa::history_sync::HistorySyncType::RECENT;
+        history.progress = Some(100);
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&history.encode_to_vec())?;
+        let bytes = encoder.finish()?;
+
+        // While offline_drained is false, progress is capped at 99.
+        worker.connected = true;
+        worker.offline_drained = false;
+        worker.project_history(&bytes, None, None)?;
+        // Once connected, offline_drained, and no pending inbox, progress reaches 100.
+        worker.offline_drained = true;
+        worker.project_history(&bytes, None, None)?;
+
+        let progresses: Vec<u32> = sink.0.lock().unwrap().iter().filter_map(|e| match e {
+            Event::SyncProgress(p) => Some(*p),
+            _ => None,
+        }).collect();
+        assert_eq!(progresses, vec![99, 100]);
+        Ok(())
+    }
+
+    #[test]
+    fn presence_cached_before_connect_and_migrated_across_lid_pair() -> Result<()> {
+        use whatsapp_rust::types::events::{Connected, Event as E, PresenceUpdate};
+        use whatsapp_rust::types::presence::PresenceStatus;
+
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        let lid: Jid = "12345@lid".parse().unwrap();
+        let pn: Jid = "15550009999@s.whatsapp.net".parse().unwrap();
+
+        // Presence arriving before Connected (e.g. during resubscribe) is cached and emitted on connect.
+        let ts = whatsapp_rust::wacore::time::from_secs(1_700_000_123).unwrap();
+        worker.protocol_event(&E::Presence(
+            PresenceUpdate::builder()
+                .from(lid.clone())
+                .status(PresenceStatus::Unavailable)
+                .last_seen(ts)
+                .build(),
+        ))?;
+        assert!(sink.0.lock().unwrap().is_empty());
+
+        worker.watched = Some(lid.to_non_ad_string());
+        worker.protocol_event(&E::Connected(Connected::builder().build()))?;
+        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(
+            e,
+            Event::Presence { chat, online: false, last_seen: 1_700_000_123 } if chat == "12345@lid"
+        )));
+
+        // Learning the LID<->PN pair migrates cached presence and re-emits under the PN.
+        sink.0.lock().unwrap().clear();
+        assert!(worker.learn_pair(&lid, &pn)?);
+        assert_eq!(worker.watched.as_deref(), Some("15550009999@s.whatsapp.net"));
+        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(
+            e,
+            Event::Presence { chat, online: false, last_seen: 1_700_000_123 } if chat == "15550009999@s.whatsapp.net"
+        )));
+        Ok(())
+    }
+
     struct FakeLids {
         map: HashMap<String, String>,
         calls: Arc<std::sync::atomic::AtomicUsize>,
@@ -5239,7 +5307,8 @@ impl Worker {
 
     fn report_sync(&mut self) {
         let pending = self.store.inbox_pending().unwrap_or(true);
-        let active = (self.connected && !self.offline_drained) || pending;
+        let active_inbox = self.store.inbox_active().unwrap_or(true);
+        let active = (self.connected && !self.offline_drained) || active_inbox;
         let ok = self.connected && self.offline_drained && !pending && self.app_state_failures.is_empty();
         if self.sync_report.replace((active, ok)) != Some((active, ok)) {
             let text = if ok { "Message recovery complete" } else if active { "Synchronizing messages" }
@@ -5476,12 +5545,19 @@ impl Worker {
         let alias = lid.to_non_ad_string();
         let jid = pn.to_non_ad_string();
         self.lids.insert(l, p);
-        if self.watched.as_deref() == Some(alias.as_str()) { self.watched = Some(jid.clone()); }
+        let was_watched = self.watched.as_deref() == Some(alias.as_str());
+        if was_watched { self.watched = Some(jid.clone()); }
         if let Some(call) = self.call.as_mut().filter(|call| call.peer == alias) { call.peer = jid.clone(); }
-        self.presence.remove(&alias);
-        self.emit(Event::IdentityChanged { jid, alias: Some(alias) });
+        if let Some(state) = self.presence.remove(&alias) {
+            self.presence.entry(jid.clone()).or_insert(state);
+        }
+        self.watched_presences.remove(&alias);
+        self.emit(Event::IdentityChanged { jid: jid.clone(), alias: Some(alias) });
         if merged {
             self.emit(Event::ChatsChanged);
+        }
+        if was_watched {
+            self.watch_presence(jid);
         }
         Ok(true)
     }
@@ -8286,6 +8362,9 @@ impl Worker {
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
                 self.announce_presence();
+                for (chat, &(online, last_seen)) in &self.presence {
+                    self.emit(Event::Presence { chat: chat.clone(), online, last_seen });
+                }
                 if let Some(chat) = self.watched.clone() {
                     self.watch_presence(chat);
                 }
@@ -8440,7 +8519,7 @@ impl Worker {
                 let online = matches!(p.status, PresenceStatus::Available);
                 let last_seen = p.last_seen.map(|t| t.as_secs()).unwrap_or(0);
                 let state = (online, last_seen);
-                if self.connected && self.presence.insert(chat.clone(), state) != Some(state) {
+                if self.presence.insert(chat.clone(), state) != Some(state) && self.connected {
                     self.emit(Event::Presence { chat, online, last_seen });
                 }
             }
@@ -9033,8 +9112,11 @@ impl Worker {
                 timed_out: done.timed_out,
             });
         }
-        if let Some(progress) = rest.progress {
-            self.emit(Event::SyncProgress(progress.min(99)));
+        if !on_demand && let Some(progress) = rest.progress {
+            let active_inbox = self.store.inbox_active().unwrap_or(true);
+            let done = self.connected && self.offline_drained && !active_inbox;
+            let capped = if done && progress >= 100 { 100 } else { progress.min(99) };
+            self.emit(Event::SyncProgress(capped));
         }
         self.emit(Event::ChatsChanged);
         if !names.is_empty() && touched.is_empty() {
@@ -11600,6 +11682,7 @@ impl Worker {
     /// Subscribes to a 1:1 chat's presence; the library renews the
     /// subscription on reconnect. Groups have no presence.
     fn watch_presence(&mut self, chat: String) {
+        let chat = self.canonical_str(&chat);
         // What we know at once; the subscription brings updates.
         if let Some((online, last_seen)) = self.presence.get(&chat).copied() {
             self.emit(Event::Presence { chat: chat.clone(), online: online && self.connected, last_seen });
@@ -11609,7 +11692,9 @@ impl Worker {
         if jid.server != Server::Pn && jid.server != Server::Lid {
             return;
         }
-        if !self.watched_presences.insert(chat) { return; }
+        if !self.watched_presences.insert(chat.clone()) && self.presence.contains_key(&chat) {
+            return;
+        }
         self.refresh_requests += 1;
         self.runtime.spawn(async move {
             if let Err(e) = client.presence().subscribe(jid).await {
