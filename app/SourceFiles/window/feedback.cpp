@@ -430,9 +430,11 @@ namespace {
 }
 
 // See-through, but still easy to read.
-constexpr auto kTranslucentOpacity = 0.82;
+constexpr auto kTranslucentOpacity = 0.92;
 // Away from the window's edge in a corner.
 constexpr auto kCornerMargin = 16;
+// Clear the top bar / "Archive chat" row when anchored at the top.
+constexpr auto kTopClearance = 56;
 
 } // namespace
 
@@ -518,7 +520,8 @@ void FeedbackToast::show(
 		.text = TextWithEntities{ request.text },
 		// lib_ui slides a toast in from the side it is attached to.
 		.attach = top ? RectPart::Top : RectPart::Bottom,
-		.addToAttachSide = top ? rpl::single(0) : std::move(bottomInset),
+		.addToAttachSide = top ? rpl::single(kTopClearance) : std::move(bottomInset),
+		.adaptive = true,
 		.infinite = true,
 	};
 	if (media) {

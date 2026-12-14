@@ -1316,4 +1316,108 @@ void MessageLayoutCards::selectCard(int index) {
 	update();
 }
 
+GroupSenderPreview::GroupSenderPreview(
+		QWidget *parent,
+		Fn<GroupSenderPreviewState()> readState,
+		rpl::producer<> updates)
+: Ui::RpWidget(parent)
+, _readState(std::move(readState)) {
+	resize(396, 134);
+	setMinimumHeight(134);
+	std::move(updates) | rpl::on_next([=] { update(); }, lifetime());
+}
+
+void GroupSenderPreview::paintEvent(QPaintEvent *) {
+	QPainter p(this);
+	PainterHighQualityEnabler hq(p);
+
+	const auto r = rect().adjusted(0, 2, 0, -2);
+	p.setPen(QPen(st::shadowFg, 1));
+	p.setBrush(st::windowBgOver);
+	p.drawRoundedRect(r, 10, 10);
+
+	const auto st = _readState ? _readState() : GroupSenderPreviewState{};
+	const auto drawBubble = [&](int top, const QString &avatarId, const QString &avatarTitle,
+			const QString &primary, const QString &secondary, bool isUnsaved, const QString &body, int colorIdx) {
+		const auto avSize = 30;
+		const auto avX = r.x() + 14;
+		const auto avY = top + 16;
+		PaintInitialsUserpic(p, avX, avY, avSize, avatarId, avatarTitle);
+
+		const auto bx = avX + avSize + 10;
+		const auto bw = std::min(r.width() - (bx - r.x()) - 14, 340);
+		const auto bh = 48;
+		const auto bubble = QRect(bx, top, bw, bh);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::msgInBg);
+		p.drawRoundedRect(bubble, 10, 10);
+
+		const auto padX = 10;
+		const auto padY = 6;
+		const auto contentW = std::max(1, bw - padX * 2);
+		const auto &nameFont = (isUnsaved && st.italic) ? st::msgNameFont->italic() : st::msgNameFont;
+		p.setFont(nameFont);
+		p.setPen(NameFg(colorIdx));
+		if (secondary.isEmpty()) {
+			p.drawText(bx + padX, top + padY + nameFont->ascent, nameFont->elided(primary, contentW));
+		} else if (st.split) {
+			const auto secW = st::msgDateFont->width(secondary);
+			const auto gap = nameFont->spacew * 2;
+			p.drawText(bx + padX, top + padY + nameFont->ascent, nameFont->elided(primary, std::max(0, contentW - secW - gap)));
+			p.setFont(st::msgDateFont);
+			p.setPen(st::msgInDateFg);
+			p.drawText(bx + padX + contentW - secW, top + padY + nameFont->ascent, secondary);
+		} else {
+			const auto secText = u" \u00B7 "_q + secondary;
+			const auto secW = st::msgDateFont->width(secText);
+			const auto shown = nameFont->elided(primary, std::max(0, contentW - secW));
+			const auto nameW = nameFont->width(shown);
+			p.drawText(bx + padX, top + padY + nameFont->ascent, shown);
+			p.setFont(st::msgDateFont);
+			p.setPen(st::msgInDateFg);
+			p.drawText(bx + padX + nameW, top + padY + nameFont->ascent, secText);
+		}
+
+		p.setFont(st::normalFont);
+		p.setPen(st::windowFg);
+		p.drawText(bx + padX, top + padY + nameFont->height + 2 + st::normalFont->ascent, body);
+
+		p.setFont(st::msgDateFont);
+		p.setPen(st::msgInDateFg);
+		const auto time = u"2:30 PM"_q;
+		p.drawText(bx + bw - padX - st::msgDateFont->width(time), top + bh - 6, time);
+	};
+
+	// 1. Named non-contact ("Example").
+	const auto exPhone = u"+55 41 9999-0000"_q;
+	QString exPrimary;
+	QString exSecondary;
+	auto exUnsaved = false;
+	if (st.mode == 2) {
+		exPrimary = exPhone;
+	} else if (st.mode == 1) {
+		exPrimary = st.tilde ? u"~ Example"_q : u"Example"_q;
+		exUnsaved = true;
+	} else {
+		exPrimary = st.tilde ? u"~ Example"_q : u"Example"_q;
+		exSecondary = exPhone;
+		exUnsaved = true;
+	}
+	drawBubble(r.y() + 12, u"example1@s.whatsapp.net"_q, u"Example"_q,
+		exPrimary, exSecondary, exUnsaved, u"Hey, here is an example message!"_q, 2);
+
+	// 2. Unnamed non-contact (phone number only).
+	const auto unPhone = u"+55 41 9888-7766"_q;
+	QString unPrimary = unPhone;
+	QString unSecondary;
+	auto unUnsaved = false;
+	if (st.mode == 0 && st.unknownRight) {
+		unPrimary = u"Unknown"_q;
+		unSecondary = unPhone;
+		unUnsaved = true;
+	}
+	drawBubble(r.y() + 70, u"example2@s.whatsapp.net"_q, u"+554198887766"_q,
+		unPrimary, unSecondary, unUnsaved, u"And this is an unnamed contact."_q, 5);
+}
+
 } // namespace Ui::Whatagram

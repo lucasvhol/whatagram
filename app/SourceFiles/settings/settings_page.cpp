@@ -477,6 +477,14 @@ int SettingsPage::resizeGetHeight(int newWidth) {
 					fullWidthEntry = true;
 					break;
 				}
+				if (const auto preview = dynamic_cast<Ui::Whatagram::GroupSenderPreview*>(widget.data())) {
+					const auto w = std::max(newWidth - padding.left() - padding.right(), 1);
+					preview->resize(w, preview->height());
+					preview->moveToLeft(padding.left(), y + 4, newWidth);
+					entry.height = preview->height() + 14;
+					fullWidthEntry = true;
+					break;
+				}
 				if (const auto editor = dynamic_cast<Dialogs::CategoryEditor*>(widget.data())) {
 					editor->resizeToWidth(newWidth);
 					editor->moveToLeft(0, y, newWidth);

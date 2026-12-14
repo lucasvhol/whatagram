@@ -10,6 +10,9 @@ namespace Ui::Whatagram {
 // push name, marked "~Name", when the caller has one, else "Unknown contact".
 [[nodiscard]] QString FallbackTitle(const QString &jid, const QString &pushName = QString());
 
+// Formats an E.164 phone string (e.g. "+554199687027") for readable display.
+[[nodiscard]] QString FormatPhoneNumber(const QString &phone);
+
 // Localizable "Unknown contact".
 [[nodiscard]] QString UnknownContactTitle();
 

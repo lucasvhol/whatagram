@@ -178,4 +178,26 @@ private:
 	int _pressed = -1;
 };
 
+struct GroupSenderPreviewState {
+	int mode = 0;         // 0=Both, 1=NameOnly, 2=NumberOnly
+	bool split = true;    // true=right-aligned, false=inline
+	bool unknownRight = false;
+	bool tilde = true;
+	bool italic = false;
+};
+
+class GroupSenderPreview final : public Ui::RpWidget {
+public:
+	GroupSenderPreview(
+		QWidget *parent,
+		Fn<GroupSenderPreviewState()> readState,
+		rpl::producer<> updates);
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+
+private:
+	Fn<GroupSenderPreviewState()> _readState;
+};
+
 } // namespace Ui::Whatagram

@@ -55,6 +55,21 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	raw->addDivider();
 	raw->addHeader(u"Group sender names"_q);
 	raw->setLastEntryId(u"chats.group_sender_display"_q);
+	raw->addWidgets({
+		new Ui::Whatagram::GroupSenderPreview(
+			raw,
+			[] {
+				const auto unsaved = GroupUnsavedNameStyle();
+				return Ui::Whatagram::GroupSenderPreviewState{
+					.mode = int(GroupSenderNameMode()),
+					.split = (GroupSenderNumberLayout() == GroupSenderLayout::Split),
+					.unknownRight = GroupSenderUnknownRight(),
+					.tilde = (unsaved == UnsavedNameStyle::Tilde || unsaved == UnsavedNameStyle::TildeItalic),
+					.italic = (unsaved == UnsavedNameStyle::Italic || unsaved == UnsavedNameStyle::TildeItalic),
+				};
+			},
+			SettingsChanges()),
+	}, 396, 0);
 	for (const auto &[mode, text] : {
 			std::pair{ GroupSenderDisplay::Both, u"Show name & number for non-contacts"_q },
 			std::pair{ GroupSenderDisplay::NameOnly, u"Show name only"_q },
@@ -79,7 +94,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	raw->addDescription(u"Choose how non-contact senders appear in group message headers."_q);
 	raw->addHeader(u"Unsaved contact indicator"_q);
 	for (const auto &[style, text] : {
-			std::pair{ UnsavedNameStyle::Tilde, u"Prefix with ~ (e.g. ~ Gustavo)"_q },
+			std::pair{ UnsavedNameStyle::Tilde, u"Prefix with ~ (e.g. ~ Example)"_q },
 			std::pair{ UnsavedNameStyle::Italic, u"Italicize unsaved names"_q },
 			std::pair{ UnsavedNameStyle::TildeItalic, u"Both ~ prefix and italic"_q },
 			std::pair{ UnsavedNameStyle::Plain, u"Normal (no indicator)"_q } }) {

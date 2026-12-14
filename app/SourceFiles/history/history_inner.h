@@ -200,6 +200,8 @@ private:
 		QString time;
 		QString name;
 		QString nameSecondary;
+		QString namePhone; // raw +digits for click-to-copy
+		mutable QRect nameRect; // relative to the bubble (when name itself is a phone)
 		mutable QRect nameSecondaryRect; // relative to the bubble
 		int nameColor = 0;
 		bool nameUnsaved = false;
@@ -344,6 +346,7 @@ private:
 		int button = -1; // a business message's button
 		bool sound = false; // a sticker's sound badge
 		bool fold = false; // a folded deletion's line
+		bool namePhone = false; // clickable phone number when name itself is the number
 		bool nameSecondary = false; // clickable phone number in sender header
 		explicit operator bool() const { return item >= 0; }
 		friend bool operator==(const Target &, const Target &) = default;

@@ -28,6 +28,8 @@
 
 #include <QtCore/QTimer>
 #include <QtCore/QBuffer>
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QImageReader>
 #include <QtWidgets/QFileDialog>
 #include <QtCore/QDateTime>
@@ -272,7 +274,7 @@ protected:
 		const auto over = itemAt(e->pos());
 		if (_over != over) {
 			_over = over;
-			const auto key = (over >= 0 && over != kCoverPhoto) ? std::optional{ over } : std::nullopt;
+			const auto key = (over >= 0 && over < kCoverPhoto) ? std::optional{ over } : std::nullopt;
 			_hover.setOver(key, [=] { update(); });
 			setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
 			update();
@@ -288,8 +290,8 @@ protected:
 		if (e->button() != Qt::LeftButton || _over < 0) {
 			return;
 		}
-		if (_over == kCoverPhoto) {
-			_pressed = kCoverPhoto;
+		if (_over >= kCoverPhoto) {
+			_pressed = _over;
 			return;
 		}
 		_pressed = _over;
@@ -313,6 +315,26 @@ protected:
 		}
 		if (pressed == kCoverPhoto) {
 			showPhotoMenu();
+		} else if (pressed == kCoverName) {
+			const auto rawPhone = (_info.title.isEmpty() && _chat.endsWith(u"@s.whatsapp.net"_q) && _chat != u"0@s.whatsapp.net"_q)
+				? Ui::Whatagram::FallbackTitle(_chat)
+				: QString();
+			const auto copyText = rawPhone.isEmpty() ? title() : rawPhone;
+			if (!copyText.isEmpty()) {
+				QGuiApplication::clipboard()->setText(copyText);
+				ShowFeedbackToast(window(), rawPhone.isEmpty() ? u"Copied."_q : u"Phone number copied."_q, FeedbackCategory::Clipboard);
+			}
+		} else if (pressed >= kLabeledBase) {
+			const auto idx = pressed - kLabeledBase;
+			if (idx >= 0 && idx < int(_labeled.size())) {
+				const auto &row = _labeled[idx];
+				const auto isMobile = (row.label == u"Mobile"_q);
+				const auto copyText = isMobile ? Ui::Whatagram::FallbackTitle(_chat) : row.value;
+				if (!copyText.isEmpty()) {
+					QGuiApplication::clipboard()->setText(copyText);
+					ShowFeedbackToast(window(), isMobile ? u"Phone number copied."_q : u"Copied."_q, FeedbackCategory::Clipboard);
+				}
+			}
 		} else if (pressed < int(_actions.size())) {
 			const auto &row = _actions[pressed];
 			if (row.kind == Action::CommunityGroup || row.kind == Action::ViewCommunity) {
@@ -360,6 +382,8 @@ private:
 		LeaveCommunity,
 	};
 	static constexpr auto kCoverPhoto = 100000;
+	static constexpr auto kCoverName = 100001;
+	static constexpr auto kLabeledBase = 200000;
 	struct ActionRow {
 		Action kind;
 		int top = 0;
@@ -511,7 +535,10 @@ private:
 	}
 
 	[[nodiscard]] QString title() const {
-		return _info.title.isEmpty() ? Ui::Whatagram::FallbackTitle(_chat) : _info.title;
+		if (!_info.title.isEmpty()) {
+			return _info.title;
+		}
+		return Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(_chat));
 	}
 
 	[[nodiscard]] QString status() const {
@@ -540,7 +567,7 @@ private:
 		if (!_group
 			&& _chat.endsWith(u"@s.whatsapp.net"_q)
 			&& _chat != u"0@s.whatsapp.net"_q) { // The official account has no number.
-			rows.push_back({ Ui::Whatagram::FallbackTitle(_chat), u"Mobile"_q });
+			rows.push_back({ Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(_chat)), u"Mobile"_q });
 		}
 		const auto channel = _chat.endsWith(u"@newsletter"_q);
 		if (channel) {
@@ -978,6 +1005,13 @@ private:
 		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 		_menu->addAction(u"View profile"_q, [=] { _viewProfile.fire_copy(jid); }, &st::menuIconProfile);
 		_menu->addAction(u"Message"_q, [=] { _openChat.fire_copy(jid); }, &st::menuIconChats);
+		if (jid.endsWith(u"@s.whatsapp.net"_q) && jid != u"0@s.whatsapp.net"_q) {
+			const auto rawPhone = Ui::Whatagram::FallbackTitle(jid);
+			_menu->addAction(u"Copy Phone Number"_q, [=] {
+				QGuiApplication::clipboard()->setText(rawPhone);
+				ShowFeedbackToast(window(), u"Phone number copied."_q, FeedbackCategory::Clipboard);
+			}, &st::menuIconCopy);
+		}
 		if (_myRole > 0 && member.role < 2) {
 			if (member.role == 0) {
 				_menu->addAction(u"Make group admin"_q, [=] {
@@ -1005,9 +1039,36 @@ private:
 		_menu->popup(QCursor::pos());
 	}
 
+	[[nodiscard]] QRect coverNameRect() const {
+		const auto size = st::infoCoverPhotoSize;
+		const auto left = st::infoCoverNameLeft;
+		const auto available = std::max(0, width() - left - st::infoRowRight);
+		const auto status = this->status();
+		const auto nameTop = status.isEmpty()
+			? (st::infoCoverPhotoTop + (size - st::infoNameFont->height) / 2)
+			: st::infoCoverNameTop;
+		const auto badgeWidth = _info.verified ? st::dialogsVerifiedBadge.width() + st::dialogsVerifiedSkip : 0;
+		const auto shown = st::infoNameFont->elided(title(), std::max(0, available - badgeWidth));
+		return QRect(left, nameTop, st::infoNameFont->width(shown), st::infoNameFont->height);
+	}
+
 	[[nodiscard]] int itemAt(QPoint point) const {
 		if (coverPhotoRect().contains(point)) {
 			return kCoverPhoto;
+		}
+		if (coverNameRect().marginsAdded({ 4, 4, 4, 4 }).contains(point)) {
+			return kCoverName;
+		}
+		for (auto i = 0; i != int(_labeled.size()); ++i) {
+			const auto &row = _labeled[i];
+			const auto h = st::infoLabeledPadding.top()
+				+ row.valueHeight
+				+ st::infoLabelSkip
+				+ st::infoLabelFont->height
+				+ st::infoLabeledPadding.bottom();
+			if (point.y() >= row.top && point.y() < row.top + h) {
+				return kLabeledBase + i;
+			}
 		}
 		for (auto i = 0; i != int(_actions.size()); ++i) {
 			const auto top = _actions[i].top;

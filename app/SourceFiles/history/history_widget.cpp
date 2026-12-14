@@ -3078,33 +3078,60 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 				_reactTarget = id;
 				showEmojiPanel();
 			}));
-		// tdesktop: who reacted, newest first.
+		// tdesktop: who reacted, newest first, tucked into a submenu like receipts.
 		const auto reactors = _core->reactors(chat, id);
 		if (!reactors.empty()) {
 			_menu->addSeparator();
-			auto shown = 0;
+			auto resolved = std::vector<std::tuple<QString, QString, QString>>();
+			resolved.reserve(reactors.size());
+			auto avatars = std::vector<ReceiptViewerRow>();
 			for (const auto &reactor : reactors) {
-				if (++shown > 12) {
-					_menu->addAction(u"and %1 more"_q.arg(int(reactors.size()) - 12), [] {})->setEnabled(false);
-					break;
-				}
 				const auto name = reactor.me
 					? u"You"_q
 					: [&] {
 						const auto title = _core->chatTitle(reactor.sender);
-						return title.isEmpty() ? Ui::Whatagram::FallbackTitle(reactor.sender) : title;
+						return title.isEmpty()
+							? Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(reactor.sender))
+							: title;
 					}();
 				// Our own reactions come with our device jid; the photo is
 				// stored under the account's jid.
 				const auto jid = (reactor.me && !_core->myJid().isEmpty())
 					? _core->myJid()
 					: reactor.sender;
-				_menu->addAction(base::make_unique_q<ReactorItem>(
-					_menu->menu(),
-					jid,
+				if (int(avatars.size()) < 3) {
+					avatars.push_back({ .jid = jid, .name = name });
+				}
+				resolved.emplace_back(jid, name, reactor.emoji);
+			}
+			const auto count = int(resolved.size());
+			const auto label = (count == 1)
+				? u"1 reaction"_q
+				: u"%1 reactions"_q.arg(count);
+			auto summary = base::make_unique_q<ReadReceiptsItem>(
+				_menu->menu(),
+				label,
+				QString(),
+				&st::menuIconFave,
+				std::move(avatars),
+				true,
+				[] {});
+			const auto reactionsAction = _menu->addAction(std::move(summary));
+			const auto sub = _menu->ensureSubmenu(reactionsAction, st::popupMenuWithIcons);
+			constexpr auto kMaxSubmenuReactors = 20;
+			auto shown = 0;
+			for (const auto &[jid, name, emoji] : resolved) {
+				if (++shown > kMaxSubmenuReactors) {
+					sub->addAction(u"and %1 more"_q.arg(count - kMaxSubmenuReactors), [] {})->setEnabled(false);
+					break;
+				}
+				const auto targetJid = jid;
+				sub->addAction(base::make_unique_q<ReactorItem>(
+					sub->menu(),
+					targetJid,
 					name,
-					reactor.emoji,
-					[=] { _profileRequests.fire_copy(jid); }));
+					emoji,
+					[=] { _profileRequests.fire_copy(targetJid); }));
 			}
 		}
 		needSeparator = true;
