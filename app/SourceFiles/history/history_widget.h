@@ -160,6 +160,7 @@ public:
 	void debugSchedule(int which);
 private:
 	void composingChanged();
+	void announceRecording(bool recording);
 	void markReadIfVisible();
 	[[nodiscard]] bool atBottom() const;
 	void scrollToBottom();
@@ -395,6 +396,7 @@ private:
 	QPoint _recordPressPos;
 	QString _recordChat;
 	qint64 _recordStateSent = 0; // when "recording audio..." was last sent
+	bool _recordAnnounced = false;
 	Ui::Animations::Basic _recordPulse;
 	object_ptr<Ui::RpWidget> _recordLockBubble = { nullptr };
 	void updateRecordLockGeometry();

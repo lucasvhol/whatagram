@@ -478,8 +478,10 @@ void SharedMediaBox::switchKind(SharedKind kind) {
 }
 
 int SharedMediaBox::preferredWidth() const {
+	// Telegram Desktop's shared media box: a fixed, fairly narrow column
+	// whose grid shows four large squares across.
 	const auto available = std::max(width() - 2 * st::forwardMargin, 320);
-	return std::min(available, std::clamp(int(width() * 0.62), 520, 760));
+	return std::min(available, style::ConvertScale(490));
 }
 
 int SharedMediaBox::titleHeight() const {
@@ -508,7 +510,7 @@ bool SharedMediaBox::grid() const {
 SharedMedia::GridMetrics SharedMediaBox::gridMetrics(int width, int step) const {
 	return SharedMedia::CalculateGrid(
 		width,
-		style::ConvertScale(82 + step * 16),
+		style::ConvertScale(110 + step * 16),
 		style::ConvertScale(2),
 		style::ConvertScale(3));
 }

@@ -37,8 +37,17 @@ enum class ArchivePlace {
 	Collapsed, // a slim row on top
 	MainMenu, // only in the main menu
 	TopButton, // a small button next to the search field
+	Compact, // the slim row with an icon, its title under the names
 };
 [[nodiscard]] ArchivePlace ArchiveDisplay();
+// How our own messages are named where they are quoted: "You", or our
+// profile name as Telegram does.
+[[nodiscard]] bool ReplyShowsOwnName();
+// Our profile name, once the account has reported it (kept for the session).
+void SetOwnProfileName(const QString &name);
+[[nodiscard]] QString OwnProfileName();
+// The label for our own messages in a reply: the name, or "You".
+[[nodiscard]] QString OwnReplyName();
 // Telegram's layout: every message on the left (else ours on the right).
 [[nodiscard]] bool MessagesOnLeft();
 // Extra space between messages in a chat, in pixels (0: default).
@@ -79,6 +88,13 @@ enum class ArchivePlace {
 // zapfastX's ghost mode: never tell WhatsApp we are online.
 [[nodiscard]] bool SendStatusViewReceipts();
 [[nodiscard]] bool GhostMode();
+// Ghost mode also sends no typing or recording indicator (default on).
+[[nodiscard]] bool GhostHidesTyping();
+// "Recording audio..." may be shown to the chat (off in a typing-hiding ghost mode).
+[[nodiscard]] bool SendRecordingStatus();
+// Fetch previews for links other people sent. Off by default and in ghost
+// mode: the fetch shows the link's site our IP address and when we looked.
+[[nodiscard]] bool ReceivedLinkPreviews();
 // zapfastX: messages others delete for everyone. 0 gone (WhatsApp's way),
 // 1 kept and marked deleted, 2 kept but covered until pointed at, 3 kept
 // but folded to one line until clicked (zapfastX 0023).

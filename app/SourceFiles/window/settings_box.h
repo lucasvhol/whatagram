@@ -73,6 +73,7 @@ public:
 		Themes,
 		Background,
 		Seasonal,
+		ChatList, // the chat list, its tabs and archive row, the main menu
 		Sounds,
 		StorageUsage,
 		About,
@@ -84,9 +85,9 @@ public:
 	void debugPage(int page);
 	// Screenshots: open a registry entry's page and highlight it, as search does.
 	void debugEntry(Page page, const QString &targetId);
-	// Settings > Chat Settings > Main menu.
+	// Settings > Chat List and Menu > Main menu.
 	void openMainMenuSettings();
-	// Settings > Chat Settings > Chat categories.
+	// Settings > Chat List and Menu > Chat categories.
 	void openCategorySettings();
 	// Screenshots: a real click at this height of the page.
 	void debugClick(int y);
@@ -143,6 +144,7 @@ private:
 	void buildSoundsPage(not_null<SettingsPage*> page);
 	void buildSoundChoicePage(not_null<SettingsPage*> page);
 	void buildChatsPage(not_null<SettingsPage*> page);
+	void buildChatListPage(not_null<SettingsPage*> page);
 	void buildDataPage(not_null<SettingsPage*> page);
 	void buildStorageUsagePage(not_null<SettingsPage*> page);
 	void buildAdvancedPage(not_null<SettingsPage*> page);

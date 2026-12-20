@@ -419,6 +419,7 @@ QString SettingsBox::PageTitle(Page page) {
 	case Page::Main: return u"Settings"_q;
 	case Page::Notifications: return u"Notifications and Sounds"_q;
 	case Page::Chats: return u"Chat Settings"_q;
+	case Page::ChatList: return u"Chat List and Menu"_q;
 	case Page::Data: return u"Data and Storage"_q;
 	case Page::Advanced: return u"Advanced"_q;
 	case Page::Privacy: return u"Privacy and Security"_q;
@@ -451,6 +452,7 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 	case Page::Notifications: buildNotificationsPage(raw); break;
 	case Page::Sounds: buildSoundsPage(raw); break;
 	case Page::Chats: buildChatsPage(raw); break;
+	case Page::ChatList: buildChatListPage(raw); break;
 	case Page::Data: buildDataPage(raw); break;
 	case Page::StorageUsage: buildStorageUsagePage(raw); break;
 	case Page::Advanced: buildAdvancedPage(raw); break;
@@ -714,7 +716,7 @@ SettingsBox::Page SettingsBox::parentPage() const {
 	case Page::Seasonal: return Page::Appearance;
 	case Page::StorageUsage: return Page::Data;
 	case Page::MainMenu:
-	case Page::Categories: return Page::Chats;
+	case Page::Categories: return Page::ChatList;
 	default: return Page::Main;
 	}
 }

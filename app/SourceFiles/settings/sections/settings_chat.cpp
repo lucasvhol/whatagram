@@ -9,6 +9,8 @@
 #include "styles/style_basic.h"
 #include "styles/style_whatagram.h"
 #include "ui/helpers.h"
+#include "ui/painter.h"
+#include "ui/rp_widget.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/checkbox.h"
 #include "window/background.h"
@@ -19,6 +21,8 @@
 #include "window/theme.h"
 
 #include <QtCore/QTimer>
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtWidgets/QFileDialog>
 
 #include <tuple>
@@ -26,6 +30,84 @@
 #include <vector>
 
 namespace Window {
+namespace {
+
+// A sample incoming bubble that replies to one of our messages, drawn
+// with the chat's own colours so the choice below is seen at once.
+class ReplyNamePreview final : public Ui::RpWidget {
+public:
+	explicit ReplyNamePreview(QWidget *parent) : RpWidget(parent) {
+		resize(style::ConvertScale(396), bubbleHeight() + 2 * style::ConvertScale(6));
+		SettingsChanges() | rpl::on_next([=] { update(); }, lifetime());
+	}
+
+private:
+	[[nodiscard]] static int QuoteHeight() {
+		const auto &pad = st::msgReplyPadding;
+		return pad.top() + st::msgReplyNameFont->height + st::msgReplyTextFont->height + pad.bottom();
+	}
+	[[nodiscard]] static int bubbleHeight() {
+		return 8 + QuoteHeight() + 5 + st::normalFont->height + 9;
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto name = ReplyShowsOwnName()
+			? (OwnProfileName().isEmpty() ? u"Your name"_q : OwnProfileName())
+			: u"You"_q;
+		const auto quoted = u"See you at eight?"_q;
+		const auto text = u"Yes, see you there"_q;
+		const auto time = u"10:52"_q;
+		const auto &pad = st::msgReplyPadding;
+		const auto inner = std::max({
+			st::msgReplyNameFont->width(name),
+			st::msgReplyTextFont->width(quoted),
+			st::normalFont->width(text) + 12 + st::msgDateFont->width(time) }) + pad.left() + pad.right();
+		const auto quoteH = QuoteHeight();
+		const auto bubble = QRect(
+			style::ConvertScale(4),
+			style::ConvertScale(6),
+			std::min(inner + 22, width() - 8),
+			bubbleHeight());
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::msgInBg);
+		p.drawRoundedRect(bubble, 12, 12);
+		const auto quote = QRect(bubble.x() + 11, bubble.y() + 8, bubble.width() - 22, quoteH);
+		const auto accent = st::msgInReplyBarColor->c;
+		auto bg = accent;
+		bg.setAlphaF(0.12);
+		p.setBrush(bg);
+		p.drawRoundedRect(quote, st::msgReplyRadius, st::msgReplyRadius);
+		auto clip = QPainterPath();
+		clip.addRoundedRect(quote, st::msgReplyRadius, st::msgReplyRadius);
+		p.setClipPath(clip);
+		p.fillRect(quote.x(), quote.y(), st::msgReplyBarWidth, quote.height(), accent);
+		p.setClipping(false);
+		const auto x = quote.x() + pad.left();
+		const auto w = quote.width() - pad.left() - pad.right();
+		auto y = quote.y() + pad.top();
+		p.setFont(st::msgReplyNameFont);
+		p.setPen(accent);
+		p.drawText(x, y + st::msgReplyNameFont->ascent, st::msgReplyNameFont->elided(name, w));
+		y += st::msgReplyNameFont->height;
+		p.setFont(st::msgReplyTextFont);
+		p.setPen(st::historyTextInFg);
+		p.drawText(x, y + st::msgReplyTextFont->ascent, st::msgReplyTextFont->elided(quoted, w));
+		y = quote.bottom() + 1 + 5;
+		p.setFont(st::normalFont);
+		p.drawText(quote.x(), y + st::normalFont->ascent, text);
+		p.setFont(st::msgDateFont);
+		p.setPen(st::msgInDateFg);
+		p.drawText(
+			quote.right() + 1 - st::msgDateFont->width(time),
+			y + st::normalFont->ascent,
+			time);
+	}
+};
+
+} // namespace
 
 void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	using SettingsInternal::Flag;
@@ -103,6 +185,17 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 		});
 	}
 	raw->addDivider();
+	raw->addHeader(u"Replies to your messages"_q);
+	raw->setLastEntryId(u"chats.reply_own_name"_q);
+	raw->addDescription(u"How your own messages are named when someone replies to them."_q);
+	raw->addWidgets({ new ReplyNamePreview(raw) }, 396, 0);
+	raw->addRadio(u"You"_q, [] { return !ReplyShowsOwnName(); }, [] {
+		SetBool(u"chats/reply_own_name"_q, false);
+	});
+	raw->addRadio(u"Your profile name, as Telegram shows it"_q, [] { return ReplyShowsOwnName(); }, [] {
+		SetBool(u"chats/reply_own_name"_q, true);
+	});
+	raw->addDivider();
 	raw->addHeader(u"Messaging"_q);
 	raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
 		SetBool(u"chats/send_enter"_q, true);
@@ -132,45 +225,6 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 			NotifySettingsChanged();
 		});
 	}
-	raw->addDivider();
-	raw->addHeader(u"Chat list & categories"_q);
-	raw->addToggle(&st::menuIconChatBubble, u"Show category bar"_q, [] { return CategoryBarShown(); }, [=](bool on) {
-		SetBool(u"dialogs/category_bar"_q, on);
-		rebuild();
-	});
-	raw->setLastEntryId(u"chats.category_bar"_q);
-	if (CategoryBarShown()) {
-		raw->addRow(&st::menuIconTagFilter, u"Chat categories"_q, nullptr, [=] {
-			showPage(Page::Categories, true);
-		});
-		raw->addToggle(&st::menuIconShowInChat, u"Fit sidebar to categories automatically"_q, [] { return AutoSidebarResize(); }, [](bool on) {
-			SetBool(u"dialogs/auto_sidebar_resize"_q, on);
-		});
-		raw->addDescription(u"Choose and reorder the tabs over the chat list. Tabs that don't fit go into the \u22EF menu; double-click the sidebar's edge to fit them all."_q);
-	} else {
-		raw->addDescription(u"Category tabs are hidden; All chats is shown."_q);
-	}
-	raw->addDivider();
-	raw->addHeader(u"Archived chats"_q);
-	raw->setLastEntryId(u"chats.archive"_q);
-	for (const auto &[place, text] : {
-			std::pair{ ArchivePlace::List, u"Show in the chat list"_q },
-			std::pair{ ArchivePlace::Collapsed, u"Collapsed in the chat list"_q },
-			std::pair{ ArchivePlace::TopButton, u"A button next to search"_q },
-			std::pair{ ArchivePlace::MainMenu, u"Move to the main menu"_q } }) {
-		raw->addRadio(text, [place = place] { return ArchiveDisplay() == place; }, [place = place] {
-			SetArchiveDisplay(place);
-		});
-	}
-	raw->addDivider();
-	raw->addHeader(u"Communities"_q);
-	raw->setLastEntryId(u"chats.community_tags"_q);
-	raw->addToggle(&st::communityMenuIcon, u"Show community tags"_q, [] {
-		return CommunityTagsShown();
-	}, [](bool on) {
-		SetBool(u"dialogs/community_tags"_q, on);
-	});
-	raw->addDescription(u"The small tag with the community's name on a group's row in the chat list."_q);
 	raw->addDivider();
 	{
 		// Translation (from zapfast-plus): off until chosen, asked first.
@@ -239,11 +293,61 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 		raw->addDescription(u"Status is hidden everywhere: no tab, no menu item, no rings on photos."_q);
 	}
 	raw->addDivider();
-	raw->addRow(&st::menuIconCustomize, u"Main menu"_q, nullptr, [=] {
-		showPage(Page::MainMenu, true);
-	});
 	raw->addRow(&st::menuIconShortcut, u"Keyboard Shortcuts"_q, nullptr, [=] {
 		closeAnd(_callbacks.showShortcuts);
+	});
+}
+
+// The chat list and what surrounds it: the category tabs, the archive
+// row, community tags and the main menu.
+void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
+	using SettingsInternal::Flag;
+	using SettingsInternal::SetBool;
+
+	raw->addHeader(u"Chat list & categories"_q);
+	raw->addToggle(&st::menuIconChatBubble, u"Show category bar"_q, [] { return CategoryBarShown(); }, [=](bool on) {
+		SetBool(u"dialogs/category_bar"_q, on);
+		rebuild();
+	});
+	raw->setLastEntryId(u"chats.category_bar"_q);
+	if (CategoryBarShown()) {
+		raw->addRow(&st::menuIconTagFilter, u"Chat categories"_q, nullptr, [=] {
+			showPage(Page::Categories, true);
+		});
+		raw->addToggle(&st::menuIconShowInChat, u"Fit sidebar to categories automatically"_q, [] { return AutoSidebarResize(); }, [](bool on) {
+			SetBool(u"dialogs/auto_sidebar_resize"_q, on);
+		});
+		raw->addDescription(u"Choose and reorder the tabs over the chat list. Tabs that don't fit go into the \u22EF menu; double-click the sidebar's edge to fit them all."_q);
+	} else {
+		raw->addDescription(u"Category tabs are hidden; All chats is shown."_q);
+	}
+	raw->addDivider();
+	raw->addHeader(u"Archived chats"_q);
+	raw->setLastEntryId(u"chats.archive"_q);
+	for (const auto &[place, text] : {
+			std::pair{ ArchivePlace::List, u"Show in the chat list"_q },
+			std::pair{ ArchivePlace::Collapsed, u"Collapsed in the chat list"_q },
+			std::pair{ ArchivePlace::Compact, u"Collapsed, with an icon"_q },
+			std::pair{ ArchivePlace::TopButton, u"A button next to search"_q },
+			std::pair{ ArchivePlace::MainMenu, u"Move to the main menu"_q } }) {
+		raw->addRadio(text, [place = place] { return ArchiveDisplay() == place; }, [place = place] {
+			SetArchiveDisplay(place);
+		});
+	}
+	raw->addDivider();
+	raw->addHeader(u"Communities"_q);
+	raw->setLastEntryId(u"chats.community_tags"_q);
+	raw->addToggle(&st::communityMenuIcon, u"Show community tags"_q, [] {
+		return CommunityTagsShown();
+	}, [](bool on) {
+		SetBool(u"dialogs/community_tags"_q, on);
+	});
+	raw->addDescription(u"The small tag with the community's name on a group's row in the chat list."_q);
+	raw->addDivider();
+	raw->addHeader(u"Main menu"_q);
+	raw->setLastEntryId(u"chats.main_menu_row"_q);
+	raw->addRow(&st::menuIconCustomize, u"Main menu shortcuts"_q, nullptr, [=] {
+		showPage(Page::MainMenu, true);
 	});
 }
 

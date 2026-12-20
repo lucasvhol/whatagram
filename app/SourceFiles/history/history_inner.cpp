@@ -4,6 +4,7 @@
 #include "ui/fade.h"
 #include "window/link_preview.h"
 #include "window/settings_box.h"
+#include "settings/settings_preferences.h"
 #include "window/theme.h"
 #include <QtWidgets/QToolTip>
 
@@ -254,6 +255,15 @@ Inner::Inner(QWidget *parent, bool group)
 	_senderUnknownRight = Window::GroupSenderUnknownRight();
 	_unsavedNameStyle = int(Window::GroupUnsavedNameStyle());
 	Window::SettingsChanges() | rpl::on_next([=] {
+		if (const auto own = Window::OwnReplyName(); own != _ownReplyName) {
+			_ownReplyName = own;
+			for (auto &item : _items) {
+				if (item.message.reply && item.message.reply->fromMe) {
+					item.quoteName = own;
+				}
+			}
+			update();
+		}
 		const auto senderDisplay = int(Window::GroupSenderNameMode());
 		const auto senderLayout = int(Window::GroupSenderNumberLayout());
 		const auto unknownRight = Window::GroupSenderUnknownRight();
@@ -843,6 +853,37 @@ void Inner::setAudioMeta(const QString &id, const Ui::Whatagram::AudioMetadata &
 		+ Ui::Whatagram::MessageTime(ts);
 }
 
+namespace {
+
+// Messages with nothing to show: deleted, unsupported, still to arrive.
+[[nodiscard]] bool IsStubKind(Bridge::Kind kind) {
+	return kind == Bridge::Kind::Revoked
+		|| kind == Bridge::Kind::Unsupported
+		|| kind == Bridge::Kind::Recovering;
+}
+
+// A call's second line: the duration, or why it had none.
+[[nodiscard]] QString CallInfoText(const Bridge::CallEntry &entry, bool out) {
+	const auto duration = Bridge::CallDuration(entry.seconds);
+	return !duration.isEmpty()
+		? duration
+		: out
+		? u"No answer"_q
+		: entry.missed
+		? u"Tap to call back"_q
+		: u"0:00"_q;
+}
+
+[[nodiscard]] int CallButtonSize() {
+	return style::ConvertScale(36);
+}
+
+[[nodiscard]] int StubGlyphSkip() {
+	return st::normalFont->ascent + 6;
+}
+
+} // namespace
+
 Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	auto item = Item();
 	item.label = Bridge::KindLabel(message.kind);
@@ -905,7 +946,7 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 	item.nameColor = Ui::Whatagram::ColorIndex(message.sender);
 	if (const auto &quote = message.reply) {
 		item.quoteName = quote->fromMe
-			? u"You"_q
+			? Window::OwnReplyName()
 			: !quote->senderName.isEmpty()
 			? quote->senderName
 			: !quote->sender.isEmpty()
@@ -924,7 +965,10 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		item.quoteText.replace(u'\n', u' ');
 		item.quoteColor = Ui::Whatagram::ColorIndex(quote->sender);
 	}
-	if (!message.fromMe && !message.preview && message.kind == Bridge::Kind::Text && Window::LinkPreviewsEnabled()) {
+	// A link someone else sent is fetched only if asked for in Settings:
+	// the fetch tells its site our address and that we opened the chat.
+	if (!message.fromMe && !message.preview && message.kind == Bridge::Kind::Text
+		&& Window::LinkPreviewsEnabled() && Window::ReceivedLinkPreviews()) {
 		const auto link = Window::FirstLink(message.text);
 		if (!link.isEmpty()) {
 			item.autoPreviewUrl = Window::NormalizePreviewUrl(link);
@@ -1548,7 +1592,11 @@ void Inner::layoutItem(Item &item, int width) const {
 					: st::msgDateFont->width(u" \u00B7 "_q))
 					+ st::msgDateFont->width(item.nameSecondary))))
 		: 0;
-	const auto labelWidth = item.label.isEmpty() ? 0 : st::msgServiceFont->width(item.label);
+	const auto labelWidth = item.label.isEmpty()
+		? 0
+		: IsStubKind(item.message.kind)
+		? (StubGlyphSkip() + st::normalFont->italic()->width(item.label))
+		: st::msgServiceFont->width(item.label);
 	const auto forwardedWidth = item.message.forwarded
 		? ForwardHeaderWidth(ForwardHeaderOf(item.message))
 		: 0;
@@ -1645,7 +1693,16 @@ void Inner::layoutItem(Item &item, int width) const {
 		const auto w = std::min(st::msgPollWidth, maxContent);
 		mediaSize = QSize(w, st::msgFileInfoFont->height + 6 + int(poll.options.size()) * st::msgPollOptionHeight + st::msgFileInfoFont->height + 4);
 	} else if (item.call) {
-		mediaSize = QSize(std::min(st::msgCallWidth, maxContent), st::msgCallHeight);
+		// As wide as its words and the call-back button, not a fixed slab.
+		const auto entry = Bridge::ParseCallEntry(item.message.text);
+		const auto info = CallInfoText(entry, item.message.fromMe);
+		const auto words = std::max(
+			st::msgFileNameFont->width(entry.title),
+			st::msgCallArrowIn.width() + 4 + st::msgFileInfoFont->width(info));
+		const auto wanted = words + 16 + CallButtonSize();
+		mediaSize = QSize(
+			std::min(std::clamp(wanted, style::ConvertScale(170), st::msgCallWidth), maxContent),
+			st::msgCallHeight);
 	} else if (item.card) {
 		// Location: the map image, then name and address. Contact: photo,
 		// name and number, then a "Message" button.
@@ -2424,6 +2481,34 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		p.setPen(out ? st::msgOutServiceFg : st::msgInServiceFg);
 		if (hideMessage) {
 			placeholder(QRectF(x, y + 3, std::min(item.contentWidth, 80), st::msgServiceFont->height - 5));
+		} else if (IsStubKind(item.message.kind)) {
+			// Nothing to read here: a quiet italic line with a small mark,
+			// not the accent colour real content gets.
+			const auto ink = (out ? st::msgOutDateFg : st::msgInDateFg)->c;
+			const auto &font = st::normalFont->italic();
+			const auto side = double(font->ascent) * 0.9;
+			const auto mark = QRectF(x + 0.75, y + (st::msgServiceFont->height - side) / 2., side, side);
+			{
+				auto hq = PainterHighQualityEnabler(p);
+				p.setPen(QPen(ink, 1.4, Qt::SolidLine, Qt::RoundCap));
+				p.setBrush(Qt::NoBrush);
+				p.drawEllipse(mark);
+				const auto c = mark.center();
+				if (item.message.kind == Bridge::Kind::Revoked) {
+					const auto d = side * 0.5 * 0.7071;
+					p.drawLine(QPointF(c.x() - d, c.y() - d), QPointF(c.x() + d, c.y() + d));
+				} else if (item.message.kind == Bridge::Kind::Unsupported) {
+					p.drawLine(QPointF(c.x(), c.y() - side * 0.22), QPointF(c.x(), c.y() + side * 0.04));
+					p.drawPoint(QPointF(c.x(), c.y() + side * 0.24));
+				} else {
+					// Waiting: clock hands.
+					p.drawLine(c, QPointF(c.x(), c.y() - side * 0.26));
+					p.drawLine(c, QPointF(c.x() + side * 0.2, c.y()));
+				}
+			}
+			p.setFont(font);
+			p.setPen(ink);
+			p.drawText(x + StubGlyphSkip(), y + (st::msgServiceFont->height - font->height) / 2 + font->ascent, item.label);
 		} else {
 			p.drawText(x, y + st::msgServiceFont->ascent, item.label);
 		}
@@ -3253,8 +3338,19 @@ void Inner::paintCall(QPainter &p, const Item &item, QRect bubble) const {
 	const auto &phone = entry.video
 		? (out ? st::msgCallVideoOut : st::msgCallVideoIn)
 		: (out ? st::msgCallPhoneOut : st::msgCallPhoneIn);
-	phone.paint(p, rect.right() + 1 - phone.width(), rect.y() + (rect.height() - phone.height()) / 2, width());
-	const auto available = rect.width() - phone.width() - 8;
+	const auto side = CallButtonSize();
+	const auto button = QRect(rect.right() + 1 - side, rect.y() + (rect.height() - side) / 2, side, side);
+	{
+		// A soft disc says the icon can be pressed.
+		auto hq = PainterHighQualityEnabler(p);
+		auto bg = (out ? st::msgOutReplyBarColor : st::msgInReplyBarColor)->c;
+		bg.setAlphaF(0.14);
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		p.drawEllipse(button);
+	}
+	phone.paint(p, button.x() + (side - phone.width()) / 2, button.y() + (side - phone.height()) / 2, width());
+	const auto available = rect.width() - side - 12;
 	p.setFont(st::msgFileNameFont);
 	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
 	const auto top = rect.y() + (rect.height() - st::msgFileNameFont->height - st::msgFileInfoFont->height) / 2;
@@ -3268,10 +3364,7 @@ void Inner::paintCall(QPainter &p, const Item &item, QRect bubble) const {
 	const auto infoTop = top + st::msgFileNameFont->height;
 	arrow.paint(p, rect.x(), infoTop + (st::msgFileInfoFont->height - arrow.height()) / 2, width());
 	// The time is in the corner already: the duration, or why it had none.
-	auto info = Bridge::CallDuration(entry.seconds);
-	if (info.isEmpty()) {
-		info = out ? u"No answer"_q : entry.missed ? QString() : u"0:00"_q;
-	}
+	const auto info = CallInfoText(entry, out);
 	p.setFont(st::msgFileInfoFont);
 	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
 	p.drawText(
@@ -3359,6 +3452,13 @@ int Inner::webPageHeight(const Item &item, int width) const {
 	}
 	if (!page.description.isEmpty()) {
 		auto layout = QTextLayout(page.description, st::normalFont->f);
+		layout.setTextOption(QTextOption(Qt::AlignLeft));
+		{
+			// A word longer than the card breaks instead of running out of it.
+			auto option = layout.textOption();
+			option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+			layout.setTextOption(option);
+		}
 		layout.beginLayout();
 		auto lines = 0;
 		while (lines < 3) {
@@ -3436,6 +3536,11 @@ void Inner::paintWebPage(QPainter &p, const Item &item, QRect bubble) const {
 		const auto bottom = rect.bottom() - 3;
 		const auto availH = std::max(bottom - y, 0);
 		auto layout = QTextLayout(page.description, st::normalFont->f);
+		{
+			auto option = layout.textOption();
+			option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+			layout.setTextOption(option);
+		}
 		layout.beginLayout();
 		auto lineY = y;
 		for (auto lineIdx = 0; lineIdx < 3; ++lineIdx) {

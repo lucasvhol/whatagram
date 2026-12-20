@@ -1245,6 +1245,10 @@ pub struct Core {
 /// A notification's text for a message of a background account.
 fn background_preview(row: &MessageRow) -> String {
     use tz_core::content::kind;
+    // Disappearing content stays out of the notification centre.
+    if row.expires_at.is_some() {
+        return "New message".into();
+    }
     let text = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let label = match row.kind {
         kind::IMAGE => "Photo",

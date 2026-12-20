@@ -9,6 +9,7 @@
 #include "ui/qt_object_factory.h"
 #include "styles/style_shared_media.h"
 
+#include "styles/palette.h"
 namespace Window::SharedMedia {
 
 class CategoryTabs::Tab final : public Ui::AbstractButton {
@@ -89,6 +90,12 @@ void CategoryTabs::setActive(SharedKind kind) {
 
 rpl::producer<SharedKind> CategoryTabs::requests() const {
 	return _requests.events();
+}
+
+void CategoryTabs::paintEvent(QPaintEvent *e) {
+	// A line under the strip sets the tabs apart from the content.
+	auto p = QPainter(this);
+	p.fillRect(0, height() - st::lineWidth, width(), st::lineWidth, st::shadowFg);
 }
 
 void CategoryTabs::resizeEvent(QResizeEvent *e) {

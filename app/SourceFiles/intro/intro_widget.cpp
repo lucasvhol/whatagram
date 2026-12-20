@@ -1412,6 +1412,13 @@ void Widget::paintAuthTarget(
 		p.setPen(st::windowBoldFg);
 		p.drawText(QRect(0, box.y(), width(), box.height()), Qt::AlignCenter, pairCode);
 	} else if (_qr.isNull()) {
+		{
+			// The frame the code will fill, so the screen does not jump.
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(QPen(st::menuSeparatorFg, 1.));
+			p.setBrush(st::windowBgOver);
+			p.drawRoundedRect(box.adjusted(-10, -10, 10, 10), 12, 12);
+		}
 		if (_status.isEmpty() && _authError.isEmpty() && !anim::Disabled()) {
 			if (!_spinner.animating()) {
 				_spinner.start();
@@ -1609,15 +1616,30 @@ void Widget::paintSync(QPainter &p) {
 		p.drawLine(badge.x() + 17, badge.y() + 29, badge.x() + 25, badge.y() + 37);
 		p.drawLine(badge.x() + 25, badge.y() + 37, badge.x() + 39, badge.y() + 21);
 	} else {
+		// The app icon inside a turning ring: one centred mark, clear of
+		// the title below it.
+		const auto ringSize = 84;
+		const auto iconSize = 60;
+		const auto ring = QRectF((width() - ringSize) / 2., centerY - 2, ringSize, ringSize);
 		const auto icon = QIcon(u":/app/whatagram.ico"_q);
-		const auto iconSize = 52;
-		icon.paint(&p, QRect((width() - iconSize) / 2, centerY + 2, iconSize, iconSize));
-		if (!anim::Disabled()) {
+		icon.paint(&p, QRect(
+			(width() - iconSize) / 2,
+			int(ring.y()) + (ringSize - iconSize) / 2,
+			iconSize,
+			iconSize));
+		const auto inner = ring.adjusted(1.5, 1.5, -1.5, -1.5);
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(st::windowBgOver->c, 3., Qt::SolidLine, Qt::RoundCap));
+		p.drawEllipse(inner);
+		p.setPen(QPen(st::windowActiveTextFg->c, 3., Qt::SolidLine, Qt::RoundCap));
+		if (anim::Disabled()) {
+			p.drawArc(inner, 90 * 16, -90 * 16);
+		} else {
 			if (!_spinner.animating()) {
-				_spinner.start();
+				_spinner.start(); // drives the repaints
 			}
-			const auto s = st::introSpinner.size;
-			_spinner.draw(p, QPoint((width() - s.width()) / 2, centerY + 62), width());
+			const auto turn = (crl::now() % 1400) / 1400.;
+			p.drawArc(inner, int((90. - 360. * turn) * 16), -100 * 16);
 		}
 	}
 
@@ -1656,9 +1678,12 @@ void Widget::paintSync(QPainter &p) {
 			p.setBrush(st::windowBgActive);
 			p.drawRoundedRect(QRect(barRect.x(), barRect.y(), fillW, barH), barH / 2., barH / 2.);
 		} else {
+			// Nothing counted yet: a segment travels along the bar.
 			const auto pulseW = barW / 3;
+			const auto t = anim::Disabled() ? 0.5 : ((crl::now() % 1600) / 1600.);
+			const auto x = barRect.x() + int((barW - pulseW) * (0.5 - 0.5 * std::cos(t * 2. * 3.14159265358979)));
 			p.setBrush(st::windowBgActive);
-			p.drawRoundedRect(QRect(barRect.x() + (barW - pulseW) / 2, barRect.y(), pulseW, barH), barH / 2., barH / 2.);
+			p.drawRoundedRect(QRect(x, barRect.y(), pulseW, barH), barH / 2., barH / 2.);
 		}
 	}
 }

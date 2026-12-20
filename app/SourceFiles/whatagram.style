@@ -276,9 +276,9 @@ msgForwardedIcon: 13px; // the outlined arrow's box
 msgForwardedIconSkip: 4px; // arrow to label
 msgForwardedManyShift: 5px; // the second arrow of "Forwarded many times"
 msgForwardedSkip: 2px; // the line to what's under it
-msgReplyPadding: margins(10px, 3px, 8px, 4px);
+msgReplyPadding: margins(11px, 5px, 9px, 6px);
 msgReplyBarWidth: 3px;
-msgReplyRadius: 5px;
+msgReplyRadius: 6px;
 msgReplyNameFont: font(13px semibold);
 msgReplyTextFont: font(13px);
 msgReplySkip: 5px;

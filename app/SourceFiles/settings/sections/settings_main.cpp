@@ -52,6 +52,9 @@ void SettingsBox::buildMainPage(not_null<SettingsPage*> raw) {
 	raw->addRow(&st::menuIconChatBubble, u"Chat Settings"_q, nullptr, [=] {
 		showPage(Page::Chats, true);
 	});
+	raw->addRow(&st::menuIconCustomize, u"Chat List and Menu"_q, nullptr, [=] {
+		showPage(Page::ChatList, true);
+	});
 	raw->addRow(&st::menuIconNotifications, u"Notifications and Sounds"_q, nullptr, [=] {
 		showPage(Page::Notifications, true);
 	});

@@ -7,6 +7,7 @@
 #include "ui/toast/toast.h"
 #include "ui/widgets/labels.h"
 #include "styles/palette.h"
+#include "styles/style_widgets.h"
 
 #include <QtCore/QSettings>
 #include <QtWidgets/QGraphicsOpacityEffect>
@@ -44,11 +45,11 @@ std::map<const QWidget*, FallbackEntry> &FallbackRegistry() {
 
 int64_t DefaultDuration(FeedbackSeverity severity) {
 	switch (severity) {
-	case FeedbackSeverity::RoutineInfo: return 2200;
-	case FeedbackSeverity::Warning: return 3600;
+	case FeedbackSeverity::RoutineInfo: return 1600;
+	case FeedbackSeverity::Warning: return 3000;
 	case FeedbackSeverity::BlockingError: return 5000;
 	}
-	return 2200;
+	return 1600;
 }
 
 } // namespace
@@ -431,6 +432,33 @@ namespace {
 
 // See-through, but still easy to read.
 constexpr auto kTranslucentOpacity = 0.92;
+
+// Bottom messages ("Copied", "Downloading..."): a compact pill, built from
+// lib_ui's toast so this file needs no app style sheet (the tests have none).
+[[nodiscard]] const style::Toast &CompactToastStyle() {
+	static const auto result = [] {
+		auto toast = st::defaultToast;
+		toast.style.font = style::font(style::ConvertScale(12), 0, 0);
+		toast.padding = style::margins(
+			style::ConvertScale(13),
+			style::ConvertScale(6),
+			style::ConvertScale(13),
+			style::ConvertScale(7));
+		toast.margin = style::margins(
+			style::ConvertScale(10),
+			style::ConvertScale(8),
+			style::ConvertScale(10),
+			style::ConvertScale(8));
+		toast.minWidth = 0;
+		toast.maxWidth = style::ConvertScale(320);
+		toast.radius = style::ConvertScale(10);
+		toast.durationFadeIn = 120;
+		toast.durationFadeOut = 220;
+		toast.durationSlide = 130;
+		return toast;
+	}();
+	return result;
+}
 // Away from the window's edge in a corner.
 constexpr auto kCornerMargin = 16;
 // Clear the top bar / "Archive chat" row when anchored at the top.
@@ -518,6 +546,8 @@ void FeedbackToast::show(
 		|| (position == FeedbackPosition::TopRight);
 	auto config = Ui::Toast::Config{
 		.text = TextWithEntities{ request.text },
+		// A small pill: routine messages should be glanced at, not read around.
+		.st = &CompactToastStyle(),
 		// lib_ui slides a toast in from the side it is attached to.
 		.attach = top ? RectPart::Top : RectPart::Bottom,
 		.addToAttachSide = top ? rpl::single(kTopClearance) : std::move(bottomInset),

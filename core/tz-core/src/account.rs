@@ -82,6 +82,25 @@ const SYNC_RECENT_ON_DEMAND: i32 = 9;
 /// A failed send is retried this many times (on reconnect, or after a delay
 /// while connected) before the message shows as failed.
 const MAX_SEND_ATTEMPTS: u32 = 3;
+/// A new connection's follow-up work runs in this many parts, this far apart.
+const CONNECT_STAGES: u8 = 3;
+const CONNECT_STAGE_GAP: Duration = Duration::from_secs(2);
+/// Chat-list presence: how many recent chats are watched, and how far apart
+/// the subscriptions go out.
+const PRESENCE_WATCH_CHATS: i64 = 10;
+const PRESENCE_WATCH_GAP: Duration = Duration::from_millis(1500);
+/// Waited past a temporary restriction's stated end before reconnecting.
+const BAN_LIFT_MARGIN: Duration = Duration::from_secs(15);
+/// How long one send may take before it is abandoned and retried. A first
+/// send to a large group fetches keys for every member device, so cutting
+/// it off early only fails the message.
+const SEND_CEILING_DIRECT: Duration = Duration::from_secs(45);
+const SEND_CEILING_GROUP: Duration = Duration::from_secs(150);
+/// After the send went out: how long the server's ack may take.
+const ACK_WAIT: Duration = Duration::from_secs(35);
+/// A scheduled message this far past its time is held for the user to send
+/// or delete, not sent late.
+const SCHEDULED_MAX_LATE_SECS: i64 = 3600;
 /// The sleep/resume watchdog ticks this often; a longer wall-clock gap
 /// between ticks means the process was suspended.
 const WATCHDOG_TICK: Duration = Duration::from_secs(5);
@@ -1184,6 +1203,10 @@ enum Input {
     CallRoster { id: String, participants: Vec<String> },
     /// Time to send scheduled messages that came due.
     ScheduledTick,
+    /// A later part of the work a new connection starts (see `connect_stage`).
+    ConnectStage { epoch: u64, stage: u8 },
+    /// A temporary restriction's time is up: connecting may be tried again.
+    BanLifted,
     /// The peer's video changed (`token`: they ask us to switch to video).
     PeerVideo { id: String, on: bool, token: Option<whatsapp_rust::voip::VideoUpgradeToken>, ended: bool },
     /// Turning our camera on or off failed.
@@ -1514,10 +1537,16 @@ impl Account {
         let thread = std::thread::Builder::new()
             .name(format!("tz-account-{id}"))
             .spawn(move || {
+                log_panic_locations();
                 let mut worker = Worker::new(config, store, runtime, sink, worker_tx, worker_media);
                 worker.video = worker_video;
                 worker.active_download_names = worker_active_downloads;
-                worker.run(rx, session_lock, key_for_inbox);
+                // A panic must not leave a dead worker behind a client that
+                // still acknowledges messages and a window that looks fine.
+                let run = std::panic::AssertUnwindSafe(|| worker.run(rx, session_lock, key_for_inbox));
+                if std::panic::catch_unwind(run).is_err() {
+                    worker.halt_after_panic();
+                }
             })?;
         Ok(Self { id, tx, archive, key, media, active_downloads, video, thread: Some(thread) })
     }
@@ -1668,6 +1697,9 @@ struct Worker {
     communities_refresh: Refresh,
     communities_run: u64,
     communities_failures: u32,
+    /// Scheduled messages left in the list this run: too late to send
+    /// unasked, or their send failed.
+    scheduled_held: HashSet<i64>,
     /// ZF10: bumped by every live link change; a metadata fetch or a
     /// communities pass started before it must not undo it.
     link_generation: u64,
@@ -3238,6 +3270,52 @@ mod text_preview_tests {
     }
 
     #[test]
+    fn a_worker_panic_takes_the_link_down_and_says_so() -> Result<()> {
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        worker.connected = true;
+        let run = std::panic::AssertUnwindSafe(|| -> () { panic!("synthetic") });
+        assert!(std::panic::catch_unwind(run).is_err());
+        worker.halt_after_panic();
+        assert!(!worker.connected);
+        assert!(worker.stop.load(Ordering::Acquire));
+        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::Link(LinkState::Failed(_)))));
+        Ok(())
+    }
+
+    #[test]
+    fn a_scheduled_message_that_cannot_be_sent_stays_listed() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        worker.connected = true; // no client yet: the send itself fails
+        let chat = "15550000002@s.whatsapp.net";
+        let entry = store::Scheduled { chat: chat.into(), at: now_secs() - 5, text: "later".into(), ..Default::default() };
+        worker.store.batch(|b| b.add_scheduled(&entry))?;
+        worker.send_due_scheduled();
+        let due = worker.store.batch(|b| b.due_scheduled(now_secs()))?;
+        assert_eq!(due.len(), 1, "the unsent message is still stored");
+        assert!(worker.scheduled_held.contains(&due[0]), "and is not retried every tick");
+        worker.send_due_scheduled();
+        assert_eq!(worker.store.batch(|b| b.due_scheduled(now_secs()))?, due);
+        Ok(())
+    }
+
+    #[test]
+    fn an_overdue_scheduled_message_is_held_not_sent() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        worker.connected = true;
+        let entry = store::Scheduled {
+            chat: "15550000002@s.whatsapp.net".into(),
+            at: now_secs() - SCHEDULED_MAX_LATE_SECS - 60,
+            text: "morning".into(),
+            ..Default::default()
+        };
+        let sid = worker.store.batch(|b| b.add_scheduled(&entry))?;
+        worker.send_due_scheduled();
+        assert!(worker.scheduled_held.contains(&sid));
+        assert_eq!(worker.store.batch(|b| b.due_scheduled(now_secs()))?, vec![sid], "kept under its own id");
+        Ok(())
+    }
+
+    #[test]
     fn stream_replacement_fences_network_results_and_preserves_local_data() -> Result<()> {
         use whatsapp_rust::types::events::{Event as E, StreamReplaced};
 
@@ -4436,6 +4514,7 @@ impl Worker {
             communities_refresh: Refresh::new(crate::sync_policy::COMMUNITIES_FRESHNESS),
             communities_run: 0,
             communities_failures: 0,
+            scheduled_held: HashSet::new(),
             link_generation: 0,
             communities_pass_generation: 0,
             channels_refresh: Refresh::new(crate::sync_policy::CHANNELS_FRESHNESS),
@@ -4582,6 +4661,15 @@ impl Worker {
                 }
                 Err(e) => log::warn!("reclassifying business messages failed: {e:#}"),
             }
+        }
+        // Broadcast-list messages older builds filed under the list's id.
+        match self.store.batch(|b| b.rehome_received_broadcasts()) {
+            Ok(0) => {}
+            Ok(n) => {
+                log::info!("{n} broadcast-list chats moved to their senders' chats");
+                self.emit(Event::ChatsChanged);
+            }
+            Err(e) => log::warn!("moving broadcast-list messages failed: {e:#}"),
         }
         // The official WhatsApp account (0@s.whatsapp.net) has no contact card,
         // push name or user info, so without this it is titled "+0".
@@ -4820,6 +4908,8 @@ impl Worker {
                     }
                 }
                 Input::ScheduledTick => self.scheduled_tick(),
+                Input::ConnectStage { epoch, stage } => self.connect_stage(epoch, stage),
+                Input::BanLifted => self.ban_lifted(),
                 Input::PeerVideo { id, on, token, ended } => {
                     if let Some(call) = self.call.as_mut().filter(|c| c.id == id) {
                         if token.is_some() {
@@ -5107,6 +5197,11 @@ impl Worker {
                 }
             }
         }
+        self.halt();
+    }
+
+    /// Stops the timers and the protocol client.
+    fn halt(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some((_, alarm)) = self.expiry_alarm.take() { alarm.abort(); }
         if let Some(bot) = self.bot.take() {
@@ -5114,6 +5209,19 @@ impl Worker {
                 tokio::time::timeout(Duration::from_secs(3), bot.shutdown()).await
             });
         }
+    }
+
+    /// The worker panicked: nothing more is processed, so the link goes
+    /// down and the UI is told to restart. The open archive transaction,
+    /// if any, rolls back when the worker is dropped.
+    fn halt_after_panic(&mut self) {
+        log::error!("account worker stopped after an internal error");
+        self.connected = false;
+        self.held.replace(None);
+        self.halt();
+        self.sink.emit(self.config.id, Event::Link(LinkState::Failed(
+            "Whatagram hit an internal error and stopped this account. Restart Whatagram to reconnect.".into(),
+        )));
     }
 
     fn start_bot(&self, session_lock: Arc<std::fs::File>, key: StoreKey) {
@@ -5353,28 +5461,76 @@ impl Worker {
         if !self.connected {
             return;
         }
-        let due = match self.store.batch(|b| b.due_scheduled(now_secs())) {
-            Ok(due) => due,
+        let now = now_secs();
+        let read = self.store.batch(|b| Ok((b.due_scheduled(now)?, b.due_scheduled(now - SCHEDULED_MAX_LATE_SECS)?)));
+        let (due, late) = match read {
+            Ok(read) => read,
             Err(e) => {
                 log::warn!("reading scheduled messages failed: {e:#}");
                 return;
             }
         };
+        let mut held = 0;
         for sid in due {
-            match self.store.batch(|b| b.take_scheduled(sid)) {
-                Ok(Some(entry)) => {
-                    let chat = entry.chat.clone();
-                    self.send_scheduled(entry);
-                    self.emit(Event::ScheduledChanged { chat });
-                }
-                Ok(None) => {}
-                Err(e) => log::warn!("taking a scheduled message failed: {e:#}"),
+            if self.scheduled_held.contains(&sid) {
+                continue;
             }
+            if late.contains(&sid) {
+                self.scheduled_held.insert(sid);
+                held += 1;
+                continue;
+            }
+            self.send_scheduled_entry(sid);
+        }
+        if held > 0 {
+            log::info!("scheduled messages held as overdue: {held}");
+            self.emit(Event::Error(if held == 1 {
+                "A scheduled message is more than an hour late and was not sent. Send or delete it from the chat's scheduled messages.".into()
+            } else {
+                format!("{held} scheduled messages are more than an hour late and were not sent. Send or delete them from their chats' scheduled messages.")
+            }));
         }
     }
 
-    /// Sends a scheduled message as the composer would have.
-    fn send_scheduled(&mut self, entry: crate::store::Scheduled) {
+    /// Takes a scheduled message out and sends it. If nothing of it could be
+    /// sent it goes back in the list, held, so it is never lost unseen.
+    fn send_scheduled_entry(&mut self, sid: i64) {
+        let entry = match self.store.batch(|b| b.take_scheduled(sid)) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return,
+            Err(e) => {
+                log::warn!("taking a scheduled message failed: {e:#}");
+                return;
+            }
+        };
+        self.scheduled_held.remove(&sid);
+        let chat = entry.chat.clone();
+        let backup = entry.clone();
+        let (sent_any, error) = self.send_scheduled(entry);
+        if let Some(e) = error {
+            log::warn!("sending a scheduled message failed (partly sent: {sent_any})");
+            log::debug!("scheduled send error: {e:#}");
+            if sent_any {
+                self.emit(Event::Error("Part of a scheduled message could not be sent.".into()));
+            } else {
+                match self.store.batch(|b| b.add_scheduled(&backup)) {
+                    Ok(kept) => {
+                        self.scheduled_held.insert(kept);
+                        self.emit(Event::Error("A scheduled message could not be sent. It is still in the chat's scheduled messages.".into()));
+                    }
+                    Err(e) => {
+                        log::warn!("keeping a failed scheduled message: {e:#}");
+                        self.emit(Event::Error("A scheduled message could not be sent.".into()));
+                    }
+                }
+            }
+        }
+        self.emit(Event::ScheduledChanged { chat });
+    }
+
+    /// Sends a scheduled message as the composer would have. Returns
+    /// whether any part was accepted, and the first failure.
+    fn send_scheduled(&mut self, entry: crate::store::Scheduled) -> (bool, Option<anyhow::Error>) {
         let chat = entry.chat.clone();
         let command = if entry.files.is_empty() {
             Command::SendText {
@@ -5416,25 +5572,31 @@ impl Worker {
                 Command::SendAlbum { chat: chat.clone(), items: visuals, reply_to: entry.reply_to }
             } else {
                 let mut reply = entry.reply_to;
+                let mut sent_any = false;
+                let mut error = None;
+                let mut note = |result: Result<()>| match result {
+                    Ok(()) => sent_any = true,
+                    Err(e) => { error.get_or_insert(e); }
+                };
                 if visuals.len() > 1 {
-                    let _ = self.command(Command::SendAlbum {
+                    note(self.command(Command::SendAlbum {
                         chat: chat.clone(),
                         items: std::mem::take(&mut visuals),
                         reply_to: reply.take(),
-                    });
+                    }));
                 } else {
                     others.splice(0..0, visuals);
                 }
                 for mut one in others {
                     one.reply_to = reply.take();
-                    let _ = self.command(Command::SendMedia(Box::new(one)));
+                    note(self.command(Command::SendMedia(Box::new(one))));
                 }
-                return;
+                return (sent_any, error);
             }
         };
-        if let Err(e) = self.command(command) {
-            log::warn!("sending a scheduled message failed: {e:#}");
-            self.emit(Event::Error("A scheduled message could not be sent.".into()));
+        match self.command(command) {
+            Ok(()) => (true, None),
+            Err(e) => (false, Some(e)),
         }
     }
 
@@ -8352,13 +8514,6 @@ impl Worker {
                 self.emit(Event::Link(LinkState::Connected));
                 self.report_sync();
                 self.pump_thumbs();
-                self.channels_refresh.request();
-                self.refresh_channels();
-                self.refresh_communities();
-                self.replay_labels();
-                self.replay_favorites();
-                self.recover_contacts();
-                self.pump_contact_sync();
                 // Manual presence policy: the server forgets our state per
                 // connection, so restate it.
                 self.announce_presence();
@@ -8368,17 +8523,23 @@ impl Worker {
                 if let Some(chat) = self.watched.clone() {
                     self.watch_presence(chat);
                 }
-                if self.active { self.watch_recent_presences(); }
+                // What sending and reading need goes out now; the rest
+                // follows in stages, so a connection does not open with
+                // dozens of requests in its first second.
                 self.flush_outbox()?;
                 self.action_backoff_until = None;
                 self.pump_actions();
-                self.pump_pictures();
                 self.sync_groups();
-                self.fetch_business_names();
-                self.retry_unresolved_lids(true);
                 self.refresh_account_state();
-                self.replay_sticker_sync();
-                self.prefetch_stickers();
+                let (epoch, tx) = (self.connection_epoch, self.tx.clone());
+                self.runtime.spawn(async move {
+                    for stage in 1..=CONNECT_STAGES {
+                        tokio::time::sleep(CONNECT_STAGE_GAP).await;
+                        if tx.send(Input::ConnectStage { epoch, stage }).is_err() {
+                            break;
+                        }
+                    }
+                });
             }
             E::Disconnected(_) if self.terminal_link.is_none() => {
                 let was_pairing = self.pair_in_flight || self.pair_code_visible;
@@ -8403,8 +8564,19 @@ impl Worker {
             E::TemporaryBan(ban) if self.terminal_link.is_none() => {
                 self.link_restricted_until = Instant::now().checked_add(ban.expire);
                 self.link_lost();
+                // Knocking on the door while restricted can only make it
+                // worse: no reconnect attempts until the time is up.
+                if let Some(client) = &self.client {
+                    client.set_auto_reconnect(false);
+                }
+                let (wait, tx) = (ban.expire, self.tx.clone());
+                self.runtime.spawn(async move {
+                    tokio::time::sleep(wait + BAN_LIFT_MARGIN).await;
+                    let _ = tx.send(Input::BanLifted);
+                });
                 self.emit(Event::Link(LinkState::Failed(format!(
-                    "WhatsApp temporarily restricted this account for {} more seconds.", ban.expire.as_secs()
+                    "WhatsApp temporarily restricted this account for about {} more minutes. Whatagram will try again then; restart it if it does not reconnect.",
+                    ban.expire.as_secs().div_ceil(60).max(1)
                 ))));
             }
             E::ClientOutdated(_) => self.hold_link(LinkState::Failed("Update Whatagram to reconnect.".into())),
@@ -9460,15 +9632,21 @@ impl Worker {
             // Statuses (stories): kept a day in a chat of their own, which
             // the chat list leaves out; no unread count, no notification.
             let is_status = m.info.is_status_stanza || src.chat.server == Server::Broadcast && src.chat.user == "status";
-            let chat = if is_status { store::STATUS_CHAT.to_owned() } else { self.canonical(&src.chat) };
             let from_me = src.is_from_me;
+            // Sent to us through someone's broadcast list: WhatsApp shows it
+            // in the chat with that person, not under the list's id.
+            let via_list = !is_status && !from_me && src.chat.server == Server::Broadcast
+                && matches!(src.sender.server, Server::Pn | Server::Lid);
+            let chat = if is_status { store::STATUS_CHAT.to_owned() }
+                else if via_list { self.canonical(&src.sender) }
+                else { self.canonical(&src.chat) };
             let sender = if from_me && (self.me_pn.is_some() || self.me_lid.is_some()) { self.me() } else { self.canonical(&src.sender) };
             let id = m.info.id.to_string();
             if !from_me && !is_status && src.chat.server != Server::Group && !seen_direct.contains(&chat) {
                 seen_direct.push(chat.clone());
             }
             let ts = m.info.timestamp.as_secs();
-            let kind = if is_status { chat_kind::STATUS } else { chat_kind_of(&src.chat) };
+            let kind = if is_status { chat_kind::STATUS } else if via_list { chat_kind::USER } else { chat_kind_of(&src.chat) };
             let push_name = (!from_me && !m.info.push_name.is_empty()).then(|| m.info.push_name.to_string());
             let (business_name, business_verified) = if !from_me && !is_status {
                 business_identity(m.info.verified_name.as_deref(), m.info.verified_level.as_deref())
@@ -9525,9 +9703,11 @@ impl Worker {
                         }
                         if !is_status && inserted && !from_me {
                             let unread = b.register_unread(&chat, &id, ts, seq)?;
-                            notify = unread && retention == Retention::Message && expires.is_none();
+                            // A disappearing message notifies like any other; the
+                            // notification shows no content (see background_preview).
+                            notify = unread && retention == Retention::Message;
                             fresh_unread = unread;
-                            download = retention == Retention::Message && expires.is_none()
+                            download = retention == Retention::Message
                                 && arrival_download_allowed(self.arrival_downloads, kind, src.chat.server == Server::Group);
 
                             if kind == content::kind::VOICE {
@@ -9561,7 +9741,9 @@ impl Worker {
                         b.edit_message(&chat, &target_id, &sender, &text, ts)?.then_some(target_id)
                     }
                     Classified::Revoke { target_id } => {
-                        let any_author = kind == chat_kind::GROUP;
+                        // Others' messages go only for a group admin: a
+                        // member's client could otherwise delete anyone's.
+                        let any_author = kind == chat_kind::GROUP && b.may_revoke_others(&chat, &sender)?;
                         b.revoke_message(&chat, &target_id, &sender, any_author)?.then_some(target_id)
                     }
                     Classified::React { target_id, emoji, ts_ms } => {
@@ -11116,13 +11298,7 @@ impl Worker {
                     self.emit(Event::ScheduledChanged { chat: entry.chat });
                 }
             }
-            Command::SendScheduledNow(sid) => {
-                if let Some(entry) = self.store.batch(|b| b.take_scheduled(sid))? {
-                    let chat = entry.chat.clone();
-                    self.send_scheduled(entry);
-                    self.emit(Event::ScheduledChanged { chat });
-                }
-            }
+            Command::SendScheduledNow(sid) => self.send_scheduled_entry(sid),
             Command::SetActive(active) => {
                 if self.active != active {
                     self.active = active;
@@ -11703,11 +11879,54 @@ impl Worker {
         });
     }
 
-    /// Subscribes to presence for the top recent 1:1 chats so the chat list
-    /// shows online dots even before a conversation is opened.
+    /// The work a new connection starts after its first second, a part at a
+    /// time. A stage from an earlier connection is dropped.
+    fn connect_stage(&mut self, epoch: u64, stage: u8) {
+        if epoch != self.connection_epoch || !self.connected {
+            return;
+        }
+        match stage {
+            1 => {
+                self.channels_refresh.request();
+                self.refresh_channels();
+                self.refresh_communities();
+                self.pump_pictures();
+            }
+            2 => {
+                self.replay_labels();
+                self.replay_favorites();
+                self.recover_contacts();
+                self.pump_contact_sync();
+                self.fetch_business_names();
+                self.retry_unresolved_lids(true);
+            }
+            _ => {
+                self.replay_sticker_sync();
+                self.prefetch_stickers();
+                if self.active { self.watch_recent_presences(); }
+            }
+        }
+    }
+
+    /// A temporary restriction ran out: allow reconnecting and try once.
+    fn ban_lifted(&mut self) {
+        if self.terminal_link.is_some() || self.link_restricted_until.is_some_and(|until| until > Instant::now()) {
+            return;
+        }
+        self.link_restricted_until = None;
+        let Some(client) = self.client.clone() else { return };
+        log::info!("temporary restriction over, reconnecting");
+        client.set_auto_reconnect(true);
+        self.emit(Event::Link(LinkState::Connecting));
+        self.runtime.spawn(async move { client.reconnect_immediately().await });
+    }
+
+    /// Subscribes to presence for the few most recent 1:1 chats so the chat
+    /// list shows online dots before a conversation is opened. Kept small
+    /// and slow: WhatsApp's own clients subscribe as chats are opened.
     fn watch_recent_presences(&mut self) {
         let Some(client) = self.client.clone().filter(|_| self.connected) else { return };
-        let Ok(chats) = self.store.recent_user_chats(30) else { return };
+        let Ok(chats) = self.store.recent_user_chats(PRESENCE_WATCH_CHATS) else { return };
         let mut targets = Vec::new();
         for id in chats {
             if !self.watched_presences.insert(id.clone()) {
@@ -11732,7 +11951,7 @@ impl Worker {
                 if let Err(e) = client.presence().subscribe(jid).await {
                     log::debug!("chat-list presence subscribe failed: {e:?}");
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                tokio::time::sleep(PRESENCE_WATCH_GAP).await;
             }
         });
     }
@@ -11818,15 +12037,18 @@ impl Worker {
         if !self.in_flight.insert(id.clone()) {
             return;
         }
+        let ceiling = if jid.is_group() { SEND_CEILING_GROUP } else { SEND_CEILING_DIRECT };
         self.awaiting_ack.insert(id.clone(), chat.clone());
-        self.ack_deadlines.insert(id.clone(), Instant::now() + Duration::from_secs(35));
+        // Counted from when the send returns (see `send_done`); until then
+        // only the ceiling ends it, so two sends of one id never overlap.
+        self.ack_deadlines.insert(id.clone(), Instant::now() + ceiling + ACK_WAIT);
         self.send_backoff.remove(&id);
         let epoch = self.connection_epoch;
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
             let request = SendRequest::new(&jid, message)
                 .with_options(SendOptions::default().with_message_id(message_id));
-            let result = match tokio::time::timeout(Duration::from_secs(30), client.send(request)).await {
+            let result = match tokio::time::timeout(ceiling, client.send(request)).await {
                 Ok(result) => result.map(|_| ()).map_err(|e| SendFailure::send(&e)),
                 Err(_) => Err(SendFailure::Retry { code: None, backoff_secs: 0 }),
             };
@@ -12372,8 +12594,14 @@ impl Worker {
     fn send_done(&mut self, chat: String, id: String, epoch: u64, result: Result<(), SendFailure>) {
         if self.connection_epoch != epoch { return; }
         self.in_flight.remove(&id);
-        if let Err(failure) = result && self.awaiting_ack.contains_key(&id) {
-            self.fail_send(&self.canonical_str(&chat), &id, failure);
+        match result {
+            Err(failure) if self.awaiting_ack.contains_key(&id) => {
+                self.fail_send(&self.canonical_str(&chat), &id, failure);
+            }
+            Ok(()) if self.awaiting_ack.contains_key(&id) => {
+                self.ack_deadlines.insert(id, Instant::now() + ACK_WAIT);
+            }
+            _ => {}
         }
     }
 
@@ -12518,6 +12746,22 @@ impl Worker {
             self.emit(Event::Error(failure.user_message()));
         }
     }
+}
+
+/// Logs where a panic happened (file and line only: a panic message can
+/// quote data), then runs the previous hook. Installed once per process.
+fn log_panic_locations() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            match info.location() {
+                Some(at) => log::error!("panic at {}:{}", at.file(), at.line()),
+                None => log::error!("panic at an unknown location"),
+            }
+            previous(info);
+        }));
+    });
 }
 
 /// Checks the archive's invariants once per start, off the UI thread, and

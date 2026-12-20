@@ -156,6 +156,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.depth = 1,
 		},
 		{
+			.id = u"chats.reply_own_name"_q,
+			.title = u"Your name in replies"_q,
+			.section = u"Chat Settings"_q,
+			.keywords = u"reply quote you my name telegram"_q,
+			.page = P::Chats,
+			.targetId = u"chats.reply_own_name"_q,
+			.icon = &st::menuIconChatBubble,
+			.depth = 1,
+		},
+		{
 			.id = u"chats.send_enter"_q,
 			.title = u"Send with Enter / Ctrl+Enter"_q,
 			.section = u"Chat Settings"_q,
@@ -198,9 +208,9 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.category_bar"_q,
 			.title = u"Show category bar"_q,
-			.section = u"Chat Settings"_q,
+			.section = u"Chat List and Menu"_q,
 			.keywords = u"category bar tabs unread personal groups status sidebar"_q,
-			.page = P::Chats,
+			.page = P::ChatList,
 			.targetId = u"chats.category_bar"_q,
 			.icon = &st::menuIconChatBubble,
 			.depth = 1,
@@ -208,7 +218,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.categories"_q,
 			.title = u"Chat Categories"_q,
-			.section = u"Chat Settings > Categories"_q,
+			.section = u"Chat List and Menu > Categories"_q,
 			.keywords = u"category tabs order reorder unread personal groups communities favorites channels lists labels"_q,
 			.page = P::Categories,
 			.icon = &st::menuIconTagFilter,
@@ -217,9 +227,9 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.archive"_q,
 			.title = u"Archived chats"_q,
-			.section = u"Chat Settings"_q,
+			.section = u"Chat List and Menu"_q,
 			.keywords = u"archive archived chats list collapsed top button main menu"_q,
-			.page = P::Chats,
+			.page = P::ChatList,
 			.targetId = u"chats.archive"_q,
 			.icon = &st::menuIconChatBubble,
 			.depth = 1,
@@ -237,9 +247,9 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.community_tags"_q,
 			.title = u"Show community tags"_q,
-			.section = u"Chat Settings"_q,
+			.section = u"Chat List and Menu"_q,
 			.keywords = u"community communities tag tags badge label chat list groups hide"_q,
-			.page = P::Chats,
+			.page = P::ChatList,
 			.targetId = u"chats.community_tags"_q,
 			.icon = &st::communityMenuIcon,
 			.depth = 1,
@@ -257,7 +267,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.main_menu"_q,
 			.title = u"Main Menu"_q,
-			.section = u"Chat Settings > Main Menu"_q,
+			.section = u"Chat List and Menu > Main Menu"_q,
 			.keywords = u"main menu side menu shortcuts hide communities status favorites locked chats accounts"_q,
 			.page = P::MainMenu,
 			.icon = &st::menuIconCustomize,
@@ -445,6 +455,26 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.icon = &st::menuIconLock,
 			.depth = 1,
 		},
+		{
+			.id = u"privacy.received_link_previews"_q,
+			.title = u"Preview links in received messages"_q,
+			.section = u"Privacy > Local Privacy"_q,
+			.keywords = u"link previews received incoming url ip"_q,
+			.page = P::Privacy,
+			.targetId = u"privacy.received_link_previews"_q,
+			.icon = &st::menuIconLock,
+			.depth = 1,
+		},
+		{
+			.id = u"privacy.ghost_typing"_q,
+			.title = u"Hide typing in ghost mode"_q,
+			.section = u"Privacy > Local Privacy"_q,
+			.keywords = u"ghost mode typing recording indicator"_q,
+			.page = P::Privacy,
+			.targetId = u"privacy.ghost_typing"_q,
+			.icon = &st::menuIconGhost,
+			.depth = 1,
+		},
 
 		// Data and Storage
 		{
@@ -507,7 +537,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		},
 		{
 			.id = u"storage.sync_full_history"_q,
-			.title = u"Request older messages from phone"_q,
+			.title = u"Request older messages"_q,
 			.section = u"Data and Storage"_q,
 			.keywords = u"history older messages full sync phone recover"_q,
 			.page = P::Data,

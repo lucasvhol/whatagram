@@ -155,7 +155,8 @@ bool SendWithEnter() {
 }
 
 bool SendTypingStatus() {
-	return Settings().value(u"chats/send_typing"_q, true).toBool();
+	return Settings().value(u"chats/send_typing"_q, true).toBool()
+		&& !(GhostMode() && GhostHidesTyping());
 }
 
 QString MessageSound() {
@@ -195,6 +196,7 @@ ArchivePlace ArchiveDisplay() {
 	return (value == 1) ? ArchivePlace::Collapsed
 		: (value == 2) ? ArchivePlace::MainMenu
 		: (value == 3) ? ArchivePlace::TopButton
+		: (value == 4) ? ArchivePlace::Compact
 		: ArchivePlace::List;
 }
 
@@ -237,6 +239,9 @@ int DoubleClickAction() { return std::clamp(Settings().value(u"chats/double_clic
 
 bool SendStatusViewReceipts() { return Flag(u"privacy/status_view_receipts"_q, true); }
 bool GhostMode() { return Flag(u"privacy/ghost"_q, false); }
+bool GhostHidesTyping() { return Flag(u"privacy/ghost_typing"_q, true); }
+bool SendRecordingStatus() { return !(GhostMode() && GhostHidesTyping()); }
+bool ReceivedLinkPreviews() { return Flag(u"privacy/received_link_previews"_q, false) && !GhostMode(); }
 bool ScreenPrivacy() { return Flag(u"privacy/screen"_q, false); }
 bool CleanOldMedia() { return Flag(u"data/clean_old"_q, false); }
 bool PrivateGroupReads() { return Flag(u"privacy/private_group_reads"_q, false); }
@@ -472,6 +477,38 @@ int KeepDeleted() { return std::clamp(Settings().value(u"chats/keep_deleted"_q, 
 
 int MessageSpacing() {
 	return std::clamp(Settings().value(u"chats/message_spacing"_q, 0).toInt(), 0, 16);
+}
+
+namespace {
+
+QString &OwnProfileNameRef() {
+	static auto result = QString();
+	return result;
+}
+
+} // namespace
+
+bool ReplyShowsOwnName() {
+	return Settings().value(u"chats/reply_own_name"_q, false).toBool();
+}
+
+void SetOwnProfileName(const QString &name) {
+	const auto clean = name.trimmed();
+	if (OwnProfileNameRef() != clean) {
+		OwnProfileNameRef() = clean;
+		if (ReplyShowsOwnName()) {
+			Changes().fire({});
+		}
+	}
+}
+
+QString OwnProfileName() {
+	return OwnProfileNameRef();
+}
+
+QString OwnReplyName() {
+	const auto name = OwnProfileName();
+	return (ReplyShowsOwnName() && !name.isEmpty()) ? name : u"You"_q;
 }
 
 bool MessagesOnLeft() {

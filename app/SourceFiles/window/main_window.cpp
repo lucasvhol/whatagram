@@ -102,6 +102,18 @@ const auto kBackgroundChatPrefix = u"account:%1|"_q;
 // History sync can change the chat list many times a second; repaint at most
 // this often.
 constexpr auto kChatsRefreshDelay = 80;
+// While catching up after start or a reconnect (see `_settling`).
+constexpr auto kSettleChatsMs = 450;
+constexpr auto kSettleMessagesMs = 200;
+constexpr auto kSettleCapMs = 15000;
+// The status strip under the chat list.
+constexpr auto kStatusLineHeight = 26;
+constexpr auto kStatusShowDelay = 1200;
+constexpr auto kStatusSlideMs = 160;
+
+[[nodiscard]] int StatusLines(const PersistentStatusView &view) {
+	return int(!view.text.isEmpty()) + int(!view.syncText.isEmpty());
+}
 // WhatsApp allows three pinned chats.
 constexpr auto kMaxPinned = 3;
 
@@ -281,16 +293,26 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_feedback.setToastSink([=](const ToastRequest &request) {
 		showFeedback(request);
 	});
+	_statusDelay.setSingleShot(true);
+	connect(&_statusDelay, &QTimer::timeout, [=] { applyStatusView(_statusPending); });
 	_feedback.setStatusSink([=](const PersistentStatusView &view) {
-		const auto previousHeight = feedbackStatusHeight();
-		_statusView = view;
-		const auto nextHeight = feedbackStatusHeight();
-		if (previousHeight != nextHeight) {
-			updateGeometries();
+		_statusPending = view;
+		const auto grows = StatusLines(view) > StatusLines(_statusView);
+		if (grows && !view.errorTone) {
+			// Most "Connecting..." and sync lines are gone within a moment.
+			if (!_statusDelay.isActive()) {
+				_statusDelay.start(kStatusShowDelay);
+			}
 		} else {
-			update(0, height() - nextHeight, narrowDialogs() ? width() : dialogsWidth(), nextHeight);
+			_statusDelay.stop();
+			applyStatusView(view);
 		}
 	});
+	_settleCap.setSingleShot(true);
+	connect(&_settleCap, &QTimer::timeout, [=] { endSettling(); });
+	_settleCap.start(kSettleCapMs);
+	_settleFlush.setSingleShot(true);
+	connect(&_settleFlush, &QTimer::timeout, [=] { flushSettledMessages(); });
 	_menuButton->setClickedCallback([=] { showMainMenu(); });
 	setupResizeHandle();
 	_cardCorners.create(this);
@@ -628,14 +650,15 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	_dialogs->archiveMenuRequests() | rpl::on_next([=](QPoint position) {
 		// tdesktop's archive folder menu.
 		_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-		const auto collapsed = (ArchiveDisplay() == ArchivePlace::Collapsed);
+		const auto collapsed = (ArchiveDisplay() == ArchivePlace::Collapsed)
+			|| (ArchiveDisplay() == ArchivePlace::Compact);
 		_chatMenu->addAction(collapsed ? u"Expand"_q : u"Collapse"_q, [=] {
 			SetArchiveDisplay(collapsed ? ArchivePlace::List : ArchivePlace::Collapsed);
 		}, collapsed ? &st::menuIconExpand : &st::menuIconCollapse);
 		_chatMenu->addAction(u"Move to Main Menu"_q, [=] {
 			SetArchiveDisplay(ArchivePlace::MainMenu);
 			_feedback.notify(
-				u"Archived chats moved to the main menu. Settings \u2192 Chat Settings brings them back."_q,
+				u"Archived chats moved to the main menu. Settings \u2192 Chat List and Menu brings them back."_q,
 				FeedbackCategory::Action,
 				FeedbackSeverity::RoutineInfo);
 		}, &st::menuIconArchive);
@@ -740,6 +763,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		} else if (status.kind == u"notice"_q) {
 			_feedback.notify(status.text, FeedbackCategory::Action, FeedbackSeverity::RoutineInfo);
 		} else if (status.kind == u"message_recovery"_q) {
+			if (!status.active) {
+				endSettling();
+			}
 			const auto progress = status.ok ? 100 : std::min(_syncProgress, 99);
 			_syncProgress = progress;
 			_feedback.setHistorySyncProgress(status.active ? progress : 100);
@@ -861,6 +887,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			}
 			break;
 		case Link::Connected:
+			beginSettling();
 			_feedback.setConnectionState(ConnectionKind::Connected);
 			_history->connectionRestored();
 			if (!Intro::OnboardingCompleted()) {
@@ -906,7 +933,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_core->chatsChanged() | rpl::on_next([=] {
 		if (!_refreshChats.isActive()) {
-			_refreshChats.start(kChatsRefreshDelay);
+			_refreshChats.start(_settling ? kSettleChatsMs : kChatsRefreshDelay);
 		}
 		if (!_incompletePopups.empty()) {
 			refreshIncompletePopups();
@@ -916,7 +943,11 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		if (_incompletePopups.contains(update.chat)) {
 			refreshIncompletePopups(update.chat);
 		}
-		_history->messagesChanged(update);
+		if (_settling) {
+			queueSettledMessages(update);
+		} else {
+			_history->messagesChanged(update);
+		}
 		QStringList failed;
 		for (const auto &id : update.ids) {
 			if (_feedback.hasMediaFailure(update.chat, id)) {
@@ -1395,9 +1426,11 @@ std::optional<NotificationMessage> MainWindow::notificationMessage(
 		return std::nullopt;
 	}
 	const auto &m = rows.front();
+	// Disappearing content stays out of the notification centre.
+	const auto expiring = (m.expiresAt > 0);
 	auto result = NotificationMessage{
-		.text = m.text,
-		.kindLabel = Bridge::KindLabel(m.kind),
+		.text = expiring ? u"New message"_q : m.text,
+		.kindLabel = expiring ? QString() : Bridge::KindLabel(m.kind),
 	};
 	if (info && info->kind == 1) {
 		result.sender = m.senderName.isEmpty()
@@ -1510,6 +1543,13 @@ void MainWindow::flushNotifications() {
 	const auto dispatchSoundFor = [&](const std::vector<Bridge::Incoming> &list, bool activeChat) {
 		if (list.empty()) {
 			return;
+		}
+		// A backlog arriving at once sounds once, not once per chat.
+		if (_settling) {
+			if (_settleSoundPlayed) {
+				return;
+			}
+			_settleSoundPlayed = true;
 		}
 		auto mention = false;
 		auto video = false;
@@ -2142,7 +2182,7 @@ void MainWindow::showMainMenu() {
 	}
 	// tdesktop's side panel (not a dropdown).
 	// Each entry but My Profile and Settings can be turned off
-	// (Settings > Chat Settings > Chat list and main menu).
+	// (Settings > Chat List and Menu).
 	// The entries and their order come from MainMenuItems(), which
 	// Settings and the first-run wizard list too.
 	const auto callback = [=](const QString &id) -> Fn<void()> {
@@ -3226,12 +3266,90 @@ void MainWindow::updateArchiveButton() {
 }
 
 int MainWindow::feedbackStatusHeight() const {
-	return _mainShown
-		? 26 * (int(!_statusView.text.isEmpty()) + int(!_statusView.syncText.isEmpty()))
-		: 0;
+	if (!_mainShown) {
+		return 0;
+	}
+	const auto target = kStatusLineHeight * StatusLines(_statusView);
+	return _statusHeightAnimation.animating()
+		? int(std::lround(_statusHeightAnimation.value(target)))
+		: target;
+}
+
+void MainWindow::applyStatusView(const PersistentStatusView &view) {
+	const auto from = feedbackStatusHeight();
+	_statusView = view;
+	const auto to = _mainShown ? kStatusLineHeight * StatusLines(view) : 0;
+	if (from == to || !_mainShown) {
+		_statusHeightAnimation.stop();
+		updateGeometries();
+		update(0, height() - to, narrowDialogs() ? width() : dialogsWidth(), to);
+		return;
+	}
+	_statusHeightAnimation.start(
+		[=] { updateGeometries(); update(); },
+		double(from),
+		double(to),
+		kStatusSlideMs,
+		anim::easeOutCirc);
+	updateGeometries();
+	update();
+}
+
+void MainWindow::beginSettling() {
+	_settling = true;
+	_settleSoundPlayed = false;
+	_settleCap.start(kSettleCapMs);
+}
+
+void MainWindow::endSettling() {
+	if (!_settling) {
+		return;
+	}
+	_settling = false;
+	_settleCap.stop();
+	_settleFlush.stop();
+	flushSettledMessages();
+	if (!_refreshChats.isActive()) {
+		_refreshChats.start(0);
+	}
+}
+
+void MainWindow::queueSettledMessages(const Bridge::MessagesChanged &update) {
+	if (update.ids.isEmpty()) {
+		_settleReloads.insert(update.chat);
+		_settleMessages.erase(update.chat);
+	} else if (!_settleReloads.contains(update.chat)) {
+		auto &ids = _settleMessages[update.chat];
+		for (const auto &id : update.ids) {
+			if (!ids.contains(id)) {
+				ids.push_back(id);
+			}
+		}
+	}
+	if (!_settleFlush.isActive()) {
+		_settleFlush.start(kSettleMessagesMs);
+	}
+}
+
+void MainWindow::flushSettledMessages() {
+	for (const auto &chat : std::exchange(_settleReloads, {})) {
+		_history->messagesChanged({ chat, {} });
+	}
+	for (auto &[chat, ids] : std::exchange(_settleMessages, {})) {
+		_history->messagesChanged({ chat, std::move(ids) });
+	}
 }
 
 void MainWindow::showFeedback(const ToastRequest &request) {
+	// While catching up, only what the user did or must know is said.
+	if (_settling
+		&& request.severity == FeedbackSeverity::RoutineInfo
+		&& (request.category == FeedbackCategory::Connection
+			|| request.category == FeedbackCategory::Sync
+			|| request.category == FeedbackCategory::MediaDownload
+			|| request.category == FeedbackCategory::General)) {
+		return;
+	}
 	const auto &widgets = children();
 	for (auto i = widgets.crbegin(); i != widgets.crend(); ++i) {
 		const auto widget = qobject_cast<QWidget*>(*i);

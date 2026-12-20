@@ -64,10 +64,13 @@ QString SectionLabel(SharedKind kind, QDate date) {
 		return QStringLiteral("Unknown date");
 	}
 	const auto locale = QLocale::system();
-	if (GroupByMonth(kind)) {
-		return locale.toString(date, QStringLiteral("MMMM yyyy"));
-	}
 	const auto today = QDate::currentDate();
+	if (GroupByMonth(kind)) {
+		// As Telegram does: this year's months go without the year.
+		return locale.toString(date, date.year() == today.year()
+			? QStringLiteral("MMMM")
+			: QStringLiteral("MMMM yyyy"));
+	}
 	if (date == today) {
 		return QStringLiteral("Today");
 	} else if (date == today.addDays(-1)) {

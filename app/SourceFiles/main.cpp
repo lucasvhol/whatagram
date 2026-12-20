@@ -545,6 +545,18 @@ int main(int argc, char *argv[]) {
 	if (args.contains(u"--night"_q)) {
 		Window::Theme::SetNightMode(true);
 	}
+	// --toast TEXT [MS]: shows a bottom message after MS (default 1500).
+	if (const auto i = args.indexOf(u"--toast"_q); i >= 0 && i + 1 < args.size()) {
+		const auto delay = (i + 2 < args.size() && args[i + 2].toInt() > 0) ? args[i + 2].toInt() : 1500;
+		QTimer::singleShot(delay, &window, [&window, text = args[i + 1]] {
+			Window::ShowFeedbackToast(
+				window.shell(),
+				text,
+				Window::FeedbackCategory::Update,
+				Window::FeedbackSeverity::RoutineInfo,
+				QString());
+		});
+	}
 	if (const auto i = args.indexOf(u"--settings-click"_q); i >= 0 && i + 1 < args.size()) {
 		const auto y = args[i + 1].toInt();
 		QTimer::singleShot(2300, &window, [&window, y] { window.debugSettingsClick(y); });

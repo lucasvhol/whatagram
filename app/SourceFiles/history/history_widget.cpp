@@ -1568,7 +1568,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		// The chat state lapses after a while: say it again every 8 s.
 		if (_recording && _recordStarted.elapsed() - _recordStateSent > 8000) {
 			_recordStateSent = _recordStarted.elapsed();
-			_core->setRecording(_recordChat, true);
+			announceRecording(true);
 		}
 		update();
 	});
@@ -2844,6 +2844,7 @@ void Widget::setupInner() {
 	const auto me = std::make_shared<Bridge::Profile>();
 	_core->profile() | rpl::on_next([=](Bridge::Profile profile) {
 		*me = profile;
+		Window::SetOwnProfileName(profile.name);
 		_inner->update();
 	}, _inner->lifetime());
 	_core->fetchProfile();
@@ -3880,7 +3881,7 @@ bool Widget::replyStep(bool older) {
 
 void Widget::startReply(const Bridge::Message &message) {
 	const auto name = message.fromMe
-		? u"You"_q
+		? Window::OwnReplyName()
 		: !message.senderName.isEmpty()
 		? message.senderName
 		: Ui::Whatagram::FallbackTitle(message.sender);
@@ -3956,7 +3957,7 @@ void Widget::startRecording() {
 	_recordChat = _chat;
 	_recordStarted.start();
 	_recordStateSent = 0;
-	_core->setRecording(_recordChat, true);
+	announceRecording(true);
 	_recordTick.start();
 	if (!anim::Disabled()) {
 		_recordPulse.start();
@@ -3985,7 +3986,7 @@ void Widget::finishRecording(bool send) {
 	if (_recordLockBubble) {
 		_recordLockBubble->hide();
 	}
-	_core->setRecording(_recordChat, false);
+	announceRecording(false);
 	if (send) {
 		const auto result = _voiceRecorder->finish();
 		sendRecorded(result);
@@ -4041,7 +4042,7 @@ void Widget::stopRecordingToPreview() {
 	if (_recordLockBubble) {
 		_recordLockBubble->hide();
 	}
-	_core->setRecording(_recordChat, false);
+	announceRecording(false);
 	auto result = _voiceRecorder->finish();
 	if (result.durationMs < 1000 || result.ogg.isEmpty()) {
 		restoreCompose();
@@ -5406,6 +5407,18 @@ void Widget::updatePresenceText() {
 
 void Widget::repaintTopBar() {
 	update(0, 0, width(), st::historyTopBarHeight);
+}
+
+// "Recording audio..." for the chat, unless ghost mode hides it; the end
+// is only announced if the start was.
+void Widget::announceRecording(bool recording) {
+	if (recording && !Window::SendRecordingStatus()) {
+		return;
+	} else if (!recording && !_recordAnnounced) {
+		return;
+	}
+	_recordAnnounced = recording;
+	_core->setRecording(_recordChat, recording);
 }
 
 void Widget::composingChanged() {

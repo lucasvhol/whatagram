@@ -21,6 +21,10 @@ impl Failure {
     fn server(code: u16, backoff_secs: u32) -> Self {
         if matches!(code, 408 | 429 | 500..=599) {
             Self::Retry { code: Some(code), backoff_secs }
+        } else if code == 421 {
+            // A group send addressed with a stale member list: the library
+            // rolls its group state back on this answer, so a later try can pass.
+            Self::Retry { code: Some(code), backoff_secs: backoff_secs.max(5) }
         } else {
             Self::Rejected(Some(code))
         }
@@ -62,6 +66,7 @@ mod tests {
     fn distinguishes_temporary_and_permanent_protocol_outcomes() {
         assert_eq!(Failure::nack("429"), Failure::Retry { code: Some(429), backoff_secs: 0 });
         assert_eq!(Failure::nack("479"), Failure::Rejected(Some(479)));
+        assert_eq!(Failure::nack("421"), Failure::Retry { code: Some(421), backoff_secs: 5 });
         assert_eq!(Failure::nack("unknown"), Failure::Rejected(None));
         assert_eq!(Failure::send(&SendError::NotLoggedIn), Failure::Disconnected);
         assert_eq!(Failure::send(&SendError::InvalidRequest("synthetic".into())), Failure::Rejected(None));

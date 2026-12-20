@@ -1,0 +1,56 @@
+# Runs the Rust core's tests and lints on every push and pull request.
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Core tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # SQLCipher (libsqlite3-sys "bundled-sqlcipher") links a static OpenSSL.
+      OPENSSL_DIR: C:\vcpkg\installed\x64-windows-static-md
+      OPENSSL_STATIC: "1"
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-openssl-x64-windows-static-md-v1
+
+      - name: Install OpenSSL
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            core\target
+          key: cargo-${{ runner.os }}-${{ hashFiles('core/Cargo.lock', 'core/rust-toolchain.toml') }}
+
+      # The toolchain and its components come from core/rust-toolchain.toml.
+      - name: Test
+        working-directory: core
+        run: cargo test -p tz-core --locked --no-fail-fast
+
+      - name: Clippy
+        working-directory: core
+        run: cargo clippy -p tz-core --locked --all-targets

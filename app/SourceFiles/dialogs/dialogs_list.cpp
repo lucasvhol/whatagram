@@ -85,6 +85,44 @@ int UnreadChatsIn(not_null<Bridge::Core*> core, Filter filter, const QString &la
 	return result;
 }
 
+// A small photo or video mark for the preview line, drawn in `color` so it
+// follows the theme: a framed landscape, or a camera with its lens.
+void PaintMediaGlyph(QPainter &p, bool video, QRectF rect, QColor color) {
+	auto hq = PainterHighQualityEnabler(p);
+	const auto stroke = std::max(rect.height() / 9., 1.);
+	auto pen = QPen(color, stroke);
+	pen.setJoinStyle(Qt::RoundJoin);
+	pen.setCapStyle(Qt::RoundCap);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+	const auto inner = rect.adjusted(stroke / 2., stroke / 2., -stroke / 2., -stroke / 2.);
+	const auto radius = inner.height() / 5.;
+	if (video) {
+		const auto body = QRectF(inner.left(), inner.top() + inner.height() * 0.12, inner.width() * 0.66, inner.height() * 0.76);
+		p.drawRoundedRect(body, radius, radius);
+		auto lens = QPainterPath();
+		lens.moveTo(body.right() + stroke, inner.center().y());
+		lens.lineTo(inner.right(), inner.top() + inner.height() * 0.22);
+		lens.lineTo(inner.right(), inner.bottom() - inner.height() * 0.22);
+		lens.closeSubpath();
+		p.setBrush(color);
+		p.drawPath(lens);
+	} else {
+		p.drawRoundedRect(inner, radius, radius);
+		auto hills = QPainterPath();
+		hills.moveTo(inner.left() + inner.width() * 0.12, inner.bottom() - inner.height() * 0.18);
+		hills.lineTo(inner.left() + inner.width() * 0.40, inner.top() + inner.height() * 0.48);
+		hills.lineTo(inner.left() + inner.width() * 0.58, inner.bottom() - inner.height() * 0.30);
+		hills.lineTo(inner.left() + inner.width() * 0.70, inner.top() + inner.height() * 0.58);
+		hills.lineTo(inner.right() - inner.width() * 0.12, inner.bottom() - inner.height() * 0.18);
+		p.drawPath(hills);
+		p.setBrush(color);
+		p.setPen(Qt::NoPen);
+		const auto sun = inner.height() * 0.11;
+		p.drawEllipse(QPointF(inner.right() - inner.width() * 0.27, inner.top() + inner.height() * 0.30), sun, sun);
+	}
+}
+
 QString LastMessagePreview(const Bridge::Chat &chat) {
 	const auto kind = Bridge::Kind(chat.lastKind);
 	const auto label = Bridge::KindLabel(kind);
@@ -114,7 +152,9 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 	Window::SettingsChanges() | rpl::on_next(refreshStatus, lifetime());
 	refreshStatus();
 	const auto place = Window::ArchiveDisplay();
-	_archiveCollapsed = (place == Window::ArchivePlace::Collapsed);
+	_archiveCollapsed = (place == Window::ArchivePlace::Collapsed)
+		|| (place == Window::ArchivePlace::Compact);
+	_archiveIcon = (place == Window::ArchivePlace::Compact);
 	_archiveInMenu = (place == Window::ArchivePlace::MainMenu)
 		|| (place == Window::ArchivePlace::TopButton);
 	_archiveTop = (place == Window::ArchivePlace::TopButton);
@@ -130,9 +170,14 @@ List::List(QWidget *parent, not_null<Bridge::Core*> core)
 
 void List::archiveDisplayChanged() {
 	const auto place = Window::ArchiveDisplay();
-	const auto collapsed = (place == Window::ArchivePlace::Collapsed);
+	const auto collapsed = (place == Window::ArchivePlace::Collapsed)
+		|| (place == Window::ArchivePlace::Compact);
 	const auto inMenu = (place == Window::ArchivePlace::MainMenu)
 		|| (place == Window::ArchivePlace::TopButton);
+	if (const auto icon = (place == Window::ArchivePlace::Compact); icon != _archiveIcon) {
+		_archiveIcon = icon;
+		update();
+	}
 	if (collapsed == _archiveCollapsed && inMenu == _archiveInMenu) {
 		return;
 	}
@@ -657,11 +702,17 @@ void List::paintArchiveCollapsed(QPainter &p, int top, int height, double hover)
 		p.fillRect(0, top, w, height, rowBg);
 	}
 	const auto center = top + height / 2;
-	const auto &icon = st::dialogsArchiveCollapsedIcon;
-	icon.paint(p, padding.left() + (st::dialogsPhotoSize - icon.width()) / 2, center - icon.height() / 2, w);
+	// Telegram's line has only the title, at the list's left edge; the
+	// compact choice keeps an icon and lines the title up with the names.
+	if (_archiveIcon) {
+		const auto &icon = st::dialogsArchiveCollapsedIcon;
+		icon.paint(p, padding.left() + (st::dialogsPhotoSize - icon.width()) / 2, center - icon.height() / 2, w);
+	}
 	p.setFont(st::dialogsNameFont);
 	p.setPen(anim::color(st::dialogsArchiveFg, st::dialogsArchiveFgOver, hover));
-	const auto left = st::dialogsNameLeft;
+	const auto left = _archiveIcon
+		? st::dialogsNameLeft
+		: (padding.left() + style::ConvertScale(12));
 	p.drawText(
 		QRect(left, top, w - left - padding.right(), height),
 		Qt::AlignVCenter | Qt::AlignLeft,
@@ -1035,6 +1086,23 @@ void List::paintRow(
 		const auto shown = st::dialogsDateFont->elided(sender, textRight - x);
 		p.drawText(x, baseline, shown);
 		x += st::dialogsDateFont->width(shown);
+	}
+	// A photo or video shows as a small mark before its caption, not as
+	// the word; without a caption the word follows the mark.
+	const auto lastKind = Bridge::Kind(chat.lastKind);
+	const auto visual = !draft && (lastKind == Bridge::Kind::Image || lastKind == Bridge::Kind::Video);
+	if (visual) {
+		const auto size = st::dialogsDateFont->ascent * 0.92;
+		const auto width = size * 1.2;
+		if (textRight - x > width + 6) {
+			const auto color = (active ? st::dialogsTextFgActive : st::dialogsTextFgService)->c;
+			PaintMediaGlyph(p, lastKind == Bridge::Kind::Video, QRectF(x, baseline - size + 1, width, size), color);
+			x += int(std::ceil(width)) + 5;
+			p.setFont(st::dialogsDateFont);
+		}
+		auto caption = Ui::Whatagram::WhatsAppPlain(chat.lastText);
+		caption.replace(QChar('\n'), QChar(' '));
+		preview = caption.trimmed().isEmpty() ? label : caption;
 	}
 	p.setPen(active
 		? st::dialogsTextFgActive

@@ -156,6 +156,7 @@ private:
 	rpl::event_stream<std::pair<QString, std::vector<History::PendingFile>>> _fileDrops;
 	std::optional<QString> _dropTarget;
 	bool _archiveCollapsed = false;
+	bool _archiveIcon = false; // the collapsed line shows an icon
 	bool _archiveInMenu = false; // in the main menu or the top button
 	bool _narrow = false;
 	bool _archiveTop = false; // the button next to search (none when narrow)

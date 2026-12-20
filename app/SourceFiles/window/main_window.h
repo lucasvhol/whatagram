@@ -12,6 +12,7 @@
 #include "window/feedback.h"
 
 #include <QtCore/QPointer>
+#include <QtCore/QSet>
 #include <QtCore/QTimer>
 
 #include <deque>
@@ -230,6 +231,11 @@ private:
 	QPointer<Ui::SeasonalEffect> _listEffect;
 	QPointer<Ui::SeasonalEffect> _chatEffect;
 	[[nodiscard]] int feedbackStatusHeight() const;
+	void applyStatusView(const PersistentStatusView &view);
+	void beginSettling();
+	void endSettling();
+	void queueSettledMessages(const Bridge::MessagesChanged &update);
+	void flushSettledMessages();
 	void showFeedback(const ToastRequest &request);
 
 	const not_null<Bridge::Core*> _core;
@@ -308,6 +314,20 @@ private:
 	QTimer _refreshChats;
 	FeedbackController _feedback;
 	PersistentStatusView _statusView;
+	// The strip under the chat list: a passing "Connecting..." is never
+	// shown, and the strip opens and closes smoothly.
+	PersistentStatusView _statusPending;
+	QTimer _statusDelay;
+	Ui::Animations::Simple _statusHeightAnimation;
+	// Catching up after start or a reconnect: updates arrive in bursts, so
+	// the list and the open chat take them in fewer, calmer steps, and
+	// routine messages and repeated sounds stay out of the way.
+	bool _settling = true;
+	bool _settleSoundPlayed = false;
+	QTimer _settleCap;
+	QTimer _settleFlush;
+	std::map<QString, QStringList> _settleMessages;
+	QSet<QString> _settleReloads;
 	FeedbackToast _feedbackToast;
 	rpl::variable<int> _feedbackWindowInset = 0;
 	bool _mainShown = false;

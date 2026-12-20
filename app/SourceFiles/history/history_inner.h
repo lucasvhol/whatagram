@@ -472,6 +472,7 @@ private:
 	// ZF7: decoded previews (`Item::full`) by message id, within
 	// kPreviewCacheBytes; the least recently drawn are dropped first.
 	mutable Ui::Whatagram::ByteLru<QString, char> _previewLru{ Ui::Whatagram::kPreviewCacheBytes };
+	QString _ownReplyName = u"You"_q; // as last applied to the quotes
 	mutable std::map<QString, Ui::Whatagram::AudioMetadata> _audioMeta;
 	mutable std::set<QString> _audioMetaChecked;
 	void requestAudioMetadata(const QString &id, const QString &mime) const;

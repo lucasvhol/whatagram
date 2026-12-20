@@ -3646,6 +3646,21 @@ impl Batch<'_> {
             .is_none())
     }
 
+    /// Whether `member` may delete other members' messages in group `chat`:
+    /// an admin or owner in the stored roster. A group whose roster has not
+    /// been fetched yet is not second-guessed. The revoke itself is inside
+    /// the encrypted message, so the server does not check this for us.
+    pub fn may_revoke_others(&self, chat: &str, member: &str) -> Result<bool> {
+        let (known, admin): (bool, bool) = self
+            .tx
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM group_members WHERE jid = ?1),
+                        EXISTS (SELECT 1 FROM group_members WHERE jid = ?1 AND member = ?2 AND role > 0)",
+            )?
+            .query_row(params![chat, member], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(!known || admin)
+    }
+
     pub fn message_exists(&self, chat: &str, id: &str) -> Result<bool> {
         Ok(self
             .tx
@@ -4031,6 +4046,132 @@ impl Batch<'_> {
         Ok(n > 0)
     }
 
+    /// Moves chat `from` and everything keyed by it (messages, reactions,
+    /// pins, drafts, shared media...) into chat `to`, which is created if
+    /// missing; where both have a value the usual merge rules decide.
+    fn merge_chat_rows(&self, from: &str, to: &str) -> Result<()> {
+        self.tx
+            .prepare_cached(
+                "INSERT INTO chats (id, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until, app_state_flags)
+                 SELECT ?2, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until, app_state_flags FROM chats WHERE id = ?1
+                 ON CONFLICT(id) DO UPDATE SET
+                    name = coalesce(chats.name, excluded.name),
+                    last_ts = max(chats.last_ts, excluded.last_ts),
+                    unread = max(chats.unread, excluded.unread),
+                    pinned = CASE WHEN (chats.app_state_flags & 1) != 0 THEN chats.pinned
+                                  WHEN (excluded.app_state_flags & 1) != 0 THEN excluded.pinned
+                                  ELSE max(chats.pinned, excluded.pinned) END,
+                    archived = CASE WHEN (chats.app_state_flags & 2) != 0 THEN chats.archived
+                                    WHEN (excluded.app_state_flags & 2) != 0 THEN excluded.archived
+                                    ELSE max(chats.archived, excluded.archived) END,
+                    muted_until = CASE WHEN chats.muted_until < 0 OR excluded.muted_until < 0 THEN -1
+                                       ELSE max(chats.muted_until, excluded.muted_until) END,
+                    local_muted_until = CASE WHEN chats.local_muted_until < 0 OR excluded.local_muted_until < 0 THEN -1
+                                             ELSE max(chats.local_muted_until, excluded.local_muted_until) END,
+                    app_state_flags = chats.app_state_flags | excluded.app_state_flags",
+            )?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("UPDATE chats SET (ephemeral, ephemeral_at) = (
+            SELECT ephemeral, ephemeral_at FROM chats WHERE id = ?1)
+            WHERE id = ?2 AND ephemeral_at < (SELECT ephemeral_at FROM chats WHERE id = ?1)")?
+            .execute(params![from, to])?;
+        self.tx
+            .prepare_cached("UPDATE OR IGNORE local_pins SET chat = ?2 WHERE chat = ?1")?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM local_pins WHERE chat = ?1")?.execute([&from])?;
+        // Per-chat privacy follows the chat; overrides set on both join.
+        self.tx
+            .prepare_cached("INSERT INTO chat_privacy (chat, flags) SELECT ?2, flags FROM chat_privacy WHERE chat = ?1
+                             ON CONFLICT(chat) DO UPDATE SET flags = chat_privacy.flags | excluded.flags")?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM chat_privacy WHERE chat = ?1")?.execute([&from])?;
+        self.tx
+            .prepare_cached("UPDATE OR IGNORE messages SET chat = ?2 WHERE chat = ?1")?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM messages WHERE chat = ?1")?.execute([&from])?;
+        self.tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?.execute([&from])?;
+        self.tx.prepare_cached(
+            "INSERT INTO chat_history_state (chat, remote_state, updated_at)
+             SELECT ?2, remote_state, updated_at FROM chat_history_state WHERE chat = ?1
+             ON CONFLICT(chat) DO UPDATE SET
+                remote_state = CASE WHEN chat_history_state.remote_state = 0 THEN excluded.remote_state ELSE chat_history_state.remote_state END,
+                updated_at = max(chat_history_state.updated_at, excluded.updated_at)",
+        )?.execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM chat_history_state WHERE chat = ?1")?.execute([&from])?;
+        for table in ["reactions", "deleted"] {
+            self.tx
+                .prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
+        }
+        for table in ["drafts", "edit_ids", "deferred_own_reads", "deferred_own_played", "synced_stars"] {
+            self.tx.prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
+        }
+        for table in ["actions", "scheduled", "edit_history"] {
+            self.tx.prepare_cached(&format!("UPDATE {table} SET chat = ?2 WHERE chat = ?1"))?.execute(params![from, to])?;
+        }
+        self.tx.prepare_cached("INSERT INTO read_watermarks SELECT ?2, timestamp, position FROM read_watermarks WHERE chat = ?1
+            ON CONFLICT(chat) DO UPDATE SET timestamp = excluded.timestamp, position = excluded.position
+            WHERE (excluded.timestamp, excluded.position) > (read_watermarks.timestamp, read_watermarks.position)")?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM read_watermarks WHERE chat = ?1")?.execute([&from])?;
+        // Only bring over index entries for messages that survived the merge.
+        // A conflicting id already has the destination row's own category entries.
+        self.tx.prepare_cached(
+            "INSERT INTO shared_media_index (chat, category, ts, seq, msg_id)
+             SELECT ?2, s.category, s.ts, s.seq, s.msg_id
+             FROM shared_media_index s JOIN messages m ON m.seq = s.seq AND m.chat = ?2
+             WHERE s.chat = ?1",
+        )?.execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM shared_media_index WHERE chat = ?1")?.execute([&from])?;
+        self.tx.prepare_cached("UPDATE OR IGNORE poll_votes SET chat = ?2 WHERE chat = ?1")?
+            .execute(params![from, to])?;
+        self.tx.prepare_cached("DELETE FROM poll_votes WHERE chat = ?1")?.execute([&from])?;
+        // SY S3: per-message and per-chat marks follow the chat.
+        for table in ["media_unavailable", "pins", "chat_labels"] {
+            self.tx.prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
+                .execute(params![from, to])?;
+            self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
+        }
+        // The triggers moved the counts with the index; recount the
+        // target from the index anyway, so a merge never leaves it off.
+        self.tx.prepare_cached("DELETE FROM shared_media_counts WHERE chat IN (?1, ?2)")?.execute(params![from, to])?;
+        self.tx.prepare_cached(
+            "INSERT INTO shared_media_counts (chat, category, count)
+             SELECT chat, category, count(*) FROM shared_media_index WHERE chat = ?1 GROUP BY category",
+        )?.execute([&to])?;
+        Ok(())
+    }
+
+    /// A message someone sent through a broadcast list used to be filed
+    /// under the list's id (`<id>@broadcast`), a chat titled with digits.
+    /// WhatsApp shows it in the 1:1 chat with its sender, so such chats,
+    /// when everything in them came from one other person, move there.
+    /// Returns how many chats moved.
+    pub fn rehome_received_broadcasts(&self) -> Result<usize> {
+        let found: Vec<(String, String)> = self
+            .tx
+            .prepare_cached(
+                "SELECT c.id, min(m.sender) FROM chats c JOIN messages m ON m.chat = c.id
+                 WHERE c.kind = ?1 AND c.id LIKE '%@broadcast' AND c.id != ?2
+                 GROUP BY c.id
+                 HAVING sum(m.from_me) = 0 AND count(DISTINCT m.sender) = 1
+                    AND (min(m.sender) LIKE '%@s.whatsapp.net' OR min(m.sender) LIKE '%@lid')",
+            )?
+            .query_map(params![chat_kind::BROADCAST, STATUS_CHAT], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (list, sender) in &found {
+            self.merge_chat_rows(list, sender)?;
+            // A chat the move created copied the list's kind.
+            self.tx
+                .prepare_cached("UPDATE chats SET kind = ?2 WHERE id = ?1 AND kind = ?3")?
+                .execute(params![sender, chat_kind::USER, chat_kind::BROADCAST])?;
+        }
+        Ok(found.len())
+    }
+
     /// Moves everything stored under the privacy id `<lid>@lid` to the
     /// phone-number JID `<pn>@s.whatsapp.net` once that mapping is known: the
     /// 1:1 chat, its messages (dropping copies already stored under the PN
@@ -4046,98 +4187,7 @@ impl Batch<'_> {
             .optional()?
             .is_some();
         if had_chat {
-            self.tx
-                .prepare_cached(
-                    "INSERT INTO chats (id, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until, app_state_flags)
-                     SELECT ?2, name, kind, last_ts, unread, pinned, muted_until, archived, local_muted_until, app_state_flags FROM chats WHERE id = ?1
-                     ON CONFLICT(id) DO UPDATE SET
-                        name = coalesce(chats.name, excluded.name),
-                        last_ts = max(chats.last_ts, excluded.last_ts),
-                        unread = max(chats.unread, excluded.unread),
-                        pinned = CASE WHEN (chats.app_state_flags & 1) != 0 THEN chats.pinned
-                                      WHEN (excluded.app_state_flags & 1) != 0 THEN excluded.pinned
-                                      ELSE max(chats.pinned, excluded.pinned) END,
-                        archived = CASE WHEN (chats.app_state_flags & 2) != 0 THEN chats.archived
-                                        WHEN (excluded.app_state_flags & 2) != 0 THEN excluded.archived
-                                        ELSE max(chats.archived, excluded.archived) END,
-                        muted_until = CASE WHEN chats.muted_until < 0 OR excluded.muted_until < 0 THEN -1
-                                           ELSE max(chats.muted_until, excluded.muted_until) END,
-                        local_muted_until = CASE WHEN chats.local_muted_until < 0 OR excluded.local_muted_until < 0 THEN -1
-                                                 ELSE max(chats.local_muted_until, excluded.local_muted_until) END,
-                        app_state_flags = chats.app_state_flags | excluded.app_state_flags",
-                )?
-                .execute(params![from, to])?;
-            self.tx.prepare_cached("UPDATE chats SET (ephemeral, ephemeral_at) = (
-                SELECT ephemeral, ephemeral_at FROM chats WHERE id = ?1)
-                WHERE id = ?2 AND ephemeral_at < (SELECT ephemeral_at FROM chats WHERE id = ?1)")?
-                .execute(params![from, to])?;
-            self.tx
-                .prepare_cached("UPDATE OR IGNORE local_pins SET chat = ?2 WHERE chat = ?1")?
-                .execute(params![from, to])?;
-            self.tx.prepare_cached("DELETE FROM local_pins WHERE chat = ?1")?.execute([&from])?;
-            // Per-chat privacy follows the chat; overrides set on both join.
-            self.tx
-                .prepare_cached("INSERT INTO chat_privacy (chat, flags) SELECT ?2, flags FROM chat_privacy WHERE chat = ?1
-                                 ON CONFLICT(chat) DO UPDATE SET flags = chat_privacy.flags | excluded.flags")?
-                .execute(params![from, to])?;
-            self.tx.prepare_cached("DELETE FROM chat_privacy WHERE chat = ?1")?.execute([&from])?;
-            self.tx
-                .prepare_cached("UPDATE OR IGNORE messages SET chat = ?2 WHERE chat = ?1")?
-                .execute(params![from, to])?;
-            self.tx.prepare_cached("DELETE FROM messages WHERE chat = ?1")?.execute([&from])?;
-            self.tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?.execute([&from])?;
-            self.tx.prepare_cached(
-                "INSERT INTO chat_history_state (chat, remote_state, updated_at)
-                 SELECT ?2, remote_state, updated_at FROM chat_history_state WHERE chat = ?1
-                 ON CONFLICT(chat) DO UPDATE SET
-                    remote_state = CASE WHEN chat_history_state.remote_state = 0 THEN excluded.remote_state ELSE chat_history_state.remote_state END,
-                    updated_at = max(chat_history_state.updated_at, excluded.updated_at)",
-            )?.execute(params![from, to])?;
-            self.tx.prepare_cached("DELETE FROM chat_history_state WHERE chat = ?1")?.execute([&from])?;
-            for table in ["reactions", "deleted"] {
-                self.tx
-                    .prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
-                    .execute(params![from, to])?;
-                self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
-            }
-            for table in ["drafts", "edit_ids", "deferred_own_reads", "deferred_own_played", "synced_stars"] {
-                self.tx.prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
-                    .execute(params![from, to])?;
-                self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
-            }
-            for table in ["actions", "scheduled", "edit_history"] {
-                self.tx.prepare_cached(&format!("UPDATE {table} SET chat = ?2 WHERE chat = ?1"))?.execute(params![from, to])?;
-            }
-            self.tx.prepare_cached("INSERT INTO read_watermarks SELECT ?2, timestamp, position FROM read_watermarks WHERE chat = ?1
-                ON CONFLICT(chat) DO UPDATE SET timestamp = excluded.timestamp, position = excluded.position
-                WHERE (excluded.timestamp, excluded.position) > (read_watermarks.timestamp, read_watermarks.position)")?
-                .execute(params![from, to])?;
-            self.tx.prepare_cached("DELETE FROM read_watermarks WHERE chat = ?1")?.execute([&from])?;
-            // Only bring over index entries for messages that survived the merge.
-            // A conflicting id already has the destination row's own category entries.
-            self.tx.prepare_cached(
-                "INSERT INTO shared_media_index (chat, category, ts, seq, msg_id)
-                 SELECT ?2, s.category, s.ts, s.seq, s.msg_id
-                 FROM shared_media_index s JOIN messages m ON m.seq = s.seq AND m.chat = ?2
-                 WHERE s.chat = ?1",
-            )?.execute(params![from, to])?;
-            self.tx.prepare_cached("DELETE FROM shared_media_index WHERE chat = ?1")?.execute([&from])?;
-            self.tx.prepare_cached("UPDATE OR IGNORE poll_votes SET chat = ?2 WHERE chat = ?1")?
-                .execute(params![from, to])?;
-            self.tx.prepare_cached("DELETE FROM poll_votes WHERE chat = ?1")?.execute([&from])?;
-            // SY S3: per-message and per-chat marks follow the chat.
-            for table in ["media_unavailable", "pins", "chat_labels"] {
-                self.tx.prepare_cached(&format!("UPDATE OR IGNORE {table} SET chat = ?2 WHERE chat = ?1"))?
-                    .execute(params![from, to])?;
-                self.tx.prepare_cached(&format!("DELETE FROM {table} WHERE chat = ?1"))?.execute([&from])?;
-            }
-            // The triggers moved the counts with the index; recount the
-            // target from the index anyway, so a merge never leaves it off.
-            self.tx.prepare_cached("DELETE FROM shared_media_counts WHERE chat IN (?1, ?2)")?.execute(params![from, to])?;
-            self.tx.prepare_cached(
-                "INSERT INTO shared_media_counts (chat, category, count)
-                 SELECT chat, category, count(*) FROM shared_media_index WHERE chat = ?1 GROUP BY category",
-            )?.execute([&to])?;
+            self.merge_chat_rows(&from, &to)?;
         }
         self.tx.prepare_cached("UPDATE OR IGNORE pending_ops SET chat = ?2 WHERE chat = ?1")?.execute(params![from, to])?;
         self.tx.prepare_cached("DELETE FROM pending_ops WHERE chat = ?1")?.execute([&from])?;
@@ -6192,6 +6242,57 @@ mod tests {
             .query_row("SELECT raw FROM messages WHERE id = 'r'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(raw, None, "revoked content must not come back");
+    }
+
+    #[test]
+    fn a_received_broadcast_moves_to_its_senders_chat() {
+        let (_d, path, mut store) = open_tmp(12);
+        let sender = "5541999990000@s.whatsapp.net";
+        let list = "1720204483@broadcast";
+        store
+            .batch(|b| {
+                b.ensure_chat(list, chat_kind::BROADCAST)?;
+                b.upsert_message(&NewMessage { chat: list, id: "b1", sender, ts: 50, text: Some("promo"), ..Default::default() })?;
+                // Our own list, with what we sent to it, stays a list.
+                b.ensure_chat("99@broadcast", chat_kind::BROADCAST)?;
+                b.upsert_message(&NewMessage { chat: "99@broadcast", id: "o1", sender: "me@s.whatsapp.net", from_me: true, ts: 60, text: Some("mine"), ..Default::default() })?;
+                assert_eq!(b.rehome_received_broadcasts()?, 1);
+                assert_eq!(b.rehome_received_broadcasts()?, 0, "nothing left to move");
+                assert!(b.message_exists(sender, "b1")?);
+                assert!(!b.message_exists(list, "b1")?);
+                assert!(b.message_exists("99@broadcast", "o1")?);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(row(&path, 12, sender, "b1").text.as_deref(), Some("promo"));
+        let reader = Reader::open(&path, &key(12)).unwrap();
+        let kinds: Vec<(String, i64)> = reader.conn.prepare("SELECT id, kind FROM chats ORDER BY id").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(kinds, vec![(sender.to_owned(), chat_kind::USER), ("99@broadcast".to_owned(), chat_kind::BROADCAST)]);
+    }
+
+    #[test]
+    fn only_group_admins_revoke_for_others_once_the_roster_is_known() {
+        let (_d, _path, mut store) = open_tmp(12);
+        store
+            .batch(|b| {
+                // Roster not fetched yet: not second-guessed.
+                assert!(b.may_revoke_others("g@g.us", "m@s.whatsapp.net")?);
+                b.set_group_info("g@g.us", &GroupInfo {
+                    members: vec![
+                        ("admin@s.whatsapp.net".into(), 1),
+                        ("owner@s.whatsapp.net".into(), 2),
+                        ("m@s.whatsapp.net".into(), 0),
+                    ],
+                    ..Default::default()
+                })?;
+                assert!(b.may_revoke_others("g@g.us", "admin@s.whatsapp.net")?);
+                assert!(b.may_revoke_others("g@g.us", "owner@s.whatsapp.net")?);
+                assert!(!b.may_revoke_others("g@g.us", "m@s.whatsapp.net")?);
+                assert!(!b.may_revoke_others("g@g.us", "stranger@s.whatsapp.net")?);
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

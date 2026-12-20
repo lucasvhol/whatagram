@@ -77,7 +77,11 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 		}
 	});
 	raw->setLastEntryId(u"privacy.ghost"_q);
-	raw->addDescription(u"Never appear online, even while Whatagram is open (from zapfastX). Your typing and read receipts follow their own settings."_q);
+	raw->addToggle(nullptr, u"Hide typing in ghost mode"_q, [] { return GhostHidesTyping(); }, [](bool on) {
+		SetBool(u"privacy/ghost_typing"_q, on);
+	});
+	raw->setLastEntryId(u"privacy.ghost_typing"_q);
+	raw->addDescription(u"Never appear online, even while Whatagram is open (from zapfastX). With Hide typing on, no typing or recording indicator is sent either. Read receipts follow their own settings."_q);
 	raw->addToggle(&st::menuIconScreenPrivacy, u"Screen privacy"_q, [] { return ScreenPrivacy(); }, [=](bool on) {
 		SetScreenPrivacy(on);
 		rebuild();
@@ -120,6 +124,12 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 	});
 	raw->setLastEntryId(u"privacy.link_previews"_q);
 	raw->addDescription(u"Making a link preview fetches the page from this computer, which shows your IP address to that site."_q);
+	raw->addToggle(nullptr, u"Preview links in received messages"_q, [] { return Settings().value(u"privacy/received_link_previews"_q, false).toBool(); }, [](bool on) {
+		SetBool(u"privacy/received_link_previews"_q, on);
+		NotifySettingsChanged();
+	});
+	raw->setLastEntryId(u"privacy.received_link_previews"_q);
+	raw->addDescription(u"Off: links other people send are never fetched. On: whoever sent a link can learn your IP address and when you opened the chat. Always off in ghost mode."_q);
 	raw->addHeader(u"Messages deleted for everyone"_q);
 	raw->setLastEntryId(u"privacy.keep_deleted"_q);
 	for (const auto &[value, text] : {

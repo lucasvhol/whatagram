@@ -119,7 +119,7 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 		fullHistory->canRequest = status.ok;
 		raw->update();
 	}, raw->lifetime());
-	raw->addRow(&st::menuIconSync, u"Request older messages from phone"_q, [=] {
+	raw->addRow(&st::menuIconSync, u"Request older messages"_q, [=] {
 		return fullHistory->text;
 	}, [=] {
 		if (fullHistory->canRequest) {
@@ -128,6 +128,7 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 		}
 	});
 	raw->setLastEntryId(u"storage.sync_full_history"_q);
+	raw->addDescription(u"Asks your phone for messages from before this computer was linked. The phone has to be online, and it can be asked once a day."_q);
 	_core->refreshFullHistoryStatus();
 }
 
