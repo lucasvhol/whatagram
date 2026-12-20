@@ -253,6 +253,7 @@ private:
 		int bigEmojiSize = 0;
 		mutable QPoint textPosition; // relative to the bubble, set when painted
 		bool infoOwnLine = false;
+		bool infoInFile = false; // the time shares a file's last line
 		// Albums (tdesktop's grouped media): the first item of a run draws
 		// the whole grid; the others are hidden inside it.
 		std::vector<int> album; // member item indices, the leader first

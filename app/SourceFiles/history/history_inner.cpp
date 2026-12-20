@@ -1860,9 +1860,12 @@ void Inner::layoutItem(Item &item, int width) const {
 		}
 		y += item.reactionsHeight;
 	}
+	// A voice note or file on its own: the time shares the file's last
+	// line (as Telegram does) instead of taking a row under it.
+	item.infoInFile = item.file && !hasText && !hasPills && !item.message.preview;
 	const auto needsInfoLine = hasPills
 		? item.infoOwnLine
-		: (item.visual && !hasText)
+		: ((item.visual && !hasText) || item.infoInFile)
 		? false
 		: (!hasText || item.infoOwnLine);
 	if (needsInfoLine) {
@@ -3130,6 +3133,8 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	}
 	const auto left = icon.right() + 1 + 10;
 	const auto available = rect.right() + 1 - left;
+	// The second line stops short of the time when they share the row.
+	const auto infoAvailable = std::max(available - (item.infoInFile ? (infoWidth(item) + 8) : 0), 0);
 	const auto current = (item.message.id == _playingId);
 	const auto totalSecs = (media.duration > 0) ? media.duration : (current ? _playDuration : 0);
 	if (media.kind == Bridge::Kind::Voice) {
@@ -3142,8 +3147,9 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 		p.setFont(st::msgFileInfoFont);
 		p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
 		const auto infoTop = wave.bottom() + 1 + 4;
-		p.drawText(left, infoTop + st::msgFileInfoFont->ascent, info);
-		if (!out && !item.message.played) {
+		p.drawText(left, infoTop + st::msgFileInfoFont->ascent, st::msgFileInfoFont->elided(info, infoAvailable));
+		if (!out && !item.message.played
+			&& st::msgFileInfoFont->width(info) + 6 + st::msgUnheardSize <= infoAvailable) {
 			// tdesktop: a dot after the duration until the note is heard.
 			const auto dotSize = st::msgUnheardSize;
 			const auto x = left + st::msgFileInfoFont->width(info) + 6;
@@ -3190,10 +3196,10 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	p.drawText(
 		left,
 		nameTop + st::msgFileNameFont->height + st::msgFileInfoFont->ascent,
-		st::msgFileInfoFont->elided(info, available));
-	if (audio && media.cached && available > 0) {
+		st::msgFileInfoFont->elided(info, infoAvailable));
+	if (audio && media.cached && infoAvailable > 0) {
 		// Scrubbable playback progress under audio tracks.
-		const auto line = QRect(left, rect.bottom() - 3, available, 3);
+		const auto line = QRect(left, rect.bottom() - 3, infoAvailable, 3);
 		p.fillRect(line, out ? st::msgOutBgSelected : st::msgInBgSelected);
 		if (current) {
 			p.fillRect(QRect(line.x(), line.y(), int(line.width() * _playProgress), line.height()), accent);
@@ -3852,7 +3858,9 @@ double Inner::seekFractionAt(int itemIndex, int x) const {
 	}
 	const auto rect = item.mediaRect.translated(bubble.topLeft());
 	const auto trackLeft = rect.x() + st::msgFileIconSize + 10;
-	const auto trackWidth = rect.right() + 1 - trackLeft;
+	// As painted: the line stops short of a time that shares its row.
+	const auto trackWidth = rect.right() + 1 - trackLeft
+		- (item.infoInFile ? (infoWidth(item) + 8) : 0);
 	return std::clamp(double(x - trackLeft) / std::max(trackWidth, 1), 0., 1.);
 }
 
