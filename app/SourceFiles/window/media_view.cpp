@@ -120,6 +120,20 @@ MediaView::MediaView(
 , _fullscreenButton(this, st::mediaViewFullscreen) {
 	setMouseTracking(true);
 	loadSettings();
+	// A soft disc fades in behind the button under the pointer.
+	for (auto i = 0; i != int(hoverButtons().size()); ++i) {
+		const auto button = hoverButtons()[i];
+		button->events() | rpl::on_next([=](not_null<QEvent*> e) {
+			const auto repaint = [=] { update(button->geometry()); };
+			if (e->type() == QEvent::Enter) {
+				_buttonHover.setOver(i, repaint);
+			} else if (e->type() == QEvent::Leave || e->type() == QEvent::Hide) {
+				if (_buttonHover.value(i) > 0.) {
+					_buttonHover.clear(repaint);
+				}
+			}
+		}, button->lifetime());
+	}
 	_closeButton->setClickedCallback([=] { close(); });
 	_closeButton->setToolTip(u"Close (Esc)"_q);
 	_deleteButton->setClickedCallback([=] { deleteCurrent(); });
@@ -1152,6 +1166,39 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.drawText(speedRect(), Qt::AlignCenter, FormatSpeed(_speed));
 		p.restore();
 	}
+
+	// Under the buttons (they are child widgets, painted after this).
+	for (auto i = 0; i != int(hoverButtons().size()); ++i) {
+		const auto level = _buttonHover.value(i);
+		const auto button = hoverButtons()[i];
+		if (level <= 0. || button->isHidden()) {
+			continue;
+		}
+		auto hq = PainterHighQualityEnabler(p);
+		auto disc = st::mediaviewControlFg->c;
+		disc.setAlphaF(0.16 * level);
+		p.setPen(Qt::NoPen);
+		p.setBrush(disc);
+		const auto side = st::mediaViewClose.rippleAreaSize;
+		const auto center = button->geometry().center();
+		p.drawEllipse(QRectF(center.x() + 0.5 - side / 2., center.y() + 0.5 - side / 2., side, side));
+	}
+}
+
+std::array<Ui::IconButton*, 11> MediaView::hoverButtons() const {
+	return {
+		_closeButton.data(),
+		_deleteButton.data(),
+		_saveButton.data(),
+		_showInChatButton.data(),
+		_copyButton.data(),
+		_faveButton.data(),
+		_forwardButton.data(),
+		_rotateButton.data(),
+		_playButton.data(),
+		_volumeButton.data(),
+		_fullscreenButton.data(),
+	};
 }
 
 void MediaView::setZoom(double zoom, QPointF around) {

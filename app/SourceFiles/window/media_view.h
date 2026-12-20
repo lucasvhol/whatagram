@@ -174,6 +174,8 @@ private:
 	Nav _overNav = Nav::None;
 	Nav _pressedNav = Nav::None;
 	Ui::Whatagram::HoverAnimator<int> _navHover;
+	Ui::Whatagram::HoverAnimator<int> _buttonHover; // by hoverButtons() index
+	[[nodiscard]] std::array<Ui::IconButton*, 11> hoverButtons() const;
 	// The busy ring: tdesktop's radial animation, ticking with the other
 	// animations and repainting only itself.
 	Ui::RadialAnimation _loadingRadial{ [this](crl::time now) { return loadingTick(now); } };
