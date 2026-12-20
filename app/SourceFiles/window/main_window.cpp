@@ -35,6 +35,7 @@
 #include "settings/settings_registry.h"
 #include "window/settings_box.h"
 #include "window/update_checker.h"
+#include "window/update_progress.h"
 #include "window/info_box.h"
 #include "window/shared_media_box.h"
 #include "window/background.h"
@@ -526,7 +527,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			flushNotifications();
 		}
 	}, lifetime());
-	_updater = new UpdateChecker(this);
+	_updater = new UpdateChecker(this, feedbackBottomInset(), [=](const QString &installer) {
+		_installAfterQuit = installer;
+		quit();
+	});
 	_updater->startAutoCheck();
 	// ZF7: `bytes` runs on the avatar pool: the stored picture only (the
 	// core reads it on its own connection); the in-memory full picture is
@@ -1360,9 +1364,22 @@ void MainWindow::finishQuit() {
 	_quitComplete = true;
 	_quitPoll.stop();
 	_shell->close();
-	if (_restartAfterQuit
+	// The installer replaces the files once this process is gone, then
+	// starts the new version (whatagram.iss: /RESTARTAPPLICATIONS).
+	const auto installing = !_installAfterQuit.isEmpty()
+		&& QProcess::startDetached(_installAfterQuit, {
+			u"/SILENT"_q,
+			u"/CLOSEAPPLICATIONS"_q,
+			u"/RESTARTAPPLICATIONS"_q,
+		});
+	if (!installing && !_installAfterQuit.isEmpty()) {
+		qWarning() << "update: could not start the installer";
+		_restartAfterQuit = true;
+	}
+	if (!installing
+		&& _restartAfterQuit
 		&& !QProcess::startDetached(QCoreApplication::applicationFilePath(), { u"--restarted"_q })) {
-		qWarning() << "logout: could not restart Whatagram";
+		qWarning() << "could not restart Whatagram";
 	}
 	QCoreApplication::quit();
 }
@@ -3366,10 +3383,23 @@ void MainWindow::showFeedback(const ToastRequest &request) {
 			return;
 		}
 	}
-	_feedbackToast.show(this, request, rpl::combine(
+	_feedbackToast.show(this, request, feedbackBottomInset());
+}
+
+rpl::producer<int> MainWindow::feedbackBottomInset() const {
+	return rpl::combine(
 		_history->feedbackBottomInset(),
 		_feedbackWindowInset.value(),
-		[](int composer, int window) { return composer + window; }));
+		[](int composer, int window) { return composer + window; });
+}
+
+void MainWindow::debugUpdateProgress(int percent) {
+	const auto card = Ui::CreateChild<UpdateProgress>(this, u"1.99.0"_q, feedbackBottomInset());
+	if (percent > 100) {
+		card->setInstalling();
+	} else {
+		card->setProgress(qint64(percent) * 468331, 46833097);
+	}
 }
 
 void MainWindow::updateGeometries() {

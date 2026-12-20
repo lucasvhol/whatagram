@@ -7,13 +7,13 @@
 #include "ui/ui_utility.h"
 #include "window/confirm_box.h"
 #include "window/feedback.h"
+#include "window/update_progress.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QPointer>
-#include <QtCore/QProcess>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
@@ -30,6 +30,8 @@ constexpr auto kPeriodicCheckIntervalMs = 12 * 60 * 60 * 1000;
 constexpr auto kApiTimeoutMs = 15 * 1000;
 constexpr auto kDownloadTimeoutMs = 10 * 60 * 1000;
 constexpr auto kMaxJsonBytes = 1024 * 1024;
+// "Installing" stays readable this long before the window closes.
+constexpr auto kInstallNoticeMs = 1200;
 
 [[nodiscard]] QString FileSha256Hex(const QString &path) {
 	QFile file(path);
@@ -45,9 +47,14 @@ constexpr auto kMaxJsonBytes = 1024 * 1024;
 
 } // namespace
 
-UpdateChecker::UpdateChecker(not_null<QWidget*> host)
+UpdateChecker::UpdateChecker(
+	not_null<QWidget*> host,
+	rpl::producer<int> bottomInset,
+	Fn<void(QString installer)> install)
 : QObject(host.get())
 , _host(host)
+, _bottomInset(std::move(bottomInset))
+, _install(std::move(install))
 , _network(new QNetworkAccessManager(this)) {
 	_startupTimer.setSingleShot(true);
 	connect(&_startupTimer, &QTimer::timeout, this, [=] {
@@ -188,13 +195,11 @@ void UpdateChecker::downloadAndInstall(const Bridge::ReleaseUpdate &info, QWidge
 	}
 	_downloading = true;
 	const QPointer<QWidget> targetHost = toastHost ? toastHost : _host.get();
-	if (targetHost) {
-		ShowFeedbackToast(
-			targetHost,
-			u"Downloading Whatagram %1…"_q.arg(info.tag),
-			FeedbackCategory::Update,
-			FeedbackSeverity::RoutineInfo);
+	auto version = info.tag;
+	if (version.startsWith(u'v')) {
+		version.remove(0, 1);
 	}
+	_progress = Ui::CreateChild<UpdateProgress>(_host.get(), version, _bottomInset.value());
 
 	auto request = QNetworkRequest(QUrl(info.checksumsUrl));
 	request.setRawHeader("User-Agent", "Whatagram");
@@ -216,14 +221,7 @@ void UpdateChecker::downloadAndInstall(const Bridge::ReleaseUpdate &info, QWidge
 			? Bridge::ExpectedAssetSha256(reply->readAll(), info.setupName)
 			: std::nullopt;
 		if (!expected) {
-			_downloading = false;
-			if (targetHost) {
-				ShowFeedbackToast(
-					targetHost,
-					u"Could not verify update checksums. Try again later."_q,
-					FeedbackCategory::Update,
-					FeedbackSeverity::Warning);
-			}
+			downloadFailed(targetHost, u"Could not verify update checksums. Try again later."_q);
 			return;
 		}
 		downloadInstaller(info, *expected, targetHost ? targetHost.data() : _host.get());
@@ -239,14 +237,7 @@ void UpdateChecker::downloadInstaller(
 	const auto installerPath = QDir(tempDir).filePath(info.setupName);
 	auto file = std::make_shared<QFile>(installerPath);
 	if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-		_downloading = false;
-		if (targetHost) {
-			ShowFeedbackToast(
-				targetHost,
-				u"Could not write update installer to temp folder."_q,
-				FeedbackCategory::Update,
-				FeedbackSeverity::Warning);
-		}
+		downloadFailed(targetHost, u"Could not write update installer to temp folder."_q);
 		return;
 	}
 
@@ -256,30 +247,18 @@ void UpdateChecker::downloadInstaller(
 	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 
 	const auto reply = _network->get(request);
-	const auto lastQuarter = std::make_shared<int>(0);
 
 	connect(reply, &QNetworkReply::readyRead, reply, [reply, file] {
 		if (file->isOpen()) {
 			file->write(reply->readAll());
 		}
 	});
-	connect(reply, &QNetworkReply::downloadProgress, this, [targetHost, lastQuarter, tag = info.tag](qint64 received, qint64 total) {
-		if (total <= 0 || !targetHost) {
-			return;
-		}
-		const auto pct = int((received * 100) / total);
-		const auto quarter = pct / 25;
-		if (quarter > *lastQuarter && quarter < 4) {
-			*lastQuarter = quarter;
-			ShowFeedbackToast(
-				targetHost,
-				u"Downloading Whatagram %1… %2%"_q.arg(tag).arg(quarter * 25),
-				FeedbackCategory::Update,
-				FeedbackSeverity::RoutineInfo);
+	connect(reply, &QNetworkReply::downloadProgress, this, [=](qint64 received, qint64 total) {
+		if (_progress) {
+			_progress->setProgress(received, total);
 		}
 	});
 	connect(reply, &QNetworkReply::finished, this, [this, reply, file, installerPath, expectedSha256, targetHost] {
-		_downloading = false;
 		reply->deleteLater();
 		if (file->isOpen()) {
 			file->write(reply->readAll());
@@ -289,48 +268,32 @@ void UpdateChecker::downloadInstaller(
 		const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (reply->error() != QNetworkReply::NoError || status != 200) {
 			QFile::remove(installerPath);
-			if (targetHost) {
-				ShowFeedbackToast(
-					targetHost,
-					u"Could not download update. Try again later."_q,
-					FeedbackCategory::Update,
-					FeedbackSeverity::Warning);
-			}
+			downloadFailed(targetHost, u"Could not download update. Try again later."_q);
 			return;
 		}
 		if (FileSha256Hex(installerPath) != expectedSha256) {
 			QFile::remove(installerPath);
-			if (targetHost) {
-				ShowFeedbackToast(
-					targetHost,
-					u"Update checksum verification failed."_q,
-					FeedbackCategory::Update,
-					FeedbackSeverity::Warning);
-			}
+			downloadFailed(targetHost, u"Update checksum verification failed."_q);
 			return;
 		}
-		if (!QProcess::startDetached(installerPath, {
-				u"/SILENT"_q,
-				u"/CLOSEAPPLICATIONS"_q,
-				u"/RESTARTAPPLICATIONS"_q,
-			})) {
-			if (targetHost) {
-				ShowFeedbackToast(
-					targetHost,
-					u"Could not launch the update installer."_q,
-					FeedbackCategory::Update,
-					FeedbackSeverity::Warning);
-			}
-			return;
+		// `_downloading` stays set: the app is about to quit.
+		if (_progress) {
+			_progress->setInstalling();
 		}
-		if (targetHost) {
-			ShowFeedbackToast(
-				targetHost,
-				u"Installing update… Whatagram will restart shortly."_q,
-				FeedbackCategory::Update,
-				FeedbackSeverity::RoutineInfo);
-		}
+		QTimer::singleShot(kInstallNoticeMs, this, [=] { _install(installerPath); });
 	});
+}
+
+void UpdateChecker::downloadFailed(QWidget *toastHost, const QString &text) {
+	_downloading = false;
+	delete _progress.data();
+	if (toastHost) {
+		ShowFeedbackToast(
+			toastHost,
+			text,
+			FeedbackCategory::Update,
+			FeedbackSeverity::Warning);
+	}
 }
 
 } // namespace Window

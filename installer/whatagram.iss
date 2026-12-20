@@ -50,8 +50,23 @@ Name: "{autodesktop}\Whatagram"; Filename: "{app}\Whatagram.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\Whatagram.exe"; Description: "{cm:LaunchProgram,Whatagram}"; Flags: nowait postinstall skipifsilent
+; An update from inside the app installs silently: open the new version. As
+; the user, also when the install itself is elevated.
+Filename: "{app}\Whatagram.exe"; Parameters: "--restarted"; Flags: nowait runasoriginaluser skipifnotsilent; Check: RelaunchAfterUpdate
 
 [Code]
+// The app's updater passes /RESTARTAPPLICATIONS. Windows itself restarts
+// only apps that registered for it, and Whatagram does not.
+function RelaunchAfterUpdate(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/RESTARTAPPLICATIONS') = 0 then
+      Result := True;
+end;
+
 // "Remove my data" on uninstall: asked, default No, never in silent mode.
 // Whatagram.exe --remove-data deletes each account's keys from Windows
 // Credential Manager and then %LOCALAPPDATA%\Whatagram (chats, media,

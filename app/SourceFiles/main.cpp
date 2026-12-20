@@ -557,6 +557,12 @@ int main(int argc, char *argv[]) {
 				QString());
 		});
 	}
+	// --update-progress PERCENT: the update card (over 100: installing).
+	if (const auto i = args.indexOf(u"--update-progress"_q); i >= 0 && i + 1 < args.size()) {
+		QTimer::singleShot(2500, &window, [&window, percent = args[i + 1].toInt()] {
+			window.debugUpdateProgress(percent);
+		});
+	}
 	if (const auto i = args.indexOf(u"--settings-click"_q); i >= 0 && i + 1 < args.size()) {
 		const auto y = args[i + 1].toInt();
 		QTimer::singleShot(2300, &window, [&window, y] { window.debugSettingsClick(y); });

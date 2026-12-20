@@ -162,6 +162,8 @@ public:
 	void debugRecord(bool preview);
 	void debugViewMedia(const QString &id);
 	void debugForwardLast();
+	// Over 100: the "Installing" state.
+	void debugUpdateProgress(int percent);
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -237,6 +239,7 @@ private:
 	void queueSettledMessages(const Bridge::MessagesChanged &update);
 	void flushSettledMessages();
 	void showFeedback(const ToastRequest &request);
+	[[nodiscard]] rpl::producer<int> feedbackBottomInset() const;
 
 	const not_null<Bridge::Core*> _core;
 	std::unique_ptr<Ui::RpWindow> _shell;
@@ -276,6 +279,7 @@ private:
 	bool _quitting = false;
 	bool _quitComplete = false;
 	bool _restartAfterQuit = false;
+	QString _installAfterQuit; // a verified update's installer
 	bool _loggingOut = false; // our own Log out (it restarts by itself)
 	bool _remoteLogoutAsked = false; // once per run
 	QTimer _quitPoll;

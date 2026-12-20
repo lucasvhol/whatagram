@@ -193,6 +193,9 @@ PRIVATE
     window/translation_format.cpp
     window/settings_box.cpp
     window/update_checker.cpp
+    window/update_checker.h
+    window/update_progress.cpp
+    window/update_progress.h
     window/settings_box.h
     settings/settings_page.cpp
     settings/settings_page.h
