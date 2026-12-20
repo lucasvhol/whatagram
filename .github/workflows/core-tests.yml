@@ -34,8 +34,9 @@ jobs:
       - name: Install OpenSSL
         shell: pwsh
         run: |
+          # --classic: the repository's vcpkg.json (the app's manifest) is not used here.
           New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --classic openssl:x64-windows-static-md
 
       - name: Cache cargo
         uses: actions/cache@v4
