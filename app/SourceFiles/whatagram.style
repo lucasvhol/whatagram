@@ -577,7 +577,7 @@ dialogsArchiveUserpic: icon {{ "archive_userpic", historyPeerUserpicFg }};
 dialogsChatIcon: icon {{ "dialogs/dialogs_chat", dialogsChatIconFg }};
 dialogsChatIconOver: icon {{ "dialogs/dialogs_chat", dialogsChatIconFgOver }};
 dialogsChatIconActive: icon {{ "dialogs/dialogs_chat", dialogsChatIconFgActive }};
-dialogsChatIconTop: 1px;
+dialogsChatIconTop: 4px; // tdesktop's offset: level with the name's letters
 dialogsChatIconSkip: 4px;
 dialogsMuteIcon: icon {{ "volume_mute", dialogsUnreadBgMuted }};
 dialogsMuteIconOver: icon {{ "volume_mute", dialogsUnreadBgMutedOver }};

@@ -10,6 +10,8 @@
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/text/text.h"
+#include "ui/wa_markup.h"
 #include "ui/qt_object_factory.h"
 #include "styles/style_layers.h"
 #include "window/feedback.h"
@@ -402,6 +404,8 @@ private:
 		int top = 0;
 		int valueHeight = 0;
 		QString avatar; // a photo in place of the icon
+		// A description or bio: WhatsApp formatting (*bold*, _italic_...).
+		std::shared_ptr<Ui::Text::String> rich;
 	};
 	// ZF11 (ZapFast info_section): this group's community, read on events.
 	struct CommunityCard {
@@ -591,9 +595,19 @@ private:
 			_dividers.push_back(y);
 			y += st::infoDividerHeight + st::infoSectionPadding;
 			for (const auto &[value, label] : rows) {
-				const auto valueHeight = TextHeight(value, textWidth);
+				auto rich = std::shared_ptr<Ui::Text::String>();
+				if (label == u"Description"_q || label == u"Bio"_q) {
+					rich = std::make_shared<Ui::Text::String>(st::msgMinWidth);
+					rich->setMarkedText(
+						st::defaultTextStyle,
+						Ui::Whatagram::WhatsAppMarkup(value),
+						TextParseOptions{ TextParseMultiline | TextParseMarkdown, 0, 0, Qt::LayoutDirectionAuto });
+				}
+				const auto valueHeight = rich
+					? rich->countHeight(textWidth)
+					: TextHeight(value, textWidth);
 				const auto avatar = QString();
-				_labeled.push_back({ value, label, y, valueHeight, avatar });
+				_labeled.push_back({ value, label, y, valueHeight, avatar, rich });
 				y += st::infoLabeledPadding.top()
 					+ valueHeight
 					+ st::infoLabelSkip
@@ -764,7 +778,14 @@ private:
 			auto y = row.top + st::infoLabeledPadding.top();
 			p.setFont(st::normalFont);
 			p.setPen(st::windowFg);
-			p.drawText(QRect(st::infoRowLeft, y, textWidth, row.valueHeight), Qt::TextWordWrap, row.value);
+			if (row.rich) {
+				row.rich->draw(p, {
+					.position = QPoint(st::infoRowLeft, y),
+					.availableWidth = textWidth,
+				});
+			} else {
+				p.drawText(QRect(st::infoRowLeft, y, textWidth, row.valueHeight), Qt::TextWordWrap, row.value);
+			}
 			y += row.valueHeight + st::infoLabelSkip;
 			p.setFont(st::infoLabelFont);
 			p.setPen(st::windowSubTextFg);

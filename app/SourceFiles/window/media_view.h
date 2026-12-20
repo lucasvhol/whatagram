@@ -24,6 +24,7 @@
 #include <QtCore/QBuffer>
 #include <QtCore/QPointer>
 #include <QtMultimedia/QVideoFrame>
+#include <array>
 #include <map>
 #include <set>
 
