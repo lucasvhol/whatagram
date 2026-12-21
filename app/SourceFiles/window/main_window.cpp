@@ -727,7 +727,11 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		showCall(state);
 	}, lifetime());
 	_history->viewRequests() | rpl::on_next([=](Bridge::Message message) {
-		openMediaView(_history->chat(), message);
+		const auto chat = _history->chat();
+		const auto view = openMediaView(chat, message);
+		view->setAlbumResolver([=](const QString &id) {
+			return (_history->chat() == chat) ? _history->albumIds(id) : std::vector<QString>();
+		});
 	}, lifetime());
 	_history->forwardManyRequests() | rpl::on_next([=](std::pair<QString, QStringList> what) {
 		forwardMessages(what.first, what.second);
@@ -2918,7 +2922,7 @@ void MainWindow::forwardMessages(const QString &chat, const QStringList &ids) {
 	}, box->lifetime());
 }
 
-void MainWindow::openMediaView(
+MediaView *MainWindow::openMediaView(
 		const QString &chat,
 		const Bridge::Message &message,
 		uint32_t categoryMask,
@@ -2939,6 +2943,7 @@ void MainWindow::openMediaView(
 			shared->restoreViewedItem(id);
 		}
 	}, view->lifetime());
+	return view;
 }
 
 void MainWindow::debugViewMedia(const QString &id) {

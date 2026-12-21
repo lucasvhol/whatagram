@@ -58,6 +58,7 @@ class CommunityOverview;
 class CommunityJoins;
 class InfoColumn;
 class SharedMediaBox;
+class MediaView;
 enum class SharedKind;
 class CallPanel;
 class SettingsBox;
@@ -100,7 +101,7 @@ public:
 	[[nodiscard]] bool wideForInfo() const;
 	void toggleInfoColumn(const QString &chat);
 	void showInfoColumn(const QString &chat);
-	void openMediaView(
+	MediaView *openMediaView(
 		const QString &chat,
 		const Bridge::Message &message,
 		uint32_t categoryMask = 0,

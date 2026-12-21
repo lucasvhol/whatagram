@@ -318,6 +318,7 @@ private:
 	bool _allLeft = false;
 	int _messageSpacing = 0;
 	bool _compactMissing = true; // Data and Storage › Missing media
+	bool _groupMedia = true; // Chat Settings › Group photos sent together
 	int _senderDisplay = 0; // Window::GroupSenderDisplay
 	int _senderLayout = 0; // Window::GroupSenderLayout
 	bool _senderUnknownRight = false; // Window::GroupSenderUnknownRight

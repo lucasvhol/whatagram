@@ -250,6 +250,7 @@ Inner::Inner(QWidget *parent, bool group)
 	_screenPrivacy = Window::ScreenPrivacy();
 	_modern = Window::ModernLook();
 	_compactMissing = Window::CompactMissingMedia();
+	_groupMedia = Window::GroupMediaSentTogether();
 	_senderDisplay = int(Window::GroupSenderNameMode());
 	_senderLayout = int(Window::GroupSenderNumberLayout());
 	_senderUnknownRight = Window::GroupSenderUnknownRight();
@@ -330,6 +331,12 @@ Inner::Inner(QWidget *parent, bool group)
 		}
 		if (const auto on = Window::CompactMissingMedia(); on != _compactMissing) {
 			_compactMissing = on;
+			resizeToWidth(width());
+			update();
+		}
+		if (const auto on = Window::GroupMediaSentTogether(); on != _groupMedia) {
+			_groupMedia = on;
+			refreshNeighbours();
 			resizeToWidth(width());
 			update();
 		}
@@ -1386,6 +1393,10 @@ void Inner::refreshNeighbours() {
 	// Albums: consecutive photos / videos from one sender naming the same
 	// album form one grid (up to 10, as tdesktop).
 	constexpr auto kAlbumMax = 10;
+	// Photos sent one by one (older phones, or picked one at a time) name
+	// no album; those sent in a row, close together, are grouped too, as
+	// long as no caption, reply or forward would be lost in the grid.
+	constexpr auto kBatchGap = int64_t(60); // seconds between two of them
 	const auto count = int(_items.size());
 	for (auto &item : _items) {
 		item.album.clear();
@@ -1415,18 +1426,51 @@ void Inner::refreshNeighbours() {
 	const auto groupable = [](const Item &item) {
 		return item.visual && !item.sticker && !item.message.album.isEmpty();
 	};
+	const auto batchable = [&](const Item &item) {
+		const auto &m = item.message;
+		return _groupMedia
+			&& item.visual
+			&& !item.sticker
+			&& m.album.isEmpty()
+			&& m.media
+			&& !m.media->gif
+			&& !(m.media->unavailable && !m.media->cached)
+			&& !m.deleted
+			&& !m.forwarded
+			&& !m.preview
+			&& m.status != Bridge::Status::Failed;
+	};
+	const auto sameBatch = [&](int first, int previous, int next, bool captioned) {
+		const auto &a = _items[previous].message;
+		const auto &b = _items[next].message;
+		return batchable(_items[next])
+			&& b.sender == _items[first].message.sender
+			&& b.fromMe == _items[first].message.fromMe
+			&& b.ts >= a.ts
+			&& b.ts - a.ts <= kBatchGap
+			&& !b.reply // a reply shows its quote; only the first may
+			&& !(captioned && !b.text.isEmpty()) // one caption at most
+			&& b.id != _unreadBarId;
+	};
 	for (auto i = 0; i < count;) {
-		if (!groupable(_items[i])) {
+		auto j = i + 1;
+		if (groupable(_items[i])) {
+			while (j < count
+				&& j - i < kAlbumMax
+				&& groupable(_items[j])
+				&& _items[j].message.album == _items[i].message.album
+				&& _items[j].message.sender == _items[i].message.sender) {
+				++j;
+			}
+		} else if (batchable(_items[i])) {
+			auto captioned = !_items[i].message.text.isEmpty();
+			while (j < count && j - i < kAlbumMax && sameBatch(i, j - 1, j, captioned)) {
+				captioned = captioned || !_items[j].message.text.isEmpty();
+				++j;
+			}
+		} else {
 			++i;
 			continue;
-		}
-		auto j = i + 1;
-		while (j < count
-			&& j - i < kAlbumMax
-			&& groupable(_items[j])
-			&& _items[j].message.album == _items[i].message.album
-			&& _items[j].message.sender == _items[i].message.sender) {
-			++j;
 		}
 		if (j - i > 1) {
 			auto minStatus = _items[i].message.status;

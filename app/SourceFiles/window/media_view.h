@@ -55,6 +55,9 @@ public:
 	[[nodiscard]] int feedbackBottomInset() const;
 	// Right click (tdesktop): the bottom bar's actions in one menu.
 	void showContextMenu(QPoint globalPosition);
+	// The photos and videos shown as one album with a message (itself
+	// included, in chat order), or none. The strip shows only those.
+	void setAlbumResolver(Fn<std::vector<QString>(const QString &id)> resolver);
 
 	// Forward was clicked: (chat, message id). The viewer closes.
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
@@ -145,6 +148,11 @@ private:
 	const QString _chat;
 	const uint32_t _categoryMask = 0;
 	QStringList _ids; // bounded window around the current item, oldest first
+	Fn<std::vector<QString>(const QString &id)> _albumOf;
+	// stripRange()'s album lookup, kept until the current item changes.
+	mutable QString _albumFor;
+	mutable QStringList _albumWindow;
+	mutable std::pair<int, int> _albumRange;
 	int _index = 0;
 	int _totalCount = 0;
 	int _hiddenGone = 0; // left out of the window by dropGoneNeighbours

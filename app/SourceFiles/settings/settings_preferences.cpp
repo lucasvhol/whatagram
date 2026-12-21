@@ -385,6 +385,7 @@ bool StatusRingsShown() {
 }
 bool DownloadNotices() { return Flag(u"data/download_notices"_q, true); }
 bool CompactMissingMedia() { return Flag(u"data/compact_missing_media"_q, true); }
+bool GroupMediaSentTogether() { return Flag(u"chats/group_media"_q, true); }
 bool CommunityTagsShown() { return Flag(u"dialogs/community_tags"_q, true); }
 bool StatusTabShown() {
 	return CategoryShown(u"status"_q);

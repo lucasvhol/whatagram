@@ -156,6 +156,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.depth = 1,
 		},
 		{
+			.id = u"chats.group_media"_q,
+			.title = u"Group photos sent together"_q,
+			.section = u"Chat Settings"_q,
+			.keywords = u"album group photos videos pictures grid together"_q,
+			.page = P::Chats,
+			.targetId = u"chats.group_media"_q,
+			.icon = &st::menuIconChatBubble,
+			.depth = 1,
+		},
+		{
 			.id = u"chats.reply_own_name"_q,
 			.title = u"Your name in replies"_q,
 			.section = u"Chat Settings"_q,

@@ -4888,6 +4888,10 @@ QString Widget::chat() const {
 	return _chat;
 }
 
+std::vector<QString> Widget::albumIds(const QString &id) const {
+	return _inner->albumIds(id);
+}
+
 void Widget::saveDraft() {
 	_draftTimer.stop();
 	// An edit in progress is not a draft (the original text stays).

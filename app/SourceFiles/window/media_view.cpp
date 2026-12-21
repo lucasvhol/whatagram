@@ -43,8 +43,8 @@ constexpr auto kMinZoom = 0.05;
 constexpr auto kMaxZoom = 8.;
 constexpr auto kZoomStep = 1.25;
 constexpr auto kSpeeds = std::array{ 0.5, 1., 1.25, 1.5, 1.75, 2. };
-constexpr auto kStripCellSize = 40;
-constexpr auto kStripGap = 6;
+constexpr auto kStripCellSize = 52;
+constexpr auto kStripGap = 4;
 constexpr auto kStripPadding = 6;
 constexpr auto kStripWindow = 6;
 constexpr auto kMediaWindow = 24;
@@ -534,15 +534,49 @@ int MediaView::feedbackBottomInset() const {
 	return bottomFooterHeight() + st::mediaViewBarHeight + 12 + kStripCellSize + 2 * kStripPadding;
 }
 
+void MediaView::setAlbumResolver(Fn<std::vector<QString>(const QString &id)> resolver) {
+	_albumOf = std::move(resolver);
+	_albumFor.clear();
+	ensureStripThumbs();
+	update();
+}
+
 std::pair<int, int> MediaView::stripRange() const {
+	// As tdesktop: the strip is the current album's, and only an album's.
+	// ←/→ still walk all of the chat's media.
 	const auto total = int(_ids.size());
-	if (total <= 1) {
+	if (!_albumOf || _index < 0 || _index >= total) {
+		return { 0, 0 };
+	}
+	if (_albumFor != _ids[_index] || _albumWindow != _ids) {
+		_albumFor = _ids[_index];
+		_albumWindow = _ids;
+		_albumRange = { 0, 0 };
+		const auto album = _albumOf(_albumFor);
+		if (album.size() > 1) {
+			// Its members sit side by side in the chat, so in _ids too;
+			// the part of it in the window is what can be shown.
+			auto first = _index;
+			while (first > 0 && ranges::contains(album, _ids[first - 1])) {
+				--first;
+			}
+			auto last = _index + 1;
+			while (last < total && ranges::contains(album, _ids[last])) {
+				++last;
+			}
+			if (last - first > 1) {
+				_albumRange = { first, last };
+			}
+		}
+	}
+	const auto [first, last] = _albumRange;
+	if (last - first <= 1) {
 		return { 0, 0 };
 	}
 	const auto maxFit = std::max(1, (width() - 2 * st::mediaViewMargin - 2 * kStripPadding + kStripGap) / (kStripCellSize + kStripGap));
-	const auto count = std::min({ total, 2 * kStripWindow + 1, maxFit });
-	auto first = std::clamp(_index - count / 2, 0, total - count);
-	return { first, first + count };
+	const auto count = std::min(last - first, maxFit);
+	const auto start = std::clamp(_index - count / 2, first, last - count);
+	return { start, start + count };
 }
 
 QRect MediaView::stripRect() const {
@@ -1081,17 +1115,24 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.save();
 		p.setOpacity(p.opacity() * controlsOpacity);
 		p.setPen(Qt::NoPen);
-		auto stripBg = st::mediaviewCaptionBg->c;
-		stripBg.setAlpha(std::max(stripBg.alpha(), 145));
+		auto stripBg = st::mediaviewMenuBg->c;
+		stripBg.setAlpha(200);
+		auto stripBorder = st::mediaviewControlFg->c;
+		stripBorder.setAlpha(24);
+		p.setPen(QPen(stripBorder, 1.));
 		p.setBrush(stripBg);
-		p.drawRoundedRect(strip, 10, 10);
+		p.drawRoundedRect(QRectF(strip).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+		p.setPen(Qt::NoPen);
 		const auto [first, last] = stripRange();
 		for (auto i = first; i < last; ++i) {
 			const auto cell = stripCellRect(i - first);
 			auto clip = QPainterPath();
-			clip.addRoundedRect(cell, 5, 5);
+			clip.addRoundedRect(cell, 7, 7);
 			p.save();
 			p.setClipPath(clip);
+			if (i != _index) {
+				p.setOpacity(p.opacity() * 0.55); // the others stay quiet
+			}
 			const auto it = _stripThumbs.find(_ids[i]);
 			if (_goneDownloads.contains(_ids[i]) && !_stripSharp.contains(_ids[i])) {
 				Ui::Whatagram::PaintMediaUnavailable(
@@ -1110,7 +1151,8 @@ void MediaView::paintEvent(QPaintEvent *e) {
 			if (i == _index) {
 				p.setPen(QPen(st::mediaviewControlFg->c, 2.));
 				p.setBrush(Qt::NoBrush);
-				p.drawRoundedRect(cell.adjusted(1, 1, -1, -1), 4, 4);
+				p.drawRoundedRect(QRectF(cell).adjusted(1, 1, -1, -1), 6, 6);
+				p.setPen(Qt::NoPen);
 			}
 		}
 		p.restore();
@@ -1788,11 +1830,19 @@ void MediaView::keyPressEvent(QKeyEvent *e) {
 
 void MediaView::ensureStripThumbs() {
 	const auto [first, last] = stripRange();
-	if (last - first <= 1) {
-		return;
+	auto wanted = std::vector<int>();
+	for (auto i = first; i < last; ++i) {
+		wanted.push_back(i);
+	}
+	// The next and previous items are fetched ahead, so ←/→ stay quick
+	// without a strip of the whole chat around them.
+	for (const auto i : { _index - 1, _index + 1 }) {
+		if (i >= 0 && i < int(_ids.size()) && !ranges::contains(wanted, i)) {
+			wanted.push_back(i);
+		}
 	}
 	auto missing = QStringList();
-	for (auto i = first; i < last; ++i) {
+	for (const auto i : wanted) {
 		// Until the real image is decoded (a blurry embedded thumbnail
 		// only stands in), keep looking at it.
 		if (!_stripSharp.contains(_ids[i])) {

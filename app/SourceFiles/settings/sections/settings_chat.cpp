@@ -134,6 +134,11 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 		NotifySettingsChanged();
 	}, false);
 	raw->addDescription(u"Extra pixels between messages in a chat. 0 is the default."_q);
+	raw->addToggle(nullptr, u"Group photos sent together"_q, [] { return GroupMediaSentTogether(); }, [](bool on) {
+		SetBool(u"chats/group_media"_q, on);
+	});
+	raw->setLastEntryId(u"chats.group_media"_q);
+	raw->addDescription(u"Photos and videos someone sends in a row, within a minute of each other, show as one album. Albums sent from WhatsApp are always grouped."_q);
 	raw->addDivider();
 	raw->addHeader(u"Group sender names"_q);
 	raw->setLastEntryId(u"chats.group_sender_display"_q);

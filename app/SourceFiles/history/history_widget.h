@@ -66,6 +66,8 @@ public:
 	// reopening it under the new id changes nothing visible.
 	void adoptAlias(const QString &alias, const QString &jid);
 	[[nodiscard]] QString chat() const;
+	// The ids shown as one album with `id` in the open chat, or none.
+	[[nodiscard]] std::vector<QString> albumIds(const QString &id) const;
 
 	void messagesChanged(const Bridge::MessagesChanged &update);
 	void requestOlderFromPhone(bool announce = true);

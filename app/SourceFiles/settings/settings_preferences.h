@@ -154,6 +154,8 @@ struct CategoryInfo {
 // A photo or video the phone no longer has: a one-line note instead of a
 // full-size "unavailable" tile (on by default).
 [[nodiscard]] bool CompactMissingMedia();
+// Photos and videos one person sends in a row show as one album.
+[[nodiscard]] bool GroupMediaSentTogether();
 // Small notices for downloads that failed (not for files the phone no
 // longer has; on by default).
 [[nodiscard]] bool DownloadNotices();
