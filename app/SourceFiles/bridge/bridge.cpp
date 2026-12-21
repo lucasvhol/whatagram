@@ -2401,6 +2401,15 @@ void Core::setArchived(const QString &chat, bool archived) {
 	(*_private->core)->set_archived(R(c), archived);
 }
 
+bool Core::contactSaved(const QString &jid) const {
+	try {
+		const auto id = jid.toUtf8();
+		return (*_private->core)->contact_saved(R(id));
+	} catch (const rust::Error &) {
+		return false;
+	}
+}
+
 QString Core::chatTitle(const QString &chat) const {
 	try {
 		const auto id = chat.toUtf8();

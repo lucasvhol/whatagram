@@ -209,6 +209,15 @@ void SaveDialogsWidth(int width) {
 	settings.setValue(u"ui/dialogs_width"_q, width);
 }
 
+int SavedInfoColumnWidth() {
+	return Settings().value(u"ui/info_column_width"_q, 0).toInt();
+}
+
+void SaveInfoColumnWidth(int width) {
+	auto settings = Settings();
+	settings.setValue(u"ui/info_column_width"_q, width);
+}
+
 bool DesktopNotifications() { return Flag(u"notifications/desktop"_q, true); }
 bool NotifyAllAccounts() { return Flag(u"notifications/all_accounts"_q, true); }
 bool NotifyPrivateChats() { return Flag(u"notifications/private"_q, true); }

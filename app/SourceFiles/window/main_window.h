@@ -257,6 +257,8 @@ private:
 	Ui::Animations::Simple _dialogsWidthAnimation;
 	int _dialogsWidthAnimationFrom = 0;
 	[[nodiscard]] int dialogsWidth() const;
+	// The info column's width: as dragged, within what the window allows.
+	[[nodiscard]] int infoColumnWidth() const;
 	[[nodiscard]] bool narrowDialogs() const;
 	void setupResizeHandle();
 	object_ptr<Ui::ElasticScroll> _dialogsScroll;
@@ -341,6 +343,7 @@ private:
 	QPointer<InfoBox> _debugInfo;
 	QPointer<InfoColumn> _infoColumn;
 	bool _infoColumnWanted = false;
+	int _infoWidth = 0; // as dragged; 0: SavedInfoColumnWidth() or the default
 	QPointer<CallPanel> _callPanel;
 	QPointer<SettingsBox> _debugSettings;
 	QPointer<ProfileBox> _profileBox;

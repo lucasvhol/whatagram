@@ -871,6 +871,8 @@ public:
 	[[nodiscard]] UnreadTotals unreadTotals(bool messages) const;
 	[[nodiscard]] bool chatMuted(const QString &id) const;
 	[[nodiscard]] QString chatTitle(const QString &chat) const;
+	// A saved contact: a name of its own, not only a WhatsApp profile name.
+	[[nodiscard]] bool contactSaved(const QString &jid) const;
 	[[nodiscard]] std::vector<Message> messagesBefore(
 		const QString &chat,
 		std::optional<Anchor> anchor,

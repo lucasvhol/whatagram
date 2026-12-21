@@ -154,6 +154,10 @@ historyTopBarMore: IconButton(historyTopBarInfo) {
 // tdesktop's third column (the chat's info beside it).
 infoColumnWidth: 340px;
 infoColumnMinChat: 480px;
+// Dragging the column's left edge: from narrower than its default to this.
+infoColumnMinWidth: 300px;
+infoColumnMaxWidth: 600px;
+infoColumnResizeArea: 6px;
 infoColumnClose: IconButton(defaultIconButton) {
 	width: 54px;
 	height: 54px;
@@ -163,6 +167,12 @@ infoColumnClose: IconButton(defaultIconButton) {
 	rippleAreaPosition: point(7px, 7px);
 	rippleAreaSize: 40px;
 	ripple: defaultRippleAnimationBgOver;
+}
+infoColumnPopout: IconButton(infoColumnClose) {
+	width: 44px;
+	icon: icon {{ "menu/new_window", boxTitleCloseFg }};
+	iconOver: icon {{ "menu/new_window", boxTitleCloseFgOver }};
+	rippleAreaPosition: point(2px, 7px);
 }
 historyTopBarCall: IconButton(historyTopBarInfo) {
 	icon: icon {{ "top_bar_call", menuIconFg }};

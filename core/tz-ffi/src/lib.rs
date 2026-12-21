@@ -341,6 +341,8 @@ mod ffi {
         /// One locked chat by id (empty if it is not locked).
         fn locked_chat_by_id(self: &Core, chat: &str) -> Result<Vec<ChatDto>>;
         fn chat_title(self: &Core, chat: &str) -> Result<String>;
+        /// A saved contact (its own full or first name), as `sender_saved`.
+        fn contact_saved(self: &Core, jid: &str) -> Result<bool>;
         /// Messages older than (anchor_ts, anchor_seq), or the newest if `!has_anchor`; oldest first.
         fn messages_before(self: &Core, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
         fn messages_after(self: &Core, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
@@ -2835,6 +2837,10 @@ impl Core {
 
     fn chat_title(&self, chat: &str) -> anyhow::Result<String> {
         self.with_reader(|r| Ok(r.chat_title(chat)?.unwrap_or_default()))
+    }
+
+    fn contact_saved(&self, jid: &str) -> anyhow::Result<bool> {
+        self.with_reader(|r| Ok(r.contact_saved(jid)?))
     }
 
     fn messages_before(&self, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> anyhow::Result<Vec<MessageDto>> {

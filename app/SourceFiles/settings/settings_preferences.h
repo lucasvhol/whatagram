@@ -194,6 +194,9 @@ void SetScreenPrivacy(bool on);
 // The chat list's width as the user dragged it (0: automatic).
 [[nodiscard]] int SavedDialogsWidth();
 void SaveDialogsWidth(int width);
+// The info column's width as the user dragged it (0: its default).
+[[nodiscard]] int SavedInfoColumnWidth();
+void SaveInfoColumnWidth(int width);
 void SetArchiveDisplay(ArchivePlace place);
 enum class GroupSenderDisplay : int {
 	Both = 0,

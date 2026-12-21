@@ -2980,7 +2980,16 @@ void MainWindow::debugInfoColumn() {
 }
 
 bool MainWindow::wideForInfo() const {
-	return width() >= dialogsWidth() + st::infoColumnMinChat + st::infoColumnWidth;
+	return width() >= dialogsWidth() + st::infoColumnMinChat + st::infoColumnMinWidth;
+}
+
+int MainWindow::infoColumnWidth() const {
+	const auto saved = _infoWidth ? _infoWidth : SavedInfoColumnWidth();
+	const auto wanted = saved > 0 ? saved : st::infoColumnWidth;
+	// The chat keeps its own minimum beside it.
+	const auto room = width() - dialogsWidth() - st::lineWidth - st::infoColumnMinChat;
+	const auto most = std::max(std::min(st::infoColumnMaxWidth, room), st::infoColumnMinWidth);
+	return std::clamp(wanted, st::infoColumnMinWidth, most);
 }
 
 void MainWindow::toggleInfoColumn(const QString &chat) {
@@ -3023,6 +3032,30 @@ void MainWindow::showInfoColumn(const QString &chat) {
 				toggleInfoColumn(chat);
 			}
 		});
+	}, column->lifetime());
+	// Out of the column, into a window at the center: whatever it shows
+	// now (a member's profile opened in it, too).
+	column->popoutRequests() | rpl::on_next([=] {
+		crl::on_main(this, [=, column = QPointer(column)] {
+			if (!column || column != _infoColumn) {
+				return;
+			}
+			const auto shown = column->chat();
+			if (_infoColumnWanted) {
+				toggleInfoColumn(column->chat());
+			}
+			showInfo(shown);
+		});
+	}, column->lifetime());
+	column->widthRequests() | rpl::on_next([=](int width) {
+		_infoWidth = std::max(width, 1);
+		_infoWidth = infoColumnWidth(); // within the bounds while dragging
+		updateGeometries();
+	}, column->lifetime());
+	column->widthChosen() | rpl::on_next([=] {
+		if (_infoWidth) {
+			SaveInfoColumnWidth(_infoWidth);
+		}
 	}, column->lifetime());
 }
 
@@ -3454,7 +3487,7 @@ void MainWindow::updateGeometries() {
 			|| _infoColumn->isHidden() || _infoColumn->chat() != chat)) {
 		delete _infoColumn.data();
 	}
-	const auto columnWidth = columnShown ? (st::infoColumnWidth + st::lineWidth) : 0;
+	const auto columnWidth = columnShown ? (infoColumnWidth() + st::lineWidth) : 0;
 	_history->setInfoShown(columnShown);
 	auto chatRect = QRect(
 		dialogsWidth + st::lineWidth,
@@ -3484,7 +3517,8 @@ void MainWindow::updateGeometries() {
 		}
 	}
 	if (_infoColumn) {
-		_infoColumn->setDockGeometry(QRect(width() - st::infoColumnWidth, 0, st::infoColumnWidth, contentHeight));
+		const auto columnWidth = infoColumnWidth();
+		_infoColumn->setDockGeometry(QRect(width() - columnWidth, 0, columnWidth, contentHeight));
 	}
 	_feedbackWindowInset = (height() - contentHeight) + (modern ? st::modernCardMargin : 0);
 	positionSeasonalOverlays();

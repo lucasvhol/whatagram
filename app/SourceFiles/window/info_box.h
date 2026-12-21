@@ -13,6 +13,7 @@
 #include "base/object_ptr.h"
 
 #include <QtCore/QPointer>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -78,6 +79,11 @@ public:
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const;
 	[[nodiscard]] rpl::producer<std::pair<QString, SharedKind>> sharedMediaRequests() const;
 	[[nodiscard]] rpl::producer<> closeRequests() const;
+	// The header's button: the same info in a window at the center.
+	[[nodiscard]] rpl::producer<> popoutRequests() const;
+	// Dragging the left edge: the width asked for, then the drag's end.
+	[[nodiscard]] rpl::producer<int> widthRequests() const;
+	[[nodiscard]] rpl::producer<> widthChosen() const;
 	void setDockGeometry(QRect rect);
 	void animateSlide(bool closing);
 	[[nodiscard]] bool isClosing() const { return _closing; }
@@ -100,12 +106,18 @@ private:
 	rpl::lifetime _contentLifetime;
 	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::IconButton> _close;
+	object_ptr<Ui::IconButton> _popout;
+	object_ptr<Ui::RpWidget> _resizer;
+	std::optional<std::pair<float64, int>> _resizeStart; // global x, width
 	QRect _dockGeometry;
 	Ui::Animations::Simple _slide;
 	bool _closing = false;
 	rpl::event_stream<QString> _openChatRequests;
 	rpl::event_stream<std::pair<QString, SharedKind>> _sharedMediaRequests;
 	rpl::event_stream<> _closeRequests;
+	rpl::event_stream<> _popoutRequests;
+	rpl::event_stream<int> _widthRequests;
+	rpl::event_stream<> _widthChosen;
 };
 
 } // namespace Window

@@ -5333,6 +5333,31 @@ impl Reader {
             .optional()?)
     }
 
+    /// Whether `jid` is a saved contact: a full or first name of its own,
+    /// as messages' `sender_saved` (a push or business name doesn't count).
+    /// A privacy id (LID) is looked up by its phone number.
+    pub fn contact_saved(&self, jid: &str) -> Result<bool> {
+        if let Some(lid) = jid.strip_suffix("@lid") {
+            let pn: Option<String> = self
+                .conn
+                .query_row("SELECT pn FROM lids WHERE lid = ?1", [lid], |r| r.get(0))
+                .optional()?;
+            if let Some(pn) = pn {
+                return self.contact_saved(&format!("{pn}@s.whatsapp.net"));
+            }
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT coalesce(nullif(full_name, ''), nullif(first_name, '')) IS NOT NULL
+                 FROM contacts WHERE jid = ?1",
+                [jid],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     pub fn chat_title(&self, chat: &str) -> Result<Option<String>> {
         // A privacy id (LID) names the same person as their phone number.
         if let Some(lid) = chat.strip_suffix("@lid") {
@@ -6410,6 +6435,16 @@ mod tests {
         assert_eq!(store.contact_name(saved).unwrap().as_deref(), Some("Saved Full"));
         assert_eq!(reader.chat_title(empty_full).unwrap().as_deref(), Some("First"));
         assert_eq!(reader.chat_title(lid).unwrap().as_deref(), Some("~Lid Push"));
+        // Saved: a name of its own; a push or business name isn't one, and
+        // the senders' flag says the same.
+        assert!(reader.contact_saved(saved).unwrap());
+        assert!(reader.contact_saved(empty_full).unwrap());
+        assert!(!reader.contact_saved(business).unwrap());
+        assert!(!reader.contact_saved(lid).unwrap());
+        assert!(!reader.contact_saved(bare_lid).unwrap());
+        assert!(!reader.contact_saved("999@s.whatsapp.net").unwrap(), "no contact row at all");
+        assert!(row(&path, 14, empty_full, "b").sender_saved);
+        assert!(!row(&path, 14, business, "c").sender_saved);
     }
 
     fn count(store: &mut Store, sql: &str) -> i64 {

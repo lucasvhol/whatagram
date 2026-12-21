@@ -11,6 +11,8 @@
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/text/text.h"
+#include "ui/text/text_entity.h"
+#include "ui/click_handler.h"
 #include "ui/wa_markup.h"
 #include "ui/qt_object_factory.h"
 #include "styles/style_layers.h"
@@ -27,10 +29,13 @@
 #include "window/group_boxes.h"
 #include "window/shared_media_box.h"
 #include "window/settings_box.h"
+#include "settings/settings_preferences.h"
 
 #include <QtCore/QTimer>
 #include <QtCore/QBuffer>
 #include <QtGui/QClipboard>
+#include <QtGui/QKeySequence>
+#include <QtWidgets/QApplication>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImageReader>
 #include <QtWidgets/QFileDialog>
@@ -43,6 +48,7 @@
 #include <QtGui/QtEvents>
 
 #include <array>
+#include <optional>
 
 namespace Window {
 namespace {
@@ -120,6 +126,10 @@ public:
 	, _chat(chat)
 	, _group(chat.endsWith(u"@g.us"_q)) {
 		setMouseTracking(true);
+		// Members are named by the chat's sender-name settings: follow them.
+		SettingsChanges() | rpl::on_next([=] {
+			update();
+		}, lifetime());
 		refreshChat();
 		_privacy = _core->chatPrivacy(_chat);
 		_core->chatsChanged() | rpl::on_next([=] {
@@ -273,12 +283,30 @@ protected:
 	}
 
 	void mouseMoveEvent(QMouseEvent *e) override {
+		if (_textPressed && (e->buttons() & Qt::LeftButton)) {
+			if (!_textDragging
+				&& (e->pos() - _textPress).manhattanLength() >= QApplication::startDragDistance()) {
+				_textDragging = true;
+			}
+			if (_textDragging) {
+				const auto symbol = symbolAt(_selectionRow, e->pos());
+				_textSelection = TextSelection(std::min(_textAnchor, symbol), std::max(_textAnchor, symbol));
+				update();
+			}
+			return;
+		}
+		// Over a description or bio: a text cursor, a hand over its links.
+		if (const auto rich = richRowAt(e->pos()); rich >= 0) {
+			setCursor(richState(rich, e->pos()).link ? style::cur_pointer : style::cur_text);
+		}
 		const auto over = itemAt(e->pos());
 		if (_over != over) {
 			_over = over;
 			const auto key = (over >= 0 && over < kCoverPhoto) ? std::optional{ over } : std::nullopt;
 			_hover.setOver(key, [=] { update(); });
-			setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+			if (richRowAt(e->pos()) < 0) {
+				setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+			}
 			update();
 		}
 	}
@@ -288,7 +316,75 @@ protected:
 		_hover.clear([=] { update(); });
 	}
 
+	void mouseDoubleClickEvent(QMouseEvent *e) override {
+		const auto rich = richRowAt(e->pos());
+		if (e->button() != Qt::LeftButton || rich < 0) {
+			RpWidget::mouseDoubleClickEvent(e);
+			return;
+		}
+		// The word under the pointer.
+		const auto symbol = symbolAt(rich, e->pos());
+		_selectionRow = rich;
+		_textSelection = _labeled[rich].rich->adjustSelection(
+			TextSelection(symbol, symbol + 1),
+			TextSelectType::Words);
+		_textPressed = false;
+		_textDragging = false;
+		update();
+	}
+
+	void contextMenuEvent(QContextMenuEvent *e) override {
+		const auto rich = richRowAt(e->pos());
+		if (rich < 0) {
+			return;
+		}
+		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		if (hasTextSelection() && _selectionRow == rich) {
+			_menu->addAction(u"Copy selected text"_q, [=] { copySelectedText(); }, &st::menuIconCopy);
+		}
+		const auto label = _labeled[rich].label;
+		_menu->addAction(u"Copy %1"_q.arg(label.toLower()), [=] {
+			if (rich < int(_labeled.size())) {
+				copyWholeRow(rich);
+			}
+		}, &st::menuIconCopy);
+		_menu->addAction(u"Select all"_q, [=] {
+			if (rich < int(_labeled.size())) {
+				_selectionRow = rich;
+				_textSelection = TextSelection(0, uint16(_labeled[rich].rich->length()));
+				update();
+			}
+		}, &st::menuIconSelect);
+		_menu->popup(e->globalPos());
+	}
+
+	void keyPressEvent(QKeyEvent *e) override {
+		if (e->matches(QKeySequence::Copy) && hasTextSelection()) {
+			copySelectedText();
+		} else if (e->matches(QKeySequence::SelectAll) && _selectionRow >= 0 && _selectionRow < int(_labeled.size())) {
+			_textSelection = TextSelection(0, uint16(_labeled[_selectionRow].rich->length()));
+			update();
+		} else {
+			RpWidget::keyPressEvent(e);
+		}
+	}
+
 	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton) {
+			if (const auto rich = richRowAt(e->pos()); rich >= 0) {
+				// Starts a selection there; a click alone selects nothing.
+				clearTextSelection();
+				_selectionRow = rich;
+				_textAnchor = symbolAt(rich, e->pos());
+				_textPress = e->pos();
+				_textPressed = true;
+				_textDragging = false;
+				_textLink = richState(rich, e->pos()).link;
+				setFocus();
+				return;
+			}
+			clearTextSelection();
+		}
 		if (e->button() != Qt::LeftButton || _over < 0) {
 			return;
 		}
@@ -310,6 +406,16 @@ protected:
 	}
 
 	void mouseReleaseEvent(QMouseEvent *e) override {
+		if (std::exchange(_textPressed, false)) {
+			const auto link = std::exchange(_textLink, nullptr);
+			if (!std::exchange(_textDragging, false)
+				&& link
+				&& (richRowAt(e->pos()) == _selectionRow)
+				&& (richState(_selectionRow, e->pos()).link == link)) {
+				ActivateClickHandler(window(), link, e->button());
+			}
+			return;
+		}
 		_ripple.stop();
 		const auto pressed = std::exchange(_pressed, -1);
 		if (e->button() != Qt::LeftButton || pressed < 0 || pressed != itemAt(e->pos())) {
@@ -451,10 +557,45 @@ private:
 	}
 	struct Member {
 		QString jid;
-		QString name;
+		QString name; // contact, business or profile name; empty: none
 		int role = 0;
 		bool isSelf = false;
+		bool saved = false; // a contact of yours
+		QString phone; // formatted, empty when unknown (a privacy id)
 	};
+	// As the member appears: the chat's "Group sender names" settings,
+	// so the list names people the way their messages do.
+	struct MemberLabel {
+		QString name;
+		QString secondary; // the phone number beside the name
+		bool unsaved = false; // italic when the style says so
+	};
+	[[nodiscard]] static MemberLabel LabelFor(const Member &m) {
+		if (m.isSelf) {
+			return { .name = u"You"_q };
+		}
+		const auto mode = GroupSenderNameMode();
+		const auto style = GroupUnsavedNameStyle();
+		const auto tilde = (style == UnsavedNameStyle::Tilde || style == UnsavedNameStyle::TildeItalic);
+		const auto fallback = m.phone.isEmpty() ? Ui::Whatagram::FallbackTitle(m.jid) : m.phone;
+		if (m.name.isEmpty()) {
+			if (mode == GroupSenderDisplay::Both && GroupSenderUnknownRight() && !m.phone.isEmpty()) {
+				return { .name = u"Unknown"_q, .secondary = m.phone, .unsaved = true };
+			}
+			return { .name = fallback };
+		} else if (mode == GroupSenderDisplay::NumberOnly) {
+			return { .name = fallback };
+		} else if (m.saved) {
+			return { .name = m.name };
+		}
+		// A profile name: the core marks an unresolved privacy id's with "~".
+		auto bare = m.name.startsWith(u'~') ? m.name.mid(1).trimmed() : m.name;
+		return {
+			.name = tilde ? (u"~ "_q + bare) : bare,
+			.secondary = (mode == GroupSenderDisplay::Both) ? m.phone : QString(),
+			.unsaved = true,
+		};
+	}
 
 	static QString Plural(int count, const QString &one, const QString &many) {
 		return u"%1 %2"_q.arg(count).arg((count == 1) ? one : many);
@@ -493,18 +634,34 @@ private:
 				_members[it->second].role = std::max(_members[it->second].role, role);
 				continue;
 			}
-			auto name = isSelf ? u"You"_q : _core->chatTitle(jid);
-			if (name.isEmpty()) {
-				name = Ui::Whatagram::FallbackTitle(jid);
-			}
+			const auto name = isSelf ? u"You"_q : _core->chatTitle(jid);
+			const auto rawPhone = jid.endsWith(u"@s.whatsapp.net"_q)
+				? Ui::Whatagram::FallbackTitle(jid)
+				: QString();
 			seen.emplace(key, int(_members.size()));
-			_members.push_back({ jid, name, role, isSelf });
+			_members.push_back({
+				.jid = jid,
+				.name = name,
+				.role = role,
+				.isSelf = isSelf,
+				.saved = !isSelf && !name.isEmpty() && _core->contactSaved(jid),
+				.phone = Ui::Whatagram::FormatPhoneNumber(rawPhone),
+			});
 		}
-		// Owner and admins first, then by name (as WhatsApp lists them).
-		std::sort(_members.begin(), _members.end(), [](const Member &a, const Member &b) {
+		// Owner and admins first, then your contacts, then those with only
+		// a profile name, then numbers alone (as WhatsApp lists them).
+		const auto rank = [](const Member &m) {
+			return m.isSelf ? 0 : m.saved ? 1 : !m.name.isEmpty() ? 2 : 3;
+		};
+		const auto key = [](const Member &m) {
+			return m.name.isEmpty() ? m.phone : m.name.startsWith(u'~') ? m.name.mid(1) : m.name;
+		};
+		std::sort(_members.begin(), _members.end(), [&](const Member &a, const Member &b) {
 			return (a.role != b.role)
 				? (a.role > b.role)
-				: (a.name.localeAwareCompare(b.name) < 0);
+				: (rank(a) != rank(b))
+				? (rank(a) < rank(b))
+				: (key(a).localeAwareCompare(key(b)) < 0);
 		});
 		filterMembers();
 	}
@@ -517,6 +674,7 @@ private:
 		for (auto i = 0; i != int(_members.size()); ++i) {
 			if (query.isEmpty()
 				|| _members[i].name.contains(query, Qt::CaseInsensitive)
+				|| _members[i].phone.contains(query, Qt::CaseInsensitive)
 				|| _members[i].jid.contains(query, Qt::CaseInsensitive)) {
 				_filteredMembers.push_back(i);
 			}
@@ -562,6 +720,10 @@ private:
 	void layout(int width) {
 		const auto textWidth = width - st::infoRowLeft - st::infoRowRight;
 		auto y = st::infoCoverHeight;
+		// The rows are built again: a selection stays if its text does.
+		const auto selected = (_selectionRow >= 0 && _selectionRow < int(_labeled.size()))
+			? std::optional(std::pair{ _labeled[_selectionRow].label, _labeled[_selectionRow].value })
+			: std::nullopt;
 		_dividers.clear();
 		_labeled.clear();
 		_actions.clear();
@@ -615,6 +777,17 @@ private:
 					+ st::infoLabeledPadding.bottom();
 			}
 			y += st::infoSectionPadding;
+		}
+
+		_selectionRow = -1;
+		for (auto i = 0; selected && i != int(_labeled.size()); ++i) {
+			if (_labeled[i].label == selected->first && _labeled[i].value == selected->second) {
+				_selectionRow = i;
+			}
+		}
+		if (_selectionRow < 0) {
+			_textSelection = TextSelection();
+			_textPressed = _textDragging = false;
 		}
 
 		// ZF15 (tdesktop's linked-chat block): a "Community" subsection with
@@ -782,6 +955,8 @@ private:
 				row.rich->draw(p, {
 					.position = QPoint(st::infoRowLeft, y),
 					.availableWidth = textWidth,
+					.palette = &Ui::Whatagram::WithTextSelection(st::defaultTextPalette),
+					.selection = (i == _selectionRow) ? _textSelection : TextSelection(),
 				});
 			} else {
 				p.drawText(QRect(st::infoRowLeft, y, textWidth, row.valueHeight), Qt::TextWordWrap, row.value);
@@ -952,7 +1127,8 @@ private:
 			}
 			_ripple.paint(p, key, 0, y, width());
 			const auto size = st::infoMemberPhotoSize;
-			Ui::Whatagram::PaintInitialsUserpic(p, st::infoMemberPhotoLeft, y + (h - size) / 2, size, m.jid, m.name);
+			const auto label = LabelFor(m);
+			Ui::Whatagram::PaintInitialsUserpic(p, st::infoMemberPhotoLeft, y + (h - size) / 2, size, m.jid, m.name.isEmpty() ? label.name : m.name);
 			auto right = width() - st::infoRowRight;
 			if (m.role > 0 || m.isSelf) {
 				const auto role = m.isSelf
@@ -966,12 +1142,45 @@ private:
 				p.drawText(right - w, y + (h - st::normalFont->height) / 2 + st::normalFont->ascent, role);
 				right -= w + 12;
 			}
-			p.setFont(st::semiboldFont);
-			p.setPen(st::windowBoldFg);
-			p.drawText(
-				st::infoRowLeft,
-				y + (h - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
-				st::semiboldFont->elided(m.name, std::max(right - st::infoRowLeft, 0)));
+			const auto style = GroupUnsavedNameStyle();
+			const auto italic = label.unsaved
+				&& (style == UnsavedNameStyle::Italic || style == UnsavedNameStyle::TildeItalic);
+			const auto &nameFont = italic ? st::semiboldFont->italic() : st::semiboldFont;
+			const auto baseline = y + (h - nameFont->height) / 2 + nameFont->ascent;
+			const auto &small = st::normalFont;
+			const auto gap = small->spacew * 2;
+			auto available = std::max(right - st::infoRowLeft, 0);
+			if (!label.secondary.isEmpty() && GroupSenderNumberLayout() == GroupSenderLayout::Split) {
+				// The number at the right, as in the chat.
+				const auto secW = small->width(label.secondary);
+				if (available > secW + gap) {
+					p.setFont(small);
+					p.setPen(st::windowSubTextFg);
+					p.drawText(right - secW, baseline, label.secondary);
+					available -= secW + gap;
+				}
+				p.setFont(nameFont);
+				p.setPen(st::windowBoldFg);
+				p.drawText(st::infoRowLeft, baseline, nameFont->elided(label.name, available));
+			} else if (!label.secondary.isEmpty()) {
+				// "Name · number", the number dropped first when narrow.
+				const auto secText = u" \u00B7 "_q + label.secondary;
+				const auto secW = small->width(secText);
+				const auto shown = nameFont->elided(label.name, std::max(available - secW, available / 2));
+				const auto nameW = nameFont->width(shown);
+				p.setFont(nameFont);
+				p.setPen(st::windowBoldFg);
+				p.drawText(st::infoRowLeft, baseline, shown);
+				if (nameW + secW <= available) {
+					p.setFont(small);
+					p.setPen(st::windowSubTextFg);
+					p.drawText(st::infoRowLeft + nameW, baseline, secText);
+				}
+			} else {
+				p.setFont(nameFont);
+				p.setPen(st::windowBoldFg);
+				p.drawText(st::infoRowLeft, baseline, nameFont->elided(label.name, available));
+			}
 		}
 	}
 
@@ -1071,6 +1280,72 @@ private:
 		const auto badgeWidth = _info.verified ? st::dialogsVerifiedBadge.width() + st::dialogsVerifiedSkip : 0;
 		const auto shown = st::infoNameFont->elided(title(), std::max(0, available - badgeWidth));
 		return QRect(left, nameTop, st::infoNameFont->width(shown), st::infoNameFont->height);
+	}
+
+	[[nodiscard]] int richTextWidth() const {
+		return width() - st::infoRowLeft - st::infoRowRight;
+	}
+
+	[[nodiscard]] QPoint richPosition(const Labeled &row) const {
+		return QPoint(st::infoRowLeft, row.top + st::infoLabeledPadding.top());
+	}
+
+	// The description or bio row under `point`, -1 if none.
+	[[nodiscard]] int richRowAt(QPoint point) const {
+		const auto item = itemAt(point);
+		const auto index = item - kLabeledBase;
+		return (item >= kLabeledBase && index < int(_labeled.size()) && _labeled[index].rich)
+			? index
+			: -1;
+	}
+
+	[[nodiscard]] Ui::Text::StateResult richState(int index, QPoint point) const {
+		const auto &row = _labeled[index];
+		auto request = Ui::Text::StateRequest();
+		request.flags |= Ui::Text::StateRequest::Flag::LookupSymbol;
+		return row.rich->getState(point - richPosition(row), richTextWidth(), request);
+	}
+
+	[[nodiscard]] uint16 symbolAt(int index, QPoint point) const {
+		const auto &row = _labeled[index];
+		const auto local = point - richPosition(row);
+		// Above or below the text: its start or end.
+		if (local.y() < 0) {
+			return 0;
+		} else if (local.y() >= row.valueHeight) {
+			return uint16(row.rich->length());
+		}
+		const auto state = richState(index, point);
+		return uint16(state.symbol + (state.afterSymbol ? 1 : 0));
+	}
+
+	[[nodiscard]] bool hasTextSelection() const {
+		return (_selectionRow >= 0)
+			&& (_selectionRow < int(_labeled.size()))
+			&& !_textSelection.empty();
+	}
+
+	void clearTextSelection() {
+		if (_selectionRow >= 0 || !_textSelection.empty()) {
+			_selectionRow = -1;
+			_textSelection = TextSelection();
+			update();
+		}
+	}
+
+	void copySelectedText() {
+		if (!hasTextSelection()) {
+			return;
+		}
+		const auto &row = _labeled[_selectionRow];
+		TextUtilities::SetClipboardText(row.rich->toTextForMimeData(_textSelection));
+		ShowFeedbackToast(window(), u"Copied."_q, FeedbackCategory::Clipboard);
+	}
+
+	void copyWholeRow(int index) {
+		const auto &row = _labeled[index];
+		QGuiApplication::clipboard()->setText(row.value);
+		ShowFeedbackToast(window(), u"%1 copied."_q.arg(row.label), FeedbackCategory::Clipboard);
 	}
 
 	[[nodiscard]] int itemAt(QPoint point) const {
@@ -1236,6 +1511,15 @@ private:
 	object_ptr<Ui::InputField> _memberSearch = { nullptr };
 	std::vector<int> _dividers;
 	std::vector<Labeled> _labeled;
+	// A description or bio's text is selected as a message's is (drag,
+	// double-click a word); copied with Ctrl+C or from its context menu.
+	int _selectionRow = -1;
+	TextSelection _textSelection;
+	uint16 _textAnchor = 0;
+	bool _textPressed = false;
+	bool _textDragging = false;
+	QPoint _textPress;
+	ClickHandlerPtr _textLink;
 	std::vector<ActionRow> _actions;
 	int _membersTop = 0;
 	int _height = 0;
@@ -1338,9 +1622,30 @@ InfoColumn::InfoColumn(QWidget *parent, not_null<Bridge::Core*> core, const QStr
 , _core(core)
 , _scroll(this)
 , _back(this, st::settingsBack)
-, _close(this, st::infoColumnClose) {
+, _close(this, st::infoColumnClose)
+, _popout(this, st::infoColumnPopout)
+, _resizer(this) {
 	_back->setClickedCallback([=] { popChat(); });
 	_close->setClickedCallback([=] { _closeRequests.fire({}); });
+	_popout->setClickedCallback([=] { _popoutRequests.fire({}); });
+	// The left edge resizes the column, as the chat list's right edge does.
+	_resizer->setCursor(style::cur_sizehor);
+	_resizer->events() | rpl::on_next([=](not_null<QEvent*> e) {
+		const auto type = e->type();
+		if (type == QEvent::MouseButtonPress) {
+			const auto m = static_cast<QMouseEvent*>(e.get());
+			if (m->button() == Qt::LeftButton) {
+				_resizeStart = std::pair{ m->globalPosition().x(), width() };
+			}
+		} else if (type == QEvent::MouseMove && _resizeStart) {
+			const auto m = static_cast<QMouseEvent*>(e.get());
+			const auto [x, from] = *_resizeStart;
+			_widthRequests.fire(int(std::round(from + (x - m->globalPosition().x()))));
+		} else if (type == QEvent::MouseButtonRelease && _resizeStart) {
+			_resizeStart.reset();
+			_widthChosen.fire({});
+		}
+	}, lifetime());
 	pushChat(chat);
 	show();
 }
@@ -1393,6 +1698,18 @@ rpl::producer<> InfoColumn::closeRequests() const {
 	return _closeRequests.events();
 }
 
+rpl::producer<> InfoColumn::popoutRequests() const {
+	return _popoutRequests.events();
+}
+
+rpl::producer<int> InfoColumn::widthRequests() const {
+	return _widthRequests.events();
+}
+
+rpl::producer<> InfoColumn::widthChosen() const {
+	return _widthChosen.events();
+}
+
 void InfoColumn::setDockGeometry(QRect rect) {
 	_dockGeometry = rect;
 	const auto progress = _slide.value(_closing ? 0. : 1.);
@@ -1435,6 +1752,9 @@ void InfoColumn::resizeEvent(QResizeEvent *e) {
 	update();
 	_back->moveToLeft(st::lineWidth, (top - _back->height()) / 2);
 	_close->moveToRight(0, (top - _close->height()) / 2);
+	_popout->moveToRight(_close->width(), (top - _popout->height()) / 2);
+	_resizer->setGeometry(0, 0, st::infoColumnResizeArea, height());
+	_resizer->raise();
 }
 
 void InfoColumn::paintEvent(QPaintEvent *e) {
