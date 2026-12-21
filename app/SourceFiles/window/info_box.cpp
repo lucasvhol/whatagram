@@ -222,6 +222,13 @@ public:
 	[[nodiscard]] rpl::producer<> heightChanges() const {
 		return _heightChanges.events();
 	}
+	// The quick tiles: a call (true: video), and a search in the chat.
+	[[nodiscard]] rpl::producer<std::pair<QString, bool>> callRequests() const {
+		return _callRequests.events();
+	}
+	[[nodiscard]] rpl::producer<QString> searchRequests() const {
+		return _searchRequests.events();
+	}
 
 	void debugAction(const QString &name) {
 		if (name == u"photo"_q) {
@@ -267,17 +274,21 @@ protected:
 		for (const auto &divider : _dividers) {
 			p.fillRect(0, divider, width(), st::infoDividerHeight, st::boxDividerBg);
 		}
+		paintQuick(p);
 		paintLabeled(p);
-		if (_cardHeaderTop >= 0) {
-			// tdesktop's subsection title.
-			p.setFont(st::semiboldFont);
-			p.setPen(st::windowActiveTextFg);
-			p.drawText(st::infoIconLeft, _cardHeaderTop + (st::infoMembersHeader - 8 - st::semiboldFont->height) / 2 + st::semiboldFont->ascent, u"Community"_q);
+		// tdesktop's subsection titles.
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowActiveTextFg);
+		for (const auto &[top, title] : _headers) {
+			p.drawText(
+				st::infoIconLeft,
+				top + (st::infoSectionHeader - st::semiboldFont->height) / 2 + st::semiboldFont->ascent + 2,
+				title);
 		}
 		for (auto i = 0; i != int(_actions.size()); ++i) {
 			paintAction(p, i);
 		}
-		if (_group) {
+		if (_group && _membersTop >= 0) {
 			paintMembers(p, e->rect());
 		}
 	}
@@ -302,7 +313,7 @@ protected:
 		const auto over = itemAt(e->pos());
 		if (_over != over) {
 			_over = over;
-			const auto key = (over >= 0 && over < kCoverPhoto) ? std::optional{ over } : std::nullopt;
+			const auto key = (over >= 0 && (over < kCoverPhoto || over >= kQuickBase)) ? std::optional{ over } : std::nullopt;
 			_hover.setOver(key, [=] { update(); });
 			if (richRowAt(e->pos()) < 0) {
 				setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
@@ -336,6 +347,12 @@ protected:
 	void contextMenuEvent(QContextMenuEvent *e) override {
 		const auto rich = richRowAt(e->pos());
 		if (rich < 0) {
+			// A member: the same menu as a click.
+			const auto item = itemAt(e->pos());
+			const auto index = item - int(_actions.size());
+			if (item >= 0 && item < kCoverPhoto && index >= 0 && index < _shownMembers) {
+				memberClicked(_members[_filteredMembers[index]]);
+			}
 			return;
 		}
 		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
@@ -398,7 +415,7 @@ protected:
 			_ripple.start(_over, QSize(width(), RowHeight(_actions[_over])), e->pos() - QPoint(0, top), [=] { update(); });
 		} else {
 			const auto index = _over - int(_actions.size());
-			if (index < int(_filteredMembers.size())) {
+			if (index < _shownMembers) {
 				const auto top = membersListTop() + index * st::infoMemberHeight;
 				_ripple.start(_over, QSize(width(), st::infoMemberHeight), e->pos() - QPoint(0, top), [=] { update(); });
 			}
@@ -421,7 +438,11 @@ protected:
 		if (e->button() != Qt::LeftButton || pressed < 0 || pressed != itemAt(e->pos())) {
 			return;
 		}
-		if (pressed == kCoverPhoto) {
+		if (pressed >= kQuickBase) {
+			if (const auto index = pressed - kQuickBase; index < int(_quick.size())) {
+				activateQuick(_quick[index]);
+			}
+		} else if (pressed == kCoverPhoto) {
 			showPhotoMenu();
 		} else if (pressed == kCoverName) {
 			const auto rawPhone = (_info.title.isEmpty() && _chat.endsWith(u"@s.whatsapp.net"_q) && _chat != u"0@s.whatsapp.net"_q)
@@ -455,7 +476,7 @@ protected:
 			}
 		} else {
 			const auto index = pressed - int(_actions.size());
-			if (index < int(_filteredMembers.size())) {
+			if (index < _shownMembers) {
 				memberClicked(_members[_filteredMembers[index]]);
 			}
 		}
@@ -488,7 +509,22 @@ private:
 		CommunityGroup,
 		ViewCommunity,
 		LeaveCommunity,
+		// The rest of a section, shown on request.
+		SharedMore,
+		ShowAllMembers,
 	};
+	// The tiles under the photo.
+	enum class Quick {
+		Message,
+		Call,
+		Video,
+		Search,
+		Mute,
+	};
+	static constexpr auto kQuickBase = 300000;
+	// Rows a section shows before "Show more" / "View all".
+	static constexpr auto kSharedPreview = 3;
+	static constexpr auto kMembersPreview = 10;
 	static constexpr auto kCoverPhoto = 100000;
 	static constexpr auto kCoverName = 100001;
 	static constexpr auto kLabeledBase = 200000;
@@ -502,8 +538,6 @@ private:
 	[[nodiscard]] static int RowHeight(const ActionRow &row) {
 		return row.height ? row.height : st::infoActionHeight;
 	}
-	// ZF15: the "Community" subsection title's top (-1: none).
-	int _cardHeaderTop = -1;
 	struct Labeled {
 		QString value;
 		QString label;
@@ -648,16 +682,19 @@ private:
 				.phone = Ui::Whatagram::FormatPhoneNumber(rawPhone),
 			});
 		}
-		// Owner and admins first, then your contacts, then those with only
-		// a profile name, then numbers alone (as WhatsApp lists them).
+		// You, the owner and admins, then your contacts, then those with
+		// only a profile name, then numbers alone (as WhatsApp lists them).
 		const auto rank = [](const Member &m) {
-			return m.isSelf ? 0 : m.saved ? 1 : !m.name.isEmpty() ? 2 : 3;
+			return m.saved ? 1 : !m.name.isEmpty() ? 2 : 3;
 		};
 		const auto key = [](const Member &m) {
 			return m.name.isEmpty() ? m.phone : m.name.startsWith(u'~') ? m.name.mid(1) : m.name;
 		};
+		// You first, as WhatsApp lists a group's members.
 		std::sort(_members.begin(), _members.end(), [&](const Member &a, const Member &b) {
-			return (a.role != b.role)
+			return (a.isSelf != b.isSelf)
+				? a.isSelf
+				: (a.role != b.role)
 				? (a.role > b.role)
 				: (rank(a) != rank(b))
 				? (rank(a) < rank(b))
@@ -682,9 +719,7 @@ private:
 	}
 
 	[[nodiscard]] int membersListTop() const {
-		return _membersTop
-			+ st::infoMembersHeader
-			+ ((_group && _members.size() >= kMemberSearchMinCount) ? kMemberSearchHeight : 0);
+		return _membersListTop;
 	}
 
 	void relayout() {
@@ -725,38 +760,72 @@ private:
 			? std::optional(std::pair{ _labeled[_selectionRow].label, _labeled[_selectionRow].value })
 			: std::nullopt;
 		_dividers.clear();
+		_headers.clear();
 		_labeled.clear();
 		_actions.clear();
-
-		// Info rows: phone and bio, or the group description.
-		auto rows = std::vector<std::pair<QString, QString>>();
-		if (!_group
-			&& _chat.endsWith(u"@s.whatsapp.net"_q)
-			&& _chat != u"0@s.whatsapp.net"_q) { // The official account has no number.
-			rows.push_back({ Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(_chat)), u"Mobile"_q });
-		}
 		const auto channel = _chat.endsWith(u"@newsletter"_q);
+		const auto person = !_group && !channel;
+		const auto section = [&](const QString &title) {
+			_dividers.push_back(y);
+			y += st::infoDividerHeight;
+			if (!title.isEmpty()) {
+				_headers.push_back({ y, title });
+				y += st::infoSectionHeader;
+			} else {
+				y += st::infoSectionPadding;
+			}
+		};
+		const auto rows = [&](const std::vector<Action> &list) {
+			for (const auto action : list) {
+				_actions.push_back({ action, y });
+				y += st::infoActionHeight;
+			}
+		};
+
+		// Quick actions under the photo.
+		_quick.clear();
+		const auto calls = (_group || _chat.endsWith(u"@s.whatsapp.net"_q))
+			&& (_chat != u"0@s.whatsapp.net"_q);
+		if (person) {
+			_quick.push_back(Quick::Message);
+		}
+		if (calls) {
+			_quick.push_back(Quick::Call);
+			_quick.push_back(Quick::Video);
+		}
+		if (!person || !calls) {
+			_quick.push_back(Quick::Search); // the five don't fit in a column
+		}
+		_quick.push_back(Quick::Mute);
+		_quickTop = y + st::infoQuickPadding.top();
+		y = _quickTop + st::infoQuickHeight + st::infoQuickPadding.bottom();
+
+		// About: the phone and bio, or the description.
+		auto info = std::vector<std::pair<QString, QString>>();
+		if (person && _chat.endsWith(u"@s.whatsapp.net"_q)
+			&& _chat != u"0@s.whatsapp.net"_q) { // The official account has no number.
+			info.push_back({ Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(_chat)), u"Mobile"_q });
+		}
 		if (channel) {
 			// Kept by the core as last fetched (ChatInfo packs group bits).
 			const auto followers = _core->channelFollowers(_chat);
 			const auto role = _core->channelRole(_chat);
 			if (followers > 0 || role >= 0) {
-				rows.push_back({
+				info.push_back({
 					(followers == 1) ? u"1 follower"_q : u"%1 followers"_q.arg(QLocale().toString(qlonglong(followers))),
 					role == 2 ? u"Your channel"_q : role == 1 ? u"You are an admin"_q : u"Channel"_q,
 				});
 			}
 		}
 		if (!_about.isEmpty()) {
-			rows.push_back({ _about, (_group || channel) ? u"Description"_q : u"Bio"_q });
+			info.push_back({ _about, person ? u"Bio"_q : u"Description"_q });
 		}
 		for (const auto &[label, value] : _business) {
-			rows.push_back({ value, label });
+			info.push_back({ value, label });
 		}
-		if (!rows.empty()) {
-			_dividers.push_back(y);
-			y += st::infoDividerHeight + st::infoSectionPadding;
-			for (const auto &[value, label] : rows) {
+		if (!info.empty()) {
+			section(QString());
+			for (const auto &[value, label] : info) {
 				auto rich = std::shared_ptr<Ui::Text::String>();
 				if (label == u"Description"_q || label == u"Bio"_q) {
 					rich = std::make_shared<Ui::Text::String>(st::msgMinWidth);
@@ -768,8 +837,7 @@ private:
 				const auto valueHeight = rich
 					? rich->countHeight(textWidth)
 					: TextHeight(value, textWidth);
-				const auto avatar = QString();
-				_labeled.push_back({ value, label, y, valueHeight, avatar, rich });
+				_labeled.push_back({ value, label, y, valueHeight, QString(), rich });
 				y += st::infoLabeledPadding.top()
 					+ valueHeight
 					+ st::infoLabelSkip
@@ -778,7 +846,6 @@ private:
 			}
 			y += st::infoSectionPadding;
 		}
-
 		_selectionRow = -1;
 		for (auto i = 0; selected && i != int(_labeled.size()); ++i) {
 			if (_labeled[i].label == selected->first && _labeled[i].value == selected->second) {
@@ -790,15 +857,10 @@ private:
 			_textPressed = _textDragging = false;
 		}
 
-		// ZF15 (tdesktop's linked-chat block): a "Community" subsection with
-		// the community as a row that opens its overview, the sibling groups
-		// as member rows, and the admin's unlink at the bottom.
-		_cardHeaderTop = -1;
+		// ZF15 (tdesktop's linked-chat block): the community as a row that
+		// opens its overview, the sibling groups, and the admin's unlink.
 		if (_card) {
-			_dividers.push_back(y);
-			y += st::infoDividerHeight + st::infoSectionPadding;
-			_cardHeaderTop = y;
-			y += st::infoMembersHeader - 8;
+			section(u"Community"_q);
 			_actions.push_back({ Action::ViewCommunity, y, _card->id, _card->name, st::communityInfoRowHeight });
 			y += st::communityInfoRowHeight;
 			for (const auto &[id, title] : _card->siblings) {
@@ -806,87 +868,67 @@ private:
 				y += st::infoMemberHeight;
 			}
 			if (_myRole > 0) {
-				_actions.push_back({ Action::LeaveCommunity, y, _card->id });
-				y += st::infoActionHeight;
+				rows({ Action::LeaveCommunity });
 			}
 			y += st::infoSectionPadding;
 		}
 
-		// Shared media (tdesktop: under the info, one row per kind).
+		// Media, links and files: one row per kind; past a few, the rest
+		// behind "Show more".
 		auto shared = std::vector<Action>();
 		for (const auto &[action, count] : {
 			std::pair{ Action::SharedMedia, _shared[0] + _shared[1] },
-			std::pair{ Action::SharedGifs, _shared[2] },
 			std::pair{ Action::SharedFiles, _shared[3] },
 			std::pair{ Action::SharedLinks, _shared[4] },
-			std::pair{ Action::SharedAudio, _shared[5] },
 			std::pair{ Action::SharedVoice, _shared[6] },
+			std::pair{ Action::SharedGifs, _shared[2] },
+			std::pair{ Action::SharedAudio, _shared[5] },
 			std::pair{ Action::SharedPolls, _shared[7] },
-			std::pair{ Action::CommonGroups, _commonGroups },
 		}) {
 			if (count > 0) {
 				shared.push_back(action);
 			}
 		}
 		if (!shared.empty()) {
-			_dividers.push_back(y);
-			y += st::infoDividerHeight + st::infoSectionPadding;
-			for (const auto action : shared) {
-				_actions.push_back({ action, y });
-				y += st::infoActionHeight;
+			section(u"Media, links and files"_q);
+			_sharedHidden = 0;
+			if (!_sharedExpanded && int(shared.size()) > kSharedPreview + 1) {
+				_sharedHidden = int(shared.size()) - kSharedPreview;
+				shared.resize(kSharedPreview);
+				shared.push_back(Action::SharedMore);
 			}
+			rows(shared);
 			y += st::infoSectionPadding;
 		}
 
-		// Actions.
-		_dividers.push_back(y);
-		y += st::infoDividerHeight + st::infoSectionPadding;
-		auto actions = std::vector<Action>();
-		const auto channelChat = _chat.endsWith(u"@newsletter"_q);
-		if (!_group && !channelChat) {
-			actions.push_back(Action::SendMessage);
+		// Chat settings (Notifications is the Mute tile above).
+		if (!channel) {
+			section(u"Chat settings"_q);
+			rows({ Action::Ephemeral, Action::Privacy });
+			y += st::infoSectionPadding;
 		}
-		actions.push_back(Action::Mute);
-		if (!_archived) {
-			actions.push_back(Action::Pin);
-		}
-		actions.push_back(Action::Archive);
-		if (!channelChat) {
-			actions.push_back(Action::Ephemeral);
-			actions.push_back(Action::Privacy);
-		}
-		if (_group && _myRole >= 0) {
-			if (canEditInfo()) {
-				actions.push_back(Action::EditGroup);
-			}
-			if (_myRole > 0 || (_settings & Bridge::GroupSetting::AllAdd)) {
-				actions.push_back(Action::AddMembers);
-			}
-			if (_myRole > 0) {
-				actions.push_back(Action::InviteLink);
-			}
-			if (_myRole > 0 && (_settings & Bridge::GroupSetting::Approval)) {
-				actions.push_back(Action::JoinRequests);
-			}
-			actions.push_back(Action::Leave);
-		}
-		if (!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) {
-			actions.push_back(Action::Block);
-		}
-		for (const auto action : actions) {
-			_actions.push_back({ action, y });
-			y += st::infoActionHeight;
-		}
-		y += st::infoSectionPadding;
 
-		// Members.
+		// A person's groups in common.
+		if (person && _commonGroups > 0) {
+			section(QString());
+			rows({ Action::CommonGroups });
+			y += st::infoSectionPadding;
+		}
+
+		// Members: the count (and search), adding and inviting, then the
+		// people, a few at first.
+		_membersTop = -1;
+		_shownMembers = 0;
+		_membersHidden = 0;
 		if (_group) {
 			_dividers.push_back(y);
 			y += st::infoDividerHeight;
 			_membersTop = y;
 			y += st::infoMembersHeader;
+			const auto searchable = (_members.size() >= kMemberSearchMinCount)
+				&& (_membersExpanded || int(_members.size()) <= kMembersPreview + 1);
 			if (_memberSearch) {
-				if (_members.size() >= kMemberSearchMinCount) {
+				if (searchable) {
 					const auto searchWidth = std::max(width - st::infoRowLeft - st::infoRowRight + 4, 40);
 					_memberSearch->resizeToWidth(searchWidth);
 					_memberSearch->moveToLeft(st::infoRowLeft - 4, y + (kMemberSearchHeight - _memberSearch->height()) / 2);
@@ -896,10 +938,53 @@ private:
 					_memberSearch->hide();
 				}
 			}
-			y += int(_filteredMembers.size()) * st::infoMemberHeight;
+			auto manage = std::vector<Action>();
+			if (_myRole >= 0) {
+				if (_myRole > 0 || (_settings & Bridge::GroupSetting::AllAdd)) {
+					manage.push_back(Action::AddMembers);
+				}
+				if (_myRole > 0) {
+					manage.push_back(Action::InviteLink);
+				}
+				if (_myRole > 0 && (_settings & Bridge::GroupSetting::Approval)) {
+					manage.push_back(Action::JoinRequests);
+				}
+			}
+			rows(manage);
+			_membersListTop = y;
+			_shownMembers = int(_filteredMembers.size());
+			if (!_membersExpanded && _shownMembers > kMembersPreview + 1) {
+				_membersHidden = _shownMembers - kMembersPreview;
+				_shownMembers = kMembersPreview;
+			}
+			y += _shownMembers * st::infoMemberHeight;
+			if (_membersHidden) {
+				rows({ Action::ShowAllMembers });
+			}
 			y += st::infoSectionPadding;
 		} else if (_memberSearch) {
 			_memberSearch->hide();
+		}
+
+		// Managing the group: for whoever may edit it.
+		if (_group && _myRole >= 0 && canEditInfo()) {
+			section(u"Manage group"_q);
+			rows({ Action::EditGroup });
+			y += st::infoSectionPadding;
+		}
+
+		// Last, apart: leaving, or blocking.
+		auto last = std::vector<Action>();
+		if (_group && _myRole >= 0) {
+			last.push_back(Action::Leave);
+		}
+		if (person && _chat.endsWith(u"@s.whatsapp.net"_q)) {
+			last.push_back(Action::Block);
+		}
+		if (!last.empty()) {
+			section(QString());
+			rows(last);
+			y += st::infoSectionPadding;
 		}
 		_height = y;
 	}
@@ -1033,6 +1118,8 @@ private:
 			case Action::CommunityGroup: return st::menuIconGroups;
 			case Action::ViewCommunity: return st::menuIconInfo;
 			case Action::LeaveCommunity: return st::communityRemoveIcon;
+			case Action::SharedMore: return st::infoIconShowMore;
+			case Action::ShowAllMembers: return st::infoIconShowMore;
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -1067,6 +1154,8 @@ private:
 			case Action::CommunityGroup: return row.text;
 			case Action::ViewCommunity: return u"View community"_q;
 			case Action::LeaveCommunity: return u"Remove from community"_q;
+			case Action::SharedMore: return u"Show %1 more"_q.arg(_sharedHidden);
+			case Action::ShowAllMembers: return u"View all %1 members"_q.arg(QLocale().toString(int(_filteredMembers.size())));
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
@@ -1090,7 +1179,8 @@ private:
 		}
 		p.setFont(st::infoActionFont);
 		const auto attention = (row.kind == Action::Leave) || (row.kind == Action::LeaveCommunity) || (row.kind == Action::Block && !_blocked);
-		p.setPen(attention ? st::attentionButtonFg : st::windowBoldFg);
+		const auto more = (row.kind == Action::SharedMore) || (row.kind == Action::ShowAllMembers);
+		p.setPen(attention ? st::attentionButtonFg : more ? st::windowActiveTextFg : st::windowBoldFg);
 		p.drawText(
 			st::infoRowLeft,
 			row.top + (st::infoActionHeight - st::infoActionFont->height) / 2 + st::infoActionFont->ascent,
@@ -1117,7 +1207,7 @@ private:
 		const auto top = membersListTop();
 		const auto h = st::infoMemberHeight;
 		const auto from = std::max((clip.top() - top) / h, 0);
-		const auto till = std::min((clip.bottom() - top) / h + 1, int(_filteredMembers.size()));
+		const auto till = std::min((clip.bottom() - top) / h + 1, _shownMembers);
 		for (auto i = from; i < till; ++i) {
 			const auto &m = _members[_filteredMembers[i]];
 			const auto y = top + i * h;
@@ -1130,17 +1220,26 @@ private:
 			const auto label = LabelFor(m);
 			Ui::Whatagram::PaintInitialsUserpic(p, st::infoMemberPhotoLeft, y + (h - size) / 2, size, m.jid, m.name.isEmpty() ? label.name : m.name);
 			auto right = width() - st::infoRowRight;
-			if (m.role > 0 || m.isSelf) {
-				const auto role = m.isSelf
-					? u"you"_q
-					: (m.role == 2)
-					? u"owner"_q
-					: u"admin"_q;
-				p.setFont(st::normalFont);
+			if (m.role > 0) {
+				// A small tag, as Telegram's member badges.
+				const auto role = (m.role == 2) ? u"Owner"_q : u"Admin"_q;
+				const auto &font = st::infoRoleFont;
+				const auto &padding = st::infoRolePadding;
+				const auto w = font->width(role) + padding.left() + padding.right();
+				const auto th = font->height + padding.top() + padding.bottom();
+				const auto tag = QRect(right - w, y + (h - th) / 2, w, th);
+				auto bg = st::windowActiveTextFg->c;
+				bg.setAlphaF(0.14);
+				{
+					PainterHighQualityEnabler hq(p);
+					p.setPen(Qt::NoPen);
+					p.setBrush(bg);
+					p.drawRoundedRect(tag, th / 2., th / 2.);
+				}
+				p.setFont(font);
 				p.setPen(st::windowActiveTextFg);
-				const auto w = st::normalFont->width(role);
-				p.drawText(right - w, y + (h - st::normalFont->height) / 2 + st::normalFont->ascent, role);
-				right -= w + 12;
+				p.drawText(tag.x() + padding.left(), tag.y() + padding.top() + font->ascent, role);
+				right -= w + 10;
 			}
 			const auto style = GroupUnsavedNameStyle();
 			const auto italic = label.unsaved
@@ -1181,6 +1280,66 @@ private:
 				p.setPen(st::windowBoldFg);
 				p.drawText(st::infoRowLeft, baseline, nameFont->elided(label.name, available));
 			}
+		}
+	}
+
+	[[nodiscard]] QRect quickRect(int index) const {
+		const auto count = int(_quick.size());
+		const auto &padding = st::infoQuickPadding;
+		const auto skip = st::infoQuickSkip;
+		const auto available = width() - padding.left() - padding.right() - skip * (count - 1);
+		const auto w = std::max(available / std::max(count, 1), 1);
+		return QRect(padding.left() + index * (w + skip), _quickTop, w, st::infoQuickHeight);
+	}
+
+	void paintQuick(QPainter &p) {
+		for (auto i = 0; i != int(_quick.size()); ++i) {
+			const auto rect = quickRect(i);
+			auto bg = st::windowActiveTextFg->c;
+			bg.setAlphaF(0.08 + 0.06 * _hover.value(kQuickBase + i));
+			{
+				PainterHighQualityEnabler hq(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(bg);
+				p.drawRoundedRect(rect, st::infoQuickRadius, st::infoQuickRadius);
+			}
+			const auto kind = _quick[i];
+			const auto &icon = [&]() -> const style::icon& {
+				switch (kind) {
+				case Quick::Message: return st::infoQuickMessage;
+				case Quick::Call: return st::infoQuickCall;
+				case Quick::Video: return st::infoQuickVideo;
+				case Quick::Search: return st::infoQuickSearch;
+				case Quick::Mute: return _info.muted ? st::infoQuickUnmute : st::infoQuickMute;
+				}
+				Unexpected("Quick in InfoContent::paintQuick.");
+			}();
+			icon.paint(p, rect.x() + (rect.width() - icon.width()) / 2, rect.y() + st::infoQuickIconTop - (icon.height() - 24) / 2, width());
+			const auto label = [&] {
+				switch (kind) {
+				case Quick::Message: return u"Message"_q;
+				case Quick::Call: return u"Voice"_q;
+				case Quick::Video: return u"Video"_q;
+				case Quick::Search: return u"Search"_q;
+				case Quick::Mute: return _info.muted ? u"Unmute"_q : u"Mute"_q;
+				}
+				return QString();
+			}();
+			const auto &font = st::infoQuickFont;
+			p.setFont(font);
+			p.setPen(st::windowActiveTextFg);
+			const auto shown = font->elided(label, rect.width() - 6);
+			p.drawText(rect.x() + (rect.width() - font->width(shown)) / 2, rect.y() + st::infoQuickLabelTop + font->ascent, shown);
+		}
+	}
+
+	void activateQuick(Quick kind) {
+		switch (kind) {
+		case Quick::Message: _openChat.fire_copy(_chat); break;
+		case Quick::Call: _callRequests.fire({ _chat, false }); break;
+		case Quick::Video: _callRequests.fire({ _chat, true }); break;
+		case Quick::Search: _searchRequests.fire_copy(_chat); break;
+		case Quick::Mute: ShowChatNotifications(window(), _core, _chat); break;
 		}
 	}
 
@@ -1352,6 +1511,11 @@ private:
 		if (coverPhotoRect().contains(point)) {
 			return kCoverPhoto;
 		}
+		for (auto i = 0; i != int(_quick.size()); ++i) {
+			if (quickRect(i).contains(point)) {
+				return kQuickBase + i;
+			}
+		}
 		if (coverNameRect().marginsAdded({ 4, 4, 4, 4 }).contains(point)) {
 			return kCoverName;
 		}
@@ -1376,7 +1540,7 @@ private:
 			const auto top = membersListTop();
 			if (point.y() >= top) {
 				const auto index = (point.y() - top) / st::infoMemberHeight;
-				if (index < int(_filteredMembers.size())) {
+				if (index < _shownMembers) {
 					return int(_actions.size()) + index;
 				}
 			}
@@ -1474,6 +1638,14 @@ private:
 				: SharedKind::CommonGroups;
 			_sharedMediaRequests.fire_copy(kind);
 		} break;
+		case Action::SharedMore:
+			_sharedExpanded = true;
+			relayout();
+			break;
+		case Action::ShowAllMembers:
+			_membersExpanded = true;
+			relayout();
+			break;
 		case Action::Pin: _core->setPinned(_chat, !_info.pinned); break;
 		case Action::Archive: _core->setArchived(_chat, !_archived); break;
 		case Action::Ephemeral: {
@@ -1521,6 +1693,17 @@ private:
 	QPoint _textPress;
 	ClickHandlerPtr _textLink;
 	std::vector<ActionRow> _actions;
+	std::vector<std::pair<int, QString>> _headers; // a section title's top
+	std::vector<Quick> _quick;
+	int _quickTop = 0;
+	bool _sharedExpanded = false;
+	int _sharedHidden = 0;
+	bool _membersExpanded = false;
+	int _membersListTop = 0;
+	int _shownMembers = 0;
+	int _membersHidden = 0;
+	rpl::event_stream<std::pair<QString, bool>> _callRequests;
+	rpl::event_stream<QString> _searchRequests;
 	int _membersTop = 0;
 	int _height = 0;
 	int _over = -1;
@@ -1609,6 +1792,12 @@ void InfoBox::rebuildContent(const QString &chat) {
 	_content->sharedMediaRequests() | rpl::on_next([=](SharedKind kind) {
 		_sharedMediaRequests.fire({ chat, kind });
 	}, _contentLifetime);
+	_content->callRequests() | rpl::on_next([=](std::pair<QString, bool> request) {
+		_callRequests.fire_copy(request);
+	}, _contentLifetime);
+	_content->searchRequests() | rpl::on_next([=](QString jid) {
+		_searchRequests.fire_copy(jid);
+	}, _contentLifetime);
 	_content->heightChanges() | rpl::on_next([=] {
 		resizeEvent(nullptr);
 		update();
@@ -1679,6 +1868,12 @@ void InfoColumn::rebuildContent(const QString &chat) {
 	_content->sharedMediaRequests() | rpl::on_next([=](SharedKind kind) {
 		_sharedMediaRequests.fire({ chat, kind });
 	}, _contentLifetime);
+	_content->callRequests() | rpl::on_next([=](std::pair<QString, bool> request) {
+		_callRequests.fire_copy(request);
+	}, _contentLifetime);
+	_content->searchRequests() | rpl::on_next([=](QString jid) {
+		_searchRequests.fire_copy(jid);
+	}, _contentLifetime);
 	_content->heightChanges() | rpl::on_next([=] {
 		resizeEvent(nullptr);
 	}, _contentLifetime);
@@ -1692,6 +1887,14 @@ rpl::producer<QString> InfoColumn::openChatRequests() const {
 
 rpl::producer<std::pair<QString, SharedKind>> InfoColumn::sharedMediaRequests() const {
 	return _sharedMediaRequests.events();
+}
+
+rpl::producer<std::pair<QString, bool>> InfoColumn::callRequests() const {
+	return _callRequests.events();
+}
+
+rpl::producer<QString> InfoColumn::searchRequests() const {
+	return _searchRequests.events();
 }
 
 rpl::producer<> InfoColumn::closeRequests() const {
@@ -1780,6 +1983,14 @@ rpl::producer<QString> InfoBox::openChatRequests() const {
 
 rpl::producer<std::pair<QString, SharedKind>> InfoBox::sharedMediaRequests() const {
 	return _sharedMediaRequests.events();
+}
+
+rpl::producer<std::pair<QString, bool>> InfoBox::callRequests() const {
+	return _callRequests.events();
+}
+
+rpl::producer<QString> InfoBox::searchRequests() const {
+	return _searchRequests.events();
 }
 
 void InfoBox::debugAction(const QString &name) {

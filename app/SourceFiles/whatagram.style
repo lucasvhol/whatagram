@@ -1162,6 +1162,27 @@ infoMemberHeight: 50px;
 infoMemberPhotoSize: 42px;
 infoMemberPhotoLeft: 18px;
 infoIconInformation: icon {{ "info/info_information", menuIconFg }};
+// The info panel's quick actions under the photo (Telegram and WhatsApp
+// mobile): Message, Voice, Video, Search and Mute, each a tinted tile.
+infoQuickHeight: 62px;
+infoQuickSkip: 8px;
+infoQuickPadding: margins(16px, 2px, 16px, 16px);
+infoQuickRadius: 10px;
+infoQuickIconTop: 10px;
+infoQuickLabelTop: 38px;
+infoQuickFont: font(12px);
+infoQuickMessage: icon {{ "menu/chats", windowActiveTextFg }};
+infoQuickCall: icon {{ "menu/phone", windowActiveTextFg }};
+infoQuickVideo: icon {{ "info/info_media_video", windowActiveTextFg }};
+infoQuickSearch: icon {{ "menu/search", windowActiveTextFg }};
+infoQuickMute: icon {{ "menu/mute", windowActiveTextFg }};
+infoQuickUnmute: icon {{ "menu/unmute", windowActiveTextFg }};
+infoIconShowMore: icon {{ "info/edit/expand_arrow_small", windowActiveTextFg }};
+// A section's title ("Media, links and files", "Chat settings").
+infoSectionHeader: 34px;
+// "Owner" and "Admin" beside a member.
+infoRoleFont: font(11px semibold);
+infoRolePadding: margins(7px, 2px, 7px, 2px);
 infoIconMembers: icon {{ "info/info_members", menuIconFg }};
 infoIconMediaPhoto: icon {{ "info/info_media_photo", menuIconFg }};
 infoIconMediaFile: icon {{ "info/info_media_file", menuIconFg }};

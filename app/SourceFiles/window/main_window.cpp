@@ -3026,6 +3026,15 @@ void MainWindow::showInfoColumn(const QString &chat) {
 	column->sharedMediaRequests() | rpl::on_next([=](std::pair<QString, SharedKind> req) {
 		openSharedMedia(req.first, req.second);
 	}, column->lifetime());
+	column->callRequests() | rpl::on_next([=](std::pair<QString, bool> request) {
+		startCall(request.first, request.second);
+	}, column->lifetime());
+	column->searchRequests() | rpl::on_next([=](QString jid) {
+		if (_history->chat() != jid) {
+			openChat(jid);
+		}
+		_history->showSearch();
+	}, column->lifetime());
 	column->closeRequests() | rpl::on_next([=] {
 		crl::on_main(this, [=, column = QPointer(column)] {
 			if (column && column == _infoColumn && _infoColumnWanted) {
@@ -3066,6 +3075,17 @@ InfoBox *MainWindow::showInfo(const QString &chat) {
 	}, box->lifetime());
 	box->sharedMediaRequests() | rpl::on_next([=](std::pair<QString, SharedKind> req) {
 		openSharedMedia(req.first, req.second, box);
+	}, box->lifetime());
+	box->callRequests() | rpl::on_next([=](std::pair<QString, bool> request) {
+		box->close();
+		startCall(request.first, request.second);
+	}, box->lifetime());
+	box->searchRequests() | rpl::on_next([=](QString jid) {
+		box->close();
+		if (_history->chat() != jid) {
+			openChat(jid);
+		}
+		_history->showSearch();
 	}, box->lifetime());
 	return box;
 }

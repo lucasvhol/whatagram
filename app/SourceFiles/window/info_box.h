@@ -34,6 +34,9 @@ public:
 	// A member was clicked: open a chat with them.
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const;
 	[[nodiscard]] rpl::producer<std::pair<QString, SharedKind>> sharedMediaRequests() const;
+	// The tiles under the photo: a call (true: video), a search in the chat.
+	[[nodiscard]] rpl::producer<std::pair<QString, bool>> callRequests() const;
+	[[nodiscard]] rpl::producer<QString> searchRequests() const;
 	void close();
 	// Screenshots: "edit", "add", "invite", "leave", "photo", "sharedN".
 	void debugAction(const QString &name);
@@ -65,6 +68,8 @@ private:
 	bool _closing = false;
 	rpl::event_stream<QString> _openChatRequests;
 	rpl::event_stream<std::pair<QString, SharedKind>> _sharedMediaRequests;
+	rpl::event_stream<std::pair<QString, bool>> _callRequests;
+	rpl::event_stream<QString> _searchRequests;
 };
 
 // The same details as tdesktop's third column: beside the chat on wide
@@ -78,6 +83,9 @@ public:
 	}
 	[[nodiscard]] rpl::producer<QString> openChatRequests() const;
 	[[nodiscard]] rpl::producer<std::pair<QString, SharedKind>> sharedMediaRequests() const;
+	// The tiles under the photo: a call (true: video), a search in the chat.
+	[[nodiscard]] rpl::producer<std::pair<QString, bool>> callRequests() const;
+	[[nodiscard]] rpl::producer<QString> searchRequests() const;
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 	// The header's button: the same info in a window at the center.
 	[[nodiscard]] rpl::producer<> popoutRequests() const;
@@ -114,6 +122,8 @@ private:
 	bool _closing = false;
 	rpl::event_stream<QString> _openChatRequests;
 	rpl::event_stream<std::pair<QString, SharedKind>> _sharedMediaRequests;
+	rpl::event_stream<std::pair<QString, bool>> _callRequests;
+	rpl::event_stream<QString> _searchRequests;
 	rpl::event_stream<> _closeRequests;
 	rpl::event_stream<> _popoutRequests;
 	rpl::event_stream<int> _widthRequests;
