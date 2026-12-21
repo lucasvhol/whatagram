@@ -15,7 +15,7 @@ set(VCPKG_TARGET_TRIPLET "x64-windows-static-md" CACHE STRING "")
 
 project(Whatagram
     LANGUAGES C CXX
-    VERSION 1.12.2
+    VERSION 1.12.3
     DESCRIPTION "Native WhatsApp desktop client"
 )
 
