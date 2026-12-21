@@ -662,7 +662,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_chatMenu->addAction(u"Move to Main Menu"_q, [=] {
 			SetArchiveDisplay(ArchivePlace::MainMenu);
 			_feedback.notify(
-				u"Archived chats moved to the main menu. Settings \u2192 Chat List and Menu brings them back."_q,
+				u"Archived chats moved to the main menu. Settings \u2192 Categories and Menu brings them back."_q,
 				FeedbackCategory::Action,
 				FeedbackSeverity::RoutineInfo);
 		}, &st::menuIconArchive);
@@ -2165,7 +2165,7 @@ void MainWindow::showMainMenu() {
 	}
 	// tdesktop's side panel (not a dropdown).
 	// Each entry but My Profile and Settings can be turned off
-	// (Settings > Chat List and Menu).
+	// (Settings > Categories and Menu).
 	// The entries and their order come from MainMenuItems(), which
 	// Settings and the first-run wizard list too.
 	const auto callback = [=](const QString &id) -> Fn<void()> {

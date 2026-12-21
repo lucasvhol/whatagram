@@ -208,7 +208,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.category_bar"_q,
 			.title = u"Show category bar"_q,
-			.section = u"Chat List and Menu"_q,
+			.section = u"Categories and Menu"_q,
 			.keywords = u"category bar tabs unread personal groups status sidebar"_q,
 			.page = P::ChatList,
 			.targetId = u"chats.category_bar"_q,
@@ -218,8 +218,8 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.categories"_q,
 			.title = u"Chat Categories"_q,
-			.section = u"Chat List and Menu > Categories"_q,
-			.keywords = u"category tabs order reorder unread personal groups communities favorites channels lists labels"_q,
+			.section = u"Categories and Menu > Categories"_q,
+			.keywords = u"category tabs order reorder unread personal groups communities favorites channels lists labels chat list"_q,
 			.page = P::Categories,
 			.icon = &st::menuIconTagFilter,
 			.depth = 2,
@@ -227,7 +227,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.archive"_q,
 			.title = u"Archived chats"_q,
-			.section = u"Chat List and Menu"_q,
+			.section = u"Categories and Menu"_q,
 			.keywords = u"archive archived chats list collapsed top button main menu"_q,
 			.page = P::ChatList,
 			.targetId = u"chats.archive"_q,
@@ -247,7 +247,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.community_tags"_q,
 			.title = u"Show community tags"_q,
-			.section = u"Chat List and Menu"_q,
+			.section = u"Categories and Menu"_q,
 			.keywords = u"community communities tag tags badge label chat list groups hide"_q,
 			.page = P::ChatList,
 			.targetId = u"chats.community_tags"_q,
@@ -267,7 +267,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.main_menu"_q,
 			.title = u"Main Menu"_q,
-			.section = u"Chat List and Menu > Main Menu"_q,
+			.section = u"Categories and Menu > Main Menu"_q,
 			.keywords = u"main menu side menu shortcuts hide communities status favorites locked chats accounts"_q,
 			.page = P::MainMenu,
 			.icon = &st::menuIconCustomize,

@@ -85,9 +85,9 @@ public:
 	void debugPage(int page);
 	// Screenshots: open a registry entry's page and highlight it, as search does.
 	void debugEntry(Page page, const QString &targetId);
-	// Settings > Chat List and Menu > Main menu.
+	// Settings > Categories and Menu > Main menu.
 	void openMainMenuSettings();
-	// Settings > Chat List and Menu > Chat categories.
+	// Settings > Categories and Menu > Chat categories.
 	void openCategorySettings();
 	// Screenshots: a real click at this height of the page.
 	void debugClick(int y);
