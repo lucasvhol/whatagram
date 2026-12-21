@@ -208,6 +208,8 @@ private:
 	void updateEmojiPanelGeometry();
 	void setupInner();
 	void showMessageMenu(const Bridge::Message &message, QPoint globalPosition);
+	// A group message's reaction clicked: who reacted with that emoji.
+	void showReactorsMenu(const QString &id, const QString &emoji, QPoint globalPosition);
 	void startReply(const Bridge::Message &message);
 	void startEdit(const Bridge::Message &message);
 	void cancelReplyOrEdit();

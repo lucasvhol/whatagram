@@ -532,7 +532,10 @@ private:
 	if (date.date() == today) {
 		return time;
 	} else if (date.date() == today.addDays(-1)) {
-		return u"Yesterday, "_q + time;
+		return u"Yesterday "_q + time;
+	} else if (date.date().year() == today.year()) {
+		// The menu's receipt row is one line: no year when it's this one.
+		return QLocale().toString(date.date(), u"d MMM"_q) + u", "_q + time;
 	}
 	return QLocale().toString(date.date(), QLocale::ShortFormat) + u", "_q + time;
 }
@@ -792,10 +795,13 @@ public:
 	}
 
 protected:
+	// One line, as tall as the menu's other rows: "Seen · 10:11 PM".
 	int contentHeight() const override {
-		return _subtitle.isEmpty()
-			? (_st.itemPadding.top() + _st.itemStyle.font->height + _st.itemPadding.bottom())
-			: 46;
+		return _st.itemPadding.top() + _st.itemStyle.font->height + _st.itemPadding.bottom();
+	}
+
+	[[nodiscard]] QString subtitlePart() const {
+		return _subtitle.isEmpty() ? QString() : (u" \u00B7 "_q + _subtitle);
 	}
 
 private:
@@ -803,9 +809,8 @@ private:
 		const auto avCount = std::min(int(_avatars.size()), 3);
 		const auto avWidth = avCount ? (18 + (avCount - 1) * 12 + 8) : 0;
 		const auto arrowW = _hasSubmenu ? (_st.arrow.width() + 8) : 0;
-		const auto textW = std::max(
-			_st.itemStyle.font->width(_text),
-			_subtitle.isEmpty() ? 0 : st::normalFont->width(_subtitle));
+		const auto textW = _st.itemStyle.font->width(_text)
+			+ _st.itemStyle.font->width(subtitlePart());
 		const auto minW = _st.itemPadding.left()
 			+ textW
 			+ avWidth
@@ -852,28 +857,16 @@ private:
 		}
 		const auto left = _st.itemPadding.left();
 		const auto avail = std::max(right - left, 0);
-		if (_subtitle.isEmpty()) {
-			p.setFont(_st.itemStyle.font);
-			p.setPen(selected ? _st.itemFgOver : _st.itemFg);
-			p.drawText(
-				left,
-				_st.itemPadding.top() + _st.itemStyle.font->ascent,
-				_st.itemStyle.font->elided(_text, avail));
-		} else {
-			const auto totalH = _st.itemStyle.font->height + st::normalFont->height;
-			const auto top = (height() - totalH) / 2;
-			p.setFont(_st.itemStyle.font);
-			p.setPen(selected ? _st.itemFgOver : _st.itemFg);
-			p.drawText(
-				left,
-				top + _st.itemStyle.font->ascent,
-				_st.itemStyle.font->elided(_text, avail));
-			p.setFont(st::normalFont);
+		const auto &font = _st.itemStyle.font;
+		const auto baseline = _st.itemPadding.top() + font->ascent;
+		const auto title = font->elided(_text, avail);
+		p.setFont(font);
+		p.setPen(selected ? _st.itemFgOver : _st.itemFg);
+		p.drawText(left, baseline, title);
+		if (const auto rest = avail - font->width(title); rest > 0 && !_subtitle.isEmpty()) {
+			// The time follows the status, dimmed, on the same line.
 			p.setPen(st::windowSubTextFg);
-			p.drawText(
-				left,
-				top + _st.itemStyle.font->height + st::normalFont->ascent,
-				st::normalFont->elided(_subtitle, avail));
+			p.drawText(left + font->width(title), baseline, font->elided(subtitlePart(), rest));
 		}
 	}
 
@@ -2783,7 +2776,13 @@ void Widget::setupInner() {
 		_scroll->scrollToY(_scroll->scrollTop() + delta);
 	}, _inner->lifetime());
 	_inner->reactionClicks() | rpl::on_next([=](ReactionClick click) {
-		// Clicking our own reaction removes it; another one sets it.
+		if (_group) {
+			// WhatsApp: in a group the reaction shows who reacted.
+			showReactorsMenu(click.id, click.emoji, QCursor::pos());
+			return;
+		}
+		// With one person it can only be them (or us): clicking our own
+		// reaction removes it; another one sets it.
 		_core->react(_chat, click.id, click.mine ? QString() : click.emoji);
 	}, _inner->lifetime());
 	_inner->replyRequests() | rpl::on_next([=](QString id) {
@@ -2896,6 +2895,85 @@ void Widget::setupInner() {
 	}, _inner->lifetime());
 }
 
+struct ResolvedReactor {
+	QString jid;
+	QString name;
+	QString emoji;
+	bool me = false;
+};
+
+// Who reacted to a message, newest first, with names to show.
+[[nodiscard]] static std::vector<ResolvedReactor> ResolveReactors(
+		not_null<Bridge::Core*> core,
+		const QString &chat,
+		const QString &id) {
+	auto result = std::vector<ResolvedReactor>();
+	for (const auto &reactor : core->reactors(chat, id)) {
+		const auto name = reactor.me
+			? u"You"_q
+			: [&] {
+				const auto title = core->chatTitle(reactor.sender);
+				return title.isEmpty()
+					? Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(reactor.sender))
+					: title;
+			}();
+		// Our own reactions come with our device jid; the photo is
+		// stored under the account's jid.
+		const auto jid = (reactor.me && !core->myJid().isEmpty())
+			? core->myJid()
+			: reactor.sender;
+		result.push_back({ jid, name, reactor.emoji, reactor.me });
+	}
+	return result;
+}
+
+void Widget::showReactorsMenu(const QString &id, const QString &emoji, QPoint globalPosition) {
+	// WhatsApp: a group's reaction shows who reacted with it. Our own row
+	// takes it back; adding this reaction is one more click, not a slip.
+	const auto chat = _chat;
+	auto reactors = ResolveReactors(_core, chat, id);
+	reactors.erase(ranges::remove_if(reactors, [&](const ResolvedReactor &r) {
+		return r.emoji != emoji;
+	}), reactors.end());
+	if (reactors.empty()) {
+		return;
+	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	constexpr auto kMaxShown = 30;
+	auto shown = 0;
+	auto mine = false;
+	for (const auto &reactor : reactors) {
+		if (++shown > kMaxShown) {
+			_menu->addAction(u"and %1 more"_q.arg(int(reactors.size()) - kMaxShown), [] {})->setEnabled(false);
+			break;
+		}
+		const auto jid = reactor.jid;
+		if (reactor.me) {
+			mine = true;
+			_menu->addAction(base::make_unique_q<ReactorItem>(
+				_menu->menu(),
+				jid,
+				u"You \u00B7 click to remove"_q,
+				reactor.emoji,
+				[=] { _core->react(chat, id, QString()); }));
+		} else {
+			_menu->addAction(base::make_unique_q<ReactorItem>(
+				_menu->menu(),
+				jid,
+				reactor.name,
+				reactor.emoji,
+				[=] { _profileRequests.fire_copy(jid); }));
+		}
+	}
+	if (!mine) {
+		_menu->addSeparator();
+		_menu->addAction(u"React with %1"_q.arg(emoji), [=] {
+			_core->react(chat, id, emoji);
+		}, &st::menuIconFave);
+	}
+	_menu->popup(globalPosition);
+}
+
 void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPosition) {
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto chat = _chat;
@@ -2946,10 +3024,12 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			: std::vector<ReceiptViewerRow>();
 		const auto hasSubmenu = _group
 			&& (!state.readers.empty() || !state.delivered.empty() || state.awaitingCount > 0);
+		// One line: in groups the second ("Delivered to everyone") is in
+		// the row's submenu already.
 		auto receiptWidget = base::make_unique_q<ReadReceiptsItem>(
 			_menu->menu(),
 			state.title,
-			state.subtitle,
+			_group ? QString() : state.subtitle,
 			state.icon,
 			std::move(avatars),
 			hasSubmenu,
@@ -3051,7 +3131,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 				&& (!updated.readers.empty() || !updated.delivered.empty() || updated.awaitingCount > 0);
 			receiptItem->refresh(
 				updated.title,
-				updated.subtitle,
+				isGroup ? QString() : updated.subtitle,
 				updated.icon,
 				std::move(updatedAvatars),
 				updatedSub);
@@ -3079,31 +3159,19 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 				_reactTarget = id;
 				showEmojiPanel();
 			}));
-		// tdesktop: who reacted, newest first, tucked into a submenu like receipts.
-		const auto reactors = _core->reactors(chat, id);
-		if (!reactors.empty()) {
+		// tdesktop: who reacted, newest first, tucked into a submenu like
+		// receipts. Groups only: in a chat with one person, the reaction
+		// under the message already says who it was.
+		const auto resolved = _group
+			? ResolveReactors(_core, chat, id)
+			: std::vector<ResolvedReactor>();
+		if (!resolved.empty()) {
 			_menu->addSeparator();
-			auto resolved = std::vector<std::tuple<QString, QString, QString>>();
-			resolved.reserve(reactors.size());
 			auto avatars = std::vector<ReceiptViewerRow>();
-			for (const auto &reactor : reactors) {
-				const auto name = reactor.me
-					? u"You"_q
-					: [&] {
-						const auto title = _core->chatTitle(reactor.sender);
-						return title.isEmpty()
-							? Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(reactor.sender))
-							: title;
-					}();
-				// Our own reactions come with our device jid; the photo is
-				// stored under the account's jid.
-				const auto jid = (reactor.me && !_core->myJid().isEmpty())
-					? _core->myJid()
-					: reactor.sender;
+			for (const auto &reactor : resolved) {
 				if (int(avatars.size()) < 3) {
-					avatars.push_back({ .jid = jid, .name = name });
+					avatars.push_back({ .jid = reactor.jid, .name = reactor.name });
 				}
-				resolved.emplace_back(jid, name, reactor.emoji);
 			}
 			const auto count = int(resolved.size());
 			const auto label = (count == 1)
@@ -3121,7 +3189,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			const auto sub = _menu->ensureSubmenu(reactionsAction, st::popupMenuWithIcons);
 			constexpr auto kMaxSubmenuReactors = 20;
 			auto shown = 0;
-			for (const auto &[jid, name, emoji] : resolved) {
+			for (const auto &[jid, name, emoji, me] : resolved) {
 				if (++shown > kMaxSubmenuReactors) {
 					sub->addAction(u"and %1 more"_q.arg(count - kMaxSubmenuReactors), [] {})->setEnabled(false);
 					break;
