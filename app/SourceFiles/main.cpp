@@ -48,6 +48,11 @@ extern QColor (*InputFieldSelectionBg)();
 #include <QtCore/QRegularExpression>
 #include "history/voice_recorder.h"
 #include <QtCore/QLockFile>
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDeadlineTimer>
+#include <QtCore/QThread>
+#include <QtNetwork/QLocalServer>
+#include <QtNetwork/QLocalSocket>
 #include <QtCore/QSysInfo>
 #include <QtCore/QTimer>
 #include <QtGui/QAccessibilityHints>
@@ -62,6 +67,98 @@ extern QColor (*InputFieldSelectionBg)();
 #endif // Q_OS_WIN
 
 namespace {
+
+// Opening Whatagram again while it runs (often hidden in the tray) brings
+// the running window to the front instead of an error: the running
+// instance listens on a local socket named after its data folder.
+constexpr auto kActivateRequest = "activate\n";
+constexpr auto kActivatedReply = "ok\n";
+constexpr auto kQuittingReply = "quitting\n";
+
+[[nodiscard]] QString InstanceServerName(const QString &dataDir) {
+	const auto key = QDir::cleanPath(dataDir).toLower().toUtf8();
+	return u"Whatagram-"_q + QString::fromLatin1(
+		QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex().left(24));
+}
+
+enum class OtherInstance {
+	Activated,
+	Quitting,
+	NoAnswer,
+};
+
+// Asks the running instance to show its window. It may still be starting
+// (the lock is taken before the window exists), so connecting is retried
+// for a few seconds.
+[[nodiscard]] OtherInstance ActivateOtherInstance(const QString &dataDir, const QLockFile &lock) {
+#ifdef Q_OS_WIN
+	// This process was just started by the user, so it may give the
+	// foreground away: otherwise Windows only flashes the taskbar button.
+	auto pid = qint64();
+	auto host = QString();
+	auto app = QString();
+	if (lock.getLockInfo(&pid, &host, &app) && pid > 0) {
+		AllowSetForegroundWindow(DWORD(pid));
+	}
+#endif // Q_OS_WIN
+	const auto name = InstanceServerName(dataDir);
+	const auto deadline = QDeadlineTimer(5000);
+	while (!deadline.hasExpired()) {
+		auto socket = QLocalSocket();
+		socket.connectToServer(name);
+		if (!socket.waitForConnected(500)) {
+			QThread::msleep(200);
+			continue;
+		}
+		socket.write(kActivateRequest);
+		if (!socket.waitForBytesWritten(1000)) {
+			return OtherInstance::NoAnswer;
+		}
+		auto reply = QByteArray();
+		while (!reply.contains('\n') && socket.waitForReadyRead(3000)) {
+			reply += socket.readAll();
+		}
+		if (reply == kActivatedReply) {
+			return OtherInstance::Activated;
+		} else if (reply == kQuittingReply) {
+			return OtherInstance::Quitting;
+		}
+		return OtherInstance::NoAnswer;
+	}
+	return OtherInstance::NoAnswer;
+}
+
+void ListenForOtherInstances(
+		const QString &dataDir,
+		not_null<Window::MainWindow*> window) {
+	const auto server = new QLocalServer(window);
+	server->setSocketOptions(QLocalServer::UserAccessOption);
+	const auto name = InstanceServerName(dataDir);
+	// We hold the instance lock, so a server of that name is a leftover.
+	QLocalServer::removeServer(name);
+	if (!server->listen(name)) {
+		qWarning() << "single instance: could not listen:" << server->errorString();
+		return;
+	}
+	QObject::connect(server, &QLocalServer::newConnection, server, [=] {
+		while (const auto socket = server->nextPendingConnection()) {
+			QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+			QObject::connect(socket, &QLocalSocket::readyRead, socket, [=] {
+				if (!socket->canReadLine()) {
+					return;
+				}
+				if (socket->readLine() != kActivateRequest) {
+					socket->disconnectFromServer();
+					return;
+				}
+				const auto shown = window->activateFromAnotherLaunch();
+				socket->write(shown ? kActivatedReply : kQuittingReply);
+				socket->flush();
+				socket->disconnectFromServer();
+			});
+		}
+	});
+}
 
 void InitDllSearchPath() {
 #ifdef Q_OS_WIN
@@ -298,8 +395,35 @@ int main(int argc, char *argv[]) {
 	QLockFile lock(Core::DataDir() + u"/instance.lock"_q);
 	// After "Restart now" the previous process may still be exiting.
 	if (!lock.tryLock(app.arguments().contains(u"--restarted"_q) ? 5000 : 100)) {
-		QMessageBox::warning(nullptr, u"Whatagram"_q, u"Whatagram is already running."_q);
-		return 1;
+		// Started at sign-in while already open: nothing to show.
+		if (app.arguments().contains(u"--autostart"_q)) {
+			return 0;
+		}
+		// "Restart now" (or an update) waited for the old process above:
+		// asking that one to show itself would end the restart here.
+		if (app.arguments().contains(u"--restarted"_q)) {
+			QMessageBox::warning(nullptr, u"Whatagram"_q, u"Whatagram is already running."_q);
+			return 1;
+		}
+		switch (ActivateOtherInstance(Core::DataDir(), lock)) {
+		case OtherInstance::Activated:
+			return 0;
+		case OtherInstance::Quitting:
+			// "Quit" was chosen and it is still finishing (sending what's
+			// pending): start once it's gone.
+			if (lock.tryLock(65000)) {
+				break;
+			}
+			[[fallthrough]];
+		case OtherInstance::NoAnswer:
+			// Extreme cases only: it's hung, or an older version without
+			// the activation socket is running.
+			QMessageBox::warning(
+				nullptr,
+				u"Whatagram"_q,
+				u"Whatagram is already running but isn't responding.\n\nClose it from its tray icon (or with Task Manager) and open it again."_q);
+			return 1;
+		}
 	}
 	WipeLoggedOutAppData(Core::DataDir());
 
@@ -342,6 +466,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	Window::MainWindow window(&core);
+	ListenForOtherInstances(Core::DataDir(), &window);
 	Window::StartSeasonalWatcher(); // midnight and wake-up re-checks
 	Window::Theme::StartSeasonalTheme();
 	const auto args0 = app.arguments();

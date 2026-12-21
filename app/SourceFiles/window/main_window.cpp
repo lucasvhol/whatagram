@@ -1346,6 +1346,14 @@ void MainWindow::showAndActivate() {
 	_shell->activateWindow();
 }
 
+bool MainWindow::activateFromAnotherLaunch() {
+	if (_quitting) {
+		return false;
+	}
+	showAndActivate();
+	return true;
+}
+
 void MainWindow::quit() {
 	if (_quitting) {
 		return;

@@ -124,6 +124,9 @@ public:
 	void showJoinGroup(const QString &link);
 	// Whether the tray can hold the app (so the window may start hidden).
 	[[nodiscard]] bool hasTray() const;
+	// Opened again while running (from the tray, say): show this window.
+	// False while quitting, when the new launch should wait and start.
+	bool activateFromAnotherLaunch();
 	void openChatAt(const QString &chat, const QString &messageId);
 	void debugShowEmojiPanel();
 	void debugShowMessageMenu();
