@@ -1869,11 +1869,8 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 				}
 				_core->setPinned(id, !pinned);
 			}, chat.pinned ? &st::menuIconUnpin : &st::menuIconPin);
-			if (!chat.pinned) {
-				_chatMenu->addAction(u"Pin on this computer only"_q, [=] {
-					_core->setLocalPinned(id, true);
-				}, &st::menuIconPin);
-			}
+			// No separate "Pin on this computer only": past WhatsApp's
+			// limit "Pin" already pins the chat here.
 		}
 	}
 	_chatMenu->addAction(base::make_unique_q<ChatNotificationsAction>(
@@ -1898,11 +1895,37 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 	_chatMenu->addAction(archived ? u"Unarchive"_q : u"Archive"_q, [=] {
 		_core->setArchived(id, !archived);
 	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
+	{
+		// WhatsApp labels (FOLD-01), as a submenu: checked ones are on this
+		// chat. The predefined lists (Unread, Groups, Favorites) are
+		// categories, not labels a chat can be put in.
+		auto labelMenu = std::make_unique<Ui::PopupMenu>(_chatMenu.get(), st::popupMenuWithIcons);
+		auto any = false;
+		for (const auto &label : _core->labels()) {
+			if (!label.custom() || label.name.isEmpty()) {
+				continue;
+			}
+			any = true;
+			const auto labelId = label.id;
+			const auto on = _core->labelChats(labelId).contains(id);
+			labelMenu->addAction(
+				label.name,
+				[=] { _core->setChatLabel(id, labelId, !on); },
+				on ? &st::menuIconChecked : nullptr);
+		}
+		if (any) {
+			_chatMenu->addAction(u"Label"_q, std::move(labelMenu), &st::menuIconTagFilter);
+		}
+	}
+	const auto title = chat.title.isEmpty() ? Ui::Whatagram::FallbackTitle(id) : chat.title;
+	// Rarely used actions live in "More", so the menu stays short.
+	auto moreMenu = std::make_unique<Ui::PopupMenu>(_chatMenu.get(), st::popupMenuWithIcons);
+	const auto more = moreMenu.get();
 	if (chat.kind == 0 || chat.kind == 1) {
 		// Chat lock (synced with the phone): the chat moves into the
 		// locked folder, which opens with Windows Hello.
 		const auto locked = (folder == Dialogs::Folder::Locked);
-		_chatMenu->addAction(locked ? u"Unlock chat"_q : u"Lock chat"_q, [=] {
+		more->addAction(locked ? u"Unlock chat"_q : u"Lock chat"_q, [=] {
 			_core->setLocked(id, !locked);
 			if (!locked) {
 				if (_history->chat() == id) {
@@ -1917,15 +1940,8 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			}
 		}, &st::menuIconLock);
 	}
-	if (!_core->labels().empty()) {
-		// WhatsApp labels (FOLD-01): checked ones are on this chat.
-		_chatMenu->addAction(u"Label chat"_q, [=] {
-			crl::on_main(this, [=] { showLabelMenu(id, globalPosition); });
-		}, &st::menuIconTagFilter);
-	}
-	const auto title = chat.title.isEmpty() ? Ui::Whatagram::FallbackTitle(id) : chat.title;
 	if (inChat && (chat.kind == 0 || chat.kind == 1)) {
-		_chatMenu->addAction(u"Load older messages from phone"_q, [=] {
+		more->addAction(u"Load older messages from phone"_q, [=] {
 			if (_history->chat() == id) {
 				_history->requestOlderFromPhone();
 			}
@@ -1936,7 +1952,7 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 		const auto linked = _core->communityOf(id);
 		if (!linked.first.isEmpty()) {
 			const auto community = linked.first;
-			_chatMenu->addAction(u"Remove from community"_q, [=] {
+			more->addAction(u"Remove from community"_q, [=] {
 				_core->linkCommunityGroup(community, id, false);
 			}, &st::menuIconGroups);
 		} else {
@@ -1955,52 +1971,6 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			if (!seen.isEmpty()) {
 				_chatMenu->addAction(u"Add to community"_q, std::move(submenu), &st::menuIconGroups);
 			}
-		}
-		{
-			auto senderMenu = std::make_unique<Ui::PopupMenu>(_chatMenu.get(), st::popupMenuWithIcons);
-			const auto mode = GroupSenderNameMode();
-			const auto layout = GroupSenderNumberLayout();
-			auto mark = [](bool active, const QString &label) {
-				return (active ? u"\u2713 "_q : u"   "_q) + label;
-			};
-			senderMenu->addAction(mark(mode == GroupSenderDisplay::Both, u"Name & number"_q), [=] {
-				SetGroupSenderNameMode(GroupSenderDisplay::Both);
-			});
-			senderMenu->addAction(mark(mode == GroupSenderDisplay::NameOnly, u"Name only"_q), [=] {
-				SetGroupSenderNameMode(GroupSenderDisplay::NameOnly);
-			});
-			senderMenu->addAction(mark(mode == GroupSenderDisplay::NumberOnly, u"Phone number only"_q), [=] {
-				SetGroupSenderNameMode(GroupSenderDisplay::NumberOnly);
-			});
-			if (mode == GroupSenderDisplay::Both) {
-				const auto unknownRight = GroupSenderUnknownRight();
-				senderMenu->addSeparator();
-				senderMenu->addAction(mark(layout == GroupSenderLayout::Split, u"Align number right"_q), [=] {
-					SetGroupSenderNumberLayout(GroupSenderLayout::Split);
-				});
-				senderMenu->addAction(mark(layout == GroupSenderLayout::Inline, u"Inline (Name \u00B7 number)"_q), [=] {
-					SetGroupSenderNumberLayout(GroupSenderLayout::Inline);
-				});
-				senderMenu->addSeparator();
-				senderMenu->addAction(mark(unknownRight, u"\"Unknown\" label when unnamed"_q), [=] {
-					SetGroupSenderUnknownRight(!unknownRight);
-				});
-			}
-			const auto unsavedStyle = GroupUnsavedNameStyle();
-			senderMenu->addSeparator();
-			senderMenu->addAction(mark(unsavedStyle == UnsavedNameStyle::Tilde, u"Unsaved: ~ Name"_q), [=] {
-				SetGroupUnsavedNameStyle(UnsavedNameStyle::Tilde);
-			});
-			senderMenu->addAction(mark(unsavedStyle == UnsavedNameStyle::Italic, u"Unsaved: Italic"_q), [=] {
-				SetGroupUnsavedNameStyle(UnsavedNameStyle::Italic);
-			});
-			senderMenu->addAction(mark(unsavedStyle == UnsavedNameStyle::TildeItalic, u"Unsaved: ~ Name + Italic"_q), [=] {
-				SetGroupUnsavedNameStyle(UnsavedNameStyle::TildeItalic);
-			});
-			senderMenu->addAction(mark(unsavedStyle == UnsavedNameStyle::Plain, u"Unsaved: Normal"_q), [=] {
-				SetGroupUnsavedNameStyle(UnsavedNameStyle::Plain);
-			});
-			_chatMenu->addAction(u"Sender names"_q, std::move(senderMenu), &st::menuIconContact);
 		}
 	}
 	if (id.endsWith(u"@newsletter"_q)) {
@@ -2048,31 +2018,19 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 	}
 	if (chat.kind == 0 || chat.kind == 1) {
 		const auto group = (chat.kind == 1);
-		_chatMenu->addAction(u"Report"_q, [=] {
+		more->addAction(u"Report"_q, [=] {
 			confirmReportChat(id, title, group);
 		}, &st::menuIconReport);
 	}
-	_chatMenu->addAction(u"Export chat"_q, [=] { exportChat(id, title); }, &st::menuIconExport);
-	_chatMenu->addAction(u"Clear history"_q, [=] { confirmClearChat(id, title); }, &st::menuIconClear);
+	more->addAction(u"Export chat"_q, [=] { exportChat(id, title); }, &st::menuIconExport);
+	more->addAction(u"Clear history"_q, [=] { confirmClearChat(id, title); }, &st::menuIconClear);
+	_chatMenu->addAction(u"More"_q, std::move(moreMenu), &st::menuIconMore);
 	Ui::Menu::CreateAddActionCallback(_chatMenu)({
 		.text = u"Delete chat"_q,
 		.handler = [=] { confirmDeleteChat(id, title); },
 		.icon = &st::menuIconDeleteAttention,
 		.isAttention = true,
 	});
-	_chatMenu->popup(globalPosition);
-}
-
-void MainWindow::showLabelMenu(const QString &chat, QPoint globalPosition) {
-	_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-	for (const auto &label : _core->labels()) {
-		const auto on = _core->labelChats(label.id).contains(chat);
-		const auto labelId = label.id;
-		_chatMenu->addAction(
-			label.name,
-			[=] { _core->setChatLabel(chat, labelId, !on); },
-			on ? &st::menuIconChecked : nullptr);
-	}
 	_chatMenu->popup(globalPosition);
 }
 

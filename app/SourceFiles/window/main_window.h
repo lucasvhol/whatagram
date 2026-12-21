@@ -195,7 +195,6 @@ private:
 	void closeHiddenLockedChat();
 	// `inChat`: from the open chat's top bar (adds its calls).
 	void showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat = false);
-	void showLabelMenu(const QString &chat, QPoint globalPosition);
 	void showTrayMenu(QPoint position);
 	base::unique_qptr<Ui::PopupMenu> _trayMenu;
 	QPointer<QWidget> _sideMenu; // one at a time (and one seasonal layer)

@@ -1081,6 +1081,7 @@ menuIconHide: icon {{ "menu/stealth", menuIconFg }};
 menuIconCustomize: icon {{ "menu/customize", menuIconFg }};
 menuIconChatBubble: icon {{ "menu/chat_bubble", menuIconFg }};
 menuIconManage: icon {{ "menu/manage", menuIconFg }};
+menuIconMore: icon {{ "profile/profile_more", menuIconFg }};
 menuIconShowInChat: icon {{ "menu/show_in_chat", menuIconFg }};
 menuIconShortcut: icon {{ "menu/shortcut", menuIconFg }};
 menuIconDockBounce: icon {{ "menu/dock_bounce", menuIconFg }};
