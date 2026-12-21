@@ -10,6 +10,8 @@
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
+#include "ui/widgets/fields/input_field.h"
+#include "emoji_suggestions.h"
 #include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -79,6 +81,14 @@ public:
 	explicit EmojiList(QWidget *parent);
 
 	void setRecent(std::vector<EmojiPtr> recent);
+	// Shows only the emoji found for a search (empty query: everything).
+	void setSearch(const QString &query, std::vector<EmojiPtr> found);
+	[[nodiscard]] bool searching() const {
+		return !_query.isEmpty();
+	}
+	void choose(EmojiPtr emoji) {
+		_chosen.fire_copy(emoji);
+	}
 	[[nodiscard]] int sectionTop(int index) const;
 	[[nodiscard]] int sectionAt(int y) const;
 	[[nodiscard]] rpl::producer<EmojiPtr> chosen() const;
@@ -111,6 +121,9 @@ private:
 	void setSelected(Cell cell);
 
 	std::vector<Block> _blocks;
+	// While searching, _blocks holds the results; the categories wait here.
+	std::vector<Block> _categories;
+	QString _query;
 	Cell _selected;
 	Cell _pressed;
 	Ui::Whatagram::HoverAnimator<int> _hover;
@@ -131,8 +144,29 @@ EmojiList::EmojiList(QWidget *parent) : RpWidget(parent) {
 }
 
 void EmojiList::setRecent(std::vector<EmojiPtr> recent) {
-	_blocks.front().emoji = std::move(recent);
+	auto &categories = searching() ? _categories : _blocks;
+	categories.front().emoji = std::move(recent);
 	_selected = _pressed = Cell();
+	resizeToWidth(width());
+	update();
+}
+
+void EmojiList::setSearch(const QString &query, std::vector<EmojiPtr> found) {
+	const auto was = searching();
+	_query = query;
+	if (!searching()) {
+		if (was) {
+			_blocks = std::move(_categories);
+			_categories.clear();
+		}
+	} else {
+		if (!was) {
+			_categories = std::move(_blocks);
+		}
+		_blocks = { Block{ .title = u"Search results"_q, .emoji = std::move(found) } };
+	}
+	_selected = _pressed = Cell();
+	_hover.clear([=] { update(); });
 	resizeToWidth(width());
 	update();
 }
@@ -218,6 +252,15 @@ void EmojiList::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto clip = e->rect();
 	p.fillRect(clip, st::emojiPanBg);
+	if (searching() && _blocks.front().emoji.empty()) {
+		p.setFont(st::normalFont);
+		p.setPen(st::emojiPanHeaderFg);
+		p.drawText(
+			QRect(0, 0, width(), 3 * st::emojiPanCell),
+			Qt::AlignCenter | Qt::TextWordWrap,
+			u"No emoji found for \u201C%1\u201D."_q.arg(_query));
+		return;
+	}
 
 	const auto shown = st::emojiPanEmojiSize;
 	const auto skip = (st::emojiPanCell - shown) / 2;
@@ -280,6 +323,29 @@ void EmojiList::mouseReleaseEvent(QMouseEvent *e) {
 
 void EmojiList::leaveEventHook(QEvent *e) {
 	setSelected({});
+}
+
+// The emoji whose names match the words: "heart" finds ❤️, 😍, 💔...
+// (lib_ui's emoji suggestions, the ":heart" autocomplete's data).
+[[nodiscard]] static std::vector<EmojiPtr> EmojiForQuery(const QString &query) {
+	auto result = std::vector<EmojiPtr>();
+	const auto words = query.trimmed().toLower();
+	if (words.isEmpty()) {
+		return result;
+	}
+	const auto utf16 = Ui::Emoji::utf16string(
+		reinterpret_cast<const Ui::Emoji::utf16char*>(words.utf16()),
+		words.size());
+	for (const auto &suggestion : Ui::Emoji::GetSuggestions(utf16)) {
+		const auto emoji = suggestion.emoji();
+		const auto found = Ui::Emoji::Find(QString::fromUtf16(
+			reinterpret_cast<const char16_t*>(emoji.data()),
+			emoji.size()));
+		if (found && ranges::find(result, found) == end(result)) {
+			result.push_back(found);
+		}
+	}
+	return result;
 }
 
 int EmojiPanel::NaturalWidth() {
@@ -609,7 +675,12 @@ private:
 EmojiPanel::EmojiPanel(QWidget *parent)
 : RpWidget(parent)
 , _scroll(this)
-, _stickerScroll(this) {
+, _stickerScroll(this)
+, _search(
+	this,
+	st::emojiPanSearchField,
+	Ui::InputField::Mode::SingleLine,
+	rpl::single(u"Search emoji"_q)) {
 	setMouseTracking(true);
 	_stickers = _stickerScroll->setOwnedWidget(object_ptr<StickerList>(_stickerScroll.data()));
 	_stickers->show();
@@ -618,6 +689,22 @@ EmojiPanel::EmojiPanel(QWidget *parent)
 	_list->show(); // ElasticScroll shows only widgets it reparents.
 	_scroll->scrolls() | rpl::on_next([=] {
 		updateActiveTab();
+	}, lifetime());
+	_search->changes() | rpl::on_next([=] {
+		const auto query = _search->getLastText().trimmed();
+		_list->setSearch(query, EmojiForQuery(query));
+		_scroll->scrollToY(0);
+		updateActiveTab();
+	}, lifetime());
+	_search->submits() | rpl::on_next([=] {
+		// Enter takes the best match, as a click on it would.
+		const auto found = EmojiForQuery(_search->getLastText());
+		if (!found.empty()) {
+			_list->choose(found.front());
+		}
+	}, lifetime());
+	_search->cancelled() | rpl::on_next([=] {
+		_search->clear();
 	}, lifetime());
 
 	const auto &sections = Sections();
@@ -634,6 +721,10 @@ EmojiPanel::EmojiPanel(QWidget *parent)
 }
 
 void EmojiPanel::scrollToCategory(int index) {
+	// A category tab leaves the search for the full list.
+	if (_list->searching()) {
+		_search->clear();
+	}
 	const auto target = _list->sectionTop(index);
 	const auto from = _scroll->scrollTop();
 	if (from == target || anim::Disabled()) {
@@ -650,7 +741,12 @@ void EmojiPanel::scrollToCategory(int index) {
 int EmojiPanel::resizeGetHeight(int newWidth) {
 	const auto top = st::emojiPanModeTabsHeight;
 	const auto listHeight = st::emojiPanHeight - st::emojiPanTabsHeight;
-	_scroll->setGeometry(0, top, newWidth, listHeight - top);
+	const auto searchMargin = st::emojiPanSidePadding;
+	const auto searchTop = top + searchMargin / 2;
+	_search->resizeToWidth(newWidth - 2 * searchMargin);
+	_search->moveToLeft(searchMargin, searchTop);
+	const auto emojiTop = searchTop + _search->height() + searchMargin / 2;
+	_scroll->setGeometry(0, emojiTop, newWidth, listHeight - emojiTop);
 	_stickerScroll->setGeometry(0, top, newWidth, st::emojiPanHeight - top);
 	_stickers->resizeToWidth(newWidth);
 	_list->resizeToWidth(newWidth);
@@ -677,7 +773,19 @@ rpl::producer<Bridge::Sticker> EmojiPanel::stickerChosen() const {
 }
 
 rpl::producer<bool> EmojiPanel::menuShown() const {
-	return _stickers->menuShown();
+	// Typing a search keeps the panel up too, wherever the mouse is.
+	return rpl::combine(
+		rpl::single(false) | rpl::then(_stickers->menuShown()),
+		rpl::single(false) | rpl::then(_search->focusedChanges())
+	) | rpl::map([](bool menu, bool searching) {
+		return menu || searching;
+	}) | rpl::distinct_until_changed();
+}
+
+void EmojiPanel::setEmojiSearch(const QString &query) {
+	_search->setText(query);
+	_list->setSearch(query.trimmed(), EmojiForQuery(query));
+	updateActiveTab();
 }
 
 rpl::producer<Bridge::Sticker> EmojiPanel::favoriteToggles() const {
@@ -725,10 +833,14 @@ void EmojiPanel::setStickersMode(bool stickers) {
 		tab->setVisible(!stickers);
 	}
 	_stickerScroll->setVisible(stickers);
+	_search->setVisible(!stickers);
 	if (stickers) {
+		if (_search->hasFocus()) {
+			_search->clearFocus();
+		}
 		_stickers->refresh();
 	} else {
-		_tabs.front()->setVisible(_list->sectionTop(1) > 0);
+		_tabs.front()->setVisible(!LoadRecent().empty());
 		resizeToWidth(width());
 	}
 	update();
@@ -766,8 +878,14 @@ void EmojiPanel::mousePressEvent(QMouseEvent *e) {
 }
 
 void EmojiPanel::refreshRecent() {
-	_list->setRecent(LoadRecent());
-	_tabs.front()->setVisible(!_stickersMode && _list->sectionTop(1) > 0);
+	// Opened again: a fresh start, not the last search.
+	if (!_search->getLastText().isEmpty()) {
+		_search->clear();
+	}
+	auto recent = LoadRecent();
+	const auto hasRecent = !recent.empty();
+	_list->setRecent(std::move(recent));
+	_tabs.front()->setVisible(!_stickersMode && hasRecent);
 	if (_stickersMode) {
 		_stickers->refresh();
 	}
@@ -776,7 +894,10 @@ void EmojiPanel::refreshRecent() {
 }
 
 void EmojiPanel::updateActiveTab() {
-	const auto active = _list->sectionAt(_scroll->scrollTop());
+	// Search results belong to no category.
+	const auto active = _list->searching()
+		? -1
+		: _list->sectionAt(_scroll->scrollTop());
 	if (_active == active) {
 		return;
 	}

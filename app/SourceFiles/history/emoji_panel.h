@@ -12,6 +12,7 @@
 namespace Ui {
 class ElasticScroll;
 class IconButton;
+class InputField;
 } // namespace Ui
 
 namespace History {
@@ -39,13 +40,16 @@ public:
 	[[nodiscard]] rpl::producer<Bridge::Sticker> stickerChosen() const;
 	// Right-click > Add to / Remove from Favorites.
 	[[nodiscard]] rpl::producer<Bridge::Sticker> favoriteToggles() const;
-	// A sticker's context menu is open (the dropdown must not auto-hide).
+	// A sticker's context menu is open, or the emoji search has focus
+	// (the dropdown must not auto-hide).
 	[[nodiscard]] rpl::producer<bool> menuShown() const;
 	void setStickerSource(StickerSource source);
 	// The favorites or recents changed (or a file arrived).
 	void refreshStickers();
 	void setStickersMode(bool stickers);
 	void setEmojiOnly(bool emojiOnly);
+	// Types an emoji search (debug hooks: --emoji-search).
+	void setEmojiSearch(const QString &query);
 
 	// Re-reads the recently used list; call before showing.
 	void refreshRecent();
@@ -68,6 +72,9 @@ private:
 	int _active = -1;
 	object_ptr<Ui::ElasticScroll> _stickerScroll;
 	QPointer<StickerList> _stickers;
+	// Finds emoji by name ("heart", "laugh"), in the emoji tab and when
+	// picking a reaction.
+	object_ptr<Ui::InputField> _search;
 	bool _stickersMode = false;
 	bool _emojiOnly = false;
 	Ui::Animations::Simple _modeBarAnim;

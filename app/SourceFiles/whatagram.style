@@ -924,6 +924,13 @@ dialogsSearchClear: IconButton(defaultIconButton) {
 
 forwardSearchField: InputField(dialogsSearchField) {
 }
+// The emoji search: the panel's hover color, since the themes give the
+// chat list's search field the panel's own background.
+emojiPanSearchField: InputField(dialogsSearchField) {
+	textBg: windowBgOver;
+	textBgActive: windowBgOver;
+	borderFg: windowBgOver;
+}
 // Settings search: the field draws only its text; the settings box paints
 // its rounded surface in the theme's settings search colors
 // (Window::Theme::SettingsSearch), not the chat list's.

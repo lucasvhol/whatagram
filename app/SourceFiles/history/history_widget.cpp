@@ -4769,6 +4769,14 @@ void Widget::setupEmojiPanel() {
 	}, lifetime());
 	_emojiPanel->menuShown() | rpl::on_next([=](bool shown) {
 		_emojiDropdown->setAutoHiding(!shown);
+		// Done typing an emoji search elsewhere: the mouse left long ago.
+		if (!shown
+			&& !_emojiDropdown->isHidden()
+			&& !_emojiDropdown->isHiding()
+			&& !_emojiDropdown->underMouse()
+			&& !_emojiButton->underMouse()) {
+			_emojiHideCheck.start(300);
+		}
 	}, lifetime());
 	_emojiPanel->favoriteToggles() | rpl::on_next([=](Bridge::Sticker sticker) {
 		_core->setFavoriteSticker(sticker.chat, sticker.id, !sticker.favorite);
@@ -4831,6 +4839,11 @@ void Widget::showEmojiPanel() {
 	_emojiDropdown->showAnimated(Ui::PanelAnimation::Origin::BottomRight);
 	if (QCoreApplication::arguments().contains(u"stickers"_q)) {
 		_emojiPanel->setStickersMode(true); // screenshots
+	}
+	// --emoji-search QUERY (debug hooks): the search typed in, for screenshots.
+	const auto args = QCoreApplication::arguments();
+	if (const auto i = args.indexOf(u"--emoji-search"_q); i > 0 && i + 1 < args.size()) {
+		_emojiPanel->setEmojiSearch(args[i + 1]);
 	}
 }
 
