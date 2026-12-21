@@ -288,7 +288,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 		}, [](bool on) {
 			SetBool(u"dialogs/status_rings"_q, on);
 		});
-		raw->addDescription(u"The ring around a contact's photo when they post a Status."_q);
+		raw->addDescription(u"The ring around a contact's photo while they have a Status you haven't seen."_q);
 	} else {
 		raw->addDescription(u"Status is hidden everywhere: no tab, no menu item, no rings on photos."_q);
 	}

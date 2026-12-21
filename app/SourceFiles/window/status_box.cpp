@@ -530,18 +530,31 @@ void ShowStatusComposer(QWidget *parent, not_null<Bridge::Core*> core) {
 
 bool HasUnseenStatuses(not_null<Bridge::Core*> core) {
 	const auto &snapshot = core->statuses();
+	const auto now = QDateTime::currentSecsSinceEpoch();
 	return ranges::any_of(snapshot.items, [&](const Bridge::Message &status) {
+		// An expired status can't be opened (or marked viewed) any more.
 		return !status.fromMe && !snapshot.muted.contains(status.sender)
-			&& !snapshot.viewed.contains(status.id);
+			&& !snapshot.viewed.contains(status.id)
+			&& status.expiresAt > now;
 	});
 }
 
 std::map<QString, std::vector<bool>> StatusRings(not_null<Bridge::Core*> core) {
 	auto result = std::map<QString, std::vector<bool>>();
 	const auto &snapshot = core->statuses();
+	const auto now = QDateTime::currentSecsSinceEpoch();
 	for (const auto &status : snapshot.items) {
-		if (!status.fromMe) {
+		if (!status.fromMe && status.expiresAt > now) {
 			result[status.sender].push_back(!snapshot.viewed.contains(status.id));
+		}
+	}
+	// WhatsApp: the chat list rings a photo only while something is left
+	// to see; once everything is viewed (or muted) the ring goes away.
+	for (auto i = result.begin(); i != result.end();) {
+		if (snapshot.muted.contains(i->first) || ranges::find(i->second, true) == end(i->second)) {
+			i = result.erase(i);
+		} else {
+			++i;
 		}
 	}
 	return result;
@@ -1321,6 +1334,13 @@ void StatusViewer::showAt(int index) {
 		close();
 		return;
 	}
+	if (_loading && _index < int(_items.size()) && _index != index) {
+		// Skipped before its media loaded: it was still opened. Marked once
+		// showAt is done, since the change notification reconciles _items.
+		QTimer::singleShot(0, this, [core = _core, id = _items[_index].id] {
+			core->markStatusViewed(id, SendStatusViewReceipts());
+		});
+	}
 	++_generation;
 	_timer.stop();
 	stopPlayback();
@@ -1601,6 +1621,11 @@ void StatusViewer::failed() {
 	_timer.stop();
 	updateTickTimer();
 	update();
+	// Opened is seen, even when the media can't load: otherwise it stays
+	// "new" (ring and dot) with no way to clear it.
+	if (!_closing && _index < int(_items.size())) {
+		_core->markStatusViewed(_items[_index].id, SendStatusViewReceipts());
+	}
 }
 
 void StatusViewer::updateTickTimer() {
