@@ -30,6 +30,7 @@
 #include <QtGui/QTextLayout>
 #include <QtGui/QtEvents>
 #include <QtCore/QFileInfo>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
@@ -153,12 +154,39 @@ bool SameAuthorGroup(const Bridge::Message &a, const Bridge::Message &b) {
 		&& (Ui::Whatagram::DayKey(a.ts) == Ui::Whatagram::DayKey(b.ts));
 }
 
-int QuoteHeight() {
+// A reply's quoted text wraps (keeping its own line breaks) up to this
+// many lines before it is elided, as Telegram shows it, not cut to one.
+constexpr auto kQuoteMaxLines = 3;
+
+int QuoteHeight(const Ui::Text::String &text, int width) {
 	const auto &padding = st::msgReplyPadding;
+	const auto line = st::msgReplyTextFont->height;
+	const auto available = std::max(width - padding.left() - padding.right(), 1);
+	const auto lines = text.isEmpty()
+		? 1
+		: std::clamp(text.countHeight(available) / line, 1, kQuoteMaxLines);
 	return padding.top()
 		+ st::msgReplyNameFont->height
-		+ st::msgReplyTextFont->height
+		+ lines * line
 		+ padding.bottom();
+}
+
+// A long file name loses its middle, not its end: the extension (and a
+// few letters before it) stays readable, as in Telegram.
+QString ElideFileName(const style::font &font, const QString &name, int width) {
+	if (font->width(name) <= width) {
+		return name;
+	}
+	const auto dot = int(name.lastIndexOf(u'.'));
+	const auto extension = (dot > 0) ? (int(name.size()) - dot) : 0;
+	if (extension > 1 && extension <= 8) {
+		const auto tail = name.mid(std::max(dot - 3, 1));
+		const auto tailWidth = font->width(tail);
+		if (tailWidth * 2 <= width) {
+			return font->elided(name.left(name.size() - tail.size()), width - tailWidth) + tail;
+		}
+	}
+	return font->elided(name, width, Qt::ElideMiddle);
 }
 
 QString FormatSize(int64_t bytes) {
@@ -869,16 +897,26 @@ namespace {
 		|| kind == Bridge::Kind::Recovering;
 }
 
-// A call's second line: the duration, or why it had none.
-[[nodiscard]] QString CallInfoText(const Bridge::CallEntry &entry, bool out) {
+// A call's second line, as in Telegram: when it was (unless the time is
+// in the bubble's corner instead), then how long it lasted or why it had
+// no length. The call-back button already says a tap calls back.
+[[nodiscard]] QString CallInfoText(
+		const Bridge::CallEntry &entry,
+		bool out,
+		const QString &time) {
 	const auto duration = Bridge::CallDuration(entry.seconds);
-	return !duration.isEmpty()
+	const auto status = !duration.isEmpty()
 		? duration
 		: out
 		? u"No answer"_q
-		: entry.missed
+		: (entry.missed && time.isEmpty())
 		? u"Tap to call back"_q
-		: u"0:00"_q;
+		: QString();
+	return time.isEmpty()
+		? (status.isEmpty() ? u"0:00"_q : status)
+		: status.isEmpty()
+		? time
+		: (time + u", "_q + status);
 }
 
 [[nodiscard]] int CallButtonSize() {
@@ -964,12 +1002,17 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 		const auto quoted = quote->text.isEmpty()
 			? QString()
 			: Ui::Whatagram::WhatsAppMarkup(quote->text, _mentions).text;
-		item.quoteText = quote->text.isEmpty()
+		auto quoteText = quote->text.isEmpty()
 			? (label.isEmpty() ? u"Message"_q : label)
 			: (quote->kind == Bridge::Kind::Text)
 			? quoted
 			: (label + u", "_q + quoted);
-		item.quoteText.replace(u'\n', u' ');
+		// Its own line breaks are kept (they help it read in three lines),
+		// but blank lines between paragraphs would only waste them.
+		static const auto kBlankLines = QRegularExpression(u"\\n\\s*\\n"_q);
+		quoteText = quoteText.trimmed().replace(kBlankLines, u"\n"_q);
+		item.quoteText = Ui::Text::String(st::msgMinWidth);
+		item.quoteText.setText(st::msgReplyTextStyle, quoteText, kPlainTextOptions);
 		item.quoteColor = Ui::Whatagram::ColorIndex(quote->sender);
 	}
 	// A link someone else sent is fetched only if asked for in Settings:
@@ -1597,6 +1640,19 @@ int Inner::dateHeight() const {
 		+ st::msgServiceMargin.bottom();
 }
 
+QString Inner::fileTitle(const Item &item) const {
+	const auto &media = *item.message.media;
+	if (const auto it = _audioMeta.find(item.message.id); it != _audioMeta.end()
+		&& !it->second.title.isEmpty()) {
+		return it->second.title;
+	}
+	return !media.fileName.isEmpty()
+		? media.fileName
+		: (media.kind == Bridge::Kind::Audio)
+		? u"Audio"_q
+		: u"File"_q;
+}
+
 int Inner::infoWidth(const Item &item) const {
 	auto result = st::msgDateSpace + st::msgDateFont->width(item.time);
 	if (item.message.fromMe && !item.call) {
@@ -1650,7 +1706,7 @@ void Inner::layoutItem(Item &item, int width) const {
 		? (st::msgReplyPadding.left()
 			+ std::max(
 				st::msgReplyNameFont->width(quotedBy.quoteName),
-				st::msgReplyTextFont->width(quotedBy.quoteText))
+				quotedBy.quoteText.maxWidth())
 			+ st::msgReplyPadding.right())
 		: 0;
 	auto pillsWidth = 0;
@@ -1730,8 +1786,23 @@ void Inner::layoutItem(Item &item, int width) const {
 				std::clamp(mediaSize.width(), std::min(st::msgMediaMinSize, maxW), maxW),
 				std::clamp(mediaSize.height(), st::msgMediaMinSize, maxH));
 		}
-	} else if (item.file) {
+	} else if (item.file && item.message.media->kind == Bridge::Kind::Voice) {
 		mediaSize = QSize(std::min(st::msgFileMinWidth, maxContent), st::msgFileHeight);
+	} else if (item.file) {
+		// As wide as its name (and its size with the time, when they share
+		// the row), up to the bubble's limit: then the name loses its middle.
+		const auto &media = *item.message.media;
+		const auto timeInRow = !hasText && item.pills.empty() && !item.message.preview;
+		const auto details = (media.size > 0)
+			? st::msgFileInfoFont->width(FormatSize(media.size))
+			: 0;
+		const auto words = std::max(
+			st::msgFileNameFont->width(fileTitle(item)),
+			details + (timeInRow ? (info + 8) : 0));
+		const auto wanted = st::msgFileIconSize + 10 + words;
+		mediaSize = QSize(
+			std::min(std::max(wanted, st::msgFileMinWidth), maxContent),
+			st::msgFileHeight);
 	} else if (item.poll) {
 		const auto &poll = *item.message.poll;
 		const auto w = std::min(st::msgPollWidth, maxContent);
@@ -1739,7 +1810,8 @@ void Inner::layoutItem(Item &item, int width) const {
 	} else if (item.call) {
 		// As wide as its words and the call-back button, not a fixed slab.
 		const auto entry = Bridge::ParseCallEntry(item.message.text);
-		const auto info = CallInfoText(entry, item.message.fromMe);
+		const auto timeInCard = !hasText && item.pills.empty() && !item.message.preview;
+		const auto info = CallInfoText(entry, item.message.fromMe, timeInCard ? item.time : QString());
 		const auto words = std::max(
 			st::msgFileNameFont->width(entry.title),
 			st::msgCallArrowIn.width() + 4 + st::msgFileInfoFont->width(info));
@@ -1789,17 +1861,28 @@ void Inner::layoutItem(Item &item, int width) const {
 			: std::max(labelWidth + info, headerWidth);
 		item.textHeight = 0;
 	} else if (big) {
-		// The time under the emoji, like tdesktop's large emoji.
+		// The time under the emoji, like tdesktop's large emoji, unless a
+		// wider header (a sender's name) left room beside them on their row.
 		content = std::max(std::max(textWidth, info), headerWidth);
 		item.textHeight = lineHeight;
-		item.infoOwnLine = true;
+		item.infoOwnLine = (textWidth + info > content);
 	} else if (textWidth + info <= maxContent && item.text.countHeight(maxContent) <= lineHeight) {
 		content = std::max(textWidth + info, headerWidth);
 		item.textHeight = lineHeight;
 	} else {
 		content = std::min(maxContent, std::max(textWidth, headerWidth));
+		auto lines = item.text.countLineWidths(content);
+		if (!lines.empty() && lines.back() + info > content && content < maxContent) {
+			// tdesktop's skip block: widen the bubble (within its limit) so
+			// the time fits on the last line, not alone on a row of its own.
+			const auto wider = std::min(maxContent, lines.back() + info);
+			const auto widened = item.text.countLineWidths(wider);
+			if (!widened.empty() && widened.back() + info <= wider) {
+				content = wider;
+				lines = widened;
+			}
+		}
 		item.textHeight = item.text.countHeight(content);
-		const auto lines = item.text.countLineWidths(content);
 		if (!lines.empty() && lines.back() + info > content) {
 			item.infoOwnLine = true;
 		}
@@ -1858,8 +1941,9 @@ void Inner::layoutItem(Item &item, int width) const {
 		y += ForwardHeaderHeight();
 	}
 	if (hasQuote) {
-		item.quoteRect = QRect(padding.left(), y + st::msgReplySkip / 2, item.contentWidth, QuoteHeight());
-		y += QuoteHeight() + st::msgReplySkip;
+		const auto quoteHeight = QuoteHeight(quotedBy.quoteText, item.contentWidth);
+		item.quoteRect = QRect(padding.left(), y + st::msgReplySkip / 2, item.contentWidth, quoteHeight);
+		y += quoteHeight + st::msgReplySkip;
 	}
 	if (!item.label.isEmpty()) {
 		y += st::msgServiceFont->height;
@@ -1907,9 +1991,11 @@ void Inner::layoutItem(Item &item, int width) const {
 	// A voice note or file on its own: the time shares the file's last
 	// line (as Telegram does) instead of taking a row under it.
 	item.infoInFile = item.file && !hasText && !hasPills && !item.message.preview;
+	// A call on its own: the time is on the card's second line instead.
+	item.infoInCall = item.call && !hasText && !hasPills && !item.message.preview;
 	const auto needsInfoLine = hasPills
 		? item.infoOwnLine
-		: ((item.visual && !hasText) || item.infoInFile)
+		: ((item.visual && !hasText) || item.infoInFile || item.infoInCall)
 		? false
 		: (!hasText || item.infoOwnLine);
 	if (needsInfoLine) {
@@ -2267,9 +2353,13 @@ void Inner::paintQuote(QPainter &p, const Item &item, QRect bubble) const {
 	p.setPen(color);
 	p.drawText(x, y + st::msgReplyNameFont->ascent, st::msgReplyNameFont->elided(quotedBy.quoteName, available));
 	y += st::msgReplyNameFont->height;
-	p.setFont(st::msgReplyTextFont);
 	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
-	p.drawText(x, y + st::msgReplyTextFont->ascent, st::msgReplyTextFont->elided(quotedBy.quoteText, available));
+	quotedBy.quoteText.draw(p, {
+		.position = { x, y },
+		.outerWidth = width(),
+		.availableWidth = available,
+		.elisionLines = kQuoteMaxLines,
+	});
 }
 
 void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
@@ -2521,7 +2611,7 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 		} else {
 			paintQuote(p, item, rect);
 		}
-		y += QuoteHeight() + st::msgReplySkip;
+		y += item.quoteRect.height() + st::msgReplySkip;
 	}
 	if (!item.label.isEmpty()) {
 		p.setFont(st::msgServiceFont);
@@ -2666,6 +2756,8 @@ void Inner::paintItem(QPainter &p, const Item &item) {
 	if (item.visual && item.text.isEmpty() && item.pills.empty()) {
 		paintInfoOver(p, item, item.mediaRect.translated(rect.topLeft()));
 		return;
+	} else if (item.infoInCall) {
+		return; // on the call card's second line
 	}
 
 	// Time and delivery ticks, bottom right.
@@ -3205,13 +3297,7 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 		}
 		return;
 	}
-	const auto title = !meta.title.isEmpty()
-		? meta.title
-		: !media.fileName.isEmpty()
-		? media.fileName
-		: (media.kind == Bridge::Kind::Audio)
-		? u"Audio"_q
-		: u"File"_q;
+	const auto title = fileTitle(item);
 	auto info = QString();
 	if (totalSecs > 0) {
 		info = FormatDuration(totalSecs);
@@ -3234,7 +3320,7 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	p.setFont(st::msgFileNameFont);
 	p.setPen(out ? st::historyTextOutFg : st::historyTextInFg);
 	const auto nameTop = rect.y() + (rect.height() - st::msgFileNameFont->height - st::msgFileInfoFont->height) / 2;
-	p.drawText(left, nameTop + st::msgFileNameFont->ascent, st::msgFileNameFont->elided(title, available));
+	p.drawText(left, nameTop + st::msgFileNameFont->ascent, ElideFileName(st::msgFileNameFont, title, available));
 	p.setFont(st::msgFileInfoFont);
 	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
 	p.drawText(
@@ -3413,8 +3499,7 @@ void Inner::paintCall(QPainter &p, const Item &item, QRect bubble) const {
 		: st::msgCallArrowIn;
 	const auto infoTop = top + st::msgFileNameFont->height;
 	arrow.paint(p, rect.x(), infoTop + (st::msgFileInfoFont->height - arrow.height()) / 2, width());
-	// The time is in the corner already: the duration, or why it had none.
-	const auto info = CallInfoText(entry, out);
+	const auto info = CallInfoText(entry, out, item.infoInCall ? item.time : QString());
 	p.setFont(st::msgFileInfoFont);
 	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
 	p.drawText(

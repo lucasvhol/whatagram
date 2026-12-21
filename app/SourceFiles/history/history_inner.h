@@ -207,7 +207,7 @@ private:
 		bool nameUnsaved = false;
 		// Quote of a reply.
 		QString quoteName;
-		QString quoteText;
+		Ui::Text::String quoteText; // wraps to kQuoteMaxLines
 		int quoteColor = 0;
 		QRect quoteRect; // relative to the bubble
 		std::vector<Pill> pills;
@@ -254,6 +254,7 @@ private:
 		mutable QPoint textPosition; // relative to the bubble, set when painted
 		bool infoOwnLine = false;
 		bool infoInFile = false; // the time shares a file's last line
+		bool infoInCall = false; // the time is on a call card's second line
 		// Albums (tdesktop's grouped media): the first item of a run draws
 		// the whole grid; the others are hidden inside it.
 		std::vector<int> album; // member item indices, the leader first
@@ -279,6 +280,7 @@ private:
 	void paintItem(QPainter &p, const Item &item);
 	void paintDate(QPainter &p, const Item &item) const;
 	[[nodiscard]] int infoWidth(const Item &item) const;
+	[[nodiscard]] QString fileTitle(const Item &item) const;
 	[[nodiscard]] int dateHeight() const;
 	[[nodiscard]] QRect bubbleRect(const Item &item) const;
 	void paintQuote(QPainter &p, const Item &item, QRect bubble) const;
