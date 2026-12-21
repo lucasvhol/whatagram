@@ -55,7 +55,7 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 	});
 	raw->setLastEntryId(u"privacy.blocked"_q);
 	raw->addDivider();
-	raw->addHeader(u"WhatsApp Privacy"_q);
+	raw->addHeader(u"WhatsApp privacy"_q);
 	raw->addDescription(u"Synchronized with your WhatsApp account and phone."_q);
 	for (const auto &[category, title] : {
 			std::pair{ u"last"_q, u"Last Seen"_q },
@@ -68,7 +68,7 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 		raw->addRow(nullptr, title, value(category), open(category));
 	}
 	raw->addDivider();
-	raw->addHeader(u"Local Privacy"_q);
+	raw->addHeader(u"Local privacy"_q);
 	raw->addDescription(u"Stored on this computer only; does not change your phone's settings."_q);
 	raw->addToggle(&st::menuIconGhost, u"Ghost mode"_q, [] { return GhostMode(); }, [=](bool on) {
 		SetBool(u"privacy/ghost"_q, on);
@@ -81,7 +81,7 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 		SetBool(u"privacy/ghost_typing"_q, on);
 	});
 	raw->setLastEntryId(u"privacy.ghost_typing"_q);
-	raw->addDescription(u"Never appear online, even while Whatagram is open (from zapfastX). With Hide typing on, no typing or recording indicator is sent either. Read receipts follow their own settings."_q);
+	raw->addDescription(u"You never appear online, even while Whatagram is open. With Hide typing on, typing and recording indicators aren't sent either. Read receipts have their own settings."_q);
 	raw->addToggle(&st::menuIconScreenPrivacy, u"Screen privacy"_q, [] { return ScreenPrivacy(); }, [=](bool on) {
 		SetScreenPrivacy(on);
 		rebuild();
@@ -100,7 +100,7 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 			});
 		}
 	}
-	raw->addDescription(u"Chats, names, photos and messages stay covered until you point at them, for people looking over your shoulder. Ctrl+Shift+H turns it on and off."_q);
+	raw->addDescription(u"Chats, names, photos and messages stay covered until you hover over them, for people looking over your shoulder. Ctrl+Shift+H turns it on and off."_q);
 	raw->addToggle(&st::menuIconMarkRead, u"Read groups privately"_q, [] { return PrivateGroupReads(); }, [=](bool on) {
 		SetBool(u"privacy/private_group_reads"_q, on);
 		_core->setPrivateGroupReads(on);
@@ -110,7 +110,7 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 		SetBool(u"privacy/sync_group_reads_without_receipts"_q, on);
 		_core->setSyncGroupReads(on);
 	});
-	raw->addDescription(u"WhatsApp always sends read receipts in groups, even with yours off. With Read groups privately on, reading a group here tells nobody; your phone keeps it unread."_q);
+	raw->addDescription(u"WhatsApp always sends read receipts in groups, even with yours off. With Read groups privately on, reading a group here tells nobody, and your phone keeps it unread. With your read receipts off, groups you read stay unread on your phone unless Sync group reads is on, which marks them read there without telling anyone."_q);
 	raw->addToggle(&st::menuIconMarkRead, u"Send status view receipts"_q, [] { return SendStatusViewReceipts(); }, [](bool on) {
 		SetBool(u"privacy/status_view_receipts"_q, on);
 	});
@@ -135,7 +135,7 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 	for (const auto &[value, text] : {
 			std::pair{ 0, u"Remove them, as WhatsApp does"_q },
 			std::pair{ 1, u"Keep them, marked deleted"_q },
-			std::pair{ 2, u"Keep them, covered until pointed at"_q },
+			std::pair{ 2, u"Keep them, hidden until you hover"_q },
 			std::pair{ 3, u"Keep them, folded to one line"_q } }) {
 		raw->addRadio(text, [value = value] { return KeepDeleted() == value; }, [=, value = value] {
 			auto settings = Settings();
@@ -144,13 +144,13 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 			NotifySettingsChanged();
 		});
 	}
-	raw->addDescription(u"Only what others delete from now on can be kept; what you delete is always removed (from zapfastX). Photos and voice messages are kept when they downloaded before the deletion."_q);
+	raw->addDescription(u"Only what others delete from now on can be kept; what you delete is always removed. Photos and voice messages are kept if they were downloaded before the deletion."_q);
 	raw->addToggle(nullptr, u"Keep statuses deleted by their sender"_q, [] { return KeepDeletedStatuses(); }, [=](bool on) {
 		SetBool(u"privacy/keep_deleted_statuses"_q, on);
 		_core->setKeepDeletedStatus(on);
 	});
 	raw->setLastEntryId(u"privacy.keep_deleted_statuses"_q);
-	raw->addDescription(u"A status deleted after it reached this computer stays, marked Deleted, until it would have expired (from zapfast-plus)."_q);
+	raw->addDescription(u"A status deleted after it reached this computer stays, marked Deleted, until it would have expired."_q);
 }
 
 void SettingsBox::buildPrivacyChoicePage(not_null<SettingsPage*> raw) {

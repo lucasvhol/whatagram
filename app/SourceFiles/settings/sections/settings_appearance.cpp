@@ -106,7 +106,7 @@ void SettingsBox::buildAppearancePage(not_null<SettingsPage*> raw) {
 		});
 	}
 	if (_scaleGroup->current() != _scaleAtStart) {
-		raw->addButton(&st::settingsIconRestart, u"Restart Now to Apply"_q, [=] { this->restart(); });
+		raw->addButton(&st::settingsIconRestart, u"Restart now to apply"_q, [=] { this->restart(); });
 	}
 }
 

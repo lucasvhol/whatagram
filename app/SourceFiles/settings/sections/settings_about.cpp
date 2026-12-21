@@ -27,7 +27,7 @@ void SettingsBox::buildAboutPage(not_null<SettingsPage*> raw) {
 		QDesktopServices::openUrl(QUrl(u"https://github.com/lucasvhol/whatagram"_q));
 	});
 	raw->addDivider();
-	raw->addHeader(u"Acknowledgments & Licenses"_q);
+	raw->addHeader(u"Acknowledgments and licenses"_q);
 	raw->addDescription(
 		u"Whatagram is a native WhatsApp desktop client inspired by Telegram Desktop's UI primitives (GPL-3.0-or-later). "
 		"Built with Qt 6, lib_ui, and whatsapp-rust."_q);

@@ -42,7 +42,7 @@ void SettingsBox::buildSoundsPage(not_null<SettingsPage*> raw) {
 				_allSoundsExpanded = false;
 				showPage(Page::SoundChoice, true);
 			});
-			raw->addRow(nullptr, _callSoundsExpanded ? u"Hide call lifecycle sounds"_q : u"Call lifecycle sounds"_q, nullptr, [=] {
+			raw->addRow(nullptr, _callSoundsExpanded ? u"Fewer call sounds"_q : u"More call sounds"_q, nullptr, [=] {
 				_callSoundsExpanded = !_callSoundsExpanded;
 				rebuild();
 			});
@@ -175,7 +175,7 @@ void SettingsBox::buildSoundChoicePage(not_null<SettingsPage*> raw) {
 	if (custom()) {
 		raw->addRadio(SoundName(current()), custom, [=] { PlaySound(current(), true); });
 	}
-	raw->addRow(nullptr, _allSoundsExpanded ? u"Hide all sounds"_q : u"All sounds"_q, nullptr, [=] {
+	raw->addRow(nullptr, _allSoundsExpanded ? u"Show fewer sounds"_q : u"Show all sounds"_q, nullptr, [=] {
 		_allSoundsExpanded = !_allSoundsExpanded;
 		rebuild();
 	});
@@ -186,7 +186,7 @@ void SettingsBox::buildSoundChoicePage(not_null<SettingsPage*> raw) {
 			}
 		}
 	}
-	raw->addButton(&st::settingsIconChooseSound, u"Choose from File"_q, [=] {
+	raw->addButton(&st::settingsIconChooseSound, u"Choose from file"_q, [=] {
 		const auto path = QFileDialog::getOpenFileName(
 			this,
 			u"Choose a sound"_q,

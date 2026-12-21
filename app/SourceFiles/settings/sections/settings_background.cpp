@@ -97,7 +97,7 @@ void SettingsBox::buildBackgroundPage(not_null<SettingsPage*> raw) {
 		tile(Background::Mode::Plain, u"Plain"_q),
 		tile(Background::Mode::Image, Background::HasImage() ? u"Your image"_q : u"Image"_q),
 	});
-	raw->addButton(&st::menuIconPhotoAccent, u"Choose from File"_q, [=] {
+	raw->addButton(&st::menuIconPhotoAccent, u"Choose from file"_q, [=] {
 		const auto path = QFileDialog::getOpenFileName(
 			this,
 			u"Choose a background image"_q,

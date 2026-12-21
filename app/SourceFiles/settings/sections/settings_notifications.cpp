@@ -54,10 +54,10 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 			}
 		});
 		raw->setLastEntryId(u"notifications.all_accounts"_q);
-		raw->addDescription(u"Your other accounts stay connected, so their new messages notify you and show in the main menu. Turned off, from the next start they connect only when you switch to them."_q);
+		raw->addDescription(u"Your other accounts stay connected, so their new messages notify you and show in the main menu. When off, other accounts connect only when you switch to them (from the next launch)."_q);
 	}
 	raw->addDivider();
-	raw->addHeader(u"Notifications & Sounds"_q);
+	raw->addHeader(u"Notifications and sounds"_q);
 	raw->addToggle(&st::menuIconNotifications, u"Desktop notifications"_q, [] { return DesktopNotifications(); }, [](bool on) {
 		SetBool(u"notifications/desktop"_q, on);
 	});
@@ -107,7 +107,7 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 	});
 	raw->addDivider();
 	const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();
-	raw->addHeader(u"Display"_q);
+	raw->addHeader(u"Notification style"_q);
 	raw->addToggle(nullptr, u"Use Windows notifications"_q, [=] {
 		return _callbacks.nativeNotifications();
 	}, [=](bool native) {
@@ -122,7 +122,7 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 			settings.setValue(u"notifications/corner"_q, corner);
 			NotifySettingsChanged();
 		});
-		raw->addHeader(u"Notifications count"_q);
+		raw->addHeader(u"Maximum shown at once"_q);
 		raw->addSlider({ 1, 2, 3, 4, 5 }, [] { return NotifyMaxShown(); }, [](int count) {
 			auto settings = Settings();
 			settings.setValue(u"notifications/count"_q, count);

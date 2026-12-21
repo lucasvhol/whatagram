@@ -45,7 +45,7 @@ void SettingsBox::buildPerformancePage(not_null<SettingsPage*> raw) {
 	};
 	raw->addRadio(u"Whatagram"_q, [] { return !TelegramAnimationStyle(); }, [=] { chooseStyle(false); });
 	raw->addRadio(u"Telegram"_q, [] { return TelegramAnimationStyle(); }, [=] { chooseStyle(true); });
-	raw->addDescription(u"Telegram: windows and boxes fade like in Telegram Desktop (a cached image, never the live window), and what Telegram does at once happens at once here. Applies after a restart."_q);
+	raw->addDescription(u"Telegram matches Telegram Desktop: windows fade in and out, and most changes happen instantly. Takes effect after a restart."_q);
 	raw->addDivider();
 	raw->addHeader(u"Animations"_q);
 	raw->addToggle(&st::menuIconPowerUsage, u"Interface animations"_q, [] { return AnimationsEnabled(); }, [](bool on) {
@@ -58,7 +58,7 @@ void SettingsBox::buildPerformancePage(not_null<SettingsPage*> raw) {
 	raw->addToggle(nullptr, u"Autoplay GIFs"_q, [] { return GifAnimationsEnabled(); }, [](bool on) {
 		SetBool(u"animations/gifs"_q, on);
 	});
-	raw->addToggle(nullptr, u"Chat effects & transitions"_q, [] { return ChatEffectsAnimationsEnabled(); }, [](bool on) {
+	raw->addToggle(nullptr, u"Chat effects and transitions"_q, [] { return ChatEffectsAnimationsEnabled(); }, [](bool on) {
 		SetBool(u"animations/chat_effects"_q, on);
 	});
 }

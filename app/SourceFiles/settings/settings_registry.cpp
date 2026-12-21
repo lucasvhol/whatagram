@@ -77,7 +77,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		},
 		{
 			.id = u"appearance.scale"_q,
-			.title = u"Interface Scale"_q,
+			.title = u"Interface scale"_q,
 			.section = u"Appearance"_q,
 			.keywords = u"scale dpi zoom 100% 125% 150% 175% 200%"_q,
 			.page = P::Appearance,
@@ -159,7 +159,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.id = u"chats.reply_own_name"_q,
 			.title = u"Your name in replies"_q,
 			.section = u"Chat Settings"_q,
-			.keywords = u"reply quote you my name telegram"_q,
+			.keywords = u"reply quote you my name profile"_q,
 			.page = P::Chats,
 			.targetId = u"chats.reply_own_name"_q,
 			.icon = &st::menuIconChatBubble,
@@ -228,7 +228,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.id = u"chats.archive"_q,
 			.title = u"Archived chats"_q,
 			.section = u"Categories and Menu"_q,
-			.keywords = u"archive archived chats list collapsed top button main menu"_q,
+			.keywords = u"archive archived chats list collapsed compact row search button main menu"_q,
 			.page = P::ChatList,
 			.targetId = u"chats.archive"_q,
 			.icon = &st::menuIconChatBubble,
@@ -388,7 +388,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"privacy.ghost"_q,
 			.title = u"Ghost mode"_q,
-			.section = u"Privacy > Local Privacy"_q,
+			.section = u"Privacy and Security > Local privacy"_q,
 			.keywords = u"ghost mode hide online offline"_q,
 			.page = P::Privacy,
 			.targetId = u"privacy.ghost"_q,
@@ -398,7 +398,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"privacy.screen"_q,
 			.title = u"Screen privacy"_q,
-			.section = u"Privacy > Local Privacy"_q,
+			.section = u"Privacy and Security > Local privacy"_q,
 			.keywords = u"screen privacy blur hide previews messages media names avatars"_q,
 			.page = P::Privacy,
 			.targetId = u"privacy.screen"_q,
@@ -408,7 +408,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"privacy.group_reads"_q,
 			.title = u"Read groups privately"_q,
-			.section = u"Privacy > Local Privacy"_q,
+			.section = u"Privacy and Security > Local privacy"_q,
 			.keywords = u"read receipts groups privately sync"_q,
 			.page = P::Privacy,
 			.targetId = u"privacy.group_reads"_q,
@@ -418,7 +418,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"privacy.keep_deleted"_q,
 			.title = u"Messages deleted for everyone"_q,
-			.section = u"Privacy > Local Privacy"_q,
+			.section = u"Privacy and Security > Local privacy"_q,
 			.keywords = u"deleted messages revoke keep covered fold folded one line"_q,
 			.page = P::Privacy,
 			.targetId = u"privacy.keep_deleted"_q,
@@ -428,7 +428,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"privacy.keep_deleted_statuses"_q,
 			.title = u"Keep statuses deleted by their sender"_q,
-			.section = u"Privacy > Local Privacy"_q,
+			.section = u"Privacy and Security > Local privacy"_q,
 			.keywords = u"status deleted revoke keep anti delete"_q,
 			.page = P::Privacy,
 			.targetId = u"privacy.keep_deleted_statuses"_q,
@@ -438,7 +438,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"privacy.typing"_q,
 			.title = u"Show when I'm typing"_q,
-			.section = u"Privacy > Local Privacy"_q,
+			.section = u"Privacy and Security > Local privacy"_q,
 			.keywords = u"typing indicator status"_q,
 			.page = P::Privacy,
 			.targetId = u"privacy.typing"_q,
@@ -448,7 +448,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"privacy.link_previews"_q,
 			.title = u"Link previews"_q,
-			.section = u"Privacy > Local Privacy"_q,
+			.section = u"Privacy and Security > Local privacy"_q,
 			.keywords = u"link previews url ip"_q,
 			.page = P::Privacy,
 			.targetId = u"privacy.link_previews"_q,
@@ -458,7 +458,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"privacy.received_link_previews"_q,
 			.title = u"Preview links in received messages"_q,
-			.section = u"Privacy > Local Privacy"_q,
+			.section = u"Privacy and Security > Local privacy"_q,
 			.keywords = u"link previews received incoming url ip"_q,
 			.page = P::Privacy,
 			.targetId = u"privacy.received_link_previews"_q,
@@ -468,7 +468,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"privacy.ghost_typing"_q,
 			.title = u"Hide typing in ghost mode"_q,
-			.section = u"Privacy > Local Privacy"_q,
+			.section = u"Privacy and Security > Local privacy"_q,
 			.keywords = u"ghost mode typing recording indicator"_q,
 			.page = P::Privacy,
 			.targetId = u"privacy.ghost_typing"_q,

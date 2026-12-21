@@ -137,6 +137,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	raw->addDivider();
 	raw->addHeader(u"Group sender names"_q);
 	raw->setLastEntryId(u"chats.group_sender_display"_q);
+	raw->addDescription(u"How senders are labeled in group chats. Contacts show their saved name, except with Number only."_q);
 	raw->addWidgets({
 		new Ui::Whatagram::GroupSenderPreview(
 			raw,
@@ -153,33 +154,33 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 			SettingsChanges()),
 	}, 396, 0);
 	for (const auto &[mode, text] : {
-			std::pair{ GroupSenderDisplay::Both, u"Show name & number for non-contacts"_q },
-			std::pair{ GroupSenderDisplay::NameOnly, u"Show name only"_q },
-			std::pair{ GroupSenderDisplay::NumberOnly, u"Show phone number only"_q } }) {
+			std::pair{ GroupSenderDisplay::Both, u"Name and number"_q },
+			std::pair{ GroupSenderDisplay::NameOnly, u"Name only"_q },
+			std::pair{ GroupSenderDisplay::NumberOnly, u"Number only"_q } }) {
 		raw->addRadio(text, [mode = mode] { return GroupSenderNameMode() == mode; }, [=] {
 			SetGroupSenderNameMode(mode);
 			rebuild();
 		});
 	}
 	if (GroupSenderNameMode() == GroupSenderDisplay::Both) {
-		raw->addToggle(nullptr, u"Align phone number to the right"_q, [] {
+		raw->addToggle(nullptr, u"Number on the right side"_q, [] {
 			return GroupSenderNumberLayout() == GroupSenderLayout::Split;
 		}, [](bool split) {
 			SetGroupSenderNumberLayout(split ? GroupSenderLayout::Split : GroupSenderLayout::Inline);
 		});
-		raw->addToggle(nullptr, u"Show \"Unknown\" on left when name is missing"_q, [] {
+		raw->addToggle(nullptr, u"Show \"Unknown\" for senders without a name"_q, [] {
 			return GroupSenderUnknownRight();
 		}, [](bool on) {
 			SetGroupSenderUnknownRight(on);
 		});
 	}
-	raw->addDescription(u"Choose how non-contact senders appear in group message headers."_q);
-	raw->addHeader(u"Unsaved contact indicator"_q);
+	raw->addHeader(u"Names not in your contacts"_q);
+	raw->addDescription(u"These names come from the sender's WhatsApp profile, not your contacts. Choose how to mark them."_q);
 	for (const auto &[style, text] : {
-			std::pair{ UnsavedNameStyle::Tilde, u"Prefix with ~ (e.g. ~ Example)"_q },
-			std::pair{ UnsavedNameStyle::Italic, u"Italicize unsaved names"_q },
-			std::pair{ UnsavedNameStyle::TildeItalic, u"Both ~ prefix and italic"_q },
-			std::pair{ UnsavedNameStyle::Plain, u"Normal (no indicator)"_q } }) {
+			std::pair{ UnsavedNameStyle::Tilde, u"Tilde before the name"_q },
+			std::pair{ UnsavedNameStyle::Italic, u"Italic"_q },
+			std::pair{ UnsavedNameStyle::TildeItalic, u"Tilde and italic"_q },
+			std::pair{ UnsavedNameStyle::Plain, u"No marking"_q } }) {
 		raw->addRadio(text, [style = style] { return GroupUnsavedNameStyle() == style; }, [style = style] {
 			SetGroupUnsavedNameStyle(style);
 		});
@@ -192,7 +193,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	raw->addRadio(u"You"_q, [] { return !ReplyShowsOwnName(); }, [] {
 		SetBool(u"chats/reply_own_name"_q, false);
 	});
-	raw->addRadio(u"Your profile name, as Telegram shows it"_q, [] { return ReplyShowsOwnName(); }, [] {
+	raw->addRadio(u"Your profile name"_q, [] { return ReplyShowsOwnName(); }, [] {
 		SetBool(u"chats/reply_own_name"_q, true);
 	});
 	raw->addDivider();
@@ -304,7 +305,7 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 	using SettingsInternal::Flag;
 	using SettingsInternal::SetBool;
 
-	raw->addHeader(u"Chat list & categories"_q);
+	raw->addHeader(u"Chat list and categories"_q);
 	raw->addToggle(&st::menuIconChatBubble, u"Show category bar"_q, [] { return CategoryBarShown(); }, [=](bool on) {
 		SetBool(u"dialogs/category_bar"_q, on);
 		rebuild();
@@ -324,12 +325,13 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 	raw->addDivider();
 	raw->addHeader(u"Archived chats"_q);
 	raw->setLastEntryId(u"chats.archive"_q);
+	raw->addDescription(u"Choose where the Archived chats folder appears. The button and menu options remove it from the chat list."_q);
 	for (const auto &[place, text] : {
-			std::pair{ ArchivePlace::List, u"Show in the chat list"_q },
-			std::pair{ ArchivePlace::Collapsed, u"Collapsed in the chat list"_q },
-			std::pair{ ArchivePlace::Compact, u"Collapsed, with an icon"_q },
-			std::pair{ ArchivePlace::TopButton, u"A button next to search"_q },
-			std::pair{ ArchivePlace::MainMenu, u"Move to the main menu"_q } }) {
+			std::pair{ ArchivePlace::List, u"Full row in the chat list"_q },
+			std::pair{ ArchivePlace::Collapsed, u"Compact row in the chat list"_q },
+			std::pair{ ArchivePlace::Compact, u"Compact row with icon"_q },
+			std::pair{ ArchivePlace::TopButton, u"Button beside the search bar"_q },
+			std::pair{ ArchivePlace::MainMenu, u"Item in the main menu"_q } }) {
 		raw->addRadio(text, [place = place] { return ArchiveDisplay() == place; }, [place = place] {
 			SetArchiveDisplay(place);
 		});
