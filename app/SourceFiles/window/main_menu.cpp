@@ -118,7 +118,8 @@ QImage MainMenu::renderPanel() {
 
 void MainMenu::setupSeasonal() {
 	const auto prefs = CurrentSeasonalPrefs();
-	const auto season = ResolveSeason(prefs, QDate::currentDate());
+	// Today's, or the festive theme's when its effect follows the theme.
+	const auto season = Theme::CurrentEffectSeason();
 	// (The festive icons are static: refreshFestiveIcons, animations or not.)
 	if (season == Season::None || !prefs.animations || anim::Disabled()) {
 		return;

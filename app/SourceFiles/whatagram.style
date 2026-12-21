@@ -281,6 +281,9 @@ msgReplyBarWidth: 3px;
 msgReplyRadius: 6px;
 msgReplyNameFont: font(13px semibold);
 msgReplyTextFont: font(13px);
+msgReplyTextStyle: TextStyle(defaultTextStyle) {
+	font: msgReplyTextFont;
+}
 msgReplySkip: 5px;
 // Reaction pills: tdesktop's inline reactions (chat.style reactionInline*),
 // height = padding top + emoji + padding bottom = userpics + their padding.
@@ -980,6 +983,7 @@ settingsCoverPhoto: 100px;
 settingsRowHeight: 46px;
 settingsRowTextLeft: 38px;
 settingsRowFont: font(14px);
+settingsRowBoldFont: font(14px semibold);
 settingsBack: IconButton(defaultIconButton) {
 	width: 56px;
 	height: 56px;
@@ -1086,6 +1090,7 @@ menuIconReport: icon {{ "menu/report", menuIconFg }};
 menuIconAddAccount: icon {{ "menu/add_account", menuIconFg }};
 menuIconHide: icon {{ "menu/stealth", menuIconFg }};
 menuIconCustomize: icon {{ "menu/customize", menuIconFg }};
+menuIconChatList: icon {{ "menu/topics", menuIconFg }};
 menuIconChatBubble: icon {{ "menu/chat_bubble", menuIconFg }};
 menuIconManage: icon {{ "menu/manage", menuIconFg }};
 menuIconMore: icon {{ "profile/profile_more", menuIconFg }};

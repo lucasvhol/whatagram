@@ -3,7 +3,9 @@
 #include "ui/effects/festive_icons.h"
 
 #include "ui/effects/drifting_particles.h"
+#include "ui/effects/festive_fall.h"
 #include "ui/effects/fireworks_animation.h"
+#include "ui/effects/fireworks_bursts.h"
 #include "ui/effects/snowflakes.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
@@ -13,9 +15,8 @@
 #include <QtCore/QFile>
 #include <QtCore/QTimer>
 
-#include <QtGui/QPainterPath>
-
 #include <array>
+#include <optional>
 
 namespace Ui {
 namespace {
@@ -39,73 +40,40 @@ constexpr auto kDriftSpeed = 1.6;
 	return color;
 }
 
-[[nodiscard]] QImage Canvas(int size) {
-	const auto ratio = style::DevicePixelRatio();
-	auto result = QImage(QSize(size, size) * ratio, QImage::Format_ARGB32_Premultiplied);
-	result.setDevicePixelRatio(ratio);
-	result.fill(Qt::transparent);
-	return result;
+// The other festive themes' falls, in their theme's accent: light on a dark
+// cover (as the snow), deeper and a little faded on a light one.
+[[nodiscard]] std::optional<FestiveFall::Kind> FallKind(Window::Season season) {
+	using Window::Season;
+	switch (season) {
+	case Season::Valentine: return FestiveFall::Kind::Hearts;
+	case Season::NewYear: return FestiveFall::Kind::Fireworks;
+	case Season::Halloween: return FestiveFall::Kind::Moons;
+	case Season::Christmas:
+	case Season::Birthday:
+	case Season::None:
+		break;
+	}
+	return std::nullopt;
 }
 
-[[nodiscard]] QImage HeartSprite(int size, QColor color) {
-	auto result = Canvas(size);
-	auto p = QPainter(&result);
-	PainterHighQualityEnabler hq(p);
-	const auto s = float64(size);
-	auto path = QPainterPath();
-	path.moveTo(s * 0.5, s * 0.88);
-	path.cubicTo(s * 0.12, s * 0.62, s * 0.02, s * 0.38, s * 0.16, s * 0.2);
-	path.cubicTo(s * 0.3, s * 0.04, s * 0.48, s * 0.12, s * 0.5, s * 0.28);
-	path.cubicTo(s * 0.52, s * 0.12, s * 0.7, s * 0.04, s * 0.84, s * 0.2);
-	path.cubicTo(s * 0.98, s * 0.38, s * 0.88, s * 0.62, s * 0.5, s * 0.88);
-	p.setPen(Qt::NoPen);
-	p.setBrush(color);
-	p.drawPath(path);
-	return result;
-}
-
-[[nodiscard]] QImage PumpkinSprite(int size) {
-	auto result = Canvas(size);
-	auto p = QPainter(&result);
-	PainterHighQualityEnabler hq(p);
-	const auto s = float64(size);
-	const auto orange = QColor(0xF2, 0x8C, 0x28);
-	const auto rib = QColor(0xD9, 0x6A, 0x12);
-	p.setPen(Qt::NoPen);
-	p.setBrush(QColor(0x4C, 0x8C, 0x3A)); // stem
-	p.drawRoundedRect(QRectF(s * 0.45, s * 0.08, s * 0.12, s * 0.2), s * 0.04, s * 0.04);
-	p.setBrush(orange);
-	p.drawEllipse(QRectF(s * 0.08, s * 0.24, s * 0.5, s * 0.64));
-	p.drawEllipse(QRectF(s * 0.42, s * 0.24, s * 0.5, s * 0.64));
-	p.setBrush(rib);
-	p.drawEllipse(QRectF(s * 0.3, s * 0.22, s * 0.4, s * 0.68));
-	p.setBrush(orange);
-	p.drawEllipse(QRectF(s * 0.36, s * 0.24, s * 0.28, s * 0.64));
-	return result;
-}
-
-[[nodiscard]] QImage GhostSprite(int size, bool dark) {
-	auto result = Canvas(size);
-	auto p = QPainter(&result);
-	PainterHighQualityEnabler hq(p);
-	const auto s = float64(size);
-	auto path = QPainterPath();
-	path.moveTo(s * 0.18, s * 0.9);
-	path.lineTo(s * 0.18, s * 0.45);
-	path.arcTo(QRectF(s * 0.18, s * 0.1, s * 0.64, s * 0.7), 180., -180.);
-	path.lineTo(s * 0.82, s * 0.9);
-	path.quadTo(s * 0.72, s * 0.78, s * 0.61, s * 0.9);
-	path.quadTo(s * 0.5, s * 0.78, s * 0.39, s * 0.9);
-	path.quadTo(s * 0.28, s * 0.78, s * 0.18, s * 0.9);
-	path.closeSubpath();
-	// White on a dark cover; on a light one a pale ghost with an outline.
-	p.setBrush(dark ? QColor(0xF4, 0xF4, 0xF4) : QColor(0xFF, 0xFF, 0xFF));
-	p.setPen(dark ? QPen(Qt::NoPen) : QPen(st::windowSubTextFg->c, s * 0.05));
-	p.drawPath(path);
-	p.setPen(Qt::NoPen);
-	p.setBrush(QColor(0x33, 0x33, 0x3D));
-	p.drawEllipse(QRectF(s * 0.36, s * 0.38, s * 0.09, s * 0.12));
-	p.drawEllipse(QRectF(s * 0.55, s * 0.38, s * 0.09, s * 0.12));
+[[nodiscard]] QColor FallColor(Window::Season season) {
+	using Window::Season;
+	const auto dark = DarkBackground();
+	auto result = [&] {
+		switch (season) {
+		case Season::Valentine: // rose
+			return dark ? QColor(0xFF, 0xA8, 0xC0) : QColor(0xE0, 0x24, 0x5E);
+		case Season::NewYear: // champagne gold
+			return dark ? QColor(0xF6, 0xD4, 0x7A) : QColor(0xB8, 0x8A, 0x06);
+		case Season::Halloween: // moonlight
+			return dark ? QColor(0xFF, 0xDE, 0xA0) : QColor(0xC8, 0x64, 0x0C);
+		default:
+			return SnowColor();
+		}
+	}();
+	if (!dark) {
+		result.setAlpha(190);
+	}
 	return result;
 }
 
@@ -113,45 +81,62 @@ constexpr auto kDriftSpeed = 1.6;
 	return FourPointStarImage({ .size = size, .color = color });
 }
 
+// The birthday's colors: tdesktop's confetti.
+constexpr auto kConfetti = std::array{ 0xE8BC2C, 0xD0049E, 0x02CBFE, 0xFE8C27, 0x6CB859 };
+
+// The Drift style's sprites: Birthday's confetti stars (its default),
+// Christmas's stars in the snow's color, Halloween's moons and stars.
 [[nodiscard]] std::vector<DriftingSprite> Sprites(Window::Season season) {
 	using Window::Season;
-	const auto dark = DarkBackground();
 	const auto px = [](int size) { return style::ConvertScale(size); };
+	auto result = std::vector<DriftingSprite>();
 	switch (season) {
-	case Season::Valentine: {
-		const auto heart = dark ? QColor(0xFF, 0x6F, 0x91) : QColor(0xE0, 0x24, 0x5E);
-		const auto soft = dark ? QColor(0xFF, 0xA8, 0xBC) : QColor(0xF0, 0x6E, 0x92);
-		return {
-			{ .image = HeartSprite(px(12), heart), .maxAlpha = 220, .randomRotate = true },
-			{ .image = HeartSprite(px(9), soft), .maxAlpha = 200, .randomRotate = true },
-		};
-	}
-	case Season::Halloween:
-		return {
-			{ .image = PumpkinSprite(px(14)), .maxAlpha = 230, .randomRotate = true },
-			{ .image = GhostSprite(px(14), dark), .maxAlpha = 210 },
-		};
-	case Season::NewYear: {
-		// Golden accents around the fireworks.
-		const auto gold = dark ? QColor(0xF2, 0xC9, 0x4C) : QColor(0xC9, 0x9A, 0x06);
-		return {
-			{ .image = StarSprite(px(10), gold), .maxAlpha = 230, .randomRotate = true },
-			{ .image = StarSprite(px(7), gold), .maxAlpha = 190, .randomRotate = true },
-		};
-	}
-	case Season::Birthday: {
-		// The fireworks' own colors, as small confetti stars.
-		auto result = std::vector<DriftingSprite>();
-		for (const auto rgb : { 0xE8BC2C, 0xD0049E, 0x02CBFE, 0xFE8C27, 0x6CB859 }) {
+	case Season::Birthday:
+		for (const auto rgb : kConfetti) {
 			result.push_back({ .image = StarSprite(px(8), QColor::fromRgb(rgb)), .maxAlpha = 220, .randomRotate = true });
 		}
-		return result;
-	}
-	case Season::Christmas:
-	case Season::None:
+		break;
+	case Season::Christmas: {
+		const auto color = SnowColor();
+		for (const auto size : { 6, 8, 11 }) {
+			result.push_back({ .image = StarSprite(px(size), color), .maxAlpha = 230, .randomRotate = true });
+		}
+	} break;
+	case Season::Halloween: {
+		using Kind = FestiveFall::Kind;
+		const auto color = FallColor(season);
+		result.push_back({ .image = FestiveFall::Sprite(Kind::Moons, true, 12., color), .maxAlpha = 230 });
+		result.push_back({ .image = FestiveFall::Sprite(Kind::Moons, true, 9., color), .maxAlpha = 230 });
+		result.push_back({ .image = FestiveFall::Sprite(Kind::Moons, false, 6., color), .maxAlpha = 230, .randomRotate = true });
+	} break;
+	default:
 		break;
 	}
-	return {};
+	return result;
+}
+
+// The fireworks' colors: the season's accent and its neighbors, deeper on
+// a light cover; the birthday's are its confetti.
+[[nodiscard]] std::vector<QColor> BurstColors(Window::Season season) {
+	using Window::Season;
+	const auto dark = DarkBackground();
+	const auto list = [](std::initializer_list<int> rgbs) {
+		auto result = std::vector<QColor>();
+		for (const auto rgb : rgbs) {
+			result.push_back(QColor::fromRgb(rgb));
+		}
+		return result;
+	};
+	switch (season) {
+	case Season::Birthday:
+		return list({ kConfetti[0], kConfetti[1], kConfetti[2], kConfetti[3], kConfetti[4] });
+	case Season::NewYear:
+	default:
+		// Champagne gold, pale gold, amber, rose gold, silver.
+		return dark
+			? list({ 0xF6D47A, 0xFFF1C9, 0xF2A93B, 0xF5B7A0, 0xDCE6F2 })
+			: list({ 0xB88A06, 0xC9A227, 0xD9822B, 0xC4685A, 0x6F829C });
+	}
 }
 
 } // namespace
@@ -159,6 +144,8 @@ constexpr auto kDriftSpeed = 1.6;
 SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 : RpWidget(parent)
 , _season(args.season)
+, _chosenStyle(args.style)
+, _style(args.style.value_or(Window::StyleFor(Window::CurrentSeasonalPrefs(), args.season)))
 , _background(std::move(args.background))
 , _snowLayers(std::clamp(args.snowLayers, 1, 4))
 , _frameInterval(args.frameInterval)
@@ -174,6 +161,20 @@ SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 	style::PaletteChanged() | rpl::on_next([=] {
 		applyPalette();
 	}, lifetime());
+	// Another style chosen for this season: play that one from now on.
+	if (!_chosenStyle) {
+		Window::SeasonalChanges() | rpl::on_next([=] {
+			const auto style = Window::StyleFor(Window::CurrentSeasonalPrefs(), _season);
+			if (_style != style) {
+				_style = style;
+				destroyAmbient();
+				if (isVisible()) {
+					create();
+				}
+				update();
+			}
+		}, lifetime());
+	}
 }
 
 SeasonalEffect::~SeasonalEffect() = default;
@@ -217,12 +218,20 @@ bool SeasonalEffect::hasSnow() const {
 	return !_snow.empty();
 }
 
+bool SeasonalEffect::hasFall() const {
+	return !_fall.empty();
+}
+
 bool SeasonalEffect::hasDrift() const {
 	return _drift != nullptr;
 }
 
+bool SeasonalEffect::hasBursts() const {
+	return _bursts != nullptr;
+}
+
 bool SeasonalEffect::celebrating() const {
-	return _fireworks != nullptr;
+	return _fireworks || _salvo;
 }
 
 bool SeasonalEffect::driftAnimating() const {
@@ -235,21 +244,47 @@ void SeasonalEffect::create() {
 	if (_season == Season::None || anim::Disabled()) {
 		return;
 	}
-	if (_season == Season::Christmas && _snow.empty()) {
+	const auto repaint = [=](const QRect &r) {
+		if (_frameInterval > 0 || _pauseWhenInactive) {
+			requestFrame();
+		} else {
+			update(r);
+		}
+	};
+	using Style = Window::EffectStyle;
+	const auto falls = (_style == Style::Fall) || (_style == Style::Rise);
+	if (_season == Season::Christmas && falls && _snow.empty()) {
 		for (auto i = 0; i != _snowLayers; ++i) {
-			auto snow = std::make_unique<Snowflakes>([=](const QRect &r) {
-				if (_frameInterval > 0 || _pauseWhenInactive) {
-					requestFrame();
-				} else {
-					update(r);
-				}
-			});
+			auto snow = std::make_unique<Snowflakes>(repaint);
 			snow->setBrush(SnowColor());
 			snow->setPaused(_paused);
 			_snow.push_back(std::move(snow));
 		}
 	}
-	if (!_drift) {
+	// The other festive themes fall exactly as the snow: as many layers,
+	// the same updates.
+	if (const auto kind = FallKind(_season); kind && falls && _fall.empty()) {
+		for (auto i = 0; i != _snowLayers; ++i) {
+			auto fall = std::make_unique<FestiveFall>(*kind, repaint, _style == Style::Rise);
+			fall->setColor(FallColor(_season));
+			fall->setPaused(_paused);
+			_fall.push_back(std::move(fall));
+		}
+	}
+	if (_style == Style::Fireworks && !_bursts) {
+		_bursts = std::make_unique<FireworksBursts>(FireworksBursts::Args{
+			.colors = BurstColors(_season),
+			.density = float64(_snowLayers), // as many on a taller area
+		}, [=](const QRect &r) {
+			if (r.isEmpty()) {
+				update();
+			} else {
+				repaint(r);
+			}
+		});
+		_bursts->setPaused(_paused);
+	}
+	if (_style == Style::Drift && !_drift) {
 		auto sprites = Sprites(_season);
 		if (!sprites.empty()) {
 			_drift = std::make_unique<DriftingParticles>(DriftingParticles::Config{
@@ -272,10 +307,17 @@ void SeasonalEffect::create() {
 
 void SeasonalEffect::destroy() {
 	// Hidden: nothing keeps scheduling frames.
+	destroyAmbient();
+	_fireworks = nullptr;
+	_salvo = nullptr;
+}
+
+void SeasonalEffect::destroyAmbient() {
 	_driftAnimation.stop();
 	_snow.clear();
+	_fall.clear();
 	_drift = nullptr;
-	_fireworks = nullptr;
+	_bursts = nullptr;
 }
 
 void SeasonalEffect::startFireworks() {
@@ -283,6 +325,20 @@ void SeasonalEffect::startFireworks() {
 		return;
 	}
 	_celebratePending = false;
+	if (_season == Window::Season::NewYear) {
+		// New Year's own fireworks, in its gold, rather than confetti.
+		_salvo = std::make_unique<FireworksBursts>(FireworksBursts::Args{
+			.colors = BurstColors(_season),
+			.salvo = 5,
+		}, [=](const QRect &r) {
+			if (r.isEmpty()) {
+				update();
+			} else {
+				update(r);
+			}
+		});
+		return;
+	}
 	_fireworks = std::make_unique<FireworksAnimation>([=] { update(); });
 }
 
@@ -303,8 +359,17 @@ void SeasonalEffect::setPaused(bool paused) {
 	for (const auto &snow : _snow) {
 		snow->setPaused(paused);
 	}
+	for (const auto &fall : _fall) {
+		fall->setPaused(paused);
+	}
 	if (_drift) {
 		_drift->setPaused(paused);
+	}
+	if (_bursts) {
+		_bursts->setPaused(paused);
+	}
+	if (_salvo) {
+		_salvo->setPaused(paused);
 	}
 	if (!paused) {
 		startFireworks();
@@ -324,6 +389,7 @@ void SeasonalEffect::replay() {
 		return;
 	}
 	_fireworks = nullptr;
+	_salvo = nullptr;
 	_celebratePending = true;
 	if (!_paused) {
 		startFireworks();
@@ -334,6 +400,15 @@ void SeasonalEffect::replay() {
 void SeasonalEffect::applyPalette() {
 	for (const auto &snow : _snow) {
 		snow->setBrush(SnowColor());
+	}
+	for (const auto &fall : _fall) {
+		fall->setColor(FallColor(_season));
+	}
+	if (_bursts) {
+		_bursts->setColors(BurstColors(_season));
+	}
+	if (_salvo) {
+		_salvo->setColors(BurstColors(_season));
 	}
 	if (_drift) {
 		// The sprites carry their colors: make them again for this palette.
@@ -379,19 +454,27 @@ void SeasonalEffect::paintEvent(QPaintEvent *e) {
 		_background(p, clip);
 	}
 	p.setOpacity(_opacity);
-	if (!_snow.empty()) {
-		// Each layer covers its own band, so density matches the cover's.
-		const auto count = int(_snow.size());
-		const auto band = height() / float64(count);
+	// Each layer covers its own band, so density matches the cover's.
+	const auto paintBands = [&](const auto &layers) {
+		const auto count = int(layers.size());
+		const auto band = height() / float64(std::max(count, 1));
 		for (auto i = 0; i != count; ++i) {
-			_snow[i]->paint(p, QRectF(0., band * i, width(), band));
+			layers[i]->paint(p, QRectF(0., band * i, width(), band));
 		}
-	}
+	};
+	paintBands(_snow);
+	paintBands(_fall);
 	if (_drift) {
 		_drift->paint(p);
 	}
+	if (_bursts) {
+		_bursts->paint(p, QRectF(rect()));
+	}
 	if (_fireworks && !_fireworks->paint(p, rect())) {
 		_fireworks = nullptr; // finite: done, freed
+	}
+	if (_salvo && !_salvo->paint(p, QRectF(rect()))) {
+		_salvo = nullptr; // finite: done, freed
 	}
 }
 

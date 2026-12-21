@@ -37,6 +37,8 @@ struct SettingsCallbacks {
 	std::function<void(bool)> setNativeNotifications;
 	std::function<bool()> hasTray;
 	std::function<void()> badgeChanged;
+	// The tray's unread count and whether it is all in muted chats.
+	std::function<std::pair<int, bool>()> trayUnread;
 	std::function<void(bool on)> allAccountsChanged;
 	std::function<void()> showBlocked;
 	std::function<void()> showPrivacy;
@@ -85,9 +87,9 @@ public:
 	void debugPage(int page);
 	// Screenshots: open a registry entry's page and highlight it, as search does.
 	void debugEntry(Page page, const QString &targetId);
-	// Settings > Categories and Menu > Main menu.
+	// Settings > Chat List and Menu > Main menu.
 	void openMainMenuSettings();
-	// Settings > Categories and Menu > Chat categories.
+	// Settings > Chat List and Menu > Chat categories.
 	void openCategorySettings();
 	// Screenshots: a real click at this height of the page.
 	void debugClick(int y);

@@ -5,10 +5,13 @@
 // renders as toasts). tdesktop: platform/win/tray_win + notifications.
 #pragma once
 
+#include "settings/settings_preferences.h"
+
 #include <QtCore/QObject>
 #include <QtGui/QIcon>
 #include <QtGui/QImage>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 
@@ -27,6 +30,8 @@ void RefreshAppIconSource();
 // tdesktop: the unread count over the window's taskbar button (Windows'
 // overlay icon); 0 removes it.
 void SetTaskbarBadge(QWidget *window, int count, bool muted = false);
+// That overlay, `size` pixels square (Settings previews it).
+[[nodiscard]] QImage TaskbarBadge(int count, int size, bool muted = false);
 
 // The tray's own icon: the plane alone on a transparent canvas, made for
 // tray sizes. With unread messages a dot sits apart from it in the bottom
@@ -41,6 +46,9 @@ inline constexpr auto kTrayBadgeCenter = 0.88;
 [[nodiscard]] QIcon TrayIcon(int unread = 0, bool muted = false);
 // One size of it, as the tray shows it.
 [[nodiscard]] QImage TrayIconImage(int size, int unread = 0, bool muted = false);
+// What hovering the tray icon says, in the chosen style; with nothing
+// unread, the name alone. Settings previews it with the same words.
+[[nodiscard]] QString TrayTooltipText(int unread, TrayTooltipStyle style);
 // Builds before this one let the tray's look be chosen (tray/icon_style):
 // that setting is dropped.
 void ForgetTrayIconStyle();
@@ -55,6 +63,8 @@ public:
 	[[nodiscard]] static bool Available();
 	// `muted`: everything unread is in muted chats (a gray dot).
 	void setUnread(int count, bool muted = false);
+	[[nodiscard]] int unread() const { return std::max(_unread, 0); }
+	[[nodiscard]] bool muted() const { return _muted; }
 	// `clicked` runs when the notification is clicked.
 	void notify(const QString &title, const QString &text, std::function<void()> clicked);
 	void showHint(const QString &title, const QString &text);
@@ -72,6 +82,7 @@ private:
 	std::function<void()> _clicked;
 	int _unread = -1;
 	bool _muted = false;
+	int _tooltipStyle = -1;
 };
 
 } // namespace Window

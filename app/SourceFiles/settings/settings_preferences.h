@@ -70,6 +70,14 @@ void SetOwnProfileName(const QString &name);
 [[nodiscard]] bool BadgeCountsMessages(); // else chats
 [[nodiscard]] bool TitleCounter();
 [[nodiscard]] bool TaskbarCounter();
+// The tray icon's tooltip with unread messages.
+enum class TrayTooltipStyle {
+	Unread, // "Whatagram — 18 unread"
+	Count, // "Whatagram (18)"
+	NameOnly, // "Whatagram"
+};
+[[nodiscard]] TrayTooltipStyle TrayTooltip();
+void SetTrayTooltip(TrayTooltipStyle style);
 // Advanced.
 [[nodiscard]] bool StartMinimized();
 [[nodiscard]] bool AutoCheckUpdates();

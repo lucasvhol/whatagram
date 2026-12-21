@@ -13,6 +13,7 @@
 #include <rpl/producer.h>
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -27,6 +28,15 @@ enum class Season {
 	Valentine,
 	Halloween,
 	Birthday,
+};
+
+// How a season's effect moves. Each season offers a few (EffectStyles),
+// the first its default: the effect it has always had.
+enum class EffectStyle {
+	Fall, // drifting down, as snow (Ui::Snowflakes, Ui::FestiveFall)
+	Rise, // floating up, as balloons
+	Drift, // wandering in place (Ui::DriftingParticles)
+	Fireworks, // rockets bursting into sparks (Ui::FireworksBursts)
 };
 
 enum class SeasonalMode {
@@ -46,6 +56,9 @@ struct SeasonalPrefs {
 	// The same effect over the chat list and over an open conversation.
 	bool chatListEffects = false;
 	bool chatEffects = false;
+	// When the effects play: on the holiday only (the default), or also
+	// whenever a festive theme is in use, any day. See ResolveEffectSeason.
+	bool effectsWithThemes = false;
 	// Telegram Android's festive drawer icons on the side menu's rows
 	// (static: kept with animations off). See ResolveMenuIconPack.
 	bool festiveMenuIcons = false;
@@ -53,7 +66,20 @@ struct SeasonalPrefs {
 	bool seasonalThemes = true;
 	// Month and day only (the year is ignored); invalid when not set.
 	QDate birthday;
+	// Each season's chosen effect style; a season not here (or with a
+	// style it doesn't offer) has its default. See StyleFor.
+	std::map<Season, EffectStyle> styles;
 };
+
+// The styles `season`'s effect comes in, its default first; empty for None.
+[[nodiscard]] const std::vector<EffectStyle> &EffectStyles(Season season);
+// "Falling snow", "Fireworks": the style as that season shows it.
+[[nodiscard]] QString EffectStyleName(Season season, EffectStyle style);
+[[nodiscard]] QString EffectStyleKey(EffectStyle style); // settings names
+[[nodiscard]] std::optional<EffectStyle> EffectStyleFromKey(const QString &key);
+// The style `season` plays in: the chosen one if it offers it, else its
+// default.
+[[nodiscard]] EffectStyle StyleFor(const SeasonalPrefs &prefs, Season season);
 
 // Every experience, in the order the settings list them.
 [[nodiscard]] const std::vector<Season> &AllSeasons();
@@ -74,6 +100,15 @@ struct UpcomingSeason {
 [[nodiscard]] UpcomingSeason NextAutomaticSeason(QDate date, QDate birthday);
 // The active experience for the preferences on `date`.
 [[nodiscard]] Season ResolveSeason(const SeasonalPrefs &prefs, QDate date);
+// The season whose effect plays (the side menu, the chat list, an open
+// conversation), in order: nothing when seasonal mode is Disabled; then the
+// birthday, the user's own day; then, with effectsWithThemes, the festive
+// theme in use (`themeSeason`, None for the regular themes), whatever the
+// date; then today's experience (ResolveSeason).
+[[nodiscard]] Season ResolveEffectSeason(
+	const SeasonalPrefs &prefs,
+	QDate date,
+	Season themeSeason);
 // Whether `date` is the birthday: Feb 29 birthdays fall on Feb 28 in
 // years without Feb 29.
 [[nodiscard]] bool IsBirthday(QDate birthday, QDate date);

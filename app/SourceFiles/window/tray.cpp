@@ -2,6 +2,7 @@
 #include "window/tray.h"
 
 #include "window/seasonal.h"
+#include "settings/settings_preferences.h"
 #include "core/application.h"
 
 #include <QtGui/QPainter>
@@ -141,6 +142,10 @@ void SetTaskbarBadge(QWidget *window, int count, bool muted) {
 #endif
 }
 
+QImage TaskbarBadge(int count, int size, bool muted) {
+	return TaskbarBadgeImage(count, size, muted);
+}
+
 void RefreshAppIconSource() {
 	BaseIconCache() = BaseIconState();
 }
@@ -151,6 +156,14 @@ QIcon AppIcon() {
 
 QImage TrayIconImage(int size, int unread, bool muted) {
 	return PaintTray(size, unread, muted);
+}
+
+QString TrayTooltipText(int unread, TrayTooltipStyle style) {
+	return (unread <= 0 || style == TrayTooltipStyle::NameOnly)
+		? u"Whatagram"_q
+		: (style == TrayTooltipStyle::Count)
+		? u"Whatagram (%1)"_q.arg(unread)
+		: u"Whatagram \u2014 %1 unread"_q.arg(unread);
 }
 
 QIcon TrayIcon(int unread, bool muted) {
@@ -199,15 +212,17 @@ bool Tray::Available() {
 }
 
 void Tray::setUnread(int count, bool muted) {
-	if (_unread == count && _muted == muted) {
+	const auto style = TrayTooltip();
+	if (_unread == count && _muted == muted && _tooltipStyle == int(style)) {
 		return;
+	}
+	if (_unread != count || _muted != muted) {
+		_icon->setIcon(TrayIcon(count, muted));
 	}
 	_unread = count;
 	_muted = muted;
-	_icon->setIcon(TrayIcon(count, muted));
-	_icon->setToolTip(count > 0
-		? u"Whatagram \u2014 %1 unread"_q.arg(count)
-		: u"Whatagram"_q);
+	_tooltipStyle = int(style);
+	_icon->setToolTip(TrayTooltipText(count, style));
 }
 
 void Tray::notify(const QString &title, const QString &text, std::function<void()> clicked) {

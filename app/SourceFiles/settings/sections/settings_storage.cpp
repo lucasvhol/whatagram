@@ -3,6 +3,7 @@
 
 #include "settings/settings_page.h"
 #include "settings/settings_preferences.h"
+#include "settings/widgets/settings_previews.h"
 #include "settings/widgets/storage_chart.h"
 #include "styles/palette.h"
 #include "styles/style_basic.h"
@@ -57,6 +58,7 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 	raw->addDivider();
 	raw->addHeader(u"Missing media"_q);
 	raw->setLastEntryId(u"storage.missing_media"_q);
+	raw->addWidgets({ new MissingMediaPreview(raw) }, 396, 0);
 	raw->addToggle(&st::menuIconPhoto, u"Compact missing photos"_q, [] {
 		return CompactMissingMedia();
 	}, [](bool on) {

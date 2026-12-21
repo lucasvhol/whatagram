@@ -162,6 +162,17 @@ void SettingsPage::addRow(const style::icon *icon, const QString &text, Fn<QStri
 	});
 }
 
+void SettingsPage::addFeaturedRow(Fn<void(QPainter&, QRect)> paintIcon, const QString &text, Fn<QString()> value, Fn<void()> click) {
+	_entries.push_back({
+		.type = Type::Row,
+		.text = text,
+		.paintIcon = std::move(paintIcon),
+		.bold = true,
+		.value = std::move(value),
+		.click = std::move(click),
+	});
+}
+
 void SettingsPage::addWidgets(std::vector<QWidget*> widgets, int columnWidth, int indent) {
 	auto entry = Entry{ .type = Type::Widgets, .columnWidth = columnWidth, .indent = indent };
 	for (const auto widget : widgets) {
@@ -667,8 +678,13 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 					padding.left() - 2,
 					entry.top + (entry.height - entry.icon->height()) / 2,
 					width());
+			} else if (entry.paintIcon) {
+				// The same box as the menu icons, the same left edge.
+				const auto size = st::menuIconSettings.width();
+				entry.paintIcon(p, QRect(padding.left() - 2, entry.top + (entry.height - size) / 2, size, size));
 			}
-			const auto left = padding.left() + (entry.icon ? st::settingsRowTextLeft : 0);
+			const auto hasIcon = entry.icon || entry.paintIcon;
+			const auto left = padding.left() + (hasIcon ? st::settingsRowTextLeft : 0);
 			const auto rawValue = entry.value ? entry.value() : QString();
 			const auto maxValueWidth = std::max((width() - left - padding.right()) / 2, style::ConvertScale(40));
 			const auto value = rawValue.isEmpty()
@@ -680,12 +696,13 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 			const auto baseline = entry.top + (entry.height - st::normalFont->height) / 2 + st::normalFont->ascent;
 			p.drawText(width() - padding.right() - valueWidth, baseline, value);
 			p.setPen(st::windowBoldFg);
-			p.setFont(st::settingsRowFont);
+			const auto titleFont = entry.bold ? st::settingsRowBoldFont : st::settingsRowFont;
+			p.setFont(titleFont);
 			const auto titleWidth = std::max(width() - left - padding.right() - valueWidth - (valueWidth > 0 ? 12 : 0), 0);
 			p.drawText(
 				left,
-				entry.top + (entry.height - st::settingsRowFont->height) / 2 + st::settingsRowFont->ascent,
-				st::settingsRowFont->elided(entry.text, titleWidth));
+				entry.top + (entry.height - titleFont->height) / 2 + titleFont->ascent,
+				titleFont->elided(entry.text, titleWidth));
 		} break;
 		case Type::Divider: {
 			const auto bandTop = entry.top + 6;
@@ -811,7 +828,7 @@ QString SettingsPage::tooltipAt(int index) const {
 	const auto &entry = _entries[index];
 	const auto &padding = st::settingsPadding;
 	if (entry.type == Type::Row) {
-		const auto left = padding.left() + (entry.icon ? st::settingsRowTextLeft : 0);
+		const auto left = padding.left() + ((entry.icon || entry.paintIcon) ? st::settingsRowTextLeft : 0);
 		const auto rawValue = entry.value ? entry.value() : QString();
 		const auto maxValueWidth = std::max((width() - left - padding.right()) / 2, style::ConvertScale(40));
 		const auto valueWidth = std::min(st::normalFont->width(rawValue), maxValueWidth);

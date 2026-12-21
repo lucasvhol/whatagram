@@ -7,6 +7,7 @@
 #include "window/seasonal.h"
 #include "window/theme.h"
 #include "window/tray.h"
+#include "settings/settings_preferences.h"
 #include "core/application.h"
 #include "ui/effects/seasonal_effect.h"
 #include "ui/effects/festive_icons.h"
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
@@ -34,6 +36,10 @@
 namespace Window {
 bool ModernLook() {
 	return false;
+}
+// tray.cpp's tooltip choice (settings_preferences.cpp isn't linked here).
+TrayTooltipStyle TrayTooltip() {
+	return TrayTooltipStyle::Unread;
 }
 } // namespace Window
 
@@ -95,6 +101,7 @@ private Q_SLOTS:
 	void celebrationsAreRateLimited();
 	void iconFallsBackToStandard();
 	void menuExtras();
+	void effectsFollowFestiveThemes();
 	void festiveIconPackPolicy();
 	void festiveIconPackCalendar();
 	void festiveIconPackFollowsThemeAndPrefsAtRuntime();
@@ -108,8 +115,10 @@ private Q_SLOTS:
 	// Effects.
 	void globalAnimationSwitchStopsParticles();
 	void hiddenEffectStopsScheduling();
+	void festiveFallsAsTheSnowDoes();
 	void pausedEffectHoldsStill();
 	void fireworksAreFiniteAndWaitForShow();
+	void effectStylesChangeTheEffect();
 	void destroyingWhileAnimatingIsSafe();
 	void repeatedOpenCloseKeepsOneLayer();
 	void everyThemeRenders();
@@ -207,6 +216,7 @@ void SeasonalTests::settingsPersist() {
 		.animations = false,
 		.icons = true,
 		.menuSnow = true,
+		.effectsWithThemes = true,
 		.festiveMenuIcons = true,
 		.birthday = D(2000, 2, 29),
 	};
@@ -222,6 +232,7 @@ void SeasonalTests::settingsPersist() {
 	QCOMPARE(read.animations, prefs.animations);
 	QCOMPARE(read.icons, prefs.icons);
 	QVERIFY(read.menuSnow);
+	QVERIFY(read.effectsWithThemes);
 	QVERIFY(read.festiveMenuIcons);
 	QCOMPARE(read.birthday.month(), 2);
 	QCOMPARE(read.birthday.day(), 29);
@@ -238,6 +249,7 @@ void SeasonalTests::settingsPersist() {
 	QVERIFY(defaults.icons);
 	QVERIFY(!defaults.birthday.isValid());
 	QVERIFY(!defaults.menuSnow); // opt-in extras
+	QVERIFY(!defaults.effectsWithThemes); // holidays only
 	QVERIFY(!defaults.festiveMenuIcons);
 }
 
@@ -350,6 +362,59 @@ void SeasonalTests::menuExtras() {
 
 }
 
+void SeasonalTests::effectsFollowFestiveThemes() {
+	const auto plain = D(2027, 6, 1);
+	const auto christmas = D(2026, 12, 25);
+	auto prefs = SeasonalPrefs();
+
+	// Holidays only (the default): the date decides, whatever the theme.
+	QVERIFY(!prefs.effectsWithThemes);
+	QCOMPARE(ResolveEffectSeason(prefs, plain, Season::Valentine), Season::None);
+	QCOMPARE(ResolveEffectSeason(prefs, christmas, Season::Halloween), Season::Christmas);
+	QCOMPARE(ResolveEffectSeason(prefs, christmas, Season::None), Season::Christmas);
+
+	// Holidays and festive themes: a festive theme brings its own effect on
+	// any day, and over the holiday's; a regular theme leaves the date's.
+	prefs.effectsWithThemes = true;
+	for (const auto season : { Season::Christmas, Season::NewYear, Season::Valentine, Season::Halloween }) {
+		QCOMPARE(ResolveEffectSeason(prefs, plain, season), season);
+	}
+	QCOMPARE(ResolveEffectSeason(prefs, christmas, Season::Halloween), Season::Halloween);
+	QCOMPARE(ResolveEffectSeason(prefs, christmas, Season::None), Season::Christmas);
+	QCOMPARE(ResolveEffectSeason(prefs, plain, Season::None), Season::None);
+
+	// The user's own day stays theirs.
+	prefs.birthday = D(2000, 6, 1);
+	QCOMPARE(ResolveEffectSeason(prefs, plain, Season::Halloween), Season::Birthday);
+	prefs.birthday = QDate();
+
+	// Custom: the chosen experience, unless a festive theme is in use.
+	prefs.mode = SeasonalMode::Custom;
+	prefs.custom = Season::Christmas;
+	QCOMPARE(ResolveEffectSeason(prefs, plain, Season::None), Season::Christmas);
+	QCOMPARE(ResolveEffectSeason(prefs, plain, Season::Valentine), Season::Valentine);
+	prefs.effectsWithThemes = false;
+	QCOMPARE(ResolveEffectSeason(prefs, plain, Season::Valentine), Season::Christmas);
+
+	// Disabled: nothing, with either choice.
+	prefs.mode = SeasonalMode::Disabled;
+	for (const auto with : { false, true }) {
+		prefs.effectsWithThemes = with;
+		QCOMPARE(ResolveEffectSeason(prefs, christmas, Season::Christmas), Season::None);
+		QCOMPARE(ResolveEffectSeason(prefs, plain, Season::Halloween), Season::None);
+	}
+
+	// At runtime: the theme in use and the stored choice.
+	SetSeasonalPrefs(SeasonalPrefs{ .effectsWithThemes = true });
+	Theme::SetCurrent(Theme::Kind::Valentine);
+	QCOMPARE(Theme::CurrentEffectSeason(), (AutomaticSeason(QDate::currentDate(), QDate()) == Season::Birthday)
+		? Season::Birthday
+		: Season::Valentine);
+	Theme::SetCurrent(Theme::Kind::WhatsAppDark);
+	QCOMPARE(Theme::CurrentEffectSeason(), AutomaticSeason(QDate::currentDate(), QDate()));
+	SetSeasonalPrefs(SeasonalPrefs());
+}
+
 void SeasonalTests::globalAnimationSwitchStopsParticles() {
 	auto host = QWidget();
 	host.resize(300, 160);
@@ -361,6 +426,7 @@ void SeasonalTests::globalAnimationSwitchStopsParticles() {
 		effect.show();
 		effect.setPaused(false);
 		QVERIFY(!effect.hasSnow());
+		QVERIFY(!effect.hasFall());
 		QVERIFY(!effect.hasDrift());
 		QVERIFY(!effect.celebrating());
 		QVERIFY(!effect.driftAnimating());
@@ -384,18 +450,75 @@ void SeasonalTests::hiddenEffectStopsScheduling() {
 	auto hearts = Ui::SeasonalEffect(&host, { .season = Season::Valentine });
 	hearts.setGeometry(host.rect());
 	hearts.show();
-	QVERIFY(hearts.hasDrift());
-	QVERIFY(hearts.driftAnimating());
+	QVERIFY(hearts.hasFall());
 	hearts.hide();
-	QVERIFY(!hearts.hasDrift());
-	QVERIFY(!hearts.driftAnimating());
+	QVERIFY(!hearts.hasFall()); // nothing left to tick
+
+	auto confetti = Ui::SeasonalEffect(&host, { .season = Season::Birthday });
+	confetti.setGeometry(host.rect());
+	confetti.show();
+	QVERIFY(confetti.hasDrift());
+	QVERIFY(confetti.driftAnimating());
+	confetti.hide();
+	QVERIFY(!confetti.hasDrift());
+	QVERIFY(!confetti.driftAnimating());
+}
+
+void SeasonalTests::festiveFallsAsTheSnowDoes() {
+	// Valentine's hearts, New Year's bursts and Halloween's moons: the
+	// snow's layer, not drifting sprites; as many layers as the snow on a
+	// taller area, reaching its lower bands too.
+	auto host = QWidget();
+	host.resize(300, 720);
+	host.show();
+	for (const auto season : { Season::Valentine, Season::NewYear, Season::Halloween }) {
+		const auto tag = SeasonName(season);
+		auto effect = Ui::SeasonalEffect(&host, {
+			.season = season,
+			.background = [](QPainter &p, QRect clip) { p.fillRect(clip, st::windowBg); },
+			.snowLayers = 3,
+		});
+		effect.setGeometry(host.rect());
+		effect.show();
+		effect.setPaused(false);
+		Spin(150);
+		QVERIFY2(effect.hasFall(), qPrintable(tag));
+		QVERIFY2(!effect.hasSnow(), qPrintable(tag));
+		QVERIFY2(!effect.hasDrift(), qPrintable(tag));
+		QVERIFY2(!effect.driftAnimating(), qPrintable(tag));
+		auto image = QImage(effect.size(), QImage::Format_ARGB32_Premultiplied);
+		effect.render(&image);
+		auto lower = 0;
+		for (auto y = 300; y != image.height(); ++y) {
+			for (auto x = 0; x != image.width(); ++x) {
+				lower += (image.pixel(x, y) != st::windowBg->c.rgb()) ? 1 : 0;
+			}
+		}
+		QVERIFY2(lower > 0, qPrintable(tag));
+		// Paused, it holds still: two frames apart paint the same.
+		effect.setPaused(true);
+		auto first = QImage(effect.size(), QImage::Format_ARGB32_Premultiplied);
+		effect.render(&first);
+		Spin(120);
+		auto second = QImage(effect.size(), QImage::Format_ARGB32_Premultiplied);
+		effect.render(&second);
+		QVERIFY2(first == second, qPrintable(tag));
+		effect.hide();
+		QVERIFY2(!effect.hasFall(), qPrintable(tag));
+	}
+	// Christmas keeps tdesktop's own snow.
+	auto snow = Ui::SeasonalEffect(&host, { .season = Season::Christmas });
+	snow.setGeometry(host.rect());
+	snow.show();
+	QVERIFY(snow.hasSnow());
+	QVERIFY(!snow.hasFall());
 }
 
 void SeasonalTests::pausedEffectHoldsStill() {
 	auto host = QWidget();
 	host.resize(300, 160);
 	host.show();
-	auto effect = Ui::SeasonalEffect(&host, { .season = Season::Halloween });
+	auto effect = Ui::SeasonalEffect(&host, { .season = Season::Birthday });
 	effect.setGeometry(host.rect());
 	effect.setPaused(true); // like the menu while it slides in
 	effect.show();
@@ -427,8 +550,8 @@ void SeasonalTests::fireworksAreFiniteAndWaitForShow() {
 	}
 	QVERIFY(!effect.celebrating());
 	QVERIFY(timer.elapsed() < 15000);
-	// The golden accents keep drifting; no new fireworks on their own.
-	QVERIFY(effect.hasDrift());
+	// The fireworks' bursts keep falling; no new celebration on its own.
+	QVERIFY(effect.hasFall());
 	Spin(300);
 	QVERIFY(!effect.celebrating());
 	// The preview's replay plays it again.
@@ -440,6 +563,122 @@ void SeasonalTests::fireworksAreFiniteAndWaitForShow() {
 	quiet.show();
 	quiet.setPaused(false);
 	QVERIFY(!quiet.celebrating());
+}
+
+void SeasonalTests::effectStylesChangeTheEffect() {
+	using Style = EffectStyle;
+	// Every season's default is the effect it always had.
+	const auto none = SeasonalPrefs();
+	QCOMPARE(StyleFor(none, Season::Christmas), Style::Fall);
+	QCOMPARE(StyleFor(none, Season::NewYear), Style::Fall);
+	QCOMPARE(StyleFor(none, Season::Valentine), Style::Fall);
+	QCOMPARE(StyleFor(none, Season::Halloween), Style::Fall);
+	QCOMPARE(StyleFor(none, Season::Birthday), Style::Drift);
+	for (const auto season : AllSeasons()) {
+		QVERIFY(EffectStyles(season).size() >= 2);
+		for (const auto style : EffectStyles(season)) {
+			QVERIFY(!EffectStyleName(season, style).isEmpty());
+			QCOMPARE(EffectStyleFromKey(EffectStyleKey(style)), std::optional(style));
+		}
+	}
+	// A style the season doesn't offer falls back to its default.
+	auto odd = SeasonalPrefs();
+	odd.styles[Season::Valentine] = Style::Fireworks;
+	QCOMPARE(StyleFor(odd, Season::Valentine), Style::Fall);
+
+	// They persist, and an unset one stays unset.
+	const auto path = _data.filePath(u"styles.ini"_q);
+	auto chosen = SeasonalPrefs();
+	chosen.styles[Season::NewYear] = Style::Fireworks;
+	chosen.styles[Season::Valentine] = Style::Rise;
+	{
+		auto settings = QSettings(path, QSettings::IniFormat);
+		WriteSeasonalPrefs(settings, chosen);
+	}
+	{
+		auto settings = QSettings(path, QSettings::IniFormat);
+		const auto read = ReadSeasonalPrefs(settings);
+		QCOMPARE(StyleFor(read, Season::NewYear), Style::Fireworks);
+		QCOMPARE(StyleFor(read, Season::Valentine), Style::Rise);
+		QCOMPARE(read.styles.count(Season::Christmas), size_t(0));
+		// Back to the default: the key goes.
+		WriteSeasonalPrefs(settings, SeasonalPrefs());
+		QVERIFY(ReadSeasonalPrefs(settings).styles.empty());
+	}
+
+	// Each style plays its own particles.
+	auto host = QWidget();
+	host.resize(300, 320);
+	host.show();
+	struct Case {
+		Season season;
+		Style style;
+		bool snow, fall, drift, bursts;
+	};
+	for (const auto &c : {
+		Case{ Season::Christmas, Style::Drift, false, false, true, false },
+		Case{ Season::NewYear, Style::Fireworks, false, false, false, true },
+		Case{ Season::Valentine, Style::Rise, false, true, false, false },
+		Case{ Season::Halloween, Style::Drift, false, false, true, false },
+		Case{ Season::Birthday, Style::Fireworks, false, false, false, true },
+	}) {
+		const auto tag = SeasonName(c.season) + u" / "_q + EffectStyleName(c.season, c.style);
+		auto effect = Ui::SeasonalEffect(&host, {
+			.season = c.season,
+			.style = c.style,
+			.background = [](QPainter &p, QRect clip) { p.fillRect(clip, st::windowBg); },
+		});
+		effect.setGeometry(host.rect());
+		effect.show();
+		effect.setPaused(false);
+		QCOMPARE(effect.style(), c.style);
+		QVERIFY2(effect.hasSnow() == c.snow, qPrintable(tag));
+		QVERIFY2(effect.hasFall() == c.fall, qPrintable(tag));
+		QVERIFY2(effect.hasDrift() == c.drift, qPrintable(tag));
+		QVERIFY2(effect.hasBursts() == c.bursts, qPrintable(tag));
+		// Something shows within a burst's climb and blast.
+		auto drawn = false;
+		QElapsedTimer timer;
+		timer.start();
+		while (!drawn && timer.elapsed() < 3000) {
+			Spin(50);
+			auto image = QImage(effect.size(), QImage::Format_ARGB32_Premultiplied);
+			effect.render(&image);
+			for (auto y = 0; !drawn && y != image.height(); ++y) {
+				for (auto x = 0; x != image.width(); ++x) {
+					if (image.pixel(x, y) != st::windowBg->c.rgb()) {
+						drawn = true;
+						break;
+					}
+				}
+			}
+		}
+		QVERIFY2(drawn, qPrintable(tag));
+		effect.hide();
+		QVERIFY2(!effect.hasBursts() && !effect.hasDrift() && !effect.hasFall(), qPrintable(tag));
+	}
+
+	// Chosen in the settings, an effect already playing switches to it.
+	auto live = Ui::SeasonalEffect(&host, { .season = Season::NewYear });
+	live.setGeometry(host.rect());
+	live.show();
+	QVERIFY(live.hasFall());
+	auto prefs = SeasonalPrefs();
+	prefs.styles[Season::NewYear] = Style::Fireworks;
+	SetSeasonalPrefs(prefs);
+	QVERIFY(live.hasBursts());
+	QVERIFY(!live.hasFall());
+	SetSeasonalPrefs(SeasonalPrefs());
+	QVERIFY(live.hasFall());
+	QVERIFY(!live.hasBursts());
+
+	// New Year's celebration is its own gold fireworks, finite.
+	auto salvo = Ui::SeasonalEffect(&host, { .season = Season::NewYear, .celebrate = true });
+	salvo.setGeometry(host.rect());
+	salvo.show();
+	salvo.setPaused(false);
+	QVERIFY(salvo.celebrating());
+	QVERIFY(!salvo.hasBursts()); // the ambient style is still the fall
 }
 
 void SeasonalTests::destroyingWhileAnimatingIsSafe() {

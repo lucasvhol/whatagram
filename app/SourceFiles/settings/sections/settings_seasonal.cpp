@@ -14,6 +14,7 @@
 #include "window/feedback.h"
 #include "window/group_boxes.h"
 #include "window/seasonal.h"
+#include "window/theme.h"
 
 #include <QtCore/QDate>
 #include <QtCore/QLocale>
@@ -92,6 +93,21 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 			change([=](SeasonalPrefs &p) { p.chatEffects = on; }, false);
 		}, globallyAnimated);
 
+		// Snow, hearts, fireworks or moons: by the date, or also by the
+		// festive theme in use (ResolveEffectSeason).
+		raw->addDivider();
+		raw->addHeader(u"When effects play"_q);
+		raw->addDescription(
+			u"Choose whether effects play only on holidays, or also whenever you use a festive theme."_q);
+		const auto withThemes = [] { return CurrentSeasonalPrefs().effectsWithThemes; };
+		raw->addRadio(u"Holidays only"_q, [=] { return !withThemes(); }, [=] {
+			change([](SeasonalPrefs &p) { p.effectsWithThemes = false; }, false);
+		});
+		raw->addRadio(u"Holidays and festive themes"_q, withThemes, [=] {
+			change([](SeasonalPrefs &p) { p.effectsWithThemes = true; }, false);
+		});
+		raw->setLastEntryId(u"seasonal.effects"_q);
+
 		raw->addDivider();
 		raw->addHeader(u"Icons and decorations"_q);
 		raw->addToggle(&st::menuIconPalette, u"Seasonal themes"_q, [] {
@@ -144,18 +160,55 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 	});
 	raw->setLastEntryId(u"seasonal.birthday"_q);
 
+	const auto preview = Ui::CreateChild<Ui::SeasonalPreview>(raw.get());
+
+	// How each celebration's effect moves; a pick plays in the preview.
+	if (mode() != SeasonalMode::Disabled) {
+		raw->addDivider();
+		raw->addHeader(u"Effect styles"_q);
+		raw->setLastEntryId(u"seasonal.styles"_q); // a search lands on the header
+		raw->addDescription(
+			u"Choose how each celebration's effect moves. Picking a style plays it in the preview below."_q);
+		for (const auto season : AllSeasons()) {
+			if (EffectStyles(season).size() < 2) {
+				continue;
+			}
+			raw->addRow(nullptr, SeasonName(season), [=] {
+				return EffectStyleName(season, StyleFor(CurrentSeasonalPrefs(), season));
+			}, [=] {
+				_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+				const auto current = StyleFor(CurrentSeasonalPrefs(), season);
+				for (const auto style : EffectStyles(season)) {
+					_menu->addAction(EffectStyleName(season, style), [=] {
+						change([=](SeasonalPrefs &p) { p.styles[season] = style; }, false);
+						if (EffectiveAnimationsEnabled()) {
+							preview->play(season);
+						}
+					}, (style == current) ? &st::menuIconChecked : nullptr);
+				}
+				_menu->popup(QCursor::pos());
+			});
+		}
+	}
+
 	raw->addDivider();
 	raw->addHeader(u"Preview"_q);
-	const auto preview = Ui::CreateChild<Ui::SeasonalPreview>(raw.get());
 	raw->addWidgets({ preview });
 	raw->addButton(&st::menuIconGift, u"Preview"_q, [=] {
 		if (!EffectiveAnimationsEnabled()) {
 			ShowFeedbackToast(this, u"Animations are off (Battery and Animations), so seasonal effects don't play."_q);
 			return;
 		}
+		// What plays now; else the festive theme in use, so its effect
+		// can be seen before choosing it; else the chosen experience.
 		const auto prefs = CurrentSeasonalPrefs();
-		const auto today = ResolveSeason(prefs, QDate::currentDate());
-		preview->play((today != Season::None) ? today : prefs.custom);
+		const auto now = Theme::CurrentEffectSeason();
+		const auto theme = Theme::FestiveSeason(Theme::Current());
+		preview->play((now != Season::None)
+			? now
+			: (theme != Season::None)
+			? theme
+			: prefs.custom);
 	});
 }
 

@@ -124,7 +124,8 @@ void ThemePreviewWidget::invalidateCache() {
 ThemePreviewWidget::Layout ThemePreviewWidget::computeLayout(int width) const {
 	const auto &padding = st::settingsPadding;
 	const auto avail = std::max(width - padding.left() - padding.right(), 1);
-	const auto cols = (_kinds.size() == 2) ? 2 : 3;
+	// Four (the festive themes) as two by two: no row with one alone.
+	const auto cols = (_kinds.size() == 2 || _kinds.size() == 4) ? 2 : 3;
 	const auto gap = style::ConvertScale(10);
 	const auto cardW = std::max((avail - (cols - 1) * gap) / cols, 40);
 	const auto cardH = style::ConvertScale(66);

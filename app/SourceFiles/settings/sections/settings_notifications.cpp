@@ -8,11 +8,19 @@
 #include "styles/style_basic.h"
 #include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
+#include "ui/painter.h"
+#include "ui/rp_widget.h"
 #include "ui/widgets/popup_menu.h"
+#include "intro/notification_preview.h"
+#include "settings/widgets/settings_previews.h"
 #include "window/feedback.h"
 #include "window/sound.h"
+#include "window/tray.h"
 
+#include <QtCore/QDateTime>
+#include <QtCore/QTimer>
 #include <QtGui/QCursor>
+#include <QtGui/QPainterPath>
 
 namespace Window {
 namespace {
@@ -29,6 +37,112 @@ QString SoundPackSummary() {
 	}
 	return u"Telegram"_q;
 }
+
+// The corner of a taskbar: the tray's Whatagram icon with its badge, the
+// clock, and above the icon the tooltip in the chosen style, with the real
+// unread count (a few, when nothing is unread, so the styles still differ).
+class TrayTooltipPreview final : public Ui::RpWidget {
+public:
+	TrayTooltipPreview(QWidget *parent, Fn<std::pair<int, bool>()> unread)
+	: RpWidget(parent)
+	, _unread(std::move(unread)) {
+		resize(style::ConvertScale(396), style::ConvertScale(104));
+		SettingsChanges() | rpl::on_next([=] { update(); }, lifetime());
+		// The count and the clock move on while the page is open.
+		auto timer = new QTimer(this);
+		timer->callOnTimeout(this, [=] { update(); });
+		timer->start(5000);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto s = [](int px) { return style::ConvertScale(px); };
+		auto [count, muted] = _unread ? _unread() : std::pair{ 0, false };
+		if (count <= 0) {
+			count = 3;
+			muted = false;
+		}
+		const auto text = TrayTooltipText(count, TrayTooltip());
+
+		// The desktop's corner, and the taskbar along its bottom.
+		const auto area = QRect(s(4), s(4), width() - s(8), height() - s(8));
+		auto clip = QPainterPath();
+		clip.addRoundedRect(area, s(10), s(10));
+		p.setClipPath(clip);
+		p.fillRect(area, st::windowBgOver);
+		const auto barHeight = s(40);
+		const auto bar = QRect(area.x(), area.bottom() + 1 - barHeight, area.width(), barHeight);
+		auto barBg = st::windowFg->c;
+		barBg.setAlphaF(0.07);
+		p.fillRect(bar, barBg);
+		auto line = st::windowFg->c;
+		line.setAlphaF(0.10);
+		p.fillRect(QRect(bar.x(), bar.y(), bar.width(), 1), line);
+
+		// Right to left: the clock, the Whatagram icon, the overflow arrow.
+		const auto now = QDateTime::currentDateTime();
+		const auto clockTime = QLocale().toString(now.time(), QLocale::ShortFormat);
+		const auto clockDate = QLocale().toString(now.date(), QLocale::ShortFormat);
+		const auto &small = st::msgDateFont;
+		const auto clockWidth = std::max(small->width(clockTime), small->width(clockDate));
+		const auto clockRight = bar.right() + 1 - s(14);
+		const auto clockTop = bar.y() + (bar.height() - 2 * small->height) / 2;
+		p.setFont(small);
+		p.setPen(st::windowFg);
+		p.drawText(QRect(clockRight - clockWidth, clockTop, clockWidth, small->height), Qt::AlignRight, clockTime);
+		p.drawText(QRect(clockRight - clockWidth, clockTop + small->height, clockWidth, small->height), Qt::AlignRight, clockDate);
+
+		const auto iconSize = s(20);
+		const auto ratio = devicePixelRatioF();
+		auto icon = TrayIconImage(int(std::ceil(iconSize * ratio)), count, muted);
+		icon.setDevicePixelRatio(ratio);
+		const auto iconRect = QRect(
+			clockRight - clockWidth - s(18) - iconSize,
+			bar.y() + (bar.height() - iconSize) / 2,
+			iconSize,
+			iconSize);
+		// Pointed at: the hover highlight Windows draws behind it.
+		auto hover = st::windowFg->c;
+		hover.setAlphaF(0.08);
+		p.setPen(Qt::NoPen);
+		p.setBrush(hover);
+		p.drawRoundedRect(iconRect.marginsAdded({ s(6), s(6), s(6), s(6) }), s(4), s(4));
+		p.drawImage(iconRect, icon);
+
+		const auto chevronX = iconRect.x() - s(6) - s(16);
+		const auto chevronY = bar.y() + bar.height() / 2;
+		p.setPen(QPen(st::windowSubTextFg->c, s(1) * 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.setBrush(Qt::NoBrush);
+		p.drawPolyline(QPolygonF({
+			QPointF(chevronX + s(4), chevronY + s(2)),
+			QPointF(chevronX + s(8), chevronY - s(2)),
+			QPointF(chevronX + s(12), chevronY + s(2)),
+		}));
+
+		// The tooltip, over the icon and inside the corner.
+		const auto &font = st::normalFont;
+		const auto padding = QMargins(s(9), s(5), s(9), s(6));
+		const auto tipWidth = font->width(text) + padding.left() + padding.right();
+		const auto tipHeight = font->height + padding.top() + padding.bottom();
+		const auto tipLeft = std::clamp(
+			iconRect.center().x() - tipWidth / 2,
+			area.x() + s(8),
+			area.right() + 1 - s(8) - tipWidth);
+		const auto tip = QRect(tipLeft, bar.y() - s(10) - tipHeight, tipWidth, tipHeight);
+		p.setPen(QPen(st::tooltipBorderFg->c, 1.));
+		p.setBrush(st::tooltipBg);
+		p.drawRoundedRect(QRectF(tip).adjusted(0.5, 0.5, -0.5, -0.5), s(5), s(5));
+		p.setFont(font);
+		p.setPen(st::tooltipFg);
+		p.drawText(tip.marginsRemoved(padding), Qt::AlignLeft | Qt::AlignVCenter, text);
+	}
+
+private:
+	Fn<std::pair<int, bool>()> _unread;
+
+};
 
 } // namespace
 
@@ -74,6 +188,10 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 	});
 	raw->addDivider();
 	raw->addHeader(u"Notification preview"_q);
+	raw->addDescription(u"What a notification shows when a message arrives."_q);
+	const auto notification = new Intro::NotificationPreview(raw);
+	notification->resizeToWidth(style::ConvertScale(396));
+	raw->addWidgets({ notification }, 396, 0);
 	raw->addToggle(nullptr, u"Show sender name"_q, [] { return NotifyShowName(); }, [](bool on) {
 		SetBool(u"notifications/show_name"_q, on);
 	});
@@ -84,6 +202,15 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 	raw->addDivider();
 	raw->addHeader(u"Badge counter"_q);
 	raw->setLastEntryId(u"notifications.badge"_q);
+	raw->addDescription(u"The unread count on Whatagram's window and taskbar button."_q);
+	raw->addWidgets({ new BadgeCounterPreview(raw, [=] {
+		// As the window counts it (MainWindow::updateUnread).
+		const auto totals = _core->unreadTotals(BadgeCountsMessages());
+		const auto count = totals.unmuted + (BadgeIncludesMuted() ? totals.muted : 0);
+		return count
+			? std::pair{ count, totals.unmuted == 0 }
+			: std::pair{ totals.muted, true };
+	}) }, 396, 0);
 	const auto badgeChanged = [=] {
 		if (_callbacks.badgeChanged) {
 			_callbacks.badgeChanged();
@@ -107,6 +234,23 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 	});
 	raw->addDivider();
 	const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();
+	if (hasTray) {
+		// What hovering the tray icon says while messages are unread.
+		raw->addHeader(u"Tray icon tooltip"_q);
+		raw->setLastEntryId(u"notifications.tray_tooltip"_q);
+		raw->addDescription(u"What appears when you point at Whatagram in the system tray. The count follows your badge counter settings; with nothing unread, only the name is shown."_q);
+		raw->addWidgets({ new TrayTooltipPreview(raw, _callbacks.trayUnread) }, 396, 0);
+		for (const auto &[style, text] : {
+				std::pair{ TrayTooltipStyle::Unread, u"Name and unread count"_q },
+				std::pair{ TrayTooltipStyle::Count, u"Name and count in parentheses"_q },
+				std::pair{ TrayTooltipStyle::NameOnly, u"Name only"_q } }) {
+			raw->addRadio(text, [style = style] { return TrayTooltip() == style; }, [=, style = style] {
+				SetTrayTooltip(style);
+				badgeChanged();
+			});
+		}
+		raw->addDivider();
+	}
 	raw->addHeader(u"Notification style"_q);
 	raw->addToggle(nullptr, u"Use Windows notifications"_q, [=] {
 		return _callbacks.nativeNotifications();

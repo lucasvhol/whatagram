@@ -223,6 +223,14 @@ bool BadgeCountsMessages() { return Flag(u"badge/messages"_q, true); }
 bool TitleCounter() { return Flag(u"badge/title"_q, true); }
 bool TaskbarCounter() { return Flag(u"badge/taskbar"_q, false); }
 void SetTaskbarCounter(bool enabled) { SetBool(u"badge/taskbar"_q, enabled); }
+TrayTooltipStyle TrayTooltip() {
+	return TrayTooltipStyle(std::clamp(Settings().value(u"badge/tray_tooltip"_q, 0).toInt(), 0, 2));
+}
+void SetTrayTooltip(TrayTooltipStyle style) {
+	auto settings = Settings();
+	settings.setValue(u"badge/tray_tooltip"_q, int(style));
+	Changes().fire({});
+}
 bool StartMinimized() { return Flag(u"advanced/start_minimized"_q, false); }
 bool AutoCheckUpdates() { return Flag(u"advanced/auto_update"_q, true); }
 bool CloseToTray() { return Flag(u"advanced/close_to_tray"_q, true); }

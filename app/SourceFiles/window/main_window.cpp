@@ -289,6 +289,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	style::PaletteChanged() | rpl::on_next([=] {
 		_shell->setNativeFrame(NativeWindowFrame());
+		// A festive theme picked by hand can bring its effect (and a
+		// regular one take it away). After this palette change is
+		// delivered: the effects themselves are listening to it.
+		crl::on_main(this, [=] { refreshSeasonalOverlays(); });
 	}, lifetime());
 	FeedbackController::Install(this, &_feedback);
 	_feedback.setToastSink([=](const ToastRequest &request) {
@@ -662,7 +666,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_chatMenu->addAction(u"Move to Main Menu"_q, [=] {
 			SetArchiveDisplay(ArchivePlace::MainMenu);
 			_feedback.notify(
-				u"Archived chats moved to the main menu. Settings \u2192 Categories and Menu brings them back."_q,
+				u"Archived chats moved to the main menu. Settings \u2192 Chat List and Menu brings them back."_q,
 				FeedbackCategory::Action,
 				FeedbackSeverity::RoutineInfo);
 		}, &st::menuIconArchive);
@@ -1056,6 +1060,11 @@ void MainWindow::showSettings() {
 		},
 		.hasTray = [=] { return _tray != nullptr; },
 		.badgeChanged = [=] { updateUnread(); },
+		.trayUnread = [=] {
+			return _tray
+				? std::pair{ _tray->unread(), _tray->muted() }
+				: std::pair{ 0, false };
+		},
 		.allAccountsChanged = [=](bool on) {
 			if (on) {
 				startBackgroundAccounts();
@@ -2169,7 +2178,7 @@ void MainWindow::showMainMenu() {
 	}
 	// tdesktop's side panel (not a dropdown).
 	// Each entry but My Profile and Settings can be turned off
-	// (Settings > Categories and Menu).
+	// (Settings > Chat List and Menu).
 	// The entries and their order come from MainMenuItems(), which
 	// Settings and the first-run wizard list too.
 	const auto callback = [=](const QString &id) -> Fn<void()> {
@@ -3492,7 +3501,7 @@ void MainWindow::updateGeometries() {
 // fainter, and stop while the window is in the background.
 void MainWindow::refreshSeasonalOverlays() {
 	const auto prefs = CurrentSeasonalPrefs();
-	const auto season = ResolveSeason(prefs, QDate::currentDate());
+	const auto season = Theme::CurrentEffectSeason();
 	const auto active = (season != Season::None)
 		&& prefs.animations
 		&& !anim::Disabled();

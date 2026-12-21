@@ -9,6 +9,8 @@
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 
+#include <algorithm>
+
 namespace Window {
 namespace {
 
@@ -20,8 +22,10 @@ constexpr auto kMenuSnow = "seasonal/menu_snow";
 constexpr auto kFestiveMenuIcons = "seasonal/festive_menu_icons";
 constexpr auto kChatListEffects = "seasonal/chat_list_effects";
 constexpr auto kChatEffects = "seasonal/chat_effects";
+constexpr auto kEffectsWithThemes = "seasonal/effects_with_themes";
 constexpr auto kChristmasTheme = "seasonal/christmas_theme";
 constexpr auto kBirthday = "seasonal/birthday"; // "MM-dd", empty when unset
+constexpr auto kStylePrefix = "seasonal/style_"; // + SeasonKey: EffectStyleKey
 constexpr auto kLastSeason = "seasonal/last_celebration_season";
 constexpr auto kLastSecs = "seasonal/last_celebration_at";
 
@@ -70,6 +74,82 @@ QString SeasonName(Season season) {
 	case Season::Birthday: return u"Birthday"_q;
 	}
 	return QString();
+}
+
+const std::vector<EffectStyle> &EffectStyles(Season season) {
+	using Style = EffectStyle;
+	static const auto christmas = std::vector{ Style::Fall, Style::Drift };
+	static const auto newYear = std::vector{ Style::Fall, Style::Fireworks };
+	static const auto valentine = std::vector{ Style::Fall, Style::Rise };
+	static const auto halloween = std::vector{ Style::Fall, Style::Drift };
+	static const auto birthday = std::vector{ Style::Drift, Style::Fireworks };
+	static const auto none = std::vector<Style>();
+	switch (season) {
+	case Season::Christmas: return christmas;
+	case Season::NewYear: return newYear;
+	case Season::Valentine: return valentine;
+	case Season::Halloween: return halloween;
+	case Season::Birthday: return birthday;
+	case Season::None: break;
+	}
+	return none;
+}
+
+QString EffectStyleName(Season season, EffectStyle style) {
+	using Style = EffectStyle;
+	switch (style) {
+	case Style::Fireworks: return u"Fireworks"_q;
+	case Style::Rise:
+		return (season == Season::Valentine) ? u"Rising hearts"_q : u"Rising"_q;
+	case Style::Drift:
+		switch (season) {
+		case Season::Christmas: return u"Drifting stars"_q;
+		case Season::Halloween: return u"Drifting moons"_q;
+		case Season::Birthday: return u"Drifting confetti"_q;
+		default: return u"Drifting"_q;
+		}
+	case Style::Fall:
+		switch (season) {
+		case Season::Christmas: return u"Falling snow"_q;
+		case Season::NewYear: return u"Falling sparkles"_q;
+		case Season::Valentine: return u"Falling hearts"_q;
+		case Season::Halloween: return u"Falling moons"_q;
+		default: return u"Falling"_q;
+		}
+	}
+	return QString();
+}
+
+QString EffectStyleKey(EffectStyle style) {
+	switch (style) {
+	case EffectStyle::Fall: return u"fall"_q;
+	case EffectStyle::Rise: return u"rise"_q;
+	case EffectStyle::Drift: return u"drift"_q;
+	case EffectStyle::Fireworks: return u"fireworks"_q;
+	}
+	return u"fall"_q;
+}
+
+std::optional<EffectStyle> EffectStyleFromKey(const QString &key) {
+	for (const auto style : { EffectStyle::Fall, EffectStyle::Rise, EffectStyle::Drift, EffectStyle::Fireworks }) {
+		if (EffectStyleKey(style) == key) {
+			return style;
+		}
+	}
+	return std::nullopt;
+}
+
+EffectStyle StyleFor(const SeasonalPrefs &prefs, Season season) {
+	const auto &styles = EffectStyles(season);
+	if (styles.empty()) {
+		return EffectStyle::Fall;
+	}
+	const auto i = prefs.styles.find(season);
+	if (i != end(prefs.styles)
+		&& std::find(begin(styles), end(styles), i->second) != end(styles)) {
+		return i->second;
+	}
+	return styles.front();
 }
 
 QString SeasonKey(Season season) {
@@ -144,6 +224,20 @@ Season ResolveSeason(const SeasonalPrefs &prefs, QDate date) {
 	case SeasonalMode::Automatic: return AutomaticSeason(date, prefs.birthday);
 	}
 	return Season::None;
+}
+
+Season ResolveEffectSeason(
+		const SeasonalPrefs &prefs,
+		QDate date,
+		Season themeSeason) {
+	const auto today = ResolveSeason(prefs, date);
+	if (prefs.mode == SeasonalMode::Disabled
+		|| !prefs.effectsWithThemes
+		|| today == Season::Birthday
+		|| themeSeason == Season::None) {
+		return today;
+	}
+	return themeSeason;
 }
 
 bool IsWinter(Season season) {
@@ -284,10 +378,17 @@ SeasonalPrefs ReadSeasonalPrefs(QSettings &settings) {
 	result.festiveMenuIcons = settings.value(kFestiveMenuIcons, false).toBool();
 	result.chatListEffects = settings.value(kChatListEffects, false).toBool();
 	result.chatEffects = settings.value(kChatEffects, false).toBool();
+	result.effectsWithThemes = settings.value(kEffectsWithThemes, false).toBool();
 	result.seasonalThemes = settings.value(kChristmasTheme, true).toBool();
 	const auto birthday = settings.value(kBirthday).toString();
 	if (!birthday.isEmpty()) {
 		result.birthday = QDate::fromString(QString::number(kBirthdayYear) + u'-' + birthday, u"yyyy-MM-dd"_q);
+	}
+	for (const auto season : AllSeasons()) {
+		const auto key = QString::fromLatin1(kStylePrefix) + SeasonKey(season);
+		if (const auto style = EffectStyleFromKey(settings.value(key).toString())) {
+			result.styles[season] = *style;
+		}
 	}
 	return result;
 }
@@ -301,8 +402,17 @@ void WriteSeasonalPrefs(QSettings &settings, const SeasonalPrefs &prefs) {
 	settings.setValue(kFestiveMenuIcons, prefs.festiveMenuIcons);
 	settings.setValue(kChatListEffects, prefs.chatListEffects);
 	settings.setValue(kChatEffects, prefs.chatEffects);
+	settings.setValue(kEffectsWithThemes, prefs.effectsWithThemes);
 	settings.setValue(kChristmasTheme, prefs.seasonalThemes);
 	settings.setValue(kBirthday, prefs.birthday.isValid() ? prefs.birthday.toString(u"MM-dd"_q) : QString());
+	for (const auto season : AllSeasons()) {
+		const auto key = QString::fromLatin1(kStylePrefix) + SeasonKey(season);
+		if (const auto i = prefs.styles.find(season); i != end(prefs.styles)) {
+			settings.setValue(key, EffectStyleKey(i->second));
+		} else {
+			settings.remove(key);
+		}
+	}
 }
 
 std::optional<std::pair<Season, qint64>> ReadLastCelebration(QSettings &settings) {

@@ -1455,6 +1455,13 @@ MenuIconPack CurrentMenuIconPack() {
 		FestiveSeason(Current()));
 }
 
+Season CurrentEffectSeason() {
+	return ResolveEffectSeason(
+		CurrentSeasonalPrefs(),
+		QDate::currentDate(),
+		FestiveSeason(Current()));
+}
+
 std::optional<Kind> SeasonalKindForDate(QDate date) {
 	const auto prefs = CurrentSeasonalPrefs();
 	if (!prefs.seasonalThemes) {

@@ -419,7 +419,7 @@ QString SettingsBox::PageTitle(Page page) {
 	case Page::Main: return u"Settings"_q;
 	case Page::Notifications: return u"Notifications and Sounds"_q;
 	case Page::Chats: return u"Chat Settings"_q;
-	case Page::ChatList: return u"Categories and Menu"_q;
+	case Page::ChatList: return u"Chat List and Menu"_q;
 	case Page::Data: return u"Data and Storage"_q;
 	case Page::Advanced: return u"Advanced"_q;
 	case Page::Privacy: return u"Privacy and Security"_q;

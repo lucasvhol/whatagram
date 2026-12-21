@@ -103,6 +103,9 @@ void RefreshAppearance();
 // use (a festive one chosen by hand, or standing in for the season). The
 // pack only picks artwork; colors stay the palette's.
 [[nodiscard]] MenuIconPack CurrentMenuIconPack();
+// The season whose effect plays now: ResolveEffectSeason with the theme in
+// use, so a festive theme brings its effect when the option asks for it.
+[[nodiscard]] Season CurrentEffectSeason();
 // Follows the season (started once, after the seasonal watcher).
 void StartSeasonalTheme();
 

@@ -139,8 +139,12 @@ PRIVATE
     window/seasonal.h
     ui/effects/snowflakes.cpp
     ui/effects/snowflakes.h
+    ui/effects/festive_fall.cpp
+    ui/effects/festive_fall.h
     ui/effects/fireworks_animation.cpp
     ui/effects/fireworks_animation.h
+    ui/effects/fireworks_bursts.cpp
+    ui/effects/fireworks_bursts.h
     ui/effects/drifting_particles.cpp
     ui/effects/drifting_particles.h
     ui/effects/seasonal_effect.cpp
@@ -211,6 +215,8 @@ PRIVATE
     settings/widgets/device_chooser_box.h
     settings/widgets/microphone_test.cpp
     settings/widgets/microphone_test.h
+    settings/widgets/settings_previews.cpp
+    settings/widgets/settings_previews.h
     settings/widgets/sound_pack_selector.cpp
     settings/widgets/sound_pack_selector.h
     settings/widgets/storage_chart.cpp
@@ -699,8 +705,12 @@ add_executable(WhatagramSeasonalTests
     SourceFiles/window/tray.h
     SourceFiles/ui/effects/snowflakes.cpp
     SourceFiles/ui/effects/snowflakes.h
+    SourceFiles/ui/effects/festive_fall.cpp
+    SourceFiles/ui/effects/festive_fall.h
     SourceFiles/ui/effects/fireworks_animation.cpp
     SourceFiles/ui/effects/fireworks_animation.h
+    SourceFiles/ui/effects/fireworks_bursts.cpp
+    SourceFiles/ui/effects/fireworks_bursts.h
     SourceFiles/ui/effects/drifting_particles.cpp
     SourceFiles/ui/effects/drifting_particles.h
     SourceFiles/ui/effects/seasonal_effect.cpp

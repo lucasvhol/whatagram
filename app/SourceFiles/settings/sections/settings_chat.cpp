@@ -13,6 +13,7 @@
 #include "ui/rp_widget.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/checkbox.h"
+#include "settings/widgets/settings_previews.h"
 #include "window/background.h"
 #include "window/link_preview.h"
 #include "window/feedback.h"
@@ -126,6 +127,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	}, 396, 0);
 	raw->addHeader(u"Space between messages"_q);
 	raw->setLastEntryId(u"chats.spacing"_q);
+	raw->addWidgets({ new MessageSpacingPreview(raw) }, 396, 0);
 	raw->addSlider({ 0, 2, 4, 6, 8, 12, 16 }, [] {
 		return MessageSpacing();
 	}, [](int spacing) {
@@ -133,7 +135,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 		settings.setValue(u"chats/message_spacing"_q, spacing);
 		NotifySettingsChanged();
 	}, false);
-	raw->addDescription(u"Extra pixels between messages in a chat. 0 is the default."_q);
+	raw->addDescription(u"Extra room between messages, in pixels. Messages one person sends in a row get half of it."_q);
 	raw->addToggle(nullptr, u"Group photos sent together"_q, [] { return GroupMediaSentTogether(); }, [](bool on) {
 		SetBool(u"chats/group_media"_q, on);
 	});
@@ -205,6 +207,8 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	});
 	raw->addDivider();
 	raw->addHeader(u"Messaging"_q);
+	raw->addDescription(u"How a message is sent, and what the field does as you type."_q);
+	raw->addWidgets({ new ComposerPreview(raw) }, 396, 0);
 	raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
 		SetBool(u"chats/send_enter"_q, true);
 	});
@@ -223,6 +227,8 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	raw->addDivider();
 	raw->addHeader(u"Message interactions"_q);
 	raw->setLastEntryId(u"chats.double_click"_q);
+	raw->addDescription(u"What double-clicking a message does."_q);
+	raw->addWidgets({ new DoubleClickPreview(raw) }, 396, 0);
 	for (const auto &[value, text] : {
 			std::pair{ 1, u"Double-click to reply"_q },
 			std::pair{ 2, u"Double-click to react with \u2764\uFE0F"_q },
@@ -285,6 +291,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 		raw->addDivider();
 	}
 	raw->addHeader(u"Status"_q);
+	raw->addWidgets({ new StatusPreview(raw) }, 396, 0);
 	raw->addToggle(&st::menuIconStatus, u"Use Status"_q, [] { return StatusEnabled(); }, [=](bool on) {
 		SetBool(u"status/enabled"_q, on);
 		rebuild();
@@ -329,6 +336,7 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 	raw->addHeader(u"Archived chats"_q);
 	raw->setLastEntryId(u"chats.archive"_q);
 	raw->addDescription(u"Choose where the Archived chats folder appears. In the chat list, it shows under All chats."_q);
+	raw->addWidgets({ new ArchivePlacementPreview(raw) }, 396, 0);
 	const auto compact = [] {
 		return (ArchiveDisplay() == ArchivePlace::Collapsed)
 			|| (ArchiveDisplay() == ArchivePlace::Compact);
@@ -364,6 +372,7 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 		SetBool(u"dialogs/community_tags"_q, on);
 	});
 	raw->addDescription(u"The small tag with the community's name on a group's row in the chat list."_q);
+	raw->addWidgets({ new CommunityTagPreview(raw) }, 396, 0);
 	raw->addDivider();
 	raw->addHeader(u"Main menu"_q);
 	raw->setLastEntryId(u"chats.main_menu_row"_q);

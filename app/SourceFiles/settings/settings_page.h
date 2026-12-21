@@ -65,6 +65,9 @@ public:
 	void addCover(Fn<Bridge::Profile()> profile, Fn<QByteArray()> picture, Fn<void()> click);
 	void addHeader(const QString &text);
 	void addRow(const style::icon *icon, const QString &text, Fn<QString()> value, Fn<void()> click);
+	// A row whose icon is drawn by `paintIcon` in the icons' box (the app's
+	// own icon), its title in bold: About Whatagram.
+	void addFeaturedRow(Fn<void(QPainter&, QRect)> paintIcon, const QString &text, Fn<QString()> value, Fn<void()> click);
 	// Widgets created with this page as their parent, side by side.
 	void addWidgets(std::vector<QWidget*> widgets, int columnWidth = 0, int indent = 0);
 	void addDivider();
@@ -131,6 +134,8 @@ private:
 		QString id;
 		QString text;
 		const style::icon *icon = nullptr;
+		Fn<void(QPainter&, QRect)> paintIcon;
+		bool bold = false;
 		Fn<QString()> value;
 		Fn<void()> click;
 		std::vector<QPointer<QWidget>> widgets;

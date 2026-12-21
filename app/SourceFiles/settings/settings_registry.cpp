@@ -8,6 +8,7 @@
 #include "styles/style_whatagram.h"
 #include "window/background.h"
 #include "window/seasonal.h"
+#include <QtWidgets/QSystemTrayIcon>
 
 namespace Window::Settings {
 
@@ -109,8 +110,28 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.id = u"appearance.seasonal"_q,
 			.title = u"Seasonal Customization"_q,
 			.section = u"Appearance > Seasonal"_q,
-			.keywords = u"seasonal christmas new year valentine halloween birthday festive icons snow animations"_q,
+			.keywords = u"seasonal christmas new year valentine halloween birthday festive icons snow hearts fireworks moons animations"_q,
 			.page = P::Seasonal,
+			.icon = &st::menuIconStar,
+			.depth = 2,
+		},
+		{
+			.id = u"appearance.seasonal.effects"_q,
+			.title = u"When effects play"_q,
+			.section = u"Appearance > Seasonal"_q,
+			.keywords = u"seasonal effects festive themes holidays snow hearts fireworks moons"_q,
+			.page = P::Seasonal,
+			.targetId = u"seasonal.effects"_q,
+			.icon = &st::menuIconPowerUsage,
+			.depth = 2,
+		},
+		{
+			.id = u"appearance.seasonal.styles"_q,
+			.title = u"Effect styles"_q,
+			.section = u"Appearance > Seasonal"_q,
+			.keywords = u"seasonal effect style fireworks falling rising drifting snow hearts moons confetti stars"_q,
+			.page = P::Seasonal,
+			.targetId = u"seasonal.styles"_q,
 			.icon = &st::menuIconStar,
 			.depth = 2,
 		},
@@ -218,7 +239,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.category_bar"_q,
 			.title = u"Show category bar"_q,
-			.section = u"Categories and Menu"_q,
+			.section = u"Chat List and Menu"_q,
 			.keywords = u"category bar tabs unread personal groups status sidebar"_q,
 			.page = P::ChatList,
 			.targetId = u"chats.category_bar"_q,
@@ -228,7 +249,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.categories"_q,
 			.title = u"Chat Categories"_q,
-			.section = u"Categories and Menu > Categories"_q,
+			.section = u"Chat List and Menu > Categories"_q,
 			.keywords = u"category tabs order reorder unread personal groups communities favorites channels lists labels chat list"_q,
 			.page = P::Categories,
 			.icon = &st::menuIconTagFilter,
@@ -237,7 +258,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.archive"_q,
 			.title = u"Archived chats"_q,
-			.section = u"Categories and Menu"_q,
+			.section = u"Chat List and Menu"_q,
 			.keywords = u"archive archived chats list collapsed compact icon search button main menu"_q,
 			.page = P::ChatList,
 			.targetId = u"chats.archive"_q,
@@ -257,7 +278,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.community_tags"_q,
 			.title = u"Show community tags"_q,
-			.section = u"Categories and Menu"_q,
+			.section = u"Chat List and Menu"_q,
 			.keywords = u"community communities tag tags badge label chat list groups hide"_q,
 			.page = P::ChatList,
 			.targetId = u"chats.community_tags"_q,
@@ -277,7 +298,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 		{
 			.id = u"chats.main_menu"_q,
 			.title = u"Main Menu"_q,
-			.section = u"Categories and Menu > Main Menu"_q,
+			.section = u"Chat List and Menu > Main Menu"_q,
 			.keywords = u"main menu side menu shortcuts hide communities status favorites locked chats accounts"_q,
 			.page = P::MainMenu,
 			.icon = &st::menuIconCustomize,
@@ -334,6 +355,17 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.targetId = u"notifications.badge"_q,
 			.icon = &st::menuIconNotifications,
 			.depth = 1,
+		},
+		{
+			.id = u"notifications.tray_tooltip"_q,
+			.title = u"Tray icon tooltip"_q,
+			.section = u"Notifications"_q,
+			.keywords = u"tray tooltip hover unread count system tray name"_q,
+			.page = P::Notifications,
+			.targetId = u"notifications.tray_tooltip"_q,
+			.icon = &st::menuIconNotifications,
+			.depth = 1,
+			.available = [] { return QSystemTrayIcon::isSystemTrayAvailable(); },
 		},
 		{
 			.id = u"notifications.corner"_q,

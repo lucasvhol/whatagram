@@ -7,31 +7,45 @@
 // widget's content), drawn from a cache so a particle frame stays cheap.
 //
 // Inherited from Telegram Desktop: Ui::Snowflakes (Christmas, unchanged),
-// Ui::FireworksAnimation (New Year and Birthday celebrations, finite), and
-// Ui::DriftingParticles (with Whatagram's sprites: hearts, pumpkins, ghosts,
-// golden and festive stars from Ui::FourPointStarImage).
+// Ui::FireworksAnimation (the Birthday celebration's confetti, finite), and
+// Ui::DriftingParticles (Birthday's confetti stars, Ui::FourPointStarImage).
+// The other festive themes fall as the snow does (Ui::FestiveFall, the same
+// motion with their own sprites): hearts for Valentine's Day, sparkles for
+// New Year, crescent moons for Halloween. Ui::FireworksBursts are the New
+// Year celebration's salvo.
+//
+// Each season's effect comes in a few styles (Window::EffectStyle, chosen
+// per season in the settings): falling, rising, drifting or fireworks.
 #pragma once
 
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
 #include "window/seasonal.h"
 
+#include <optional>
+
 namespace Ui {
 
 class Snowflakes;
+class FestiveFall;
 class FireworksAnimation;
+class FireworksBursts;
 class DriftingParticles;
 
 class SeasonalEffect final : public RpWidget {
 public:
 	struct Args {
 		Window::Season season = Window::Season::None;
+		// The style to play in; by default the one chosen for the season,
+		// following the settings as they change.
+		std::optional<Window::EffectStyle> style;
 		// Play the season's finite celebration (fireworks) once shown.
 		bool celebrate = false;
 		// Paints what lies beneath, in this widget's coordinates.
 		Fn<void(QPainter&, QRect)> background;
 		// Upstream's snow is tuned for the cover's height: a taller area
-		// (the whole side menu) runs this many of them, for the same density.
+		// (the whole side menu) runs this many of them, for the same density
+		// (the snow and the other seasons' falls alike).
 		int snowLayers = 1;
 		// Over live content (the chat list, a conversation) every frame
 		// repaints what is beneath: at most one frame per this many ms,
@@ -56,7 +70,12 @@ public:
 	}
 	// For tests: how much is alive right now.
 	[[nodiscard]] bool hasSnow() const;
+	[[nodiscard]] bool hasFall() const;
 	[[nodiscard]] bool hasDrift() const;
+	[[nodiscard]] bool hasBursts() const;
+	[[nodiscard]] Window::EffectStyle style() const {
+		return _style;
+	}
 	[[nodiscard]] bool celebrating() const;
 	[[nodiscard]] bool driftAnimating() const;
 
@@ -69,6 +88,7 @@ protected:
 private:
 	void create();
 	void destroy();
+	void destroyAmbient(); // the style's particles, not a celebration
 	void startFireworks();
 	void refreshDriftAnimation();
 	void applyPalette();
@@ -77,6 +97,8 @@ private:
 	void driftFrame();
 
 	const Window::Season _season;
+	const std::optional<Window::EffectStyle> _chosenStyle;
+	Window::EffectStyle _style = Window::EffectStyle::Fall;
 	const Fn<void(QPainter&, QRect)> _background;
 	const int _snowLayers = 1;
 	const crl::time _frameInterval = 0;
@@ -87,8 +109,11 @@ private:
 	bool _paused = false;
 	QRect _excluded;
 	std::vector<std::unique_ptr<Snowflakes>> _snow;
+	std::vector<std::unique_ptr<FestiveFall>> _fall;
 	std::unique_ptr<DriftingParticles> _drift;
-	std::unique_ptr<FireworksAnimation> _fireworks;
+	std::unique_ptr<FireworksBursts> _bursts; // the Fireworks style
+	std::unique_ptr<FireworksAnimation> _fireworks; // a celebration's confetti
+	std::unique_ptr<FireworksBursts> _salvo; // a celebration's fireworks
 	Animations::Basic _driftAnimation;
 };
 

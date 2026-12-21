@@ -3,6 +3,7 @@
 
 #include "settings/settings_page.h"
 #include "settings/settings_preferences.h"
+#include "settings/widgets/settings_previews.h"
 #include "styles/palette.h"
 #include "styles/style_basic.h"
 #include "styles/style_whatagram.h"
@@ -132,6 +133,7 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 	raw->addDescription(u"Off: links other people send are never fetched. On: whoever sent a link can learn your IP address and when you opened the chat. Always off in ghost mode."_q);
 	raw->addHeader(u"Messages deleted for everyone"_q);
 	raw->setLastEntryId(u"privacy.keep_deleted"_q);
+	raw->addWidgets({ new DeletedMessagePreview(raw) }, 396, 0);
 	for (const auto &[value, text] : {
 			std::pair{ 0, u"Remove them, as WhatsApp does"_q },
 			std::pair{ 1, u"Keep them, marked deleted"_q },
