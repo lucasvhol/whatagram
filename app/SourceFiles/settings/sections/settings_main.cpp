@@ -72,11 +72,11 @@ void SettingsBox::buildMainPage(not_null<SettingsPage*> raw) {
 	});
 	raw->addDivider();
 	raw->addHeader(u"Application"_q);
-	raw->addRow(&st::menuIconPowerUsage, u"Battery and Animations"_q, nullptr, [=] {
-		showPage(Page::BatteryAndAnimations, true);
-	});
 	raw->addRow(&st::menuIconManage, u"Advanced"_q, nullptr, [=] {
 		showPage(Page::Advanced, true);
+	});
+	raw->addRow(&st::menuIconPowerUsage, u"Battery and Animations"_q, nullptr, [=] {
+		showPage(Page::BatteryAndAnimations, true);
 	});
 	raw->addRow(&st::menuIconShortcut, u"Keyboard Shortcuts"_q, nullptr, [=] {
 		closeAnd(_callbacks.showShortcuts);

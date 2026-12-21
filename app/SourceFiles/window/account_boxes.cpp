@@ -500,24 +500,102 @@ void ProfileBox::finishUpdate(const Bridge::ProfileUpdate &result) {
 
 // ---- ShortcutsBox
 
+namespace {
+
+using Shortcut = ShortcutsBox::Shortcut;
+using Section = ShortcutsBox::Section;
+
+[[nodiscard]] int Px(int value) {
+	return style::ConvertScale(value);
+}
+
+// The shortcuts MainWindow::setupShortcuts and the history widget bind;
+// keep the two in step.
+[[nodiscard]] std::vector<std::vector<Section>> ShortcutColumns() {
+	const auto up = u"\u2191"_q;
+	const auto down = u"\u2193"_q;
+	return {
+		{
+			{ u"Navigation"_q, {
+				{ u"Next chat"_q, { { u"Alt"_q, down }, { u"Ctrl"_q, u"Tab"_q } } },
+				{ u"Previous chat"_q, { { u"Alt"_q, up }, { u"Ctrl"_q, u"Shift"_q, u"Tab"_q } } },
+				{ u"All, Unread, Personal, Groups"_q, { { u"Ctrl"_q, u"1\u20134"_q } } },
+				{ u"Status"_q, { { u"Ctrl"_q, u"5"_q } } },
+				{ u"Search chats"_q, { { u"Ctrl"_q, u"J"_q } } },
+				{ u"Search in this chat"_q, { { u"Ctrl"_q, u"F"_q } } },
+			} },
+			{ u"Chats"_q, {
+				{ u"New chat"_q, { { u"Ctrl"_q, u"N"_q } } },
+				{ u"New group"_q, { { u"Ctrl"_q, u"Shift"_q, u"N"_q } } },
+				{ u"Mark as read or unread"_q, { { u"Ctrl"_q, u"Shift"_q, u"U"_q } } },
+				{ u"Mute or unmute"_q, { { u"Ctrl"_q, u"Alt"_q, u"M"_q } } },
+				{ u"Archive or unarchive"_q, { { u"Ctrl"_q, u"E"_q } } },
+			} },
+		},
+		{
+			{ u"Messages"_q, {
+				{ u"Reply to a message"_q, { { u"Ctrl"_q, up }, { u"Ctrl"_q, down } } },
+				{ u"Edit last message"_q, { { up } }, u"in an empty box"_q },
+			} },
+			{ u"App and window"_q, {
+				{ u"Settings"_q, { { u"Ctrl"_q, u","_q } } },
+				{ u"My profile"_q, { { u"Ctrl"_q, u"P"_q } } },
+				{ u"Screen privacy on or off"_q, { { u"Ctrl"_q, u"Shift"_q, u"H"_q } } },
+				{ u"Minimize"_q, { { u"Ctrl"_q, u"M"_q } } },
+				{ u"Hide window"_q, { { u"Ctrl"_q, u"W"_q } } },
+				{ u"Quit Whatagram"_q, { { u"Ctrl"_q, u"Q"_q } } },
+				{ u"Close or cancel"_q, { { u"Esc"_q } } },
+				{ u"Keyboard shortcuts"_q, { { u"Ctrl"_q, u"/"_q }, { u"F1"_q } } },
+			} },
+		},
+	};
+}
+
+[[nodiscard]] int RowHeight() {
+	return Px(32);
+}
+
+[[nodiscard]] int HeaderHeight(bool first) {
+	return (first ? Px(8) : Px(20)) + st::semiboldFont->height + Px(6);
+}
+
+[[nodiscard]] int CapHeight() {
+	return st::semiboldFont->height + Px(6);
+}
+
+[[nodiscard]] int CapWidth(const QString &key) {
+	return std::max(st::semiboldFont->width(key) + Px(12), CapHeight());
+}
+
+// Arrow keys are drawn: the font fallback for U+2191/U+2193 is a color
+// emoji on Windows, which looks out of place on a keycap.
+[[nodiscard]] bool PaintArrowKey(QPainter &p, const QString &key, QRect cap) {
+	const auto up = (key == u"\u2191"_q);
+	if (!up && key != u"\u2193"_q) {
+		return false;
+	}
+	auto hq = PainterHighQualityEnabler(p);
+	auto pen = QPen(st::windowBoldFg->c, style::ConvertScaleExact(1.6));
+	pen.setCapStyle(Qt::RoundCap);
+	pen.setJoinStyle(Qt::RoundJoin);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+	const auto c = QRectF(cap).center();
+	const auto half = cap.height() * 0.26;
+	const auto head = cap.height() * 0.2;
+	const auto dir = up ? -1. : 1.;
+	p.drawLine(QPointF(c.x(), c.y() - dir * half), QPointF(c.x(), c.y() + dir * half));
+	const auto tip = QPointF(c.x(), c.y() + dir * half);
+	p.drawLine(tip, QPointF(c.x() - head, tip.y() - dir * head));
+	p.drawLine(tip, QPointF(c.x() + head, tip.y() - dir * head));
+	return true;
+}
+
+} // namespace
+
 ShortcutsBox::ShortcutsBox(QWidget *parent)
 : LayerPanel(parent, u"Keyboard Shortcuts"_q)
-, _rows({
-	{ u"Next / previous chat"_q, u"Alt+\u2193 / Alt+\u2191, Ctrl+Tab"_q },
-	{ u"All, Unread, Personal, Groups"_q, u"Ctrl+1 \u2026 Ctrl+4"_q },
-	{ u"Search chats"_q, u"Ctrl+J"_q },
-	{ u"Search in this chat"_q, u"Ctrl+F"_q },
-	{ u"Edit last message"_q, u"\u2191 in an empty field"_q },
-	{ u"Reply to a message"_q, u"Ctrl+\u2191 / Ctrl+\u2193"_q },
-	{ u"New chat / new group"_q, u"Ctrl+N / Ctrl+Shift+N"_q },
-	{ u"Mute or unmute chat"_q, u"Ctrl+Alt+M"_q },
-	{ u"Mark as unread / read"_q, u"Ctrl+Shift+U"_q },
-	{ u"Archive chat"_q, u"Ctrl+E"_q },
-	{ u"My profile / settings"_q, u"Ctrl+P / Ctrl+,"_q },
-	{ u"Cancel, close"_q, u"Esc"_q },
-	{ u"Hide window / quit"_q, u"Ctrl+W / Ctrl+Q"_q },
-	{ u"This list"_q, u"Ctrl+/ or F1"_q },
-})
+, _columns(ShortcutColumns())
 , _done(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
 	_done->setClickedCallback([=] { close(); });
 	relayout();
@@ -527,29 +605,155 @@ ShortcutsBox::ShortcutsBox(QWidget *parent)
 	setFocus();
 }
 
+int ShortcutsBox::preferredWidth() const {
+	return Px(760);
+}
+
+int ShortcutsBox::columnHeight(const std::vector<Section> &column) const {
+	auto result = 0;
+	auto first = true;
+	for (const auto &section : column) {
+		result += HeaderHeight(first) + int(section.items.size()) * RowHeight();
+		first = false;
+	}
+	return result;
+}
+
 int ShortcutsBox::layoutContent(int left, int top, int width) {
+	// Two columns need room for a label and its keys side by side.
+	_twoColumns = (width >= Px(600));
 	_listTop = top;
-	auto y = top + int(_rows.size()) * 30 + 16;
+	_listLeft = left;
+	_listWidth = width;
+	auto list = 0;
+	if (_twoColumns) {
+		for (const auto &column : _columns) {
+			list = std::max(list, columnHeight(column));
+		}
+	} else {
+		for (auto i = 0; i != int(_columns.size()); ++i) {
+			list += columnHeight(_columns[i]) + (i ? Px(12) : 0);
+		}
+	}
+	auto y = top + list + Px(16);
 	const auto right = left + width + st::forwardPadding.right();
-	_done->moveToLeft(right - 10 - _done->width(), y);
-	y += _done->height() + 10;
+	_done->moveToLeft(right - Px(10) - _done->width(), y);
+	y += _done->height() + Px(10);
 	return y - top;
 }
 
-void ShortcutsBox::paintContent(QPainter &p, QRect panel) {
-	const auto left = panel.x() + st::forwardPadding.left();
-	const auto right = panel.right() + 1 - st::forwardPadding.right();
-	for (auto i = 0; i != int(_rows.size()); ++i) {
-		const auto top = _listTop + i * 30;
-		const auto baseline = top + (30 - st::normalFont->height) / 2 + st::normalFont->ascent;
+int ShortcutsBox::keysWidth(const Shortcut &shortcut) const {
+	const auto plus = st::normalFont->width(u"+"_q) + Px(8);
+	const auto orWidth = st::normalFont->width(u"or"_q) + Px(16);
+	auto result = 0;
+	for (auto i = 0; i != int(shortcut.combos.size()); ++i) {
+		const auto &combo = shortcut.combos[i];
+		result += i ? orWidth : 0;
+		for (auto k = 0; k != int(combo.size()); ++k) {
+			result += (k ? plus : 0) + CapWidth(combo[k]);
+		}
+	}
+	if (!shortcut.note.isEmpty()) {
+		result += st::normalFont->width(shortcut.note) + Px(10);
+	}
+	return result;
+}
+
+void ShortcutsBox::paintKeys(QPainter &p, const Shortcut &shortcut, int right, int centerY) const {
+	auto x = right - keysWidth(shortcut);
+	const auto baseline = [&](const style::font &font) {
+		return centerY - font->height / 2 + font->ascent;
+	};
+	if (!shortcut.note.isEmpty()) {
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(x, baseline(st::normalFont), shortcut.note);
+		x += st::normalFont->width(shortcut.note) + Px(10);
+	}
+	const auto capHeight = CapHeight();
+	const auto radius = Px(5);
+	for (auto i = 0; i != int(shortcut.combos.size()); ++i) {
+		if (i) {
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(x + Px(8), baseline(st::normalFont), u"or"_q);
+			x += st::normalFont->width(u"or"_q) + Px(16);
+		}
+		const auto &combo = shortcut.combos[i];
+		for (auto k = 0; k != int(combo.size()); ++k) {
+			if (k) {
+				p.setFont(st::normalFont);
+				p.setPen(st::windowSubTextFg);
+				p.drawText(x + Px(4), baseline(st::normalFont), u"+"_q);
+				x += st::normalFont->width(u"+"_q) + Px(8);
+			}
+			const auto width = CapWidth(combo[k]);
+			const auto cap = QRect(x, centerY - capHeight / 2, width, capHeight);
+			{
+				// A keycap: a raised face over a slightly darker base.
+				auto hq = PainterHighQualityEnabler(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(st::shadowFg);
+				p.drawRoundedRect(cap.translated(0, Px(1)), radius, radius);
+				p.setBrush(st::windowBgOver);
+				p.drawRoundedRect(cap, radius, radius);
+			}
+			if (!PaintArrowKey(p, combo[k], cap)) {
+				p.setFont(st::semiboldFont);
+				p.setPen(st::windowBoldFg);
+				p.drawText(cap, Qt::AlignCenter, combo[k]);
+			}
+			x += width;
+		}
+	}
+}
+
+void ShortcutsBox::paintColumn(QPainter &p, const std::vector<Section> &column, int left, int top, int width) const {
+	auto y = top;
+	auto first = true;
+	for (const auto &section : column) {
+		const auto header = HeaderHeight(first);
 		p.setFont(st::semiboldFont);
 		p.setPen(st::windowActiveTextFg);
-		const auto keys = _rows[i].second;
-		p.drawText(right - st::semiboldFont->width(keys), baseline, keys);
-		p.setFont(st::normalFont);
-		p.setPen(st::windowBoldFg);
-		p.drawText(left, baseline, _rows[i].first);
+		p.drawText(left, y + header - Px(6) - st::semiboldFont->descent, section.title);
+		y += header;
+		first = false;
+		for (const auto &shortcut : section.items) {
+			const auto center = y + RowHeight() / 2;
+			const auto keys = keysWidth(shortcut);
+			p.setFont(st::normalFont);
+			p.setPen(st::windowBoldFg);
+			p.drawText(
+				left,
+				center - st::normalFont->height / 2 + st::normalFont->ascent,
+				st::normalFont->elided(shortcut.label, std::max(width - keys - Px(12), 0)));
+			paintKeys(p, shortcut, left + width, center);
+			y += RowHeight();
+		}
 	}
+}
+
+void ShortcutsBox::paintContent(QPainter &p, QRect panel) {
+	p.save();
+	p.setClipRect(panel);
+	if (_twoColumns) {
+		const auto gap = Px(36);
+		const auto column = (_listWidth - gap) / 2;
+		for (auto i = 0; i != int(_columns.size()); ++i) {
+			paintColumn(p, _columns[i], _listLeft + i * (column + gap), _listTop, column);
+		}
+		// A hairline between the two columns.
+		const auto x = _listLeft + column + gap / 2;
+		p.fillRect(x, _listTop + Px(12), 1, std::max(columnHeight(_columns[0]), columnHeight(_columns[1])) - Px(12), st::shadowFg);
+	} else {
+		auto y = _listTop;
+		for (auto i = 0; i != int(_columns.size()); ++i) {
+			y += i ? Px(12) : 0;
+			paintColumn(p, _columns[i], _listLeft, y, _listWidth);
+			y += columnHeight(_columns[i]);
+		}
+	}
+	p.restore();
 }
 
 } // namespace Window

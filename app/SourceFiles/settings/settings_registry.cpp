@@ -228,7 +228,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.id = u"chats.archive"_q,
 			.title = u"Archived chats"_q,
 			.section = u"Categories and Menu"_q,
-			.keywords = u"archive archived chats list collapsed compact row search button main menu"_q,
+			.keywords = u"archive archived chats list collapsed compact icon search button main menu"_q,
 			.page = P::ChatList,
 			.targetId = u"chats.archive"_q,
 			.icon = &st::menuIconChatBubble,

@@ -73,18 +73,39 @@ private:
 	int _dividerTop = 0;
 };
 
-// The keyboard shortcuts, as a cheat sheet.
+// The keyboard shortcuts, as a cheat sheet: grouped by what they act on,
+// each key drawn as a keycap. Two columns when the window is wide enough.
 class ShortcutsBox final : public LayerPanel {
 public:
 	explicit ShortcutsBox(QWidget *parent);
 
+	// One way to press a shortcut: its keys, in order ({ "Ctrl", "N" }).
+	using Combo = std::vector<QString>;
+	struct Shortcut {
+		QString label;
+		std::vector<Combo> combos; // alternatives, shown with "or"
+		QString note; // muted, before the keys ("in an empty box")
+	};
+	struct Section {
+		QString title;
+		std::vector<Shortcut> items;
+	};
+
 private:
+	int preferredWidth() const override;
 	int layoutContent(int left, int top, int width) override;
 	void paintContent(QPainter &p, QRect panel) override;
+	[[nodiscard]] int columnHeight(const std::vector<Section> &column) const;
+	void paintColumn(QPainter &p, const std::vector<Section> &column, int left, int top, int width) const;
+	[[nodiscard]] int keysWidth(const Shortcut &shortcut) const;
+	void paintKeys(QPainter &p, const Shortcut &shortcut, int right, int centerY) const;
 
-	std::vector<std::pair<QString, QString>> _rows;
+	std::vector<std::vector<Section>> _columns;
 	object_ptr<Ui::RoundButton> _done;
+	bool _twoColumns = true;
 	int _listTop = 0;
+	int _listLeft = 0;
+	int _listWidth = 0;
 };
 
 } // namespace Window

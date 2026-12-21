@@ -137,7 +137,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	raw->addDivider();
 	raw->addHeader(u"Group sender names"_q);
 	raw->setLastEntryId(u"chats.group_sender_display"_q);
-	raw->addDescription(u"How senders are labeled in group chats. Contacts show their saved name, except with Number only."_q);
+	raw->addDescription(u"How group messages identify their senders. Saved contacts keep their contact name unless Phone number only is selected."_q);
 	raw->addWidgets({
 		new Ui::Whatagram::GroupSenderPreview(
 			raw,
@@ -154,35 +154,37 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 			SettingsChanges()),
 	}, 396, 0);
 	for (const auto &[mode, text] : {
-			std::pair{ GroupSenderDisplay::Both, u"Name and number"_q },
+			std::pair{ GroupSenderDisplay::Both, u"Name and phone number"_q },
 			std::pair{ GroupSenderDisplay::NameOnly, u"Name only"_q },
-			std::pair{ GroupSenderDisplay::NumberOnly, u"Number only"_q } }) {
+			std::pair{ GroupSenderDisplay::NumberOnly, u"Phone number only"_q } }) {
 		raw->addRadio(text, [mode = mode] { return GroupSenderNameMode() == mode; }, [=] {
 			SetGroupSenderNameMode(mode);
 			rebuild();
 		});
 	}
+	raw->addHeader(u"Unsaved contacts"_q);
+	raw->addDescription(u"Names of people not in your contacts come from their WhatsApp profile. Choose how to set them apart."_q);
+	for (const auto &[style, text] : {
+			std::pair{ UnsavedNameStyle::Tilde, u"Tilde prefix"_q },
+			std::pair{ UnsavedNameStyle::Italic, u"Italic"_q },
+			std::pair{ UnsavedNameStyle::TildeItalic, u"Tilde prefix and italic"_q },
+			std::pair{ UnsavedNameStyle::Plain, u"None"_q } }) {
+		raw->addRadio(text, [style = style] { return GroupUnsavedNameStyle() == style; }, [style = style] {
+			SetGroupUnsavedNameStyle(style);
+		});
+	}
+	// Only "Name and phone number" shows both, so only it has a layout.
 	if (GroupSenderNameMode() == GroupSenderDisplay::Both) {
-		raw->addToggle(nullptr, u"Number on the right side"_q, [] {
+		raw->addHeader(u"Phone number layout"_q);
+		raw->addToggle(nullptr, u"Right-align phone numbers"_q, [] {
 			return GroupSenderNumberLayout() == GroupSenderLayout::Split;
 		}, [](bool split) {
 			SetGroupSenderNumberLayout(split ? GroupSenderLayout::Split : GroupSenderLayout::Inline);
 		});
-		raw->addToggle(nullptr, u"Show \"Unknown\" for senders without a name"_q, [] {
+		raw->addToggle(nullptr, u"Show \"Unknown\" when a sender has no name"_q, [] {
 			return GroupSenderUnknownRight();
 		}, [](bool on) {
 			SetGroupSenderUnknownRight(on);
-		});
-	}
-	raw->addHeader(u"Names not in your contacts"_q);
-	raw->addDescription(u"These names come from the sender's WhatsApp profile, not your contacts. Choose how to mark them."_q);
-	for (const auto &[style, text] : {
-			std::pair{ UnsavedNameStyle::Tilde, u"Tilde before the name"_q },
-			std::pair{ UnsavedNameStyle::Italic, u"Italic"_q },
-			std::pair{ UnsavedNameStyle::TildeItalic, u"Tilde and italic"_q },
-			std::pair{ UnsavedNameStyle::Plain, u"No marking"_q } }) {
-		raw->addRadio(text, [style = style] { return GroupUnsavedNameStyle() == style; }, [style = style] {
-			SetGroupUnsavedNameStyle(style);
 		});
 	}
 	raw->addDivider();
@@ -293,10 +295,6 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	} else {
 		raw->addDescription(u"Status is hidden everywhere: no tab, no menu item, no rings on photos."_q);
 	}
-	raw->addDivider();
-	raw->addRow(&st::menuIconShortcut, u"Keyboard Shortcuts"_q, nullptr, [=] {
-		closeAnd(_callbacks.showShortcuts);
-	});
 }
 
 // The chat list and what surrounds it: the category tabs, the archive
@@ -325,15 +323,31 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 	raw->addDivider();
 	raw->addHeader(u"Archived chats"_q);
 	raw->setLastEntryId(u"chats.archive"_q);
-	raw->addDescription(u"Choose where the Archived chats folder appears. The button and menu options remove it from the chat list."_q);
+	raw->addDescription(u"Choose where the Archived chats folder appears. In the chat list, it shows under All chats."_q);
+	const auto compact = [] {
+		return (ArchiveDisplay() == ArchivePlace::Collapsed)
+			|| (ArchiveDisplay() == ArchivePlace::Compact);
+	};
 	for (const auto &[place, text] : {
-			std::pair{ ArchivePlace::List, u"Full row in the chat list"_q },
-			std::pair{ ArchivePlace::Collapsed, u"Compact row in the chat list"_q },
-			std::pair{ ArchivePlace::Compact, u"Compact row with icon"_q },
-			std::pair{ ArchivePlace::TopButton, u"Button beside the search bar"_q },
-			std::pair{ ArchivePlace::MainMenu, u"Item in the main menu"_q } }) {
-		raw->addRadio(text, [place = place] { return ArchiveDisplay() == place; }, [place = place] {
+			std::pair{ ArchivePlace::List, u"Top of the chat list"_q },
+			std::pair{ ArchivePlace::Collapsed, u"Top of the chat list, compact"_q },
+			std::pair{ ArchivePlace::TopButton, u"Next to the search bar"_q },
+			std::pair{ ArchivePlace::MainMenu, u"Main menu"_q } }) {
+		raw->addRadio(text, [=, place = place] {
+			return (place == ArchivePlace::Collapsed) ? compact() : (ArchiveDisplay() == place);
+		}, [=, place = place] {
+			if (place == ArchivePlace::Collapsed && compact()) {
+				return; // keeps the icon choice
+			}
 			SetArchiveDisplay(place);
+			rebuild();
+		});
+	}
+	if (compact()) {
+		raw->addToggle(nullptr, u"Show the archive icon"_q, [] {
+			return ArchiveDisplay() == ArchivePlace::Compact;
+		}, [](bool on) {
+			SetArchiveDisplay(on ? ArchivePlace::Compact : ArchivePlace::Collapsed);
 		});
 	}
 	raw->addDivider();
