@@ -5016,7 +5016,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	}
 	_infoButton->show();
 	_searchButton->show();
-	// Groups: voice calls only (one remote picture here).
+	// People and groups: voice and video calls.
 	_callButton->setVisible(chat.endsWith(u"@s.whatsapp.net"_q) || chat.endsWith(u"@g.us"_q));
 	_videoCallButton->setVisible(chat.endsWith(u"@s.whatsapp.net"_q) || chat.endsWith(u"@g.us"_q));
 	_moreButton->show();
@@ -5719,7 +5719,8 @@ void Widget::updateControlsGeometry() {
 	_videoCallButton->moveToRight(st::historyTopBarRight + _moreButton->width() + _infoButton->width() + _searchButton->width(), 0);
 	_callButton->moveToRight(
 		st::historyTopBarRight + _moreButton->width() + _infoButton->width() + _searchButton->width()
-			+ ((!_group && _chat.endsWith(u"@s.whatsapp.net"_q)) ? _videoCallButton->width() : 0),
+			// Beside the video call wherever there is one: people and groups.
+			+ ((_chat.endsWith(u"@s.whatsapp.net"_q) || _chat.endsWith(u"@g.us"_q)) ? _videoCallButton->width() : 0),
 		0);
 	_searchBar->setGeometry(0, 0, width(), st::historyTopBarHeight);
 	const auto playerH = playerBarHeight();
