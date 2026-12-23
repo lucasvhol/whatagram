@@ -3,6 +3,7 @@
 
 #include "core/application.h"
 #include "media/audio_output.h"
+#include "media/playback.h"
 #include "ui/helpers.h"
 
 #include <QtCore/QSettings>
@@ -12,11 +13,8 @@
 namespace Media {
 namespace {
 
-// Telegram's speed menu.
-constexpr auto kSpeeds = std::array{ 0.5, 1., 1.25, 1.5, 1.75, 2. };
-
-QSettings Settings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+Core::SettingsFile Settings() {
+	return Core::SettingsFile();
 }
 
 } // namespace
@@ -25,14 +23,10 @@ AudioPlayer::AudioPlayer() {
 	ApplyOutputDevice(&_output);
 	_player.setAudioOutput(&_output);
 	const auto settings = Settings();
-	_speed = settings.value(u"media/speed"_q, 1.).toDouble();
-	if (!ranges::contains(kSpeeds, _speed)) {
-		_speed = 1.;
-	}
+	_speed = ValidSpeed(settings.value(u"media/speed"_q, 1.).toDouble());
 	_volume = std::clamp(settings.value(u"media/volume"_q, 1.).toDouble(), 0., 1.);
 	_muted = settings.value(u"media/muted"_q, false).toBool();
-	_output.setVolume(float(_volume));
-	_output.setMuted(_muted);
+	applyVolume();
 	connect(&_player, &QMediaPlayer::positionChanged, this, [=] { _updates.fire({}); });
 	connect(&_player, &QMediaPlayer::durationChanged, this, [=] { _updates.fire({}); });
 	connect(&_player, &QMediaPlayer::playbackStateChanged, this, [=] { _updates.fire({}); });
@@ -86,16 +80,15 @@ AudioPlayer::AudioPlayer() {
 		} else if (status == QMediaPlayer::InvalidMedia && _track) {
 			const auto msg = _player.errorString();
 			stop();
-			if (!msg.isEmpty()) {
-				_errors.fire_copy(msg);
-			} else {
-				_errors.fire_copy(u"Unsupported or unreadable audio stream."_q);
-			}
+			_errors.fire_copy(msg);
 		} else if (_track) {
 			_updates.fire({});
 		}
 	});
 	connect(&_player, &QMediaPlayer::errorOccurred, this, [=](QMediaPlayer::Error, const QString &text) {
+		if (!_track) {
+			return; // said already: a broken file also ends as InvalidMedia
+		}
 		stop();
 		_errors.fire_copy(text);
 	});
@@ -149,8 +142,7 @@ void AudioPlayer::startSource(
 	_player.setSourceDevice(device, Ui::Whatagram::MediaHintUrl(hintMime, fileName));
 	_pendingSeek = (startAt > 0.) ? std::clamp(startAt, 0., 0.999) : -1.;
 	applySpeed();
-	_output.setVolume(float(_volume));
-	_output.setMuted(_muted);
+	applyVolume();
 	_player.play();
 	_updates.fire({});
 }
@@ -202,15 +194,22 @@ void AudioPlayer::seek(double fraction) {
 	_updates.fire({});
 }
 
+void AudioPlayer::applyVolume() {
+	_output.setVolume(OutputVolume(_volume));
+	_output.setMuted(_muted);
+}
+
 void AudioPlayer::setVolume(double volume) {
 	_volume = std::clamp(volume, 0., 1.);
 	_muted = (_volume <= 0.);
-	_output.setVolume(float(_volume));
-	_output.setMuted(_muted);
+	applyVolume();
+	_updates.fire({});
+}
+
+void AudioPlayer::saveVolume() {
 	auto settings = Settings();
 	settings.setValue(u"media/volume"_q, _volume);
 	settings.setValue(u"media/muted"_q, _muted);
-	_updates.fire({});
 }
 
 void AudioPlayer::setMuted(bool muted) {
@@ -218,11 +217,8 @@ void AudioPlayer::setMuted(bool muted) {
 	if (!_muted && _volume <= 0.) {
 		_volume = 0.5;
 	}
-	_output.setVolume(float(_volume));
-	_output.setMuted(_muted);
-	auto settings = Settings();
-	settings.setValue(u"media/volume"_q, _volume);
-	settings.setValue(u"media/muted"_q, _muted);
+	applyVolume();
+	saveVolume();
 	_updates.fire({});
 }
 
@@ -235,7 +231,8 @@ bool AudioPlayer::muted() const {
 }
 
 void AudioPlayer::setSpeed(double speed) {
-	if (!ranges::contains(kSpeeds, speed) || speed == _speed) {
+	speed = ValidSpeed(speed);
+	if (speed == _speed) {
 		return;
 	}
 	_speed = speed;
@@ -244,16 +241,8 @@ void AudioPlayer::setSpeed(double speed) {
 	_updates.fire({});
 }
 
-std::vector<double> AudioPlayer::Speeds() {
-	return { kSpeeds.begin(), kSpeeds.end() };
-}
-
 void AudioPlayer::cycleSpeed() {
-	const auto i = ranges::find(kSpeeds, _speed);
-	_speed = (i == kSpeeds.end() || i + 1 == kSpeeds.end()) ? kSpeeds.front() : *(i + 1);
-	Settings().setValue(u"media/speed"_q, _speed);
-	applySpeed();
-	_updates.fire({});
+	setSpeed(NextSpeed(_speed));
 }
 
 const std::optional<Track> &AudioPlayer::track() const {

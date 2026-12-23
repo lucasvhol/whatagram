@@ -5,8 +5,7 @@
 // voters may pick several.
 #pragma once
 
-#include "ui/rp_widget.h"
-#include "base/object_ptr.h"
+#include "window/group_boxes.h"
 
 #include <vector>
 
@@ -24,32 +23,25 @@ struct NewPoll {
 	bool multiple = false;
 };
 
-class PollBox final : public Ui::RpWidget {
+class PollBox final : public LayerPanel {
 public:
 	explicit PollBox(QWidget *parent);
 
 	[[nodiscard]] rpl::producer<NewPoll> created() const;
 
-protected:
-	void paintEvent(QPaintEvent *e) override;
-	void resizeEvent(QResizeEvent *e) override;
-	void mousePressEvent(QMouseEvent *e) override;
-	void keyPressEvent(QKeyEvent *e) override;
-
 private:
-	[[nodiscard]] QRect panelRect() const;
+	int layoutContent(int left, int top, int width) override;
+	void paintContent(QPainter &p, QRect panel) override;
 	void addOption();
 	void optionsChanged();
-	void layout();
 	void submit();
-	void close();
 
 	object_ptr<Ui::InputField> _question;
 	std::vector<object_ptr<Ui::InputField>> _options;
 	object_ptr<Ui::Checkbox> _multiple;
 	object_ptr<Ui::RoundButton> _create;
 	object_ptr<Ui::RoundButton> _cancel;
-	int _contentHeight = 0;
+	int _optionsTop = 0;
 	rpl::event_stream<NewPoll> _created;
 };
 

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "base/basic_types.h"
+#include "core/application.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QSettings>
@@ -227,7 +228,7 @@ void NotifySettingsChanged();
 
 namespace SettingsInternal {
 
-[[nodiscard]] QSettings Settings();
+[[nodiscard]] Core::SettingsFile Settings();
 [[nodiscard]] bool Flag(const QString &key, bool fallback);
 void SetBool(const QString &key, bool value);
 [[nodiscard]] QString PrivacyValueName(const QString &value);

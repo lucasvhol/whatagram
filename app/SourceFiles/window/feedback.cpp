@@ -426,8 +426,8 @@ FeedbackController *FeedbackController::ForWidget(const QWidget *widget) {
 
 namespace {
 
-[[nodiscard]] QSettings FeedbackSettings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+[[nodiscard]] Core::SettingsFile FeedbackSettings() {
+	return Core::SettingsFile();
 }
 
 // See-through, but still easy to read.

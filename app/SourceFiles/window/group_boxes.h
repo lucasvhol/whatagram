@@ -9,9 +9,12 @@
 #include "ui/rp_widget.h"
 #include "base/object_ptr.h"
 
+#include <vector>
+
 namespace Ui {
 class InputField;
 class Checkbox;
+class IconButton;
 class RoundButton;
 } // namespace Ui
 
@@ -21,8 +24,10 @@ namespace Window {
 // cancelled or unreadable), as WhatsApp's profile and group photos.
 [[nodiscard]] QByteArray ChooseSquarePhoto(QWidget *parent);
 
-// A centered panel over a dimmed window with a title; Esc or a click
-// outside closes it.
+// Every dialog's frame: a centered panel over a dimmed window, a title
+// with a line under it and an X on its right. Esc or a click outside
+// closes it too. Buttons under the content are for doing something (with
+// Cancel beside them), never only for closing.
 class LayerPanel : public Ui::RpWidget {
 public:
 	LayerPanel(QWidget *parent, const QString &title);
@@ -41,6 +46,18 @@ protected:
 	void relayout();
 	void close();
 	void setTitle(const QString &title);
+	// Panels that draw their own header bring their own X.
+	void setCloseShown(bool shown);
+	// The buttons under the content: from the right, the main one first;
+	// `apart` on the left. Returns the height they take.
+	int placeButtons(
+		int left,
+		int top,
+		int width,
+		const std::vector<Ui::RoundButton*> &buttons,
+		Ui::RoundButton *apart = nullptr);
+	// Under content that has no buttons.
+	[[nodiscard]] static int BottomSkip();
 	[[nodiscard]] virtual int preferredWidth() const;
 	[[nodiscard]] virtual int titleHeight() const;
 	[[nodiscard]] QRect panelRect() const;
@@ -48,6 +65,7 @@ protected:
 
 private:
 	QString _title;
+	object_ptr<Ui::IconButton> _closeButton;
 	int _contentHeight = 0;
 };
 
@@ -93,6 +111,31 @@ private:
 	object_ptr<Ui::RoundButton> _cancel;
 };
 
+// Saving someone as a contact, or changing how they are saved.
+class ContactBox final : public LayerPanel {
+public:
+	ContactBox(
+		QWidget *parent,
+		not_null<Bridge::Core*> core,
+		const QString &jid,
+		const QString &suggested); // their own profile name
+
+private:
+	int layoutContent(int left, int top, int width) override;
+	void submit();
+	void remove();
+
+	const not_null<Bridge::Core*> _core;
+	const QString _jid;
+	const bool _saved = false;
+	object_ptr<Ui::InputField> _first;
+	object_ptr<Ui::InputField> _last;
+	object_ptr<Ui::Checkbox> _onPhone;
+	object_ptr<Ui::RoundButton> _confirm;
+	object_ptr<Ui::RoundButton> _cancel;
+	object_ptr<Ui::RoundButton> _remove = { nullptr };
+};
+
 class EditGroupBox final : public LayerPanel {
 public:
 	EditGroupBox(
@@ -136,7 +179,6 @@ private:
 	int _linkTop = 0;
 	object_ptr<Ui::RoundButton> _copy;
 	object_ptr<Ui::RoundButton> _reset;
-	object_ptr<Ui::RoundButton> _done;
 };
 
 } // namespace Window

@@ -647,8 +647,8 @@ QByteArray Overlay(const QByteArray &base, const QByteArray &overrides) {
 	return result + overrides;
 }
 
-QSettings Settings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+Core::SettingsFile Settings() {
+	return Core::SettingsFile();
 }
 
 // "name: #rrggbb[aa]; // comment" or "name: otherName;" per line, as in a
@@ -1599,7 +1599,7 @@ void ApplyFirstRunDefaults(QSettings &settings, std::optional<bool> systemPrefer
 
 void ApplyFirstRunDefaults() {
 	auto settings = Settings();
-	ApplyFirstRunDefaults(settings, SystemPrefersDark());
+	ApplyFirstRunDefaults(settings.forWriting(), SystemPrefersDark());
 }
 
 Kind ChosenBase() {

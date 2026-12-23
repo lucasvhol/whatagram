@@ -19,6 +19,7 @@ class QVideoSink;
 namespace Ui {
 class InputField;
 class Checkbox;
+class IconButton;
 class RoundButton;
 } // namespace Ui
 
@@ -117,6 +118,7 @@ private:
 	object_ptr<Ui::RoundButton> _cancel;
 	object_ptr<Ui::RoundButton> _schedule;
 	object_ptr<Ui::RoundButton> _addMore;
+	object_ptr<Ui::IconButton> _close;
 	rpl::event_stream<SendFilesResult> _confirmed;
 };
 

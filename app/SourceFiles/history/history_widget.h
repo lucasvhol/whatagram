@@ -71,6 +71,8 @@ public:
 
 	void messagesChanged(const Bridge::MessagesChanged &update);
 	void requestOlderFromPhone(bool announce = true);
+	[[nodiscard]] int loadedCount() const;
+	void debugScroll(int delta);
 	void typing(const Bridge::Typing &update);
 	void presence(const Bridge::Presence &update);
 	// The connection dropped: presence and typing are no longer known.
@@ -79,6 +81,8 @@ public:
 	void showEmojiPanel();
 	// tdesktop's in-chat search (Ctrl+F).
 	void showSearch();
+	// "Select messages" in the header's menu.
+	void startSelecting();
 	void hideSearch();
 	void debugSearch(const QString &query);
 	// "Forward" chosen in a message menu: (chat, message id).

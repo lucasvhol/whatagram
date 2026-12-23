@@ -7,6 +7,8 @@
 #include "bridge/bridge.h"
 #include <QtCore/QBuffer>
 #include <QtGui/QPainterPath>
+#include <atomic>
+#include <deque>
 #include <array>
 #include <map>
 #include <memory>
@@ -34,6 +36,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
+#include <QtCore/QThread>
 #include <QtGui/QImageReader>
 #include <QtGui/QPainter>
 #include <QtMultimedia/QMediaPlayer>
@@ -265,57 +268,147 @@ void ReadMediaPreview(
 	});
 }
 
+void ReleaseVideoFrame(QVideoFrame &frame) {
+	if (frame.isValid()) {
+		crl::async([held = std::exchange(frame, QVideoFrame())] {});
+	}
+}
+
+QThread *StartPlayerThread(const QString &name) {
+	const auto thread = new QThread();
+	thread->setObjectName(name);
+	QObject::connect(qApp, &QCoreApplication::aboutToQuit, thread, [=] {
+		thread->quit();
+		thread->wait();
+	});
+	thread->start();
+	return thread;
+}
+
+namespace {
+
+// Reads one frame of a video. The media player waits for its own threads
+// when a file is closed (a few hundred ms), so this has a thread of its own
+// and takes one video at a time.
+class VideoFrameReader final : public QObject {
+public:
+	struct Job {
+		std::shared_ptr<std::atomic<bool>> cancelled;
+		std::unique_ptr<QIODevice> stream;
+		QUrl hint;
+		QSize target;
+		std::function<void(QImage)> done; // called on the reader's thread
+	};
+
+	// Null once the app quits.
+	[[nodiscard]] static VideoFrameReader *Instance() {
+		static const auto Result = QPointer(new VideoFrameReader());
+		return Result;
+	}
+
+	void add(Job &&job) {
+		const auto shared = std::make_shared<Job>(std::move(job));
+		QMetaObject::invokeMethod(this, [=] {
+			_queue.push_back(std::move(*shared));
+			startNext();
+		}, Qt::QueuedConnection);
+	}
+
+private:
+	struct Active {
+		Job job;
+		QVideoSink sink;
+		QMediaPlayer player;
+	};
+
+	VideoFrameReader() {
+		const auto thread = StartPlayerThread(u"video-frames"_q);
+		moveToThread(thread);
+		connect(thread, &QThread::finished, this, &QObject::deleteLater);
+	}
+
+	void startNext() {
+		while (!_active && !_queue.empty()) {
+			auto job = std::move(_queue.front());
+			_queue.pop_front();
+			if (job.cancelled->load()) {
+				continue;
+			}
+			job.stream->moveToThread(QThread::currentThread());
+			_active = std::make_unique<Active>();
+			_active->job = std::move(job);
+			const auto active = _active.get();
+			active->player.setVideoSink(&active->sink);
+			connect(&active->sink, &QVideoSink::videoFrameChanged, &active->player, [=](const QVideoFrame &frame) {
+				if (frame.isValid()) {
+					if (auto image = frame.toImage(); !image.isNull()) {
+						finish(active, std::move(image));
+					}
+				}
+			});
+			connect(&active->player, &QMediaPlayer::errorOccurred, &active->player, [=] {
+				finish(active, {});
+			});
+			QTimer::singleShot(4000, &active->player, [=] {
+				finish(active, {});
+			});
+			active->player.setSourceDevice(active->job.stream.get(), active->job.hint);
+			active->player.play();
+		}
+	}
+
+	void finish(Active *active, QImage frame) {
+		if (_active.get() != active || !active->job.done) {
+			return;
+		}
+		const auto done = std::exchange(active->job.done, nullptr);
+		done(frame.isNull() ? QImage() : CropCoverImage(frame, active->job.target));
+		// Not from inside the player's own signal.
+		QTimer::singleShot(0, this, [=] {
+			if (_active.get() == active) {
+				active->player.stop();
+				active->player.setSourceDevice(nullptr);
+				active->player.setVideoSink(nullptr);
+				_active = nullptr;
+				startNext();
+			}
+		});
+	}
+
+	std::deque<Job> _queue;
+	std::unique_ptr<Active> _active;
+
+};
+
+} // namespace
+
 void ReadVideoPreview(
 		QObject *context,
 		std::unique_ptr<QIODevice> stream,
 		const QString &mime,
 		QSize target,
 		std::function<void(QImage)> done) {
-	if (!stream || target.isEmpty()) {
+	const auto reader = VideoFrameReader::Instance();
+	if (!stream || target.isEmpty() || !reader) {
 		done({});
 		return;
 	}
-	struct State {
-		std::unique_ptr<QIODevice> stream;
-		QVideoSink sink;
-		QMediaPlayer player;
-		bool finished = false;
-	};
-	auto state = std::make_shared<State>();
-	state->stream = std::move(stream);
-	auto guard = QPointer<QObject>(context);
-	const auto finish = [weak = std::weak_ptr(state), guard, target, done = std::move(done)](QImage frame) {
-		const auto state = weak.lock();
-		if (!state || state->finished) {
-			return;
-		}
-		state->finished = true;
-		QTimer::singleShot(0, &state->player, [state, guard, target, done, frame = std::move(frame)] {
-			state->player.stop();
-			state->player.setSourceDevice(nullptr);
-			state->player.setVideoSink(nullptr);
-			state->stream.reset();
-			if (guard) {
-				done(frame.isNull() ? QImage() : CropCoverImage(frame, target));
-			}
-		});
-	};
-	state->player.setVideoSink(&state->sink);
-	QObject::connect(&state->sink, &QVideoSink::videoFrameChanged, &state->player, [finish](const QVideoFrame &frame) {
-		if (frame.isValid()) {
-			if (auto image = frame.toImage(); !image.isNull()) {
-				finish(std::move(image));
-			}
-		}
+	const auto cancelled = std::make_shared<std::atomic<bool>>(false);
+	QObject::connect(context, &QObject::destroyed, [=] { cancelled->store(true); });
+	stream->moveToThread(nullptr);
+	reader->add({
+		.cancelled = cancelled,
+		.stream = std::move(stream),
+		.hint = MediaHintUrl(mime),
+		.target = target,
+		.done = [guard = QPointer<QObject>(context), done = std::move(done)](QImage frame) {
+			crl::on_main([guard, done, frame = std::move(frame)]() mutable {
+				if (guard) {
+					done(std::move(frame));
+				}
+			});
+		},
 	});
-	QObject::connect(&state->player, &QMediaPlayer::errorOccurred, &state->player, [finish] {
-		finish({});
-	});
-	QTimer::singleShot(4000, context, [state, finish] {
-		finish({});
-	});
-	state->player.setSourceDevice(state->stream.get(), MediaHintUrl(mime));
-	state->player.play();
 }
 
 namespace {

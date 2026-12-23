@@ -176,10 +176,10 @@ enum class MenuIconPack {
 inline constexpr auto kFestiveMenuIconRoot = ":/menu_icons/seasonal/";
 
 // Stored in the app's QSettings under seasonal/*.
-[[nodiscard]] SeasonalPrefs ReadSeasonalPrefs(QSettings &settings);
+[[nodiscard]] SeasonalPrefs ReadSeasonalPrefs(const QSettings &settings);
 void WriteSeasonalPrefs(QSettings &settings, const SeasonalPrefs &prefs);
 [[nodiscard]] std::optional<std::pair<Season, qint64>> ReadLastCelebration(
-	QSettings &settings);
+	const QSettings &settings);
 void WriteLastCelebration(QSettings &settings, Season season, qint64 secs);
 
 // The app's current state (its settings and today's local date).

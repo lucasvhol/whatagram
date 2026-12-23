@@ -10,7 +10,9 @@
 
 #include <cstdio>
 #include <memory>
+#include <QtCore/QPointer>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QThread>
 #include <QtCore/QDebug>
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QMutex>
@@ -283,7 +285,9 @@ void DiscardAccount(int id) {
 	}
 }
 
-QString DataDir() {
+namespace {
+
+QString FindDataDir() {
 	// %LOCALAPPDATA%/Whatagram (migrated from legacy %LOCALAPPDATA%/Telezap).
 	// WHATAGRAM_DATA_DIR (or legacy TELEZAP_DATA_DIR) overrides it.
 	auto custom = qEnvironmentVariable("WHATAGRAM_DATA_DIR");
@@ -305,6 +309,82 @@ QString DataDir() {
 	}
 	QDir().mkpath(target);
 	return target;
+}
+
+} // namespace
+
+QString DataDir() {
+	// Found (and created) once: it is asked for all the time.
+	static auto Mutex = QMutex();
+	static auto Known = QString();
+	static auto KnownFor = QString();
+	const auto key = qEnvironmentVariable("WHATAGRAM_DATA_DIR")
+		+ u'|' + qEnvironmentVariable("TELEZAP_DATA_DIR")
+		+ (QStandardPaths::isTestModeEnabled() ? u"|test"_q : QString());
+	const auto lock = QMutexLocker(&Mutex);
+	if (Known.isEmpty() || KnownFor != key) {
+		Known = FindDataDir();
+		KnownFor = key;
+	}
+	return Known;
+}
+
+SettingsFile::SettingsFile() = default;
+
+SettingsFile::~SettingsFile() = default;
+
+QSettings &SettingsFile::own() const {
+	if (!_own) {
+		_own = std::make_unique<QSettings>(DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	}
+	return *_own;
+}
+
+// Every QSettings of one file shares its contents within the process, so
+// the reader sees what another one wrote, saved or not.
+QSettings &SettingsFile::reader() const {
+	if (!QCoreApplication::instance() || !QThread::isMainThread()) {
+		return own();
+	}
+	static auto Reader = QPointer<QSettings>();
+	static auto ReaderDir = QString();
+	const auto dir = DataDir();
+	if (!Reader || ReaderDir != dir) {
+		delete Reader.data();
+		Reader = new QSettings(dir + u"/settings.ini"_q, QSettings::IniFormat, QCoreApplication::instance());
+		ReaderDir = dir;
+	}
+	return *Reader;
+}
+
+QVariant SettingsFile::value(const QString &key, const QVariant &fallback) const {
+	return reader().value(key, fallback);
+}
+
+bool SettingsFile::contains(const QString &key) const {
+	return reader().contains(key);
+}
+
+void SettingsFile::setValue(const QString &key, const QVariant &value) {
+	forWriting().setValue(key, value);
+}
+
+void SettingsFile::remove(const QString &key) {
+	forWriting().remove(key);
+}
+
+const QSettings &SettingsFile::forReading() const {
+	return reader();
+}
+
+QSettings &SettingsFile::forWriting() {
+	static_cast<void>(reader()); // kept open: what is written stays in memory
+	return own();
+}
+
+void SettingsFile::sync() {
+	own().sync();
+	reader().sync();
 }
 
 QString CacheDir() {

@@ -13,6 +13,7 @@
 #include "styles/style_whatagram.h"
 #include "styles/palette.h"
 
+#include <QtCore/QTimer>
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
 #include <QtCore/QRegularExpression>
@@ -347,9 +348,9 @@ private:
 		p.drawEllipse(QPoint(cx, cy - 34), 30, 30);
 		icon.paint(p, cx - icon.width() / 2, cy - 34 - icon.height() / 2, area.width(), st::windowActiveTextFg->c);
 
-		const auto title = _hasAnyFavorites ? u"No matching favorites"_q : u"No favorites yet"_q;
+		const auto title = _hasAnyFavorites ? u"No matching messages"_q : u"No starred messages yet"_q;
 		const auto subtitle = _hasAnyFavorites
-			? u"Try a different search query or filter."_q
+			? u"Try other words."_q
 			: u"Star messages to keep them here and easily find them later."_q;
 		const auto textW = std::max(area.width() - 64, 180);
 		p.setFont(st::semiboldFont);
@@ -425,11 +426,11 @@ private:
 		const auto entry = _entries[entryIndex];
 		_menu = nullptr;
 		_menu.reset(new Ui::PopupMenu(this, st::popupMenuWithIcons));
-		_menu->addAction(u"Show in Chat"_q, [=] {
+		_menu->addAction(u"Show in chat"_q, [=] {
 			_chosen.fire_copy({ entry.hit.chat, entry.hit.id });
 		}, &st::menuIconShowInChat);
 		if (!entry.previewText.isEmpty()) {
-			_menu->addAction(u"Copy Text"_q, [=] {
+			_menu->addAction(u"Copy text"_q, [=] {
 				if (const auto cb = QGuiApplication::clipboard()) {
 					cb->setText(entry.previewText);
 				}
@@ -438,11 +439,11 @@ private:
 		_menu->addAction(u"Forward"_q, [=] {
 			_forwardRequests.fire_copy({ entry.hit.chat, entry.hit.id });
 		}, &st::menuIconForward);
-		_menu->addAction(u"Remove from Favorites"_q, [=] {
+		_menu->addAction(u"Unstar"_q, [=] {
 			_core->star(entry.hit.chat, entry.hit.id, false);
 		}, &st::menuIconDelete);
 		_menu->addSeparator();
-		_menu->addAction(_selecting ? u"Toggle Selection"_q : u"Select"_q, [=] {
+		_menu->addAction(_selecting ? u"Toggle selection"_q : u"Select"_q, [=] {
 			_selecting = true;
 			toggleSelection(EntryKey(entry.hit));
 		}, &st::menuIconSelect);
@@ -468,7 +469,7 @@ private:
 StarredBox::StarredBox(QWidget *parent, not_null<Bridge::Core*> core)
 : RpWidget(parent)
 , _core(core)
-, _search(this, st::dialogsSearchField, rpl::single(u"Search favorites..."_q))
+, _search(this, st::dialogsSearchField, rpl::single(u"Search starred messages"_q))
 , _searchClear(this, st::dialogsSearchClear)
 , _scroll(this)
 , _close(this, st::infoBoxClose) {
@@ -497,7 +498,13 @@ StarredBox::StarredBox(QWidget *parent, not_null<Bridge::Core*> core)
 		update();
 	}, lifetime());
 	_core->messagesChanged() | rpl::on_next([=](const Bridge::MessagesChanged &) {
-		reload();
+		// Any chat's: during a sync they come many at a time.
+		if (!std::exchange(_reloadQueued, true)) {
+			QTimer::singleShot(250, this, [=] {
+				_reloadQueued = false;
+				reload();
+			});
+		}
 	}, lifetime());
 	_close->setClickedCallback([=] { close(); });
 	reload();
@@ -685,8 +692,8 @@ void StarredBox::paintEvent(QPaintEvent *e) {
 	const auto title = _list && _list->selecting()
 		? u"%1 selected"_q.arg(_list->selectedCount())
 		: (_allEntries.empty()
-			? u"Favorites"_q
-			: u"Favorites (%1)"_q.arg(_allEntries.size()));
+			? u"Starred messages"_q
+			: u"Starred messages (%1)"_q.arg(_allEntries.size()));
 	p.drawText(
 		panel.x() + st::forwardPadding.left(),
 		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,

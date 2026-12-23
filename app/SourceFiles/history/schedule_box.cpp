@@ -123,7 +123,7 @@ ScheduleBox::ScheduleBox(QWidget *parent, Fn<void(int64_t at)> chosen)
 : LayerPanel(parent, u"Schedule message"_q)
 , _chosen(std::move(chosen))
 , _twelveHour(LocaleUsesTwelveHours())
-, _schedule(this, rpl::single(u"Schedule"_q), st::defaultActiveButton)
+, _schedule(this, rpl::single(u"Schedule"_q), st::defaultBoxButton)
 , _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
 	setMouseTracking(true);
 	setFocusPolicy(Qt::StrongFocus);

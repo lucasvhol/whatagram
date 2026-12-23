@@ -5,6 +5,7 @@
 #include "window/notification_content.h"
 #include "window/user_verify.h"
 
+#include <QtCore/QElapsedTimer>
 #include <QtGui/QDesktopServices>
 #include "window/window_slide_animation.h"
 #include "window/auto_download.h"
@@ -108,7 +109,9 @@ constexpr auto kSettleChatsMs = 450;
 constexpr auto kSettleMessagesMs = 200;
 constexpr auto kSettleCapMs = 15000;
 // The status strip under the chat list.
-constexpr auto kStatusLineHeight = 26;
+[[nodiscard]] int StatusLineHeight() {
+	return style::ConvertScale(26);
+}
 constexpr auto kStatusShowDelay = 1200;
 constexpr auto kStatusSlideMs = 160;
 
@@ -454,7 +457,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_shell->setWindowIcon(icon);
 	}, lifetime());
 	refreshSeasonalOverlays();
-	_nativeNotifications = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat)
+	_nativeNotifications = Core::SettingsFile()
 		.value(u"notifications/native"_q, false).toBool();
 	_notifications = std::make_unique<Notifications>(Notifications::Callbacks{
 		.open = [=](const QString &chat) {
@@ -618,7 +621,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 				shown ? &st::menuIconChecked : nullptr);
 		}
 		_chatMenu->addSeparator();
-		_chatMenu->addAction(u"Edit categories..."_q, [=] {
+		_chatMenu->addAction(u"Edit categories…"_q, [=] {
 			showCategoryEditor();
 		}, &st::menuIconCustomize);
 		_chatMenu->popup(position);
@@ -663,10 +666,10 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		_chatMenu->addAction(collapsed ? u"Expand"_q : u"Collapse"_q, [=] {
 			SetArchiveDisplay(collapsed ? ArchivePlace::List : ArchivePlace::Collapsed);
 		}, collapsed ? &st::menuIconExpand : &st::menuIconCollapse);
-		_chatMenu->addAction(u"Move to Main Menu"_q, [=] {
+		_chatMenu->addAction(u"Move to main menu"_q, [=] {
 			SetArchiveDisplay(ArchivePlace::MainMenu);
 			_feedback.notify(
-				u"Archived chats moved to the main menu. Settings \u2192 Chat List and Menu brings them back."_q,
+				u"Archived chats moved to the main menu. Settings \u2192 Chat list and menu brings them back."_q,
 				FeedbackCategory::Action,
 				FeedbackSeverity::RoutineInfo);
 		}, &st::menuIconArchive);
@@ -815,7 +818,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			// CH-02: a channel link in a message offers to follow it.
 			Ui::CreateChild<ConfirmBox>(
 				this,
-				u"Follow Channel"_q,
+				u"Follow channel"_q,
 				u"Follow this channel? Its posts appear under Channels (read-only)."_q,
 				u"Follow"_q,
 				[=] { _core->joinGroup(url); },
@@ -829,7 +832,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		const auto code = parsed.path().mid(1);
 		Ui::CreateChild<ConfirmBox>(
 			this,
-			u"Join Group"_q,
+			u"Join group"_q,
 			u"Join the group from this invite link?"_q,
 			u"Join"_q,
 			[=] { _core->joinGroup(code); },
@@ -856,7 +859,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		showMain();
 	}, lifetime());
 	_intro->retryClicks() | rpl::on_next([=] {
-		_intro->setStatus(u"Reconnecting..."_q);
+		_intro->setStatus(u"Reconnecting…"_q);
 		_core->syncWithPhone();
 	}, lifetime());
 	_intro->phonePairingSubmits() | rpl::on_next([=](QString phone) {
@@ -894,7 +897,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 				}
 				showIntro();
 			} else {
-				_intro->setStatus(u"Linked. Loading your chats..."_q);
+				_intro->setStatus(u"Linked. Loading your chats…"_q);
 				showMain();
 			}
 			break;
@@ -991,7 +994,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	// Cached chats render immediately, before the network is up.
 	_dialogs->refresh();
 	updateUnread();
-	const auto hasSavedStep = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat)
+	const auto hasSavedStep = Core::SettingsFile()
 		.contains(u"onboarding/step"_q);
 	if (!Intro::OnboardingCompleted() && _dialogs->count() > 0 && !hasSavedStep) {
 		// Existing authenticated installation: skip onboarding automatically.
@@ -1055,7 +1058,7 @@ void MainWindow::showSettings() {
 		.nativeNotifications = [=] { return _nativeNotifications; },
 		.setNativeNotifications = [=](bool native) {
 			_nativeNotifications = native;
-			auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+			auto settings = Core::SettingsFile();
 			settings.setValue(u"notifications/native"_q, native);
 		},
 		.hasTray = [=] { return _tray != nullptr; },
@@ -1868,6 +1871,40 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 	const auto archived = (folder == Dialogs::Folder::Locked)
 		? chat.archived
 		: (folder == Dialogs::Folder::Archive);
+	const auto regular = (chat.kind == 0 || chat.kind == 1);
+	if (inChat) {
+		// The open chat's own: what it is, finding and picking messages.
+		_chatMenu->addAction((chat.kind == 1)
+			? u"Group info"_q
+			: id.endsWith(u"@newsletter"_q)
+			? u"Channel info"_q
+			: u"Contact info"_q, [=] {
+			if (_infoColumnWanted && _infoColumn && _infoColumn->chat() == id) {
+				return; // already beside the chat
+			} else if (wideForInfo()) {
+				toggleInfoColumn(id);
+			} else {
+				showInfo(id);
+			}
+		}, &st::menuIconInfo);
+		_chatMenu->addAction(u"Search"_q, [=] {
+			_history->showSearch();
+		}, &st::menuIconSearch);
+		_chatMenu->addAction(u"Select messages"_q, [=] {
+			_history->startSelecting();
+		}, &st::menuIconSelect);
+		if (regular) {
+			auto timerMenu = std::make_unique<Ui::PopupMenu>(_chatMenu.get(), st::popupMenuWithIcons);
+			for (const auto secs : { 0, 86400, 7 * 86400, 90 * 86400 }) {
+				timerMenu->addAction(
+					Ui::Whatagram::TtlText(secs),
+					[=] { _core->setEphemeral(id, secs); },
+					(secs == chat.ephemeral) ? &st::menuIconChecked : nullptr);
+			}
+			_chatMenu->addAction(u"Disappearing messages"_q, std::move(timerMenu), &st::menuIconTimer);
+		}
+		_chatMenu->addSeparator();
+	}
 	if (!archived) {
 		if (chat.localPinned) {
 			_chatMenu->addAction(u"Unpin"_q, [=] {
@@ -1916,6 +1953,13 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 	_chatMenu->addAction(archived ? u"Unarchive"_q : u"Archive"_q, [=] {
 		_core->setArchived(id, !archived);
 	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
+	if (regular) {
+		// WhatsApp's Favorites list, the same as on the phone.
+		const auto favorite = _core->favoriteChats().contains(id);
+		_chatMenu->addAction(favorite ? u"Remove from favorites"_q : u"Add to favorites"_q, [=] {
+			_core->setFavoriteChat(id, !favorite);
+		}, favorite ? &st::menuIconUnfave : &st::menuIconFave);
+	}
 	{
 		// WhatsApp labels (FOLD-01), as a submenu: checked ones are on this
 		// chat. The predefined lists (Unread, Groups, Favorites) are
@@ -1955,7 +1999,7 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 					updateGeometries();
 				}
 				_feedback.notify(
-					u"Chat locked. Open it from Locked Chats in the main menu."_q,
+					u"Chat locked. Open it from Locked chats in the main menu."_q,
 					FeedbackCategory::Action,
 					FeedbackSeverity::RoutineInfo);
 			}
@@ -1975,7 +2019,7 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			const auto community = linked.first;
 			more->addAction(u"Remove from community"_q, [=] {
 				_core->linkCommunityGroup(community, id, false);
-			}, &st::menuIconGroups);
+			}, &st::communityMenuIcon);
 		} else {
 			auto seen = QStringList();
 			auto submenu = std::make_unique<Ui::PopupMenu>(_chatMenu.get(), st::popupMenuWithIcons);
@@ -1990,7 +2034,7 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 					[=] { _core->linkCommunityGroup(community, id, true); });
 			}
 			if (!seen.isEmpty()) {
-				_chatMenu->addAction(u"Add to community"_q, std::move(submenu), &st::menuIconGroups);
+				_chatMenu->addAction(u"Add to community"_q, std::move(submenu), &st::communityMenuIcon);
 			}
 		}
 	}
@@ -2001,7 +2045,7 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			_chatMenu->addAction(u"Edit channel"_q, [=] {
 				Ui::CreateChild<ChannelBox>(
 					this,
-					u"Edit Channel"_q,
+					u"Edit channel"_q,
 					title,
 					_core->channelAbout(id),
 					u"Save"_q,
@@ -2010,6 +2054,19 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 					});
 			}, &st::menuIconEdit);
 		}
+	}
+	if (chat.kind == 0 || chat.kind == 1) {
+		const auto group = (chat.kind == 1);
+		more->addAction(u"Report"_q, [=] {
+			confirmReportChat(id, title, group);
+		}, &st::menuIconReport);
+	}
+	more->addAction(u"Export chat"_q, [=] { exportChat(id, title); }, &st::menuIconExport);
+	more->addAction(u"Clear history"_q, [=] { confirmClearChat(id, title); }, &st::menuIconClear);
+	_chatMenu->addAction(u"More"_q, std::move(moreMenu), &st::menuIconMore);
+	_chatMenu->addSeparator();
+	if (id.endsWith(u"@newsletter"_q)) {
+		const auto role = _core->channelRole(id);
 		if (role == 2) {
 			Ui::Menu::CreateAddActionCallback(_chatMenu)({
 				.text = u"Delete channel"_q,
@@ -2037,15 +2094,6 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			}, &st::menuIconLeave);
 		}
 	}
-	if (chat.kind == 0 || chat.kind == 1) {
-		const auto group = (chat.kind == 1);
-		more->addAction(u"Report"_q, [=] {
-			confirmReportChat(id, title, group);
-		}, &st::menuIconReport);
-	}
-	more->addAction(u"Export chat"_q, [=] { exportChat(id, title); }, &st::menuIconExport);
-	more->addAction(u"Clear history"_q, [=] { confirmClearChat(id, title); }, &st::menuIconClear);
-	_chatMenu->addAction(u"More"_q, std::move(moreMenu), &st::menuIconMore);
 	Ui::Menu::CreateAddActionCallback(_chatMenu)({
 		.text = u"Delete chat"_q,
 		.handler = [=] { confirmDeleteChat(id, title); },
@@ -2177,12 +2225,11 @@ void MainWindow::showMainMenu() {
 		return; // already open (a closing one lets a new one start)
 	}
 	// tdesktop's side panel (not a dropdown).
-	// Each entry but My Profile and Settings can be turned off
-	// (Settings > Chat List and Menu).
+	// Our profile is the cover on top. Each entry but Settings can be
+	// turned off (Settings > Chat list and menu).
 	// The entries and their order come from MainMenuItems(), which
 	// Settings and the first-run wizard list too.
 	const auto callback = [=](const QString &id) -> Fn<void()> {
-		if (id == u"profile"_q) return [=] { showProfile(); };
 		if (id == u"add_account"_q) return [=] { addAccount(); };
 		if (id == u"archived"_q) return [=] { setArchiveMode(true); };
 		if (id == u"locked"_q) return [=] { openLockedChats(); };
@@ -2215,11 +2262,12 @@ void MainWindow::showMainMenu() {
 			action.status = (item.id == u"status"_q);
 			action.key = item.key;
 			action.id = item.id;
+			action.group = item.group;
 			actions.push_back(std::move(action));
 		};
 		switch (item.condition) {
 		case MainMenuCondition::OtherAccounts:
-			// Other accounts, then Add Account, under My Profile (as tdesktop).
+			// Other accounts, then Add account, under our profile (as tdesktop).
 			for (const auto &account : Core::Accounts()) {
 				if (account.id == Core::ActiveAccount()) {
 					continue;
@@ -2247,7 +2295,7 @@ void MainWindow::showMainMenu() {
 			break;
 		case MainMenuCondition::LockedChats:
 			if (const auto locked = _core->lockedSummary(); locked.count > 0) {
-				push(locked.unread > 0 ? u"Locked Chats (%1)"_q.arg(locked.unread) : item.label, callback(item.id));
+				push(locked.unread > 0 ? u"Locked chats (%1)"_q.arg(locked.unread) : item.label, callback(item.id));
 			}
 			break;
 		case MainMenuCondition::None:
@@ -2329,7 +2377,7 @@ void MainWindow::switchAccount(int id, const QString &chat) {
 	}
 	Core::RememberActiveAccount(id);
 	{
-		auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+		auto settings = Core::SettingsFile();
 		if (chat.isEmpty()) {
 			settings.remove(u"accounts/open_chat"_q);
 		} else {
@@ -2417,7 +2465,7 @@ void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
 void MainWindow::showNewChannel() {
 	Ui::CreateChild<ChannelBox>(
 		this,
-		u"New Channel"_q,
+		u"New channel"_q,
 		QString(),
 		QString(),
 		u"Create"_q,
@@ -2620,11 +2668,11 @@ ForwardBox *MainWindow::showNewChat() {
 
 void MainWindow::showNewGroup() {
 	// tdesktop: members first, then the name.
-	const auto box = Ui::CreateChild<ForwardBox>(this, _core, u"New Group"_q, u"Next"_q, QStringList());
+	const auto box = Ui::CreateChild<ForwardBox>(this, _core, u"New group"_q, u"Next"_q, QStringList());
 	box->chosenMany() | rpl::on_next([=](QStringList members) {
 		Ui::CreateChild<InputBox>(
 			this,
-			u"New Group"_q,
+			u"New group"_q,
 			u"Group name"_q,
 			QString(),
 			u"Create"_q,
@@ -2709,6 +2757,32 @@ void MainWindow::debugOnline(const QString &chat) {
 
 void MainWindow::debugSchedule(int which) {
 	_history->debugSchedule(which);
+}
+
+// What the open chat does when a page of older messages arrives, and then
+// when one of its messages changes.
+void MainWindow::debugHistoryPage() {
+	const auto chat = _history->chat();
+	const auto last = _core->messagesBefore(chat, std::nullopt, 1);
+	auto timer = QElapsedTimer();
+	timer.start();
+	_history->messagesChanged({ chat, {} });
+	const auto page = timer.restart();
+	if (!last.empty()) {
+		_history->messagesChanged({ chat, { last.front().id } });
+	}
+	std::fprintf(stderr, "[history-page] loaded=%d page=%lld ms, one message=%lld ms\n",
+		_history->loadedCount(), static_cast<long long>(page), static_cast<long long>(timer.elapsed()));
+}
+
+void MainWindow::debugHistoryScroll(int delta) {
+	auto timer = QElapsedTimer();
+	timer.start();
+	_history->debugScroll(delta);
+	const auto scroll = timer.restart();
+	_history->repaint();
+	std::fprintf(stderr, "[history-scroll] loaded=%d scroll=%lld ms, paint=%lld ms\n",
+		_history->loadedCount(), static_cast<long long>(scroll), static_cast<long long>(timer.elapsed()));
 }
 
 void MainWindow::debugSettingsClick(int y) {
@@ -2841,10 +2915,22 @@ void MainWindow::showProfile() {
 	if (_profileBox || (_debugSettings && _debugSettings->navigationBusy())) {
 		return;
 	}
-	const auto animate = !anim::Disabled()
-		&& _debugSettings && _debugSettings->isVisible()
+	const auto open = _debugSettings && _debugSettings->isVisible()
 		&& !_debugSettings->testAttribute(Qt::WA_TransparentForMouseEvents);
-	showSettings();
+	if (!open || _debugSettings->wide()) {
+		// On its own, or over the wide Settings window.
+		_profileBox = Ui::CreateChild<ProfileBox>(this, _core, [=] {
+			const auto profile = _profileBox;
+			_profileBox = nullptr;
+			Ui::Whatagram::FadeOutLayer(profile.data());
+			if (_debugSettings) {
+				_debugSettings->setFocus();
+			}
+		}, false);
+		Ui::Whatagram::FadeInLayer(_profileBox.data());
+		return;
+	}
+	const auto animate = !anim::Disabled();
 	const auto settings = _debugSettings;
 	const auto focus = QPointer<QWidget>(settings->focusWidget());
 	const auto from = animate
@@ -2872,7 +2958,7 @@ void MainWindow::showProfile() {
 				(focus ? focus.data() : settings.data())->setFocus();
 			}
 		});
-	});
+	}, true);
 	if (!from.isNull()) {
 		const auto profile = _profileBox;
 		const auto to = SettingsBox::CapturePage(profile.data(), profile->panelRect());
@@ -2901,7 +2987,7 @@ void MainWindow::showBlocked() {
 void MainWindow::showJoinGroup(const QString &link) {
 	Ui::CreateChild<InputBox>(
 		this,
-		u"Join Group or Channel"_q,
+		u"Join group or channel"_q,
 		u"Group or channel link (chat.whatsapp.com/\u2026 or whatsapp.com/channel/\u2026)"_q,
 		link,
 		u"Join"_q,
@@ -2947,6 +3033,17 @@ MediaView *MainWindow::openMediaView(
 		}
 		openChatAt(what.first, what.second);
 	}, view->lifetime());
+	view->setReopenHandler(crl::guard(this, [=](const QString &chat, const QString &id) {
+		const auto rows = _core->messagesById(chat, { id });
+		if (rows.empty()) {
+			return;
+		} else if (isMinimized()) {
+			setWindowState(windowState() & ~Qt::WindowMinimized);
+		}
+		activateWindow();
+		raise();
+		openMediaView(chat, rows.front());
+	}));
 	view->closedAt() | rpl::on_next([=](QString id) {
 		if (shared) {
 			shared->restoreViewedItem(id);
@@ -3319,7 +3416,7 @@ int MainWindow::feedbackStatusHeight() const {
 	if (!_mainShown) {
 		return 0;
 	}
-	const auto target = kStatusLineHeight * StatusLines(_statusView);
+	const auto target = StatusLineHeight() * StatusLines(_statusView);
 	return _statusHeightAnimation.animating()
 		? int(std::lround(_statusHeightAnimation.value(target)))
 		: target;
@@ -3328,7 +3425,7 @@ int MainWindow::feedbackStatusHeight() const {
 void MainWindow::applyStatusView(const PersistentStatusView &view) {
 	const auto from = feedbackStatusHeight();
 	_statusView = view;
-	const auto to = _mainShown ? kStatusLineHeight * StatusLines(view) : 0;
+	const auto to = _mainShown ? StatusLineHeight() * StatusLines(view) : 0;
 	if (from == to || !_mainShown) {
 		_statusHeightAnimation.stop();
 		updateGeometries();
@@ -3637,12 +3734,12 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 			QRect(textLeft, 0, dialogsWidth - textLeft - st::dialogsPadding.left(), st::dialogsHeaderHeight),
 			Qt::AlignVCenter | Qt::AlignLeft,
 			(_dialogs->folder() == Dialogs::Folder::Locked)
-				? u"Locked Chats"_q
+				? u"Locked chats"_q
 				: (_dialogs->folder() == Dialogs::Folder::Communities)
 				? ((_communitiesList && !_communitiesList->headerStatus().isEmpty())
 					? QString() // drawn below with its status line
 					: _communitiesList ? _communitiesList->headerTitle() : u"Communities"_q)
-				: u"Archived Chats"_q); // tdesktop: the folder's name
+				: u"Archived chats"_q); // tdesktop: the folder's name
 		if (_dialogs->folder() == Dialogs::Folder::Communities
 			&& _communitiesList
 			&& !_communitiesList->headerStatus().isEmpty()) {
@@ -3682,7 +3779,8 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 		p.fillRect(strip, st::dialogsBg);
 		p.fillRect(strip.x(), strip.y(), strip.width(), st::lineWidth, st::shadowFg);
 		p.setFont(st::msgDateFont);
-		auto row = QRect(10, strip.y(), strip.width() - 20, 26);
+		const auto skip = style::ConvertScale(10);
+		auto row = QRect(skip, strip.y(), strip.width() - 2 * skip, StatusLineHeight());
 		const auto draw = [&](const QString &text, bool error) {
 			if (!text.isEmpty()) {
 				p.setPen(error ? st::attentionButtonFg : st::windowSubTextFg);

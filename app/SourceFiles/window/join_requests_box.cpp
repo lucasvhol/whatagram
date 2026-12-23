@@ -32,13 +32,11 @@ constexpr auto kMaxVisible = 7;
 } // namespace
 
 JoinRequestsBox::JoinRequestsBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &chat)
-: LayerPanel(parent, u"Pending Requests"_q)
+: LayerPanel(parent, u"Pending requests"_q)
 , _core(core)
 , _chat(chat)
-, _approveAll(this, rpl::single(u"Approve all"_q), st::defaultBoxButton)
-, _done(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
+, _approveAll(this, rpl::single(u"Approve all"_q), st::defaultBoxButton) {
 	setMouseTracking(true);
-	_done->setClickedCallback([=] { close(); });
 	_approveAll->setClickedCallback([=] {
 		auto all = QStringList();
 		for (const auto &row : _rows) {
@@ -100,11 +98,9 @@ int JoinRequestsBox::layoutContent(int left, int top, int width) {
 	_listTop = top;
 	auto y = top;
 	y += std::max(visibleRows(), 2) * st::forwardRowHeight;
-	y += 22;
-	const auto right = left + width + st::forwardPadding.right();
-	_done->moveToLeft(right - 10 - _done->width(), y);
-	_approveAll->moveToLeft(right - 10 - _done->width() - 8 - _approveAll->width(), y);
-	y += _done->height() + 10;
+	y += _approveAll->isHidden()
+		? BottomSkip()
+		: placeButtons(left, y, width, { _approveAll.data() });
 	return y - top;
 }
 

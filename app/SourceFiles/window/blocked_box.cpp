@@ -20,11 +20,9 @@ constexpr auto kMaxVisible = 7;
 } // namespace
 
 BlockedBox::BlockedBox(QWidget *parent, not_null<Bridge::Core*> core)
-: LayerPanel(parent, u"Blocked Users"_q)
-, _core(core)
-, _done(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
+: LayerPanel(parent, u"Blocked users"_q)
+, _core(core) {
 	setMouseTracking(true);
-	_done->setClickedCallback([=] { close(); });
 	_core->blockedChanged() | rpl::on_next([=] {
 		refresh();
 		relayout();
@@ -56,13 +54,7 @@ int BlockedBox::visibleRows() const {
 
 int BlockedBox::layoutContent(int left, int top, int width) {
 	_listTop = top;
-	auto y = top;
-	y += std::max(visibleRows(), 2) * st::forwardRowHeight;
-	y += 22;
-	const auto right = left + width + st::forwardPadding.right();
-	_done->moveToLeft(right - 10 - _done->width(), y);
-	y += _done->height() + 10;
-	return y - top;
+	return std::max(visibleRows(), 2) * st::forwardRowHeight + BottomSkip();
 }
 
 QRect BlockedBox::unblockRect(int index) const {

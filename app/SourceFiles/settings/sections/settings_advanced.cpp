@@ -14,8 +14,8 @@ void SettingsBox::buildAdvancedPage(not_null<SettingsPage*> raw) {
 	using SettingsInternal::SetBool;
 
 	const auto hasTray = _callbacks.hasTray && _callbacks.hasTray();
-	raw->addHeader(u"System integration"_q);
 	if (hasTray) {
+		raw->addHeader(u"System integration"_q);
 		raw->addToggle(nullptr, u"Launch Whatagram when the system starts"_q, [] {
 			return Tray::AutostartEnabled();
 		}, [](bool on) {

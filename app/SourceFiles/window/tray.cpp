@@ -176,7 +176,7 @@ QIcon TrayIcon(int unread, bool muted) {
 }
 
 void ForgetTrayIconStyle() {
-	auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	auto settings = Core::SettingsFile();
 	if (settings.contains(u"tray/icon_style"_q)) {
 		settings.remove(u"tray/icon_style"_q);
 	}

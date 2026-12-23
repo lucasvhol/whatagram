@@ -34,8 +34,8 @@ constexpr auto kRate = 44100;
 constexpr auto kDedupWindowMs = 5000;
 constexpr auto kMaxDedupEntries = 256;
 
-QSettings Settings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+Core::SettingsFile Settings() {
+	return Core::SettingsFile();
 }
 
 QByteArray Wav(const std::vector<int16_t> &samples) {
@@ -558,7 +558,7 @@ QString MigrateLegacyChoice(const QString &choice) {
 	return choice;
 }
 
-bool OptionalPref(const QSettings &s, const QString &newKey, const QString &legacyKey) {
+bool OptionalPref(const Core::SettingsFile &s, const QString &newKey, const QString &legacyKey) {
 	if (s.contains(newKey)) {
 		return s.value(newKey, false).toBool();
 	}
@@ -569,7 +569,7 @@ bool OptionalPref(const QSettings &s, const QString &newKey, const QString &lega
 }
 
 QString CustomChoice(
-		const QSettings &s,
+		const Core::SettingsFile &s,
 		const QString &newKey,
 		const QString &legacyKey,
 		const QString &fallback) {

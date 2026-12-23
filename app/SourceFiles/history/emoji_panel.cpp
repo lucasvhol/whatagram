@@ -27,8 +27,8 @@ constexpr auto kRecentLimit = 32; // four rows
 
 using Section = Ui::Emoji::Section;
 
-QSettings Settings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+Core::SettingsFile Settings() {
+	return Core::SettingsFile();
 }
 
 std::vector<EmojiPtr> LoadRecent() {
@@ -580,7 +580,7 @@ protected:
 		const auto sticker = _stickers[index];
 		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 		_menu->addAction(
-			sticker.favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q,
+			sticker.favorite ? u"Remove from favorites"_q : u"Add to favorites"_q,
 			[=] { _favoriteToggles.fire_copy(sticker); },
 			sticker.favorite ? &st::menuIconUnfave : &st::menuIconFave);
 		// The panel's dropdown hides when the mouse leaves it, and the menu

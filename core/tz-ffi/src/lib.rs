@@ -99,6 +99,8 @@ mod ffi {
         from_me: bool,
         ts: i64,
         expires_at: i64,
+        /// A disappearing message someone kept.
+        kept: bool,
         kind: i64,
         text: String,
         status: i64,
@@ -302,6 +304,9 @@ mod ffi {
         /// (video and audio playback without loading the whole file).
         type MediaStream;
         fn size(self: &MediaStream) -> u64;
+        /// Whether the byte at `offset` is here (a file still downloading);
+        /// an error: it never will be.
+        fn ready(self: &mut MediaStream, offset: u64) -> Result<bool>;
         fn read_at(self: &mut MediaStream, offset: u64, max: usize) -> Result<Vec<u8>>;
         type Core;
 
@@ -343,6 +348,11 @@ mod ffi {
         fn chat_title(self: &Core, chat: &str) -> Result<String>;
         /// A saved contact (its own full or first name), as `sender_saved`.
         fn contact_saved(self: &Core, jid: &str) -> Result<bool>;
+        /// A contact's saved full and first name; none when not saved.
+        fn contact_saved_names(self: &Core, jid: &str) -> Result<Vec<String>>;
+        /// Saves or renames a contact (an empty name removes it).
+        fn save_contact(self: &Core, jid: &str, full_name: &str, first_name: &str, on_phone: bool);
+        fn keep_message(self: &Core, chat: &str, id: &str, keep: bool);
         /// Messages older than (anchor_ts, anchor_seq), or the newest if `!has_anchor`; oldest first.
         fn messages_before(self: &Core, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
         fn messages_after(self: &Core, chat: &str, anchor_ts: i64, anchor_seq: i64, limit: i64) -> Result<Vec<MessageDto>>;
@@ -584,6 +594,8 @@ mod ffi {
         fn label_chats(self: &Core, label: &str) -> Result<Vec<String>>;
         /// WhatsApp's Favorites list from the phone, in its order.
         fn favorite_chats(self: &Core) -> Result<Vec<String>>;
+        /// Put a chat in the Favorites list or take it out (synced to the phone).
+        fn set_favorite_chat(self: &Core, chat: &str, favorite: bool);
         /// [community, name] of the community a group is linked to; empty if none.
         fn community_of(self: &Core, group: &str) -> Result<Vec<String>>;
         /// [settings, our role] of a group as last fetched; empty if unknown.
@@ -605,6 +617,8 @@ mod ffi {
         fn sync_with_phone(self: &Core);
         fn request_full_history(self: &Core);
         fn full_history_status(self: &Core);
+        fn set_deep_history(self: &Core, on: bool);
+        fn deep_history_status(self: &Core);
         /// Pin a chat on this computer only.
         fn set_local_pin(self: &Core, chat: &str, pinned: bool);
         /// One chat's privacy overrides: 1 no read/played receipts, 2 no typing.
@@ -679,6 +693,8 @@ mod ffi {
         fn media_bytes(self: &Core, chat: &str, id: &str) -> Result<Vec<u8>>;
         /// A stream over the cached media (error if not cached).
         fn open_media_stream(self: &Core, chat: &str, id: &str, for_export: bool) -> Result<Box<MediaStream>>;
+        /// A video that is downloading now, to play what has arrived.
+        fn open_arriving_stream(self: &Core, chat: &str, id: &str) -> Result<Box<MediaStream>>;
         /// Writes a plaintext copy for the system's default app (cleared on
         /// every start) and returns its path; empty if not cached.
         fn open_media(self: &Core, chat: &str, id: &str) -> Result<String>;
@@ -718,20 +734,38 @@ mod ffi {
 
 use ffi::{ChatDto, ContactDto, Event, MessageDto, OutgoingMediaDto, ReactionDto, SearchHitDto, StickerDto};
 
+enum StreamSource {
+    Whole(tz_core::media::CacheReader),
+    Arriving(Box<tz_core::arriving::ArrivingReader>),
+}
+
 pub struct MediaStream {
-    reader: tz_core::media::CacheReader,
+    source: StreamSource,
     expires_at: Option<i64>,
 }
 
 impl MediaStream {
     fn size(&self) -> u64 {
-        self.reader.len()
+        match &self.source {
+            StreamSource::Whole(reader) => reader.len(),
+            StreamSource::Arriving(reader) => reader.len(),
+        }
+    }
+
+    fn ready(&mut self, offset: u64) -> anyhow::Result<bool> {
+        match &mut self.source {
+            StreamSource::Whole(_) => Ok(true),
+            StreamSource::Arriving(reader) => reader.ready(offset),
+        }
     }
 
     fn read_at(&mut self, offset: u64, max: usize) -> anyhow::Result<Vec<u8>> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
         anyhow::ensure!(self.expires_at.is_none_or(|expires| expires > now), "message media expired");
-        self.reader.read_at(offset, max)
+        match &mut self.source {
+            StreamSource::Whole(reader) => reader.read_at(offset, max),
+            StreamSource::Arriving(reader) => reader.read_at(offset, max),
+        }
     }
 }
 
@@ -1331,6 +1365,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         from_me: m.from_me,
         ts: m.ts,
         expires_at: m.expires_at.unwrap_or_default(),
+        kept: m.kept,
         kind: m.kind,
         text: m.text.unwrap_or_default(),
         status: m.status,
@@ -1587,11 +1622,6 @@ impl Core {
         Ok(())
     }
 
-    /// Every UI read goes through here, on the UI thread. A read that takes
-    /// longer than a frame (a WAL checkpoint, a big chat) is logged with its
-    /// call site, at most about once a second, with the number of slow reads
-    /// since the last line (ARC-03).
-    #[track_caller]
     fn open_background_accounts(&mut self, data_dir: &str, device_name: &str, offline: bool) -> Vec<u32> {
         let Some(runtime) = self.runtime.as_ref() else { return Vec::new() };
         let shown = self.account.as_ref().map(|a| a.id());
@@ -1684,6 +1714,11 @@ impl Core {
         })
     }
 
+    /// Every UI read goes through here, on the UI thread. A read that takes
+    /// longer than a frame (a WAL checkpoint, a big chat) is logged with its
+    /// call site, at most about once a second, with the number of slow reads
+    /// since the last line (ARC-03).
+    #[track_caller]
     fn with_reader<T>(&self, f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> anyhow::Result<T> {
         let started = std::time::Instant::now();
         let guard = self.reader.lock().unwrap();
@@ -1704,6 +1739,7 @@ impl Core {
         }
     }
 
+    #[track_caller]
     fn with_shared_media_reader<T>(&self, read: impl FnOnce(&Reader) -> anyhow::Result<T>) -> anyhow::Result<T> {
         let guard = self.shared_media_reader.lock().unwrap();
         if let Some(reader) = guard.as_ref() {
@@ -2176,6 +2212,10 @@ impl Core {
         self.with_reader(|r| Ok(r.favorites()?))
     }
 
+    fn set_favorite_chat(&self, chat: &str, favorite: bool) {
+        self.command(Command::FavoriteChat { chat: chat.to_owned(), favorite });
+    }
+
     fn label_chats(&self, label: &str) -> anyhow::Result<Vec<String>> {
         self.with_reader(|r| Ok(r.label_chats(label)?))
     }
@@ -2638,6 +2678,14 @@ impl Core {
         self.command(Command::FullHistoryStatus);
     }
 
+    fn set_deep_history(&self, on: bool) {
+        self.command(Command::SetDeepHistory(on));
+    }
+
+    fn deep_history_status(&self) {
+        self.command(Command::DeepHistoryStatus);
+    }
+
     fn fetch_full_picture(&self, jid: &str) {
         self.command(Command::FetchFullPicture { jid: jid.to_owned() });
     }
@@ -2735,7 +2783,21 @@ impl Core {
         }
         let meta = message.media.ok_or_else(|| anyhow::anyhow!("no media"))?;
         let reader = cache.open(&meta.cache_name)?.ok_or_else(|| anyhow::anyhow!("not downloaded"))?;
-        Ok(Box::new(MediaStream { reader, expires_at: message.expires_at }))
+        Ok(Box::new(MediaStream { source: StreamSource::Whole(reader), expires_at: message.expires_at }))
+    }
+
+    fn open_arriving_stream(&self, chat: &str, id: &str) -> anyhow::Result<Box<MediaStream>> {
+        let cache = self.media.as_deref().ok_or_else(|| anyhow::anyhow!("no account open"))?;
+        let (rows, raw) = self.with_reader(|r| Ok((r.messages_by_id(chat, &[id.to_owned()])?, r.message_raw(chat, id)?)))?;
+        let message = rows.into_iter().next().ok_or_else(|| anyhow::anyhow!("no media"))?;
+        let meta = message.media.ok_or_else(|| anyhow::anyhow!("no media"))?;
+        let key = raw
+            .as_deref()
+            .and_then(tz_core::arriving::StreamKey::from_raw)
+            .ok_or_else(|| anyhow::anyhow!("can't be checked while it downloads"))?;
+        let reader = tz_core::arriving::ArrivingReader::open(cache, &meta.cache_name, key)?
+            .ok_or_else(|| anyhow::anyhow!("not downloading"))?;
+        Ok(Box::new(MediaStream { source: StreamSource::Arriving(Box::new(reader)), expires_at: message.expires_at }))
     }
 
     fn media_bytes(&self, chat: &str, id: &str) -> anyhow::Result<Vec<u8>> {
@@ -2841,6 +2903,24 @@ impl Core {
 
     fn contact_saved(&self, jid: &str) -> anyhow::Result<bool> {
         self.with_reader(|r| Ok(r.contact_saved(jid)?))
+    }
+
+    fn contact_saved_names(&self, jid: &str) -> anyhow::Result<Vec<String>> {
+        let (full, first) = self.with_reader(|r| r.contact_saved_names(jid))?;
+        Ok(if full.is_empty() && first.is_empty() { Vec::new() } else { vec![full, first] })
+    }
+
+    fn save_contact(&self, jid: &str, full_name: &str, first_name: &str, on_phone: bool) {
+        self.command(Command::SaveContact {
+            jid: jid.to_owned(),
+            full_name: full_name.to_owned(),
+            first_name: first_name.to_owned(),
+            on_phone,
+        });
+    }
+
+    fn keep_message(&self, chat: &str, id: &str, keep: bool) {
+        self.command(Command::KeepMessage { chat: chat.to_owned(), id: id.to_owned(), keep });
     }
 
     fn messages_before(&self, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, limit: i64) -> anyhow::Result<Vec<MessageDto>> {

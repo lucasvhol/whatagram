@@ -24,8 +24,13 @@ impl Refresh {
         if !self.running { self.ready_at = None; }
     }
 
+    /// Whether `begin` would start a run now.
+    pub(crate) fn ready(&self, now: Instant) -> bool {
+        !self.running && self.ready_at.is_none_or(|at| at <= now)
+    }
+
     pub(crate) fn begin(&mut self, now: Instant) -> bool {
-        if self.running || self.ready_at.is_some_and(|at| at > now) { return false; }
+        if !self.ready(now) { return false; }
         self.running = true;
         true
     }

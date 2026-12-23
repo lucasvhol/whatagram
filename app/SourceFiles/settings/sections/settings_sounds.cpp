@@ -17,11 +17,14 @@ void SettingsBox::buildSoundsPage(not_null<SettingsPage*> raw) {
 	using SettingsInternal::SetBool;
 	using SettingsInternal::Settings;
 
-	raw->addHeader(u"Notification sounds"_q);
-	raw->addToggle(&st::menuIconUnmute, u"Allow sound"_q, [] { return NotificationSound(); }, [=](bool on) {
-		SetBool(u"notifications/sound"_q, on);
-		rebuild();
-	});
+	if (!NotificationSound()) {
+		raw->addHeader(u"Sounds"_q);
+		raw->addDescription(u"Sounds are off for the whole app."_q);
+		raw->addButton(&st::menuIconUnmute, u"Turn sounds on"_q, [=] {
+			SetBool(u"notifications/sound"_q, true);
+			rebuild();
+		});
+	}
 	if (NotificationSound()) {
 		raw->addHeader(u"Sound pack"_q);
 		raw->addWidgets({ new SoundPackSelector(raw, true, [=] { rebuild(); }) }, 0, 0);

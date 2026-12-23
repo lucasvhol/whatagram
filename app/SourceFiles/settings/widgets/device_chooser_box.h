@@ -13,7 +13,7 @@
 
 namespace Ui {
 class ElasticScroll;
-class RoundButton;
+class IconButton;
 } // namespace Ui
 
 namespace Window {
@@ -50,7 +50,7 @@ private:
 	Fn<void()> _onChosen;
 	object_ptr<Ui::ElasticScroll> _scroll;
 	QPointer<SettingsPage> _list;
-	object_ptr<Ui::RoundButton> _close;
+	object_ptr<Ui::IconButton> _close;
 };
 
 } // namespace Window

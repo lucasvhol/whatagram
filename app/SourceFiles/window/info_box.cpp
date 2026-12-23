@@ -257,6 +257,8 @@ public:
 			? Action::AddMembers
 			: (name == u"invite"_q)
 			? Action::InviteLink
+			: (name == u"contact"_q)
+			? Action::Contact
 			: Action::Leave;
 		activate(action);
 	}
@@ -505,6 +507,7 @@ private:
 		SharedVoice,
 		SharedPolls,
 		CommonGroups,
+		Contact,
 		// ZF11: the community card.
 		CommunityGroup,
 		ViewCommunity,
@@ -844,6 +847,11 @@ private:
 					+ st::infoLabelFont->height
 					+ st::infoLabeledPadding.bottom();
 			}
+			// A person's contact entry (WhatsApp keeps it by phone number).
+			if (person && _chat.endsWith(u"@s.whatsapp.net"_q)) {
+				_contactSaved = _core->contactSaved(_chat);
+				rows({ Action::Contact });
+			}
 			y += st::infoSectionPadding;
 		}
 		_selectionRow = -1;
@@ -866,9 +874,6 @@ private:
 			for (const auto &[id, title] : _card->siblings) {
 				_actions.push_back({ Action::CommunityGroup, y, id, title, st::infoMemberHeight });
 				y += st::infoMemberHeight;
-			}
-			if (_myRole > 0) {
-				rows({ Action::LeaveCommunity });
 			}
 			y += st::infoSectionPadding;
 		}
@@ -908,7 +913,6 @@ private:
 			y += st::infoSectionPadding;
 		}
 
-		// A person's groups in common.
 		if (person && _commonGroups > 0) {
 			section(QString());
 			rows({ Action::CommonGroups });
@@ -973,8 +977,11 @@ private:
 			y += st::infoSectionPadding;
 		}
 
-		// Last, apart: leaving, or blocking.
+		// Last, apart: taking it out of its community, leaving, blocking.
 		auto last = std::vector<Action>();
+		if (_card && _myRole > 0) {
+			last.push_back(Action::LeaveCommunity);
+		}
 		if (_group && _myRole >= 0) {
 			last.push_back(Action::Leave);
 		}
@@ -1107,14 +1114,15 @@ private:
 			case Action::Leave: return st::menuIconLeaveAttention;
 			case Action::Block: return _blocked ? st::menuIconUnblock : st::menuIconBlockAttention;
 			case Action::SharedMedia: return st::infoIconMediaPhoto;
-			case Action::SharedVideos: return st::menuIconVideoCall;
+			case Action::SharedVideos: return st::infoIconMediaVideo;
 			case Action::SharedGifs: return st::menuIconPhoto;
 			case Action::SharedFiles: return st::infoIconMediaFile;
 			case Action::SharedLinks: return st::infoIconMediaLink;
-			case Action::SharedAudio: return st::infoIconMediaVoice;
+			case Action::SharedAudio: return st::infoIconMediaAudio;
 			case Action::SharedVoice: return st::infoIconMediaVoice;
 			case Action::SharedPolls: return st::menuIconPoll;
 			case Action::CommonGroups: return st::infoIconCommonGroups;
+			case Action::Contact: return _contactSaved ? st::menuIconEdit : st::menuIconAddMembers;
 			case Action::CommunityGroup: return st::menuIconGroups;
 			case Action::ViewCommunity: return st::menuIconInfo;
 			case Action::LeaveCommunity: return st::communityRemoveIcon;
@@ -1123,10 +1131,16 @@ private:
 			}
 			Unexpected("Action in InfoContent::paintAction.");
 		}();
-		icon.paint(p, st::infoIconLeft, row.top + (st::infoActionHeight - icon.height()) / 2, width());
+		// The menu icons are smaller than the info ones: one line for all.
+		const auto box = st::infoIconInformation.width();
+		icon.paint(
+			p,
+			st::infoIconLeft + (box - icon.width()) / 2,
+			row.top + (st::infoActionHeight - icon.height()) / 2,
+			width());
 		const auto text = [&] {
 			switch (row.kind) {
-			case Action::SendMessage: return u"Send Message"_q;
+			case Action::SendMessage: return u"Send message"_q;
 			case Action::Mute: return u"Notifications"_q;
 			case Action::Pin: return _info.pinned ? u"Unpin chat"_q : u"Pin chat"_q;
 			case Action::Archive: return _archived ? u"Unarchive chat"_q : u"Archive chat"_q;
@@ -1137,7 +1151,7 @@ private:
 			case Action::InviteLink: return u"Invite link"_q;
 			case Action::JoinRequests: return u"Pending requests"_q;
 			case Action::Leave: return u"Exit group"_q;
-			case Action::Block: return _blocked ? u"Unblock user"_q : u"Block user"_q;
+			case Action::Block: return _blocked ? u"Unblock"_q : u"Block"_q;
 			case Action::SharedMedia: return !_shared[1]
 				? Plural(_shared[0], u"photo"_q, u"photos"_q)
 				: !_shared[0]
@@ -1150,6 +1164,7 @@ private:
 			case Action::SharedAudio: return Plural(_shared[5], u"audio file"_q, u"audio files"_q);
 			case Action::SharedVoice: return Plural(_shared[6], u"voice message"_q, u"voice messages"_q);
 			case Action::SharedPolls: return Plural(_shared[7], u"poll"_q, u"polls"_q);
+			case Action::Contact: return _contactSaved ? u"Edit contact"_q : u"Add to contacts"_q;
 			case Action::CommonGroups: return Plural(_commonGroups, u"group in common"_q, u"groups in common"_q);
 			case Action::CommunityGroup: return row.text;
 			case Action::ViewCommunity: return u"View community"_q;
@@ -1396,7 +1411,7 @@ private:
 		_menu->addAction(u"Message"_q, [=] { _openChat.fire_copy(jid); }, &st::menuIconChats);
 		if (jid.endsWith(u"@s.whatsapp.net"_q) && jid != u"0@s.whatsapp.net"_q) {
 			const auto rawPhone = Ui::Whatagram::FallbackTitle(jid);
-			_menu->addAction(u"Copy Phone Number"_q, [=] {
+			_menu->addAction(u"Copy phone number"_q, [=] {
 				QGuiApplication::clipboard()->setText(rawPhone);
 				ShowFeedbackToast(window(), u"Phone number copied."_q, FeedbackCategory::Clipboard);
 			}, &st::menuIconCopy);
@@ -1579,7 +1594,7 @@ private:
 			for (const auto &m : _members) {
 				exclude.push_back(m.jid);
 			}
-			const auto box = Ui::CreateChild<ForwardBox>(window(), _core, u"Add Members"_q, u"Add"_q, exclude);
+			const auto box = Ui::CreateChild<ForwardBox>(window(), _core, u"Add members"_q, u"Add"_q, exclude);
 			box->chosenMany() | rpl::on_next([=](QStringList jids) {
 				_core->changeGroupMembers(_chat, jids, Bridge::MemberChange::Add);
 			}, box->lifetime());
@@ -1597,6 +1612,13 @@ private:
 				u"Exit \u201C%1\u201D? You will no longer get its messages. The chat stays in your list."_q.arg(title()),
 				u"Exit group"_q,
 				[=] { _core->leaveGroup(_chat); });
+			break;
+		case Action::Contact:
+			Ui::CreateChild<ContactBox>(
+				window(),
+				_core,
+				_chat,
+				Ui::Whatagram::FallbackTitle(_chat) == title() ? QString() : title());
 			break;
 		case Action::Block:
 			if (_blocked) {
@@ -1670,6 +1692,7 @@ private:
 	std::vector<std::pair<QString, QString>> _business; // label, value
 	int _myRole = -1;
 	bool _blocked = false;
+	bool _contactSaved = false;
 	int _privacy = 0; // Bridge::ChatPrivacy bits
 	std::optional<Bridge::Presence> _presence;
 	std::array<int, 8> _shared = {};
@@ -1974,7 +1997,7 @@ void InfoColumn::paintEvent(QPaintEvent *e) {
 	p.drawText(
 		titleLeft,
 		(st::historyTopBarHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		_group ? u"Group Info"_q : _chat.endsWith(u"@newsletter"_q) ? u"Channel Info"_q : u"User Info"_q);
+		_group ? u"Group info"_q : _chat.endsWith(u"@newsletter"_q) ? u"Channel info"_q : u"Contact info"_q);
 }
 
 rpl::producer<QString> InfoBox::openChatRequests() const {
@@ -2046,7 +2069,7 @@ void InfoBox::paintEvent(QPaintEvent *e) {
 	p.drawText(
 		panel.x() + titleLeft,
 		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		_group ? u"Group Info"_q : (!_stack.empty() && _stack.back().endsWith(u"@newsletter"_q)) ? u"Channel Info"_q : u"User Info"_q);
+		_group ? u"Group info"_q : (!_stack.empty() && _stack.back().endsWith(u"@newsletter"_q)) ? u"Channel info"_q : u"Contact info"_q);
 }
 
 void InfoBox::mousePressEvent(QMouseEvent *e) {

@@ -89,6 +89,7 @@ private:
 	void layoutViewport(QRect area);
 	void invalidateList(QRect area = {});
 	void queuePagination(bool newer);
+	void askPhoneNearEnd();
 	void showHeaderMenu();
 	void changeSelection(int index, bool range);
 	void clearSelection();
@@ -187,6 +188,7 @@ private:
 	int _layoutWidth = 0;
 	bool _exhausted = false;
 	bool _askedPhone = false;
+	bool _olderArrived = false; // the page we asked for, before its reload
 	Bridge::RemoteHistoryState _remoteHistory = Bridge::RemoteHistoryState::Unknown;
 	bool _olderLoading = false;
 	bool _newerLoading = false;

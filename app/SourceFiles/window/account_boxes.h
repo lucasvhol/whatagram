@@ -22,7 +22,9 @@ class ConfirmBox;
 
 class ProfileBox final : public Ui::RpWidget {
 public:
-	ProfileBox(QWidget *parent, not_null<Bridge::Core*> core, Fn<void()> back);
+	// `slid`: it came in from Settings, and an arrow leads back there;
+	// otherwise it stands on its own, with an X.
+	ProfileBox(QWidget *parent, not_null<Bridge::Core*> core, Fn<void()> back, bool slid);
 	[[nodiscard]] QRect panelRect() const;
 
 protected:
@@ -57,6 +59,7 @@ private:
 	bool _closing = false;
 	QString _saveError;
 	QPointer<ConfirmBox> _discard;
+	const bool _slid = false;
 	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::ElasticScroll> _scroll;
 	QPointer<Ui::RpWidget> _body;
@@ -101,7 +104,6 @@ private:
 	void paintKeys(QPainter &p, const Shortcut &shortcut, int right, int centerY) const;
 
 	std::vector<std::vector<Section>> _columns;
-	object_ptr<Ui::RoundButton> _done;
 	bool _twoColumns = true;
 	int _listTop = 0;
 	int _listLeft = 0;

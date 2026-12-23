@@ -27,6 +27,9 @@ namespace Window::Viewer {
 	const QSize &contentSize,
 	bool allowUpscaleTwoX = false);
 
+// Fits `contentSize` inside `bounds` at any scale (fullscreen video).
+[[nodiscard]] QRect FillRect(const QRect &bounds, const QSize &contentSize);
+
 [[nodiscard]] double FitScale(const QRect &fitRect, const QSize &contentSize);
 
 [[nodiscard]] QRect RectForZoom(

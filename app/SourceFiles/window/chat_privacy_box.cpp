@@ -56,9 +56,8 @@ private:
 		top += kRowSkip;
 		place(_receipts, _receiptsAbout);
 		place(_typing, _typingAbout);
-		_save->moveToLeft(left + width - _save->width(), top);
-		_cancel->moveToLeft(left + width - _save->width() - kRowSkip - _cancel->width(), top);
-		return top + _save->height() + kRowSkip - start;
+		top -= 2 * kRowSkip;
+		return top + placeButtons(left, top, width, { _save.data(), _cancel.data() }) - start;
 	}
 
 	void save() {

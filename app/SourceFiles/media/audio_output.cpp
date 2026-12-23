@@ -13,7 +13,7 @@ namespace Media {
 namespace {
 
 QAudioDevice ChosenOutputDevice() {
-	const auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	const auto settings = Core::SettingsFile();
 	const auto saved = QByteArray::fromHex(settings.value(u"audio/output_device_id"_q).toByteArray());
 	if (!saved.isEmpty()) {
 		for (const auto &device : QMediaDevices::audioOutputs()) {

@@ -41,7 +41,6 @@ private:
 	};
 	int layoutContent(int left, int top, int width) override;
 	void paintContent(QPainter &p, QRect panel) override;
-	[[nodiscard]] int preferredWidth() const override;
 	void refresh();
 	[[nodiscard]] int visibleRows() const;
 	[[nodiscard]] bool failedTextContains(QPoint point) const;
@@ -53,7 +52,6 @@ private:
 	Ui::Whatagram::CommunitiesState _state = Ui::Whatagram::CommunitiesState::Loading;
 	bool _retrying = false;
 	object_ptr<Ui::RoundButton> _create;
-	object_ptr<Ui::RoundButton> _done;
 	rpl::event_stream<QString> _opens;
 	rpl::event_stream<> _createRequests;
 	rpl::event_stream<std::pair<QString, QString>> _groupRequests;

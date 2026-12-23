@@ -36,6 +36,8 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 	using SettingsInternal::Settings;
 	using Download = AutoDownload::Type;
 
+	raw->addHeader(u"Automatic download"_q);
+	raw->addDescription(u"What downloads by itself when a message arrives. Videos and files up to 16 MB."_q);
 	for (const auto group : { false, true }) {
 		if (group) {
 			raw->addDivider();
@@ -54,11 +56,10 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 			});
 		}
 	}
-	raw->addDescription(u"Videos and files download automatically up to 16 MB."_q);
 	raw->addDivider();
 	raw->addHeader(u"Missing media"_q);
 	raw->setLastEntryId(u"storage.missing_media"_q);
-	raw->addWidgets({ new MissingMediaPreview(raw) }, 396, 0);
+	raw->addStretched(new MissingMediaPreview(raw));
 	raw->addToggle(&st::menuIconPhoto, u"Compact missing photos"_q, [] {
 		return CompactMissingMedia();
 	}, [](bool on) {
@@ -95,9 +96,6 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 	raw->addToggle(nullptr, u"Ask where to save files"_q, [] { return AskDownloadPath(); }, [](bool on) {
 		SetBool(u"data/ask_download_path"_q, on);
 	});
-	raw->addToggle(nullptr, u"Remove media older than 3 months"_q, [] { return CleanOldMedia(); }, [=](bool on) {
-		SetBool(u"data/clean_old"_q, on);
-	});
 	raw->addDivider();
 	raw->addHeader(u"Synchronization"_q);
 	raw->addRow(&st::menuIconSync, u"Sync with phone"_q, nullptr, [=] {
@@ -105,33 +103,29 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 	});
 	raw->setLastEntryId(u"storage.sync"_q);
 
-	// Full history on demand: the row shows the request's state; it asks
-	// only when the core says it may (online, nothing in flight, not asked
-	// in the last day).
-	struct FullHistory {
-		QString text = u"Not requested"_q;
-		bool canRequest = false;
+	// Every chat's older messages, page by page. It goes on by itself after
+	// a restart or a lost connection until it is done or stopped here.
+	struct DeepHistory {
+		QString text = u"Not started"_q;
+		bool running = false;
 	};
-	const auto fullHistory = std::make_shared<FullHistory>();
+	const auto deepHistory = std::make_shared<DeepHistory>();
 	_core->syncStatus() | rpl::on_next([=](const Bridge::SyncStatus &status) {
-		if (status.kind != u"full_history"_q) {
+		if (status.kind != u"deep_history"_q) {
 			return;
 		}
-		fullHistory->text = status.text;
-		fullHistory->canRequest = status.ok;
+		deepHistory->text = status.text;
+		deepHistory->running = status.active;
 		raw->update();
 	}, raw->lifetime());
-	raw->addRow(&st::menuIconSync, u"Request older messages"_q, [=] {
-		return fullHistory->text;
+	raw->addRow(&st::menuIconSync, u"Download older messages"_q, [=] {
+		return deepHistory->text;
 	}, [=] {
-		if (fullHistory->canRequest) {
-			fullHistory->canRequest = false;
-			_core->requestFullHistory();
-		}
+		_core->setDeepHistory(!deepHistory->running);
 	});
 	raw->setLastEntryId(u"storage.sync_full_history"_q);
-	raw->addDescription(u"Asks your phone for messages from before this computer was linked. The phone has to be online, and it can be asked once a day."_q);
-	_core->refreshFullHistoryStatus();
+	raw->addDescription(u"Gets the messages from before this computer was linked, chat by chat, from your phone. Keep the phone online; with many chats it can take hours. Click again to stop: what has arrived stays."_q);
+	_core->refreshDeepHistoryStatus();
 }
 
 void SettingsBox::buildStorageUsagePage(not_null<SettingsPage*> raw) {
@@ -173,9 +167,9 @@ void SettingsBox::buildStorageUsagePage(not_null<SettingsPage*> raw) {
 		case 0: return &st::menuIconPhoto;
 		case 1: return &st::settingsIconVideos;
 		case 2: return &st::settingsIconVoice;
-		case 3: return &st::menuIconSoundOn;
+		case 3: return &st::settingsIconAudio;
 		case 4: return &st::settingsIconFiles;
-		case 5: return &st::menuIconStar;
+		case 5: return &st::menuIconFave;
 		default: return &st::menuIconStorage;
 		}
 	};

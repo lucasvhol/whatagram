@@ -47,24 +47,23 @@ void SettingsBox::buildAppearancePage(not_null<SettingsPage*> raw) {
 	using SettingsInternal::SetBool;
 	using SettingsInternal::Settings;
 
-	raw->addHeader(u"Appearance"_q);
 	raw->addRow(&st::menuIconPalette, u"Themes"_q, [] {
 		return Theme::ThemeName(Theme::Current());
 	}, [=] {
 		showPage(Page::Themes, true);
 	});
-	raw->addRow(&st::menuIconPhotoAccent, u"Chat Background"_q, [] {
+	raw->addRow(&st::menuIconPhoto, u"Chat background"_q, [] {
 		return BackgroundSummary();
 	}, [=] {
 		showPage(Page::Background, true);
 	});
-	raw->addRow(&st::menuIconStar, u"Seasonal Customization"_q, [] {
+	raw->addRow(&st::menuIconStar, u"Seasonal customization"_q, [] {
 		return SeasonalSummary();
 	}, [=] {
 		showPage(Page::Seasonal, true);
 	});
 	raw->addDivider();
-	raw->addHeader(u"Display options"_q);
+	raw->addHeader(u"Display"_q);
 	raw->addToggle(&st::menuIconNightMode, u"Night mode"_q, [] { return Theme::NightMode(); }, [=](bool night) {
 		QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
 	});
@@ -76,7 +75,7 @@ void SettingsBox::buildAppearancePage(not_null<SettingsPage*> raw) {
 	raw->setLastEntryId(u"appearance.modern_look"_q);
 	raw->addDescription(u"Flat, rounder bubbles with a fine edge."_q);
 	raw->addDivider();
-	raw->addHeader(u"Window appearance"_q);
+	raw->addHeader(u"Title bar"_q);
 	raw->addRadio(u"Integrated title bar"_q, [] { return !NativeWindowFrame(); }, [=] {
 		SetBool(u"advanced/native_window_frame"_q, false);
 		rebuild();
@@ -89,7 +88,7 @@ void SettingsBox::buildAppearancePage(not_null<SettingsPage*> raw) {
 	raw->addDescription(u"Integrated mode blends the title bar with your theme while preserving Windows Snap and resize controls."_q);
 	raw->addDivider();
 	raw->addHeader(u"Interface scale"_q);
-	raw->addToggle(&st::menuIconShowInChat, u"Default interface scale"_q, [] {
+	raw->addToggle(&st::settingsIconScale, u"Default interface scale"_q, [] {
 		return SavedScale() == 0;
 	}, [=](bool automatic) {
 		auto settings = Settings();

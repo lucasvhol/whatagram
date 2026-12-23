@@ -18,11 +18,7 @@
 namespace Window {
 
 void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
-	using SettingsInternal::PrivacyPartKey;
-	using SettingsInternal::PrivacyParts;
 	using SettingsInternal::PrivacyValueName;
-	using SettingsInternal::SetBool;
-	using SettingsInternal::Settings;
 
 	const auto value = [=](const QString &category) {
 		return [=]() -> QString {
@@ -46,32 +42,59 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 		};
 	};
 	raw->addHeader(u"Security"_q);
-	raw->addRow(&st::menuIconTimer, u"Auto-Delete Messages"_q, value(u"timer"_q), open(u"timer"_q));
+	raw->addRow(&st::menuIconTimer, u"Auto-delete messages"_q, value(u"timer"_q), open(u"timer"_q));
 	raw->setLastEntryId(u"privacy.auto_delete"_q);
-	raw->addRow(&st::menuIconBlock, u"Blocked Users"_q, [=] {
+	raw->addRow(&st::menuIconBlock, u"Blocked users"_q, [=] {
 		const auto count = _core->blocklist().size();
 		return count ? QString::number(count) : u"None"_q;
 	}, [=] {
-		closeAnd(_callbacks.showBlocked);
+		openOver(_callbacks.showBlocked);
 	});
 	raw->setLastEntryId(u"privacy.blocked"_q);
 	raw->addDivider();
 	raw->addHeader(u"WhatsApp privacy"_q);
 	raw->addDescription(u"Synchronized with your WhatsApp account and phone."_q);
 	for (const auto &[category, title] : {
-			std::pair{ u"last"_q, u"Last Seen"_q },
+			std::pair{ u"last"_q, u"Last seen"_q },
 			std::pair{ u"online"_q, u"Online"_q },
-			std::pair{ u"profile"_q, u"Profile Photo"_q },
+			std::pair{ u"profile"_q, u"Profile photo"_q },
 			std::pair{ u"status"_q, u"About"_q },
 			std::pair{ u"groupadd"_q, u"Groups"_q },
 			std::pair{ u"calladd"_q, u"Calls"_q },
-			std::pair{ u"readreceipts"_q, u"Read Receipts"_q } }) {
+			std::pair{ u"readreceipts"_q, u"Read receipts"_q } }) {
 		raw->addRow(nullptr, title, value(category), open(category));
 	}
 	raw->addDivider();
-	raw->addHeader(u"Local privacy"_q);
-	raw->addDescription(u"Stored on this computer only; does not change your phone's settings."_q);
-	raw->addToggle(&st::menuIconGhost, u"Ghost mode"_q, [] { return GhostMode(); }, [=](bool on) {
+	raw->addHeader(u"On this computer"_q);
+	raw->addDescription(u"Whatagram's own privacy settings; your phone's stay as they are."_q);
+	raw->addRow(&st::menuIconGhost, u"Online, typing and receipts"_q, [] {
+		return GhostMode() ? u"Ghost mode"_q : QString();
+	}, [=] {
+		showPage(Page::Activity, true);
+	});
+	raw->addRow(&st::menuIconScreenPrivacy, u"Screen privacy"_q, [] {
+		return ScreenPrivacy() ? u"On"_q : u"Off"_q;
+	}, [=] {
+		showPage(Page::ScreenPrivacy, true);
+	});
+	raw->addRow(&st::menuIconLink, u"Link previews"_q, [] {
+		return LinkPreviewsEnabled() ? u"On"_q : u"Off"_q;
+	}, [=] {
+		showPage(Page::LinkPreviews, true);
+	});
+	raw->addRow(&st::menuIconDeleteMe, u"Deleted messages"_q, [] {
+		return KeepDeleted() ? u"Kept"_q : u"Removed"_q;
+	}, [=] {
+		showPage(Page::DeletedMessages, true);
+	});
+}
+
+// What others learn while you use Whatagram: online, typing, receipts.
+void SettingsBox::buildActivityPage(not_null<SettingsPage*> raw) {
+	using SettingsInternal::SetBool;
+
+	raw->addHeader(u"Online and typing"_q);
+	raw->addToggle(nullptr, u"Ghost mode"_q, [] { return GhostMode(); }, [=](bool on) {
 		SetBool(u"privacy/ghost"_q, on);
 		if (on) {
 			_core->setActive(false);
@@ -83,7 +106,37 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 	});
 	raw->setLastEntryId(u"privacy.ghost_typing"_q);
 	raw->addDescription(u"You never appear online, even while Whatagram is open. With Hide typing on, typing and recording indicators aren't sent either. Read receipts have their own settings."_q);
-	raw->addToggle(&st::menuIconScreenPrivacy, u"Screen privacy"_q, [] { return ScreenPrivacy(); }, [=](bool on) {
+	raw->addToggle(nullptr, u"Show when I'm typing"_q, [] { return SendTypingStatus(); }, [](bool on) {
+		SetBool(u"chats/send_typing"_q, on);
+	});
+	raw->setLastEntryId(u"privacy.typing"_q);
+	raw->addDivider();
+	raw->addHeader(u"Read receipts in groups"_q);
+	raw->addToggle(nullptr, u"Read groups privately"_q, [] { return PrivateGroupReads(); }, [=](bool on) {
+		SetBool(u"privacy/private_group_reads"_q, on);
+		_core->setPrivateGroupReads(on);
+	});
+	raw->setLastEntryId(u"privacy.group_reads"_q);
+	raw->addToggle(nullptr, u"Sync group reads when read receipts are off"_q, SyncGroupReadsWithoutReceipts, [=](bool on) {
+		SetBool(u"privacy/sync_group_reads_without_receipts"_q, on);
+		_core->setSyncGroupReads(on);
+	});
+	raw->addDescription(u"WhatsApp always sends read receipts in groups, even with yours off. With Read groups privately on, reading a group here tells nobody, and your phone keeps it unread. With your read receipts off, groups you read stay unread on your phone unless Sync group reads is on, which marks them read there without telling anyone."_q);
+	raw->addDivider();
+	raw->addHeader(u"Status"_q);
+	raw->addToggle(nullptr, u"Send status view receipts"_q, [] { return SendStatusViewReceipts(); }, [](bool on) {
+		SetBool(u"privacy/status_view_receipts"_q, on);
+	});
+	raw->setLastEntryId(u"privacy.status_views"_q);
+	raw->addDescription(u"Off: people whose Status you open aren't told that you saw it."_q);
+}
+
+void SettingsBox::buildScreenPrivacyPage(not_null<SettingsPage*> raw) {
+	using SettingsInternal::PrivacyPartKey;
+	using SettingsInternal::PrivacyParts;
+	using SettingsInternal::SetBool;
+
+	raw->addToggle(nullptr, u"Screen privacy"_q, [] { return ScreenPrivacy(); }, [=](bool on) {
 		SetScreenPrivacy(on);
 		rebuild();
 	});
@@ -102,23 +155,12 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 		}
 	}
 	raw->addDescription(u"Chats, names, photos and messages stay covered until you hover over them, for people looking over your shoulder. Ctrl+Shift+H turns it on and off."_q);
-	raw->addToggle(&st::menuIconMarkRead, u"Read groups privately"_q, [] { return PrivateGroupReads(); }, [=](bool on) {
-		SetBool(u"privacy/private_group_reads"_q, on);
-		_core->setPrivateGroupReads(on);
-	});
-	raw->setLastEntryId(u"privacy.group_reads"_q);
-	raw->addToggle(nullptr, u"Sync group reads when read receipts are off"_q, SyncGroupReadsWithoutReceipts, [=](bool on) {
-		SetBool(u"privacy/sync_group_reads_without_receipts"_q, on);
-		_core->setSyncGroupReads(on);
-	});
-	raw->addDescription(u"WhatsApp always sends read receipts in groups, even with yours off. With Read groups privately on, reading a group here tells nobody, and your phone keeps it unread. With your read receipts off, groups you read stay unread on your phone unless Sync group reads is on, which marks them read there without telling anyone."_q);
-	raw->addToggle(&st::menuIconMarkRead, u"Send status view receipts"_q, [] { return SendStatusViewReceipts(); }, [](bool on) {
-		SetBool(u"privacy/status_view_receipts"_q, on);
-	});
-	raw->addToggle(nullptr, u"Show when I'm typing"_q, [] { return SendTypingStatus(); }, [](bool on) {
-		SetBool(u"chats/send_typing"_q, on);
-	});
-	raw->setLastEntryId(u"privacy.typing"_q);
+}
+
+void SettingsBox::buildLinkPreviewsPage(not_null<SettingsPage*> raw) {
+	using SettingsInternal::SetBool;
+	using SettingsInternal::Settings;
+
 	raw->addToggle(nullptr, u"Link previews"_q, [] { return LinkPreviewsEnabled(); }, [](bool on) {
 		SetLinkPreviewsEnabled(on);
 		NotifySettingsChanged();
@@ -131,9 +173,15 @@ void SettingsBox::buildPrivacyPage(not_null<SettingsPage*> raw) {
 	});
 	raw->setLastEntryId(u"privacy.received_link_previews"_q);
 	raw->addDescription(u"Off: links other people send are never fetched. On: whoever sent a link can learn your IP address and when you opened the chat. Always off in ghost mode."_q);
+}
+
+void SettingsBox::buildDeletedMessagesPage(not_null<SettingsPage*> raw) {
+	using SettingsInternal::SetBool;
+	using SettingsInternal::Settings;
+
 	raw->addHeader(u"Messages deleted for everyone"_q);
 	raw->setLastEntryId(u"privacy.keep_deleted"_q);
-	raw->addWidgets({ new DeletedMessagePreview(raw) }, 396, 0);
+	raw->addStretched(new DeletedMessagePreview(raw));
 	for (const auto &[value, text] : {
 			std::pair{ 0, u"Remove them, as WhatsApp does"_q },
 			std::pair{ 1, u"Keep them, marked deleted"_q },
@@ -187,7 +235,7 @@ void SettingsBox::buildPrivacyChoicePage(not_null<SettingsPage*> raw) {
 		about = u"New chats you start will have disappearing messages on, for this long."_q;
 	} else if (category == u"online"_q) {
 		header = u"Who can see when I'm online"_q;
-		options = { { u"all"_q, u"Everybody"_q }, { u"match_last_seen"_q, u"Same as Last Seen"_q } };
+		options = { { u"all"_q, u"Everybody"_q }, { u"match_last_seen"_q, u"Same as last seen"_q } };
 	} else if (category == u"calladd"_q) {
 		header = u"Who can call me"_q;
 		options = { { u"all"_q, u"Everybody"_q }, { u"known"_q, u"Silence unknown callers"_q } };
@@ -204,9 +252,9 @@ void SettingsBox::buildPrivacyChoicePage(not_null<SettingsPage*> raw) {
 			: (category == u"status"_q)
 			? u"Who can see my About"_q
 			: u"Who can add me to groups"_q;
-		options = { { u"all"_q, u"Everybody"_q }, { u"contacts"_q, u"My Contacts"_q } };
+		options = { { u"all"_q, u"Everybody"_q }, { u"contacts"_q, u"My contacts"_q } };
 		if (current() == u"contact_blacklist"_q) {
-			options.push_back({ u"contact_blacklist"_q, u"My Contacts Except\u2026"_q });
+			options.push_back({ u"contact_blacklist"_q, u"My contacts except\u2026"_q });
 		}
 		if (category != u"groupadd"_q) {
 			options.push_back({ u"none"_q, u"Nobody"_q });

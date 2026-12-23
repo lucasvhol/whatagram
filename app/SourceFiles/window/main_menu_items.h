@@ -32,6 +32,8 @@ struct MainMenuItem {
 	QString settingsLabel;
 	const style::icon *icon = nullptr;
 	MainMenuCondition condition = MainMenuCondition::None;
+	// Entries of one group stand together, a line between groups.
+	int group = 0;
 };
 
 [[nodiscard]] const std::vector<MainMenuItem> &MainMenuItems();

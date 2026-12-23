@@ -36,9 +36,9 @@ const MAGIC: &[u8; 4] = b"TZM1";
 /// (u32 BE) and the header as associated data (binding the length).
 const MAGIC_V2: &[u8; 4] = b"TZM2";
 const NONCE_LEN: usize = 12;
-const HEADER_V2: usize = 4 + 8 + 8;
-const CHUNK: usize = 64 * 1024;
-const TAG: usize = 16;
+pub(crate) const HEADER_V2: usize = 4 + 8 + 8;
+pub(crate) const CHUNK: usize = 64 * 1024;
+pub(crate) const TAG: usize = 16;
 
 /// Displayable facts about a message's media, read from its protobuf.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -674,8 +674,22 @@ impl MediaCache {
     /// A reader for random access (playback and seeking). A v1 file is
     /// rewritten in the chunked format the first time it is opened.
     pub fn open(&self, name: &str) -> Result<Option<CacheReader>> {
+        self.open_file(name, self.path(name)?)
+    }
+
+    /// The file a download of `name` is writing into (see `arriving`), with
+    /// its path now and once it is finished.
+    pub(crate) fn open_part(&self, name: &str) -> Result<Option<(CacheReader, PathBuf, PathBuf)>> {
+        let done = self.path(name)?;
+        let part = done.with_extension("part");
+        if std::fs::metadata(&part).map_or(true, |m| m.len() < HEADER_V2 as u64) {
+            return Ok(None); // none, or not a byte of it yet
+        }
+        Ok(self.open_file(name, part.clone())?.map(|reader| (reader, part, done)))
+    }
+
+    fn open_file(&self, name: &str, path: PathBuf) -> Result<Option<CacheReader>> {
         use std::io::Read as _;
-        let path = self.path(name)?;
         let mut file = match std::fs::File::open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -885,7 +899,12 @@ impl CacheReader {
         self.len == 0
     }
 
-    fn load_chunk(&mut self, index: usize) -> Result<&[u8]> {
+    /// Bytes on disk now (a file still being written grows).
+    pub(crate) fn file_len(&self) -> Result<u64> {
+        Ok(self.file.metadata()?.len())
+    }
+
+    pub(crate) fn load_chunk(&mut self, index: usize) -> Result<&[u8]> {
         use std::io::{Read as _, Seek as _, SeekFrom};
         if self.chunk.as_ref().is_none_or(|(i, _)| *i != index) {
             let start = index as u64 * CHUNK as u64;

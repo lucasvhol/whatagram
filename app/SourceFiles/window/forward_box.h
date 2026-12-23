@@ -13,6 +13,7 @@
 namespace Ui {
 class InputField;
 class ElasticScroll;
+class IconButton;
 class RoundButton;
 } // namespace Ui
 
@@ -59,6 +60,7 @@ private:
 	const Mode _mode;
 	const QString _title;
 	QString _pendingNumber;
+	object_ptr<Ui::IconButton> _close;
 	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::ElasticScroll> _scroll;
 	QPointer<ForwardList> _list;

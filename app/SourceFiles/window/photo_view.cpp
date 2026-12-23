@@ -29,9 +29,9 @@ PhotoView::PhotoView(QWidget *parent, not_null<Bridge::Core*> core, const QStrin
 , _closeButton(this, st::mediaViewClose) {
 	setMouseTracking(true);
 	_copyButton->setClickedCallback([=] { copy(); });
-	_copyButton->setToolTip(u"Copy Photo (Ctrl+C)"_q);
+	_copyButton->setToolTip(u"Copy photo (Ctrl+C)"_q);
 	_saveButton->setClickedCallback([=] { save(); });
-	_saveButton->setToolTip(u"Save As (Ctrl+S)"_q);
+	_saveButton->setToolTip(u"Save as (Ctrl+S)"_q);
 	_closeButton->setClickedCallback([=] { close(); });
 	_closeButton->setToolTip(u"Close (Esc)"_q);
 	const auto cachedFull = core->cachedFullPicture(jid);

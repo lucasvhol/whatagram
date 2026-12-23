@@ -26,6 +26,7 @@ public:
 		const style::icon *icon = nullptr;
 		Fn<void()> callback;
 		bool status = false;
+		int group = 0; // a line where it changes
 		// Settings key (menu/show_<key>); empty: always shown.
 		QString key;
 		// Stable action id for the festive icon manifest (FestiveMenuIconName):
@@ -62,6 +63,9 @@ private:
 	// Rows: -1 cover, 0..n-1 actions, n night mode, n+1 author, n+2 github.
 	[[nodiscard]] int rowAt(QPoint point) const;
 	[[nodiscard]] QRect rowRect(int row) const;
+	// Below the first row's top, with the lines between groups.
+	[[nodiscard]] int rowOffset(int row) const;
+	[[nodiscard]] bool startsGroup(int row) const;
 	[[nodiscard]] QRect footerRect(int index) const;
 	[[nodiscard]] int panelWidth() const;
 	[[nodiscard]] int panelLeft() const;

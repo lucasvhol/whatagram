@@ -21,6 +21,7 @@
 #include "history/schedule_box.h"
 
 #include "history/history_inner.h"
+#include "media/playback.h"
 #include "media/audio_output.h"
 #include "media/audio_player.h"
 #include "media/player_bar.h"
@@ -84,6 +85,10 @@ namespace History {
 namespace {
 
 constexpr auto kPage = 60;
+// A chat keeps this many messages loaded; the rest is read again when the
+// user scrolls there. Every change lays all loaded ones out.
+constexpr auto kLoadedLimit = 600;
+constexpr auto kReloadLimit = 4 * kPage;
 constexpr auto kComposingTimeout = 5000;
 constexpr auto kTypingShownFor = 6000;
 // "last seen N minutes ago" changes every minute.
@@ -241,12 +246,12 @@ protected:
 		if (part == Part::Copy) {
 			QToolTip::showText(
 				e->globalPosition().toPoint(),
-				_info.isPhone ? u"Copy Phone Number"_q : u"Copy Link"_q,
+				_info.isPhone ? u"Copy phone number"_q : u"Copy link"_q,
 				this);
 		} else if (part == Part::Open) {
 			QToolTip::showText(
 				e->globalPosition().toPoint(),
-				_info.isPhone ? u"Message Contact"_q : u"Open Link"_q,
+				_info.isPhone ? u"Message contact"_q : u"Open link"_q,
 				this);
 		} else {
 			QToolTip::hideText();
@@ -1403,7 +1408,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	this,
 	st::historyComposeField,
 	Ui::InputField::Mode::MultiLine,
-	rpl::single(u"Write a message..."_q))
+	rpl::single(u"Write a message…"_q))
 , _sendButton(object_ptr<SendIconButton>(this, st::historySend))
 , _emojiButton(object_ptr<EmojiToggle>(this, st::historyEmoji))
 , _scheduledButton(this, st::historyScheduled)
@@ -1588,7 +1593,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		// reply or edit being composed.
 		if (_inner->hasTextSelection()) {
 			_inner->clearTextSelection();
-		} else if (!_inner->selected().empty()) {
+		} else if (_inner->selecting()) {
 			_inner->clearSelection();
 		} else {
 			cancelReplyOrEdit();
@@ -1946,7 +1951,13 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		playNextAfter(track);
 	}, lifetime());
 	_player->errors() | rpl::on_next([=](QString text) {
-		Window::ShowFeedbackToast(window(), u"Could not play this audio: "_q + text, Window::FeedbackCategory::MediaDownload, Window::FeedbackSeverity::Warning);
+		Window::ShowFeedbackToast(
+			window(),
+			text.isEmpty()
+				? u"Could not play this audio: the file is damaged or in an unknown format."_q
+				: (u"Could not play this audio: "_q + text),
+			Window::FeedbackCategory::MediaDownload,
+			Window::FeedbackSeverity::Warning);
 	}, lifetime());
 	_playerBar->showRequests() | rpl::on_next([=](std::pair<QString, QString> target) {
 		if (target.first == _chat) {
@@ -1961,16 +1972,21 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_toDown->setClickedCallback([=] { toDownClicked(); });
 	_toMention->hide();
 	_phoneHistoryTimer.setSingleShot(true);
-	_phoneHistoryTimer.setInterval(20000);
-	connect(&_phoneHistoryTimer, &QTimer::timeout, [=] {
-		if (_chat.isEmpty() || !_askedPhone) {
-			return;
-		}
+	// The core always answers, a phone that stays silent included; this is
+	// for an answer that got lost.
+	_phoneHistoryTimer.setInterval(60000);
+	const auto phoneSilent = [=] {
 		Window::ShowFeedbackToast(
 			window(),
 			u"No older messages arrived. Keep WhatsApp open on your phone and try again."_q,
 			Window::FeedbackCategory::Sync,
 			Window::FeedbackSeverity::Warning);
+	};
+	connect(&_phoneHistoryTimer, &QTimer::timeout, [=] {
+		if (_chat.isEmpty() || !_askedPhone) {
+			return;
+		}
+		phoneSilent();
 		clearOlderPhoneRequest();
 	});
 	_core->olderHistoryFinished() | rpl::on_next([=](const Bridge::OlderHistoryFinished &done) {
@@ -1978,7 +1994,9 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			return;
 		}
 		clearOlderPhoneRequest();
-		if (done.added == 0 && done.remoteState == Bridge::RemoteHistoryState::NoAccess) {
+		if (done.added == 0 && done.timedOut) {
+			phoneSilent();
+		} else if (done.added == 0 && done.remoteState == Bridge::RemoteHistoryState::NoAccess) {
 			Window::ShowFeedbackToast(
 				window(),
 				u"Older messages are on your phone, but this linked device does not have access to them."_q,
@@ -2168,13 +2186,21 @@ rpl::producer<std::pair<QString, QStringList>> Widget::forwardManyRequests() con
 	return _forwardManyRequests.events();
 }
 
+void Widget::startSelecting() {
+	if (_inner) {
+		_inner->startSelecting();
+		_field->setFocus(); // Esc there ends it
+	}
+}
+
 void Widget::updateSelectionBar() {
-	const auto count = _inner ? int(_inner->selected().size()) : 0;
-	const auto shown = (count > 0);
+	const auto shown = _inner && _inner->selecting();
+	const auto any = shown && !_inner->selected().empty();
 	auto right = width() - st::historyTopBarRight;
 	for (const auto button : { _selectCancel.data(), _selectDelete.data(), _selectCopy.data(), _selectForward.data() }) {
-		button->setVisible(shown);
-		if (shown) {
+		const auto visible = any || (shown && button == _selectCancel.data());
+		button->setVisible(visible);
+		if (visible) {
 			right -= button->width();
 			button->moveToLeft(right, (st::historyTopBarHeight - button->height()) / 2);
 			button->raise();
@@ -2230,16 +2256,16 @@ void Widget::deleteSelected() {
 	});
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto chat = _chat;
-	_menu->addAction(u"Delete for Me"_q, [=] {
+	AddAttentionAction(_menu.get(), u"Delete for me"_q, [=] {
 		for (const auto &m : messages) {
 			_core->deleteForMe(chat, m.id);
 		}
 		if (_inner) {
 			_inner->clearSelection();
 		}
-	}, &st::menuIconDeleteMe);
+	}, &st::menuIconDeleteAttention);
 	if (everyone) {
-		_menu->addAction(u"Delete for Everyone"_q, [=] {
+		_menu->addAction(u"Delete for everyone"_q, [=] {
 			for (const auto &m : messages) {
 				_core->revokeMessage(chat, m.id);
 			}
@@ -2725,7 +2751,7 @@ void Widget::mousePressEvent(QMouseEvent *e) {
 void Widget::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = (e->pos().y() < st::historyTopBarHeight)
 		&& !_chat.isEmpty()
-		&& (!_inner || _inner->selected().empty());
+		&& (!_inner || !_inner->selecting());
 	setCursor(over ? style::cur_pointer : style::cur_default);
 	if (_headerOver != over) {
 		_headerOver = over;
@@ -2892,6 +2918,17 @@ void Widget::setupInner() {
 		} else if (const auto message = _inner->find(seek.first)) {
 			playVoice(*message, seek.second);
 		}
+	}, _inner->lifetime());
+	_inner->speedRequests() | rpl::on_next([=](std::optional<QPoint> menuAt) {
+		if (!menuAt) {
+			_player->cycleSpeed();
+			return;
+		}
+		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+		Media::FillSpeedMenu(_menu.get(), _player->speed(), [=](double speed) {
+			_player->setSpeed(speed);
+		});
+		_menu->popup(*menuAt);
 	}, _inner->lifetime());
 }
 
@@ -3111,7 +3148,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			if (addedSection) {
 				sub->addSeparator();
 			}
-			sub->addAction(u"Message Info…"_q, [=] {
+			sub->addAction(u"Message info"_q, [=] {
 				Ui::CreateChild<Window::MessageInfoBox>(window(), _core, chat, id);
 			}, &st::menuIconInfo);
 		}
@@ -3250,7 +3287,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 				startReply(message);
 			}, &st::menuIconReply);
 			if (_group && !message.fromMe && message.sender.endsWith(u"@s.whatsapp.net"_q)) {
-				_menu->addAction(u"Reply Privately"_q, [=, message = message] {
+				_menu->addAction(u"Reply privately"_q, [=, message = message] {
 					_privateReply = std::make_pair(chat, message);
 					_chatRequests.fire_copy(message.sender);
 				}, &st::menuIconReply);
@@ -3264,21 +3301,21 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 				for (const auto &memberId : album) {
 					list.push_back(memberId);
 				}
-				_menu->addAction(u"Forward Album"_q, [=] {
+				_menu->addAction(u"Forward album"_q, [=] {
 					_forwardManyRequests.fire({ chat, list });
 				}, &st::menuIconForward);
 			}
 		}
 		if (message.kind == Bridge::Kind::Sticker && !revoked) {
 			const auto favorite = _core->stickerIsFavorite(chat, id);
-			_menu->addAction(favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q, [=] {
+			_menu->addAction(favorite ? u"Remove from favorites"_q : u"Add to favorites"_q, [=] {
 				_core->setFavoriteSticker(chat, id, !favorite);
 				Window::ShowFeedbackToast(window(), favorite ? u"Removed from favorites."_q : u"Added to favorites."_q);
 			}, favorite ? &st::menuIconUnfave : &st::menuIconFave);
 		}
 		if (message.card && !message.card->phone.isEmpty()) {
 			const auto phone = message.card->phone;
-			_menu->addAction(u"Copy Phone Number"_q, [=] {
+			_menu->addAction(u"Copy phone number"_q, [=] {
 				QGuiApplication::clipboard()->setText(u"+"_q + phone);
 				Window::ShowFeedbackToast(window(), u"Phone number copied."_q, Window::FeedbackCategory::Clipboard);
 			}, &st::menuIconCopy);
@@ -3286,7 +3323,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		// Disappearing media is not copied out of the chat (as in the viewer).
 		if (message.media && message.media->cached && !revoked && !message.expiresAt) {
 			const auto media = *message.media;
-			_menu->addAction(u"Save As\u2026"_q, [=] {
+			_menu->addAction(u"Save as\u2026"_q, [=] {
 				saveMedia(chat, id, media);
 			}, &st::menuIconDownload);
 		}
@@ -3298,17 +3335,17 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			}, &st::menuIconRetry);
 		}
 		if (album.size() > 1 && !revoked && !message.expiresAt) {
-			_menu->addAction(u"Save All…"_q, [=] {
+			_menu->addAction(u"Save all…"_q, [=] {
 				saveAlbum(chat, album);
 			}, &st::menuIconDownload);
 		}
 		if (hasTextCopy) {
 			if (_inner->hasTextSelection() && _inner->textSelectionItem() == message.id) {
-				_menu->addAction(u"Copy Selected Text"_q, [selected = _inner->selectedText()] {
+				_menu->addAction(u"Copy selected text"_q, [selected = _inner->selectedText()] {
 					TextUtilities::SetClipboardText(selected);
 				}, &st::menuIconCopy);
 			} else {
-				_menu->addAction(u"Copy Text"_q, [text = message.text] {
+				_menu->addAction(u"Copy text"_q, [text = message.text] {
 					QGuiApplication::clipboard()->setText(text);
 				}, &st::menuIconCopy);
 			}
@@ -3333,6 +3370,12 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		_menu->addAction(starred ? u"Unstar"_q : u"Star"_q, [=] {
 			_core->star(chat, id, !starred);
 		}, &st::menuIconStar);
+		if (message.expiresAt > 0 || message.kept) {
+			const auto keep = !message.kept;
+			_menu->addAction(keep ? u"Keep in chat"_q : u"Stop keeping"_q, [=] {
+				_core->keepMessage(chat, id, keep);
+			}, keep ? &st::menuIconKeep : &st::menuIconTimer);
+		}
 		const auto pinned = ranges::contains(_pins, id, &Bridge::Message::id);
 		if (pinned) {
 			_menu->addAction(u"Unpin"_q, [=] {
@@ -3396,14 +3439,14 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}, &st::menuIconDeleteMe);
 	}
 	if (album.size() > 1 && !revoked) {
-		_menu->addAction(u"Delete Album…"_q, [=] {
+		AddAttentionAction(_menu.get(), u"Delete album…"_q, [=] {
 			Ui::CreateChild<Window::ConfirmBox>(window(), u"Delete album"_q,
 				u"Delete all items in this album from your chat?"_q, u"Delete"_q, crl::guard(this, [=] {
 					for (const auto &member : album) {
 						_core->deleteForMe(chat, member);
 					}
 				}), true);
-		}, &st::menuIconDeleteMe);
+		}, &st::menuIconDeleteAttention);
 	}
 	const auto canDeleteForEveryone = message.fromMe
 		&& !revoked
@@ -3417,7 +3460,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			&st::menuIconDeleteAttention,
 			true);
 		const auto sub = _menu->ensureSubmenu(deleteAction, st::popupMenuWithIcons);
-		sub->addAction(u"For Me"_q, [=] {
+		sub->addAction(u"For me"_q, [=] {
 			if (_replyTo == id || _editing == id) {
 				cancelReplyOrEdit();
 			}
@@ -3425,18 +3468,18 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}, &st::menuIconDeleteMe);
 		AddAttentionAction(
 			sub,
-			u"For Everyone"_q,
+			u"For everyone"_q,
 			[=] {
 				_core->revokeMessage(chat, id);
 			},
 			&st::menuIconDeleteAttention);
 	} else {
-		_menu->addAction(u"Delete for Me"_q, [=] {
+		AddAttentionAction(_menu.get(), u"Delete for me"_q, [=] {
 			if (_replyTo == id || _editing == id) {
 				cancelReplyOrEdit();
 			}
 			_core->deleteForMe(chat, id);
-		}, &st::menuIconDeleteMe);
+		}, &st::menuIconDeleteAttention);
 	}
 	_menu->popup(globalPosition);
 	// Tests: a picture of the menu (WHATAGRAM_MENU_SHOT=file).
@@ -3485,7 +3528,7 @@ void Widget::saveMedia(const QString &chat, const QString &id, const Bridge::Med
 		? QStandardPaths::MoviesLocation
 		: QStandardPaths::DownloadLocation;
 	const auto folder = QStandardPaths::writableLocation(location);
-	const auto path = QFileDialog::getSaveFileName(this, u"Save As"_q, folder + u'/' + name);
+	const auto path = QFileDialog::getSaveFileName(this, u"Save as"_q, folder + u'/' + name);
 	if (path.isEmpty()) {
 		return;
 	}
@@ -3500,7 +3543,7 @@ void Widget::saveAlbum(const QString &chat, const std::vector<QString> &ids) {
 	if (ids.empty()) {
 		return;
 	}
-	const auto folder = QFileDialog::getExistingDirectory(this, u"Save Album"_q,
+	const auto folder = QFileDialog::getExistingDirectory(this, u"Save album"_q,
 		QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
 	if (folder.isEmpty()) {
 		return;
@@ -3606,7 +3649,7 @@ void Widget::chooseLocation() {
 	const auto chat = _chat;
 	Ui::CreateChild<Window::InputBox>(
 		window(),
-		u"Send Location"_q,
+		u"Send location"_q,
 		u"Coordinates or a Google Maps link"_q,
 		QString(),
 		u"Send"_q,
@@ -3692,7 +3735,7 @@ void Widget::businessButtonClicked(const QString &id, int index) {
 				_phoneRequests.fire_copy(digits);
 			}, &st::menuIconChats);
 		}
-		_menu->addAction(u"Copy Phone Number"_q, [=] {
+		_menu->addAction(u"Copy phone number"_q, [=] {
 			QGuiApplication::clipboard()->setText(button.target);
 		}, &st::menuIconCopy);
 		_menu->popup(QCursor::pos());
@@ -4227,7 +4270,7 @@ void Widget::chooseFiles() {
 	if (_chat.isEmpty()) {
 		return;
 	}
-	const auto paths = QFileDialog::getOpenFileNames(this, u"Choose Files"_q);
+	const auto paths = QFileDialog::getOpenFileNames(this, u"Choose files"_q);
 	showSendFiles(PendingFromPaths(paths));
 }
 
@@ -4643,7 +4686,8 @@ void Widget::updatePlayback() {
 			track->id,
 			_player->progress(),
 			_player->playing(),
-			int(_player->durationMs() / 1000));
+			int(_player->durationMs() / 1000),
+			_player->speed());
 	} else {
 		_inner->setPlayback(QString(), 0., false, 0);
 	}
@@ -4706,6 +4750,10 @@ void Widget::checkLoadNewer() {
 		newer.pop_back();
 	}
 	if (!newer.empty()) {
+		if (position && !_inner->selecting()
+			&& _inner->makeRoom(kLoadedLimit - int(newer.size()), false)) {
+			_storeExhausted = false;
+		}
 		_inner->upsert(std::move(newer), false);
 		if (position) {
 			restoreReadingPosition(*position);
@@ -5280,6 +5328,10 @@ void Widget::checkLoadOlder() {
 			requestOlderFromPhone(false);
 		}
 	} else {
+		if (position && !_inner->selecting()
+			&& _inner->makeRoom(kLoadedLimit - int(older.size()), true)) {
+			_hasNewer = true;
+		}
 		_inner->prepend(std::move(older));
 		enqueueMissingPreviews();
 		if (position) {
@@ -5315,6 +5367,14 @@ void Widget::requestOlderFromPhone(bool announce) {
 	}
 }
 
+void Widget::debugScroll(int delta) {
+	_scroll->scrollToY(_scroll->scrollTop() + delta);
+}
+
+int Widget::loadedCount() const {
+	return _inner ? _inner->itemCount() : 0;
+}
+
 void Widget::clearOlderPhoneRequest() {
 	if (!std::exchange(_askedPhone, false)) {
 		return;
@@ -5333,16 +5393,23 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 	const auto wasAtBottom = atLiveBottom();
 	const auto position = readingPosition();
 	if (update.ids.isEmpty()) {
-		// History arrived (sync or phone answer): reload what we show,
-		// with room for newly available history around the viewport.
-		const auto count = std::max(_inner->itemCount(), kPage);
+		// History arrived (sync or phone answer): reload what we show and
+		// some of what is around it. No more than that: pages may arrive for
+		// minutes. A selection keeps all its messages.
+		const auto loaded = _inner->itemCount();
+		const auto limit = _inner->selecting() ? std::max(loaded, kReloadLimit) : kReloadLimit;
 		_storeExhausted = false;
 		clearOlderPhoneRequest();
 		if (position) {
-			_inner->setMessages(historyAround(position->anchor, count / 2 + kPage, count / 2));
+			const auto before = _inner->countBefore(position->id);
+			const auto side = _inner->selecting() ? limit : (limit / 2);
+			_inner->setMessages(historyAround(
+				position->anchor,
+				std::clamp(before, kPage, side),
+				std::clamp(loaded - before, kPage, side)));
 		} else {
 			_hasNewer = false;
-			_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, count + kPage));
+			_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, std::clamp(loaded, kPage, limit)));
 		}
 		enqueueMissingPreviews();
 	} else {
@@ -5796,13 +5863,16 @@ void Widget::paintEvent(QPaintEvent *e) {
 			+ st::historyTopBarNameFont->ascent)
 		: (padding.top() + st::historyTopBarNameFont->ascent);
 	const auto selectedCount = _inner ? int(_inner->selected().size()) : 0;
-	const auto shownTitle = selectedCount
+	const auto selecting = _inner && _inner->selecting();
+	const auto shownTitle = (selecting && !selectedCount)
+		? u"Select messages"_q
+		: selectedCount
 		? ((selectedCount == 1) ? u"1 message selected"_q : u"%1 messages selected"_q.arg(selectedCount))
 		: _title;
-	const auto shownWidth = selectedCount
-		? std::max(_selectForward->x() - textLeft - 8, 0)
+	const auto shownWidth = selecting
+		? std::max((selectedCount ? _selectForward->x() : _selectCancel->x()) - textLeft - 8, 0)
 		: textWidth;
-	const auto showBadge = _verified && !selectedCount;
+	const auto showBadge = _verified && !selecting;
 	const auto badgeWidth = showBadge ? st::dialogsVerifiedBadge.width() + st::dialogsVerifiedSkip : 0;
 	const auto elidedTitle = st::historyTopBarNameFont->elided(shownTitle, std::max(0, shownWidth - badgeWidth));
 	p.drawText(

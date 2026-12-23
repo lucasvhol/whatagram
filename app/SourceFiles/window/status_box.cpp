@@ -159,11 +159,11 @@ void PaintAuthor(QPainter &p, const QImage &image, const StatusAuthor &row, QRec
 class StatusComposerBox final : public LayerPanel {
 public:
 	StatusComposerBox(QWidget *parent, not_null<Bridge::Core*> core)
-	: LayerPanel(parent, u"New Status"_q)
+	: LayerPanel(parent, u"New status"_q)
 	, _core(core)
 	, _field(this, st::groupDescriptionField, Ui::InputField::Mode::MultiLine, rpl::single(u"Write a status…"_q))
-	, _mediaBtn(this, rpl::single(u"Add Photo / Video / Audio"_q), st::defaultBoxButton)
-	, _post(this, rpl::single(u"Post Status"_q), st::defaultBoxButton)
+	, _mediaBtn(this, rpl::single(u"Add photo / video / audio"_q), st::defaultBoxButton)
+	, _post(this, rpl::single(u"Post status"_q), st::defaultBoxButton)
 	, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
 		setMouseTracking(true);
 		setAcceptDrops(true);
@@ -270,7 +270,7 @@ private:
 			&& (_media || !_field->getLastText().trimmed().isEmpty());
 		_post->setDisabled(!ready);
 		_field->setVisible(canCaption());
-		_mediaBtn->setText(rpl::single(_media ? u"Remove Media"_q : u"Add Media…"_q));
+		_mediaBtn->setText(rpl::single(_media ? u"Remove media"_q : u"Add media…"_q));
 	}
 
 	void clearMedia() {
@@ -880,8 +880,9 @@ StatusLayer::StatusLayer(QWidget *parent, not_null<Bridge::Core*> core)
 	setObjectName(u"statusLayer"_q);
 	_list = _scroll->setOwnedWidget(object_ptr<StatusList>(_scroll.data(), parent, core));
 	_list->show();
-	_close->setAccessibleName(u"Close Status"_q);
+	_close->setAccessibleName(u"Close status"_q);
 	_close->setClickedCallback([=] { dismiss(); });
+	setCloseShown(false); // the one above also lets go of the list
 	const auto escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
 	escape->setContext(Qt::WidgetWithChildrenShortcut);
 	connect(escape, &QShortcut::activated, this, [=] { dismiss(); });
@@ -1016,16 +1017,17 @@ StatusViewer::~StatusViewer() {
 	_popupMenu.reset();
 	closeEmojiPicker();
 	stopPlayback();
+	Ui::Whatagram::ReleaseVideoFrame(_videoFrame);
 }
 
 void StatusViewer::loadAudioSettings() {
-	const auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	const auto settings = Core::SettingsFile();
 	_volume = std::clamp(settings.value(u"status/volume"_q, 1.).toDouble(), 0., 1.);
 	_muted = settings.value(u"status/muted"_q, false).toBool();
 }
 
 void StatusViewer::saveAudioSettings() const {
-	auto settings = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	auto settings = Core::SettingsFile();
 	settings.setValue(u"status/volume"_q, _volume);
 	settings.setValue(u"status/muted"_q, _muted);
 }
@@ -1351,7 +1353,7 @@ void StatusViewer::showAt(int index) {
 	_adjustingVolume = false;
 	_index = index;
 	_image = {};
-	_videoFrame = QVideoFrame();
+	Ui::Whatagram::ReleaseVideoFrame(_videoFrame);
 	_ready = _failed = _loading = _held = false;
 	_downloadProgress = 0.;
 	_reply->setText(QString());

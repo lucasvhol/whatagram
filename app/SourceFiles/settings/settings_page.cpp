@@ -32,6 +32,12 @@ namespace Window {
 
 namespace {
 
+// Icons of any size, centered in the menu icons' box.
+void PaintRowIcon(QPainter &p, const style::icon &icon, int left, int top, int height, int outerw) {
+	const auto box = st::menuIconSettings.width();
+	icon.paint(p, left + (box - icon.width()) / 2, top + (height - icon.height()) / 2, outerw);
+}
+
 [[nodiscard]] double ToggleStrokeWidth() {
 	return style::ConvertScale(150) / 100.;
 }
@@ -146,6 +152,32 @@ void SettingsPage::addCover(Fn<Bridge::Profile()> profile, Fn<QByteArray()> pict
 	_entries.push_back({ .type = Type::Cover, .click = std::move(click) });
 	_profile = std::move(profile);
 	_coverPicture = std::move(picture);
+}
+
+void SettingsPage::addNavigationCover(Fn<Bridge::Profile()> profile, Fn<QByteArray()> picture, Fn<void()> click) {
+	addCover(std::move(profile), std::move(picture), std::move(click));
+	_entries.back().navigation = true;
+}
+
+void SettingsPage::addNavigation(const style::icon *icon, const QString &text, Fn<bool()> selected, Fn<void()> click, const QString &where) {
+	_entries.push_back({
+		.type = Type::Row,
+		.text = text,
+		.icon = icon,
+		.navigation = true,
+		.where = where,
+		.click = std::move(click),
+		.checked = std::move(selected),
+	});
+}
+
+void SettingsPage::addNavigationLine() {
+	_entries.push_back({ .type = Type::Divider, .navigation = true });
+}
+
+void SettingsPage::addStretched(QWidget *widget) {
+	addWidgets({ widget });
+	_entries.back().stretched = true;
 }
 
 void SettingsPage::addHeader(const QString &text) {
@@ -435,11 +467,17 @@ int SettingsPage::resizeGetHeight(int newWidth) {
 	for (auto &entry : _entries) {
 		entry.top = y;
 		switch (entry.type) {
-		case Type::Cover: entry.height = SettingsCoverHeight(); break;
+		case Type::Cover: entry.height = entry.navigation ? st::settingsNavigationCover : SettingsCoverHeight(); break;
 		case Type::Corners: entry.height = st::settingsCornersHeight; break;
 		case Type::Header: entry.height = st::settingsSectionHeight + 4; break;
-		case Type::Row: entry.height = SettingsRowHeight(); break;
-		case Type::Divider: entry.height = st::infoDividerHeight + 2 * 6; break;
+		case Type::Row:
+			entry.height = !entry.navigation
+				? SettingsRowHeight()
+				: entry.where.isEmpty()
+				? st::settingsNavigationRow
+				: st::settingsNavigationResult;
+			break;
+		case Type::Divider: entry.height = entry.navigation ? (2 * 6 + st::lineWidth) : (st::infoDividerHeight + 2 * 6); break;
 		case Type::Footer: entry.height = 44; break;
 		case Type::Toggle:
 		case Type::Radio:
@@ -464,6 +502,14 @@ int SettingsPage::resizeGetHeight(int newWidth) {
 			for (const auto &widget : entry.widgets) {
 				if (!widget || widget->isHidden()) {
 					continue;
+				}
+				if (entry.stretched) {
+					const auto w = std::max(newWidth - padding.left() - padding.right(), 1);
+					widget->resize(w, widget->height());
+					widget->move(padding.left(), y + 4);
+					entry.height = widget->height() + 14;
+					fullWidthEntry = true;
+					break;
 				}
 				if (const auto preview = dynamic_cast<Ui::SeasonalPreview*>(widget.data())) {
 					const auto w = std::max(newWidth - padding.left() - padding.right(), 1);
@@ -560,6 +606,42 @@ int SettingsPage::resizeGetHeight(int newWidth) {
 	return y + 6;
 }
 
+QRect SettingsPage::rowSurface(const Entry &entry) const {
+	const auto full = QRect(0, entry.top, width(), entry.height);
+	const auto inset = st::settingsNavigationInset;
+	return entry.navigation ? full.adjusted(inset, 1, -inset, -1) : full;
+}
+
+void SettingsPage::paintNavigation(QPainter &p, const Entry &entry) {
+	const auto surface = rowSurface(entry);
+	const auto selected = entry.checked && entry.checked();
+	const auto left = surface.x() + st::settingsNavigationInset;
+	const auto right = surface.right() + 1 - st::settingsNavigationInset;
+	if (entry.icon) {
+		const auto box = st::menuIconSettings.width();
+		const auto x = left + (box - entry.icon->width()) / 2;
+		const auto y = entry.top + (entry.height - entry.icon->height()) / 2;
+		if (selected) {
+			entry.icon->paint(p, x, y, width(), st::windowActiveTextFg->c);
+		} else {
+			entry.icon->paint(p, x, y, width());
+		}
+	}
+	const auto textLeft = left + st::settingsRowTextLeft;
+	const auto available = std::max(right - textLeft, 0);
+	const auto &font = selected ? st::settingsRowBoldFont : st::settingsRowFont;
+	const auto lines = font->height + (entry.where.isEmpty() ? 0 : st::normalFont->height);
+	const auto top = entry.top + (entry.height - lines) / 2;
+	p.setFont(font);
+	p.setPen(st::windowBoldFg);
+	p.drawText(textLeft, top + font->ascent, font->elided(entry.text, available));
+	if (!entry.where.isEmpty()) {
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(textLeft, top + font->height + st::normalFont->ascent, st::normalFont->elided(entry.where, available));
+	}
+}
+
 void SettingsPage::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	p.fillRect(e->rect(), st::boxBg);
@@ -579,11 +661,23 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 		if (clickable || keyboardFocused) {
 			const auto over = clickable ? _hover.value(i) : 0.;
 			const auto highlight = keyboardFocused ? std::max(over, 1.) : over;
-			if (highlight > 0.) {
+			if (entry.navigation) {
+				const auto selected = entry.checked && entry.checked();
+				if (selected || highlight > 0.) {
+					auto hq = PainterHighQualityEnabler(p);
+					auto bg = anim::color(st::boxBg, st::windowBgOver, highlight);
+					if (selected) {
+						bg = anim::color(st::boxBg, st::windowActiveTextFg, 0.14 + 0.04 * highlight);
+					}
+					p.setPen(Qt::NoPen);
+					p.setBrush(bg);
+					p.drawRoundedRect(rowSurface(entry), st::settingsNavigationRadius, st::settingsNavigationRadius);
+				}
+			} else if (highlight > 0.) {
 				p.fillRect(rect, anim::color(st::boxBg, st::windowBgOver, highlight));
 			}
 			if (keyboardFocused) {
-				p.fillRect(QRect(0, entry.top + 4, style::ConvertScale(3), std::max(entry.height - 8, 1)), st::windowActiveTextFg);
+				p.fillRect(QRect(entry.navigation ? style::ConvertScale(3) : 0, entry.top + 4, style::ConvertScale(3), std::max(entry.height - 8, 1)), st::windowActiveTextFg);
 			}
 		}
 		if (!_highlightId.isEmpty() && entry.id == _highlightId) {
@@ -595,7 +689,7 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 			}
 		}
 		if (clickable && _ripple && i == _rippleIndex) {
-			_ripple->paint(p, 0, entry.top, width());
+			_ripple->paint(p, rowSurface(entry).x(), rowSurface(entry).y(), width());
 			if (_ripple->empty()) {
 				_ripple.reset();
 			}
@@ -603,10 +697,23 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 		switch (entry.type) {
 		case Type::Cover: {
 			const auto profile = _profile ? _profile() : Bridge::Profile();
-			const auto telegram = TelegramLook();
-			const auto size = telegram ? style::ConvertScale(72) : st::settingsCoverPhoto;
-			const auto top = entry.top + (telegram ? style::ConvertScale(8) : st::settingsCoverPhotoTop);
-			const auto x = telegram ? style::ConvertScale(22) : (width() - size) / 2;
+			const auto small = entry.navigation;
+			const auto telegram = !small && TelegramLook();
+			const auto size = small
+				? st::settingsNavigationPhoto
+				: telegram
+				? style::ConvertScale(72)
+				: st::settingsCoverPhoto;
+			const auto top = entry.top + (small
+				? ((entry.height - size) / 2)
+				: telegram
+				? style::ConvertScale(8)
+				: st::settingsCoverPhotoTop);
+			const auto x = small
+				? (2 * st::settingsNavigationInset)
+				: telegram
+				? style::ConvertScale(22)
+				: (width() - size) / 2;
 			const auto name = profile.name.isEmpty() ? u"My profile"_q : profile.name;
 			const auto picBytes = _coverPicture ? _coverPicture() : QByteArray();
 			auto pic = QImage();
@@ -629,6 +736,19 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 					size,
 					profile.jid.isEmpty() ? u"me"_q : profile.jid,
 					name);
+			}
+			if (small) {
+				const auto left = x + size + style::ConvertScale(12);
+				const auto available = std::max(width() - left - 2 * st::settingsNavigationInset, 1);
+				const auto phone = profile.jid.isEmpty() ? QString() : Ui::Whatagram::FallbackTitle(profile.jid);
+				const auto textTop = entry.top + (entry.height - st::semiboldFont->height - st::normalFont->height - 2) / 2;
+				p.setFont(st::semiboldFont);
+				p.setPen(st::windowBoldFg);
+				p.drawText(left, textTop + st::semiboldFont->ascent, st::semiboldFont->elided(name, available));
+				p.setFont(st::normalFont);
+				p.setPen(st::windowSubTextFg);
+				p.drawText(left, textTop + st::semiboldFont->height + 2 + st::normalFont->ascent, st::normalFont->elided(phone, available));
+				break;
 			}
 			if (telegram) {
 				const auto left = style::ConvertScale(112);
@@ -672,12 +792,12 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 				entry.text);
 			break;
 		case Type::Row: {
+			if (entry.navigation) {
+				paintNavigation(p, entry);
+				break;
+			}
 			if (entry.icon) {
-				entry.icon->paint(
-					p,
-					padding.left() - 2,
-					entry.top + (entry.height - entry.icon->height()) / 2,
-					width());
+				PaintRowIcon(p, *entry.icon, padding.left() - 2, entry.top, entry.height, width());
 			} else if (entry.paintIcon) {
 				// The same box as the menu icons, the same left edge.
 				const auto size = st::menuIconSettings.width();
@@ -705,6 +825,11 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 				titleFont->elided(entry.text, titleWidth));
 		} break;
 		case Type::Divider: {
+			if (entry.navigation) {
+				const auto inset = 2 * st::settingsNavigationInset;
+				p.fillRect(inset, entry.top + 6, std::max(width() - 2 * inset, 0), st::lineWidth, st::shadowFg);
+				break;
+			}
 			const auto bandTop = entry.top + 6;
 			const auto bandH = std::max(entry.height - 12, st::infoDividerHeight);
 			p.fillRect(0, bandTop, width(), bandH, st::boxDividerBg);
@@ -715,7 +840,7 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 			const auto on = entry.animation->value(entry.checked() ? 1. : 0.);
 			auto left = padding.left();
 			if (entry.icon) {
-				entry.icon->paint(p, padding.left() - 2, entry.top + (entry.height - entry.icon->height()) / 2, width());
+				PaintRowIcon(p, *entry.icon, padding.left() - 2, entry.top, entry.height, width());
 				left += st::settingsRowTextLeft;
 			}
 			p.setOpacity(entry.enabled ? 1. : 0.5);
@@ -757,7 +882,7 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 		case Type::Button: {
 			auto left = padding.left();
 			if (entry.icon) {
-				entry.icon->paint(p, padding.left() - 2, entry.top + (entry.height - entry.icon->height()) / 2, width());
+				PaintRowIcon(p, *entry.icon, padding.left() - 2, entry.top, entry.height, width());
 				left += st::settingsRowTextLeft;
 			}
 			const auto textWidth = std::max(width() - left - padding.right(), 0);
@@ -827,7 +952,9 @@ QString SettingsPage::tooltipAt(int index) const {
 	}
 	const auto &entry = _entries[index];
 	const auto &padding = st::settingsPadding;
-	if (entry.type == Type::Row) {
+	if (entry.navigation) {
+		return QString();
+	} else if (entry.type == Type::Row) {
 		const auto left = padding.left() + ((entry.icon || entry.paintIcon) ? st::settingsRowTextLeft : 0);
 		const auto rawValue = entry.value ? entry.value() : QString();
 		const auto maxValueWidth = std::max((width() - left - padding.right()) / 2, style::ConvertScale(40));
@@ -903,9 +1030,11 @@ void SettingsPage::mousePressEvent(QMouseEvent *e) {
 	_rippleIndex = index;
 	_ripple = std::make_unique<Ui::RippleAnimation>(
 		st::defaultRippleAnimation,
-		Ui::RippleAnimation::RectMask(QSize(width(), entry.height)),
+		entry.navigation
+			? Ui::RippleAnimation::RoundRectMask(rowSurface(entry).size(), st::settingsNavigationRadius)
+			: Ui::RippleAnimation::RectMask(QSize(width(), entry.height)),
 		[=] { update(); });
-	_ripple->add(e->pos() - QPoint(0, entry.top));
+	_ripple->add(e->pos() - rowSurface(entry).topLeft());
 	_pressed = index;
 }
 
@@ -1120,7 +1249,10 @@ SettingsPage::Grid SettingsPage::TileGrid(int count, int width) {
 	constexpr auto kMinGap = 12;
 	const auto cols = (count == 4 || count == 5) ? count : std::clamp(count, 1, 3);
 	const auto size = std::max(std::min(st::settingsTileSize, (avail - (cols - 1) * kMinGap) / cols), 1);
-	const auto step = (cols > 1) ? (avail - size) / float64(cols - 1) : 0.;
+	// Spread over a narrow page, but not to the ends of a wide one.
+	const auto step = (cols > 1)
+		? std::min((avail - size) / float64(cols - 1), float64(size + style::ConvertScale(30)))
+		: 0.;
 	return { cols, size, step };
 }
 

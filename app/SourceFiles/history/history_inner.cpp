@@ -18,6 +18,8 @@
 #include "window/background.h"
 #include "window/feedback.h"
 #include "ui/basic_click_handlers.h"
+#include "media/gif_player.h"
+#include "media/playback.h"
 #include "media/waveform.h"
 #include "window/auto_download.h"
 #include "ui/painter.h"
@@ -199,7 +201,33 @@ QString FormatSize(int64_t bytes) {
 }
 
 QString FormatDuration(int seconds) {
-	return u"%1:%2"_q.arg(seconds / 60).arg(seconds % 60, 2, 10, QChar('0'));
+	return Media::FormatDuration(qint64(seconds) * 1000);
+}
+
+// The cells of an album `total` wide, from its top left corner.
+std::vector<QRect> AlbumCells(int count, int total) {
+	// Rows of the grid by count (tdesktop-like): one wide on top for
+	// three, then pairs and triples.
+	static const auto kRows = std::array<std::vector<int>, 11>{ {
+		{}, { 1 }, { 2 }, { 1, 2 }, { 2, 2 }, { 2, 3 }, { 3, 3 },
+		{ 2, 2, 3 }, { 2, 3, 3 }, { 3, 3, 3 }, { 3, 3, 4 },
+	} };
+	auto result = std::vector<QRect>();
+	const auto gap = st::msgAlbumSkip;
+	auto y = 0;
+	for (const auto inRow : kRows[std::clamp(count, 0, 10)]) {
+		const auto cellWidth = (total - (inRow - 1) * gap) / inRow;
+		const auto rowHeight = (inRow == 1) ? (total * 3 / 5) : std::min(cellWidth, total / 2);
+		auto x = 0;
+		for (auto k = 0; k != inRow; ++k) {
+			// The last cell of a row takes what rounding left.
+			const auto w = (k + 1 == inRow) ? (total - x) : cellWidth;
+			result.push_back(QRect(x, y, w, rowHeight));
+			x += w + gap;
+		}
+		y += rowHeight + gap;
+	}
+	return result;
 }
 
 bool IsVisual(Bridge::Kind kind) {
@@ -272,6 +300,8 @@ Inner::Inner(QWidget *parent, bool group)
 	setMouseTracking(true);
 	_stickerTimer.setInterval(16);
 	connect(&_stickerTimer, &QTimer::timeout, [=] { stickerTick(); });
+	_gifTimer.setInterval(300);
+	connect(&_gifTimer, &QTimer::timeout, [=] { gifTick(); });
 	_allLeft = Window::MessagesOnLeft();
 	_messageSpacing = Window::MessageSpacing();
 	_stickerSounds = Window::StickerSounds();
@@ -408,7 +438,7 @@ Inner::Inner(QWidget *parent, bool group)
 	_hoverPillTimer.setSingleShot(true);
 	_hoverPillTimer.setInterval(120);
 	connect(&_hoverPillTimer, &QTimer::timeout, [=] {
-		if (_pendingHoverId.isEmpty() || !_selected.empty()) {
+		if (_pendingHoverId.isEmpty() || selecting()) {
 			return;
 		}
 		_hoverRowId = _pendingHoverId;
@@ -441,11 +471,18 @@ void Inner::toggleSelected(const QString &id) {
 }
 
 void Inner::clearSelection() {
-	if (!_selected.empty()) {
+	if (selecting()) {
+		_selecting = false;
 		_selected.clear();
 		update();
 		_selectionChanges.fire({});
 	}
+}
+
+void Inner::startSelecting() {
+	_selecting = true;
+	update();
+	_selectionChanges.fire({});
 }
 
 const std::set<QString> &Inner::selected() const {
@@ -669,10 +706,35 @@ rpl::producer<std::pair<QString, double>> Inner::seekRequests() const {
 	return _seekRequests.events();
 }
 
+rpl::producer<std::optional<QPoint>> Inner::speedRequests() const {
+	return _speedRequests.events();
+}
+
+QRect Inner::speedRect(const Item &item) const {
+	if (item.message.id != _playingId
+		|| !item.message.media
+		|| item.message.media->kind != Bridge::Kind::Voice) {
+		return QRect();
+	}
+	// At the waveform's right, while the note plays or is paused.
+	const auto h = st::msgFileInfoFont->height + 2 * style::ConvertScale(2);
+	const auto w = st::msgFileInfoFont->width(Media::FormatSpeed(1.75)) + h;
+	const auto &rect = item.mediaRect;
+	const auto top = rect.y()
+		+ (rect.height() - st::msgWaveformMax - 4 - st::msgFileInfoFont->height) / 2;
+	return QRect(
+		rect.right() + 1 - w,
+		top + (st::msgWaveformMax - h) / 2,
+		w,
+		h);
+}
+
 QRect Inner::waveformRect(const Item &item) const {
 	const auto &rect = item.mediaRect;
 	const auto left = rect.x() + st::msgFileIconSize + 10;
-	const auto available = rect.right() + 1 - left;
+	const auto speed = speedRect(item);
+	const auto right = speed.isEmpty() ? (rect.right() + 1) : (speed.x() - style::ConvertScale(8));
+	const auto available = right - left;
 	const auto top = rect.y()
 		+ (rect.height() - st::msgWaveformMax - 4 - st::msgFileInfoFont->height) / 2;
 	return QRect(left, top, std::max(std::min(available, st::msgWaveformWidth), 0), st::msgWaveformMax);
@@ -772,6 +834,9 @@ QString Inner::deletedByText(const Item &item, const QString &action) const {
 QRect Inner::infoRect(const Item &item) const {
 	// Where the time (and "edited") sits: the bubble's bottom right.
 	const auto rect = bubbleRect(item);
+	if (item.bleed && item.mediaAtBottom) {
+		return infoOverRect(item, item.mediaRect.translated(rect.topLeft()));
+	}
 	const auto w = infoWidth(item);
 	const auto h = st::msgDateFont->height + 4;
 	return QRect(
@@ -831,13 +896,14 @@ void Inner::setPhotoStreamLoader(Fn<std::unique_ptr<QIODevice>(const QString &id
 	_photoStreamLoader = std::move(loader);
 }
 
-void Inner::setPlayback(const QString &id, double progress, bool playing, int durationSecs) {
+void Inner::setPlayback(const QString &id, double progress, bool playing, int durationSecs, double speed) {
 	const auto changed = (_playingId != id);
 	const auto old = _playingId;
 	_playingId = id;
 	_playProgress = progress;
 	_playing = playing;
 	_playDuration = durationSecs;
+	_playSpeed = speed;
 	for (const auto &one : { old, id }) {
 		if (const auto top = bubbleTop(one)) {
 			update(0, *top, width(), st::msgFileHeight * 3);
@@ -929,7 +995,7 @@ namespace {
 
 } // namespace
 
-Inner::Item Inner::makeItem(Bridge::Message &&message) const {
+Inner::Item Inner::makeItem(Bridge::Message &&message, const Item *old) const {
 	auto item = Item();
 	item.label = Bridge::KindLabel(message.kind);
 	if (message.kind == Bridge::Kind::ViewOnce && message.fromMe) {
@@ -1067,7 +1133,14 @@ Inner::Item Inner::makeItem(Bridge::Message &&message) const {
 			// file row already shows it.
 			item.text = Ui::Text::String(st::msgMinWidth);
 		}
-		if (!media->thumbnail.isEmpty()) {
+		const auto known = old && old->message.media
+			&& !old->thumbnail.isNull()
+			&& old->visual == item.visual
+			&& old->sticker == item.sticker
+			&& old->message.media->thumbnail == media->thumbnail;
+		if (known) {
+			item.thumbnail = old->thumbnail; // decoded before a reload
+		} else if (!media->thumbnail.isEmpty()) {
 			item.thumbnail.loadFromData(media->thumbnail);
 			// The tiny embedded JPEG reads as blocky when stretched over the
 			// bubble: soften it, as WhatsApp and Telegram do until the file
@@ -1171,7 +1244,7 @@ void Inner::setMessages(std::vector<Bridge::Message> messages) {
 	// so visible images don't fall back to the blurry thumbnail.
 	auto decoded = std::map<QString, Item>();
 	for (auto &item : _items) {
-		if (!item.full.isNull()) {
+		if (!item.full.isNull() || !item.thumbnail.isNull()) {
 			decoded.emplace(item.message.id, std::move(item));
 		}
 	}
@@ -1185,9 +1258,10 @@ void Inner::setMessages(std::vector<Bridge::Message> messages) {
 			_progress.erase(m.id);
 			_downloadRadials.erase(m.id);
 		}
-		auto item = makeItem(std::move(m));
-		if (const auto i = decoded.find(item.message.id); i != decoded.end()) {
-			keepDecodedPreview(item, i->second);
+		const auto old = decoded.find(m.id);
+		auto item = makeItem(std::move(m), (old != decoded.end()) ? &old->second : nullptr);
+		if (old != decoded.end() && !old->second.full.isNull()) {
+			keepDecodedPreview(item, old->second);
 		}
 		_items.push_back(std::move(item));
 	}
@@ -1286,7 +1360,7 @@ void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
 			return item.message.id;
 		});
 		if (i != end(_items)) {
-			auto item = makeItem(std::move(m));
+			auto item = makeItem(std::move(m), &*i);
 			keepDecodedPreview(item, *i);
 			*i = std::move(item);
 			continue;
@@ -1335,6 +1409,26 @@ bool Inner::empty() const {
 
 int Inner::itemCount() const {
 	return int(_items.size());
+}
+
+int Inner::countBefore(const QString &id) const {
+	const auto i = ranges::find(_items, id, [](const Item &item) {
+		return item.message.id;
+	});
+	return (i != end(_items)) ? int(i - begin(_items)) : 0;
+}
+
+bool Inner::makeRoom(int limit, bool keepOldest) {
+	const auto excess = int(_items.size()) - limit;
+	if (excess <= 0) {
+		return false;
+	}
+	if (keepOldest) {
+		_items.erase(end(_items) - excess, end(_items));
+	} else {
+		_items.erase(begin(_items), begin(_items) + excess);
+	}
+	return true;
 }
 
 const Bridge::Message *Inner::find(const QString &id) const {
@@ -1735,32 +1829,9 @@ void Inner::layoutItem(Item &item, int width) const {
 		: st::msgTextStyle.font->height;
 	auto mediaSize = QSize();
 	if (item.album.size() > 1) {
-		// Rows of the grid by count (tdesktop-like): one wide on top for
-		// three, then pairs and triples.
-		static const auto kRows = std::array<std::vector<int>, 11>{ {
-			{}, { 1 }, { 2 }, { 1, 2 }, { 2, 2 }, { 2, 3 }, { 3, 3 },
-			{ 2, 2, 3 }, { 2, 3, 3 }, { 3, 3, 3 }, { 3, 3, 4 },
-		} };
-		item.albumRects.clear(); // laid out again on every resize
-		const auto n = std::min(int(item.album.size()), 10);
 		const auto total = std::min(st::msgMediaMaxWidth, maxContent);
-		const auto gap = st::msgAlbumSkip;
-		auto y = 0;
-		auto index = 0;
-		for (const auto inRow : kRows[n]) {
-			const auto cellWidth = (total - (inRow - 1) * gap) / inRow;
-			const auto rowHeight = (inRow == 1) ? (total * 3 / 5) : std::min(cellWidth, total / 2);
-			auto x = 0;
-			for (auto k = 0; k != inRow; ++k) {
-				// The last cell of a row takes what rounding left.
-				const auto w = (k + 1 == inRow) ? (total - x) : cellWidth;
-				item.albumRects.push_back(QRect(x, y, w, rowHeight));
-				x += w + gap;
-				++index;
-			}
-			y += rowHeight + gap;
-		}
-		mediaSize = QSize(total, y - gap);
+		item.albumRects = AlbumCells(int(item.album.size()), total);
+		mediaSize = QSize(total, item.albumRects.back().bottom() + 1);
 	} else if (compactMissing(item)) {
 		mediaSize = QSize(std::min(st::msgFileMinWidth, maxContent), st::msgMissingHeight);
 	} else if (item.visual) {
@@ -1842,15 +1913,15 @@ void Inner::layoutItem(Item &item, int width) const {
 		buttonsWidth = std::min(buttonsWidth, maxContent);
 	}
 	// Header parts (name, forwarded, quote, label) only widen the bubble.
-	const auto headerWidth = std::max({
+	const auto aboveWidth = std::max({
 		buttonsWidth,
-		mediaSize.width(),
 		nameWidth,
 		forwardedWidth,
 		std::min(quoteWidth, maxContent),
 		labelWidth,
 		std::min(pillsWidth, maxContent),
 	});
+	const auto headerWidth = std::max(aboveWidth, mediaSize.width());
 
 	auto content = 0;
 	item.infoOwnLine = false;
@@ -1897,8 +1968,14 @@ void Inner::layoutItem(Item &item, int width) const {
 	if (item.bleed) {
 		content = std::max(
 			mediaSize.width() - padding.left() - padding.right(),
-			std::min(headerWidth, maxContent));
+			std::min(aboveWidth, maxContent));
 		content = std::max(content, 1);
+		if (item.album.size() > 1) {
+			// A long name or quote made the bubble wider: so is the grid.
+			const auto total = content + padding.left() + padding.right();
+			item.albumRects = AlbumCells(int(item.album.size()), total);
+			mediaSize = QSize(total, item.albumRects.back().bottom() + 1);
+		}
 		if (hasText) {
 			item.textHeight = item.text.countHeight(content);
 			const auto lines = item.text.countLineWidths(content);
@@ -1958,11 +2035,8 @@ void Inner::layoutItem(Item &item, int width) const {
 			y += st::msgMediaSkip;
 		}
 		item.mediaRect = QRect(QPoint(0, y), QSize(item.bubbleWidth, mediaSize.height()));
-		const auto albumShift = (item.album.size() > 1 && item.bubbleWidth > mediaSize.width())
-			? QPoint((item.bubbleWidth - mediaSize.width()) / 2, y)
-			: item.mediaRect.topLeft();
 		for (auto &cell : item.albumRects) {
-			cell.translate(albumShift);
+			cell.translate(item.mediaRect.topLeft());
 		}
 		item.mediaAtTop = headerless;
 		item.mediaAtBottom = !hasText && item.pills.empty() && !item.message.preview;
@@ -2149,7 +2223,7 @@ void Inner::paintEvent(QPaintEvent *e) {
 		}
 		if (appear < 1.) {
 			p.restore();
-		} else if (_selected.empty() && !_hoverRowId.isEmpty() && i->message.id == _hoverRowId) {
+		} else if (!selecting() && !_hoverRowId.isEmpty() && i->message.id == _hoverRowId) {
 			const auto shown = _hoverPillAnim.value(1.);
 			if (shown > 0.) {
 				paintHoverPill(p, *i, shown);
@@ -2296,8 +2370,28 @@ void Inner::paintDate(QPainter &p, const Item &item) const {
 	p.drawText(rect, Qt::AlignCenter, text);
 }
 
+QString Inner::noticeText(const Item &item) const {
+	// Group notes name people as "@number": contacts may be renamed later.
+	const auto &text = item.message.text;
+	if (!_mentions || !text.contains(u'@')) {
+		return text;
+	}
+	static const auto kPerson = QRegularExpression(u"@(\\d{5,20})"_q);
+	auto result = QString();
+	auto from = 0;
+	auto i = kPerson.globalMatch(text);
+	while (i.hasNext()) {
+		const auto match = i.next();
+		const auto name = _mentions(match.captured(1)).name;
+		result += text.mid(from, match.capturedStart() - from);
+		result += name.isEmpty() ? (u'+' + match.captured(1)) : name;
+		from = match.capturedEnd();
+	}
+	return result + text.mid(from);
+}
+
 void Inner::paintNotice(QPainter &p, const Item &item) const {
-	paintPill(p, item, item.message.text);
+	paintPill(p, item, noticeText(item));
 }
 
 void Inner::paintPill(QPainter &p, const Item &item, const QString &full) const {
@@ -2969,6 +3063,82 @@ void Inner::requestStickerPlayer(const QString &id, QRect rect) const {
 	});
 }
 
+const Inner::AnimationSwitches &Inner::animationSwitches() const {
+	const auto now = crl::now();
+	if (!_switches.read || now - _switches.read > 2000) {
+		const auto all = Window::EffectiveAnimationsEnabled();
+		_switches = {
+			.stickers = all && Window::StickerAnimationsEnabled(),
+			.gifs = all && Window::GifAnimationsEnabled(),
+			.read = now,
+		};
+	}
+	return _switches;
+}
+
+bool Inner::rowVisible(const QString &id, int height) const {
+	const auto top = bubbleTop(id);
+	return top
+		&& isVisible()
+		&& !window()->isMinimized()
+		&& (*top < _visibleBottom)
+		&& (*top + height > _visibleTop);
+}
+
+bool Inner::paintGifFrame(QPainter &p, const Item &item, QRect rect) {
+	// Each GIF decodes on threads of its own: a few at a time.
+	constexpr auto kMaxPlaying = 4;
+	const auto &id = item.message.id;
+	const auto &media = *item.message.media;
+	if (!media.gif || !media.cached || !_photoStreamLoader || _brokenGifs.contains(id)) {
+		return false;
+	}
+	auto i = _gifs.find(id);
+	if (i == _gifs.end()) {
+		if (!animationSwitches().gifs || int(_gifs.size()) >= kMaxPlaying || !rowVisible(id, item.bubbleHeight)) {
+			return false;
+		}
+		auto stream = _photoStreamLoader(id);
+		if (!stream) {
+			return false;
+		}
+		i = _gifs.emplace(id, GifSlot()).first;
+		i->second.player = std::make_unique<Media::GifPlayer>(std::move(stream), media.mime, [=] {
+			if (const auto j = _gifs.find(id); j != _gifs.end()) {
+				update(j->second.rect);
+			}
+		});
+		_gifTimer.start();
+	}
+	i->second.rect = rect;
+	const auto &frame = i->second.player->frame(rect.size() * devicePixelRatioF());
+	if (frame.isNull()) {
+		return false;
+	}
+	p.setRenderHint(QPainter::SmoothPixmapTransform);
+	p.drawImage(rect, frame, Ui::Whatagram::CoverSourceRect(frame.size(), rect.size()));
+	return true;
+}
+
+void Inner::gifTick() {
+	const auto allowed = animationSwitches().gifs;
+	for (auto i = _gifs.begin(); i != _gifs.end();) {
+		auto &[id, slot] = *i;
+		if (slot.player->failed()) {
+			_brokenGifs.insert(id);
+		}
+		if (!allowed || _brokenGifs.contains(id) || !rowVisible(id, slot.rect.height())) {
+			update(slot.rect);
+			i = _gifs.erase(i); // its still picture again
+		} else {
+			++i;
+		}
+	}
+	if (_gifs.empty()) {
+		_gifTimer.stop();
+	}
+}
+
 void Inner::stickerTick() {
 	const auto now = crl::now();
 	for (auto i = _stickerPlayers.begin(); i != _stickerPlayers.end();) {
@@ -2978,7 +3148,9 @@ void Inner::stickerTick() {
 			continue;
 		}
 		// Only what was painted lately plays (tdesktop pauses the rest).
-		if (now - slot.painted < 250 && slot.player->advance(now)) {
+		if (now - slot.painted < 250
+			&& animationSwitches().stickers
+			&& slot.player->advance(now)) {
 			update(slot.rect);
 		}
 		++i;
@@ -3112,6 +3284,7 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 		p.setClipPath(path, Qt::IntersectClip);
 	}
 	const auto failed = _failedMedia.find(item.message.id);
+	auto playing = false;
 	const auto gone = !media.cached
 		&& !item.sticker
 		&& !_progress.contains(item.message.id)
@@ -3120,6 +3293,8 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 		// The phone no longer has it: say so instead of a blank or a
 		// blurry box that looks like it is still coming.
 		Ui::Whatagram::PaintMediaUnavailable(p, rect, item.thumbnail, st::msgInDateFg->c);
+	} else if (const auto gif = (media.gif && paintGifFrame(p, item, rect))) {
+		playing = gif;
 	} else if (!item.full.isNull()) {
 		(void)_previewLru.find(item.message.id); // drawn: most recent
 		if (item.sticker) {
@@ -3151,7 +3326,7 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 			size);
 		paintDownloadControl(p, circle, item.message.id, true);
 	}
-	if (media.kind == Bridge::Kind::Video && media.cached && !_progress.contains(item.message.id)) {
+	if (media.kind == Bridge::Kind::Video && media.cached && !playing && !_progress.contains(item.message.id)) {
 		// Play button, and the duration in the corner.
 		const auto size = st::msgPlaySize;
 		const auto circle = QRect(
@@ -3172,10 +3347,14 @@ void Inner::paintVisual(QPainter &p, const Item &item, QRect rect, const QPainte
 		}));
 	}
 	if (media.kind == Bridge::Kind::Video) {
-		if (media.duration > 0 || !media.cached) {
+		if (media.duration > 0 || media.gif || !media.cached) {
 			// Duration, or the size while it is not downloaded.
 			const auto size = (!media.cached && media.size > 0) ? FormatSize(media.size) : QString();
-			const auto length = (media.duration > 0) ? FormatDuration(media.duration) : QString();
+			const auto length = media.gif
+				? u"GIF"_q
+				: (media.duration > 0)
+				? FormatDuration(media.duration)
+				: QString();
 			const auto text = (size.isEmpty() || length.isEmpty()) ? (size + length) : (size + u" \u00B7 "_q + length);
 			const auto &pad = st::msgDateOverPadding;
 			const auto w = st::msgDateFont->width(text) + pad.left() + pad.right();
@@ -3276,6 +3455,15 @@ void Inner::paintFile(QPainter &p, const Item &item, QRect bubble) const {
 	if (media.kind == Bridge::Kind::Voice) {
 		const auto wave = waveformRect(item).translated(bubble.topLeft());
 		paintWaveform(p, item, wave);
+		if (const auto speed = speedRect(item).translated(bubble.topLeft()); current) {
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(out ? st::msgOutBgSelected : st::msgInBgSelected);
+			p.drawRoundedRect(speed, speed.height() / 2., speed.height() / 2.);
+			p.setFont(st::msgFileInfoFont);
+			p.setPen(accent);
+			p.drawText(speed, Qt::AlignCenter, Media::FormatSpeed(_playSpeed));
+		}
 		auto info = FormatDuration(current ? int(_playProgress * totalSecs) : totalSecs);
 		if (!media.cached) {
 			info += u" \u00B7 "_q + FormatSize(media.size);
@@ -3695,14 +3883,23 @@ void Inner::paintWebPage(QPainter &p, const Item &item, QRect bubble) const {
 	}
 }
 
+QRect Inner::infoOverRect(const Item &item, QRect media) const {
+	const auto &pad = st::msgDateOverPadding;
+	const auto iconWidth = item.message.fromMe
+		? (st::historyReceivedIcon.width() + st::msgDateDelta.x())
+		: 0;
+	const auto w = st::msgDateFont->width(item.time) + iconWidth + pad.left() + pad.right();
+	const auto h = st::msgDateFont->height + pad.top() + pad.bottom();
+	const auto skip = style::ConvertScale(6);
+	return QRect(media.right() + 1 - skip - w, media.bottom() + 1 - skip - h, w, h);
+}
+
 void Inner::paintInfoOver(QPainter &p, const Item &item, QRect media) const {
 	// tdesktop: the time (and ticks) in a dark pill over a photo's corner.
 	const auto out = item.message.fromMe;
 	const auto &pad = st::msgDateOverPadding;
-	const auto iconWidth = out ? (st::historyReceivedIcon.width() + st::msgDateDelta.x()) : 0;
-	const auto w = st::msgDateFont->width(item.time) + iconWidth + pad.left() + pad.right();
-	const auto h = st::msgDateFont->height + pad.top() + pad.bottom();
-	const auto pill = QRect(media.right() + 1 - 6 - w, media.bottom() + 1 - 6 - h, w, h);
+	const auto pill = infoOverRect(item, media);
+	const auto h = pill.height();
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
@@ -3799,7 +3996,7 @@ Inner::Target Inner::targetAt(QPoint point) const {
 	if (folded(item)) {
 		return Target{ .item = index, .fold = true };
 	}
-	if (_selected.empty() && !item.albumHidden && _hoverRowId == item.message.id) {
+	if (!selecting() && !item.albumHidden && _hoverRowId == item.message.id) {
 		const auto pill = hoverPillRect(item);
 		if (!pill.isEmpty() && pill.contains(point)) {
 			const auto action = (point.x() < pill.x() + pill.width() / 2) ? 0 : 1;
@@ -3859,6 +4056,11 @@ Inner::Target Inner::targetAt(QPoint point) const {
 		if (local.y() >= top && index < int(item.message.poll->options.size())) {
 			result.pollOption = index;
 		}
+		return result;
+	}
+	if (const auto speed = speedRect(item); !speed.isEmpty()
+		&& speed.marginsAdded({ 4, 6, 4, 6 }).contains(local)) {
+		result.speed = true;
 		return result;
 	}
 	if ((item.visual || item.file || item.card || item.call) && item.mediaRect.contains(local)) {
@@ -4002,7 +4204,7 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 		setCursor(style::cur_pointer);
 		return;
 	}
-	if ((e->buttons() & Qt::LeftButton) && _pressed && (_selected.empty() || _dragMessages)) {
+	if ((e->buttons() & Qt::LeftButton) && _pressed && (!selecting() || _dragMessages)) {
 		updateDrag(e->pos());
 		if (_textDragging || _dragMessages) {
 			if (!_autoScrollTimer.isActive()) {
@@ -4014,7 +4216,7 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 	}
 	const auto target = targetAt(e->pos());
 	const auto rowIdx = itemIndexAt(e->pos().y());
-	const auto rowId = (rowIdx >= 0 && !_items[rowIdx].albumHidden && _selected.empty()
+	const auto rowId = (rowIdx >= 0 && !_items[rowIdx].albumHidden && !selecting()
 		&& _items[rowIdx].message.kind != Bridge::Kind::Revoked
 		&& _items[rowIdx].message.status > Bridge::Status::Pending)
 		? _items[rowIdx].message.id
@@ -4044,7 +4246,7 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 	}
 	setCursor((target.fold || target.hoverAction >= 0 || target.avatar || target.namePhone || target.nameSecondary || target.quote || target.media || target.pill >= 0 || target.link || target.pollOption >= 0 || target.button >= 0 || target.sound)
 		? style::cur_pointer
-		: (target.text && _selected.empty())
+		: (target.text && !selecting())
 		? style::cur_text
 		: style::cur_default);
 	const auto overButton = (target.button >= 0)
@@ -4153,7 +4355,7 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton || !pressed || !(released == pressed)) {
 		return;
 	}
-	if ((e->modifiers() & Qt::ControlModifier) || !_selected.empty()) {
+	if ((e->modifiers() & Qt::ControlModifier) || selecting()) {
 		toggleSelected(_items[pressed.item].message.id);
 		return;
 	}
@@ -4180,6 +4382,8 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 		_reactRequests.fire_copy(item.message.id);
 	} else if (pressed.sound) {
 		_soundClicks.fire_copy(item.message.id);
+	} else if (pressed.speed) {
+		_speedRequests.fire(std::nullopt);
 	} else if (pressed.button >= 0) {
 		_buttonClicks.fire({ item.message.id, pressed.button });
 	} else if (pressed.pollOption >= 0) {
@@ -4218,7 +4422,7 @@ void Inner::mouseReleaseEvent(QMouseEvent *e) {
 void Inner::mouseDoubleClickEvent(QMouseEvent *e) {
 	// tdesktop: a double-click selects the word under the cursor.
 	const auto target = targetAt(e->pos());
-	if (e->button() != Qt::LeftButton || !target || !_selected.empty() || target.media) {
+	if (e->button() != Qt::LeftButton || !target || selecting() || target.media) {
 		return;
 	}
 	const auto symbol = textSymbolAt(target.item, e->pos());
@@ -4237,7 +4441,9 @@ void Inner::mouseDoubleClickEvent(QMouseEvent *e) {
 }
 
 void Inner::contextMenuEvent(QContextMenuEvent *e) {
-	if (const auto target = targetAt(e->pos())) {
+	if (const auto target = targetAt(e->pos()); target.speed) {
+		_speedRequests.fire(e->globalPos());
+	} else if (target) {
 		_contextRequests.fire({
 			_items[target.item].message,
 			e->globalPos(),

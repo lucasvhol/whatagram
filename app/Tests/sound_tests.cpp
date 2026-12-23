@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/application.h"
 #include "window/sound.h"
 
 #include <QtCore/QDateTime>
@@ -54,6 +55,7 @@ private Q_SLOTS:
 		_backend.reset();
 		Window::ResetSoundDeduplicationForTesting();
 		QFile::remove(_tempDir->path() + u"/settings.ini"_q);
+		Core::SettingsFile().sync();
 	}
 
 	void cleanup() {

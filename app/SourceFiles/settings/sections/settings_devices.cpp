@@ -67,17 +67,17 @@ void SettingsBox::buildDevicesPage(not_null<SettingsPage*> raw) {
 	raw->addDivider();
 
 	raw->addHeader(u"Audio devices"_q);
-	raw->addRow(&st::menuIconSoundOn, u"Speakers / Headphones"_q, [] {
+	raw->addRow(&st::menuIconSoundOn, u"Speakers or headphones"_q, [] {
 		return ResolveDeviceLabel(
 			SelectedAudioOutputId(),
 			QMediaDevices::audioOutputs(),
-			u"System Default"_q);
+			u"System default"_q);
 	}, [=] {
-		Ui::CreateChild<ChooseMediaDeviceBox>(
+		keepFocusAfter(Ui::CreateChild<ChooseMediaDeviceBox>(
 			this,
 			MediaDeviceKind::AudioOutput,
-			u"Speakers / Headphones"_q,
-			[=] { rebuild(); });
+			u"Speakers or headphones"_q,
+			[=] { rebuild(); }));
 	});
 
 	const auto inputs = QMediaDevices::audioInputs();
@@ -89,13 +89,13 @@ void SettingsBox::buildDevicesPage(not_null<SettingsPage*> raw) {
 		return ResolveDeviceLabel(
 			SelectedAudioInputId(),
 			QMediaDevices::audioInputs(),
-			u"System Default"_q);
+			u"System default"_q);
 	}, [=] {
-		Ui::CreateChild<ChooseMediaDeviceBox>(
+		keepFocusAfter(Ui::CreateChild<ChooseMediaDeviceBox>(
 			this,
 			MediaDeviceKind::AudioInput,
 			u"Microphone"_q,
-			[=] { rebuild(); });
+			[=] { rebuild(); }));
 	});
 	raw->addToggle(nullptr, u"Echo and noise cancellation"_q, [] { return CallEchoSuppression(); }, [=](bool on) {
 		SetBool(u"calls/echo_suppression"_q, on);
@@ -115,24 +115,24 @@ void SettingsBox::buildDevicesPage(not_null<SettingsPage*> raw) {
 		QMediaDevices::defaultVideoInput());
 	raw->addHeader(u"Camera"_q);
 	raw->setLastEntryId(u"devices.camera"_q);
-	raw->addRow(&st::menuIconVideoCall, u"Camera"_q, [] {
+	raw->addRow(&st::settingsIconVideos, u"Camera"_q, [] {
 		return ResolveDeviceLabel(
 			SelectedCameraId(),
 			QMediaDevices::videoInputs(),
-			u"System Default"_q);
+			u"System default"_q);
 	}, [=] {
-		Ui::CreateChild<ChooseMediaDeviceBox>(
+		keepFocusAfter(Ui::CreateChild<ChooseMediaDeviceBox>(
 			this,
 			MediaDeviceKind::Camera,
 			u"Camera"_q,
-			[=] { rebuild(); });
+			[=] { rebuild(); }));
 	});
 
 	auto *preview = new CameraPreviewWidget(raw, activeCam);
 	raw->addHeader(u"Camera preview"_q);
 	raw->addWidgets({ preview }, 0, 0);
 	if (!activeCam.isNull()) {
-		raw->addButton(&st::menuIconVideoCall, u"Stop / Start camera preview"_q, [preview] {
+		raw->addButton(&st::settingsIconVideos, u"Start or stop the preview"_q, [preview] {
 			preview->setActive(!preview->isActive());
 		});
 	}

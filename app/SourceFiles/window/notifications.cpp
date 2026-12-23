@@ -303,7 +303,7 @@ void NotificationPopup::startReply() {
 		this,
 		st::notifyReplyField,
 		Ui::InputField::Mode::MultiLine,
-		rpl::single(u"Reply..."_q));
+		rpl::single(u"Reply…"_q));
 	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
 	_field->submits() | rpl::on_next([=] { sendReply(); }, _field->lifetime());
 	_field->cancelled() | rpl::on_next([=] { fadeOut(); }, _field->lifetime());

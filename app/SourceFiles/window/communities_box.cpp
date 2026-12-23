@@ -26,10 +26,8 @@ constexpr auto kGroupPhoto = 34;
 CommunitiesBox::CommunitiesBox(QWidget *parent, not_null<Bridge::Core*> core)
 : LayerPanel(parent, u"Communities"_q)
 , _core(core)
-, _create(this, rpl::single(u"New community"_q), st::defaultBoxButton)
-, _done(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
+, _create(this, rpl::single(u"New community"_q), st::defaultBoxButton) {
 	setMouseTracking(true);
-	_done->setClickedCallback([=] { close(); });
 	_create->setClickedCallback([=] {
 		_createRequests.fire({});
 		close();
@@ -65,10 +63,6 @@ rpl::producer<std::pair<QString, QString>> CommunitiesBox::groupRequests() const
 
 rpl::producer<QString> CommunitiesBox::overviewRequests() const {
 	return _overviewRequests.events();
-}
-
-int CommunitiesBox::preferredWidth() const {
-	return st::forwardWidth + 40;
 }
 
 void CommunitiesBox::refresh() {
@@ -129,12 +123,8 @@ int CommunitiesBox::visibleRows() const {
 
 int CommunitiesBox::layoutContent(int left, int top, int width) {
 	_listTop = top;
-	auto y = top + std::max(visibleRows(), 2) * st::forwardRowHeight + 22;
-	const auto right = left + width + st::forwardPadding.right();
-	_done->moveToLeft(right - 10 - _done->width(), y);
-	_create->moveToLeft(left - st::forwardPadding.left() + 10, y);
-	y += _done->height() + 10;
-	return y - top;
+	const auto list = std::max(visibleRows(), 2) * st::forwardRowHeight;
+	return list + placeButtons(left, top + list, width, { _create.data() });
 }
 
 QRect CommunitiesBox::actionRect(int index) const {

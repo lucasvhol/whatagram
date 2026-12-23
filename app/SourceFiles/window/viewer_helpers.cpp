@@ -41,6 +41,18 @@ QRect FitRect(const QRect &bounds, const QSize &contentSize, bool allowUpscaleTw
 		shown.height());
 }
 
+QRect FillRect(const QRect &bounds, const QSize &contentSize) {
+	if (contentSize.isEmpty() || bounds.isEmpty()) {
+		return QRect();
+	}
+	const auto shown = contentSize.scaled(bounds.size(), Qt::KeepAspectRatio);
+	return QRect(
+		bounds.x() + (bounds.width() - shown.width()) / 2,
+		bounds.y() + (bounds.height() - shown.height()) / 2,
+		shown.width(),
+		shown.height());
+}
+
 double FitScale(const QRect &fitRect, const QSize &contentSize) {
 	if (contentSize.isEmpty() || fitRect.isEmpty()) {
 		return 1.;
@@ -84,7 +96,7 @@ void SaveMedia(
 	const auto initial = folder + u'/' + defaultFileName;
 	const auto parentToast = QPointer<QWidget>(toastParent);
 	const auto path = AskDownloadPath()
-		? QFileDialog::getSaveFileName(owner.data(), u"Save As"_q, initial)
+		? QFileDialog::getSaveFileName(owner.data(), u"Save as"_q, initial)
 		: initial;
 	if (!owner || path.isEmpty()) {
 		return;
@@ -115,10 +127,10 @@ void PaintMetadata(
 	}
 	p.save();
 	p.setOpacity(p.opacity() * opacity);
-	constexpr auto kAvatarSize = 36;
-	const auto avatarY = area.y() + (area.height() - kAvatarSize) / 2;
-	Ui::Whatagram::PaintInitialsUserpic(p, area.x(), avatarY, kAvatarSize, avatarId, title);
-	const auto textX = area.x() + kAvatarSize + 10;
+	const auto avatarSize = int(st::mediaViewAvatarSize);
+	const auto avatarY = area.y() + (area.height() - avatarSize) / 2;
+	Ui::Whatagram::PaintInitialsUserpic(p, area.x(), avatarY, avatarSize, avatarId, title);
+	const auto textX = area.x() + avatarSize + st::mediaViewAvatarSkip;
 	const auto maxTextW = std::max(area.right() + 1 - textX, 60);
 	const auto hasSub = !subtitle.isEmpty();
 	const auto totalH = st::mediaViewTitleFont->height

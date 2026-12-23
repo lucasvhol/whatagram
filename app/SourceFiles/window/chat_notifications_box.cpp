@@ -46,8 +46,7 @@ public:
 	, _localStatus(this, st::defaultSubTextLabel)
 	, _synced(this, _scope, Synced, u"Sync with phone"_q)
 	, _syncedStatus(this, st::defaultSubTextLabel)
-	, _unmute(this, rpl::single(u"Unmute"_q), st::defaultBoxButton)
-	, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+	, _unmute(this, rpl::single(u"Unmute"_q), st::defaultBoxButton) {
 		const auto choices = std::array{
 			std::pair{ u"Mute for 8 hours"_q, 8 * 3600 },
 			std::pair{ u"Mute for 1 week"_q, 7 * 24 * 3600 },
@@ -61,11 +60,9 @@ public:
 		}
 		_unmute->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
 		_unmute->setFocusPolicy(Qt::StrongFocus);
-		_cancel->setFocusPolicy(Qt::StrongFocus);
 		_local->setFocusPolicy(Qt::StrongFocus);
 		_synced->setFocusPolicy(Qt::StrongFocus);
 		_unmute->setClickedCallback([=] { apply(0); });
-		_cancel->setClickedCallback([=] { close(); });
 		_scope->setChangedCallback([=](int) { refreshActions(); });
 		_core->chatsChanged() | rpl::on_next([=] {
 			if (const auto latest = _core->chat(_chat)) {
@@ -84,6 +81,7 @@ public:
 private:
 	int layoutContent(int left, int top, int width) override {
 		const auto start = top;
+		top += kRowSkip;
 		const auto placeScope = [&](Ui::Radiobutton *radio, Ui::FlatLabel *status) {
 			radio->resizeToWidth(width);
 			radio->moveToLeft(left, top);
@@ -101,9 +99,7 @@ private:
 		}
 		_unmute->setFullWidth(width);
 		_unmute->moveToLeft(left, top);
-		top += _unmute->height() + kRowSkip;
-		_cancel->moveToLeft(left + width - _cancel->width(), top);
-		return top + _cancel->height() + kRowSkip - start;
+		return top + _unmute->height() + BottomSkip() - start;
 	}
 
 	void refresh(const Bridge::Chat &chat) {
@@ -154,7 +150,6 @@ private:
 	object_ptr<Ui::FlatLabel> _syncedStatus;
 	std::vector<object_ptr<Ui::RoundButton>> _durations;
 	object_ptr<Ui::RoundButton> _unmute;
-	object_ptr<Ui::RoundButton> _cancel;
 	int64_t _localUntil = 0;
 	int64_t _syncedUntil = 0;
 	bool _applied = false;

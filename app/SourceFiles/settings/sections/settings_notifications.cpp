@@ -171,7 +171,7 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 		raw->addDescription(u"Your other accounts stay connected, so their new messages notify you and show in the main menu. When off, other accounts connect only when you switch to them (from the next launch)."_q);
 	}
 	raw->addDivider();
-	raw->addHeader(u"Notifications and sounds"_q);
+	raw->addHeader(u"On this computer"_q);
 	raw->addToggle(&st::menuIconNotifications, u"Desktop notifications"_q, [] { return DesktopNotifications(); }, [](bool on) {
 		SetBool(u"notifications/desktop"_q, on);
 	});
@@ -275,7 +275,7 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 	}
 	raw->addDivider();
 	raw->addHeader(u"In-app messages"_q);
-	raw->addRow(&st::menuIconShowInChat, u"Position"_q, [] {
+	raw->addRow(&st::settingsIconPosition, u"Position"_q, [] {
 		return FeedbackPositionName(CurrentFeedbackPosition());
 	}, [=] {
 		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);

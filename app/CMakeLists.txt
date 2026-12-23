@@ -65,6 +65,11 @@ PRIVATE
     media/audio_output.h
     media/audio_player.cpp
     media/audio_player.h
+    media/gif_player.cpp
+    media/gif_player.h
+    media/playback.cpp
+    media/playback.h
+    media/speed_menu.cpp
     media/player_bar.cpp
     media/player_bar.h
     media/waveform.cpp
@@ -252,6 +257,8 @@ PRIVATE
     window/media_view.h
     window/viewer_helpers.cpp
     window/viewer_helpers.h
+    window/video_pip.cpp
+    window/video_pip.h
     window/forward_box.h
     window/main_menu_items.cpp
     window/main_menu_items.h
@@ -442,6 +449,30 @@ if (WIN32)
     )
 endif()
 add_test(NAME LinkPreviewTests COMMAND WhatagramTests)
+
+add_executable(WhatagramPlaybackTests
+    SourceFiles/media/playback.cpp
+    SourceFiles/media/playback.h
+    Tests/playback_tests.cpp
+)
+init_target(WhatagramPlaybackTests)
+set_target_properties(WhatagramPlaybackTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramPlaybackTests PRIVATE ${src_loc})
+target_precompile_headers(WhatagramPlaybackTests PRIVATE ${submodules_loc}/lib_ui/ui/ui_pch.h)
+target_link_libraries(WhatagramPlaybackTests
+PRIVATE
+    desktop-app::lib_ui
+    Qt6::Multimedia
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramPlaybackTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramPlaybackTests> $<TARGET_FILE_DIR:WhatagramPlaybackTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME PlaybackTests COMMAND WhatagramPlaybackTests)
 
 add_executable(WhatagramSoundTests
     SourceFiles/core/application.cpp

@@ -27,6 +27,10 @@ namespace Ui::Whatagram {
 class StickerPlayer;
 } // namespace Ui::Whatagram
 
+namespace Media {
+class GifPlayer;
+} // namespace Media
+
 namespace History {
 
 struct ContextRequest {
@@ -96,11 +100,14 @@ public:
 	void setMediaLoader(Fn<QByteArray(const QString &id)> loader);
 	void setPhotoStreamLoader(Fn<std::unique_ptr<QIODevice>(const QString &id)> loader);
 	// The voice/audio message being played and how far (0..1).
-	void setPlayback(const QString &id, double progress, bool playing, int durationSecs = 0);
+	void setPlayback(const QString &id, double progress, bool playing, int durationSecs = 0, double speed = 1.);
 	void setAudioMeta(const QString &id, const Ui::Whatagram::AudioMetadata &meta);
 	// Multi-select (tdesktop's selection mode): clicks toggle messages.
 	void toggleSelected(const QString &id);
 	void clearSelection();
+	// Picking messages with a click, before any is picked.
+	void startSelecting();
+	[[nodiscard]] bool selecting() const { return _selecting || !_selected.empty(); }
 	// Text selected inside one message (drag, or double-click a word).
 	[[nodiscard]] bool hasTextSelection() const;
 	[[nodiscard]] TextForMimeData selectedText() const;
@@ -128,6 +135,9 @@ public:
 	[[nodiscard]] bool downloading(const QString &id) const;
 	// Click on a voice note's waveform: (message id, fraction 0..1).
 	[[nodiscard]] rpl::producer<std::pair<QString, double>> seekRequests() const;
+	// The speed on the voice note that plays: clicked, or (with a place for
+	// the menu) right-clicked.
+	[[nodiscard]] rpl::producer<std::optional<QPoint>> speedRequests() const;
 
 	[[nodiscard]] const Bridge::Message *find(const QString &id) const;
 	// All member message IDs in album order when `id` belongs to a grouped album.
@@ -159,6 +169,11 @@ public:
 	[[nodiscard]] std::optional<Bridge::Anchor> firstAnchor() const;
 	[[nodiscard]] std::optional<Bridge::Anchor> lastAnchor() const;
 	[[nodiscard]] int itemCount() const;
+	// Loaded messages older than `id`.
+	[[nodiscard]] int countBefore(const QString &id) const;
+	// Before adding a page: drops the newest (`keepOldest`) or oldest
+	// messages past `limit`. Adding the page lays the rest out.
+	bool makeRoom(int limit, bool keepOldest);
 	// Short chats sit at the bottom of the visible area, as in tdesktop.
 	void setMinHeight(int height);
 
@@ -274,7 +289,7 @@ private:
 	[[nodiscard]] QString reactorName(const QString &jid) const;
 	static void ResolvePillUserpics(std::vector<Pill> &pills, bool group);
 	[[nodiscard]] QString pillLabel(const Pill &pill) const;
-	[[nodiscard]] Item makeItem(Bridge::Message &&message) const;
+	[[nodiscard]] Item makeItem(Bridge::Message &&message, const Item *old = nullptr) const;
 	void refreshNeighbours();
 	void layoutItem(Item &item, int width) const;
 	void paintItem(QPainter &p, const Item &item);
@@ -349,6 +364,7 @@ private:
 		int pollOption = -1; // a click on a poll's option
 		int button = -1; // a business message's button
 		bool sound = false; // a sticker's sound badge
+		bool speed = false; // the speed on the voice note that plays
 		bool fold = false; // a folded deletion's line
 		bool namePhone = false; // clickable phone number when name itself is the number
 		bool nameSecondary = false; // clickable phone number in sender header
@@ -356,6 +372,9 @@ private:
 		friend bool operator==(const Target &, const Target &) = default;
 	};
 	[[nodiscard]] Target targetAt(QPoint point) const;
+	[[nodiscard]] QRect speedRect(const Item &item) const; // in the bubble
+	[[nodiscard]] QRect infoOverRect(const Item &item, QRect media) const;
+	[[nodiscard]] QString noticeText(const Item &item) const;
 	[[nodiscard]] double seekFractionAt(int itemIndex, int x) const;
 	[[nodiscard]] QRect hoverPillRect(const Item &item) const;
 	void paintHoverPill(QPainter &p, const Item &item, double shown) const;
@@ -393,6 +412,7 @@ private:
 	Ui::Animations::Simple _hoverPillAnim;
 	int _hoverPillButton = -1;
 	rpl::event_stream<std::pair<QString, double>> _seekRequests;
+	rpl::event_stream<std::optional<QPoint>> _speedRequests;
 	// Where a voice note's waveform is drawn, relative to the bubble.
 	[[nodiscard]] QRect waveformRect(const Item &item) const;
 	void paintWaveform(QPainter &p, const Item &item, QRect rect) const;
@@ -415,6 +435,7 @@ private:
 	QTimer *_prefetchTimer = nullptr;
 	QString _unreadBarId;
 	std::set<QString> _selected;
+	bool _selecting = false;
 	// The symbol under a point in an item's text (nullopt: not on text).
 	[[nodiscard]] std::optional<uint16> textSymbolAt(int index, QPoint point) const;
 	[[nodiscard]] int indexOfId(const QString &id) const;
@@ -442,6 +463,25 @@ private:
 	mutable std::set<QString> _stickerPending;
 	QTimer _stickerTimer;
 	void stickerTick();
+	// GIFs on screen play in a loop, a few at a time.
+	struct GifSlot {
+		std::unique_ptr<Media::GifPlayer> player;
+		QRect rect;
+	};
+	std::map<QString, GifSlot> _gifs;
+	std::set<QString> _brokenGifs;
+	QTimer _gifTimer;
+	void gifTick();
+	bool paintGifFrame(QPainter &p, const Item &item, QRect rect);
+	[[nodiscard]] bool rowVisible(const QString &id, int height) const;
+	// The switches in Settings, read again every other second.
+	struct AnimationSwitches {
+		bool stickers = true;
+		bool gifs = true;
+		crl::time read = 0;
+	};
+	mutable AnimationSwitches _switches;
+	[[nodiscard]] const AnimationSwitches &animationSwitches() const;
 	void requestStickerPlayer(const QString &id, QRect rect) const;
 	// Paints a sticker's animation frame into `rect`; false if it has none.
 	bool paintStickerFrame(QPainter &p, const Item &item, QRect rect) const;
@@ -482,6 +522,7 @@ private:
 	void requestAudioMetadata(const QString &id, const QString &mime) const;
 	QString _playingId;
 	double _playProgress = 0.;
+	double _playSpeed = 1.;
 	bool _playing = false;
 	int _playDuration = 0;
 };

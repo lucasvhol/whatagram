@@ -63,6 +63,13 @@ public:
 	explicit SettingsPage(QWidget *parent);
 
 	void addCover(Fn<Bridge::Profile()> profile, Fn<QByteArray()> picture, Fn<void()> click);
+	// The wide window's left column: a small cover, and one rounded row per
+	// section, the open one marked. With `where` the row is a search result
+	// (what the setting is called, and under it where it is).
+	void addNavigationCover(Fn<Bridge::Profile()> profile, Fn<QByteArray()> picture, Fn<void()> click);
+	void addNavigation(const style::icon *icon, const QString &text, Fn<bool()> selected, Fn<void()> click, const QString &where = QString());
+	// A thin line between groups of sections.
+	void addNavigationLine();
 	void addHeader(const QString &text);
 	void addRow(const style::icon *icon, const QString &text, Fn<QString()> value, Fn<void()> click);
 	// A row whose icon is drawn by `paintIcon` in the icons' box (the app's
@@ -70,6 +77,8 @@ public:
 	void addFeaturedRow(Fn<void(QPainter&, QRect)> paintIcon, const QString &text, Fn<QString()> value, Fn<void()> click);
 	// Widgets created with this page as their parent, side by side.
 	void addWidgets(std::vector<QWidget*> widgets, int columnWidth = 0, int indent = 0);
+	// One widget as wide as the page's text (its height stays).
+	void addStretched(QWidget *widget);
 	void addDivider();
 	// tdesktop's settings rows: the whole row toggles a switch on its right.
 	void addToggle(const style::icon *icon, const QString &text, Fn<bool()> value, Fn<void(bool)> set, bool enabled = true);
@@ -136,6 +145,9 @@ private:
 		const style::icon *icon = nullptr;
 		Fn<void(QPainter&, QRect)> paintIcon;
 		bool bold = false;
+		bool navigation = false;
+		bool stretched = false;
+		QString where;
 		Fn<QString()> value;
 		Fn<void()> click;
 		std::vector<QPointer<QWidget>> widgets;
@@ -172,6 +184,9 @@ private:
 	[[nodiscard]] std::pair<int, int> tileAt(QPoint point) const;
 	void paintTiles(QPainter &p, const Entry &entry);
 	[[nodiscard]] int entryAt(QPoint point) const;
+	// What a row's hover, ripple and mark cover.
+	[[nodiscard]] QRect rowSurface(const Entry &entry) const;
+	void paintNavigation(QPainter &p, const Entry &entry);
 	[[nodiscard]] bool isInteractive(int index) const;
 	[[nodiscard]] QString tooltipAt(int index) const;
 	void stepSlider(int index, int delta);

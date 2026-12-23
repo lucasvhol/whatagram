@@ -68,6 +68,7 @@ impl MessageRecord {
                 encode(&privacy::scrub_quote(&item.message)), info.push_name.to_string(),
                 info.verified_name.as_deref().map(|v| VerifiedName {
                     name: v.name.clone(), issuer: v.issuer.clone(), serial: None, certificate: None,
+                    verified_level: v.verified_level.clone(),
                 }), info.verified_level.clone(),
             ),
         };
@@ -107,13 +108,44 @@ pub(crate) fn decode_message(record: &Record) -> Result<InboundMessage> {
 pub(crate) struct Inbox {
     conn: Arc<Mutex<Connection>>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    empty: Arc<dyn Fn(EmptyHistory) + Send + Sync>,
+}
+
+/// A history notification without a file or inline data. It isn't a failed
+/// download: it is the phone's whole answer, there is nothing (more) to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmptyHistory {
+    pub(crate) session_id: Option<String>,
+    /// `HistorySyncType`.
+    pub(crate) sync_type: Option<i32>,
+}
+
+/// `None` when the notification leads to messages.
+pub(crate) fn empty_history(notification: &[u8]) -> Result<Option<EmptyHistory>> {
+    let parsed = codec::history_sync_notification_decode(notification)?;
+    let present = |bytes: &Option<Vec<u8>>| bytes.as_ref().is_some_and(|b| !b.is_empty());
+    let file = parsed.direct_path.as_ref().is_some_and(|path| !path.is_empty())
+        && (present(&parsed.media_key) || present(&parsed.file_sha256));
+    if file || parsed.initial_hist_bootstrap_inline_payload.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(EmptyHistory {
+        session_id: parsed.peer_data_request_session_id.as_deref().map(str::to_owned),
+        sync_type: parsed.sync_type.map(|kind| kind as i32),
+    }))
 }
 
 impl Inbox {
     pub(crate) fn open(path: &Path, key: &StoreKey, wake: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let conn = open_keyed(path, key, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA secure_delete = ON; PRAGMA temp_store = MEMORY;")?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)), wake: Arc::new(wake) })
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), wake: Arc::new(wake), empty: Arc::new(|_| {}) })
+    }
+
+    /// Hears about history answers that carry nothing.
+    pub(crate) fn on_empty_history(mut self, f: impl Fn(EmptyHistory) + Send + Sync + 'static) -> Self {
+        self.empty = Arc::new(f);
+        self
     }
 
     /// Counts statements on the inbox connection (tests and benches only).
@@ -240,6 +272,9 @@ impl HistorySyncDurabilityHook for Inbox {
                 let parsed = codec::history_sync_notification_decode(&notification)?;
                 let bytes = parsed.initial_hist_bootstrap_inline_payload.context("missing inline history")?;
                 inbox.save_history(&key, &bytes, session_id.as_deref(), crate::account::now_secs())
+            } else if let Some(empty) = empty_history(&notification)? {
+                (inbox.empty)(empty);
+                Ok(())
             } else {
                 inbox.save_notification(&key, &notification)
             }

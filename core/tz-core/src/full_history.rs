@@ -10,6 +10,8 @@
 /// Meta keys.
 pub const REQUESTED_AT: &str = "history_requested_at";
 pub const REQUEST_ID: &str = "full_history_request_id";
+/// The last request given up on: its answer is still welcome.
+pub const TIMED_OUT_ID: &str = "full_history_timed_out_id";
 pub const STATE: &str = "full_history_state";
 
 /// Time between two requests.

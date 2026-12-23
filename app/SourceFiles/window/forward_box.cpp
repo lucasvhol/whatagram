@@ -298,6 +298,7 @@ std::vector<Bridge::Chat> NewChatEntries(not_null<Bridge::Core*> core) {
 ForwardBox::ForwardBox(QWidget *parent, not_null<Bridge::Core*> core, Mode mode)
 : RpWidget(parent)
 , _mode(mode)
+, _close(this, st::infoBoxClose)
 , _search(
 	this,
 	st::forwardSearchField,
@@ -325,6 +326,7 @@ ForwardBox::ForwardBox(
 : RpWidget(parent)
 , _mode(Mode::Members)
 , _title(title)
+, _close(this, st::infoBoxClose)
 , _search(this, st::forwardSearchField, Ui::InputField::Mode::SingleLine, rpl::single(u"Search contacts"_q))
 , _scroll(this)
 , _confirm(this, rpl::single(confirm), st::defaultBoxButton) {
@@ -353,6 +355,8 @@ rpl::producer<QStringList> ForwardBox::chosenMany() const {
 
 void ForwardBox::init(not_null<Bridge::Core*> core, std::vector<Bridge::Chat> chats) {
 	const auto mode = _mode;
+	_close->setAccessibleName(u"Close"_q);
+	_close->setClickedCallback([=] { close(); });
 	_list = _scroll->setOwnedWidget(object_ptr<ForwardList>(
 		_scroll.data(),
 		std::move(chats),
@@ -419,7 +423,10 @@ QRect ForwardBox::panelRect() const {
 void ForwardBox::resizeEvent(QResizeEvent *e) {
 	const auto panel = panelRect();
 	const auto &padding = st::forwardPadding;
-	const auto searchTop = panel.y() + st::forwardTitleHeight;
+	_close->moveToLeft(
+		panel.right() + 1 - _close->width(),
+		panel.y() + (st::forwardTitleHeight - _close->height()) / 2);
+	const auto searchTop = panel.y() + st::forwardTitleHeight + padding.bottom();
 	_search->resizeToWidth(panel.width() - padding.left() - padding.right());
 	_search->moveToLeft(panel.x() + padding.left(), searchTop);
 	const auto listTop = searchTop + _search->height() + padding.bottom();
@@ -437,7 +444,7 @@ void ForwardBox::resizeEvent(QResizeEvent *e) {
 void ForwardBox::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(
@@ -446,7 +453,7 @@ void ForwardBox::paintEvent(QPaintEvent *e) {
 		(_mode == Mode::Members)
 			? _title
 			: (_mode == Mode::NewChat)
-			? u"New Chat"_q
+			? u"New chat"_q
 			: u"Forward to\u2026"_q);
 	if (_mode == Mode::Members && _confirm) {
 		// "2 selected" on the left of the button.

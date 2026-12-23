@@ -275,8 +275,25 @@ QRect MainMenu::rowRect(int row) const {
 	if (row > int(_actions.size())) {
 		return footerRect(row - int(_actions.size()) - 1);
 	}
-	const auto top = rowsTop() + st::mainMenuSkip + row * st::mainMenuRowHeight - _scroll;
+	const auto top = rowsTop() + st::mainMenuSkip + rowOffset(row) - _scroll;
 	return QRect(left, top, panelWidth(), st::mainMenuRowHeight);
+}
+
+bool MainMenu::startsGroup(int row) const {
+	// Night mode, the last row, goes with Settings.
+	return (row > 0)
+		&& (row < int(_actions.size()))
+		&& (_actions[row].group != _actions[row - 1].group);
+}
+
+int MainMenu::rowOffset(int row) const {
+	auto result = row * st::mainMenuRowHeight;
+	for (auto i = 1; i <= row; ++i) {
+		if (startsGroup(i)) {
+			result += st::mainMenuGroupSkip;
+		}
+	}
+	return result;
 }
 
 int MainMenu::rowsTop() const {
@@ -288,7 +305,7 @@ int MainMenu::rowsBottom() const {
 }
 
 int MainMenu::maxScroll() const {
-	const auto content = st::mainMenuSkip + (int(_actions.size()) + 1) * st::mainMenuRowHeight;
+	const auto content = st::mainMenuSkip + rowOffset(int(_actions.size())) + st::mainMenuRowHeight;
 	return std::max(content - (rowsBottom() - rowsTop()), 0);
 }
 
@@ -378,6 +395,9 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 	p.setClipRect(QRect(left, rowsTop(), w, rowsBottom() - rowsTop()));
 	for (auto row = 0; row <= int(_actions.size()); ++row) {
 		const auto r = rowRect(row);
+		if (startsGroup(row)) {
+			p.fillRect(r.x(), r.y() - st::mainMenuGroupSkip / 2 - st::lineWidth, w, st::lineWidth, st::shadowFg);
+		}
 		if (const auto over = _hover.value(row); over > 0.) {
 			p.fillRect(r, anim::color(st::windowBg, st::windowBgOver, over));
 		}
@@ -397,7 +417,7 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 		p.drawText(
 			r.x() + st::mainMenuTextLeft,
 			r.y() + (r.height() - st::mainMenuFont->height) / 2 + st::mainMenuFont->ascent,
-			night ? u"Night Mode"_q : _actions[row].text);
+			night ? u"Night mode"_q : _actions[row].text);
 		if (!night && _actions[row].status && _statusUnseen) {
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
@@ -475,6 +495,8 @@ void MainMenu::mousePressEvent(QMouseEvent *e) {
 				// Every row with this key goes (accounts share one).
 				_actions.erase(ranges::remove(_actions, key, &Action::key), _actions.end());
 				_hover = {};
+				_scroll = std::clamp(_scroll, 0, maxScroll());
+				_coverCache = QImage();
 				update();
 			}, &st::menuIconHide);
 		}

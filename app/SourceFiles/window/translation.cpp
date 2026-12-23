@@ -119,7 +119,7 @@ void Translate(QObject *context, const QString &text, Fn<void(Result)> done) {
 		request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_q);
 		reply = Network()->post(request, LibreBody(text, target));
 	} else {
-		done({ .error = u"Translation is off. Turn it on in Settings > Chat Settings."_q });
+		done({ .error = u"Translation is off. Turn it on in Settings > Writing and translation."_q });
 		return;
 	}
 	const auto guard = QPointer<QObject>(context);
@@ -154,8 +154,7 @@ public:
 	: LayerPanel(parent, u"Translation"_q)
 	, _text(this, st::communityDescriptionLabel)
 	, _about(this, st::boxAboutLabel)
-	, _copy(this, rpl::single(u"Copy"_q), st::defaultBoxButton)
-	, _close(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
+	, _copy(this, rpl::single(u"Copy"_q), st::defaultBoxButton) {
 		_text->setSelectable(true);
 		_text->setText(u"Translating…"_q);
 		_about->setText(u"Sent to %1.%2"_q.arg(
@@ -166,7 +165,6 @@ public:
 			QGuiApplication::clipboard()->setText(_result);
 			ShowFeedbackToast(window(), u"Translation copied."_q, FeedbackCategory::Clipboard);
 		});
-		_close->setClickedCallback([=] { close(); });
 		relayout();
 		show();
 		raise();
@@ -177,15 +175,17 @@ public:
 private:
 	int layoutContent(int left, int top, int width) override {
 		const auto start = top;
+		top += kRowSkip;
 		_text->resizeToWidth(width);
 		_text->moveToLeft(left, top);
 		top += _text->height() + kRowSkip;
 		_about->resizeToWidth(width);
 		_about->moveToLeft(left, top);
-		top += _about->height() + 2 * kRowSkip;
-		_close->moveToLeft(left + width - _close->width(), top);
-		_copy->moveToLeft(left + width - _close->width() - kRowSkip - _copy->width(), top);
-		return top + _close->height() + kRowSkip - start;
+		top += _about->height();
+		top += _copy->isHidden()
+			? BottomSkip()
+			: placeButtons(left, top, width, { _copy.data() });
+		return top - start;
 	}
 
 	void finish(Result result) {
@@ -206,7 +206,6 @@ private:
 	object_ptr<Ui::FlatLabel> _text;
 	object_ptr<Ui::FlatLabel> _about;
 	object_ptr<Ui::RoundButton> _copy;
-	object_ptr<Ui::RoundButton> _close;
 	QString _result;
 };
 

@@ -129,6 +129,7 @@ private Q_SLOTS:
 	void festiveRowIsTruthfulInAndOutOfSeason();
 	void wizardAndSettingsStayInSync();
 	void mainMenuTableIsTheOneOrder();
+	void menuLeavesOutWhatHasItsOwnTab();
 	void layoutStepFollowsTheTable();
 	void autoDownloadPresetsRoundTrip();
 	void mediaAndBadgeStayInSync();
@@ -497,16 +498,22 @@ void WizardTests::mainMenuTableIsTheOneOrder() {
 		QVERIFY(!item.label.isEmpty() || item.condition == MainMenuCondition::OtherAccounts);
 	}
 	QCOMPARE(ids, (QStringList{
-		u"profile"_q, u"accounts"_q, u"add_account"_q, u"archived"_q,
+		u"accounts"_q, u"add_account"_q, u"archived"_q,
 		u"locked"_q, u"new_chat"_q, u"new_group"_q, u"new_channel"_q,
 		u"join"_q, u"status"_q, u"communities"_q, u"starred"_q,
 		u"settings"_q, u"shortcuts"_q }));
-	// Profile and Settings are always there; New Chat can be hidden.
+	// Entries of one group stand together.
+	auto group = 0;
+	for (const auto &item : MainMenuItems()) {
+		QVERIFY(item.group >= group);
+		group = item.group;
+	}
+	// Settings is always there (our profile is the menu's cover); New chat
+	// can be hidden.
 	auto keys = QStringList();
 	for (const auto &item : CustomizableMainMenuItems()) {
 		keys.push_back(item.key);
 	}
-	QVERIFY(!keys.contains(u"profile"_q));
 	QVERIFY(!keys.contains(u"settings"_q));
 	QVERIFY(keys.contains(u"new_chat"_q));
 	// Conditional entries carry a hint; plain ones don't.
@@ -515,6 +522,28 @@ void WizardTests::mainMenuTableIsTheOneOrder() {
 			MainMenuConditionHint(item.condition).isEmpty(),
 			item.condition == MainMenuCondition::None);
 	}
+}
+
+void WizardTests::menuLeavesOutWhatHasItsOwnTab() {
+	SettingsInternal::Settings().remove(u"menu"_q);
+	SetCategoryBarShown(true);
+	for (const auto &key : { u"status"_q, u"communities"_q }) {
+		SetCategoryShown(key, true);
+		QVERIFY2(!MainMenuItemShown(key), qPrintable(key));
+		SetCategoryShown(key, false);
+		QVERIFY2(MainMenuItemShown(key), qPrintable(key));
+		SetCategoryShown(key, true);
+		// A choice made by hand stays, tab or not.
+		SetMainMenuItemShown(key, true);
+		QVERIFY2(MainMenuItemShown(key), qPrintable(key));
+	}
+	SetCategoryShown(u"communities"_q, true);
+	SettingsInternal::Settings().remove(u"menu/show_communities"_q);
+	SetCategoryBarShown(false); // no tabs at all
+	QVERIFY(MainMenuItemShown(u"communities"_q));
+	SetCategoryBarShown(true);
+	QVERIFY(!MainMenuItemShown(u"shortcuts"_q));
+	QVERIFY(MainMenuItemShown(u"new_chat"_q));
 }
 
 void WizardTests::layoutStepFollowsTheTable() {

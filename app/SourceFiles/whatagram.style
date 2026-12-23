@@ -544,6 +544,7 @@ mainMenuCoverPadding: margins(22px, 20px, 22px, 16px);
 mainMenuPhotoSize: 54px;
 mainMenuNameSkip: 14px;
 mainMenuSkip: 6px;
+mainMenuGroupSkip: 13px;
 mainMenuRowHeight: 44px;
 mainMenuIconLeft: 22px;
 mainMenuTextLeft: 70px;
@@ -611,6 +612,7 @@ historyHoverReplyIconOver: icon {{ "menu/reply", menuIconFgOver }};
 historyHoverReactIcon: icon {{ "chat/input_like", menuIconFg }};
 historyHoverReactIconOver: icon {{ "chat/input_liked", windowActiveTextFg }};
 menuIconSelect: icon {{ "menu/select", menuIconFg }};
+menuIconSearch: icon {{ "menu/search", menuIconFg }};
 // tdesktop's check for the chosen item of a menu (player speed, etc.).
 menuIconChecked: icon {{ "player/player_check", windowActiveTextFg }};
 menuIconStar: icon {{ "menu/star", menuIconFg }};
@@ -793,7 +795,66 @@ mediaViewDelete: IconButton(mediaViewClose) {
 mediaViewNextIcon: icon {{ "mediaview/next", mediaViewFg }};
 mediaViewPrevIcon: icon {{ "mediaview/next-flip_horizontal", mediaViewFg }};
 mediaViewNavWidth: 90px;
+mediaViewNavSize: 44px;
 mediaViewTitleFont: font(14px semibold);
+mediaViewAvatarSize: 36px;
+mediaViewAvatarSkip: 10px;
+mediaViewEdge: 16px; // from the window's edge to the name and the video bar
+mediaViewTop: 24px;
+mediaViewFooterSkip: 12px;
+mediaViewSkip: 8px; // between the rows of controls
+mediaViewScrimHeight: 92px;
+mediaViewStripCell: 52px;
+mediaViewStripGap: 4px;
+mediaViewStripPadding: 6px;
+mediaViewCaptionMaxWidth: 620px;
+mediaViewRadius: 12px;
+mediaViewPillHeight: 38px;
+// The video's controls.
+mediaViewBarMinWidth: 420px;
+mediaViewBarMaxWidth: 960px;
+mediaViewBarPadding: 6px;
+mediaViewSeekHeight: 20px;
+mediaViewSeekLine: 4px;
+mediaViewSeekLineOver: 6px;
+mediaViewSeekKnob: 5px;
+mediaViewSeekKnobOver: 7px;
+mediaViewVolumeWidth: 72px;
+mediaViewVolumeMinBar: 600px; // a narrower bar has only the mute button
+mediaViewPip: IconButton(mediaViewClose) {
+	icon: icon {{ "player/player_pip", mediaViewFg }};
+	iconOver: icon {{ "player/player_pip", mediaViewFg }};
+}
+menuIconKeep: icon {{ "menu/saved_messages", menuIconFg }};
+menuIconPip: icon {{ "player/player_pip", menuIconFg }};
+menuIconLoop: icon {{ "player/player_repeat_single", menuIconFg }};
+
+// Picture in picture.
+videoPipWidth: 360px;
+videoPipMinWidth: 200px;
+videoPipMargin: 24px;
+videoPipGrip: 6px;
+videoPipButtonSkip: 4px;
+videoPipProgress: 3px;
+videoPipProgressArea: 20px;
+videoPipProgressMargin: 12px;
+videoPipClose: IconButton(mediaViewClose) {
+	width: 36px;
+	height: 36px;
+	icon: icon {{ "player/player_pip_close", mediaViewFg }};
+	iconOver: icon {{ "player/player_pip_close", mediaViewFg }};
+	rippleAreaPosition: point(2px, 2px);
+	rippleAreaSize: 32px;
+}
+videoPipEnlarge: IconButton(videoPipClose) {
+	icon: icon {{ "player/player_pip_enlarge", mediaViewFg }};
+	iconOver: icon {{ "player/player_pip_enlarge", mediaViewFg }};
+}
+videoPipPlay: IconButton(mediaViewClose) {
+	icon: icon {{ "player/player_pip_play", mediaViewFg }};
+	iconOver: icon {{ "player/player_pip_play", mediaViewFg }};
+}
+videoPipPauseIcon: icon {{ "player/player_pip_pause", mediaViewFg }};
 
 statusMore: IconButton(mediaViewClose) {
 	width: 36px;
@@ -837,12 +898,12 @@ statusReplyField: InputField(defaultInputField) {
 	heightMin: 36px;
 	heightMax: 36px;
 	textMargins: margins(14px, 7px, 6px, 7px);
-	placeholderMargins: margins(14px, 7px, 6px, 7px);
+	placeholderMargins: margins(0px, 0px, 0px, 0px); // added to textMargins
 }
 
 // ---- forward box
 
-forwardWidth: 380px;
+forwardWidth: 400px;
 forwardHeight: 520px;
 forwardMargin: 40px;
 forwardRadius: 8px;
@@ -869,6 +930,8 @@ sendFilesRowHeight: 44px;
 sendFilesIconSize: 36px;
 sendFilesButtonSkip: 8px;
 sendFilesCaption: InputField(defaultInputField) {
+	textBg: boxBg;
+	textBgActive: boxBg;
 	heightMin: 34px;
 	heightMax: 120px;
 }
@@ -964,6 +1027,8 @@ menuIconNewChat: icon {{ "menu/add", menuIconFg }};
 menuIconNight: icon {{ "menu/night_mode", menuIconFg }};
 
 pollBoxField: InputField(defaultInputField) {
+	textBg: boxBg;
+	textBgActive: boxBg;
 	textMargins: margins(0px, 8px, 0px, 8px);
 	placeholderMargins: margins(0px, 0px, 0px, 0px);
 	heightMin: 36px;
@@ -979,6 +1044,16 @@ groupDescriptionField: InputField(pollBoxField) {
 // ---- settings box
 
 settingsWidth: 440px;
+settingsWideWidth: 860px;
+settingsWideHeight: 760px;
+settingsWideMin: 720px;
+settingsNavigationWidth: 280px;
+settingsNavigationRow: 40px;
+settingsNavigationResult: 54px;
+settingsNavigationInset: 10px;
+settingsNavigationRadius: 8px;
+settingsNavigationCover: 76px;
+settingsNavigationPhoto: 48px;
 settingsPadding: margins(22px, 0px, 22px, 14px);
 settingsRowSkip: 10px;
 settingsSectionHeight: 32px;
@@ -1005,7 +1080,7 @@ settingsBack: IconButton(defaultIconButton) {
 	ripple: defaultRippleAnimationBgOver;
 }
 
-profileWidth: 420px;
+profileWidth: 400px;
 profileVerticalMargin: 24px;
 profilePadding: margins(24px, 18px, 24px, 16px);
 profilePhotoSize: 96px;
@@ -1064,8 +1139,12 @@ settingsIconChooseSound: icon {{ "settings/sound", windowActiveTextFg }};
 settingsIconChooseImage: icon {{ "settings/photo", windowActiveTextFg }};
 settingsIconRestart: icon {{ "settings/reload", windowActiveTextFg }};
 settingsIconPhotos: icon {{ "settings/photo", menuIconFg }};
-settingsIconVoice: icon {{ "menu/read_audio", menuIconFg }};
-settingsIconVideos: icon {{ "settings/video_calls", menuIconFg }};
+settingsIconVoice: icon {{ "info/info_media_voice", menuIconFg }};
+settingsIconVideos: icon {{ "info/info_media_video", menuIconFg }};
+settingsIconAudio: icon {{ "info/info_media_audio", menuIconFg }};
+settingsIconScale: icon {{ "menu/link_enlarge", menuIconFg }};
+settingsIconPosition: icon {{ "settings/position", menuIconFg }};
+settingsIconDevices: icon {{ "menu/devices", menuIconFg }};
 settingsIconFiles: icon {{ "menu/file", menuIconFg }};
 settingsToggleWidth: 34px;
 settingsToggleHeight: 14px;
@@ -1188,6 +1267,8 @@ infoIconMediaPhoto: icon {{ "info/info_media_photo", menuIconFg }};
 infoIconMediaFile: icon {{ "info/info_media_file", menuIconFg }};
 infoIconMediaLink: icon {{ "info/info_media_link", menuIconFg }};
 infoIconMediaVoice: icon {{ "info/info_media_voice", menuIconFg }};
+infoIconMediaVideo: icon {{ "info/info_media_video", menuIconFg }};
+infoIconMediaAudio: icon {{ "info/info_media_audio", menuIconFg }};
 infoIconCommonGroups: icon {{ "info/info_common_groups", menuIconFg }};
 sharedIconFile: icon {{ "info/info_media_file", activeButtonFg }};
 sharedIconLink: icon {{ "info/info_media_link", activeButtonFg }};

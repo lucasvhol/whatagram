@@ -161,6 +161,27 @@ impl HistoryCoordinator {
         serial
     }
 
+    /// The user asks for a chat the background is already asking about: the
+    /// request becomes theirs, so its answer (or timeout) reaches the screen.
+    /// True if there was one.
+    pub fn take_over(&mut self, chat: &str) -> bool {
+        match self.pending_older.values_mut().find(|p| p.chat == chat && !p.answered) {
+            Some(pending) => {
+                pending.foreground = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The phone answered a request with a notification that carries no
+    /// messages: that chat has nothing older (`state`).
+    pub fn answer_empty(&mut self, request_id: &str, state: RemoteHistoryState, now: Instant) -> Option<CompletedOlder> {
+        let chat = self.pending_older.get(request_id).map(|p| p.chat.clone())?;
+        let states = HashMap::from([(chat.clone(), state)]);
+        self.answer_older(Some(request_id), &[chat], 0, &states, true, now)
+    }
+
     pub fn older_sent(&mut self, request_id: &str) {
         if let Some(req) = self.pending_older.get_mut(request_id) {
             req.sent = true;
@@ -389,6 +410,30 @@ mod tests {
         coord.older_sent("REQ1");
         assert!(coord.pending_older.get("REQ1").unwrap().sent);
         assert!(coord.pending_older.get("REQ1").unwrap().answered);
+    }
+
+    #[test]
+    fn the_user_takes_over_a_background_request() {
+        let mut coord = HistoryCoordinator::default();
+        let t0 = Instant::now();
+        assert!(!coord.take_over("chatA"));
+        coord.register_request("BG".into(), "chatA".into(), "M1".into(), 1700000000, false, 50, false, false, t0);
+        assert!(!coord.take_over("chatB"));
+        assert!(coord.take_over("chatA"));
+        let expired = coord.expire_older_requests(t0 + REQUEST_TIMEOUT);
+        assert!(expired[0].foreground && expired[0].timed_out);
+    }
+
+    #[test]
+    fn an_answer_without_messages_ends_the_chat() {
+        let mut coord = HistoryCoordinator::default();
+        let t0 = Instant::now();
+        coord.register_request("REQ1".into(), "chatA".into(), "M1".into(), 1700000000, false, 50, true, false, t0);
+        assert!(coord.answer_empty("OTHER", RemoteHistoryState::NoMore, t0).is_none());
+        let done = coord.answer_empty("REQ1", RemoteHistoryState::NoMore, t0).unwrap();
+        assert_eq!((done.chat.as_str(), done.added, done.remote_state, done.timed_out),
+            ("chatA", 0, RemoteHistoryState::NoMore, false));
+        assert!(coord.expire_older_requests(t0 + REQUEST_TIMEOUT).is_empty(), "no timeout is reported after it");
     }
 
     #[test]

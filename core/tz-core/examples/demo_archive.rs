@@ -299,7 +299,8 @@ print(bernoulli(n))```"),
             use tz_core::whatsapp_rust::waproto::whatsapp as wa;
             let grace = people[1].0;
             let cache = tz_core::media::MediaCache::new(dirs.media_dir(), &key);
-            let full = scene(640, 400);
+            // DEMO_PHOTO: a real picture, for example a very large one.
+            let full = std::env::var("DEMO_PHOTO").ok().and_then(|p| std::fs::read(p).ok()).unwrap_or_else(|| scene(640, 400));
             let hash = sha2::Sha256::digest(&full).to_vec();
             let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
             cache.put(&name, &full)?;
@@ -365,12 +366,61 @@ print(bernoulli(n))```"),
             // A real clip when DEMO_VIDEO points at an .mp4 (else not downloaded).
             if let Some(clip) = std::env::var("DEMO_VIDEO").ok().and_then(|p| std::fs::read(p).ok()) {
                 video.file_length = Some(clip.len() as u64);
-                cache.put(&"11".repeat(32), &clip)?;
+                // DEMO_GIF: it is a GIF. DEMO_SLOW: it "downloads" for that
+                // many seconds once the archive is written (see the end).
+                video.gif_playback = std::env::var_os("DEMO_GIF").map(|_| true);
+                if std::env::var_os("DEMO_SLOW").is_some() {
+                    use whatsapp_rust::wacore::{download::MediaType, upload::MediaEncryptor};
+                    let key = [0x42; 32];
+                    let mut encryptor = MediaEncryptor::with_key_and_sidecar(key, MediaType::Video, true)?;
+                    let mut sealed = Vec::new();
+                    encryptor.update(&clip, &mut sealed);
+                    video.streaming_sidecar = encryptor.finalize(&mut sealed)?.streaming_sidecar;
+                    video.media_key = Some(key.to_vec());
+                } else {
+                    cache.put(&"11".repeat(32), &clip)?;
+                }
             }
             video.jpeg_thumbnail = Some(scene(18, 32));
             let mut clip = wa::Message::default();
             clip.video_message = video.into();
             let clip_raw = clip.encode_to_vec();
+            // As many chats as a real account has.
+            if let Some(count) = std::env::var("WHATAGRAM_DEMO_MANY_CHATS").ok().and_then(|v| v.parse::<i64>().ok()) {
+                for n in 0..count {
+                    let jid = format!("1666{n:07}@s.whatsapp.net");
+                    b.ensure_chat(&jid, chat_kind::USER)?;
+                    b.set_push_name(&jid, &format!("Person {n}"))?;
+                    for k in 0..3 {
+                        b.upsert_message(&NewMessage {
+                            chat: &jid,
+                            id: &format!("MANY{n}-{k}"),
+                            sender: &jid,
+                            ts: now - 86_400 - n * 600 - k * 60,
+                            text: Some("See you at the harbor tomorrow, bring the charts."),
+                            ..Default::default()
+                        })?;
+                    }
+                }
+            }
+            // A long chat: thousands of messages, one in four a photo and
+            // one in eight a video.
+            if let Some(count) = std::env::var("WHATAGRAM_DEMO_LONG_CHAT").ok().and_then(|v| v.parse::<i64>().ok()) {
+                for n in 0..count {
+                    let id = format!("LONG{n:06}");
+                    let text = "An older message about the harbor, the tides and the lighthouse. ".repeat(1 + (n % 5) as usize);
+                    b.upsert_message(&NewMessage {
+                        chat: grace,
+                        id: &id,
+                        sender: grace,
+                        ts: now - 40 * 86_400 - n * 900,
+                        kind: if n % 4 == 0 { kind::IMAGE } else if n % 8 == 1 { kind::VIDEO } else { kind::TEXT },
+                        raw: if n % 4 == 0 { Some(&photo_raw) } else if n % 8 == 1 { Some(&clip_raw) } else { None },
+                        text: Some(&text),
+                        ..Default::default()
+                    })?;
+                }
+            }
 
             let mut document = wa::message::DocumentMessage::default();
             document.file_name = Some("COBOL-specification.pdf".into());
@@ -766,6 +816,17 @@ print(bernoulli(n))```"),
             ..Default::default()
         })?;
         b.advance_status(people[3].0, "KJ_FAIL", status::FAILED)?;
+        // A disappearing message (its menu offers "Keep in Chat").
+        b.upsert_message(&NewMessage {
+            chat: people[5].0,
+            id: "LI_KEEP",
+            sender: people[5].0,
+            ts: now - 2,
+            kind: kind::TEXT,
+            text: Some("This one disappears tomorrow"),
+            ..Default::default()
+        })?;
+        b.set_expiry(people[5].0, "LI_KEEP", now + 86_400)?;
         // Reactions on Ada's newest message (the menu lists who reacted).
         b.set_reaction(people[0].0, "ADA008", people[0].0, "\u{2764}\u{FE0F}", now * 1000)?;
         b.set_reaction(people[0].0, "ADA008", me, "\u{1F44D}", now * 1000 - 5000)?;
@@ -796,6 +857,8 @@ print(bernoulli(n))```"),
             b.set_receipt(group, "G039", people[1].0, status::READ, now - 3600)?;
             b.set_receipt(group, "G039", people[2].0, status::DELIVERED, now - 7200)?;
         }
+        // Group notes name people by number.
+        b.insert_notice("120363000000000001@g.us", "NOTICE-demo", people[2].0, now - 30, "@15550000003 added @15550000004")?;
         // Two pinned messages in Ada's chat.
         b.set_pin(people[0].0, "ADA000", true, now - 100, now + 7 * 86400)?;
         b.set_pin(people[0].0, "ADA004", true, now - 50, now + 86400)?;
@@ -806,5 +869,21 @@ print(bernoulli(n))```"),
         Ok(())
     })?;
     println!("demo archive written to {}", dirs.archive_db().display());
+    if let (Some(secs), Ok(clip)) = (
+        std::env::var("DEMO_SLOW").ok().and_then(|s| s.parse::<u64>().ok()),
+        std::env::var("DEMO_VIDEO"),
+    ) {
+        use std::io::Write as _;
+        let clip = std::fs::read(clip)?;
+        let cache = tz_core::media::MediaCache::new(dirs.media_dir(), &key);
+        let mut writer = cache.writer(&"11".repeat(32), clip.len() as u64)?;
+        let steps = (secs * 10).max(1);
+        for piece in clip.chunks(clip.len() / steps as usize + 1) {
+            writer.write_all(piece)?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        writer.commit()?;
+        println!("the slow download is complete");
+    }
     Ok(())
 }

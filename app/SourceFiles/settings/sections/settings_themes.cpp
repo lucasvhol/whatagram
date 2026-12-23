@@ -47,14 +47,6 @@ void SettingsBox::buildThemesPage(not_null<SettingsPage*> raw) {
 			Theme::Kind::Halloween,
 		}, chooseTheme),
 	}, 0, 0);
-	raw->addDivider();
-	raw->addToggle(&st::menuIconNightMode, u"Night mode"_q, [] { return Theme::NightMode(); }, [=](bool night) {
-		QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
-	});
-	raw->addToggle(&st::menuIconPalette, u"Modern look"_q, [] { return ModernLook(); }, [](bool on) {
-		SetBool(u"appearance/modern"_q, on);
-		Theme::RefreshAppearance();
-	});
 }
 
 } // namespace Window

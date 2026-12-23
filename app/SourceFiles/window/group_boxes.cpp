@@ -70,8 +70,39 @@ QByteArray ChooseSquarePhoto(QWidget *parent) {
 
 LayerPanel::LayerPanel(QWidget *parent, const QString &title)
 : RpWidget(parent)
-, _title(title) {
+, _title(title)
+, _closeButton(this, st::infoBoxClose) {
+	_closeButton->setAccessibleName(u"Close"_q);
+	_closeButton->setClickedCallback([=] { close(); });
 	setGeometry(parent->rect());
+}
+
+void LayerPanel::setCloseShown(bool shown) {
+	_closeButton->setVisible(shown);
+}
+
+int LayerPanel::BottomSkip() {
+	return st::forwardRadius;
+}
+
+int LayerPanel::placeButtons(
+		int left,
+		int top,
+		int width,
+		const std::vector<Ui::RoundButton*> &buttons,
+		Ui::RoundButton *apart) {
+	auto height = 0;
+	auto right = left + width + st::forwardPadding.right() - 10;
+	for (const auto button : buttons) {
+		right -= button->width();
+		button->moveToLeft(right, top + kButtonsSkip);
+		height = std::max(height, button->height());
+	}
+	if (apart) {
+		apart->moveToLeft(left - st::forwardPadding.left() + 10, top + kButtonsSkip);
+		height = std::max(height, apart->height());
+	}
+	return kButtonsSkip + height + kButtonsBottom;
 }
 
 int LayerPanel::preferredWidth() const {
@@ -110,6 +141,9 @@ void LayerPanel::relayout() {
 		panel.x() + st::forwardPadding.left(),
 		panel.y() + titleHeight(),
 		innerWidth());
+	_closeButton->moveToLeft(
+		panel.right() + 1 - _closeButton->width(),
+		panel.y() + (titleHeight() - _closeButton->height()) / 2);
 	update();
 }
 
@@ -124,10 +158,11 @@ void LayerPanel::paintEvent(QPaintEvent *e) {
 	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, headerHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
+	const auto titleRight = _closeButton->isHidden() ? st::forwardPadding.right() : _closeButton->width();
 	p.drawText(
 		panel.x() + st::forwardPadding.left(),
 		panel.y() + (headerHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		_title);
+		st::forwardTitleFont->elided(_title, std::max(panel.width() - st::forwardPadding.left() - titleRight, 0)));
 	paintContent(p, panel);
 }
 
@@ -175,12 +210,9 @@ InputBox::InputBox(
 
 int InputBox::layoutContent(int left, int top, int width) {
 	_field->resizeToWidth(width);
-	_field->moveToLeft(left, top);
-	const auto buttons = top + _field->height() + kButtonsSkip;
-	const auto right = left + width + st::forwardPadding.right();
-	_confirm->moveToLeft(right - 10 - _confirm->width(), buttons);
-	_cancel->moveToLeft(_confirm->x() - _cancel->width(), buttons);
-	return _field->height() + kButtonsSkip + _confirm->height() + kButtonsBottom;
+	_field->moveToLeft(left, top + kFieldSkip);
+	const auto fields = kFieldSkip + _field->height();
+	return fields + placeButtons(left, top + fields, width, { _confirm.data(), _cancel.data() });
 }
 
 void InputBox::submit() {
@@ -226,15 +258,11 @@ ChannelBox::ChannelBox(
 
 int ChannelBox::layoutContent(int left, int top, int width) {
 	_name->resizeToWidth(width);
-	_name->moveToLeft(left, top);
+	_name->moveToLeft(left, top + kFieldSkip);
 	_description->resizeToWidth(width);
-	_description->moveToLeft(left, top + _name->height() + 8);
-	const auto fields = _name->height() + 8 + _description->height();
-	const auto buttons = top + fields + kButtonsSkip;
-	const auto right = left + width + st::forwardPadding.right();
-	_confirm->moveToLeft(right - 10 - _confirm->width(), buttons);
-	_cancel->moveToLeft(_confirm->x() - _cancel->width(), buttons);
-	return fields + kButtonsSkip + _confirm->height() + kButtonsBottom;
+	_description->moveToLeft(left, _name->y() + _name->height() + kFieldSkip);
+	const auto fields = kFieldSkip + _name->height() + kFieldSkip + _description->height();
+	return fields + placeButtons(left, top + fields, width, { _confirm.data(), _cancel.data() });
 }
 
 void ChannelBox::submit() {
@@ -251,6 +279,90 @@ void ChannelBox::submit() {
 	}
 }
 
+// ---- ContactBox
+
+ContactBox::ContactBox(
+	QWidget *parent,
+	not_null<Bridge::Core*> core,
+	const QString &jid,
+	const QString &suggested)
+: LayerPanel(parent, core->contactSaved(jid) ? u"Edit contact"_q : u"New contact"_q)
+, _core(core)
+, _jid(jid)
+, _saved(core->contactSaved(jid))
+, _first(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"First name"_q))
+, _last(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Last name (optional)"_q))
+, _onPhone(this, u"Also save it on my phone"_q, true)
+, _confirm(this, rpl::single(u"Save"_q), st::defaultBoxButton)
+, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+	auto [full, first] = _core->contactSavedNames(jid);
+	if (!_saved) {
+		full = suggested.trimmed();
+	}
+	if (full.isEmpty()) {
+		full = first;
+	}
+	if (first.isEmpty() || !full.startsWith(first)) {
+		first = full.section(u' ', 0, 0);
+	}
+	_first->setText(first);
+	_last->setText(full.mid(first.size()).trimmed());
+	_first->submits() | rpl::on_next([=] { _last->setFocus(); }, lifetime());
+	_last->submits() | rpl::on_next([=] { submit(); }, lifetime());
+	_first->cancelled() | rpl::on_next([=] { close(); }, lifetime());
+	_last->cancelled() | rpl::on_next([=] { close(); }, lifetime());
+	_confirm->setClickedCallback([=] { submit(); });
+	_cancel->setClickedCallback([=] { close(); });
+	if (_saved) {
+		_remove.create(this, rpl::single(u"Delete"_q), st::attentionBoxButton);
+		_remove->setClickedCallback([=] { remove(); });
+	}
+	relayout();
+	show();
+	raise();
+	Ui::Whatagram::FadeInLayer(this);
+	_first->setFocus();
+	_first->selectAll();
+}
+
+int ContactBox::layoutContent(int left, int top, int width) {
+	auto y = top + kFieldSkip;
+	for (const auto field : { _first.data(), _last.data() }) {
+		field->resizeToWidth(width);
+		field->moveToLeft(left, y);
+		y += field->height() + kFieldSkip;
+	}
+	y += kFieldSkip;
+	_onPhone->moveToLeft(left, y);
+	y += _onPhone->heightNoMargins();
+	y += placeButtons(left, y, width, { _confirm.data(), _cancel.data() }, _remove.data());
+	return y - top;
+}
+
+void ContactBox::submit() {
+	const auto first = _first->getLastText().trimmed();
+	if (first.isEmpty()) {
+		_first->showError();
+		return;
+	}
+	const auto full = (first + u' ' + _last->getLastText().trimmed()).trimmed();
+	_core->saveContact(_jid, full, first, _onPhone->checked());
+	close();
+}
+
+void ContactBox::remove() {
+	const auto core = _core;
+	const auto jid = _jid;
+	const auto parent = parentWidget();
+	close();
+	Ui::CreateChild<ConfirmBox>(
+		parent,
+		u"Delete contact"_q,
+		u"Delete %1 from your WhatsApp contacts? The chat stays."_q.arg(core->chatTitle(jid)),
+		u"Delete"_q,
+		[=] { core->saveContact(jid, QString(), QString(), true); });
+}
+
 // ---- EditGroupBox
 
 EditGroupBox::EditGroupBox(
@@ -261,7 +373,7 @@ EditGroupBox::EditGroupBox(
 	const QString &description,
 	int settings,
 	bool admin)
-: LayerPanel(parent, u"Edit Group"_q)
+: LayerPanel(parent, u"Edit group"_q)
 , _core(core)
 , _chat(chat)
 , _name(name)
@@ -309,7 +421,7 @@ EditGroupBox::EditGroupBox(
 }
 
 int EditGroupBox::layoutContent(int left, int top, int width) {
-	auto y = top;
+	auto y = top + kFieldSkip;
 	_nameField->resizeToWidth(width);
 	_nameField->moveToLeft(left, y);
 	y += _nameField->height() + kFieldSkip;
@@ -320,16 +432,12 @@ int EditGroupBox::layoutContent(int left, int top, int width) {
 		_settingsTop = y;
 		y += st::settingsSectionHeight + 4;
 		for (const auto &[bit, toggle] : _toggles) {
-			const auto margins = toggle->getMargins();
-			toggle->moveToLeft(left - margins.left(), y - margins.top());
+			toggle->moveToLeft(left, y);
 			y += toggle->heightNoMargins() + 2 * kFieldSkip;
 		}
 	}
-	y += kButtonsSkip - kFieldSkip;
-	const auto right = left + width + st::forwardPadding.right();
-	_save->moveToLeft(right - 10 - _save->width(), y);
-	_cancel->moveToLeft(_save->x() - _cancel->width(), y);
-	y += _save->height() + kButtonsBottom;
+	y -= kFieldSkip;
+	y += placeButtons(left, y, width, { _save.data(), _cancel.data() });
 	return y - top;
 }
 
@@ -373,12 +481,11 @@ InviteLinkBox::InviteLinkBox(
 	not_null<Bridge::Core*> core,
 	const QString &chat,
 	bool admin)
-: LayerPanel(parent, u"Invite Link"_q)
+: LayerPanel(parent, u"Invite link"_q)
 , _core(core)
 , _chat(chat)
-, _copy(this, rpl::single(u"Copy Link"_q), st::defaultBoxButton)
-, _reset(this, rpl::single(u"Reset Link"_q), st::attentionBoxButton)
-, _done(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
+, _copy(this, rpl::single(u"Copy link"_q), st::defaultBoxButton)
+, _reset(this, rpl::single(u"Reset link"_q), st::attentionBoxButton) {
 	_reset->setVisible(admin);
 	_copy->setDisabled(true);
 	_copy->setClickedCallback([=] {
@@ -392,7 +499,7 @@ InviteLinkBox::InviteLinkBox(
 		const auto parent = parentWidget();
 		Ui::CreateChild<ConfirmBox>(
 			parent,
-			u"Reset Link"_q,
+			u"Reset link"_q,
 			u"The current link will stop working. Anyone who has it will no longer be able to join."_q,
 			u"Reset"_q,
 			[=] {
@@ -403,7 +510,6 @@ InviteLinkBox::InviteLinkBox(
 				raise();
 			});
 	});
-	_done->setClickedCallback([=] { close(); });
 	_core->inviteLinks() | rpl::on_next([=](Bridge::InviteLink link) {
 		if (link.chat == _chat) {
 			_link = link.link;
@@ -424,12 +530,7 @@ int InviteLinkBox::layoutContent(int left, int top, int width) {
 	_linkTop = y;
 	y += st::normalFont->height * 2 + kFieldSkip;
 	y += st::normalFont->height * 3; // the explanation
-	y += kButtonsSkip;
-	const auto right = left + width + st::forwardPadding.right();
-	_done->moveToLeft(right - 10 - _done->width(), y);
-	_copy->moveToLeft(_done->x() - _copy->width(), y);
-	_reset->moveToLeft(left - st::forwardPadding.left() + 10, y);
-	y += _done->height() + kButtonsBottom;
+	y += placeButtons(left, y, width, { _copy.data() }, _reset.data());
 	return y - top;
 }
 

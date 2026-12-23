@@ -48,7 +48,7 @@ const auto kBuiltinCategories = std::array{
 
 // Before the order and hidden lists, each tab had its own switch
 // ("dialogs/category_<name>"), and the phone's lists one between them.
-void MigrateCategories(QSettings &s) {
+void MigrateCategories(Core::SettingsFile &s) {
 	if (s.contains(u"dialogs/category_hidden"_q)) {
 		return;
 	}
@@ -76,8 +76,8 @@ constexpr auto kPrivacyParts = std::array{ "previews", "messages", "media", "nam
 
 namespace SettingsInternal {
 
-QSettings Settings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+Core::SettingsFile Settings() {
+	return Core::SettingsFile();
 }
 
 bool Flag(const QString &key, bool fallback) {
@@ -92,10 +92,10 @@ void SetBool(const QString &key, bool value) {
 
 QString PrivacyValueName(const QString &value) {
 	if (value == u"all"_q) return u"Everybody"_q;
-	if (value == u"contacts"_q) return u"My Contacts"_q;
-	if (value == u"contact_blacklist"_q) return u"My Contacts Except\u2026"_q;
+	if (value == u"contacts"_q) return u"My contacts"_q;
+	if (value == u"contact_blacklist"_q) return u"My contacts except\u2026"_q;
 	if (value == u"none"_q) return u"Nobody"_q;
-	if (value == u"match_last_seen"_q) return u"Same as Last Seen"_q;
+	if (value == u"match_last_seen"_q) return u"Same as last seen"_q;
 	return value;
 }
 
@@ -413,7 +413,14 @@ bool MainMenuItemShown(const QString &key) {
 	if (key == u"status"_q && !StatusEnabled()) {
 		return false;
 	}
-	return Flag(u"menu/show_"_q + key, true);
+	// Until chosen: no second way in for what has its own tab, and the
+	// shortcuts list stays in Settings.
+	const auto byDefault = (key == u"shortcuts"_q)
+		? false
+		: (key == u"status"_q || key == u"communities"_q)
+		? !(CategoryBarShown() && CategoryShown(key))
+		: true;
+	return Flag(u"menu/show_"_q + key, byDefault);
 }
 void SetMainMenuItemShown(const QString &key, bool shown) {
 	SetBool(u"menu/show_"_q + key, shown);

@@ -23,7 +23,7 @@ void SettingsBox::buildPerformancePage(not_null<SettingsPage*> raw) {
 		? (pwr.percent >= 0 ? u"Battery saver active (%1%)"_q.arg(pwr.percent) : u"Battery saver active"_q)
 		: (pwr.percent >= 0 ? u"On battery (%1%)"_q.arg(pwr.percent) : u"On battery"_q);
 	raw->addHeader(u"Power"_q);
-	raw->addRow(&st::menuIconPowerUsage, u"Power status"_q, [powerLabel] { return powerLabel; }, [] {});
+	raw->addRow(nullptr, u"Power status"_q, [powerLabel] { return powerLabel; }, [] {});
 	raw->addToggle(nullptr, u"Reduce animations when battery saver is on"_q, [] {
 		return ReduceAnimationsOnBattery();
 	}, [](bool on) {
@@ -48,7 +48,7 @@ void SettingsBox::buildPerformancePage(not_null<SettingsPage*> raw) {
 	raw->addDescription(u"Telegram matches Telegram Desktop: windows fade in and out, and most changes happen instantly. Takes effect after a restart."_q);
 	raw->addDivider();
 	raw->addHeader(u"Animations"_q);
-	raw->addToggle(&st::menuIconPowerUsage, u"Interface animations"_q, [] { return AnimationsEnabled(); }, [](bool on) {
+	raw->addToggle(nullptr, u"Interface animations"_q, [] { return AnimationsEnabled(); }, [](bool on) {
 		SetBool(u"advanced/animations"_q, on);
 		anim::SetDisabled(!EffectiveAnimationsEnabled());
 	});

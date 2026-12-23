@@ -681,6 +681,7 @@ mod tests {
             from_me,
             ts: 0,
             expires_at: None,
+            kept: false,
             kind: 0,
             text: Some(text.into()),
             status,

@@ -32,7 +32,6 @@ private:
 
 	const not_null<Bridge::Core*> _core;
 	std::vector<Row> _rows;
-	object_ptr<Ui::RoundButton> _done;
 	int _listTop = 0;
 	int _scroll = 0;
 	int _over = -1;

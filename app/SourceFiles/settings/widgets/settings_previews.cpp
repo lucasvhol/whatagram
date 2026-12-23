@@ -29,7 +29,7 @@ constexpr auto kWidth = 396;
 }
 
 [[nodiscard]] QRect Canvas(const QWidget *widget) {
-	return QRect(S(4), S(4), widget->width() - S(8), widget->height() - S(8));
+	return QRect(0, S(4), widget->width(), widget->height() - S(8));
 }
 
 void PaintCanvas(QPainter &p, QRect canvas) {

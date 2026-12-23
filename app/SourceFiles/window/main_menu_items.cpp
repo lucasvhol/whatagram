@@ -8,20 +8,19 @@ namespace Window {
 const std::vector<MainMenuItem> &MainMenuItems() {
 	using C = MainMenuCondition;
 	static const auto result = std::vector<MainMenuItem>{
-		{ u"profile"_q, QString(), u"My Profile"_q, u"My Profile"_q, &st::menuIconProfile },
-		{ u"accounts"_q, u"accounts"_q, QString(), u"Other accounts"_q, &st::menuIconProfile, C::OtherAccounts },
-		{ u"add_account"_q, u"add_account"_q, u"Add Account"_q, u"Add Account"_q, &st::menuIconAddAccount, C::FreeAccountSlot },
-		{ u"archived"_q, QString(), u"Archived Chats"_q, u"Archived Chats"_q, &st::menuIconArchive, C::ArchiveInMenu },
-		{ u"locked"_q, u"locked"_q, u"Locked Chats"_q, u"Locked Chats"_q, &st::menuIconLock, C::LockedChats },
-		{ u"new_chat"_q, u"new_chat"_q, u"New Chat"_q, u"New Chat"_q, &st::menuIconNewChat },
-		{ u"new_group"_q, u"new_group"_q, u"New Group"_q, u"New Group"_q, &st::menuIconGroups },
-		{ u"new_channel"_q, u"new_channel"_q, u"New Channel"_q, u"New Channel"_q, &st::menuIconChannel },
-		{ u"join"_q, u"join"_q, u"Join Group or Channel"_q, u"Join Group or Channel"_q, &st::menuIconLink },
-		{ u"status"_q, u"status"_q, u"Status"_q, u"Status"_q, &st::menuIconStatus },
-		{ u"communities"_q, u"communities"_q, u"Communities"_q, u"Communities"_q, &st::menuIconGroups },
-		{ u"starred"_q, u"starred"_q, u"Favorites"_q, u"Favorites"_q, &st::menuIconStar },
-		{ u"settings"_q, QString(), u"Settings"_q, u"Settings"_q, &st::menuIconSettings },
-		{ u"shortcuts"_q, u"shortcuts"_q, u"Keyboard Shortcuts"_q, u"Keyboard Shortcuts"_q, &st::menuIconShortcuts },
+		{ u"accounts"_q, u"accounts"_q, QString(), u"Other accounts"_q, &st::menuIconProfile, C::OtherAccounts, 0 },
+		{ u"add_account"_q, u"add_account"_q, u"Add account"_q, u"Add account"_q, &st::menuIconAddAccount, C::FreeAccountSlot, 0 },
+		{ u"archived"_q, QString(), u"Archived chats"_q, u"Archived chats"_q, &st::menuIconArchive, C::ArchiveInMenu, 1 },
+		{ u"locked"_q, u"locked"_q, u"Locked chats"_q, u"Locked chats"_q, &st::menuIconLock, C::LockedChats, 1 },
+		{ u"new_chat"_q, u"new_chat"_q, u"New chat"_q, u"New chat"_q, &st::menuIconNewChat, C::None, 2 },
+		{ u"new_group"_q, u"new_group"_q, u"New group"_q, u"New group"_q, &st::menuIconGroups, C::None, 2 },
+		{ u"new_channel"_q, u"new_channel"_q, u"New channel"_q, u"New channel"_q, &st::menuIconChannel, C::None, 2 },
+		{ u"join"_q, u"join"_q, u"Join group or channel"_q, u"Join group or channel"_q, &st::menuIconLink, C::None, 2 },
+		{ u"status"_q, u"status"_q, u"Status"_q, u"Status"_q, &st::menuIconStatus, C::None, 3 },
+		{ u"communities"_q, u"communities"_q, u"Communities"_q, u"Communities"_q, &st::communityMenuIcon, C::None, 3 },
+		{ u"starred"_q, u"starred"_q, u"Starred messages"_q, u"Starred messages"_q, &st::menuIconStar, C::None, 3 },
+		{ u"settings"_q, QString(), u"Settings"_q, u"Settings"_q, &st::menuIconSettings, C::None, 4 },
+		{ u"shortcuts"_q, u"shortcuts"_q, u"Keyboard shortcuts"_q, u"Keyboard shortcuts"_q, &st::menuIconShortcuts, C::None, 4 },
 	};
 	return result;
 }

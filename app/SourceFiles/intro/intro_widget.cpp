@@ -119,8 +119,8 @@ private:
 	Ui::Animations::Simple _progress;
 };
 
-QSettings OnboardingSettings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+Core::SettingsFile OnboardingSettings() {
+	return Core::SettingsFile();
 }
 
 } // namespace
@@ -343,7 +343,7 @@ private:
 
 	[[nodiscard]] static QString labelAt(int index) {
 		switch (index) {
-		case 0: return u"Follow Theme"_q;
+		case 0: return u"Follow theme"_q;
 		case 1: return u"None"_q;
 		case 2: return u"Forest"_q;
 		default: return u"Ocean"_q;
@@ -455,7 +455,7 @@ Widget::Widget(QWidget *parent)
 , _spinner([=] { update(); }, st::introSpinner)
 , _countryCode(this, st::dialogsSearchField, rpl::single(u"+1"_q))
 , _phoneNumber(this, st::dialogsSearchField, rpl::single(u"Phone number"_q))
-, _primaryButton(this, rpl::single(u"Start Messaging"_q), st::defaultActiveButton)
+, _primaryButton(this, rpl::single(u"Start messaging"_q), st::defaultActiveButton)
 , _backButton(this, rpl::single(u"Back"_q), st::defaultBoxButton)
 , _skipLink(this, u"Skip"_q, st::defaultLinkButton)
 , _prefsScroll(this, st::defaultScrollArea) {
@@ -500,7 +500,7 @@ Widget::Widget(QWidget *parent)
 				submitInlinePhone();
 			} else if (!_authError.isEmpty()) {
 				_authError.clear();
-				_status = u"Reconnecting..."_q;
+				_status = u"Reconnecting…"_q;
 				_retryClicks.fire({});
 				updateControlsVisibility();
 				update();
@@ -846,7 +846,7 @@ void Widget::submitInlinePhone() {
 	auto full = cc.startsWith(u'+') ? (cc + num) : (u"+"_q + cc + num);
 	full.remove(u' ');
 	_authError.clear();
-	_status = u"Requesting pairing code..."_q;
+	_status = u"Requesting pairing code…"_q;
 	_phonePairingSubmits.fire_copy(full);
 	updateControlsVisibility();
 	update();
@@ -887,23 +887,23 @@ void Widget::updateControlsVisibility() {
 	if (_notificationPreview) _notificationPreview->setVisible(_stage == Stage::StayConnected);
 
 	if (isWelcome) {
-		_primaryButton->setText(rpl::single(u"Start Messaging"_q));
+		_primaryButton->setText(rpl::single(u"Start messaging"_q));
 		_primaryButton->show();
 	} else if (isAuth && showInlinePhone) {
-		_primaryButton->setText(rpl::single(u"Get Pairing Code"_q));
+		_primaryButton->setText(rpl::single(u"Get pairing code"_q));
 		_primaryButton->show();
 	} else if (isAuth && !_authError.isEmpty()) {
-		_primaryButton->setText(rpl::single(u"Retry Connection"_q));
+		_primaryButton->setText(rpl::single(u"Retry connection"_q));
 		_primaryButton->show();
 	} else if (isSync) {
 		if (!_authError.isEmpty()) {
-			_primaryButton->setText(rpl::single(u"Continue Anyway"_q));
+			_primaryButton->setText(rpl::single(u"Continue anyway"_q));
 			_primaryButton->show();
 		} else if (_syncPercent >= 100) {
 			_primaryButton->setText(rpl::single(u"Continue"_q));
 			_primaryButton->show();
 		} else if (_syncChatCount > 0) {
-			_primaryButton->setText(rpl::single(u"Continue in Background"_q));
+			_primaryButton->setText(rpl::single(u"Continue in background"_q));
 			_primaryButton->show();
 		} else {
 			_primaryButton->hide();
@@ -1054,7 +1054,7 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 		placeRow(_capitalize);
 		section(
 			u"Media"_q,
-			u"Download automatically. Larger files and other chats wait for a click; change it any time in Data and Storage."_q);
+			u"Download automatically. Larger files and other chats wait for a click; change it any time in Data and storage."_q);
 		for (const auto &option : _downloadOptions) {
 			option->resizeToWidth(width);
 			option->moveToLeft(left, y);
@@ -1363,7 +1363,7 @@ void Widget::mousePressEvent(QMouseEvent *e) {
 		_qrRemainingSecs = 0;
 		_qrExpiryTimer.stop();
 		_authError.clear();
-		_status = u"Refreshing QR code..."_q;
+		_status = u"Refreshing QR code…"_q;
 		_retryClicks.fire({});
 		syncSpinner();
 		update();
@@ -1434,7 +1434,7 @@ void Widget::paintAuthTarget(
 			p.drawText(
 				box,
 				Qt::AlignCenter | Qt::TextWordWrap,
-				_status.isEmpty() ? u"Loading..."_q : _status);
+				_status.isEmpty() ? u"Loading…"_q : _status);
 		}
 	} else {
 		auto hq = PainterHighQualityEnabler(p);
@@ -1476,7 +1476,7 @@ void Widget::paintAuth(QPainter &p) {
 		auto top = std::max(st::introQrTop, (height() - 460) / 2);
 		p.setFont(st::introTitleFont);
 		p.setPen(st::windowBoldFg);
-		p.drawText(QRect(left, top, columnWidth, st::introTitleFont->height), Qt::AlignHCenter, u"Enter Your Phone Number"_q);
+		p.drawText(QRect(left, top, columnWidth, st::introTitleFont->height), Qt::AlignHCenter, u"Enter your phone number"_q);
 		top += 150;
 		p.setFont(st::introTextFont);
 		p.setPen(st::windowSubTextFg);
@@ -1646,10 +1646,10 @@ void Widget::paintSync(QPainter &p) {
 	p.setFont(st::introTitleFont);
 	p.setPen(st::windowBoldFg);
 	const auto title = !_authError.isEmpty()
-		? u"Synchronization Interrupted"_q
+		? u"Synchronization interrupted"_q
 		: (_syncPercent >= 100)
-		? u"Synchronization Complete"_q
-		: u"Syncing Your Account"_q;
+		? u"Synchronization complete"_q
+		: u"Syncing your account"_q;
 	p.drawText(QRect(left, centerY + 96, columnWidth, st::introTitleFont->height), Qt::AlignCenter, title);
 
 	p.setFont(st::introTextFont);
@@ -1737,7 +1737,7 @@ void Widget::paintComplete(QPainter &p) {
 
 	p.setFont(st::introTitleFont);
 	p.setPen(st::windowBoldFg);
-	p.drawText(QRect(left, centerY + 96, columnWidth, st::introTitleFont->height), Qt::AlignCenter, u"You're All Set"_q);
+	p.drawText(QRect(left, centerY + 96, columnWidth, st::introTitleFont->height), Qt::AlignCenter, u"You're all set"_q);
 
 	const auto packName = [&] {
 		switch (Window::CurrentSoundPack()) {

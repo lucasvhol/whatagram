@@ -4,6 +4,7 @@
 #include "window/auto_download.h"
 #include "settings/settings_preferences.h"
 #include "media/audio_output.h"
+#include "media/playback.h"
 
 #include "core/application.h"
 #include "ui/fade.h"
@@ -11,12 +12,14 @@
 #include "ui/sticker_player.h"
 #include "ui/wa_markup.h"
 #include "ui/painter.h"
+#include "ui/platform/win/ui_window_title_win.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "window/feedback.h"
 #include "window/settings_box.h"
+#include "window/video_pip.h"
 #include "window/viewer_helpers.h"
 #include "styles/style_whatagram.h"
 #include "styles/palette.h"
@@ -35,6 +38,9 @@
 #include <QtMultimedia/QVideoSink>
 #include <QtWidgets/QGraphicsOpacityEffect>
 #include <QtWidgets/QToolTip>
+#include <crl/crl_async.h>
+#include <crl/crl_on_main.h>
+#include <QtCore/QPointer>
 
 namespace Window {
 namespace {
@@ -42,15 +48,26 @@ namespace {
 constexpr auto kMinZoom = 0.05;
 constexpr auto kMaxZoom = 8.;
 constexpr auto kZoomStep = 1.25;
-constexpr auto kSpeeds = std::array{ 0.5, 1., 1.25, 1.5, 1.75, 2. };
-constexpr auto kStripCellSize = 52;
-constexpr auto kStripGap = 4;
-constexpr auto kStripPadding = 6;
+constexpr auto kSeekThrottle = crl::time(120);
+constexpr auto kBufferingDelay = crl::time(300);
+// Enough for a player to find its way around the file.
+constexpr auto kArrivingMinBytes = int64_t(384 * 1024);
+constexpr auto kArrivingRetry = crl::time(700);
+constexpr auto kArrivingAttempts = 6;
+constexpr auto kArrowSeek = qint64(5000);
+constexpr auto kLetterSeek = qint64(10000);
+constexpr auto kVolumeStep = 0.05;
+// Shorter videos always start over; longer ones go on where they were
+// left, unless that was at the very start or end.
+constexpr auto kResumeMinDuration = qint64(30000);
+constexpr auto kResumeSkipEdge = qint64(5000);
+constexpr auto kDecodeAsideBytes = 512 * 1024; // larger photos take a while
 constexpr auto kStripWindow = 6;
 constexpr auto kMediaWindow = 24;
 constexpr auto kRefillThreshold = kStripWindow + 2;
 
 std::unique_ptr<QMediaPlayer> WarmVideoPlayer;
+std::map<QString, qint64> VideoPositions; // by message id, this run
 
 [[nodiscard]] std::unique_ptr<QMediaPlayer> TakeWarmVideoPlayer() {
 	static const auto registered = [] {
@@ -67,6 +84,7 @@ void ReturnWarmVideoPlayer(std::unique_ptr<QMediaPlayer> player) {
 	if (!player || WarmVideoPlayer) {
 		return;
 	}
+	Bridge::StopStream(const_cast<QIODevice*>(player->sourceDevice()));
 	player->stop();
 	player->setSourceDevice(nullptr);
 	player->disconnect();
@@ -76,22 +94,8 @@ void ReturnWarmVideoPlayer(std::unique_ptr<QMediaPlayer> player) {
 	WarmVideoPlayer = std::move(player);
 }
 
-QString FormatSpeed(double speed) {
-	if (speed == 0.5) return u"0.5x"_q;
-	if (speed == 1.25) return u"1.25x"_q;
-	if (speed == 1.5) return u"1.5x"_q;
-	if (speed == 1.75) return u"1.75x"_q;
-	if (speed == 2.) return u"2x"_q;
-	return u"1x"_q;
-}
-
-QSettings MediaSettings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
-}
-
-QString FormatTime(qint64 ms) {
-	const auto s = std::max<qint64>(ms, 0) / 1000;
-	return u"%1:%2"_q.arg(s / 60).arg(s % 60, 2, 10, QChar('0'));
+Core::SettingsFile MediaSettings() {
+	return Core::SettingsFile();
 }
 
 } // namespace
@@ -117,6 +121,7 @@ MediaView::MediaView(
 , _rotateButton(this, st::mediaViewRotate)
 , _playButton(this, st::mediaViewPlay)
 , _volumeButton(this, st::mediaViewVolume)
+, _pipButton(this, st::mediaViewPip)
 , _fullscreenButton(this, st::mediaViewFullscreen) {
 	setMouseTracking(true);
 	loadSettings();
@@ -139,17 +144,17 @@ MediaView::MediaView(
 	_deleteButton->setClickedCallback([=] { deleteCurrent(); });
 	_deleteButton->setToolTip(u"Delete"_q);
 	_saveButton->setClickedCallback([=] { save(); });
-	_saveButton->setToolTip(u"Save As (Ctrl+S)"_q);
+	_saveButton->setToolTip(u"Save as (Ctrl+S)"_q);
 	_showInChatButton->setClickedCallback([=] {
 		const auto id = _message.id;
 		close();
 		_showInChatRequests.fire({ _chat, id });
 	});
-	_showInChatButton->setToolTip(u"Show in Chat"_q);
+	_showInChatButton->setToolTip(u"Show in chat"_q);
 	_copyButton->setClickedCallback([=] { copy(); });
-	_copyButton->setToolTip(u"Copy Photo (Ctrl+C)"_q);
+	_copyButton->setToolTip(u"Copy photo (Ctrl+C)"_q);
 	_faveButton->setClickedCallback([=] { toggleFavorite(); });
-	_faveButton->setToolTip(u"Favorite Sticker"_q);
+	_faveButton->setToolTip(u"Favorite sticker"_q);
 	_stickerTimer.setInterval(16);
 	connect(&_stickerTimer, &QTimer::timeout, [=] {
 		if (_sticker && _sticker->advance(crl::now())) {
@@ -169,6 +174,8 @@ MediaView::MediaView(
 	_playButton->setToolTip(u"Play / Pause (Space)"_q);
 	_volumeButton->setClickedCallback([=] { toggleMute(); });
 	_volumeButton->setToolTip(u"Mute / Unmute (M)"_q);
+	_pipButton->setClickedCallback([=] { openPictureInPicture(); });
+	_pipButton->setToolTip(u"Picture in picture (P)"_q);
 	_fullscreenButton->setClickedCallback([=] { toggleFullscreen(); });
 	_fullscreenButton->setToolTip(u"Fullscreen (F)"_q);
 
@@ -176,6 +183,15 @@ MediaView::MediaView(
 	_controlsHideTimer.setInterval(2600);
 	connect(&_controlsHideTimer, &QTimer::timeout, this, [=] {
 		updateControlsVisibility();
+	});
+	_seekThrottle.setSingleShot(true);
+	_seekThrottle.setInterval(kSeekThrottle);
+	connect(&_seekThrottle, &QTimer::timeout, this, [=] { applySeek(); });
+	_bufferingTimer.setSingleShot(true);
+	_bufferingTimer.setInterval(kBufferingDelay);
+	connect(&_bufferingTimer, &QTimer::timeout, this, [=] {
+		_videoBuffering = true;
+		update(fitRect());
 	});
 	_zoomBadgeTimer.setSingleShot(true);
 	_zoomBadgeTimer.setInterval(1200);
@@ -208,7 +224,12 @@ MediaView::MediaView(
 			_message = rows.front();
 			_downloadProgress = -1.;
 			_downloadFailed = false;
-			loadCurrent();
+			if (_arriving) {
+				_arriving = false; // it already plays, from the same file
+				resizeEvent(nullptr);
+			} else {
+				loadCurrent();
+			}
 		}
 		refreshWindow();
 		ensureStripThumbs();
@@ -225,11 +246,19 @@ MediaView::MediaView(
 				_loading = false;
 				_downloadFailed = true;
 			}
-		} else {
+		} else if (!_arriving) {
 			_downloadFailed = false;
+		}
+		if (progress.done >= 0) {
 			_downloadProgress = (progress.total > 0)
 				? std::clamp(double(progress.done) / progress.total, 0., 1.)
 				: 0.;
+			if (_loading && progress.done >= kArrivingMinBytes && startArrivingPlayback()) {
+				return;
+			} else if (_arriving) {
+				update(barRect()); // how much of it can be played
+				return;
+			}
 			if (_loading) {
 				// The ring animates toward it; nothing else changed.
 				syncLoadingRadial();
@@ -250,6 +279,7 @@ MediaView::MediaView(
 			}
 			update(stripRect());
 			if (failed.id == _message.id && _message.media && !_message.media->cached) {
+				stopArrivingPlayback();
 				_loading = false;
 				_downloadFailed = true;
 				_downloadProgress = -1.;
@@ -269,6 +299,7 @@ MediaView::MediaView(
 }
 
 MediaView::~MediaView() {
+	restoreWindowTitle();
 	clearMedia();
 	ReturnWarmVideoPlayer(std::move(_player));
 }
@@ -281,6 +312,10 @@ rpl::producer<std::pair<QString, QString>> MediaView::showInChatRequests() const
 	return _showInChatRequests.events();
 }
 
+void MediaView::setReopenHandler(Fn<void(const QString &chat, const QString &id)> handler) {
+	_reopen = std::move(handler);
+}
+
 rpl::producer<QString> MediaView::closedAt() const {
 	return _closedAt.events();
 }
@@ -289,8 +324,7 @@ void MediaView::loadSettings() {
 	const auto settings = MediaSettings();
 	_volume = std::clamp(settings.value(u"mediaview/volume"_q, 1.).toDouble(), 0., 1.);
 	_muted = settings.value(u"mediaview/muted"_q, false).toBool();
-	const auto speed = settings.value(u"mediaview/speed"_q, 1.).toDouble();
-	_speed = ranges::contains(kSpeeds, speed) ? speed : 1.;
+	_speed = Media::ValidSpeed(settings.value(u"mediaview/speed"_q, 1.).toDouble());
 	_volumeButton->setIconOverride(
 		_muted ? &st::mediaViewVolumeOffIcon : nullptr,
 		_muted ? &st::mediaViewVolumeOffIcon : nullptr);
@@ -303,8 +337,28 @@ void MediaView::saveSettings() const {
 	settings.setValue(u"mediaview/speed"_q, _speed);
 }
 
+void MediaView::rememberPosition() {
+	if (!_player || !isVideo() || isGif()) {
+		return;
+	}
+	const auto duration = _player->duration();
+	const auto position = shownPosition();
+	if (duration >= kResumeMinDuration
+		&& position >= kResumeSkipEdge
+		&& position <= duration - kResumeSkipEdge) {
+		VideoPositions[_message.id] = position;
+	} else {
+		VideoPositions.erase(_message.id);
+	}
+}
+
 void MediaView::clearMedia() {
+	rememberPosition();
+	_arriving = false;
+	_arrivingAttempts = 0;
+	_arrivingTried = 0;
 	if (_player) {
+		Bridge::StopStream(_stream.get());
 		_player->stop();
 		_player->setSourceDevice(nullptr);
 	}
@@ -320,8 +374,16 @@ void MediaView::clearMedia() {
 	_pressedNav = Nav::None;
 	_overSeek = false;
 	_stream.reset();
-	_videoFrame = QVideoFrame();
+	Ui::Whatagram::ReleaseVideoFrame(_videoFrame);
+	_videoFrameStale = false;
+	_videoImage = QImage();
+	_loop = false;
+	_resumeAt = 0;
+	_seekTarget = -1;
+	_seekThrottle.stop();
+	_bufferingTimer.stop();
 	_bytes.clear();
+	++_photoGeneration;
 	_image = QImage();
 	_thumbnail = QImage();
 	_downloadFailed = false;
@@ -458,7 +520,11 @@ void MediaView::loadCurrent() {
 		startVideoPlayback();
 	} else {
 		_bytes = _core->mediaBytes(_chat, _message.id);
-		_image.loadFromData(_bytes);
+		if (!isSticker() && _bytes.size() > kDecodeAsideBytes) {
+			decodePhotoAside();
+		} else {
+			_image.loadFromData(_bytes);
+		}
 		if (isSticker()) {
 			// Animated (and Lottie) stickers play, at a large size.
 			const auto side = 512;
@@ -475,6 +541,27 @@ void MediaView::loadCurrent() {
 	}
 	resizeEvent(nullptr);
 	update();
+}
+
+// The window goes on while a large photo is decoded, with its preview in
+// its place until then.
+void MediaView::decodePhotoAside() {
+	if (const auto i = _stripThumbs.find(_message.id); i != end(_stripThumbs)) {
+		_thumbnail = i->second;
+	} else {
+		_thumbnail.loadFromData(_message.media->thumbnail);
+	}
+	crl::async([=, guard = QPointer<MediaView>(this), bytes = _bytes, generation = _photoGeneration] {
+		auto image = QImage();
+		image.loadFromData(bytes);
+		crl::on_main([=, image = std::move(image)]() mutable {
+			if (guard && !guard->_closing && guard->_photoGeneration == generation) {
+				guard->_image = std::move(image);
+				guard->resizeEvent(nullptr);
+				guard->update();
+			}
+		});
+	});
 }
 
 bool MediaView::isSticker() const {
@@ -505,33 +592,85 @@ bool MediaView::isVideo() const {
 	return _message.media && _message.media->kind == Bridge::Kind::Video;
 }
 
+bool MediaView::isGif() const {
+	return isVideo() && _message.media->gif;
+}
+
+bool MediaView::videoReady() const {
+	return isVideo() && !_loading && !_downloadFailed;
+}
+
+bool MediaView::immersive() const {
+	return isVideo() && window()->isFullScreen();
+}
+
+QString MediaView::mediaNoun() const {
+	return isGif() ? u"GIF"_q : isVideo() ? u"video"_q : isSticker() ? u"sticker"_q : u"photo"_q;
+}
+
+bool MediaView::overControl(QPoint point) const {
+	return (navAt(point) != Nav::None && (!zoomed() || !imageRect().contains(point)))
+		|| (stripIndexAt(point) >= 0)
+		|| retryRect().contains(point)
+		|| barRect().contains(point);
+}
+
+qint64 MediaView::durationMs() const {
+	const auto known = _player ? _player->duration() : qint64(0);
+	return (known > 0)
+		? known
+		: _message.media
+		? qint64(_message.media->duration) * 1000
+		: 0;
+}
+
+qint64 MediaView::shownPosition() const {
+	return (_seekTarget >= 0)
+		? _seekTarget
+		: (_resumeAt > 0)
+		? _resumeAt
+		: _player
+		? _player->position()
+		: 0;
+}
+
+int MediaView::timeWidth() const {
+	// Of the longest time, so the seek line keeps its length.
+	const auto total = Media::FormatDuration(durationMs());
+	return st::normalFont->width(total + u" / "_q + total) + 2 * st::mediaViewSkip;
+}
+
 bool MediaView::zoomed() const {
 	return _zoom > 0.;
 }
 
 int MediaView::bottomFooterHeight() const {
-	return st::mediaViewBarHeight + 12;
+	return st::mediaViewBarHeight + st::mediaViewFooterSkip;
 }
 
 QRect MediaView::metadataRect() const {
 	const auto h = st::mediaViewBarHeight;
-	const auto maxRight = (_bottomActionsLeft > 0) ? (_bottomActionsLeft - 16) : (width() / 2);
-	const auto w = std::max(maxRight - 16, 120);
-	return QRect(16, height() - h - 8, w, h);
+	const auto edge = st::mediaViewEdge;
+	const auto maxRight = (_bottomActionsLeft > 0) ? (_bottomActionsLeft - edge) : (width() / 2);
+	const auto w = std::max(maxRight - edge, 120);
+	return QRect(edge, height() - h - st::mediaViewSkip, w, h);
 }
 
 QRect MediaView::barRect() const {
-	if (!isVideo() || _loading || _downloadFailed) {
+	// A GIF plays in a loop without sound: a click pauses it.
+	if (!videoReady() || isGif()) {
 		return QRect();
 	}
-	const auto w = std::clamp(width() - 32, 320, 620);
+	const auto w = std::min(
+		std::clamp(width() * 7 / 10, int(st::mediaViewBarMinWidth), int(st::mediaViewBarMaxWidth)),
+		width() - 2 * st::mediaViewEdge);
 	const auto h = st::mediaViewBarHeight;
-	return QRect((width() - w) / 2, height() - bottomFooterHeight() - h - 6, w, h);
+	return QRect((width() - w) / 2, height() - bottomFooterHeight() - h - st::mediaViewSkip, w, h);
 }
 
 int MediaView::feedbackBottomInset() const {
 	// Reserve footer + video bar + strip rows while moving between photos and videos.
-	return bottomFooterHeight() + st::mediaViewBarHeight + 12 + kStripCellSize + 2 * kStripPadding;
+	return bottomFooterHeight() + st::mediaViewBarHeight + 2 * st::mediaViewSkip + st::mediaViewStripCell + 2 * st::mediaViewStripPadding;
 }
 
 void MediaView::setAlbumResolver(Fn<std::vector<QString>(const QString &id)> resolver) {
@@ -573,7 +712,7 @@ std::pair<int, int> MediaView::stripRange() const {
 	if (last - first <= 1) {
 		return { 0, 0 };
 	}
-	const auto maxFit = std::max(1, (width() - 2 * st::mediaViewMargin - 2 * kStripPadding + kStripGap) / (kStripCellSize + kStripGap));
+	const auto maxFit = std::max(1, (width() - 2 * st::mediaViewMargin - 2 * st::mediaViewStripPadding + st::mediaViewStripGap) / (st::mediaViewStripCell + st::mediaViewStripGap));
 	const auto count = std::min(last - first, maxFit);
 	const auto start = std::clamp(_index - count / 2, first, last - count);
 	return { start, start + count };
@@ -585,11 +724,11 @@ QRect MediaView::stripRect() const {
 	if (count <= 1) {
 		return QRect();
 	}
-	const auto w = count * kStripCellSize + (count - 1) * kStripGap + 2 * kStripPadding;
-	const auto h = kStripCellSize + 2 * kStripPadding;
+	const auto w = count * st::mediaViewStripCell + (count - 1) * st::mediaViewStripGap + 2 * st::mediaViewStripPadding;
+	const auto h = st::mediaViewStripCell + 2 * st::mediaViewStripPadding;
 	const auto bar = barRect();
-	const auto bottom = bar.isEmpty() ? (height() - bottomFooterHeight() - 6) : (bar.top() - 6);
-	return QRect((width() - w) / 2, bottom - h, w, h);
+	const auto bottom = bar.isEmpty() ? (height() - bottomFooterHeight()) : bar.top();
+	return QRect((width() - w) / 2, bottom - st::mediaViewSkip - h, w, h);
 }
 
 QRect MediaView::stripCellRect(int stripPos) const {
@@ -598,10 +737,10 @@ QRect MediaView::stripCellRect(int stripPos) const {
 		return QRect();
 	}
 	return QRect(
-		strip.x() + kStripPadding + stripPos * (kStripCellSize + kStripGap),
-		strip.y() + kStripPadding,
-		kStripCellSize,
-		kStripCellSize);
+		strip.x() + st::mediaViewStripPadding + stripPos * (st::mediaViewStripCell + st::mediaViewStripGap),
+		strip.y() + st::mediaViewStripPadding,
+		st::mediaViewStripCell,
+		st::mediaViewStripCell);
 }
 
 int MediaView::stripIndexAt(QPoint point) const {
@@ -623,7 +762,7 @@ QRect MediaView::captionRect() const {
 	if (plain.isEmpty()) {
 		return QRect();
 	}
-	const auto maxW = std::clamp(width() - 2 * st::mediaViewMargin - 24, 160, 620);
+	const auto maxW = std::clamp(width() - 2 * st::mediaViewMargin - 24, 160, int(st::mediaViewCaptionMaxWidth));
 	const auto fm = QFontMetrics(st::normalFont);
 	const auto bounds = fm.boundingRect(QRect(0, 0, maxW, 4 * st::normalFont->height + 8), Qt::AlignHCenter | Qt::TextWordWrap, plain);
 	const auto w = std::min(maxW + 24, bounds.width() + 28);
@@ -638,9 +777,15 @@ QRect MediaView::retryRect() const {
 	if (!_downloadFailed) {
 		return QRect();
 	}
-	const auto w = 470;
-	const auto h = 38;
+	const auto h = st::mediaViewPillHeight;
+	const auto w = st::semiboldFont->width(retryText()) + h;
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
+}
+
+QString MediaView::retryText() const {
+	return _goneDownloads.contains(_message.id)
+		? u"Your phone no longer has this %1 \u00B7 Click to ask again"_q.arg(mediaNoun())
+		: u"Your phone didn't respond \u00B7 Open WhatsApp there, then click"_q;
 }
 
 int MediaView::bottomChromeHeight() const {
@@ -656,40 +801,54 @@ int MediaView::bottomChromeHeight() const {
 
 QRect MediaView::speedRect() const {
 	const auto bar = barRect();
-	const auto w = st::semiboldFont->width(u"1.75x"_q) + 14;
-	return QRect(_fullscreenButton->x() - w - 4, bar.y(), w, bar.height());
+	if (bar.isEmpty()) {
+		return QRect();
+	}
+	const auto w = st::semiboldFont->width(Media::FormatSpeed(1.75)) + 2 * st::mediaViewSkip;
+	return QRect(_pipButton->x() - w, bar.y(), w, bar.height());
 }
 
 QRect MediaView::volumeSliderRect() const {
 	const auto bar = barRect();
-	const auto w = 64;
-	return QRect(speedRect().x() - w - 6, bar.y() + bar.height() / 2 - 10, w, 20);
+	if (bar.isEmpty()) {
+		return QRect();
+	}
+	const auto w = (bar.width() < st::mediaViewVolumeMinBar) ? 0 : int(st::mediaViewVolumeWidth);
+	const auto h = st::mediaViewSeekHeight;
+	return QRect(speedRect().x() - w - st::mediaViewSkip, bar.y() + (bar.height() - h) / 2, w, h);
 }
 
 QRect MediaView::seekRect() const {
 	const auto bar = barRect();
-	const auto left = _playButton->x() + _playButton->width() + 8;
-	const auto right = _volumeButton->x() - 104;
-	return QRect(left, bar.y() + bar.height() / 2 - 10, std::max(right - left, 0), 20);
+	if (bar.isEmpty()) {
+		return QRect();
+	}
+	const auto left = _playButton->x() + _playButton->width() + st::mediaViewSkip;
+	const auto right = _volumeButton->x() - timeWidth();
+	const auto h = st::mediaViewSeekHeight;
+	return QRect(left, bar.y() + (bar.height() - h) / 2, std::max(right - left, 0), h);
 }
 
 QRect MediaView::fitRect() const {
-	const auto margin = st::mediaViewMargin;
-	const auto area = rect().marginsRemoved({ margin, 24, margin, bottomChromeHeight() });
-	const auto hasPrimary = !_image.isNull() || _videoFrame.isValid();
 	auto size = !_image.isNull()
 		? _image.size()
-		: _videoFrame.isValid()
-		? _videoFrame.size()
+		: !_videoImage.isNull()
+		? _videoImage.size()
 		: (_message.media && _message.media->width > 0)
 		? QSize(_message.media->width, _message.media->height)
 		: !_thumbnail.isNull()
 		? _thumbnail.size()
 		: QSize(16, 9);
-	if (!hasPrimary && (_rotation % 180)) {
+	if (_image.isNull() && _videoImage.isNull() && (_rotation % 180)) {
 		size.transpose();
 	}
-	return Viewer::FitRect(area, size, false);
+	if (immersive()) {
+		return Viewer::FillRect(rect(), size);
+	}
+	const auto margin = st::mediaViewMargin;
+	const auto area = rect().marginsRemoved({ margin, st::mediaViewTop, margin, bottomChromeHeight() });
+	// Small videos grow up to twice their size, as profile photos do.
+	return Viewer::FitRect(area, size, isVideo());
 }
 
 double MediaView::fitScale() const {
@@ -766,12 +925,12 @@ QRect MediaView::navPillRect(Nav nav) const {
 	if (r.isEmpty()) {
 		return QRect();
 	}
-	constexpr auto kPillSize = 44;
+	const auto size = int(st::mediaViewNavSize);
 	return QRect(
-		r.x() + (r.width() - kPillSize) / 2,
-		r.y() + (r.height() - kPillSize) / 2,
-		kPillSize,
-		kPillSize);
+		r.x() + (r.width() - size) / 2,
+		r.y() + (r.height() - size) / 2,
+		size,
+		size);
 }
 
 MediaView::Nav MediaView::navAt(QPoint point) const {
@@ -796,6 +955,7 @@ void MediaView::applyControlsOpacity(qreal opacity) {
 		_forwardButton.data(),
 		_playButton.data(),
 		_volumeButton.data(),
+		_pipButton.data(),
 		_fullscreenButton.data(),
 	}) {
 		if (!button) {
@@ -828,8 +988,8 @@ void MediaView::resizeEvent(QResizeEvent *e) {
 	_closeButton->moveToRight(0, 0);
 
 	// Bottom right (tdesktop): forward, copy, rotate, favorite, show in chat, save, delete.
-	auto right = 8;
-	const auto bottom = 8;
+	auto right = int(st::mediaViewSkip);
+	const auto bottom = int(st::mediaViewSkip);
 	_faveButton->setVisible(isSticker());
 	const auto photo = !isVideo();
 	_rotateButton->setVisible(photo && !isSticker() && !_image.isNull());
@@ -851,15 +1011,18 @@ void MediaView::resizeEvent(QResizeEvent *e) {
 	}
 	_bottomActionsLeft = width() - right;
 	updateFaveButton();
-	const auto video = isVideo() && !_loading && !_downloadFailed;
+	const auto bar = barRect();
+	const auto video = !bar.isEmpty();
 	_playButton->setVisible(video);
 	_volumeButton->setVisible(video);
+	_pipButton->setVisible(video);
 	_fullscreenButton->setVisible(video);
 	if (video) {
-		const auto bar = barRect();
 		const auto y = bar.y() + (bar.height() - _playButton->height()) / 2;
-		_playButton->move(bar.x() + 6, y);
-		_fullscreenButton->move(bar.right() + 1 - _fullscreenButton->width() - 6, y);
+		const auto padding = st::mediaViewBarPadding;
+		_playButton->move(bar.x() + padding, y);
+		_fullscreenButton->move(bar.right() + 1 - _fullscreenButton->width() - padding, y);
+		_pipButton->move(_fullscreenButton->x() - _pipButton->width(), y);
 		_volumeButton->move(volumeSliderRect().x() - _volumeButton->width(), y);
 	}
 	applyControlsOpacity(_controlsAnimation.value(_controlsVisible ? 1. : 0.));
@@ -894,13 +1057,23 @@ QRect MediaView::loadingRect() const {
 	return QRect(c.x() - 32, c.y() - 32, 64, 64);
 }
 
+void MediaView::refreshVideoImage() {
+	// Converted once per shown frame, and only for frames that get painted:
+	// a window that can't keep up skips some instead of falling behind.
+	// toImage() also turns the frame upright (phones record rotated).
+	if (std::exchange(_videoFrameStale, false)) {
+		_videoImage = _videoFrame.toImage();
+	}
+}
+
 void MediaView::paintEvent(QPaintEvent *e) {
+	refreshVideoImage();
 	auto p = QPainter(this);
-	p.fillRect(rect(), (isVideo() && _madeFullscreen) ? st::mediaviewVideoBg : st::mediaviewBg);
-	const auto hasVideoFrame = _image.isNull() && _videoFrame.isValid();
+	p.fillRect(rect(), immersive() ? st::mediaviewVideoBg : st::mediaviewBg);
+	const auto hasVideoFrame = _image.isNull() && !_videoImage.isNull();
 	const auto &staticVisual = !_image.isNull()
 		? _image
-		: ((isVideo() && !_loading && !_downloadFailed && !hasVideoFrame && !_thumbnail.isNull())
+		: ((!_loading && !_downloadFailed && !hasVideoFrame && !_thumbnail.isNull())
 			? _thumbnail
 			: QImage());
 	if (hasVideoFrame || !staticVisual.isNull()) {
@@ -911,12 +1084,8 @@ void MediaView::paintEvent(QPaintEvent *e) {
 			? (_rotateStartScale + (1. - _rotateStartScale) * rotProgress)
 			: 1.;
 		const auto drawVisual = [&] {
-			if (hasVideoFrame) {
-				_videoFrame.paint(&p, target, {});
-			} else {
-				auto hq = PainterHighQualityEnabler(p);
-				p.drawImage(target, staticVisual);
-			}
+			auto hq = PainterHighQualityEnabler(p);
+			p.drawImage(target, hasVideoFrame ? _videoImage : staticVisual);
 		};
 		if (rotAngle != 0. || rotScale != 1.) {
 			const auto center = QRectF(target).center();
@@ -963,9 +1132,7 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(retry, retry.height() / 2., retry.height() / 2.);
 		p.setFont(st::semiboldFont);
 		p.setPen(st::mediaviewControlFg);
-		p.drawText(retry, Qt::AlignCenter, _goneDownloads.contains(_message.id)
-			? u"Your phone no longer has this photo \u00B7 Click to ask again"_q
-			: u"Your phone didn't respond \u00B7 Open WhatsApp there, then click"_q);
+		p.drawText(retry, Qt::AlignCenter, retryText());
 	} else if (_loading) {
 		const auto r = fitRect();
 		if (!_thumbnail.isNull()) {
@@ -1001,7 +1168,7 @@ void MediaView::paintEvent(QPaintEvent *e) {
 	if (controlsOpacity > 0.01) {
 		p.save();
 		p.setOpacity(p.opacity() * controlsOpacity);
-		const auto scrimH = 92;
+		const auto scrimH = int(st::mediaViewScrimHeight) + (immersive() ? int(st::mediaViewBarHeight) : 0);
 		auto grad = QLinearGradient(0, height() - scrimH, 0, height());
 		auto edge = st::mediaviewControlBg->c;
 		edge.setAlpha(std::max(edge.alpha(), 175));
@@ -1051,17 +1218,20 @@ void MediaView::paintEvent(QPaintEvent *e) {
 	}
 
 	// Zoom level badge.
-	if (_showZoomBadge && !_image.isNull()) {
+	if (_showZoomBadge && (!_image.isNull() || !_badgeText.isEmpty())) {
 		const auto scale = zoomed() ? _zoom : fitScale();
-		const auto label = u"%1%"_q.arg(int(std::lround(scale * 100.)));
-		const auto w = st::semiboldFont->width(label) + 20;
-		const auto badge = QRect((width() - w) / 2, 16, w, 26);
+		const auto label = !_badgeText.isEmpty()
+			? _badgeText
+			: u"%1%"_q.arg(int(std::lround(scale * 100.)));
+		const auto h = st::semiboldFont->height + st::mediaViewSkip;
+		const auto w = st::semiboldFont->width(label) + h;
+		const auto badge = QRect((width() - w) / 2, st::mediaViewEdge, w, h);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		auto badgeBg = st::mediaviewCaptionBg->c;
 		badgeBg.setAlpha(std::max(badgeBg.alpha(), 170));
 		p.setBrush(badgeBg);
-		p.drawRoundedRect(badge, 13, 13);
+		p.drawRoundedRect(badge, h / 2., h / 2.);
 		p.setFont(st::semiboldFont);
 		p.setPen(st::mediaviewControlFg);
 		p.drawText(badge, Qt::AlignCenter, label);
@@ -1158,8 +1328,7 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.restore();
 	}
 
-	if (isVideo() && !_loading && !_downloadFailed && controlsOpacity > 0.01) {
-		const auto bar = barRect();
+	if (const auto bar = barRect(); !bar.isEmpty() && controlsOpacity > 0.01) {
 		auto hq = PainterHighQualityEnabler(p);
 		p.save();
 		p.setOpacity(p.opacity() * controlsOpacity);
@@ -1169,43 +1338,52 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		auto barBg = st::mediaviewMenuBg->c;
 		barBg.setAlpha(220);
 		p.setBrush(barBg);
-		p.drawRoundedRect(bar, 12, 12);
+		p.drawRoundedRect(bar, st::mediaViewRadius, st::mediaViewRadius);
 
 		const auto seek = seekRect();
-		const auto totalMs = _player
-			? _player->duration()
-			: (_message.media ? qint64(_message.media->duration) * 1000 : 0);
-		const auto posMs = _player ? _player->position() : qint64(0);
-		const auto duration = std::max<qint64>(totalMs, 1);
-		const auto progress = std::clamp(double(posMs) / duration, 0., 1.);
-		const auto thick = (_overSeek || _seeking) ? 6 : 4;
-		const auto line = QRect(seek.x(), seek.center().y() - thick / 2, seek.width(), thick);
-		p.setPen(Qt::NoPen);
-		p.setBrush((_overSeek || _seeking) ? st::mediaviewPlaybackInactiveOver : st::mediaviewPlaybackInactive);
-		p.drawRoundedRect(line, thick / 2., thick / 2.);
-		p.setBrush((_overSeek || _seeking) ? st::mediaviewPlaybackActiveOver : st::mediaviewPlaybackActive);
-		p.drawRoundedRect(QRect(line.x(), line.y(), int(line.width() * progress), line.height()), thick / 2., thick / 2.);
-		p.drawEllipse(QPoint(line.x() + int(line.width() * progress), line.center().y()), (_overSeek || _seeking) ? 7 : 5, (_overSeek || _seeking) ? 7 : 5);
+		const auto totalMs = durationMs();
+		const auto posMs = std::min(shownPosition(), std::max<qint64>(totalMs, 0));
+		const auto progress = std::clamp(double(posMs) / std::max<qint64>(totalMs, 1), 0., 1.);
+		const auto over = _overSeek || _seeking;
+		const auto slider = [&](QRect area, double value, int thick, int knob, bool over, double loaded = 0.) {
+			const auto line = QRectF(area.x(), area.y() + (area.height() - thick) / 2., area.width(), thick);
+			p.setPen(Qt::NoPen);
+			p.setBrush(over ? st::mediaviewPlaybackInactiveOver : st::mediaviewPlaybackInactive);
+			p.drawRoundedRect(line, thick / 2., thick / 2.);
+			if (loaded > value) {
+				p.drawRoundedRect(QRectF(line.x(), line.y(), line.width() * loaded, thick), thick / 2., thick / 2.);
+			}
+			p.setBrush(over ? st::mediaviewPlaybackActiveOver : st::mediaviewPlaybackActive);
+			const auto filled = line.width() * value;
+			p.drawRoundedRect(QRectF(line.x(), line.y(), filled, thick), thick / 2., thick / 2.);
+			p.drawEllipse(QPointF(line.x() + filled, line.center().y()), knob, knob);
+		};
+		if (seek.width() > 0) {
+			slider(
+				seek,
+				progress,
+				over ? st::mediaViewSeekLineOver : st::mediaViewSeekLine,
+				over ? st::mediaViewSeekKnobOver : st::mediaViewSeekKnob,
+				over,
+				_arriving ? _downloadProgress : 0.);
+		}
 		p.setFont(st::normalFont);
 		p.setPen(st::mediaviewPlaybackProgressFg);
-		const auto text = FormatTime(posMs) + u" / "_q + FormatTime(totalMs);
 		p.drawText(
-			QRect(seek.right() + 10, bar.y(), 92, bar.height()),
-			Qt::AlignVCenter | Qt::AlignLeft,
-			text);
-		// Volume slider.
-		const auto vRect = volumeSliderRect();
-		const auto vTrack = QRect(vRect.x(), vRect.center().y() - 2, vRect.width(), 4);
-		const auto vRatio = _muted ? 0. : std::clamp(_volume, 0., 1.);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::mediaviewPlaybackInactive);
-		p.drawRoundedRect(vTrack, 2, 2);
-		p.setBrush(st::mediaviewPlaybackActive);
-		p.drawRoundedRect(QRect(vTrack.x(), vTrack.y(), int(vTrack.width() * vRatio), vTrack.height()), 2, 2);
-		p.drawEllipse(QPoint(vTrack.x() + int(vTrack.width() * vRatio), vTrack.center().y()), 5, 5);
+			QRect(seek.x() + seek.width(), bar.y(), timeWidth(), bar.height()),
+			Qt::AlignCenter,
+			Media::FormatDuration(posMs) + u" / "_q + Media::FormatDuration(totalMs));
+		if (const auto volume = volumeSliderRect(); volume.width() > 0) {
+			slider(
+				volume,
+				_muted ? 0. : std::clamp(_volume, 0., 1.),
+				st::mediaViewSeekLine,
+				st::mediaViewSeekKnob,
+				_adjustingVolume);
+		}
 		p.setFont(st::semiboldFont);
 		p.setPen(_speed != 1. ? st::mediaviewTextLinkFg : st::mediaviewPlaybackProgressFg);
-		p.drawText(speedRect(), Qt::AlignCenter, FormatSpeed(_speed));
+		p.drawText(speedRect(), Qt::AlignCenter, Media::FormatSpeed(_speed));
 		p.restore();
 	}
 
@@ -1227,7 +1405,7 @@ void MediaView::paintEvent(QPaintEvent *e) {
 	}
 }
 
-std::array<Ui::IconButton*, 11> MediaView::hoverButtons() const {
+std::array<Ui::IconButton*, 12> MediaView::hoverButtons() const {
 	return {
 		_closeButton.data(),
 		_deleteButton.data(),
@@ -1239,6 +1417,7 @@ std::array<Ui::IconButton*, 11> MediaView::hoverButtons() const {
 		_rotateButton.data(),
 		_playButton.data(),
 		_volumeButton.data(),
+		_pipButton.data(),
 		_fullscreenButton.data(),
 	};
 }
@@ -1250,8 +1429,7 @@ void MediaView::setZoom(double zoom, QPointF around) {
 	const auto before = zoomed() ? rectForZoom(_zoom, _pan) : fitRect();
 	const auto fs = fitScale();
 	zoom = std::clamp(zoom, kMinZoom, kMaxZoom);
-	_showZoomBadge = true;
-	_zoomBadgeTimer.start();
+	showBadge(QString());
 	if (std::abs(zoom - fs) < 0.01) {
 		animateZoomTo(0., {});
 		return;
@@ -1262,6 +1440,13 @@ void MediaView::setZoom(double zoom, QPointF around) {
 	const auto center = QPointF(before.center());
 	const auto newCenter = around + (center - around) * ratio;
 	animateZoomTo(zoom, newCenter - QPointF(rect().center()));
+}
+
+void MediaView::showBadge(const QString &text) {
+	_badgeText = text;
+	_showZoomBadge = true;
+	_zoomBadgeTimer.start();
+	update();
 }
 
 void MediaView::step(int delta) {
@@ -1337,10 +1522,83 @@ void MediaView::dropGoneNeighbours() {
 	}
 }
 
+bool MediaView::startArrivingPlayback() {
+	const auto now = crl::now();
+	if (_closing
+		|| !isVideo()
+		|| _arrivingAttempts >= kArrivingAttempts
+		|| (_arrivingTried && now - _arrivingTried < kArrivingRetry)) {
+		return false;
+	}
+	++_arrivingAttempts;
+	_arrivingTried = now;
+	auto stream = _core->openArrivingStream(_chat, _message.id);
+	if (!stream) {
+		return false;
+	}
+	preparePlayer();
+	_stream = std::move(stream);
+	_arriving = true;
+	_loading = false;
+	_loadingRadial.stop();
+	playStream();
+	resizeEvent(nullptr);
+	update();
+	return true;
+}
+
+void MediaView::debugArriving() {
+	if (!_player || !_stream) {
+		_downloadFailed = false;
+		_loading = true;
+		_arrivingAttempts = 0;
+		_arrivingTried = 0;
+		if (!startArrivingPlayback()) {
+			std::fprintf(stderr, "[arriving] nothing to play yet\n");
+			return;
+		}
+	}
+	std::fprintf(
+		stderr,
+		"[arriving] position=%lld of %lld status=%d frame=%dx%d\n",
+		static_cast<long long>(_player->position()),
+		static_cast<long long>(_player->duration()),
+		int(_player->mediaStatus()),
+		_videoImage.width(),
+		_videoImage.height());
+}
+
+void MediaView::stopArrivingPlayback() {
+	if (!std::exchange(_arriving, false)) {
+		return;
+	}
+	rememberPosition();
+	Bridge::StopStream(_stream.get());
+	_player->stop();
+	_player->setSourceDevice(nullptr);
+	_stream.reset();
+	_bufferingTimer.stop();
+	_videoBuffering = false;
+}
+
 void MediaView::startVideoPlayback() {
 	if (_closing || !isVideo() || !_message.media || !_message.media->cached) {
 		return;
 	}
+	preparePlayer();
+	_stream = _core->openMediaStream(_chat, _message.id);
+	if (!_stream) {
+		ShowFeedbackToast(
+			parentWidget(),
+			u"Could not open this %1."_q.arg(mediaNoun()),
+			FeedbackCategory::MediaDownload,
+			FeedbackSeverity::Warning);
+		return;
+	}
+	playStream();
+}
+
+void MediaView::preparePlayer() {
 	if (!_player) {
 		_player = TakeWarmVideoPlayer();
 		if (!_player) {
@@ -1354,17 +1612,27 @@ void MediaView::startVideoPlayback() {
 			_audio = _player->audioOutput();
 			_videoSink = _player->videoSink();
 		}
-		if (_audio) {
-			_audio->setVolume(float(_volume));
-			_audio->setMuted(_muted);
-		}
 		connect(_videoSink, &QVideoSink::videoFrameChanged, this, [=](const QVideoFrame &frame) {
-			if (!_closing && frame.isValid()) {
-				_videoFrame = frame;
+			if (_closing || !frame.isValid()) {
+				return;
+			}
+			_videoFrame = frame;
+			_videoFrameStale = true;
+			if (_videoImage.isNull()) {
+				// Its real shape may differ from what the message said.
+				refreshVideoImage();
+				update();
+			} else {
 				update(fitRect());
 			}
 		});
-		connect(_player.get(), &QMediaPlayer::positionChanged, this, [=] { update(barRect()); });
+		connect(_player.get(), &QMediaPlayer::positionChanged, this, [=] {
+			if (!_seeking && !_seekThrottle.isActive()) {
+				_seekTarget = -1;
+			}
+			update(barRect());
+		});
+		connect(_player.get(), &QMediaPlayer::durationChanged, this, [=] { resizeEvent(nullptr); });
 		connect(_player.get(), &QMediaPlayer::playbackStateChanged, this, [=](QMediaPlayer::PlaybackState state) {
 			const auto playing = (state == QMediaPlayer::PlayingState);
 			_playButton->setIconOverride(
@@ -1378,38 +1646,119 @@ void MediaView::startVideoPlayback() {
 			}
 		});
 		connect(_player.get(), &QMediaPlayer::errorOccurred, this, [=](QMediaPlayer::Error, const QString &text) {
+			_bufferingTimer.stop();
 			_videoBuffering = false;
-			ShowFeedbackToast(parentWidget(), u"Could not play this video: "_q + text, FeedbackCategory::MediaDownload, FeedbackSeverity::Warning);
+			if (_arriving) {
+				// Its index may be at the file's end: it plays once all of
+				// it is here, as before.
+				QTimer::singleShot(0, this, [=] {
+					if (_arriving) {
+						stopArrivingPlayback();
+						_arrivingAttempts = kArrivingAttempts;
+						_loading = true;
+						syncLoadingRadial();
+						resizeEvent(nullptr);
+						update();
+					}
+				});
+				return;
+			}
+			ShowFeedbackToast(
+				parentWidget(),
+				text.isEmpty() ? u"Could not play this %1."_q.arg(mediaNoun()) : u"Could not play this %1: %2"_q.arg(mediaNoun(), text),
+				FeedbackCategory::MediaDownload,
+				FeedbackSeverity::Warning);
 		});
 		connect(_player.get(), &QMediaPlayer::mediaStatusChanged, this, [=](QMediaPlayer::MediaStatus status) {
 			const auto buffering = (status == QMediaPlayer::BufferingMedia
 				|| status == QMediaPlayer::StalledMedia
 				|| status == QMediaPlayer::LoadingMedia);
-			if (_videoBuffering != buffering) {
-				_videoBuffering = buffering;
-				update(fitRect());
+			if (!buffering) {
+				_bufferingTimer.stop();
+				if (std::exchange(_videoBuffering, false)) {
+					update(fitRect());
+				}
+			} else if (!_videoBuffering && !_bufferingTimer.isActive()) {
+				_bufferingTimer.start(); // a short one isn't worth a notice
+			}
+			if ((status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) && _resumeAt > 0) {
+				_player->setPosition(std::exchange(_resumeAt, 0));
 			}
 		});
 	}
-	_stream = _core->openMediaStream(_chat, _message.id);
-	if (!_stream) {
-		ShowFeedbackToast(parentWidget(), u"Could not open this video."_q, FeedbackCategory::MediaDownload, FeedbackSeverity::Warning);
-		return;
-	}
+}
+
+void MediaView::playStream() {
 	if (_audio) {
-		_audio->setVolume(float(_volume));
-		_audio->setMuted(_muted);
+		// The player may come from an earlier video: the speakers chosen in
+		// Settings may have changed since.
+		Media::RefreshOutputDevice(_audio);
 	}
+	applyVolume();
+	const auto speed = isGif() ? 1. : _speed;
 	if (_player->pitchCompensationAvailability()
 		!= QMediaPlayer::PitchCompensationAvailability::Unavailable) {
-		_player->setPitchCompensation(_speed != 1.);
+		_player->setPitchCompensation(speed != 1.);
 	}
-	_player->setPlaybackRate(_speed);
+	_player->setPlaybackRate(speed);
+	applyLoop();
+	const auto left = VideoPositions.find(_message.id);
+	_resumeAt = (left != VideoPositions.end()) ? left->second : 0;
 	_player->setSourceDevice(_stream.get(), Ui::Whatagram::MediaHintUrl(_message.media->mime));
 	_player->play();
 }
 
-void MediaView::togglePlay() {
+void MediaView::applyVolume() {
+	if (_audio) {
+		_audio->setVolume(Media::OutputVolume(_volume));
+		_audio->setMuted(_muted || isGif());
+	}
+	_volumeButton->setIconOverride(
+		_muted ? &st::mediaViewVolumeOffIcon : nullptr,
+		_muted ? &st::mediaViewVolumeOffIcon : nullptr);
+}
+
+void MediaView::applyLoop() {
+	if (_player) {
+		_player->setLoops((_loop || isGif()) ? QMediaPlayer::Infinite : QMediaPlayer::Once);
+	}
+}
+
+void MediaView::setLoop(bool loop) {
+	_loop = loop;
+	applyLoop();
+	showBadge(loop ? u"Loop on"_q : u"Loop off"_q);
+}
+
+void MediaView::openPictureInPicture() {
+	if (!_player || !videoReady() || isGif()) {
+		return;
+	}
+	refreshVideoImage();
+	_player->disconnect(this);
+	if (_videoSink) {
+		_videoSink->disconnect(this);
+	}
+	const auto id = _message.id;
+	VideoPip::Open(window(), {
+		.stream = std::move(_stream),
+		.player = std::move(_player),
+		.frame = !_videoImage.isNull() ? _videoImage : _thumbnail,
+		.expand = [chat = _chat, id, reopen = _reopen](qint64 position) {
+			if (position > 0) {
+				VideoPositions[id] = position;
+			}
+			if (reopen) {
+				reopen(chat, id);
+			}
+		},
+	});
+	_audio = nullptr;
+	_videoSink = nullptr;
+	close();
+}
+
+void MediaView::togglePlay(bool feedback) {
 	if (!_player) {
 		return;
 	}
@@ -1421,7 +1770,9 @@ void MediaView::togglePlay() {
 		_player->pause();
 	}
 	_centerFeedbackPlaying = willPlay;
-	if (!Ui::Whatagram::TelegramAnimationProfile()) { // tdesktop shows no play/pause bubble
+	if (!feedback) {
+		_centerFeedbackAnimation.stop();
+	} else if (!Ui::Whatagram::TelegramAnimationProfile()) { // tdesktop shows no play/pause bubble
 		_centerFeedbackAnimation.start([=] { update(); }, 0., 1., 340, anim::easeOutCirc);
 	}
 }
@@ -1429,8 +1780,43 @@ void MediaView::togglePlay() {
 void MediaView::seekTo(int x) {
 	const auto seek = seekRect();
 	const auto ratio = std::clamp(double(x - seek.x()) / std::max(seek.width(), 1), 0., 1.);
-	_player->setPosition(qint64(ratio * _player->duration()));
+	seekToPosition(qint64(ratio * durationMs()));
+}
+
+void MediaView::seekToPosition(qint64 position) {
+	if (!_player || durationMs() <= 0) {
+		return;
+	}
+	_resumeAt = 0;
+	_seekTarget = std::clamp<qint64>(position, 0, durationMs());
+	// Every seek decodes from the last key frame: while dragging, only some
+	// of the positions are worth it. The last one always is.
+	if (!_seekThrottle.isActive()) {
+		applySeek();
+	}
 	update(barRect());
+}
+
+void MediaView::applySeek() {
+	if (_player && _seekTarget >= 0 && _player->position() != _seekTarget) {
+		// Back from the end: it goes on playing from there.
+		const auto resume = (_player->mediaStatus() == QMediaPlayer::EndOfMedia)
+			&& (_seekTarget < durationMs() - 200);
+		_player->setPosition(_seekTarget);
+		if (resume) {
+			_player->play();
+		}
+		_seekThrottle.start();
+	}
+}
+
+void MediaView::seekBy(qint64 delta) {
+	if (!_player) {
+		return;
+	}
+	wakeControls();
+	seekToPosition(shownPosition() + delta);
+	showBadge((delta < 0 ? u"\u2212%1 s"_q : u"+%1 s"_q).arg(std::abs(delta) / 1000));
 }
 
 void MediaView::setSpeed(double speed) {
@@ -1447,21 +1833,19 @@ void MediaView::setSpeed(double speed) {
 }
 
 void MediaView::showSpeedMenu() {
-	_speedMenu = nullptr;
 	_speedMenu.reset(new Ui::PopupMenu(this, st::popupMenuWithIcons));
-	for (const auto s : kSpeeds) {
-		const auto active = (std::abs(_speed - s) < 0.01);
-		_speedMenu->addAction(
-			(active ? u"\u2713 "_q : QString()) + FormatSpeed(s),
-			[=] { setSpeed(s); });
-	}
+	Media::FillSpeedMenu(_speedMenu.get(), _speed, [=](double speed) { setSpeed(speed); });
 	_speedMenu->setDestroyedCallback([=] { wakeControls(); });
-	_speedMenu->popup(mapToGlobal(speedRect().topLeft()));
+	// Above the button, its right edge on the button's.
+	const auto r = speedRect();
+	_speedMenu->setForcedOrigin(Ui::PanelAnimation::Origin::BottomRight);
+	_speedMenu->popup(mapToGlobal(QPoint(r.x() + r.width(), r.y())));
 }
 
 void MediaView::wakeControls() {
 	if (!_controlsVisible) {
 		_controlsVisible = true;
+		setCursor(style::cur_default);
 		const auto from = _controlsAnimation.value(0.);
 		_controlsAnimation.start([=] {
 			applyControlsOpacity(_controlsAnimation.value(1.));
@@ -1485,8 +1869,11 @@ void MediaView::updateControlsVisibility() {
 		|| stripRect().contains(cursorLocal)
 		|| inBottomFooter
 		|| inClose;
-	if (playing && isVideo() && !keepOpen && _controlsVisible) {
+	if (playing && isVideo() && keepOpen) {
+		_controlsHideTimer.start(); // look again later
+	} else if (playing && isVideo() && _controlsVisible) {
 		_controlsVisible = false;
+		setCursor(Qt::BlankCursor);
 		const auto from = _controlsAnimation.value(1.);
 		_controlsAnimation.start([=] {
 			applyControlsOpacity(_controlsAnimation.value(0.));
@@ -1499,15 +1886,17 @@ void MediaView::setVolume(int x) {
 	const auto vRect = volumeSliderRect();
 	_volume = std::clamp(double(x - vRect.x()) / std::max(vRect.width(), 1), 0., 1.);
 	_muted = (_volume <= 0.);
-	if (_audio) {
-		_audio->setVolume(float(_volume));
-		_audio->setMuted(_muted);
-	}
-	_volumeButton->setIconOverride(
-		_muted ? &st::mediaViewVolumeOffIcon : nullptr,
-		_muted ? &st::mediaViewVolumeOffIcon : nullptr);
-	saveSettings();
+	applyVolume(); // saved when the button is released
 	update(barRect());
+}
+
+void MediaView::setVolumeTo(double volume) {
+	_volume = std::clamp(volume, 0., 1.);
+	_muted = (_volume <= 0.);
+	applyVolume();
+	saveSettings();
+	wakeControls();
+	showBadge(u"Volume %1%"_q.arg(int(std::lround(_volume * 100))));
 }
 
 void MediaView::toggleMute() {
@@ -1515,13 +1904,7 @@ void MediaView::toggleMute() {
 	if (!_muted && _volume <= 0.) {
 		_volume = 0.5;
 	}
-	if (_audio) {
-		_audio->setVolume(float(_volume));
-		_audio->setMuted(_muted);
-	}
-	_volumeButton->setIconOverride(
-		_muted ? &st::mediaViewVolumeOffIcon : nullptr,
-		_muted ? &st::mediaViewVolumeOffIcon : nullptr);
+	applyVolume();
 	saveSettings();
 	update(barRect());
 }
@@ -1529,17 +1912,51 @@ void MediaView::toggleMute() {
 void MediaView::toggleFullscreen() {
 	const auto w = window();
 	if (w->isFullScreen()) {
-		w->showNormal();
-		_madeFullscreen = false;
+		leaveFullscreen();
 	} else {
+		_restoreMaximized = w->isMaximized();
 		w->showFullScreen();
 		_madeFullscreen = true;
+		hideWindowTitle();
 	}
 	_fullscreenButton->setIconOverride(
 		_madeFullscreen ? &st::mediaViewMinimizeIcon : nullptr,
 		_madeFullscreen ? &st::mediaViewMinimizeIcon : nullptr);
 	// The overlay follows the window's new size.
-	QTimer::singleShot(0, this, [=] { setGeometry(parentWidget()->rect()); });
+	QTimer::singleShot(0, this, [=] {
+		setGeometry(parentWidget()->rect());
+		resizeEvent(nullptr);
+	});
+}
+
+// Fullscreen is the picture only. The window lays its content out again
+// whenever its title bar goes or comes back.
+void MediaView::hideWindowTitle() {
+	for (const auto child : window()->children()) {
+		const auto title = dynamic_cast<Ui::Platform::TitleWidget*>(child);
+		if (title && !title->isHidden()) {
+			_hiddenTitle = title;
+			title->hide();
+		}
+	}
+}
+
+void MediaView::restoreWindowTitle() {
+	if (const auto title = _hiddenTitle.data()) {
+		_hiddenTitle = nullptr;
+		title->show();
+	}
+}
+
+void MediaView::leaveFullscreen() {
+	restoreWindowTitle();
+	if (_restoreMaximized) {
+		window()->showMaximized();
+	} else {
+		window()->showNormal();
+	}
+	_madeFullscreen = false;
+	_restoreMaximized = false;
 }
 
 void MediaView::rotate() {
@@ -1575,6 +1992,11 @@ void MediaView::copy() {
 }
 
 void MediaView::contextMenuEvent(QContextMenuEvent *e) {
+	if (speedRect().contains(e->pos())) {
+		showSpeedMenu();
+		e->accept();
+		return;
+	}
 	showContextMenu(e->globalPos());
 	e->accept();
 }
@@ -1588,12 +2010,12 @@ void MediaView::showContextMenu(QPoint globalPosition) {
 	const auto menu = _contextMenu.get();
 	const auto viewOnce = (_message.expiresAt > 0);
 	const auto photo = !isVideo();
-	const auto ready = !_loading && !_downloadFailed;
+	const auto ready = !_loading && !_downloadFailed && !_arriving;
 	if (!viewOnce && ready) {
-		menu->addAction(u"Save As..."_q, [=] { save(); }, &st::menuIconDownload);
+		menu->addAction(u"Save as…"_q, [=] { save(); }, &st::menuIconDownload);
 	}
 	if (!viewOnce && photo && !_image.isNull()) {
-		menu->addAction(isSticker() ? u"Copy Sticker"_q : u"Copy Photo"_q, [=] { copy(); }, &st::menuIconCopy);
+		menu->addAction(isSticker() ? u"Copy sticker"_q : u"Copy photo"_q, [=] { copy(); }, &st::menuIconCopy);
 	}
 	if (!viewOnce) {
 		menu->addAction(u"Forward"_q, [=] {
@@ -1602,7 +2024,7 @@ void MediaView::showContextMenu(QPoint globalPosition) {
 			_forwardRequests.fire({ _chat, id });
 		}, &st::menuIconForward);
 	}
-	menu->addAction(u"Show in Chat"_q, [=] {
+	menu->addAction(u"Show in chat"_q, [=] {
 		const auto id = _message.id;
 		close();
 		_showInChatRequests.fire({ _chat, id });
@@ -1610,11 +2032,17 @@ void MediaView::showContextMenu(QPoint globalPosition) {
 	if (isSticker()) {
 		const auto favorite = _core->stickerIsFavorite(_chat, _message.id);
 		menu->addAction(
-			favorite ? u"Remove from Favorites"_q : u"Add to Favorites"_q,
+			favorite ? u"Remove from favorites"_q : u"Add to favorites"_q,
 			[=] { toggleFavorite(); },
 			favorite ? &st::menuIconUnfave : &st::menuIconFave);
 	} else if (photo && !_image.isNull()) {
 		menu->addAction(u"Rotate"_q, [=] { rotate(); }, &st::menuIconRotate);
+	} else if (videoReady() && !isGif() && _player) {
+		menu->addAction(u"Picture in picture"_q, [=] { openPictureInPicture(); }, &st::menuIconPip);
+		menu->addAction(
+			_loop ? u"Play once"_q : u"Loop"_q,
+			[=] { setLoop(!_loop); },
+			&st::menuIconLoop);
 	}
 	menu->addSeparator();
 	Ui::Menu::CreateAddActionCallback(menu)({
@@ -1632,14 +2060,16 @@ void MediaView::mousePressEvent(QMouseEvent *e) {
 	}
 	const auto pos = e->pos();
 	wakeControls();
-	if (isVideo() && !_loading && !_downloadFailed && seekRect().contains(pos)) {
+	if (seekRect().contains(pos)) {
 		_seeking = true;
 		seekTo(pos.x());
-	} else if (isVideo() && !_loading && !_downloadFailed && volumeSliderRect().contains(pos)) {
+	} else if (volumeSliderRect().contains(pos)) {
 		_adjustingVolume = true;
 		setVolume(pos.x());
-	} else if (isVideo() && !_loading && !_downloadFailed && speedRect().contains(pos)) {
-		showSpeedMenu();
+	} else if (speedRect().contains(pos)) {
+		setSpeed(Media::NextSpeed(_speed));
+	} else if (barRect().contains(pos)) {
+		// Between the controls: nothing, not the video under them.
 	} else if (const auto idx = stripIndexAt(pos); idx >= 0) {
 		showIndex(idx);
 	} else if (_downloadFailed && retryRect().contains(pos)) {
@@ -1666,7 +2096,7 @@ void MediaView::mousePressEvent(QMouseEvent *e) {
 		_panStart = pos;
 		_panFrom = _pan;
 		setCursor(style::cur_pointer);
-	} else if (isVideo() && !_loading && !_downloadFailed && fitRect().contains(pos)) {
+	} else if (videoReady() && (immersive() || fitRect().contains(pos))) {
 		togglePlay();
 	} else if (!imageRect().contains(pos)
 		&& !barRect().contains(pos)
@@ -1679,12 +2109,17 @@ void MediaView::mousePressEvent(QMouseEvent *e) {
 }
 
 void MediaView::mouseMoveEvent(QMouseEvent *e) {
+	// Hiding the cursor makes Windows report a move that wasn't one.
+	const auto global = e->globalPosition().toPoint();
+	if (std::exchange(_lastMouse, global) == global) {
+		return;
+	}
 	wakeControls();
 	if (_seeking) {
 		seekTo(e->pos().x());
 		if (_player && seekRect().width() > 0) {
 			const auto r = std::clamp(double(e->pos().x() - seekRect().x()) / seekRect().width(), 0., 1.);
-			QToolTip::showText(e->globalPosition().toPoint(), FormatTime(qint64(r * _player->duration())), this);
+			QToolTip::showText(global, Media::FormatDuration(qint64(r * durationMs())), this);
 		}
 		return;
 	} else if (_adjustingVolume) {
@@ -1695,7 +2130,7 @@ void MediaView::mouseMoveEvent(QMouseEvent *e) {
 		update();
 		return;
 	}
-	const auto overSeek = isVideo() && !_loading && !_downloadFailed && seekRect().contains(e->pos());
+	const auto overSeek = seekRect().contains(e->pos());
 	if (_overSeek != overSeek) {
 		_overSeek = overSeek;
 		update(barRect());
@@ -1707,7 +2142,9 @@ void MediaView::mouseMoveEvent(QMouseEvent *e) {
 	}
 	if (overSeek && _player && seekRect().width() > 0) {
 		const auto r = std::clamp(double(e->pos().x() - seekRect().x()) / seekRect().width(), 0., 1.);
-		QToolTip::showText(e->globalPosition().toPoint(), FormatTime(qint64(r * _player->duration())), this);
+		QToolTip::showText(global, Media::FormatDuration(qint64(r * durationMs())), this);
+	} else if (speedRect().contains(e->pos())) {
+		QToolTip::showText(global, u"Speed (right-click for all)"_q, this);
 	} else if (nav != Nav::None && navPillRect(nav).contains(e->pos())) {
 		QToolTip::showText(
 			e->globalPosition().toPoint(),
@@ -1720,15 +2157,19 @@ void MediaView::mouseMoveEvent(QMouseEvent *e) {
 		|| (stripIndexAt(e->pos()) >= 0)
 		|| (_downloadFailed && retryRect().contains(e->pos()))
 		|| overSeek
-		|| (isVideo() && !_loading && !_downloadFailed
-			&& (volumeSliderRect().contains(e->pos()) || speedRect().contains(e->pos())))
+		|| volumeSliderRect().contains(e->pos())
+		|| speedRect().contains(e->pos())
 		|| (zoomed() && imageRect().contains(e->pos()));
 	setCursor(clickable ? style::cur_pointer : style::cur_default);
 }
 
 void MediaView::mouseReleaseEvent(QMouseEvent *e) {
-	_seeking = false;
-	_adjustingVolume = false;
+	if (std::exchange(_seeking, false)) {
+		applySeek();
+	}
+	if (std::exchange(_adjustingVolume, false)) {
+		saveSettings();
+	}
 	if (_pressedNav != Nav::None) {
 		const auto pressed = _pressedNav;
 		_pressedNav = Nav::None;
@@ -1744,6 +2185,18 @@ void MediaView::mouseReleaseEvent(QMouseEvent *e) {
 }
 
 void MediaView::mouseDoubleClickEvent(QMouseEvent *e) {
+	if (e->button() != Qt::LeftButton) {
+		return;
+	} else if (overControl(e->pos())) {
+		mousePressEvent(e); // two quick clicks on a control are two clicks
+		return;
+	} else if (isVideo()) {
+		if (videoReady() && (immersive() || fitRect().contains(e->pos()))) {
+			togglePlay(false); // the first click paused or resumed it
+			toggleFullscreen();
+		}
+		return;
+	}
 	// Fit <-> actual size (or twice the fit for small photos), zoomed around click point.
 	if (_image.isNull() || !imageRect().contains(e->pos())) {
 		return;
@@ -1759,6 +2212,10 @@ void MediaView::mouseDoubleClickEvent(QMouseEvent *e) {
 void MediaView::wheelEvent(QWheelEvent *e) {
 	const auto delta = e->angleDelta().y();
 	if (!delta) {
+		return;
+	}
+	if (barRect().contains(e->position().toPoint())) {
+		setVolumeTo((_muted ? 0. : _volume) + kVolumeStep * delta / 120.);
 		return;
 	}
 	// tdesktop: Ctrl+wheel zooms around the cursor; plain wheel scrolls a
@@ -1793,9 +2250,45 @@ void MediaView::leaveEventHook(QEvent *e) {
 	}
 }
 
+bool MediaView::videoKeyPress(QKeyEvent *e) {
+	const auto key = e->key();
+	if (!videoReady() || isGif() || (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier))) {
+		return false;
+	}
+	// The arrows walk the chat's media; with Shift, or where there is
+	// nothing to walk to, they seek.
+	const auto seeks = (e->modifiers() & Qt::ShiftModifier) || immersive() || (_ids.size() < 2);
+	if (seeks && (key == Qt::Key_Left || key == Qt::Key_Right)) {
+		seekBy(key == Qt::Key_Left ? -kArrowSeek : kArrowSeek);
+	} else if (key == Qt::Key_J || key == Qt::Key_L) {
+		seekBy(key == Qt::Key_J ? -kLetterSeek : kLetterSeek);
+	} else if (key == Qt::Key_K) {
+		togglePlay();
+	} else if (key == Qt::Key_Up || key == Qt::Key_Down) {
+		setVolumeTo((_muted ? 0. : _volume) + (key == Qt::Key_Up ? kVolumeStep : -kVolumeStep));
+	} else if (key == Qt::Key_Less || key == Qt::Key_Greater) {
+		setSpeed(Media::StepSpeed(_speed, key == Qt::Key_Less ? -1 : 1));
+		wakeControls();
+		showBadge(Media::FormatSpeed(_speed));
+	} else if (key >= Qt::Key_0 && key <= Qt::Key_9) {
+		wakeControls();
+		seekToPosition(durationMs() * (key - Qt::Key_0) / 10);
+	} else if (key == Qt::Key_Home) {
+		wakeControls();
+		seekToPosition(0);
+	} else if (key == Qt::Key_P) {
+		openPictureInPicture();
+	} else {
+		return false;
+	}
+	return true;
+}
+
 void MediaView::keyPressEvent(QKeyEvent *e) {
 	const auto key = e->key();
-	if (key == Qt::Key_Escape) {
+	if (videoKeyPress(e)) {
+		return;
+	} else if (key == Qt::Key_Escape) {
 		if (_madeFullscreen) {
 			toggleFullscreen();
 		} else {
@@ -1852,7 +2345,7 @@ void MediaView::ensureStripThumbs() {
 	if (missing.isEmpty()) {
 		return;
 	}
-	const auto target = QSize(kStripCellSize * 2, kStripCellSize * 2);
+	const auto target = QSize(st::mediaViewStripCell * 2, st::mediaViewStripCell * 2);
 	for (const auto &msg : _core->messagesById(_chat, missing)) {
 		if (!msg.media) {
 			continue;
@@ -1937,7 +2430,7 @@ void MediaView::save() {
 	if (_message.expiresAt > 0) {
 		return;
 	}
-	if (_loading || _downloadFailed) {
+	if (_loading || _arriving || _downloadFailed) {
 		ShowFeedbackToast(parentWidget(), u"The file is not downloaded yet."_q, FeedbackCategory::Storage, FeedbackSeverity::Warning);
 		return;
 	}
@@ -1973,12 +2466,13 @@ void MediaView::close() {
 	}
 	_closing = true;
 	_closedAt.fire_copy(_message.id);
+	rememberPosition();
 	if (_player) {
+		Bridge::StopStream(_stream.get());
 		_player->stop();
 	}
 	if (_madeFullscreen) {
-		window()->showNormal();
-		_madeFullscreen = false;
+		leaveFullscreen();
 	}
 	setAttribute(Qt::WA_TransparentForMouseEvents);
 	// Controls go at once; the picture and the dimming fade out.

@@ -76,11 +76,14 @@ SendFilesBox::SendFilesBox(
 	this,
 	st::sendFilesCaption,
 	Ui::InputField::Mode::MultiLine,
-	rpl::single(u"Add a caption..."_q))
+	rpl::single(u"Add a caption…"_q))
 , _send(this, rpl::single(u"Send"_q), st::defaultActiveButton)
 , _cancel(this, rpl::single(u"Cancel"_q), st::defaultLightButton)
 , _schedule(this, rpl::single(u"Schedule"_q), st::defaultLightButton)
-, _addMore(this, rpl::single(u"+ Add"_q), st::defaultLightButton) {
+, _addMore(this, rpl::single(u"+ Add"_q), st::defaultLightButton)
+, _close(this, st::infoBoxClose) {
+	_close->setAccessibleName(u"Close"_q);
+	_close->setClickedCallback([=] { close(); });
 	setMouseTracking(true);
 	loadPreviewsFrom(0);
 	updateControls();
@@ -223,7 +226,7 @@ void SendFilesBox::updateControls() {
 }
 
 void SendFilesBox::addMoreFiles() {
-	const auto paths = QFileDialog::getOpenFileNames(this, u"Add Files"_q);
+	const auto paths = QFileDialog::getOpenFileNames(this, u"Add files"_q);
 	auto extra = PendingFromPaths(paths);
 	if (extra.empty()) {
 		return;
@@ -390,8 +393,11 @@ void SendFilesBox::resizeEvent(QResizeEvent *e) {
 	const auto panel = panelRect();
 	const auto &padding = st::sendFilesPadding;
 	const auto inner = panel.width() - padding.left() - padding.right();
+	_close->moveToLeft(
+		panel.right() + 1 - _close->width(),
+		panel.y() + (st::sendFilesTitleHeight - _close->height()) / 2);
 	_addMore->moveToLeft(
-		panel.right() + 1 - padding.right() - _addMore->width(),
+		panel.right() + 1 - _close->width() - _addMore->width(),
 		panel.y() + (st::sendFilesTitleHeight - _addMore->height()) / 2);
 	auto y = panel.y() + st::sendFilesTitleHeight + previewHeight() + padding.bottom();
 	if (_compress) {

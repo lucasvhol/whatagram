@@ -64,16 +64,16 @@ int DateHeaderHeight(SharedKind kind) {
 
 QString SharedTitle(SharedKind kind) {
 	switch (kind) {
-	case SharedKind::Photos: return u"Shared Photos"_q;
-	case SharedKind::Videos: return u"Shared Videos"_q;
+	case SharedKind::Photos: return u"Shared photos"_q;
+	case SharedKind::Videos: return u"Shared videos"_q;
 	case SharedKind::Gifs: return u"Shared GIFs"_q;
 	case SharedKind::Files: return u"Files"_q;
-	case SharedKind::Links: return u"Shared Links"_q;
+	case SharedKind::Links: return u"Shared links"_q;
 	case SharedKind::Audio: return u"Music"_q;
-	case SharedKind::Voice: return u"Voice Messages"_q;
-	case SharedKind::Polls: return u"Shared Polls"_q;
-	case SharedKind::Media: return u"Photos and Videos"_q;
-	case SharedKind::CommonGroups: return u"Groups in Common"_q;
+	case SharedKind::Voice: return u"Voice messages"_q;
+	case SharedKind::Polls: return u"Shared polls"_q;
+	case SharedKind::Media: return u"Photos and videos"_q;
+	case SharedKind::CommonGroups: return u"Groups in common"_q;
 	}
 	return QString();
 }
@@ -112,6 +112,7 @@ SharedMediaBox::SharedMediaBox(
 , _more(this, st::sharedMediaMore)
 , _forward(this, st::sharedMediaForward)
 , _close(this, st::sharedMediaClose) {
+	setCloseShown(false); // the media header has its own
 	setMouseTracking(true);
 	setupViewport();
 	_back->setAccessibleName(u"Back"_q);
@@ -228,14 +229,23 @@ SharedMediaBox::SharedMediaBox(
 			if (change.chat != _chat) {
 				return;
 			}
-			change.ids.isEmpty() ? refreshItems() : applyChanges(change.ids);
+			if (!change.ids.isEmpty()) {
+				applyChanges(change.ids);
+			} else if (!std::exchange(_olderArrived, false)) {
+				refreshItems();
+			} else if (_calendarOpen) {
+				updateCalendarDays();
+			}
 		}, lifetime());
 		_core->olderHistoryFinished() | rpl::on_next([=](const Bridge::OlderHistoryFinished &done) {
 			if (done.chat != _chat) {
 				return;
 			}
-			_askedPhone = false;
+			const auto asked = std::exchange(_askedPhone, false);
 			if (done.added > 0 && hasDates()) {
+				// They go after what is shown: the reload announced next
+				// would only build the same list again.
+				_olderArrived = asked;
 				_exhausted = false;
 				loadMore(false);
 			}
@@ -379,7 +389,7 @@ void SharedMediaBox::saveItem(const QString &id, const Bridge::Media &media) {
 		: media.fileName;
 	const auto folder = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
 	const auto guard = QPointer<SharedMediaBox>(this);
-	const auto path = QFileDialog::getSaveFileName(this, u"Save As"_q, folder + u'/' + name);
+	const auto path = QFileDialog::getSaveFileName(this, u"Save as"_q, folder + u'/' + name);
 	if (!guard || path.isEmpty()) {
 		return;
 	}
@@ -703,12 +713,6 @@ void SharedMediaBox::appendPage(
 		if (!page.ids.isEmpty()) {
 			_olderCursor = page.nextCursor;
 		}
-		if (_exhausted && !_askedPhone && _query.isEmpty()
-			&& state != Bridge::RemoteHistoryState::NoMore
-			&& state != Bridge::RemoteHistoryState::NoAccess) {
-			_askedPhone = true;
-			_core->loadOlder(_chat);
-		}
 	}
 	auto loaded = std::vector<Item>();
 	loaded.reserve(rows.size());
@@ -744,6 +748,22 @@ void SharedMediaBox::appendPage(
 		}
 	}
 	relayout();
+	if (!newer) {
+		askPhoneNearEnd();
+	}
+}
+
+// One page brings the next only while the end of the list is close: a chat's
+// whole past is a lot to ask a phone for, and to go through here.
+void SharedMediaBox::askPhoneNearEnd() {
+	if (!_exhausted || _olderLoading || _askedPhone || !hasDates() || !_query.isEmpty()
+		|| _remoteHistory == Bridge::RemoteHistoryState::NoMore
+		|| _remoteHistory == Bridge::RemoteHistoryState::NoAccess
+		|| _scroll + 2 * viewportHeight() < contentHeight()) {
+		return;
+	}
+	_askedPhone = true;
+	_core->loadOlder(_chat);
 }
 
 bool SharedMediaBox::trimLoadedItems(int anchorIndex, bool preferBack) {
@@ -1584,7 +1604,8 @@ void SharedMediaBox::paintContent(QPainter &p, QRect panel) {
 		const auto &icon = (_kind == SharedKind::CommonGroups) ? st::infoIconCommonGroups
 			: (_kind == SharedKind::Files) ? st::infoIconMediaFile
 			: (_kind == SharedKind::Links) ? st::infoIconMediaLink
-			: (_kind == SharedKind::Audio || _kind == SharedKind::Voice) ? st::infoIconMediaVoice
+			: (_kind == SharedKind::Audio) ? st::infoIconMediaAudio
+			: (_kind == SharedKind::Voice) ? st::infoIconMediaVoice
 			: (_kind == SharedKind::Polls) ? st::menuIconPoll
 			: st::infoIconMediaPhoto;
 		if (!_olderLoading) {
@@ -1952,7 +1973,7 @@ void SharedMediaBox::showItemContextMenu(int index, QPoint globalPos) {
 	if (summary && summary->media) {
 		const auto &media = *summary->media;
 		if (media.cached && summary->canExport) {
-			menu->addAction(u"Save As…"_q, [=] { saveItem(id, media); }, &st::menuIconDownload);
+			menu->addAction(u"Save as…"_q, [=] { saveItem(id, media); }, &st::menuIconDownload);
 		} else if (!media.cached && !_requestedDownloads.contains(id)) {
 			const auto failed = _failedDownloads.contains(id) || _goneDownloads.contains(id);
 			menu->addAction(failed ? u"Retry download"_q : u"Download"_q,
@@ -1961,7 +1982,7 @@ void SharedMediaBox::showItemContextMenu(int index, QPoint globalPos) {
 	}
 	const auto saved = _savedFiles.value(id);
 	if (!saved.isEmpty() && QFileInfo(saved).isFile()) {
-		menu->addAction(u"Show in Folder"_q, [=] {
+		menu->addAction(u"Show in folder"_q, [=] {
 			QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(saved).absolutePath()));
 		}, &st::menuIconShowInFolder);
 	}
@@ -2090,6 +2111,9 @@ void SharedMediaBox::mousePressEvent(QMouseEvent *e) {
 }
 
 void SharedMediaBox::queuePagination(bool newer) {
+	if (!newer) {
+		askPhoneNearEnd();
+	}
 	const auto needed = [=] {
 		const auto edge = rowHeight() * 2;
 		return !_calendarOpen && (newer

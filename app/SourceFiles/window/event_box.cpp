@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/event_box.h"
 
-#include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
+#include "styles/style_layers.h"
 #include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -31,20 +31,20 @@ constexpr auto kStepSize = 32;
 } // namespace
 
 EventBox::EventBox(QWidget *parent)
-: RpWidget(parent)
+: LayerPanel(parent, u"New event"_q)
 , _name(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Event name"_q))
 , _description(this, st::pollBoxField, Ui::InputField::Mode::MultiLine, rpl::single(u"Description (optional)"_q))
 , _location(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Location (optional)"_q))
-, _create(this, rpl::single(u"Create"_q), st::defaultActiveButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultLightButton)
+, _create(this, rpl::single(u"Create"_q), st::defaultBoxButton)
+, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton)
 , _start(DefaultStart()) {
 	setMouseTracking(true);
 	_create->setClickedCallback([=] { submit(); });
 	_cancel->setClickedCallback([=] { close(); });
 	_name->submits() | rpl::on_next([=] { _description->setFocus(); }, lifetime());
 	_location->submits() | rpl::on_next([=] { submit(); }, lifetime());
-	_description->heightChanges() | rpl::on_next([=] { layout(); update(); }, lifetime());
-	setGeometry(parent->rect());
+	_description->heightChanges() | rpl::on_next([=] { relayout(); }, lifetime());
+	relayout();
 	show();
 	raise();
 	Ui::Whatagram::FadeInLayer(this);
@@ -91,20 +91,12 @@ void EventBox::step(int index) {
 	update();
 }
 
-QRect EventBox::panelRect() const {
-	const auto w = std::min(st::forwardWidth, width() - 2 * st::forwardMargin);
-	const auto h = std::min(_contentHeight, height() - 2 * st::forwardMargin);
-	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
-}
-
 QRect EventBox::stepRect(int index) const {
-	const auto panel = panelRect();
-	const auto &padding = st::forwardPadding;
-	const auto left = panel.x() + padding.left();
-	const auto inner = panel.width() - padding.left() - padding.right();
+	const auto left = _left;
+	const auto inner = _width;
 	// Day: the left 60%; time: the rest.
 	const auto dayWidth = inner * 3 / 5 - 8;
-	const auto top = panel.y() + _whenTop + (kWhenHeight - kStepSize) / 2;
+	const auto top = _whenTop + (kWhenHeight - kStepSize) / 2;
 	switch (index) {
 	case 0: return QRect(left, top, kStepSize, kStepSize);
 	case 1: return QRect(left + dayWidth - kStepSize, top, kStepSize, kStepSize);
@@ -114,57 +106,30 @@ QRect EventBox::stepRect(int index) const {
 	return {};
 }
 
-void EventBox::layout() {
-	const auto &padding = st::forwardPadding;
-	const auto fieldWidth = std::min(st::forwardWidth, width() - 2 * st::forwardMargin) - padding.left() - padding.right();
-	_name->resizeToWidth(fieldWidth);
-	_description->resizeToWidth(fieldWidth);
-	_location->resizeToWidth(fieldWidth);
+int EventBox::layoutContent(int left, int top, int width) {
 	const auto skip = 8;
-	auto y = st::forwardTitleHeight;
-	const auto nameTop = y;
-	y += _name->height() + skip;
-	const auto descriptionTop = y;
-	y += _description->height() + skip;
-	const auto locationTop = y;
-	y += _location->height() + skip;
+	_left = left;
+	_width = width;
+	auto y = top + skip;
+	for (const auto field : { _name.data(), _description.data(), _location.data() }) {
+		field->resizeToWidth(width);
+		field->moveToLeft(left, y);
+		y += field->height() + skip;
+	}
 	y += st::settingsSectionHeight; // "Starts"
 	_whenTop = y;
-	y += kWhenHeight + 2 * skip;
-	const auto buttonsTop = y;
-	y += _create->height() + padding.bottom() + skip;
-	_contentHeight = y;
-
-	const auto panel = panelRect();
-	const auto left = panel.x() + padding.left();
-	_name->move(left, panel.y() + nameTop);
-	_description->move(left, panel.y() + descriptionTop);
-	_location->move(left, panel.y() + locationTop);
-	_create->moveToLeft(panel.right() + 1 - padding.right() - _create->width(), panel.y() + buttonsTop);
-	_cancel->moveToLeft(_create->x() - 8 - _cancel->width(), panel.y() + buttonsTop);
+	y += kWhenHeight;
+	y += placeButtons(left, y, width, { _create.data(), _cancel.data() });
+	return y - top;
 }
 
-void EventBox::resizeEvent(QResizeEvent *e) {
-	layout();
-}
-
-void EventBox::paintEvent(QPaintEvent *e) {
-	auto p = QPainter(this);
+void EventBox::paintContent(QPainter &p, QRect panel) {
 	auto hq = PainterHighQualityEnabler(p);
-	const auto panel = panelRect();
-	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
-	const auto &padding = st::forwardPadding;
-	p.setFont(st::forwardTitleFont);
-	p.setPen(st::boxTitleFg);
-	p.drawText(
-		panel.x() + padding.left(),
-		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		u"New Event"_q);
 	p.setFont(st::semiboldFont);
 	p.setPen(st::windowActiveTextFg);
-	const auto headerTop = panel.y() + _whenTop - st::settingsSectionHeight;
+	const auto headerTop = _whenTop - st::settingsSectionHeight;
 	p.drawText(
-		panel.x() + padding.left(),
+		_left,
 		headerTop + (st::settingsSectionHeight - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
 		u"Starts"_q);
 
@@ -201,7 +166,7 @@ void EventBox::paintEvent(QPaintEvent *e) {
 	const auto time = locale.toString(_start.time(), QLocale::ShortFormat);
 	p.setFont(st::semiboldFont);
 	p.setPen(st::windowBoldFg);
-	const auto textTop = panel.y() + _whenTop;
+	const auto textTop = _whenTop;
 	const auto dayRect = QRect(stepRect(0).right() + 1, textTop, stepRect(1).x() - stepRect(0).right() - 1, kWhenHeight);
 	const auto timeRect = QRect(stepRect(2).right() + 1, textTop, stepRect(3).x() - stepRect(2).right() - 1, kWhenHeight);
 	p.drawText(dayRect, Qt::AlignCenter, day);
@@ -229,19 +194,7 @@ void EventBox::mousePressEvent(QMouseEvent *e) {
 			return;
 		}
 	}
-	if (!panelRect().contains(e->pos())) {
-		close();
-	}
-}
-
-void EventBox::keyPressEvent(QKeyEvent *e) {
-	if (e->key() == Qt::Key_Escape) {
-		close();
-	}
-}
-
-void EventBox::close() {
-	Ui::Whatagram::FadeOutLayer(this);
+	LayerPanel::mousePressEvent(e);
 }
 
 } // namespace Window

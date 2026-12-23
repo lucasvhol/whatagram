@@ -2,16 +2,14 @@
 //
 // tdesktop's media player panel, reduced: a thin bar under the chat header
 // while a voice note or audio plays. Play/pause, who sent it and when, the
-// speed (1x / 1.5x / 2x), close, and a seekable progress line. Clicking the
-// title shows the message.
+// speed (a click: 1x / 1.5x / 2x, a right-click: all), close, and a seekable
+// progress line. Clicking the title shows the message.
 #pragma once
 
 #include "ui/rp_widget.h"
 #include "base/object_ptr.h"
 
 #include "base/unique_qptr.h"
-
-#include <QtCore/QTimer>
 
 namespace Ui {
 class IconButton;
@@ -37,6 +35,8 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
+	void contextMenuEvent(QContextMenuEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
 private:
@@ -46,9 +46,7 @@ private:
 	[[nodiscard]] QRect speedRect() const;
 	[[nodiscard]] QRect volumeSliderRect() const;
 	[[nodiscard]] QRect titleRect() const;
-	[[nodiscard]] QString speedText() const;
 	void setVolumeAt(int x);
-	// Telegram's: pointing at the speed opens the list of speeds.
 	void showSpeedMenu();
 
 	const not_null<AudioPlayer*> _player;
@@ -62,7 +60,6 @@ private:
 	bool _seeking = false;
 	bool _adjustingVolume = false;
 	base::unique_qptr<Ui::PopupMenu> _speedMenu;
-	QTimer _speedMenuTimer;
 	bool _overTitle = false;
 	rpl::event_stream<std::pair<QString, QString>> _showRequests;
 	rpl::event_stream<int> _stepRequests;

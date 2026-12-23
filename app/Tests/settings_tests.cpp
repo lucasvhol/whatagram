@@ -99,6 +99,7 @@ private Q_SLOTS:
 	void registryIdsAreUniqueAndNonEmpty();
 	void searchRankingPrefersTitlePrefixOverKeywords();
 	void preferencesPreserveDefaultsAndRoundTrip();
+	void settingsAreReadFromMemoryAndSavedAtOnce();
 	void settingsPageKeyboardNavigationAndHighlight();
 	void rendersWidgetsAcrossAllThemesWithoutCrash();
 };
@@ -130,7 +131,7 @@ void SettingsTests::searchRankingPrefersTitlePrefixOverKeywords() {
 	const auto ghost = Settings::SearchSettings(u"ghost mode"_q);
 	QVERIFY(!ghost.empty());
 	QCOMPARE(ghost.front().entry->id, u"privacy.ghost"_q);
-	QCOMPARE(ghost.front().entry->page, SettingsBox::Page::Privacy);
+	QCOMPARE(ghost.front().entry->page, SettingsBox::Page::Activity);
 	QCOMPARE(ghost.front().entry->targetId, u"privacy.ghost"_q);
 
 	const auto empty = Settings::SearchSettings(u"zzzz_nonexistent_setting_xyz"_q);
@@ -167,6 +168,53 @@ void SettingsTests::preferencesPreserveDefaultsAndRoundTrip() {
 	QCOMPARE(KeepDeletedStatuses(), true);
 	SettingsInternal::Settings().remove(u"chats/keep_deleted"_q);
 	SettingsInternal::Settings().remove(u"privacy/keep_deleted_statuses"_q);
+}
+
+void SettingsTests::settingsAreReadFromMemoryAndSavedAtOnce() {
+	const auto path = Core::DataDir() + u"/settings.ini"_q;
+	const auto key = u"test/memory"_q;
+	const auto onDisk = [&] {
+		auto file = QFile(path);
+		return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+	};
+	// Saved as soon as the writer is gone, and seen by readers before that.
+	{
+		auto settings = Core::SettingsFile();
+		settings.setValue(key, 41);
+		QCOMPARE(settings.value(key).toInt(), 41);
+		QCOMPARE(Core::SettingsFile().value(key).toInt(), 41);
+	}
+	QVERIFY(onDisk().contains("memory=41"));
+	// A QSettings elsewhere in the app, and the other way around.
+	QSettings(path, QSettings::IniFormat).setValue(key, 42);
+	QCOMPARE(Core::SettingsFile().value(key).toInt(), 42);
+	Core::SettingsFile().setValue(key, 43);
+	QCOMPARE(QSettings(path, QSettings::IniFormat).value(key).toInt(), 43);
+	// Another thread.
+	auto other = 0;
+	const auto thread = std::unique_ptr<QThread>(QThread::create([&] {
+		other = Core::SettingsFile().value(key).toInt();
+		Core::SettingsFile().setValue(key, 44);
+	}));
+	thread->start();
+	QVERIFY(thread->wait(5000));
+	QCOMPARE(other, 43);
+	QCOMPARE(Core::SettingsFile().value(key).toInt(), 44);
+	// Reading doesn't go to the disk; sync() does.
+	const auto saved = onDisk();
+	QVERIFY(QFile::remove(path));
+	QCOMPARE(Core::SettingsFile().value(key).toInt(), 44);
+	Core::SettingsFile().sync();
+	QVERIFY(!Core::SettingsFile().contains(key));
+	auto file = QFile(path);
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write(saved);
+	file.close();
+	Core::SettingsFile().sync();
+	QCOMPARE(Core::SettingsFile().value(key).toInt(), 44);
+	Core::SettingsFile().remove(key);
+	QVERIFY(!Core::SettingsFile().contains(key));
+	QVERIFY(!onDisk().contains("memory="));
 }
 
 void SettingsTests::settingsPageKeyboardNavigationAndHighlight() {

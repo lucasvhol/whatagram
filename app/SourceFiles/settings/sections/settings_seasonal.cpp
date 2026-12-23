@@ -72,7 +72,7 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 		const auto globallyAnimated = EffectiveAnimationsEnabled();
 		raw->addDivider();
 		raw->addHeader(u"Animations and effects"_q);
-		raw->addToggle(&st::menuIconPowerUsage, u"Seasonal animations"_q, [=] {
+		raw->addToggle(&st::menuIconStar, u"Seasonal animations"_q, [=] {
 			return globallyAnimated && CurrentSeasonalPrefs().animations;
 		}, [=](bool on) {
 			change([=](SeasonalPrefs &p) { p.animations = on; }, false);
@@ -196,7 +196,7 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 	raw->addWidgets({ preview });
 	raw->addButton(&st::menuIconGift, u"Preview"_q, [=] {
 		if (!EffectiveAnimationsEnabled()) {
-			ShowFeedbackToast(this, u"Animations are off (Battery and Animations), so seasonal effects don't play."_q);
+			ShowFeedbackToast(this, u"Animations are off (Battery and animations), so seasonal effects don't play."_q);
 			return;
 		}
 		// What plays now; else the festive theme in use, so its effect

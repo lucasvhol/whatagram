@@ -12,8 +12,8 @@
 namespace Window::AutoDownload {
 namespace {
 
-QSettings Settings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+Core::SettingsFile Settings() {
+	return Core::SettingsFile();
 }
 
 QString Key(Type type, bool group) {

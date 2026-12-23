@@ -306,6 +306,7 @@ struct Message {
 	bool fromMe = false;
 	int64_t ts = 0;
 	int64_t expiresAt = 0;
+	bool kept = false; // a disappearing message someone kept in the chat
 	Kind kind = Kind::Text;
 	QString text;
 	int64_t status = 0;
@@ -519,6 +520,10 @@ inline constexpr auto NoReceipts = 1;
 inline constexpr auto NoTyping = 2;
 } // namespace ChatPrivacy
 
+// Ends the reads that wait for a download (see Core::openArrivingStream);
+// nothing happens to other streams.
+void StopStream(QIODevice *stream);
+
 class Core final : public QObject {
 public:
 	Core();
@@ -574,6 +579,10 @@ public:
 	// Ask the phone for older history (answers on syncStatus(), kind
 	// "full_history": active = waiting, ok = may ask now, text = state).
 	void requestFullHistory();
+	// Download every chat's older messages, page by page, or stop (answers
+	// on syncStatus(), kind "deep_history": active = running, text = state).
+	void setDeepHistory(bool on);
+	void refreshDeepHistoryStatus();
 	void refreshFullHistoryStatus();
 	void setLocalPinned(const QString &chat, bool pinned);
 	// Per-chat privacy overrides (ChatPrivacy bits).
@@ -755,6 +764,8 @@ public:
 	[[nodiscard]] QStringList labelChats(const QString &label) const;
 	// WhatsApp's Favorites list from the phone, in its order.
 	[[nodiscard]] QStringList favoriteChats() const;
+	// Puts a chat in the Favorites list or takes it out, on the phone too.
+	void setFavoriteChat(const QString &chat, bool favorite);
 	void setChatLabel(const QString &chat, const QString &label, bool on);
 	void createCommunity(const QString &name);
 	void setEchoSuppression(bool on);
@@ -873,6 +884,13 @@ public:
 	[[nodiscard]] QString chatTitle(const QString &chat) const;
 	// A saved contact: a name of its own, not only a WhatsApp profile name.
 	[[nodiscard]] bool contactSaved(const QString &jid) const;
+	// The saved full and first name; empty when not saved.
+	[[nodiscard]] std::pair<QString, QString> contactSavedNames(const QString &jid) const;
+	// Saves or renames a contact on every device, and in the phone's address
+	// book if `onPhone`; an empty name removes it (online only).
+	void saveContact(const QString &jid, const QString &fullName, const QString &firstName, bool onPhone);
+	// Keeps a disappearing message for everyone, or undoes it (online only).
+	void keepMessage(const QString &chat, const QString &id, bool keep);
 	[[nodiscard]] std::vector<Message> messagesBefore(
 		const QString &chat,
 		std::optional<Anchor> anchor,
@@ -966,6 +984,13 @@ public:
 	[[nodiscard]] QByteArray mediaBytes(const QString &chat, const QString &id) const;
 	// A seekable device over the cached media, decrypted as it is read (for
 	// playing large videos without loading them); null if not cached.
+	// A video still downloading, to play what has arrived: reads wait for
+	// their bytes, so only a player's own thread may read it, and
+	// StopStream() comes before the player is stopped. Null when nothing has
+	// arrived yet or its pieces can't be checked.
+	[[nodiscard]] std::unique_ptr<QIODevice> openArrivingStream(
+		const QString &chat,
+		const QString &id) const;
 	[[nodiscard]] std::unique_ptr<QIODevice> openMediaStream(
 		const QString &chat,
 		const QString &id,

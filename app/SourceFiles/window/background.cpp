@@ -28,8 +28,8 @@ constexpr auto kDefaultScale = 100;
 constexpr auto kBlurWorkSide = 1280;
 constexpr auto kBaseTileSize = 240.;
 
-QSettings Settings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+Core::SettingsFile Settings() {
+	return Core::SettingsFile();
 }
 
 QString ImagePath() {

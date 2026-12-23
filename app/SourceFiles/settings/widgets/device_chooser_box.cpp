@@ -26,8 +26,6 @@
 namespace Window {
 namespace {
 
-constexpr auto kButtonsBottom = 10;
-
 QString DeviceSettingsKey(MediaDeviceKind kind) {
 	switch (kind) {
 	case MediaDeviceKind::AudioOutput: return u"audio/output_device_id"_q;
@@ -69,7 +67,8 @@ ChooseMediaDeviceBox::ChooseMediaDeviceBox(
 , _title(title)
 , _onChosen(std::move(onChosen))
 , _scroll(this)
-, _close(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
+, _close(this, st::infoBoxClose) {
+	_close->setAccessibleName(u"Close"_q);
 	_close->setClickedCallback([=] { close(); });
 	auto *devices = new QMediaDevices(this);
 	if (_kind == MediaDeviceKind::AudioOutput) {
@@ -155,7 +154,7 @@ QRect ChooseMediaDeviceBox::panelRect() const {
 	const auto contentH = _list ? _list->heightNoMargins() : 160;
 	const auto maxH = std::max(height() - 2 * st::forwardMargin, 220);
 	const auto h = std::min(
-		st::forwardTitleHeight + contentH + kButtonsBottom + _close->height() + 8,
+		st::forwardTitleHeight + contentH + 2 * st::forwardRadius,
 		maxH);
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
@@ -166,18 +165,18 @@ void ChooseMediaDeviceBox::resizeEvent(QResizeEvent *) {
 		_list->resizeToWidth(w);
 	}
 	const auto panel = panelRect();
-	const auto scrollTop = panel.y() + st::forwardTitleHeight;
-	const auto scrollBottom = panel.bottom() + 1 - kButtonsBottom - _close->height() - 8;
+	const auto scrollTop = panel.y() + st::forwardTitleHeight + st::forwardRadius;
+	const auto scrollBottom = panel.bottom() + 1 - st::forwardRadius;
 	_scroll->setGeometry(panel.x(), scrollTop, panel.width(), std::max(scrollBottom - scrollTop, 0));
 	_close->moveToLeft(
-		panel.right() + 1 - 10 - _close->width(),
-		panel.bottom() + 1 - kButtonsBottom - _close->height());
+		panel.right() + 1 - _close->width(),
+		panel.y() + (st::forwardTitleHeight - _close->height()) / 2);
 }
 
 void ChooseMediaDeviceBox::paintEvent(QPaintEvent *) {
 	auto p = QPainter(this);
 	const auto panel = panelRect();
-	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius);
+	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(

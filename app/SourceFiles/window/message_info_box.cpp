@@ -199,7 +199,7 @@ void MessageInfoBox::paintEvent(QPaintEvent *e) {
 	p.drawText(
 		panel.x() + st::forwardPadding.left(),
 		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		u"Message Info"_q);
+		u"Message info"_q);
 }
 
 void MessageInfoBox::mousePressEvent(QMouseEvent *e) {

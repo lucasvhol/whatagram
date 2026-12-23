@@ -38,7 +38,6 @@ private:
 	std::vector<Row> _rows;
 	bool _loading = true;
 	object_ptr<Ui::RoundButton> _approveAll;
-	object_ptr<Ui::RoundButton> _done;
 	int _listTop = 0;
 	int _scroll = 0;
 	int _over = -1;

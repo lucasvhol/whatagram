@@ -32,8 +32,8 @@ constexpr auto kLastSecs = "seasonal/last_celebration_at";
 // A year with Feb 29, so a stored Feb 29 birthday stays valid.
 constexpr auto kBirthdayYear = 2000;
 
-[[nodiscard]] QSettings AppSettings() {
-	return QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+[[nodiscard]] Core::SettingsFile AppSettings() {
+	return Core::SettingsFile();
 }
 
 [[nodiscard]] bool InRange(QDate date, int fromMonth, int fromDay, int tillMonth, int tillDay) {
@@ -362,7 +362,7 @@ QString FestiveMenuIconResource(
 	return (exists && exists(base + u"@3x.png"_q)) ? base : QString();
 }
 
-SeasonalPrefs ReadSeasonalPrefs(QSettings &settings) {
+SeasonalPrefs ReadSeasonalPrefs(const QSettings &settings) {
 	auto result = SeasonalPrefs();
 	const auto mode = settings.value(kMode, 0).toInt();
 	result.mode = (mode == 1)
@@ -415,7 +415,7 @@ void WriteSeasonalPrefs(QSettings &settings, const SeasonalPrefs &prefs) {
 	}
 }
 
-std::optional<std::pair<Season, qint64>> ReadLastCelebration(QSettings &settings) {
+std::optional<std::pair<Season, qint64>> ReadLastCelebration(const QSettings &settings) {
 	const auto season = SeasonFromKey(settings.value(kLastSeason).toString());
 	if (season == Season::None) {
 		return std::nullopt;
@@ -429,8 +429,7 @@ void WriteLastCelebration(QSettings &settings, Season season, qint64 secs) {
 }
 
 SeasonalPrefs CurrentSeasonalPrefs() {
-	auto settings = AppSettings();
-	return ReadSeasonalPrefs(settings);
+	return ReadSeasonalPrefs(AppSettings().forReading());
 }
 
 bool FestiveEnabled() {
@@ -441,7 +440,7 @@ bool FestiveEnabled() {
 void SetSeasonalPrefs(const SeasonalPrefs &prefs) {
 	{
 		auto settings = AppSettings();
-		WriteSeasonalPrefs(settings, prefs);
+		WriteSeasonalPrefs(settings.forWriting(), prefs);
 	}
 	ChangesStream().fire({});
 }
@@ -453,11 +452,11 @@ Season CurrentSeason() {
 bool TakeAutomaticCelebration(Season season) {
 	auto settings = AppSettings();
 	const auto now = QDateTime::currentSecsSinceEpoch();
-	const auto last = ReadLastCelebration(settings);
+	const auto last = ReadLastCelebration(settings.forReading());
 	if (!ShouldCelebrate(season, now, last ? last->first : Season::None, last ? last->second : 0)) {
 		return false;
 	}
-	WriteLastCelebration(settings, season, now);
+	WriteLastCelebration(settings.forWriting(), season, now);
 	return true;
 }
 

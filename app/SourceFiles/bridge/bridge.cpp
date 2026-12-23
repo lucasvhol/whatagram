@@ -6,6 +6,8 @@
 #include "rust/cxx.h"
 #include "tz-ffi/src/lib.rs.h"
 
+#include <atomic>
+#include <QtCore/QThread>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QDebug>
@@ -94,6 +96,7 @@ Message Convert(const tz::MessageDto &m) {
 		.fromMe = m.from_me,
 		.ts = m.ts,
 		.expiresAt = m.expires_at,
+		.kept = m.kept,
 		.kind = Kind(m.kind),
 		.text = Q(m.text),
 		.status = m.status,
@@ -928,6 +931,14 @@ void Core::requestFullHistory() {
 	(*_private->core)->request_full_history();
 }
 
+void Core::setDeepHistory(bool on) {
+	(*_private->core)->set_deep_history(on);
+}
+
+void Core::refreshDeepHistoryStatus() {
+	(*_private->core)->deep_history_status();
+}
+
 void Core::refreshFullHistoryStatus() {
 	(*_private->core)->full_history_status();
 }
@@ -948,9 +959,15 @@ QByteArray Core::cachedFullPicture(const QString &jid) const {
 // at once after a restart instead of a placeholder until the fetch ends.
 void Core::rememberProfile() {
 	auto settings = QSettings(_private->statusSettingsPath, QSettings::IniFormat);
-	settings.setValue(u"profile/jid"_q, _cachedProfile.jid);
-	settings.setValue(u"profile/name"_q, _cachedProfile.name);
-	settings.setValue(u"profile/about"_q, _cachedProfile.about);
+	const auto remember = [&](const QString &key, const QString &value) {
+		// Asked for often, changed rarely: the file is only written then.
+		if (!settings.contains(key) || settings.value(key).toString() != value) {
+			settings.setValue(key, value);
+		}
+	};
+	remember(u"profile/jid"_q, _cachedProfile.jid);
+	remember(u"profile/name"_q, _cachedProfile.name);
+	remember(u"profile/about"_q, _cachedProfile.about);
 }
 
 Profile Core::cachedProfile() const {
@@ -1559,6 +1576,11 @@ void Core::linkCommunityGroup(const QString &community, const QString &group, bo
 	(*_private->core)->link_community_group(R(c), R(g), link);
 }
 
+void Core::setFavoriteChat(const QString &chat, bool favorite) {
+	const auto id = chat.toUtf8();
+	(*_private->core)->set_favorite_chat(R(id), favorite);
+}
+
 void Core::setChatLabel(const QString &chat, const QString &label, bool on) {
 	const auto c = chat.toUtf8();
 	const auto l = label.toUtf8();
@@ -1895,10 +1917,16 @@ namespace {
 // QIODevice has read ahead, so ogg/opus voice notes failed as invalid data.
 class MediaStreamDevice final : public QIODevice {
 public:
-	explicit MediaStreamDevice(rust::Box<tz::MediaStream> stream)
+	explicit MediaStreamDevice(rust::Box<tz::MediaStream> stream, bool arriving = false)
 	: _stream(std::move(stream))
-	, _cachedSize(qint64(_stream->size())) {
+	, _cachedSize(qint64(_stream->size()))
+	, _arriving(arriving) {
 		open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+	}
+
+	// Thread-safe: a waiting read returns an error at once.
+	void stop() {
+		_stopped = true;
 	}
 
 	bool isSequential() const override {
@@ -1945,6 +1973,18 @@ protected:
 			return 0;
 		}
 		try {
+			// A download reports its own end or failure; this is for one
+			// that hangs.
+			constexpr auto kGiveUpMs = 120000;
+			constexpr auto kPollMs = 40;
+			for (auto waited = 0; _arriving && !_stream->ready(uint64_t(_pos)); waited += kPollMs) {
+				if (_stopped || waited >= kGiveUpMs) {
+					return -1;
+				}
+				lock.unlock();
+				QThread::msleep(kPollMs);
+				lock.relock();
+			}
 			const auto chunk = _stream->read_at(uint64_t(_pos), size_t(std::min(maxSize, left)));
 			std::memcpy(data, chunk.data(), chunk.size());
 			_pos += qint64(chunk.size());
@@ -1964,9 +2004,27 @@ private:
 	rust::Box<tz::MediaStream> _stream;
 	qint64 _cachedSize = 0;
 	qint64 _pos = 0;
+	const bool _arriving = false;
+	std::atomic<bool> _stopped = false;
 };
 
 } // namespace
+
+void StopStream(QIODevice *stream) {
+	if (const auto device = dynamic_cast<MediaStreamDevice*>(stream)) {
+		device->stop();
+	}
+}
+
+std::unique_ptr<QIODevice> Core::openArrivingStream(const QString &chat, const QString &id) const {
+	try {
+		const auto c = chat.toUtf8();
+		const auto i = id.toUtf8();
+		return std::make_unique<MediaStreamDevice>((*_private->core)->open_arriving_stream(R(c), R(i)), true);
+	} catch (const rust::Error &) {
+		return nullptr; // it plays once it is downloaded
+	}
+}
 
 std::unique_ptr<QIODevice> Core::openMediaStream(
 		const QString &chat,
@@ -2410,6 +2468,29 @@ bool Core::contactSaved(const QString &jid) const {
 	}
 }
 
+std::pair<QString, QString> Core::contactSavedNames(const QString &jid) const {
+	try {
+		const auto id = jid.toUtf8();
+		const auto names = (*_private->core)->contact_saved_names(R(id));
+		return (names.size() == 2) ? std::pair{ Q(names[0]), Q(names[1]) } : std::pair<QString, QString>();
+	} catch (const rust::Error &) {
+		return {};
+	}
+}
+
+void Core::saveContact(const QString &jid, const QString &fullName, const QString &firstName, bool onPhone) {
+	const auto id = jid.toUtf8();
+	const auto full = fullName.toUtf8();
+	const auto first = firstName.toUtf8();
+	(*_private->core)->save_contact(R(id), R(full), R(first), onPhone);
+}
+
+void Core::keepMessage(const QString &chat, const QString &id, bool keep) {
+	const auto c = chat.toUtf8();
+	const auto i = id.toUtf8();
+	(*_private->core)->keep_message(R(c), R(i), keep);
+}
+
 QString Core::chatTitle(const QString &chat) const {
 	try {
 		const auto id = chat.toUtf8();
@@ -2700,6 +2781,18 @@ void Core::setComposing(const QString &chat, bool composing) {
 }
 
 void Core::loadOlder(const QString &chat) {
+	// Debugging: a phone that always has another page.
+	if (static const auto fake = qEnvironmentVariableIsSet("WHATAGRAM_DEBUG_HOOKS")
+			&& qEnvironmentVariableIsSet("WHATAGRAM_FAKE_PHONE"); fake) {
+		static auto Asked = 0;
+		std::fprintf(stderr, "[fake-phone] request %d\n", ++Asked);
+		QTimer::singleShot(150, this, [=] {
+			_olderHistoryFinished.fire({ chat, 50, RemoteHistoryState::MoreAvailable, false });
+			_chatsChanged.fire({});
+			_messagesChanged.fire({ chat, {} });
+		});
+		return;
+	}
 	const auto c = chat.toUtf8();
 	(*_private->core)->load_older(R(c));
 }

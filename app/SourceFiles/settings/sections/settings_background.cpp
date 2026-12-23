@@ -24,10 +24,7 @@ class BackgroundLivePreview final : public Ui::RpWidget {
 public:
 	explicit BackgroundLivePreview(QWidget *parent)
 	: RpWidget(parent) {
-		const auto w = std::max(
-			SettingsInternal::SettingsPanelWidth() - st::settingsPadding.left() - st::settingsPadding.right(),
-			200);
-		resize(w, style::ConvertScale(120));
+		resize(200, style::ConvertScale(120)); // the page stretches it
 	}
 
 protected:
@@ -74,7 +71,7 @@ void SettingsBox::buildBackgroundPage(not_null<SettingsPage*> raw) {
 
 	raw->addHeader(u"Live preview"_q);
 	const auto livePreview = Ui::CreateChild<BackgroundLivePreview>(raw.get());
-	raw->addWidgets({ livePreview }, 0, 0);
+	raw->addStretched(livePreview);
 	raw->addDivider();
 
 	raw->addHeader(u"Background mode"_q);
@@ -142,7 +139,7 @@ void SettingsBox::buildBackgroundPage(not_null<SettingsPage*> raw) {
 		};
 	};
 	raw->addTiles({
-		patternTile(Background::PatternMode::FollowTheme, u"Follow Theme"_q),
+		patternTile(Background::PatternMode::FollowTheme, u"Follow theme"_q),
 		patternTile(Background::PatternMode::None, u"None"_q),
 		patternTile(Background::PatternMode::ForestDoodles, u"Forest"_q),
 		patternTile(Background::PatternMode::OceanDoodles, u"Ocean"_q),

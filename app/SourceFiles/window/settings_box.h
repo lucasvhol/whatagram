@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Settings (tdesktop's Settings section as a layer): a main page with our
-// profile on top and one row per section; sections slide in over it.
+// Settings. In a wide window: the sections and the search on the left, the
+// open section on the right, its sub-pages sliding in there. In a narrow
+// one (tdesktop's Settings layer): a main page with our profile on top and
+// one row per section; sections slide in over it.
 #pragma once
 
 #include "bridge/bridge.h"
@@ -79,6 +81,13 @@ public:
 		Sounds,
 		StorageUsage,
 		About,
+		SenderNames, // how group messages name their senders
+		Messaging, // sending, formatting, translation
+		Status,
+		Activity, // what others see: online, typing, receipts
+		ScreenPrivacy,
+		LinkPreviews,
+		DeletedMessages,
 	};
 
 	SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, SettingsCallbacks callbacks);
@@ -98,6 +107,8 @@ public:
 	void openShortcuts();
 	void navigateToSetting(Page page, const QString &targetId = QString());
 	[[nodiscard]] bool navigationBusy() const { return _sliding; }
+	// Sections beside the open page (see above).
+	[[nodiscard]] bool wide() const { return _wide; }
 	[[nodiscard]] QRect panelRect() const;
 	[[nodiscard]] static QPixmap CapturePage(QWidget *page, QRect panel);
 	static void PaintPageSurface(QPainter &p, QWidget *page, QRect panel);
@@ -129,6 +140,28 @@ private:
 	void checkForUpdates();
 	void showMoreMenu();
 	[[nodiscard]] Page parentPage() const;
+	// The section a page belongs to, and the page it opens from (Main for
+	// the sections themselves).
+	[[nodiscard]] static Page SectionOf(Page page);
+	[[nodiscard]] static Page ParentOf(Page page);
+	[[nodiscard]] bool backShown() const;
+	[[nodiscard]] bool wantsWide() const;
+	void updateWide();
+	// The wide window's two sides.
+	[[nodiscard]] QRect navigationRect() const;
+	[[nodiscard]] QRect paneRect() const;
+	[[nodiscard]] int pageWidth() const;
+	void setContent(Page page);
+	void refreshNavigation();
+	void buildNavigation(not_null<SettingsPage*> page);
+	void addSearchResults(not_null<SettingsPage*> page, const QString &query, bool navigation);
+	void layoutWide();
+	void placeSearch(QRect band, bool shown);
+	void paintWide(QPainter &p, QRect panel);
+	void slidePane(QPixmap from, bool slide, bool forward);
+	// Another dialog on top of the wide window; the narrow one closes first.
+	void openOver(Fn<void()> callback);
+	void keepFocusAfter(QWidget *dialog);
 	[[nodiscard]] QString pageTitle() const;
 	QString _privacyCategory;
 	std::map<QString, QString> _privacy;
@@ -157,6 +190,13 @@ private:
 	void buildMainMenuPage(not_null<SettingsPage*> page);
 	void buildCategoriesPage(not_null<SettingsPage*> page);
 	void buildAboutPage(not_null<SettingsPage*> page);
+	void buildSenderNamesPage(not_null<SettingsPage*> page);
+	void buildMessagingPage(not_null<SettingsPage*> page);
+	void buildStatusPage(not_null<SettingsPage*> page);
+	void buildActivityPage(not_null<SettingsPage*> page);
+	void buildScreenPrivacyPage(not_null<SettingsPage*> page);
+	void buildLinkPreviewsPage(not_null<SettingsPage*> page);
+	void buildDeletedMessagesPage(not_null<SettingsPage*> page);
 	void layout();
 	void setSearchExpanded(bool expanded);
 	void restart();
@@ -167,6 +207,11 @@ private:
 	SettingsCallbacks _callbacks;
 	Page _page = Page::Main;
 	std::vector<Page> _history;
+	bool _wide = false;
+	object_ptr<Ui::ElasticScroll> _navigationScroll;
+	QPointer<SettingsPage> _navigation;
+	// The arrow keys move in the sections, not in the page.
+	bool _navigationKeys = true;
 	object_ptr<Ui::ElasticScroll> _scroll;
 	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::IconButton> _searchClear;

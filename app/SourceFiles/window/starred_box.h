@@ -84,6 +84,7 @@ private:
 	object_ptr<Ui::ElasticScroll> _scroll;
 	QPointer<FavoritesList> _list;
 	object_ptr<Ui::IconButton> _close;
+	bool _reloadQueued = false;
 	std::vector<FavoriteEntry> _allEntries;
 	FavoriteFilter _filter = FavoriteFilter::All;
 	QString _query;

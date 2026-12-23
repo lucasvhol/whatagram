@@ -79,11 +79,13 @@ void ConfirmLogout(QWidget *parent, not_null<Bridge::Core*> core) {
 ProfileBox::ProfileBox(
 	QWidget *parent,
 	not_null<Bridge::Core*> core,
-	Fn<void()> back)
+	Fn<void()> back,
+	bool slid)
 : RpWidget(parent)
 , _core(core)
 , _backCallback(std::move(back))
-, _back(this, st::settingsBack)
+, _slid(slid)
+, _back(this, slid ? st::settingsBack : st::infoBoxClose)
 , _scroll(this)
 , _body(_scroll->setOwnedWidget(object_ptr<Ui::RpWidget>(_scroll.data())))
 , _avatar(_body.data(), st::profileAvatar)
@@ -93,10 +95,10 @@ ProfileBox::ProfileBox(
 , _nameLimit(_nameField.data(), st::defaultInputFieldLimit)
 , _aboutLimit(_aboutField.data(), st::defaultInputFieldLimit)
 , _status(this, st::defaultSubTextLabel)
-, _save(this, rpl::single(u"Save"_q), st::profileSave)
+, _save(this, rpl::single(u"Save"_q), st::defaultBoxButton)
 , _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
 	setFocusPolicy(Qt::StrongFocus);
-	_back->setAccessibleName(u"Back to Settings"_q);
+	_back->setAccessibleName(slid ? u"Back to Settings"_q : u"Close"_q);
 	_camera->setAccessibleName(u"Profile photo options"_q);
 	_camera->setToolTip(u"Profile photo options"_q);
 	_nameField->setAccessibleName(u"Name"_q);
@@ -167,7 +169,7 @@ QRect ProfileBox::panelRect() const {
 	// takes the Settings layer's place: same width, pinned at the same top
 	// (Info::LayerWidget) instead of centered, or the card jumps when the
 	// slide ends.
-	const auto telegram = Ui::Whatagram::TelegramAnimationProfile();
+	const auto telegram = _slid && Ui::Whatagram::TelegramAnimationProfile();
 	const auto wanted = telegram ? SettingsLayerWidth() : st::profileWidth;
 	const auto w = std::max(0, std::min(wanted, width() - 2 * st::forwardMargin));
 	const auto margin = telegram ? TelegramLayerTop(height()) : st::profileVerticalMargin;
@@ -198,12 +200,14 @@ void ProfileBox::layout() {
 	const auto panel = panelRect();
 	const auto top = panel.y() + st::forwardTitleHeight;
 	const auto footer = panel.bottom() + 1 - st::profileFooterHeight;
-	_back->moveToLeft(panel.x(), panel.y());
+	_back->moveToLeft(
+		_slid ? panel.x() : (panel.right() + 1 - _back->width()),
+		panel.y() + (st::forwardTitleHeight - _back->height()) / 2);
 	_scroll->setGeometry(panel.x(), top, w, std::max(footer - top, 0));
 
-	const auto right = panel.right() + 1 - padding.right();
+	const auto right = panel.right() + 1 - 10; // as every dialog's buttons
 	_save->moveToLeft(right - _save->width(), footer + (st::profileFooterHeight - _save->height()) / 2);
-	_cancel->moveToLeft(_save->x() - st::profileButtonSkip - _cancel->width(),
+	_cancel->moveToLeft(_save->x() - _cancel->width(),
 		footer + (st::profileFooterHeight - _cancel->height()) / 2);
 	const auto statusLeft = panel.x() + padding.left();
 	_status->resizeToWidth(std::max(_cancel->x() - st::profileButtonSkip - statusLeft, 0));
@@ -221,9 +225,9 @@ void ProfileBox::paintEvent(QPaintEvent *e) {
 	p.setFont(st::forwardTitleFont);
 	p.setPen(st::boxTitleFg);
 	p.drawText(
-		panel.x() + _back->width(),
+		panel.x() + (_slid ? _back->width() : st::forwardPadding.left()),
 		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		u"My Profile"_q);
+		u"My profile"_q);
 	p.fillRect(
 		panel.x(),
 		panel.bottom() + 1 - st::profileFooterHeight,
@@ -321,8 +325,7 @@ void ProfileBox::refreshActions() {
 	_save->setEnabled(canSave);
 	const auto actionForeground = ProfileActionForeground();
 	_camera->setIconColorOverride(photoEnabled ? actionForeground : std::nullopt);
-	_save->setBrushOverride(canSave ? std::nullopt : std::optional(QBrush(st::windowBgOver)));
-	_save->setTextFgOverride(canSave ? actionForeground : std::optional(st::windowSubTextFg->c));
+	_save->setTextFgOverride(canSave ? std::nullopt : std::optional(st::windowSubTextFg->c));
 
 	const auto updateLimit = [](Ui::InputField *field, Ui::FlatLabel *label, int limit, int threshold) {
 		const auto remaining = std::max(0, limit - (field->document()->characterCount() - 1));
@@ -594,10 +597,8 @@ using Section = ShortcutsBox::Section;
 } // namespace
 
 ShortcutsBox::ShortcutsBox(QWidget *parent)
-: LayerPanel(parent, u"Keyboard Shortcuts"_q)
-, _columns(ShortcutColumns())
-, _done(this, rpl::single(u"Close"_q), st::defaultBoxButton) {
-	_done->setClickedCallback([=] { close(); });
+: LayerPanel(parent, u"Keyboard shortcuts"_q)
+, _columns(ShortcutColumns()) {
 	relayout();
 	show();
 	raise();
@@ -635,11 +636,7 @@ int ShortcutsBox::layoutContent(int left, int top, int width) {
 			list += columnHeight(_columns[i]) + (i ? Px(12) : 0);
 		}
 	}
-	auto y = top + list + Px(16);
-	const auto right = left + width + st::forwardPadding.right();
-	_done->moveToLeft(right - Px(10) - _done->width(), y);
-	y += _done->height() + Px(10);
-	return y - top;
+	return list + Px(8) + BottomSkip();
 }
 
 int ShortcutsBox::keysWidth(const Shortcut &shortcut) const {

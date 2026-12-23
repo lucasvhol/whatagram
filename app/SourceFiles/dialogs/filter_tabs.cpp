@@ -303,8 +303,17 @@ void FilterTabs::paintEvent(QPaintEvent *e) {
 		const auto more = moreRect();
 		paintHover(kMore, pillOf(more.x(), more.width()));
 		_ripple.paint(p, kMore, more.x(), 0, width());
-		p.setPen(st::windowSubTextFg);
-		p.drawText(more, Qt::AlignCenter, MoreText());
+		{
+			// Drawn rather than typed: not every font has this sign.
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowSubTextFg);
+			const auto center = QRectF(more).center();
+			const auto radius = style::ConvertScale(15) / 10.;
+			for (const auto i : { -1, 0, 1 }) {
+				p.drawEllipse(center + QPointF(i * radius * 3.2, 0.), radius, radius);
+			}
+		}
 		const auto statusHidden = ranges::any_of(_tabs, [](const Tab &tab) {
 			return !tab.visible && tab.filter == Filter::Status;
 		});

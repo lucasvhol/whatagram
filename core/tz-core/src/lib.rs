@@ -3,11 +3,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod account;
+pub mod arriving;
 pub mod calls;
 pub mod video;
 pub mod actions;
 pub mod content;
 mod call_history;
+mod deep_history;
+mod notices;
 mod full_history;
 mod history;
 mod inbox;

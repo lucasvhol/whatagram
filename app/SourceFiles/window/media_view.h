@@ -63,6 +63,10 @@ public:
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> forwardRequests() const;
 	// Show in Chat was clicked: (chat, message id). The viewer closes.
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> showInChatRequests() const;
+	void debugArriving(); // see --view-arriving
+	// Picture in picture wants the viewer back: (chat, message id). Called
+	// after this viewer is gone.
+	void setReopenHandler(Fn<void(const QString &chat, const QString &id)> handler);
 	// Fired when the viewer closes with the last viewed message id.
 	[[nodiscard]] rpl::producer<QString> closedAt() const;
 
@@ -89,6 +93,7 @@ private:
 	void refreshWindow();
 	void removeCurrent();
 	void loadCurrent();
+	void decodePhotoAside();
 	void clearMedia();
 	[[nodiscard]] QRect fitRect() const; // photo or video fitted to the view
 	[[nodiscard]] QRect imageRect() const; // the photo with zoom and pan
@@ -97,6 +102,17 @@ private:
 	[[nodiscard]] QRect stripRect() const;
 	[[nodiscard]] QRect captionRect() const;
 	[[nodiscard]] QRect retryRect() const;
+	[[nodiscard]] QString retryText() const;
+	[[nodiscard]] QString mediaNoun() const; // "photo", "video", "GIF"...
+	[[nodiscard]] bool isGif() const;
+	[[nodiscard]] bool videoReady() const; // its controls are on screen
+	// A video in a fullscreen window: it fills the screen, controls over it.
+	[[nodiscard]] bool immersive() const;
+	// A click here belongs to a control, not to the photo or video.
+	[[nodiscard]] bool overControl(QPoint point) const;
+	[[nodiscard]] int timeWidth() const;
+	[[nodiscard]] qint64 durationMs() const;
+	[[nodiscard]] qint64 shownPosition() const;
 	[[nodiscard]] QRect seekRect() const;
 	[[nodiscard]] QRect volumeSliderRect() const;
 	[[nodiscard]] QRect speedRect() const;
@@ -126,15 +142,35 @@ private:
 	void dropFromWindow(int index);
 	void dropGoneNeighbours();
 	void startVideoPlayback();
-	void togglePlay();
+	// Plays a video whose start has arrived; false: not yet, or not possible.
+	bool startArrivingPlayback();
+	void stopArrivingPlayback(); // the file is broken or its download ended
+	void preparePlayer();
+	void playStream();
+	void togglePlay(bool feedback = true);
 	void seekTo(int x);
+	void seekToPosition(qint64 position);
+	void seekBy(qint64 delta);
+	void applySeek();
 	void setVolume(int x);
+	void setVolumeTo(double volume);
+	void applyVolume();
 	void showSpeedMenu();
 	void setSpeed(double speed);
+	void setLoop(bool loop);
+	void applyLoop();
+	void rememberPosition();
+	void openPictureInPicture();
+	void refreshVideoImage();
+	void showBadge(const QString &text);
+	[[nodiscard]] bool videoKeyPress(QKeyEvent *e);
 	void wakeControls();
 	void updateControlsVisibility();
 	void toggleMute();
 	void toggleFullscreen();
+	void leaveFullscreen();
+	void hideWindowTitle();
+	void restoreWindowTitle();
 	void rotate();
 	void copy();
 	void save();
@@ -163,8 +199,12 @@ private:
 	Bridge::Message _message;
 	QByteArray _bytes;
 	QImage _image;
+	// The last frame, turned upright and converted when it is painted.
 	QVideoFrame _videoFrame;
+	bool _videoFrameStale = false;
+	QImage _videoImage;
 	QImage _thumbnail; // shown blurred while the full media downloads
+	int _photoGeneration = 0; // a photo decoded aside is still the current one
 	// Animated stickers (WebP or Lottie) play here too.
 	std::unique_ptr<Ui::Whatagram::StickerPlayer> _sticker;
 	QTimer _stickerTimer;
@@ -184,7 +224,7 @@ private:
 	Nav _pressedNav = Nav::None;
 	Ui::Whatagram::HoverAnimator<int> _navHover;
 	Ui::Whatagram::HoverAnimator<int> _buttonHover; // by hoverButtons() index
-	[[nodiscard]] std::array<Ui::IconButton*, 11> hoverButtons() const;
+	[[nodiscard]] std::array<Ui::IconButton*, 12> hoverButtons() const;
 	// The busy ring: tdesktop's radial animation, ticking with the other
 	// animations and repainting only itself.
 	Ui::RadialAnimation _loadingRadial{ [this](crl::time now) { return loadingTick(now); } };
@@ -200,6 +240,15 @@ private:
 	double _speed = 1.;
 	double _volume = 1.;
 	bool _muted = false;
+	bool _loop = false;
+	bool _arriving = false; // plays while it downloads
+	int _arrivingAttempts = 0;
+	crl::time _arrivingTried = 0;
+	qint64 _resumeAt = 0; // applied once the video is loaded
+	qint64 _seekTarget = -1; // where the user wants it, -1: nowhere else
+	QTimer _seekThrottle;
+	QTimer _bufferingTimer;
+	Fn<void(const QString &chat, const QString &id)> _reopen;
 	std::map<QString, QImage> _stripThumbs;
 	std::set<QString> _stripLoading;
 	std::set<QString> _stripSharp;
@@ -215,6 +264,9 @@ private:
 	double _rotateStartScale = 1.;
 	bool _closing = false;
 	bool _madeFullscreen = false;
+	QPointer<QWidget> _hiddenTitle; // the window's title bar, in fullscreen
+	bool _restoreMaximized = false;
+	QPoint _lastMouse;
 	object_ptr<Ui::IconButton> _closeButton;
 	object_ptr<Ui::IconButton> _deleteButton;
 	object_ptr<Ui::IconButton> _saveButton;
@@ -225,6 +277,7 @@ private:
 	object_ptr<Ui::IconButton> _rotateButton;
 	object_ptr<Ui::IconButton> _playButton;
 	object_ptr<Ui::IconButton> _volumeButton;
+	object_ptr<Ui::IconButton> _pipButton;
 	object_ptr<Ui::IconButton> _fullscreenButton;
 	bool _seeking = false;
 	bool _adjustingVolume = false;
@@ -236,6 +289,7 @@ private:
 	Ui::Animations::Simple _controlsAnimation;
 	QTimer _zoomBadgeTimer;
 	bool _showZoomBadge = false;
+	QString _badgeText; // empty: the zoom level
 	Ui::Animations::Simple _centerFeedbackAnimation;
 	bool _centerFeedbackPlaying = false;
 	rpl::event_stream<std::pair<QString, QString>> _forwardRequests;

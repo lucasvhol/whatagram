@@ -168,7 +168,8 @@ const CHAT_LIST_SELECT: &str = concat!("SELECT ch.id, ch.name, ch.kind, ch.last_
              LEFT JOIN contacts ct ON ct.jid = ch.id
              LEFT JOIN drafts d ON d.chat = ch.id
              LEFT JOIN messages m ON m.seq = (
-                SELECT seq FROM messages WHERE chat = ch.id AND (expires_at IS NULL OR expires_at > unixepoch())
+                -- 15: a system note is not the chat's last message.
+                SELECT seq FROM messages WHERE chat = ch.id AND kind != 15 AND (expires_at IS NULL OR expires_at > unixepoch())
                 ORDER BY ts DESC, seq DESC LIMIT 1)
              LEFT JOIN contacts mc ON mc.jid = m.sender");
 
@@ -296,6 +297,10 @@ pub struct SharedMediaRow {
 
 const SCHEMA_VERSION: i64 = 44;
 const INBOX_MAX_ATTEMPTS: i64 = 6;
+/// Business lookups take the authors of each group's newest messages, in
+/// groups active this recently.
+const BUSINESS_RECENT_GROUP_MESSAGES: i64 = 50;
+const BUSINESS_RECENT_GROUP_SECS: i64 = 30 * 86_400;
 const INBOX_GIVE_UP_SECS: i64 = 86_400;
 
 pub mod app_state_flag {
@@ -582,6 +587,12 @@ CREATE TABLE IF NOT EXISTS business_names (
 CREATE TABLE IF NOT EXISTS business_checks (
     jid        TEXT PRIMARY KEY,
     checked_at INTEGER NOT NULL
+);
+-- Lookups in a row that came back without this address: each one waits
+-- longer. Added without a schema bump, so older builds still open the archive.
+CREATE TABLE IF NOT EXISTS business_misses (
+    jid    TEXT PRIMARY KEY,
+    misses INTEGER NOT NULL
 );
 -- Chats pinned on this computer only (past WhatsApp's 3 pins, not synced):
 -- shown after the phone's pins, newest pin first.
@@ -984,6 +995,8 @@ pub struct MessageRow {
     pub from_me: bool,
     pub ts: i64,
     pub expires_at: Option<i64>,
+    /// A disappearing message someone kept in the chat.
+    pub kept: bool,
     pub kind: i64,
     pub text: Option<String>,
     pub status: i64,
@@ -1321,6 +1334,12 @@ fn rows_has(rows: &[CommunityRow], community: &str) -> bool {
 }
 
 
+fn favorites_of(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached("SELECT chat FROM favorites ORDER BY ord")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 impl Store {
     pub fn chat_locked(&self, id: &str) -> bool {
         self.conn.prepare_cached("SELECT 1 FROM chats WHERE id = ?1 AND locked = 1")
@@ -1381,6 +1400,31 @@ impl Store {
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// For the older-messages download (`deep_history.rs`): the chats that may
+    /// have more on the phone, newest first, and how many are complete.
+    pub fn deep_history_chats(&self) -> Result<(Vec<String>, usize)> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, coalesce(h.remote_state, 0)
+             FROM chats c
+             LEFT JOIN chat_history_state h ON h.chat = c.id
+             WHERE c.kind IN (?1, ?2) AND EXISTS (SELECT 1 FROM messages m WHERE m.chat = c.id)
+             ORDER BY c.last_ts DESC, c.id",
+        )?;
+        let rows = stmt
+            .query_map(params![chat_kind::USER, chat_kind::GROUP], |r| {
+                Ok((r.get::<_, String>(0)?, RemoteHistoryState::from_i64(r.get(1)?)))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let total = rows.len();
+        let pending: Vec<_> = rows
+            .into_iter()
+            .filter(|(_, state)| !matches!(state, RemoteHistoryState::NoMore | RemoteHistoryState::NoAccess))
+            .map(|(id, _)| id)
+            .collect();
+        let finished = total - pending.len();
+        Ok((pending, finished))
     }
 
     pub(crate) fn inbox_pending(&self) -> Result<bool> {
@@ -1514,7 +1558,10 @@ impl Store {
             .optional()?)
     }
 
-    /// One-to-one chats and unknown group members due for a business/username lookup.
+    /// One-to-one chats, and nameless people who recently wrote in a group,
+    /// due for a business/username lookup. Silent members of large groups are
+    /// not asked for here (thousands of them got the account rate limited);
+    /// see `business_lookup_members`.
     pub fn business_lookup_chats(&self, limit: i64) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT jid FROM (
@@ -1525,23 +1572,44 @@ impl Store {
                   AND ch.id != '0@s.whatsapp.net'
                   AND (bc.checked_at IS NULL OR bc.checked_at < ?2)
                 UNION ALL
-                SELECT gm.member AS jid, ch.last_ts AS ts, 1 AS prio
+                SELECT m.sender AS jid, m.ts AS ts, 1 AS prio
                 FROM chats ch
-                JOIN group_members gm ON gm.jid = ch.id
-                LEFT JOIN contacts c ON c.jid = gm.member
-                LEFT JOIN business_checks bc ON bc.jid = gm.member
-                WHERE ch.kind = 1
-                  AND (gm.member LIKE '%@s.whatsapp.net' OR gm.member LIKE '%@lid')
-                  AND gm.member != '0@s.whatsapp.net'
+                CROSS JOIN messages m ON m.seq IN (
+                    SELECT seq FROM messages WHERE chat = ch.id ORDER BY ts DESC, seq DESC LIMIT ?3)
+                LEFT JOIN contacts c ON c.jid = m.sender
+                LEFT JOIN business_checks bc ON bc.jid = m.sender
+                WHERE ch.kind = 1 AND ch.last_ts >= ?4 AND m.from_me = 0
+                  AND (m.sender LIKE '%@s.whatsapp.net' OR m.sender LIKE '%@lid')
+                  AND m.sender != '0@s.whatsapp.net'
                   AND coalesce(nullif(c.full_name, ''), nullif(c.first_name, ''), nullif(c.push_name, '')) IS NULL
                   AND (bc.checked_at IS NULL OR bc.checked_at < ?2)
-                GROUP BY gm.member
              )
              GROUP BY jid
              ORDER BY min(prio), max(ts) DESC, jid
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit, now_secs() - 7 * 86400], |r| r.get(0))?;
+        let now = now_secs();
+        let rows = stmt.query_map(
+            params![limit, now - 7 * 86400, BUSINESS_RECENT_GROUP_MESSAGES, now - BUSINESS_RECENT_GROUP_SECS],
+            |r| r.get(0),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A group's nameless members due for a lookup: asked when its info opens.
+    pub fn business_lookup_members(&self, group: &str, limit: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT gm.member FROM group_members gm
+             LEFT JOIN contacts c ON c.jid = gm.member
+             LEFT JOIN business_checks bc ON bc.jid = gm.member
+             WHERE gm.jid = ?1
+               AND (gm.member LIKE '%@s.whatsapp.net' OR gm.member LIKE '%@lid')
+               AND gm.member != '0@s.whatsapp.net'
+               AND coalesce(nullif(c.full_name, ''), nullif(c.first_name, ''), nullif(c.push_name, '')) IS NULL
+               AND (bc.checked_at IS NULL OR bc.checked_at < ?2)
+             ORDER BY gm.member LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![group, now_secs() - 7 * 86400, limit], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1988,6 +2056,11 @@ impl Store {
         Ok(out)
     }
 
+    /// The Favorites list in the phone's order.
+    pub fn favorites(&self) -> Result<Vec<String>> {
+        favorites_of(&self.conn)
+    }
+
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -2042,7 +2115,7 @@ impl Store {
     pub fn report_targets(&self, chat: &str, only: &str, limit: i64) -> Result<Vec<(String, String, i64)>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, sender, ts FROM messages
-             WHERE chat = ?1 AND from_me = 0 AND (?2 = '' OR id = ?2)
+             WHERE chat = ?1 AND from_me = 0 AND kind != 15 AND (?2 = '' OR id = ?2)
              ORDER BY ts DESC, seq DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![chat, only, limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
@@ -2214,12 +2287,13 @@ impl Store {
             .conn
             .query_row(
                 // The phone looks the anchor up by its key: skip rows only we
-                // have (unsent sends, edit stubs, call entries).
+                // have (unsent sends, edit stubs, call entries, live notices).
                 "SELECT id, from_me, ts FROM messages
                  WHERE chat = ?1 AND stub = 0 AND kind != ?2
                    AND NOT (from_me = 1 AND status IN (?3, ?4))
+                   AND NOT (kind = ?5 AND (id LIKE 'SECURITY-%' OR id LIKE 'NOTICE-%'))
                  ORDER BY ts ASC, seq ASC LIMIT 1",
-                params![chat, content::kind::CALL, status::PENDING, status::FAILED],
+                params![chat, content::kind::CALL, status::PENDING, status::FAILED, content::kind::NOTICE],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?)
@@ -2350,7 +2424,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, sender FROM messages WHERE chat = ?1 AND from_me = 0
+            "SELECT id, sender FROM messages WHERE chat = ?1 AND from_me = 0 AND kind != 15
              ORDER BY ts DESC, seq DESC LIMIT ?2",
         )?;
         let rows = stmt
@@ -2399,7 +2473,7 @@ impl Batch<'_> {
             let seq = self.enqueue_action(chat, "", &action.encode(), now)?;
             if matches!(action, crate::actions::Action::ReadReceipts { app_state_only: false, .. }) {
                 let rows = self.tx.execute("INSERT INTO read_receipt_items
-                    SELECT ?1, seq, id, sender FROM messages WHERE chat = ?2 AND from_me = 0
+                    SELECT ?1, seq, id, sender FROM messages WHERE chat = ?2 AND from_me = 0 AND kind != 15
                         AND revoked = 0 AND (expires_at IS NULL OR expires_at > ?3)
                     ORDER BY ts DESC, seq DESC LIMIT ?4", params![seq, chat, now, unread])?;
                 if rows == 0 { self.finish_action(seq)?; }
@@ -2421,7 +2495,7 @@ impl Batch<'_> {
         if advanced == 0 { return Ok(false); }
         self.mark_app_state(chat, app_state_flag::READ)?;
         let changed = self.tx.execute("UPDATE chats SET unread = min(unread, (
-            SELECT count(*) FROM messages WHERE chat = ?1 AND from_me = 0 AND (ts, seq) > (?2, ?3))),
+            SELECT count(*) FROM messages WHERE chat = ?1 AND from_me = 0 AND kind != 15 AND (ts, seq) > (?2, ?3))),
             app_state_flags = app_state_flags | 8 WHERE id = ?1 AND unread > 0", params![chat, ts, position])?;
         Ok(changed > 0)
     }
@@ -2497,6 +2571,12 @@ impl Batch<'_> {
         if self.tx.query_row("SELECT dead FROM sync_inbox WHERE seq = ?1", [seq], |r| r.get::<_, bool>(0)).optional()? == Some(true) {
             log::warn!("a history notification could not be replayed after {INBOX_MAX_ATTEMPTS} tries; set aside");
         }
+        Ok(())
+    }
+
+    /// Drops a history notification that turned out to carry nothing.
+    pub(crate) fn drop_notification(&self, seq: i64) -> Result<()> {
+        self.tx.execute("DELETE FROM sync_inbox WHERE kind = 2 AND seq = ?1", [seq])?;
         Ok(())
     }
 
@@ -2852,7 +2932,19 @@ impl Batch<'_> {
             "INSERT INTO business_checks (jid, checked_at) VALUES (?1, ?2)
              ON CONFLICT(jid) DO UPDATE SET checked_at = excluded.checked_at",
         )?.execute(params![jid, now_secs()])?;
+        self.tx.prepare_cached("DELETE FROM business_misses WHERE jid = ?1")?.execute([jid])?;
         Ok(())
+    }
+
+    /// A lookup was answered without this address: it waits an hour, then a
+    /// day, then a week, before it is asked again.
+    pub fn set_business_missed(&self, jid: &str) -> Result<()> {
+        let misses: i64 = self.tx.prepare_cached(
+            "INSERT INTO business_misses (jid, misses) VALUES (?1, 1)
+             ON CONFLICT(jid) DO UPDATE SET misses = misses + 1 RETURNING misses",
+        )?.query_row([jid], |r| r.get(0))?;
+        let waits = crate::sync_policy::BUSINESS_MISSED_BACKOFF_SECS;
+        self.set_business_retry(jid, waits[(misses.max(1) as usize - 1).min(waits.len() - 1)])
     }
 
     /// Asks about a business again in `after` seconds rather than in a week
@@ -3378,6 +3470,19 @@ impl Batch<'_> {
         }
         sync_shared_media_row(self.tx, m.chat, m.id)?;
         Ok((seq, existing.is_none()))
+    }
+
+    /// Stores a system note (`content::kind::NOTICE`). Unlike a message it
+    /// doesn't move the chat up the list. True if it is new.
+    pub fn insert_notice(&self, chat: &str, id: &str, sender: &str, ts: i64, text: &str) -> Result<bool> {
+        if self.is_deleted(chat, id)? {
+            return Ok(false);
+        }
+        let added = self.tx.prepare_cached(
+            "INSERT INTO messages (chat, id, sender, from_me, ts, kind, text, status)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7) ON CONFLICT(chat, id) DO NOTHING",
+        )?.execute(params![chat, id, sender, ts, content::kind::NOTICE, text, status::NONE])?;
+        Ok(added > 0)
     }
 
     fn apply_pending(&self, chat: &str, id: &str) -> Result<()> {
@@ -4295,6 +4400,7 @@ impl Batch<'_> {
             params![&from, &to],
         )?;
         self.tx.prepare_cached("DELETE FROM business_checks WHERE jid = ?1")?.execute([&from])?;
+        self.tx.prepare_cached("DELETE FROM business_misses WHERE jid IN (?1, ?2)")?.execute(params![&from, &to])?;
         // A lookup made under the privacy id may not have reached the
         // business behind it: unless the badge is already known, the merged
         // chat is looked up again.
@@ -4350,7 +4456,7 @@ const MESSAGE_COLUMNS: &str = concat!("m.seq, m.chat, m.id, m.sender, ", display
                                         WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
      CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2, \
      CASE WHEN m.revoked = 2 THEN coalesce(", display_name!("rv", "m.revoked_by"), ", m.revoked_by) END, m.expires_at,      EXISTS(SELECT 1 FROM media_unavailable mu WHERE mu.chat = m.chat AND mu.id = m.id), \
-     coalesce(nullif(c.full_name, ''), nullif(c.first_name, '')) IS NOT NULL");
+     coalesce(nullif(c.full_name, ''), nullif(c.first_name, '')) IS NOT NULL, m.kept_expiry IS NOT NULL");
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -4379,6 +4485,7 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         from_me: r.get(5)?,
         ts: r.get(6)?,
         expires_at: r.get(24)?,
+        kept: r.get(27)?,
         kind: r.get(7)?,
         text: r.get(8)?,
         status: r.get(9)?,
@@ -5097,9 +5204,7 @@ impl Reader {
 
     /// The Favorites list in the phone's order.
     pub fn favorites(&self) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare_cached("SELECT chat FROM favorites ORDER BY ord")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        favorites_of(&self.conn)
     }
 
     pub fn label_chats(&self, label: &str) -> Result<Vec<String>> {
@@ -5331,6 +5436,19 @@ impl Reader {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?)
+    }
+
+    /// A contact's saved full and first name (empty: not saved).
+    pub fn contact_saved_names(&self, jid: &str) -> Result<(String, String)> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT coalesce(full_name, ''), coalesce(first_name, '') FROM contacts WHERE jid = ?1",
+                [jid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default())
     }
 
     /// Whether `jid` is a saved contact: a full or first name of its own,
@@ -5727,9 +5845,10 @@ impl Reader {
                 "SELECT count(*) FROM (SELECT DISTINCT chat FROM messages) m
                  WHERE NOT EXISTS (SELECT 1 FROM chats WHERE id = m.chat)",
             )?,
+            // 15: a system note doesn't move its chat (`insert_notice`).
             chat_ts_behind: count(
                 "SELECT count(*) FROM chats c
-                 WHERE c.last_ts < (SELECT max(ts) FROM messages WHERE chat = c.id)",
+                 WHERE c.last_ts < (SELECT max(ts) FROM messages WHERE chat = c.id AND kind != 15)",
             )?,
             bad_status: count(
                 "SELECT count(*) FROM messages
@@ -7795,6 +7914,9 @@ mod tests {
                 negative_unread: 1,
             }
         );
+        // A system note newer than the last message leaves the chat's time alone.
+        store.batch(|b| b.insert_notice("c", "NOTICE-1", "7@s.whatsapp.net", 50, "note")).unwrap();
+        assert_eq!(Reader::open(&path, &key(17)).unwrap().integrity().unwrap().chat_ts_behind, 0);
         store.conn.execute_batch("UPDATE chats SET last_ts = 0 WHERE id = 'c'").unwrap();
         assert_eq!(Reader::open(&path, &key(17)).unwrap().integrity().unwrap().chat_ts_behind, 1);
     }
@@ -9002,7 +9124,7 @@ mod tests {
     }
 
     #[test]
-    fn business_lookup_chats_includes_unknown_group_members_and_set_push_name_if_empty() {
+    fn business_lookups_take_recent_group_authors_and_opened_groups_only() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("archive.db"), &key(1)).unwrap();
         let group = "120363000000000001@g.us";
@@ -9034,7 +9156,37 @@ mod tests {
                 members: vec![(unknown2.into(), 0), (known.into(), 0)],
             })
         }).unwrap();
+        // A silent member is asked about only once the group's info opens.
+        assert!(store.business_lookup_chats(10).unwrap().is_empty());
+        assert_eq!(store.business_lookup_members(group, 10).unwrap(), vec![unknown2.to_owned()]);
+        // One who wrote is asked about right away; one with a name never is.
+        store.batch(|b| {
+            for (id, sender) in [("M1", unknown2), ("M2", known)] {
+                b.upsert_message(&NewMessage { chat: group, id, sender, ts: now_secs(), text: Some("hi"), ..Default::default() })?;
+            }
+            Ok(())
+        }).unwrap();
         assert_eq!(store.business_lookup_chats(10).unwrap(), vec![unknown2.to_owned()]);
+    }
+
+    #[test]
+    fn unanswered_business_lookups_wait_longer_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("archive.db"), &key(1)).unwrap();
+        let chat = "15550001234@s.whatsapp.net";
+        store.batch(|b| b.ensure_chat(chat, chat_kind::USER)).unwrap();
+        let wait = |store: &Store| -> i64 {
+            store.conn.query_row("SELECT checked_at + 7 * 86400 - unixepoch() FROM business_checks", [], |r| r.get(0)).unwrap()
+        };
+        for expected in [3600, 86_400, 7 * 86_400, 7 * 86_400] {
+            store.batch(|b| b.set_business_missed(chat)).unwrap();
+            assert!((wait(&store) - expected).abs() <= 2, "waits {expected} s");
+            assert!(store.business_lookup_chats(10).unwrap().is_empty());
+            assert!(!store.business_check_due(chat).unwrap());
+        }
+        // An answer clears the count: the next miss waits an hour again.
+        store.batch(|b| { b.set_business_checked(chat)?; b.set_business_missed(chat) }).unwrap();
+        assert!((wait(&store) - 3600).abs() <= 2);
     }
 
 }

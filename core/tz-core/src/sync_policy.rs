@@ -29,6 +29,15 @@ pub const BUSINESS_PASS_THROTTLE: Duration = Duration::from_secs(60);
 /// doubling per failure up to `BUSINESS_RETRY_MAX`.
 pub const BUSINESS_RETRY_BASE: Duration = Duration::from_secs(30);
 pub const BUSINESS_RETRY_MAX: Duration = Duration::from_secs(600);
+/// Between two passes while more addresses are due.
+pub const BUSINESS_NEXT_PASS: Duration = Duration::from_secs(10);
+/// WhatsApp refused a lookup for asking too much: every pass waits this
+/// long (or as long as the server says, when that is longer), also across
+/// reconnects and restarts. The last wait repeats.
+pub const BUSINESS_RATE_LIMIT_PAUSE_SECS: [i64; 3] = [30 * 60, 2 * 3600, 6 * 3600];
+/// An address a lookup came back without is asked again after these waits
+/// (the last one repeats), not on every pass.
+pub const BUSINESS_MISSED_BACKOFF_SECS: [i64; 3] = [3600, 86_400, 7 * 86_400];
 
 /// A failed picture lookup is asked again after these waits (the last one
 /// repeats), or after the server's own backoff when it is longer (SY S6).

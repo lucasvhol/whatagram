@@ -78,6 +78,7 @@ const SYNC_PUSH_NAME: i32 = 4;
 const UNARCHIVE_CHATS: &str = "unarchive_chats";
 const SYNC_NON_BLOCKING_DATA: i32 = 5;
 const SYNC_ON_DEMAND: i32 = 6;
+const SYNC_NO_HISTORY: i32 = 7;
 const SYNC_RECENT_ON_DEMAND: i32 = 9;
 /// A failed send is retried this many times (on reconnect, or after a delay
 /// while connected) before the message shows as failed.
@@ -158,21 +159,54 @@ impl IqSpec for BusinessVerificationSpec {
     }
 }
 
-async fn lookup_business_levels(client: &Client, jids: Vec<Jid>) -> Option<HashMap<Jid, bool>> {
+/// Why a lookup pass must end: asking again, or for fewer addresses at a
+/// time, would only make it worse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LookupStop {
+    /// The server refused for asking too much, with its own wait if it gave one.
+    RateLimited(Option<Duration>),
+    /// The connection is gone or doesn't answer.
+    Connection,
+}
+
+/// `None` for an error about the request itself: a smaller batch may work.
+fn lookup_stop(error: &whatsapp_rust::IqError) -> Option<LookupStop> {
+    use whatsapp_rust::IqError as I;
+    match error {
+        I::ServerError { code, text, backoff, .. } if *code == 429 || text.contains("rate-overlimit") => {
+            Some(LookupStop::RateLimited(backoff.map(|secs| Duration::from_secs(secs.into()))))
+        }
+        I::Timeout | I::NotConnected | I::Socket(_) | I::EncryptSend(_) | I::ClientState(_) | I::Disconnected(_)
+        | I::InternalChannelClosed => Some(LookupStop::Connection),
+        _ => None,
+    }
+}
+
+/// Verification levels by address (`None`: no answer at all), and why the
+/// pass must end, if it must.
+async fn lookup_business_levels(client: &Client, jids: Vec<Jid>) -> (Option<HashMap<Jid, bool>>, Option<LookupStop>) {
     let jids: Vec<_> = jids.into_iter().filter(|jid| !jid.is_psa()).collect();
     if jids.is_empty() {
-        return Some(HashMap::new());
+        return (Some(HashMap::new()), None);
     }
     let mut result = HashMap::new();
     let mut any_ok = false;
     for chunk in jids.chunks(50) {
         let sid = client.generate_message_id().into_string();
-        if let Ok(levels) = client.execute(BusinessVerificationSpec(UserInfoSpec::new(chunk.to_vec(), sid))).await {
-            any_ok = true;
-            result.extend(levels);
+        match client.execute(BusinessVerificationSpec(UserInfoSpec::new(chunk.to_vec(), sid))).await {
+            Ok(levels) => {
+                any_ok = true;
+                result.extend(levels);
+            }
+            Err(e) => {
+                if let Some(stop) = lookup_stop(&e) {
+                    // Half the levels would settle the rest wrongly.
+                    return (None, Some(stop));
+                }
+            }
         }
     }
-    any_ok.then_some(result)
+    (any_ok.then_some(result), None)
 }
 
 fn business_info<'a>(map: &'a HashMap<Jid, UserInfo>, jid: &Jid) -> Option<&'a UserInfo> {
@@ -189,6 +223,10 @@ fn business_alternate<'a>(info: &'a UserInfo, jid: &Jid) -> Option<&'a Jid> {
 /// How long a business whose verification level didn't come back waits
 /// before it is asked again (instead of the usual week).
 const BUSINESS_RETRY_SECS: i64 = 10 * 60;
+/// Addresses one business pass asks about.
+const BUSINESS_PASS_LIMIT: i64 = 300;
+/// Meta key: when lookups may start again after a rate limit (unix seconds).
+const BUSINESS_PAUSED_UNTIL: &str = "business_paused_until";
 
 #[derive(Debug, PartialEq, Eq)]
 enum BusinessCheck {
@@ -480,6 +518,9 @@ pub enum Command {
     /// Add a sticker (a message's, or a favorite's: FAVORITE_STICKERS and
     /// its hash) to our favorites, or remove it; synced to the phone.
     FavoriteSticker { chat: String, id: String, favorite: bool },
+    /// Put a chat in WhatsApp's Favorites list, or take it out; synced to
+    /// the phone.
+    FavoriteChat { chat: String, favorite: bool },
     /// Read again everything the phone keeps in sync (pinned, muted and
     /// archived chats, stars, contacts' names, favorite stickers…).
     SyncWithPhone,
@@ -488,6 +529,11 @@ pub enum Command {
     RequestFullHistory,
     /// Report the full-history request's state (`SyncStatus "full_history"`).
     FullHistoryStatus,
+    /// Download every chat's older messages, page by page (or stop).
+    /// Answers with `SyncStatus { kind: "deep_history" }`.
+    SetDeepHistory(bool),
+    /// Report that download's state (`SyncStatus "deep_history"`).
+    DeepHistoryStatus,
     /// Pin a chat on this computer only (beyond WhatsApp's 3 pins).
     LocalPin { chat: String, pinned: bool },
     /// One chat's privacy overrides (`store::chat_privacy` bits).
@@ -504,6 +550,12 @@ pub enum Command {
     CreateEvent { chat: String, event: NewEvent },
     /// Pin a message for `secs` (24 h, 7 or 30 days; 0 unpins).
     PinMessage { chat: String, id: String, secs: u32 },
+    /// Keeps a disappearing message in the chat for everyone, or undoes it
+    /// (online only).
+    KeepMessage { chat: String, id: String, keep: bool },
+    /// Saves (or renames) a contact on every device of the account, and in
+    /// the phone's address book when asked; no name removes it (online only).
+    SaveContact { jid: String, full_name: String, first_name: String, on_phone: bool },
     /// Save (or, when empty, drop) the chat's unsent text.
     SetDraft {
         chat: String,
@@ -861,10 +913,18 @@ struct BusinessPass {
     names: Vec<(String, Option<String>, Option<bool>)>,
     usernames: Vec<(String, String)>,
     checked: Vec<String>,
+    /// Businesses whose verification level didn't come back: asked again
+    /// soon instead of in a week.
     retry: Vec<String>,
+    /// Asked for in an answered chunk, but missing from the answer: asked
+    /// again after a growing wait.
+    missed: Vec<String>,
+    /// LID↔PN pairs the lookups returned (`info.lid`/`info.pn_jid`).
     pairs: Vec<(Jid, Jid)>,
     /// Any chunk got an answer; false when the whole pass failed.
     answered: bool,
+    /// The server refused the pass for asking too much (its own wait, or zero).
+    rate_limited: Option<Duration>,
 }
 
 /// Where business lookups go: USync through the client in the app, a mock
@@ -883,10 +943,16 @@ impl BusinessSource for ClientBusiness {
             let mut usernames = Vec::new();
             let mut checked = Vec::new();
             let mut retry = Vec::new();
+            let mut missed = Vec::new();
                     let mut pairs = Vec::new();
                 let mut answered = false;
+                let mut stop = None;
                 for chunk in jids.chunks(50) {
-                    let primary = Worker::fetch_user_info_resilient(&client, chunk).await;
+                    if stop.is_some() {
+                        break;
+                    }
+                    let (primary, failed) = Worker::fetch_user_info_resilient(&client, chunk).await;
+                    stop = failed;
                     if primary.is_empty() {
                         continue;
                     }
@@ -904,14 +970,22 @@ impl BusinessSource for ClientBusiness {
                     let alternates: HashSet<_> = unresolved.iter().filter_map(|jid| {
                         business_info(&primary, jid).and_then(|info| business_alternate(info, jid)).cloned()
                     }).collect();
-                    let alternate_info = if alternates.is_empty() {
+                    let alternate_info = if alternates.is_empty() || stop.is_some() {
                         Some(HashMap::new())
                     } else {
                         let addresses: Vec<_> = alternates.iter().cloned().collect();
-                        Some(Worker::fetch_user_info_resilient(&client, &addresses).await)
+                        let (map, failed) = Worker::fetch_user_info_resilient(&client, &addresses).await;
+                        stop = failed;
+                        Some(map)
                     };
                     let level_addresses = unresolved.into_iter().cloned().chain(alternates).collect::<HashSet<_>>();
-                    let levels = lookup_business_levels(&client, level_addresses.into_iter().collect()).await;
+                    let levels = if stop.is_some() {
+                        None
+                    } else {
+                        let (levels, failed) = lookup_business_levels(&client, level_addresses.into_iter().collect()).await;
+                        stop = failed;
+                        levels
+                    };
                     for jid in chunk {
                         let info = business_info(&primary, jid);
                         let alternate = info.and_then(|info| business_alternate(info, jid));
@@ -964,12 +1038,20 @@ impl BusinessSource for ClientBusiness {
                         ) {
                             BusinessCheck::Done => checked.push(jid.to_non_ad_string()),
                             BusinessCheck::Retry => retry.push(jid.to_non_ad_string()),
+                            // The server answered, but not about this address.
+                            BusinessCheck::Unanswered if stop.is_none() && levels.is_some() => {
+                                missed.push(jid.to_non_ad_string());
+                            }
                             BusinessCheck::Unanswered => {}
                         }
                         log::debug!("business lookup {jid}: name={has_name} verified={verified:?} level={level_found}");
                     }
                 }
-            BusinessPass { names, usernames, checked, retry, pairs, answered }
+            let rate_limited = match stop {
+                Some(LookupStop::RateLimited(wait)) => Some(wait.unwrap_or_default()),
+                _ => None,
+            };
+            BusinessPass { names, usernames, checked, retry, missed, pairs, answered, rate_limited }
         })
     }
 }
@@ -1016,6 +1098,29 @@ fn replay_verdict_for(
     } else {
         ReplayVerdict::Retry
     }
+}
+
+/// The Favorites list after adding or removing `chat`; None if nothing
+/// changes. `raw` keeps the phone's own ids and order (`canonical` tells
+/// which chat an id means), and a new favorite goes last as `wire`.
+fn favorites_after(
+    raw: &[String],
+    canonical: impl Fn(&str) -> String,
+    chat: &str,
+    wire: &str,
+    favorite: bool,
+) -> Option<Vec<String>> {
+    let listed = raw.iter().any(|id| canonical(id) == chat);
+    if listed == favorite {
+        return None;
+    }
+    let mut result = raw.to_vec();
+    if favorite {
+        result.push(wire.to_owned());
+    } else {
+        result.retain(|id| canonical(id) != chat);
+    }
+    Some(result)
 }
 
 /// How one profile-picture lookup ended, for the sync counters.
@@ -1089,6 +1194,7 @@ struct SyncCounters {
     business_asked: usize,
     business_checked: usize,
     business_retry: usize,
+    business_missed: usize,
     business_unanswered: usize,
     pictures: HashMap<PictureOutcome, usize>,
     pictures_stale: usize,
@@ -1102,9 +1208,9 @@ impl SyncCounters {
     fn line(&self, unresolved_lid_chats: i64) -> String {
         let pic = |o| self.pictures.get(&o).copied().unwrap_or(0);
         format!(
-            "unresolved lid chats={unresolved_lid_chats}, business asked={} checked={} retry={} unanswered={}, \
+            "unresolved lid chats={unresolved_lid_chats}, business asked={} checked={} retry={} missed={} unanswered={}, \
              pictures found={} unchanged={} none={} hidden={} failed={} stale={}, communities ok={} failed={}, lid conflicts={}, contact syncs={}",
-            self.business_asked, self.business_checked, self.business_retry, self.business_unanswered,
+            self.business_asked, self.business_checked, self.business_retry, self.business_missed, self.business_unanswered,
             pic(PictureOutcome::Found), pic(PictureOutcome::Unchanged), pic(PictureOutcome::NotFound),
             pic(PictureOutcome::NotAuthorized), pic(PictureOutcome::Failed), self.pictures_stale, self.communities_ok, self.communities_failed,
             self.lid_conflicts, self.contact_syncs,
@@ -1119,6 +1225,9 @@ enum Input {
     CommunitiesListed { epoch: u64, run: u64, list: Option<Vec<CommunityListing>> },
     CommunitiesRefresh,
     ChatLabelFailed { chat: String, label: String, on: bool },
+    /// Accepted by the server: shown now.
+    ContactSaved { jid: String, full_name: String, first_name: String },
+    MessageKept { chat: String, id: String, keep: bool },
     EventAnswered { key: String, going: bool },
     CommunityChanged { text: String },
     /// Channels this account follows (CH-01, read-only).
@@ -1133,6 +1242,8 @@ enum Input {
     RetryDownload { chat: String, id: String },
     HistoryReplayFinished,
     OlderSent { request_id: String, result: std::result::Result<(), String> },
+    /// The phone answered a history request with nothing in it.
+    EmptyHistory(crate::inbox::EmptyHistory),
     /// A LID's phone number from the library's own mapping store (SY S2).
     LidResolved { epoch: u64, lid: String, result: std::result::Result<Option<String>, String> },
     /// The coalesced contact resync the phone asked for ended (SY S4).
@@ -1153,17 +1264,9 @@ enum Input {
         epoch: u64,
         /// Chats looked up in this pass.
         asked: usize,
-        /// LID↔PN pairs the lookups returned (`info.lid`/`info.pn_jid`).
-        pairs: Vec<(Jid, Jid)>,
-        /// Any lookup in the pass got an answer.
-        answered: bool,
-        names: Vec<(String, Option<String>, Option<bool>)>,
-        usernames: Vec<(String, String)>,
-        checked: Vec<String>,
-        /// Businesses whose verification level didn't come back: asked
-        /// again soon instead of in a week.
-        retry: Vec<String>,
+        /// More chats are due than one pass takes.
         more: bool,
+        pass: BusinessPass,
     },
     Cmd(Command),
     Wa(Arc<whatsapp_rust::types::events::Event>),
@@ -1194,6 +1297,8 @@ enum Input {
     /// A favorite sticker's download ended (cached or not; `gone`: the
     /// server no longer has the file).
     FavoriteDownloaded { name: String, gone: bool },
+    /// The server did not take our Favorites list: read its copy again.
+    FavoritesRefused,
     /// Our call has its handle (placed or answered), or could not start.
     CallStarted(Arc<whatsapp_rust::voip::CallHandle>),
     CallFailed(String),
@@ -1285,6 +1390,11 @@ fn sticker_key32(value: Option<Vec<u8>>) -> Option<Vec<u8>> {
 }
 
 const FAVORITE_STICKERS_REPLAYED: &str = "favorite_stickers_replayed";
+/// The Favorites list exactly as the phone last sent it (one id per line).
+/// A write replaces the whole list, so its entries go back untouched.
+const FAVORITES_RAW: &str = "favorites_raw_v1";
+/// Set once that list was read in full: only then may it be written.
+const FAVORITES_REPLAYED: &str = "favorites_raw_replayed_v1";
 /// SY S4: the contact collection was replayed once for first names.
 const CONTACTS_REPLAYED: &str = "contact_names_replayed_v1";
 
@@ -1717,6 +1827,15 @@ struct Worker {
     business_new: HashSet<String>,
     /// Failed or partly unanswered passes in a row (backoff).
     business_failures: u32,
+    /// The user's download of every chat's older messages.
+    deep: crate::deep_history::DeepSync,
+    deep_reported: String,
+    /// Groups whose info was opened: their nameless members are asked next.
+    business_groups: Vec<String>,
+    /// No business pass before this time (unix seconds): WhatsApp refused one
+    /// for asking too much. `business_rate_limits`: refusals in a row.
+    business_paused_until: i64,
+    business_rate_limits: u32,
     /// The first business sync after a link isn't complete yet.
     business_initial_open: bool,
     business_source: Option<Arc<dyn BusinessSource>>,
@@ -2232,6 +2351,19 @@ struct QueuedDownload {
 fn is_transient_download_error(err: &whatsapp_rust::download::ClientDownloadError) -> bool {
     use whatsapp_rust::download::ClientDownloadError as E;
     matches!(err, E::HostsUnreachable(_) | E::NoHosts | E::NoHostsAfterRefresh(_))
+}
+
+/// The media servers answered, and refused with a server error: a file they
+/// have lost or damaged looks like this too.
+fn servers_refused(err: &whatsapp_rust::download::ClientDownloadError) -> bool {
+    use whatsapp_rust::download::{ClientDownloadError as E, DownloadCause};
+    match err {
+        E::HostsUnreachable(cause) => match cause.as_ref() {
+            DownloadCause::Status { status, .. } => (500..600).contains(&status.status),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Why a download ended without the file (MEDIA-01: typed, not read
@@ -3131,10 +3263,140 @@ mod text_preview_tests {
         worker.expire_full_history(now)?;
         assert_eq!(full_history_events(&sink), [(false, true, "Phone did not answer".to_owned())]);
         assert_eq!(worker.store.meta(fh::REQUEST_ID)?.as_deref(), Some(""));
-        // A late answer to it is stale now.
+        // The phone woke up later and answered it after all: accepted, once.
+        worker.finish_full_history("REQ1", fh::State::Declined)?;
+        assert!(full_history_events(&sink).is_empty(), "an older request's answer is stale");
         worker.finish_full_history("REQ2", fh::State::Accepted)?;
+        assert_eq!(full_history_events(&sink), [(false, false, "Phone is sending history".to_owned())]);
+        assert_eq!(worker.store.meta(fh::STATE)?.as_deref(), Some("accepted"));
+        worker.finish_full_history("REQ2", fh::State::Declined)?;
         assert!(full_history_events(&sink).is_empty());
-        assert_eq!(worker.store.meta(fh::STATE)?.as_deref(), Some("timeout"));
+        Ok(())
+    }
+
+    #[test]
+    fn group_notes_come_from_history_and_live_events_without_counting_as_messages() -> Result<()> {
+        use whatsapp_rust::types::events::{Event as E, GroupUpdate};
+        use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction as G;
+        use whatsapp_rust::waproto::protobuf::Message as _;
+        let (_runtime, dir, mut worker, sink) = feedback_worker()?;
+        let group = "120363000000000009@g.us";
+        let (ana, bruno) = ("15550000001@s.whatsapp.net", "15550000002@s.whatsapp.net");
+        let row = |id: &str, ts: u64, text: Option<&str>, stub: Option<(wa::web_message_info::StubType, Vec<String>)>| {
+            let mut key = wa::MessageKey::default();
+            key.id = Some(id.into());
+            key.participant = Some(ana.into());
+            let mut info = wa::WebMessageInfo::default();
+            info.key = Some(key).into();
+            info.message_timestamp = Some(ts);
+            info.message = text.map(|text| {
+                let mut message = wa::Message::default();
+                message.conversation = Some(text.into());
+                message
+            }).into();
+            if let Some((kind, params)) = stub {
+                info.message_stub_type = Some(kind);
+                info.message_stub_parameters = params;
+            }
+            let mut history = wa::HistorySyncMsg::default();
+            history.message = Some(info).into();
+            history
+        };
+        let mut conversation = wa::Conversation::default();
+        conversation.id = group.into();
+        conversation.messages = vec![
+            row("HELLO", 2000, Some("hi"), None),
+            row("ADDED", 1000, None, Some((wa::web_message_info::StubType::GROUP_PARTICIPANT_ADD, vec![bruno.into()]))),
+            row("SECRET", 1500, None, Some((wa::web_message_info::StubType::CIPHERTEXT, Vec::new()))),
+        ];
+        let mut history = wa::HistorySync::default();
+        history.sync_type = wa::history_sync::HistorySyncType::ON_DEMAND;
+        history.conversations = vec![conversation];
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut encoder, &history.encode_to_vec())?;
+        let chunk = encoder.finish()?;
+        worker.project_history(&chunk, None, None)?;
+        worker.project_history(&chunk, None, None)?; // a repeat adds nothing
+
+        let live = |id: &str, action: G| E::GroupUpdate(GroupUpdate::builder()
+            .group_jid(group.parse().unwrap()).notification_id(id.into()).participant(ana.parse().unwrap())
+            .timestamp(whatsapp_rust::wacore::time::Timestamp::from_secs(3000).unwrap()).is_lid_addressing_mode(false)
+            .action(Box::new(action)).build());
+        sink.0.lock().unwrap().clear();
+        worker.protocol_event(&live("N1", G::Announce))?;
+        worker.protocol_event(&live("N1", G::Announce))?; // redelivered
+        let told = sink.0.lock().unwrap().iter().filter(|e| matches!(e, Event::MessagesChanged { .. })).count();
+        assert_eq!(told, 1);
+
+        let reader = Reader::open(&dir.path().join("archive.db"), &StoreKey::from_bytes([8; 32]))?;
+        let ids = ["ADDED", "HELLO", "NOTICE-N1-0", "SECRET"].map(str::to_owned);
+        let mut rows = reader.messages_by_id(group, &ids)?;
+        rows.sort_by_key(|r| r.ts);
+        let seen: Vec<_> = rows.iter().map(|r| (r.id.as_str(), r.kind, r.text.as_deref().unwrap_or_default())).collect();
+        assert_eq!(seen, [
+            ("ADDED", content::kind::NOTICE, "@15550000001 added @15550000002"),
+            ("HELLO", content::kind::TEXT, "hi"),
+            ("NOTICE-N1-0", content::kind::NOTICE, "@15550000001 allowed only admins to send messages"),
+        ]);
+        // The list still shows the message, unread by nobody's note.
+        let chat = reader.chat_list(false, 0, 10)?.into_iter().find(|c| c.chat.id == group).unwrap();
+        assert_eq!((chat.last_text.as_deref(), chat.chat.unread), (Some("hi"), 0));
+        // Older messages are asked for from the phone's own note, never ours.
+        assert_eq!(worker.store.oldest_message(group)?.unwrap().0, "ADDED");
+        // Reports and receipts leave the notes out.
+        assert_eq!(worker.store.report_targets(group, "", 10)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn older_messages_are_never_silently_dropped() -> Result<()> {
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        let finished = |sink: &FeedbackLog| -> Vec<(String, i64, bool)> {
+            sink.0.lock().unwrap().drain(..).filter_map(|e| match e {
+                Event::OlderHistoryFinished { chat, remote_state, timed_out, .. } => Some((chat, remote_state, timed_out)),
+                _ => None,
+            }).collect()
+        };
+        // Offline, or a chat with nothing to ask from: the screen stops waiting.
+        let chat = "15550001111@s.whatsapp.net";
+        worker.command(Command::LoadOlder { chat: chat.into() })?;
+        assert_eq!(finished(&sink), [(chat.to_owned(), 0, true)]);
+        seed_direct_chat(&mut worker, chat)?;
+        worker.command(Command::LoadOlder { chat: chat.into() })?;
+        assert_eq!(finished(&sink), [(chat.to_owned(), 0, true)]);
+
+        // The phone's "nothing older" answers the request and is remembered.
+        worker.connected = true;
+        worker.history.register_request("REQ1".into(), chat.into(), "m1".into(), 1, false, 50, true, false, Instant::now());
+        worker.empty_history(crate::inbox::EmptyHistory { session_id: Some("REQ1".into()), sync_type: Some(SYNC_NO_HISTORY) });
+        assert_eq!(finished(&sink), [(chat.to_owned(), store::RemoteHistoryState::NoMore as i64, false)]);
+        assert_eq!(worker.store.chat_history_state(chat)?, store::RemoteHistoryState::NoMore);
+        Ok(())
+    }
+
+    #[test]
+    fn the_older_messages_download_survives_a_restart_and_reports_its_state() -> Result<()> {
+        use crate::deep_history as dh;
+        let (_runtime, _dir, mut worker, sink) = feedback_worker()?;
+        let states = |sink: &FeedbackLog| -> Vec<(bool, String)> {
+            sink.0.lock().unwrap().drain(..).filter_map(|e| match e {
+                Event::SyncStatus { kind, active, text, .. } if kind == "deep_history" => Some((active, text)),
+                _ => None,
+            }).collect()
+        };
+        worker.command(Command::DeepHistoryStatus)?;
+        assert_eq!(states(&sink), [(false, "Not started".to_owned())]);
+        worker.command(Command::SetDeepHistory(true))?;
+        assert_eq!(states(&sink), [(true, "Paused while offline".to_owned())]);
+        assert_eq!(worker.store.meta(dh::STATE)?.as_deref(), Some(dh::RUNNING), "a restart goes on with it");
+        // Nothing to ask for: complete on the first online tick.
+        worker.connected = true;
+        worker.offline_drained = true;
+        worker.pump_deep_history();
+        assert_eq!(states(&sink), [(false, "Up to date".to_owned())]);
+        assert_eq!(worker.store.meta(dh::STATE)?.as_deref(), Some(dh::DONE));
+        worker.command(Command::SetDeepHistory(false))?;
+        assert_eq!(states(&sink), [(false, "Not started".to_owned())]);
         Ok(())
     }
 
@@ -3646,8 +3908,8 @@ mod text_preview_tests {
             runtime.block_on(tokio::task::yield_now());
         }
         while let Ok(input) = rx.try_recv() {
-            if let Input::BusinessRefreshDone { epoch, asked, pairs: _, answered, names, usernames, checked, retry, more } = input {
-                worker.business_refresh_done(epoch, asked, names, usernames, checked, retry, more, answered);
+            if let Input::BusinessRefreshDone { epoch, asked, more, pass } = input {
+                worker.business_refresh_done(epoch, asked, more, pass);
             }
         }
     }
@@ -3727,6 +3989,56 @@ mod text_preview_tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         settle_business(&runtime, &mut worker, &rx);
         assert!(badge(&dir, new)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_rate_limited_business_pass_pauses_lookups_across_reconnects() -> Result<()> {
+        let chat = "15550009999@s.whatsapp.net";
+        let limited = || BusinessPass { rate_limited: Some(Duration::ZERO), ..Default::default() };
+        let (runtime, _dir, mut worker, rx, calls) = business_worker(vec![limited(), limited(), badge_pass(chat, true)])?;
+        seed_direct_chat(&mut worker, chat)?;
+        worker.fetch_business_names();
+        settle_business(&runtime, &mut worker, &rx);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(worker.business_paused(now_secs()) && !worker.business_paused(now_secs() + 31 * 60));
+        assert!(worker.store.business_check_due(chat)?, "the refusal says nothing about the chat");
+        let stored: i64 = worker.store.meta(BUSINESS_PAUSED_UNTIL)?.unwrap().parse()?;
+        assert_eq!(stored, worker.business_paused_until, "a restart keeps the pause");
+        // Neither a new chat, an opened group nor a reconnect gets past it.
+        worker.link_lost();
+        worker.connected = true;
+        worker.business_chat_seen(chat);
+        worker.business_group_opened("120363000000000001@g.us");
+        for _ in 0..3 { worker.scheduled_tick(); }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Refused again after the pause: a longer one.
+        worker.business_paused_until = 0;
+        worker.scheduled_tick();
+        settle_business(&runtime, &mut worker, &rx);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(worker.business_paused(now_secs() + 119 * 60));
+        // The clock went back: a pause too far away doesn't count.
+        assert!(!worker.business_paused(now_secs() - 7 * 86_400));
+        Ok(())
+    }
+
+    #[test]
+    fn a_business_lookup_without_an_answer_for_a_chat_is_not_repeated() -> Result<()> {
+        let chat = "15550001212@s.whatsapp.net";
+        let missed = BusinessPass { missed: vec![chat.into()], answered: true, ..Default::default() };
+        let (runtime, _dir, mut worker, rx, calls) = business_worker(vec![missed])?;
+        seed_direct_chat(&mut worker, chat)?;
+        worker.initial_business_sync();
+        settle_business(&runtime, &mut worker, &rx);
+        assert_eq!((worker.sync_counters.business_missed, worker.sync_counters.business_unanswered), (1, 0));
+        for _ in 0..5 {
+            worker.business_refresh.request();
+            worker.scheduled_tick();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "asked once, not on every pass");
+        let key = format!("business_initial_sync:{}", worker.me());
+        assert_eq!(worker.store.meta(&key)?.as_deref(), Some("done"), "it doesn't hold up the first sync");
         Ok(())
     }
 
@@ -3998,8 +4310,7 @@ mod text_preview_tests {
 
         // A new pass started on the new link; the old one's answer must not end it.
         assert!(worker.business_refresh.begin(Instant::now()));
-        worker.business_refresh_done(old, 1, vec![(jid.clone(), Some("Shop".into()), Some(true))],
-            Vec::new(), vec![jid.clone()], Vec::new(), false, true);
+        worker.business_refresh_done(old, 1, false, badge_pass(&jid, true));
         assert!(worker.business_refresh.running());
         assert_eq!(worker.sync_counters.business_asked, 0);
 
@@ -4017,7 +4328,8 @@ mod text_preview_tests {
         assert!(!sink.0.lock().unwrap().iter().any(|e| matches!(e, Event::PictureChanged { .. })));
 
         // The same answers on the live epoch are applied and counted.
-        worker.business_refresh_done(live, 1, Vec::new(), Vec::new(), vec![jid.clone()], Vec::new(), false, true);
+        worker.business_refresh_done(live, 1, false,
+            BusinessPass { checked: vec![jid.clone()], answered: true, ..Default::default() });
         assert!(!worker.business_refresh.running());
         assert_eq!(worker.sync_counters.business_checked, 1);
         worker.pictures_in_flight = 1;
@@ -4044,11 +4356,42 @@ mod text_preview_tests {
         // No client in the fixture, so the pass can't start; what matters is
         // that only the epoch-current answer ends one.
         assert!(worker.business_refresh.begin(Instant::now()));
-        worker.business_refresh_done(old, 0, Vec::new(), Vec::new(), Vec::new(), Vec::new(), true, true);
+        let empty = BusinessPass { answered: true, ..Default::default() };
+        worker.business_refresh_done(old, 0, true, empty.clone());
         assert!(worker.business_refresh.running());
         let live = worker.connection_epoch;
-        worker.business_refresh_done(live, 0, Vec::new(), Vec::new(), Vec::new(), Vec::new(), false, true);
+        worker.business_refresh_done(live, 0, false, empty);
         assert!(!worker.business_refresh.running());
+        Ok(())
+    }
+
+    #[test]
+    fn a_favorites_write_keeps_every_other_entry_as_the_phone_sent_it() {
+        let list = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        // The phone lists Ada by her hidden id; here she goes by number.
+        let canonical = |id: &str| if id == "9@lid" { "1@s.whatsapp.net".to_owned() } else { id.to_owned() };
+        let raw = list(&["9@lid", "5@g.us"]);
+        let after = |chat: &str, on| favorites_after(&raw, canonical, chat, chat, on);
+        assert_eq!(after("2@s.whatsapp.net", true), Some(list(&["9@lid", "5@g.us", "2@s.whatsapp.net"])));
+        assert_eq!(after("1@s.whatsapp.net", false), Some(list(&["5@g.us"])), "found by either id");
+        assert_eq!(after("1@s.whatsapp.net", true), None, "already there");
+        assert_eq!(after("2@s.whatsapp.net", false), None, "never was");
+    }
+
+    #[test]
+    fn favorites_are_written_only_after_the_whole_list_was_read() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let (ada, group) = ("1@s.whatsapp.net", "5@g.us");
+        assert!(worker.change_favorites(ada, true).is_err(), "the phone's list isn't known yet");
+        assert!(worker.store.favorites()?.is_empty());
+        worker.keep_favorites(&[group.to_owned()])?;
+        worker.replay_finished(FAVORITES_REPLAYED, ReplayVerdict::Done);
+        assert_eq!(worker.change_favorites(ada, true)?, Some(vec![group.to_owned(), ada.to_owned()]));
+        // A second change builds on the first, before any answer.
+        assert_eq!(worker.change_favorites(group, false)?, Some(vec![ada.to_owned()]));
+        assert_eq!(worker.store.favorites()?, [ada]);
+        assert_eq!(worker.change_favorites(ada, true)?, None);
+        assert_eq!(worker.change_favorites(ada, false)?, Some(vec![]), "the last one leaves an empty list");
         Ok(())
     }
 
@@ -4092,7 +4435,7 @@ mod text_preview_tests {
         counters.pictures.insert(PictureOutcome::Found, 2);
         counters.communities_failed = 1;
         let line = counters.line(4);
-        assert_eq!(line, "unresolved lid chats=4, business asked=3 checked=1 retry=1 unanswered=1, \
+        assert_eq!(line, "unresolved lid chats=4, business asked=3 checked=1 retry=1 missed=0 unanswered=1, \
             pictures found=2 unchanged=0 none=0 hidden=0 failed=0 stale=0, communities ok=0 failed=1, lid conflicts=0, contact syncs=0");
         assert!(!line.contains('@'));
     }
@@ -4454,6 +4797,12 @@ impl Worker {
         let lids = store.lid_map().unwrap_or_default();
         let me_pn = store.meta("me_pn").ok().flatten();
         let me_lid = store.meta("me_lid").ok().flatten();
+        let business_paused_until = store.meta(BUSINESS_PAUSED_UNTIL).ok().flatten()
+            .and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut deep = crate::deep_history::DeepSync::default();
+        if store.meta(crate::deep_history::STATE).ok().flatten().as_deref() == Some(crate::deep_history::RUNNING) {
+            deep.start();
+        }
         Self {
             config,
             store,
@@ -4524,6 +4873,11 @@ impl Worker {
             business_refresh: Refresh::new(crate::sync_policy::BUSINESS_PASS_THROTTLE),
             business_new: HashSet::new(),
             business_failures: 0,
+            deep,
+            deep_reported: String::new(),
+            business_groups: Vec::new(),
+            business_paused_until,
+            business_rate_limits: 0,
             business_initial_open: false,
             business_source: None,
             phone_sync_generation: 0,
@@ -4736,18 +5090,13 @@ impl Worker {
                         Err(e) => {
                             log::warn!("fetch_message_history_with_id failed ({request_id}): {e}");
                             if let Some(done) = self.history.older_failed(&request_id, Instant::now())
-                                && done.foreground
                             {
-                                self.emit(Event::OlderHistoryFinished {
-                                    chat: done.chat,
-                                    added: done.added,
-                                    remote_state: done.remote_state as i64,
-                                    timed_out: done.timed_out,
-                                });
+                                self.older_finished(done);
                             }
                         }
                     }
                 }
+                Input::EmptyHistory(answer) => self.empty_history(answer),
                 Input::StatusPublished { id, message } => {
                     if let Err(e) = self.store_published_status(&id, &message) {
                         self.emit(Event::Error(format!("Could not store the published status: {e:#}")));
@@ -4798,13 +5147,13 @@ impl Worker {
                 Input::BusinessNames(names) => {
                     self.save_business_names(names, Vec::new());
                 }
-                Input::BusinessRefreshDone { epoch, asked, pairs, answered, names, usernames, checked, retry, more } => {
-                    for (a, b) in &pairs {
+                Input::BusinessRefreshDone { epoch, asked, more, pass } => {
+                    for (a, b) in &pass.pairs {
                         if let Err(e) = self.learn_pair(a, b) {
                             log::warn!("saving a business lookup's identity failed: {e:#}");
                         }
                     }
-                    self.business_refresh_done(epoch, asked, names, usernames, checked, retry, more, answered);
+                    self.business_refresh_done(epoch, asked, more, pass);
                 }
                 Input::GroupInventory { epoch, ids } if epoch == self.connection_epoch => {
                     self.group_refresh.finish(Instant::now(), ids.is_some());
@@ -4932,6 +5281,14 @@ impl Worker {
                         self.emit_call();
                         self.emit(Event::Error("Couldn't turn the camera on in this call.".into()));
                     }
+                }
+                Input::FavoritesRefused => {
+                    if let Err(e) = self.store.batch(|b| b.delete_meta(FAVORITES_REPLAYED)) {
+                        log::warn!("favorites: {e:#}");
+                    }
+                    self.replays_attempted.remove(FAVORITES_REPLAYED);
+                    self.replay_favorites();
+                    self.emit(Event::Error("Could not change your favorites. Try again.".into()));
                 }
                 Input::FavoriteDownloaded { name, gone } => {
                     self.active_downloads.remove(&name);
@@ -5071,6 +5428,20 @@ impl Worker {
                         self.emit(Event::ChatsChanged);
                     }
                     self.emit(Event::Error("Could not change the chat's label. Try again.".into()));
+                }
+                Input::ContactSaved { jid, full_name, first_name } => {
+                    let at = now_secs() * 1000;
+                    if self.store.batch(|b| b.contact_names(&jid, Some(&full_name), Some(&first_name), at)).unwrap_or(false) {
+                        self.emit(Event::IdentityChanged { jid, alias: None });
+                        self.emit(Event::ChatsChanged);
+                    }
+                    let text = if full_name.is_empty() { "Contact removed." } else { "Contact saved." };
+                    self.emit(Event::SyncStatus { kind: "notice".into(), active: false, ok: true, text: text.into() });
+                }
+                Input::MessageKept { chat, id, keep } => {
+                    if self.store.batch(|b| b.set_kept(&chat, &id, keep)).unwrap_or(false) {
+                        self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                    }
                 }
                 Input::ChannelsListed(channels) => {
                     let ok = match self.project_channels(channels) {
@@ -5238,6 +5609,8 @@ impl Worker {
                 let inbox = tokio::task::spawn_blocking(move || Inbox::open(&archive, &key, move || {
                     if !inbox_wake.swap(true, Ordering::AcqRel) { let _ = notify.send(Input::DrainDurable); }
                 })).await??;
+                let empty = tx.clone();
+                let inbox = inbox.on_empty_history(move |answer| { let _ = empty.send(Input::EmptyHistory(answer)); });
                 let events = tx.clone();
                 let bot = Bot::builder()
                     .with_backend(store)
@@ -5402,6 +5775,14 @@ impl Worker {
         if !self.connected || self.replaying_history { return; }
         let Some(client) = self.client.clone() else { return };
         let Ok(Some(record)) = self.store.inbox_next(true) else { return };
+        // Kept by an older build: no download can ever satisfy it.
+        if matches!(crate::inbox::empty_history(&record.payload), Ok(Some(_))) {
+            log::info!("dropping a history notification that carries nothing");
+            if let Err(e) = self.store.batch(|batch| batch.drop_notification(record.seq)) {
+                log::warn!("dropping an empty history notification failed: {e:#}");
+            }
+            return self.report_sync();
+        }
         if self.store.batch(|batch| batch.defer_inbox(record.seq)).is_err() { return; }
         self.replaying_history = true;
         let tx = self.tx.clone();
@@ -5893,7 +6274,38 @@ impl Worker {
     /// Favorites and the unarchive setting live in regular_high, synced
     /// before we read them: fetch that collection again once.
     fn replay_favorites(&mut self) {
-        self.replay_collection("regular_high_replayed_v38", whatsapp_rust::WAPatchName::RegularHigh, "favorites");
+        // Strict: a list we may write back must have been read in full.
+        self.replay_collection_strict(FAVORITES_REPLAYED, whatsapp_rust::WAPatchName::RegularHigh, "favorites", true);
+    }
+
+    /// Shows this Favorites list and keeps it as it was sent.
+    fn keep_favorites(&mut self, raw: &[String]) -> Result<()> {
+        let chats: Vec<String> = raw.iter()
+            .filter_map(|id| id.parse::<Jid>().ok())
+            .map(|jid| self.canonical(&jid))
+            .collect();
+        self.store.batch(|b| {
+            b.set_favorites(&chats)?;
+            b.set_meta(FAVORITES_RAW, &raw.join("\n"))
+        })
+    }
+
+    /// The list to send after this change, already shown here; None when
+    /// the chat already is (or isn't) a favorite.
+    fn change_favorites(&mut self, chat: &str, favorite: bool) -> Result<Option<Vec<String>>> {
+        if self.store.meta(FAVORITES_REPLAYED)?.is_none() {
+            bail!("Your favorites are still syncing with your phone. Try again in a moment.");
+        }
+        let raw: Vec<String> = match self.store.meta(FAVORITES_RAW)? {
+            Some(raw) => raw.lines().filter(|id| !id.is_empty()).map(str::to_owned).collect(),
+            None => self.store.favorites()?,
+        };
+        let chat = self.canonical_str(chat);
+        let Some(list) = favorites_after(&raw, |id| self.canonical_str(id), &chat, &chat, favorite) else {
+            return Ok(None);
+        };
+        self.keep_favorites(&list)?;
+        Ok(Some(list))
     }
 
     fn replay_sticker_sync(&mut self) {
@@ -6910,33 +7322,33 @@ impl Worker {
         Ok(())
     }
 
-    /// Fetches user info for `jids`, splitting into smaller batches if a chunk errors.
-    async fn fetch_user_info_resilient(
-        client: &Client,
-        jids: &[Jid],
-    ) -> HashMap<Jid, UserInfo> {
-        if jids.is_empty() {
-            return HashMap::new();
-        }
-        if let Ok(map) = client.contacts().get_user_info(jids).await {
-            return map;
-        }
+    /// Fetches user info for `jids`, splitting into smaller batches when the
+    /// server rejects one (an address in it may be the cause). A rate limit or
+    /// a dead connection ends it with what came back so far.
+    async fn fetch_user_info_resilient(client: &Client, jids: &[Jid]) -> (HashMap<Jid, UserInfo>, Option<LookupStop>) {
         let mut combined = HashMap::new();
-        if jids.len() > 1 {
-            let sub_size = if jids.len() > 10 { 10 } else { 1 };
-            for sub in jids.chunks(sub_size) {
-                if let Ok(map) = client.contacts().get_user_info(sub).await {
+        let mut queue = VecDeque::from([jids]);
+        while let Some(batch) = queue.pop_front() {
+            if batch.is_empty() {
+                continue;
+            }
+            let error = match client.contacts().get_user_info(batch).await {
+                Ok(map) => {
                     combined.extend(map);
-                } else if sub.len() > 1 {
-                    for single in sub {
-                        if let Ok(map) = client.contacts().get_user_info(std::slice::from_ref(single)).await {
-                            combined.extend(map);
-                        }
-                    }
+                    continue;
                 }
+                Err(e) => e,
+            };
+            if let whatsapp_rust::ContactError::Iq(e) = &error
+                && let Some(stop) = lookup_stop(e)
+            {
+                return (combined, Some(stop));
+            }
+            if batch.len() > 1 {
+                queue.extend(batch.chunks(if batch.len() > 10 { 10 } else { 1 }));
             }
         }
-        combined
+        (combined, None)
     }
 
     /// Looks up business identities for recent one-to-one chats: at most
@@ -6947,21 +7359,36 @@ impl Worker {
             return;
         }
         let now = Instant::now();
-        if !self.business_new.is_empty() {
+        if self.business_paused(now_secs()) {
+            return;
+        }
+        if !self.business_new.is_empty() || !self.business_groups.is_empty() {
             self.business_refresh.request();
         }
+        // Before the query: this runs on every tick.
+        if !self.business_refresh.ready(now) {
+            return;
+        }
         let Some(source) = self.business_lookup_source() else { return };
-        let Ok(chats) = self.store.business_lookup_chats(300) else { return };
+        let mut chats = Vec::new();
+        for group in std::mem::take(&mut self.business_groups) {
+            chats.extend(self.store.business_lookup_members(&group, BUSINESS_PASS_LIMIT).unwrap_or_default());
+        }
+        let Ok(due) = self.store.business_lookup_chats(BUSINESS_PASS_LIMIT) else { return };
+        let more = due.len() as i64 >= BUSINESS_PASS_LIMIT || chats.len() as i64 > BUSINESS_PASS_LIMIT;
+        chats.extend(due);
+        let mut seen = HashSet::new();
+        chats.retain(|chat| seen.insert(chat.clone()));
+        chats.truncate(BUSINESS_PASS_LIMIT as usize);
+        self.business_new.clear();
         if chats.is_empty() {
-            self.business_new.clear();
+            self.business_refresh.finish(now, true);
             self.finish_initial_business_sync(0);
             return;
         }
         if !self.business_refresh.begin(now) {
             return;
         }
-        self.business_new.clear();
-        let more = chats.len() >= 300;
         let asked = chats.len();
         let epoch = self.connection_epoch;
         let tx = self.tx.clone();
@@ -6969,12 +7396,39 @@ impl Worker {
         let lookup = source.lookup(jids);
         self.runtime.spawn(async move {
             let pass = lookup.await;
-            let has_more = more && !pass.checked.is_empty();
-            let _ = tx.send(Input::BusinessRefreshDone {
-                epoch, asked, pairs: pass.pairs, answered: pass.answered, names: pass.names,
-                usernames: pass.usernames, checked: pass.checked, retry: pass.retry, more: has_more,
-            });
+            let _ = tx.send(Input::BusinessRefreshDone { epoch, asked, more, pass });
         });
+    }
+
+    /// WhatsApp rate limited a lookup and the pause isn't over. A pause
+    /// further away than any we set (the clock went back) doesn't count.
+    fn business_paused(&self, now: i64) -> bool {
+        let longest = crate::sync_policy::BUSINESS_RATE_LIMIT_PAUSE_SECS.iter().copied().max().unwrap_or(0);
+        (1..=longest).contains(&(self.business_paused_until - now))
+    }
+
+    /// Stops every business pass for a while: 30 min, then 2 h, then 6 h
+    /// while the refusals go on. Kept in the archive, so neither a reconnect
+    /// nor a restart asks early.
+    fn pause_business_lookups(&mut self, server_wait: Duration) {
+        let waits = crate::sync_policy::BUSINESS_RATE_LIMIT_PAUSE_SECS;
+        let wait = waits[(self.business_rate_limits as usize).min(waits.len() - 1)]
+            .max(i64::try_from(server_wait.as_secs()).unwrap_or(0))
+            .min(waits[waits.len() - 1]);
+        self.business_rate_limits = self.business_rate_limits.saturating_add(1);
+        self.business_paused_until = now_secs() + wait;
+        log::warn!("business lookups rate limited; paused for {} min", wait / 60);
+        let until = self.business_paused_until.to_string();
+        if let Err(e) = self.store.batch(|b| b.set_meta(BUSINESS_PAUSED_UNTIL, &until)) {
+            log::warn!("saving the business lookup pause failed: {e:#}");
+        }
+    }
+
+    /// A group's info opened: its nameless members are looked up next.
+    fn business_group_opened(&mut self, group: &str) {
+        if group.ends_with("@g.us") && !self.business_groups.iter().any(|g| g == group) {
+            self.business_groups.push(group.to_owned());
+        }
     }
 
     fn business_lookup_source(&self) -> Option<Arc<dyn BusinessSource>> {
@@ -7001,22 +7455,20 @@ impl Worker {
         &mut self,
         epoch: u64,
         asked: usize,
-        names: Vec<(String, Option<String>, Option<bool>)>,
-        usernames: Vec<(String, String)>,
-        checked: Vec<String>,
-        retry: Vec<String>,
         more: bool,
-        answered: bool,
+        pass: BusinessPass,
     ) {
-        use crate::sync_policy::{BUSINESS_RETRY_BASE, BUSINESS_RETRY_MAX};
+        use crate::sync_policy::{BUSINESS_NEXT_PASS, BUSINESS_RETRY_BASE, BUSINESS_RETRY_MAX};
         if epoch != self.connection_epoch {
             return;
         }
-        let unanswered = asked.saturating_sub(checked.len() + retry.len());
+        let BusinessPass { names, usernames, checked, retry, missed, pairs: _, answered, rate_limited } = pass;
+        let unanswered = asked.saturating_sub(checked.len() + retry.len() + missed.len());
         let counters = &mut self.sync_counters;
         counters.business_asked += asked;
         counters.business_checked += checked.len();
         counters.business_retry += retry.len();
+        counters.business_missed += missed.len();
         counters.business_unanswered += unanswered;
         self.save_business_names(names, checked);
         if !usernames.is_empty() {
@@ -7043,8 +7495,16 @@ impl Worker {
                 Err(e) => log::warn!("saving usync usernames failed: {e:#}"),
             }
         }
-        self.retry_business_checks(retry);
+        self.retry_business_checks(retry, missed);
         let now = Instant::now();
+        if let Some(wait) = rate_limited {
+            self.pause_business_lookups(wait);
+            self.business_refresh.finish(now, false);
+            return;
+        }
+        if answered {
+            self.business_rate_limits = 0;
+        }
         if !answered || unanswered > 0 {
             // Nothing (or not everything) came back: ask again soon, backing
             // off, without waiting for a reconnect.
@@ -7054,25 +7514,32 @@ impl Worker {
             self.business_refresh.retry_after(now, wait);
         } else {
             self.business_failures = 0;
-            self.business_refresh.finish(now, true);
-            if !more {
+            if more {
+                self.business_refresh.retry_after(now, BUSINESS_NEXT_PASS);
+            } else {
+                self.business_refresh.finish(now, true);
                 self.finish_initial_business_sync(unanswered);
             }
         }
-        if more && answered {
-            self.business_refresh.request();
-            self.fetch_business_names();
-        }
     }
 
-    fn retry_business_checks(&mut self, retry: Vec<String>) {
-        if retry.is_empty() {
+    /// When to ask again about the chats a pass couldn't settle.
+    fn retry_business_checks(&mut self, retry: Vec<String>, missed: Vec<String>) {
+        if retry.is_empty() && missed.is_empty() {
             return;
         }
-        let retry: Vec<_> = retry.iter().map(|jid| self.canonical_str(jid)).collect();
+        // Stamped under the address it was asked by as well: the list is
+        // made of those, and a member's privacy id may have a known number.
+        let addresses = |jids: Vec<String>, worker: &Self| -> std::collections::BTreeSet<String> {
+            jids.into_iter().flat_map(|jid| [worker.canonical_str(&jid), jid]).collect()
+        };
+        let (retry, missed) = (addresses(retry, self), addresses(missed, self));
         if let Err(e) = self.store.batch(|b| {
             for jid in &retry {
                 b.set_business_retry(jid, BUSINESS_RETRY_SECS)?;
+            }
+            for jid in &missed {
+                b.set_business_missed(jid)?;
             }
             Ok(())
         }) {
@@ -7742,7 +8209,11 @@ impl Worker {
                         };
                         match outcome {
                             Ok(()) => break,
-                            Err(whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_)) if !reuploaded => {
+                            // The reference expired; or the user clicked and the
+                            // servers kept refusing: the phone sends it again.
+                            Err(e) if !reuploaded
+                                && (matches!(e, whatsapp_rust::download::ClientDownloadError::ReferenceRejected(_))
+                                    || (priority && attempt >= MAX_DOWNLOAD_RETRIES && servers_refused(&e))) => {
                                 anyhow::ensure!(available(), "message media expired");
                                 let media_key: [u8; 32] = media::downloadable(&message)
                                     .and_then(|d| d.media_key())
@@ -8746,6 +9217,16 @@ impl Worker {
             }
             E::PictureUpdate(u) => {
                 let jid = self.canonical(&u.jid);
+                if u.jid.server == Server::Group && self.store.chat_exists(&jid)? {
+                    let actor = u.author.as_ref().map(|author| self.canonical(author));
+                    let text = crate::notices::group_photo(u.removed, actor.as_deref(), &self.me());
+                    let ts = u.timestamp.as_secs();
+                    let id = format!("{}PHOTO-{ts}", crate::notices::LOCAL_ID);
+                    let sender = actor.unwrap_or_else(|| jid.clone());
+                    if self.store.batch(|b| b.insert_notice(&jid, &id, &sender, ts, &text))? {
+                        self.emit(Event::MessagesChanged { chat: jid.clone(), ids: vec![id] });
+                    }
+                }
                 self.store.batch(|b| b.expire_picture(&jid))?;
                 if self.queue_picture(jid) {
                     self.pump_pictures();
@@ -8948,12 +9429,9 @@ impl Worker {
             }
             E::FavoritesUpdate(update) => {
                 // WhatsApp's Favorites filter, read from the phone.
-                let chats: Vec<String> = update.action.favorites.iter()
-                    .filter_map(|f| f.id.as_deref()?.parse::<Jid>().ok())
-                    .map(|jid| self.canonical(&jid))
-                    .collect();
-                log::info!("favorites: {}", chats.len());
-                self.store.batch(|b| b.set_favorites(&chats))?;
+                let raw: Vec<String> = update.action.favorites.iter().filter_map(|f| f.id.clone()).collect();
+                log::info!("favorites: {}", raw.len());
+                self.keep_favorites(&raw)?;
                 self.emit(Event::ChatsChanged);
             }
             E::UnarchiveChatsSettingUpdate(update) => {
@@ -8979,20 +9457,7 @@ impl Worker {
                     let ts = now_secs();
                     let id = format!("SECURITY-{ts}");
                     let text = "Your security code with this contact changed.";
-                    self.store.batch(|b| {
-                        b.upsert_message(&NewMessage {
-                            chat: &chat,
-                            id: &id,
-                            sender: &chat,
-                            from_me: false,
-                            ts,
-                            kind: content::kind::NOTICE,
-                            text: Some(text),
-                            status: status::NONE,
-                            ..Default::default()
-                        })?;
-                        Ok(())
-                    })?;
+                    self.store.batch(|b| b.insert_notice(&chat, &id, &chat, ts, text))?;
                     self.emit(Event::MessagesChanged { chat, ids: vec![id] });
                 }
             }
@@ -9039,6 +9504,7 @@ impl Worker {
                     }
                 }
                 let chat = u.group_jid.to_non_ad_string();
+                self.group_notice(&chat, u)?;
                 if let G::Subject { subject, .. } = u.action.as_ref() {
                     self.store.batch(|b| {
                         b.ensure_chat(&chat, chat_kind::GROUP)?;
@@ -9123,15 +9589,23 @@ impl Worker {
         Ok(())
     }
 
-    fn fetch_older(&mut self, chat: &str, foreground: bool) -> Result<()> {
-        let Some(anchor) = self.store.oldest_message(chat)? else {
-            return Ok(());
+    /// Asks the phone for the page before the chat's oldest message. False if
+    /// there was nothing to ask from, or no way to ask; a waiting screen hears
+    /// about that at once.
+    fn fetch_older(&mut self, chat: &str, foreground: bool) -> Result<bool> {
+        let asked = match self.store.oldest_message(chat)? {
+            Some(anchor) => self.request_history(chat, anchor, foreground, false)?,
+            None => false,
         };
-        self.request_history(chat, anchor, foreground, false)
+        if !asked && foreground {
+            let remote_state = self.store.chat_history_state(chat)? as i64;
+            self.emit(Event::OlderHistoryFinished { chat: chat.to_owned(), added: 0, remote_state, timed_out: true });
+        }
+        Ok(asked)
     }
 
     fn reload_history(&mut self, chat: &str, id: String, from_me: bool, ts: i64) -> Result<()> {
-        self.request_history(chat, (id, from_me, ts), true, true)
+        self.request_history(chat, (id, from_me, ts), true, true).map(|_| ())
     }
 
     fn request_history(
@@ -9140,13 +9614,13 @@ impl Worker {
         anchor: (String, bool, i64),
         foreground: bool,
         gap_repair: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(client) = self.client.clone().filter(|_| self.connected) else {
             log::debug!("load older skipped: offline");
-            return Ok(());
+            return Ok(false);
         };
-        if self.history.has_pending_for_chat(chat) {
-            return Ok(());
+        if foreground && self.history.take_over(chat) || self.history.has_pending_for_chat(chat) {
+            return Ok(true);
         }
         let (id, from_me, ts) = anchor;
         let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
@@ -9172,25 +9646,162 @@ impl Worker {
                 .map_err(|e| e.to_string());
             let _ = tx.send(Input::OlderSent { request_id, result: res });
         });
-        Ok(())
+        Ok(true)
     }
 
     fn expire_older_requests(&mut self) {
         let expired = self.history.expire_older_requests(Instant::now());
         for done in expired {
-            if done.foreground {
-                self.emit(Event::OlderHistoryFinished {
-                    chat: done.chat,
-                    added: done.added,
-                    remote_state: done.remote_state as i64,
-                    timed_out: done.timed_out,
-                });
+            self.older_finished(done);
+        }
+    }
+
+    /// A request for older messages ended: answered, failed or timed out.
+    fn older_finished(&mut self, done: crate::history::CompletedOlder) {
+        let ours = if done.timed_out {
+            self.deep.unanswered(&done.chat, self.connected, Instant::now())
+        } else {
+            self.deep.answered(&done.chat, done.added, done.remote_state)
+        };
+        if done.foreground {
+            self.emit(Event::OlderHistoryFinished {
+                chat: done.chat,
+                added: done.added,
+                remote_state: done.remote_state as i64,
+                timed_out: done.timed_out,
+            });
+        }
+        if ours {
+            self.report_deep_history(false);
+        }
+    }
+
+    /// The phone's answer had no messages in it: for a chat's older messages
+    /// that means there are none (or none it may share).
+    fn empty_history(&mut self, answer: crate::inbox::EmptyHistory) {
+        log::info!("the phone answered a history request with nothing (type {:?})", answer.sync_type);
+        let Some(id) = answer.session_id else { return };
+        let state = if answer.sync_type == Some(SYNC_NO_HISTORY) {
+            store::RemoteHistoryState::NoMore
+        } else {
+            store::RemoteHistoryState::Unknown
+        };
+        let Some(done) = self.history.answer_empty(&id, state, Instant::now()) else { return };
+        if let Err(e) = self.store.batch(|b| b.set_chat_history_state(&done.chat, state, now_secs())) {
+            log::warn!("saving a chat's history state failed: {e:#}");
+        }
+        self.older_finished(done);
+    }
+
+    /// A group event as a note in the chat (only in one we already have).
+    fn group_notice(&mut self, chat: &str, u: &whatsapp_rust::types::events::GroupUpdate) -> Result<()> {
+        use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction as G;
+        let participants = match u.action.as_ref() {
+            G::Add { participants, .. } | G::Remove { participants, .. } | G::Promote { participants, .. }
+            | G::Demote { participants, .. } => participants.as_slice(),
+            _ => &[],
+        };
+        let targets: Vec<String> = participants.iter()
+            .map(|p| self.canonical(p.phone_number.as_ref().unwrap_or(&p.jid)))
+            .collect();
+        let actor = u.participant_pn.as_ref().or(u.participant.as_ref()).map(|jid| self.canonical(jid));
+        let Some(text) = crate::notices::from_group_action(u.action.as_ref(), actor.as_deref(), &targets, &self.me()) else {
+            return Ok(());
+        };
+        if !self.store.chat_exists(chat)? {
+            return Ok(());
+        }
+        let ts = u.timestamp.as_secs();
+        let source = u.notification_id.clone().unwrap_or_else(|| ts.to_string());
+        let id = format!("{}{source}-{}", crate::notices::LOCAL_ID, u.action_index);
+        let sender = actor.unwrap_or_else(|| chat.to_owned());
+        if self.store.batch(|b| b.insert_notice(chat, &id, &sender, ts, &text))? {
+            self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: vec![id] });
+        }
+        Ok(())
+    }
+
+    /// Starts or stops the download of every chat's older messages.
+    fn set_deep_history(&mut self, on: bool) -> Result<()> {
+        use crate::deep_history as dh;
+        self.store.batch(|b| b.set_meta(dh::STATE, if on { dh::RUNNING } else { "" }))?;
+        if on {
+            log::info!("older messages download started");
+            self.deep.start();
+            // The phone may send a year at once instead; most never answer.
+            if self.connected && self.full_history_status(now_secs())?.can_request {
+                self.request_full_history()?;
             }
+            self.pump_deep_history();
+        } else {
+            log::info!("older messages download stopped");
+            self.deep.stop();
+        }
+        self.report_deep_history(true);
+        Ok(())
+    }
+
+    /// Asks for the next page, one request per tick at most: about what
+    /// scrolling up by hand asks for.
+    fn pump_deep_history(&mut self) {
+        if !self.deep.running() || !self.connected || !self.offline_drained {
+            return;
+        }
+        if self.deep.needs_chats() {
+            match self.store.deep_history_chats() {
+                Ok((pending, finished)) => self.deep.load(pending, finished),
+                Err(e) => return log::warn!("listing chats for older messages failed: {e:#}"),
+            }
+        }
+        if !self.history.has_any_foreground_pending() && !self.history.has_any_background_pending() {
+            while let Some(chat) = self.deep.next(Instant::now()) {
+                let state = self.store.chat_history_state(&chat).unwrap_or_default();
+                if matches!(state, store::RemoteHistoryState::NoMore | store::RemoteHistoryState::NoAccess) {
+                    self.deep.answered(&chat, 0, state);
+                    continue;
+                }
+                match self.fetch_older(&chat, false) {
+                    Ok(true) => break,
+                    Ok(false) => self.deep.skip(&chat),
+                    Err(e) => {
+                        log::warn!("asking for older messages failed: {e:#}");
+                        self.deep.skip(&chat);
+                    }
+                }
+            }
+        }
+        if self.deep.complete() {
+            log::info!("older messages download finished: {}", self.deep.text("", true));
+            self.deep.stop();
+            if let Err(e) = self.store.batch(|b| b.set_meta(crate::deep_history::STATE, crate::deep_history::DONE)) {
+                log::warn!("saving the older messages state failed: {e:#}");
+            }
+        }
+        self.report_deep_history(false);
+    }
+
+    /// `SyncStatus "deep_history"`: `active` while running, `ok` when it may
+    /// start. Only changes are reported unless `always`.
+    fn report_deep_history(&mut self, always: bool) {
+        let last = if self.deep.running() {
+            String::new()
+        } else {
+            self.store.meta(crate::deep_history::STATE).ok().flatten().unwrap_or_default()
+        };
+        let text = self.deep.text(&last, self.connected);
+        if always || self.deep_reported != text {
+            self.deep_reported.clone_from(&text);
+            self.emit(Event::SyncStatus {
+                kind: "deep_history".into(),
+                active: self.deep.running(),
+                ok: self.connected,
+                text,
+            });
         }
     }
 
     fn pump_prefetch(&mut self) {
-        if !self.connected || !self.offline_drained {
+        if !self.connected || !self.offline_drained || self.deep.running() {
             return;
         }
         let now = Instant::now();
@@ -9204,7 +9815,7 @@ impl Worker {
             if !self.history.can_prefetch_chat(&id, remote_state, now) {
                 continue;
             }
-            if self.fetch_older(&id, false).is_ok() {
+            if self.fetch_older(&id, false).unwrap_or(false) {
                 break;
             }
         }
@@ -9275,14 +9886,8 @@ impl Worker {
             &remote_states,
             on_demand,
             Instant::now(),
-        ) && done.foreground
-        {
-            self.emit(Event::OlderHistoryFinished {
-                chat: done.chat,
-                added: done.added,
-                remote_state: done.remote_state as i64,
-                timed_out: done.timed_out,
-            });
+        ) {
+            self.older_finished(done);
         }
         if !on_demand && let Some(progress) = rest.progress {
             let active_inbox = self.store.inbox_active().unwrap_or(true);
@@ -9297,9 +9902,11 @@ impl Worker {
         for chat in &touched {
             self.emit(Event::MessagesChanged { chat: chat.clone(), ids: Vec::new() });
         }
-        if !touched.is_empty() {
-            // New chats: looked up now, or when the running pass ends.
-            self.business_refresh.invalidate();
+        // New chats: looked up now, or when the running pass ends.
+        for chat in &touched {
+            self.business_chat_seen(chat);
+        }
+        if !self.business_new.is_empty() {
             self.fetch_business_names();
         }
         Ok(())
@@ -9376,6 +9983,8 @@ impl Worker {
         }
         let mut chats = Vec::new();
         let mut rows = Vec::new();
+        // System notes: (chat, id, sender, time, text).
+        let mut notices: Vec<(String, String, String, i64, String)> = Vec::new();
         let mut timers = Vec::new();
         // Business names carried by history records (no verification level:
         // the badge still comes from the business lookup).
@@ -9428,8 +10037,22 @@ impl Worker {
                 let Some(info) = hm.message.as_option() else { continue };
                 let Some(key) = info.key.as_option() else { continue };
                 let Some(id) = key.id.clone() else { continue };
-                let Some(message) = info.message.as_option() else { continue };
                 let from_me = key.from_me.unwrap_or(false);
+                let Some(message) = info.message.as_option() else {
+                    // No content: a system note ("Ana added Bruno").
+                    let actor = if from_me {
+                        Some(me.clone())
+                    } else {
+                        info.participant.as_deref().or(key.participant.as_deref()).map(|raw| self.canonical_str(raw))
+                    };
+                    let ts = info.message_timestamp.unwrap_or_default() as i64;
+                    let text = info.message_stub_type.and_then(|kind| crate::notices::from_stub(
+                        kind, &info.message_stub_parameters, actor.as_deref(), &me, |jid| self.canonical_str(jid)));
+                    if let Some(text) = text.filter(|_| ts > 0 && !is_status) {
+                        notices.push((chat.clone(), id, actor.unwrap_or_else(|| chat.clone()), ts, text));
+                    }
+                    continue;
+                };
                 let sender = if from_me {
                     me.clone()
                 } else {
@@ -9523,6 +10146,9 @@ impl Worker {
                 for (chat, secs, at) in &timers {
                     b.set_ephemeral_at(chat, *secs, *at)?;
                 }
+            }
+            for (chat, id, sender, ts, text) in &notices {
+                newly_inserted += usize::from(b.insert_notice(chat, id, sender, *ts, text)?);
             }
             for r in &rows {
                 if r.expired {
@@ -10171,6 +10797,33 @@ impl Worker {
                     }
                 });
             }
+            Command::FavoriteChat { chat, favorite } => {
+                let client = self.client.clone().filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Favorites change when you're online."))?;
+                let Some(list) = self.change_favorites(&chat, favorite)? else { return Ok(()) };
+                self.emit(Event::ChatsChanged);
+                // One entry for the whole account: every write carries the
+                // complete list (WAWebFavoritesSync).
+                let mut action = wa::sync_action_value::FavoritesAction::default();
+                action.favorites = list
+                    .into_iter()
+                    .map(|id| {
+                        let mut entry = wa::sync_action_value::favorites_action::Favorite::default();
+                        entry.id = Some(id);
+                        entry
+                    })
+                    .collect();
+                let mut value = wa::SyncActionValue::default();
+                value.favorites_action = action.into();
+                value.timestamp = Some(now_secs() * 1000);
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    if let Err(e) = client.send_app_state_action(&whatsapp_rust::schemas::FAVORITES, &[], &value).await {
+                        log::warn!("favorites sync failed: {}", short_error(&format!("{e:?}")));
+                        let _ = tx.send(Input::FavoritesRefused);
+                    }
+                });
+            }
             Command::LocalPin { chat, pinned } => {
                 self.store.batch(|b| b.set_local_pin(&chat, pinned))?;
                 self.emit(Event::ChatsChanged);
@@ -10182,6 +10835,8 @@ impl Worker {
             }
             Command::RequestFullHistory => self.request_full_history()?,
             Command::FullHistoryStatus => self.report_full_history()?,
+            Command::SetDeepHistory(on) => self.set_deep_history(on)?,
+            Command::DeepHistoryStatus => self.report_deep_history(true),
             Command::SyncWithPhone => {
                 if self.phone_sync_task.is_some() {
                     return Ok(());
@@ -10579,6 +11234,55 @@ impl Worker {
                 let was = self.store.pin(&chat, &id)?;
                 self.queue_action(chat, id, Action::PinMessage { secs, sender, from_me: info.from_me, was })?;
             }
+            Command::KeepMessage { chat, id, keep } => {
+                let client = self.client.clone().filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Keeping a message needs a connection."))?;
+                let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
+                let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id: {e:?}"))?;
+                let sender = (!info.from_me && chat.ends_with("@g.us")).then(|| info.sender.parse::<Jid>().ok()).flatten();
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let result = async {
+                        let target = MessageRef::new(&jid, id.parse::<MessageId>().map_err(|e| format!("{e:?}"))?, sender.as_ref(), info.from_me)
+                            .map_err(|e| format!("{e}"))?;
+                        client.keep_message(&target, keep).await.map_err(|e| format!("{e}"))
+                    }
+                    .await;
+                    let _ = tx.send(match result {
+                        Ok(_) => Input::MessageKept { chat, id, keep },
+                        Err(e) => {
+                            log::warn!("keeping a message failed: {}", short_error(&e));
+                            Input::Emit(Event::Error("Could not keep the message. Try again.".into()))
+                        }
+                    });
+                });
+            }
+            Command::SaveContact { jid, full_name, first_name, on_phone } => {
+                let client = self.client.clone().filter(|_| self.connected)
+                    .ok_or_else(|| anyhow!("Not connected. Contacts are saved when you're online."))?;
+                let target: Jid = jid.parse().map_err(|e| anyhow!("bad contact id: {e:?}"))?;
+                if target.server != Server::Pn {
+                    bail!("This contact's phone number isn't known yet.");
+                }
+                let (full_name, first_name) = (full_name.trim().to_owned(), first_name.trim().to_owned());
+                let tx = self.tx.clone();
+                self.runtime.spawn(async move {
+                    let actions = client.chat_actions();
+                    let result = if full_name.is_empty() {
+                        actions.remove_contact(&target).await
+                    } else {
+                        let first = (!first_name.is_empty()).then(|| first_name.clone());
+                        actions.save_contact(&target, Some(full_name.clone()), first, on_phone).await
+                    };
+                    let _ = tx.send(match result {
+                        Ok(()) => Input::ContactSaved { jid, full_name, first_name },
+                        Err(e) => {
+                            log::warn!("saving a contact failed: {}", short_error(&format!("{e:?}")));
+                            Input::Emit(Event::Error("Could not save the contact. Try again.".into()))
+                        }
+                    });
+                });
+            }
             Command::Star { chat, id, starred } => {
                 let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
                 let sender = (!info.from_me && chat.ends_with("@g.us")).then(|| info.sender.clone());
@@ -10765,6 +11469,7 @@ impl Worker {
                 }
             }
             Command::FetchChatInfo { chat } => {
+                self.business_group_opened(&chat);
                 // What we know at once (and all of it offline); the server's
                 // answer follows.
                 let cached = self.store.group_info(&chat)?;
@@ -10842,7 +11547,7 @@ impl Worker {
                                     let mut level_found = false;
                                     if verified != Some(true) {
                                         let addresses = std::iter::once(jid.clone()).chain(alternate.cloned()).collect();
-                                        if let Some(levels) = lookup_business_levels(&client, addresses).await {
+                                        if let (Some(levels), _) = lookup_business_levels(&client, addresses).await {
                                             let level = merge_verification(levels.get(&jid.to_non_ad()).copied(),
                                                 alternate.and_then(|alt| levels.get(&alt.to_non_ad()).copied()));
                                             level_found = level.is_some();
@@ -12632,6 +13337,7 @@ impl Worker {
             }
         }
         self.expire_older_requests();
+        self.pump_deep_history();
         self.pump_prefetch();
         // Offline ticks touch no store (ZF4); a timeout is noticed on the
         // first tick after reconnecting.
@@ -12686,13 +13392,18 @@ impl Worker {
     /// The phone answered (or the send failed). A stale id is ignored.
     fn finish_full_history(&mut self, id: &str, state: crate::full_history::State) -> Result<()> {
         use crate::full_history as fh;
-        if self.store.meta(fh::REQUEST_ID)?.as_deref() != Some(id) {
+        let current = self.store.meta(fh::REQUEST_ID)?.unwrap_or_default();
+        // A phone that was asleep may answer long after we stopped waiting.
+        let late = current.is_empty() && !id.is_empty() && self.store.meta(fh::TIMED_OUT_ID)?.as_deref() == Some(id);
+        if current != id && !late {
             log::info!("ignoring a stale full history answer");
             return Ok(());
         }
-        log::info!("full history answer: {}", state.as_str());
+        log::info!("full history answer: {}{}", state.as_str(), if late { " (late)" } else { "" });
+        let timed_out_id = if state == fh::State::TimedOut { id } else { "" };
         self.store.batch(|b| {
             b.set_meta(fh::REQUEST_ID, "")?;
+            b.set_meta(fh::TIMED_OUT_ID, timed_out_id)?;
             b.set_meta(fh::STATE, state.as_str())
         })?;
         self.report_full_history()

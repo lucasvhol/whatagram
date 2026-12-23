@@ -115,6 +115,8 @@ public:
 	void debugSettingsPage(int page);
 	void debugSettingsEntry(const QString &id);
 	void debugOnboardingStep(int step, bool withQr = false);
+	void debugHistoryPage();
+	void debugHistoryScroll(int delta);
 	void debugSettingsClick(int y);
 	void debugSchedule(int which);
 	void debugOnline(const QString &chat);

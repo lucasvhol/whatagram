@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QtGui/QtEvents>
+#include <QtGui/QKeySequence>
 #include <QtMultimedia/QMediaCaptureSession>
 #include <QtMultimedia/QMediaFormat>
 #include <QtMultimedia/QMediaRecorder>
@@ -9,6 +11,7 @@
 #include "bridge/bridge.h"
 #include "ui/widgets/rp_window.h"
 #include "window/main_window.h"
+#include "window/video_pip.h"
 #include "window/media_view.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/fields/input_field.h"
@@ -432,8 +435,12 @@ int main(int argc, char *argv[]) {
 	Ui::Integration::Set(&uiIntegration);
 	style::internal::StartFonts();
 	{
-		const auto scale = Window::SavedScale();
-		style::StartManager(scale ? scale : style::kScaleDefault);
+		const auto saved = Window::SavedScale();
+		const auto scale = saved ? saved : style::kScaleDefault;
+		// The manager scales the .style values only; icons and
+		// ConvertScale() ask for the scale here.
+		style::SetScale(scale);
+		style::StartManager(scale);
 	}
 	Window::Theme::ApplyFirstRunDefaults();
 	Window::Theme::ApplySaved();
@@ -556,8 +563,57 @@ int main(int argc, char *argv[]) {
 			});
 		}
 	}
+	// --stalls [MS]: reports each time the window didn't respond for
+	// longer than MS (default 50): the interface thread was busy.
+	if (const auto i = args.indexOf(u"--stalls"_q); i > 0) {
+		const auto limit = std::max(args.value(i + 1).toInt(), 0) ? args.value(i + 1).toInt() : 50;
+		const auto timer = new QTimer(&window);
+		timer->setTimerType(Qt::PreciseTimer);
+		const auto last = std::make_shared<double>(clock.nsecsElapsed() / 1e6);
+		QObject::connect(timer, &QTimer::timeout, &window, [=, &clock] {
+			const auto now = clock.nsecsElapsed() / 1e6;
+			const auto gap = now - std::exchange(*last, now);
+			if (gap > limit) {
+				std::fprintf(stderr, "[stall] %.0f ms, ended at %.0f ms\n", gap, now);
+			}
+		});
+		timer->start(4);
+	}
 	if (const auto i = args.indexOf(u"--view-media"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(1000, &window, [&window, id = args[i + 1]] { window.debugViewMedia(id); });
+	}
+	// --viewer-keys "Right;Shift+Right;P": pressed in the viewer that
+	// --view-media opened. --view-arriving: plays its video while another
+	// process still writes the file, and reports the position.
+	const auto viewer = [&window]() -> Window::MediaView* {
+		for (const auto child : window.children()) {
+			if (const auto view = dynamic_cast<Window::MediaView*>(child)) {
+				return view;
+			}
+		}
+		return nullptr;
+	};
+	if (const auto i = args.indexOf(u"--viewer-keys"_q); i >= 0 && i + 1 < args.size()) {
+		auto delay = 2500;
+		for (const auto &name : args[i + 1].split(u';')) {
+			const auto combination = QKeySequence::fromString(name)[0];
+			QTimer::singleShot(delay, &window, [viewer, combination] {
+				if (const auto view = viewer()) {
+					auto press = QKeyEvent(QEvent::KeyPress, combination.key(), combination.keyboardModifiers());
+					QApplication::sendEvent(view, &press);
+				}
+			});
+			delay += 250;
+		}
+	}
+	if (args.contains(u"--view-arriving"_q)) {
+		const auto timer = new QTimer(&window);
+		QObject::connect(timer, &QTimer::timeout, &window, [viewer] {
+			if (const auto view = viewer()) {
+				view->debugArriving();
+			}
+		});
+		timer->start(250);
 	}
 	// --viewer-menu: right-clicks the viewer that --view-media opened.
 	if (args.contains(u"--viewer-menu"_q)) {
@@ -687,6 +743,59 @@ int main(int argc, char *argv[]) {
 		QTimer::singleShot(2500, &window, [&window, percent = args[i + 1].toInt()] {
 			window.debugUpdateProgress(percent);
 		});
+	}
+	// --keys "Down;Return;night": key names go one by one to an open menu
+	// or whatever has the focus, anything else is typed; a number waits
+	// that many ms.
+	if (const auto i = args.indexOf(u"--keys"_q); i >= 0 && i + 1 < args.size()) {
+		auto delay = 2400;
+		for (const auto &name : args[i + 1].split(u';')) {
+			auto number = false;
+			if (const auto wait = name.toInt(&number); number) {
+				delay += wait;
+				continue;
+			}
+			QTimer::singleShot(delay, &window, [&window, name] {
+				const auto send = [&](int key, Qt::KeyboardModifiers modifiers, const QString &text) {
+					const auto menu = QApplication::activePopupWidget();
+					const auto focused = menu ? menu : window.focusWidget();
+					auto press = QKeyEvent(QEvent::KeyPress, key, modifiers, text);
+					QApplication::sendEvent(focused ? focused : &window, &press);
+				};
+				const auto combination = QKeySequence::fromString(name)[0];
+				if (combination.key() != Qt::Key_unknown && name != name.toLower()) {
+					send(combination.key(), combination.keyboardModifiers(), QString());
+					return;
+				}
+				for (const auto ch : name) {
+					send(0, Qt::NoModifier, QString(ch));
+				}
+			});
+			delay += 200;
+		}
+	}
+	// --resize-to WxH MS: the window's size changes while it is open.
+	if (const auto i = args.indexOf(u"--resize-to"_q); i >= 0 && i + 2 < args.size()) {
+		const auto size = args[i + 1].split(u'x');
+		if (size.size() == 2) {
+			QTimer::singleShot(args[i + 2].toInt(), &window, [&window, w = size[0].toInt(), h = size[1].toInt()] {
+				window.resize(w, h);
+			});
+		}
+	}
+	// --history-scroll COUNT DELTA: scrolls the open chat, one step per frame.
+	if (const auto i = args.indexOf(u"--history-scroll"_q); i >= 0 && i + 2 < args.size()) {
+		for (auto step = 0; step < args[i + 1].toInt(); ++step) {
+			QTimer::singleShot(2500 + step * 16, &window, [&window, delta = args[i + 2].toInt()] {
+				window.debugHistoryScroll(delta);
+			});
+		}
+	}
+	// --history-pages COUNT: pages of older messages arrive for the open chat.
+	if (const auto i = args.indexOf(u"--history-pages"_q); i >= 0 && i + 1 < args.size()) {
+		for (auto page = 0; page < args[i + 1].toInt(); ++page) {
+			QTimer::singleShot(2500 + page * 20, &window, [&window] { window.debugHistoryPage(); });
+		}
 	}
 	if (const auto i = args.indexOf(u"--settings-click"_q); i >= 0 && i + 1 < args.size()) {
 		const auto y = args[i + 1].toInt();
@@ -915,6 +1024,11 @@ int main(int argc, char *argv[]) {
 				Q_UNUSED(ratio);
 			}
 			image.save(path);
+			for (const auto top : QApplication::topLevelWidgets()) {
+				if (top->isVisible() && dynamic_cast<Window::VideoPip*>(top)) {
+					top->grab().save(path + u".pip.png"_q);
+				}
+			}
 			window.quit();
 		});
 	}

@@ -56,8 +56,9 @@ public:
 	// 1x -> 1.5x -> 2x -> 1x (remembered between runs).
 	void cycleSpeed();
 	void setSpeed(double speed);
-	[[nodiscard]] static std::vector<double> Speeds();
+	// The slider's position. saveVolume() when it is let go.
 	void setVolume(double volume);
+	void saveVolume();
 	void setMuted(bool muted);
 	[[nodiscard]] double volume() const;
 	[[nodiscard]] bool muted() const;
@@ -84,6 +85,7 @@ private:
 		double startAt,
 		const QString &fileName = {});
 	void applySpeed();
+	void applyVolume();
 
 	QMediaPlayer _player;
 	QAudioOutput _output;

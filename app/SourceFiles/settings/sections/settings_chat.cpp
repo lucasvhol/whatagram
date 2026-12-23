@@ -68,9 +68,9 @@ protected:
 			st::normalFont->width(text) + 12 + st::msgDateFont->width(time) }) + pad.left() + pad.right();
 		const auto quoteH = QuoteHeight();
 		const auto bubble = QRect(
-			style::ConvertScale(4),
+			0,
 			style::ConvertScale(6),
-			std::min(inner + 22, width() - 8),
+			std::min(inner + 22, width()),
 			bubbleHeight());
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::msgInBg);
@@ -111,7 +111,6 @@ protected:
 } // namespace
 
 void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
-	using SettingsInternal::Flag;
 	using SettingsInternal::SetBool;
 	using SettingsInternal::Settings;
 
@@ -127,7 +126,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	}, 396, 0);
 	raw->addHeader(u"Space between messages"_q);
 	raw->setLastEntryId(u"chats.spacing"_q);
-	raw->addWidgets({ new MessageSpacingPreview(raw) }, 396, 0);
+	raw->addStretched(new MessageSpacingPreview(raw));
 	raw->addSlider({ 0, 2, 4, 6, 8, 12, 16 }, [] {
 		return MessageSpacing();
 	}, [](int spacing) {
@@ -142,7 +141,45 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 	raw->setLastEntryId(u"chats.group_media"_q);
 	raw->addDescription(u"Photos and videos someone sends in a row, within a minute of each other, show as one album. Albums sent from WhatsApp are always grouped."_q);
 	raw->addDivider();
-	raw->addHeader(u"Group sender names"_q);
+	raw->addRow(&st::menuIconGroups, u"Names in group chats"_q, [] {
+		switch (GroupSenderNameMode()) {
+		case GroupSenderDisplay::NameOnly: return u"Name"_q;
+		case GroupSenderDisplay::NumberOnly: return u"Phone number"_q;
+		default: return u"Name and number"_q;
+		}
+	}, [=] {
+		showPage(Page::SenderNames, true);
+	});
+	raw->addDivider();
+	raw->addHeader(u"Replies to your messages"_q);
+	raw->setLastEntryId(u"chats.reply_own_name"_q);
+	raw->addDescription(u"How your own messages are named when someone replies to them."_q);
+	raw->addStretched(new ReplyNamePreview(raw));
+	raw->addRadio(u"You"_q, [] { return !ReplyShowsOwnName(); }, [] {
+		SetBool(u"chats/reply_own_name"_q, false);
+	});
+	raw->addRadio(u"Your profile name"_q, [] { return ReplyShowsOwnName(); }, [] {
+		SetBool(u"chats/reply_own_name"_q, true);
+	});
+	raw->addDivider();
+	raw->addHeader(u"Double click"_q);
+	raw->setLastEntryId(u"chats.double_click"_q);
+	raw->addDescription(u"What double-clicking a message does."_q);
+	raw->addStretched(new DoubleClickPreview(raw));
+	for (const auto &[value, text] : {
+			std::pair{ 1, u"Double-click to reply"_q },
+			std::pair{ 2, u"Double-click to react with \u2764\uFE0F"_q },
+			std::pair{ 0, u"Double-click does nothing"_q } }) {
+		raw->addRadio(text, [value = value] { return DoubleClickAction() == value; }, [value = value] {
+			auto settings = Settings();
+			settings.setValue(u"chats/double_click"_q, value);
+			NotifySettingsChanged();
+		});
+	}
+}
+
+void SettingsBox::buildSenderNamesPage(not_null<SettingsPage*> raw) {
+	raw->addHeader(u"What to show"_q);
 	raw->setLastEntryId(u"chats.group_sender_display"_q);
 	raw->addDescription(u"How group messages identify their senders. Saved contacts keep their contact name unless Phone number only is selected."_q);
 	raw->addWidgets({
@@ -194,21 +231,15 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 			SetGroupSenderUnknownRight(on);
 		});
 	}
-	raw->addDivider();
-	raw->addHeader(u"Replies to your messages"_q);
-	raw->setLastEntryId(u"chats.reply_own_name"_q);
-	raw->addDescription(u"How your own messages are named when someone replies to them."_q);
-	raw->addWidgets({ new ReplyNamePreview(raw) }, 396, 0);
-	raw->addRadio(u"You"_q, [] { return !ReplyShowsOwnName(); }, [] {
-		SetBool(u"chats/reply_own_name"_q, false);
-	});
-	raw->addRadio(u"Your profile name"_q, [] { return ReplyShowsOwnName(); }, [] {
-		SetBool(u"chats/reply_own_name"_q, true);
-	});
-	raw->addDivider();
-	raw->addHeader(u"Messaging"_q);
+}
+
+// Writing a message: how it is sent, what the field does, translation.
+void SettingsBox::buildMessagingPage(not_null<SettingsPage*> raw) {
+	using SettingsInternal::SetBool;
+
+	raw->addHeader(u"Sending"_q);
 	raw->addDescription(u"How a message is sent, and what the field does as you type."_q);
-	raw->addWidgets({ new ComposerPreview(raw) }, 396, 0);
+	raw->addStretched(new ComposerPreview(raw));
 	raw->addRadio(u"Send with Enter"_q, [] { return SendWithEnter(); }, [] {
 		SetBool(u"chats/send_enter"_q, true);
 	});
@@ -224,21 +255,6 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 		SetBool(u"chats/capitalize_first"_q, on);
 	});
 	raw->setLastEntryId(u"chats.capitalize"_q);
-	raw->addDivider();
-	raw->addHeader(u"Message interactions"_q);
-	raw->setLastEntryId(u"chats.double_click"_q);
-	raw->addDescription(u"What double-clicking a message does."_q);
-	raw->addWidgets({ new DoubleClickPreview(raw) }, 396, 0);
-	for (const auto &[value, text] : {
-			std::pair{ 1, u"Double-click to reply"_q },
-			std::pair{ 2, u"Double-click to react with \u2764\uFE0F"_q },
-			std::pair{ 0, u"Double-click does nothing"_q } }) {
-		raw->addRadio(text, [value = value] { return DoubleClickAction() == value; }, [value = value] {
-			auto settings = Settings();
-			settings.setValue(u"chats/double_click"_q, value);
-			NotifySettingsChanged();
-		});
-	}
 	raw->addDivider();
 	{
 		// Translation (from zapfast-plus): off until chosen, asked first.
@@ -288,10 +304,14 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 				[](QString code) { T::SetTargetLanguage(code.left(8)); });
 		});
 		raw->addDescription(u"Adds Translate to a message's menu. The text of each message you translate is sent to the service you pick; nothing is sent otherwise."_q);
-		raw->addDivider();
 	}
-	raw->addHeader(u"Status"_q);
-	raw->addWidgets({ new StatusPreview(raw) }, 396, 0);
+}
+
+void SettingsBox::buildStatusPage(not_null<SettingsPage*> raw) {
+	using SettingsInternal::Flag;
+	using SettingsInternal::SetBool;
+
+	raw->addStretched(new StatusPreview(raw));
 	raw->addToggle(&st::menuIconStatus, u"Use Status"_q, [] { return StatusEnabled(); }, [=](bool on) {
 		SetBool(u"status/enabled"_q, on);
 		rebuild();
@@ -325,10 +345,10 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 		raw->addRow(&st::menuIconTagFilter, u"Chat categories"_q, nullptr, [=] {
 			showPage(Page::Categories, true);
 		});
-		raw->addToggle(&st::menuIconShowInChat, u"Fit sidebar to categories automatically"_q, [] { return AutoSidebarResize(); }, [](bool on) {
+		raw->addToggle(&st::menuIconExpand, u"Fit sidebar to categories automatically"_q, [] { return AutoSidebarResize(); }, [](bool on) {
 			SetBool(u"dialogs/auto_sidebar_resize"_q, on);
 		});
-		raw->addDescription(u"Choose and reorder the tabs over the chat list. Tabs that don't fit go into the \u22EF menu; double-click the sidebar's edge to fit them all."_q);
+		raw->addDescription(u"Choose and reorder the tabs over the chat list. Tabs that don't fit go into a menu after the last one; double-click the sidebar's edge to fit them all."_q);
 	} else {
 		raw->addDescription(u"Category tabs are hidden; All chats is shown."_q);
 	}
@@ -336,7 +356,7 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 	raw->addHeader(u"Archived chats"_q);
 	raw->setLastEntryId(u"chats.archive"_q);
 	raw->addDescription(u"Choose where the Archived chats folder appears. In the chat list, it shows under All chats."_q);
-	raw->addWidgets({ new ArchivePlacementPreview(raw) }, 396, 0);
+	raw->addStretched(new ArchivePlacementPreview(raw));
 	const auto compact = [] {
 		return (ArchiveDisplay() == ArchivePlace::Collapsed)
 			|| (ArchiveDisplay() == ArchivePlace::Compact);
@@ -372,7 +392,7 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 		SetBool(u"dialogs/community_tags"_q, on);
 	});
 	raw->addDescription(u"The small tag with the community's name on a group's row in the chat list."_q);
-	raw->addWidgets({ new CommunityTagPreview(raw) }, 396, 0);
+	raw->addStretched(new CommunityTagPreview(raw));
 	raw->addDivider();
 	raw->addHeader(u"Main menu"_q);
 	raw->setLastEntryId(u"chats.main_menu_row"_q);
@@ -382,8 +402,6 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 }
 
 void SettingsBox::buildCategoriesPage(not_null<SettingsPage*> raw) {
-	using SettingsInternal::SetBool;
-
 	raw->addHeader(u"Category tabs"_q);
 	raw->addDescription(u"Switch a tab on or off, or drag it by its handle to change the order. All chats always comes first."_q);
 	const auto core = _core;
@@ -396,16 +414,10 @@ void SettingsBox::buildCategoriesPage(not_null<SettingsPage*> raw) {
 		}
 		return Categories(labels, !core->favoriteChats().isEmpty());
 	}, st::settingsPadding) }, 0, 0);
-	raw->addDivider();
-	raw->addToggle(&st::menuIconShowInChat, u"Fit sidebar to categories automatically"_q, [] { return AutoSidebarResize(); }, [](bool on) {
-		SetBool(u"dialogs/auto_sidebar_resize"_q, on);
-	});
 	raw->addDescription(u"Right-click the tabs over the chat list to show or hide them quickly."_q);
 }
 
 void SettingsBox::buildMainMenuPage(not_null<SettingsPage*> raw) {
-	using SettingsInternal::SetBool;
-
 	raw->addHeader(u"Main menu shortcuts"_q);
 	raw->addDescription(u"Choose which shortcuts appear in the main menu. You can also right-click an item in the menu to hide it."_q);
 	for (const auto &item : CustomizableMainMenuItems()) {

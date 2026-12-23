@@ -19,6 +19,9 @@ class QObject;
 class QPainter;
 class QUrl;
 
+class QThread;
+class QVideoFrame;
+
 namespace style {
 struct TextPalette;
 } // namespace style
@@ -88,7 +91,15 @@ void ReadMediaPreview(
 	QSize target,
 	bool contain,
 	std::function<void(QImage)> done);
-// Non-blocking first-frame thumbnail extraction for cached videos on Qt Multimedia.
+// A thread for media players without sound or controls. Closing one waits
+// for its own threads, up to a few hundred ms. What lives there is to go
+// with `finished`: the thread ends before the account closes.
+[[nodiscard]] QThread *StartPlayerThread(const QString &name);
+// Lets go of a video's last frame on another thread: with it the graphics
+// card's decoder shuts down, which takes up to a tenth of a second.
+void ReleaseVideoFrame(QVideoFrame &frame);
+// First-frame thumbnail extraction for cached videos on Qt Multimedia, one
+// at a time on a thread of its own.
 void ReadVideoPreview(
 	QObject *context,
 	std::unique_ptr<QIODevice> stream,

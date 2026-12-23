@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/poll_box.h"
 
-#include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "ui/painter.h"
 #include "window/feedback.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
+#include "styles/style_layers.h"
 #include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
@@ -22,17 +22,17 @@ constexpr auto kMaxOptions = 12;
 } // namespace
 
 PollBox::PollBox(QWidget *parent)
-: RpWidget(parent)
+: LayerPanel(parent, u"New poll"_q)
 , _question(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Ask a question"_q))
 , _multiple(this, u"Allow multiple answers"_q, false)
-, _create(this, rpl::single(u"Create"_q), st::defaultActiveButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultLightButton) {
+, _create(this, rpl::single(u"Create"_q), st::defaultBoxButton)
+, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
 	addOption();
 	addOption();
 	_create->setClickedCallback([=] { submit(); });
 	_cancel->setClickedCallback([=] { close(); });
 	_question->submits() | rpl::on_next([=] { _options.front()->setFocus(); }, lifetime());
-	setGeometry(parent->rect());
+	relayout();
 	show();
 	raise();
 	Ui::Whatagram::FadeInLayer(this);
@@ -60,8 +60,7 @@ void PollBox::addOption() {
 		}
 	}, lifetime());
 	_options.push_back(std::move(field));
-	layout();
-	update();
+	relayout();
 }
 
 void PollBox::optionsChanged() {
@@ -90,87 +89,34 @@ void PollBox::submit() {
 	_created.fire(std::move(poll));
 }
 
-QRect PollBox::panelRect() const {
-	const auto w = std::min(st::forwardWidth, width() - 2 * st::forwardMargin);
-	const auto h = std::min(_contentHeight, height() - 2 * st::forwardMargin);
-	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
-}
-
-void PollBox::layout() {
-	const auto &padding = st::forwardPadding;
-	// Fields take their height from their width: size them first.
-	const auto fieldWidth = std::min(st::forwardWidth, width() - 2 * st::forwardMargin) - padding.left() - padding.right();
-	_question->resizeToWidth(fieldWidth);
-	for (const auto &field : _options) {
-		field->resizeToWidth(fieldWidth);
-	}
-	auto y = st::forwardTitleHeight;
+int PollBox::layoutContent(int left, int top, int width) {
 	const auto skip = 8;
-	auto placed = std::vector<std::pair<QWidget*, int>>();
-	placed.push_back({ _question.data(), y });
-	y += _question->height() + skip + st::settingsSectionHeight;
-	for (const auto &field : _options) {
-		placed.push_back({ field.data(), y });
+	auto y = top + skip;
+	const auto place = [&](Ui::InputField *field) {
+		field->resizeToWidth(width);
+		field->moveToLeft(left, y);
 		y += field->height() + skip;
+	};
+	place(_question.data());
+	_optionsTop = y;
+	y += st::settingsSectionHeight;
+	for (const auto &field : _options) {
+		place(field.data());
 	}
 	y += skip;
-	placed.push_back({ _multiple.data(), y });
-	y += _multiple->heightNoMargins() + 2 * skip;
-	const auto buttonsTop = y;
-	y += _create->height() + padding.bottom() + skip;
-	_contentHeight = y;
-
-	const auto panel = panelRect();
-	const auto inner = panel.width() - padding.left() - padding.right();
-	for (const auto &[widget, top] : placed) {
-		if (const auto field = dynamic_cast<Ui::InputField*>(widget)) {
-			field->resizeToWidth(inner);
-		}
-		const auto margins = (widget == _multiple.data()) ? _multiple->getMargins() : QMargins();
-		widget->move(panel.x() + padding.left() - margins.left(), panel.y() + top - margins.top());
-	}
-	_create->moveToLeft(panel.right() + 1 - padding.right() - _create->width(), panel.y() + buttonsTop);
-	_cancel->moveToLeft(_create->x() - 8 - _cancel->width(), panel.y() + buttonsTop);
+	_multiple->moveToLeft(left, y);
+	y += _multiple->heightNoMargins();
+	y += placeButtons(left, y, width, { _create.data(), _cancel.data() });
+	return y - top;
 }
 
-void PollBox::resizeEvent(QResizeEvent *e) {
-	layout();
-}
-
-void PollBox::paintEvent(QPaintEvent *e) {
-	auto p = QPainter(this);
-	const auto panel = panelRect();
-	Ui::Whatagram::PaintBoxSurface(p, rect(), panel, st::forwardRadius, st::forwardTitleHeight);
-	const auto &padding = st::forwardPadding;
-	p.setFont(st::forwardTitleFont);
-	p.setPen(st::boxTitleFg);
-	p.drawText(
-		panel.x() + padding.left(),
-		panel.y() + (st::forwardTitleHeight - st::forwardTitleFont->height) / 2 + st::forwardTitleFont->ascent,
-		u"New Poll"_q);
+void PollBox::paintContent(QPainter &p, QRect panel) {
 	p.setFont(st::semiboldFont);
 	p.setPen(st::windowActiveTextFg);
-	const auto optionsTop = _options.front()->y() - st::settingsSectionHeight;
 	p.drawText(
-		panel.x() + padding.left(),
-		optionsTop + (st::settingsSectionHeight - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
+		panel.x() + st::forwardPadding.left(),
+		_optionsTop + (st::settingsSectionHeight - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
 		u"Options"_q);
-}
-
-void PollBox::mousePressEvent(QMouseEvent *e) {
-	if (!panelRect().contains(e->pos())) {
-		close();
-	}
-}
-
-void PollBox::keyPressEvent(QKeyEvent *e) {
-	if (e->key() == Qt::Key_Escape) {
-		close();
-	}
-}
-
-void PollBox::close() {
-	Ui::Whatagram::FadeOutLayer(this);
 }
 
 } // namespace Window

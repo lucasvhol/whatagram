@@ -9,7 +9,12 @@
 #include "ui/integration.h"
 
 #include <QtWidgets/QApplication>
+#include <QtCore/QVariant>
 #include <rpl/event_stream.h>
+
+#include <memory>
+
+class QSettings;
 
 namespace Core {
 
@@ -58,6 +63,35 @@ void SetUrlHandler(Fn<bool(const QString &url)> handler);
 
 [[nodiscard]] QString DataDir();
 [[nodiscard]] QString CacheDir();
+
+// settings.ini. On the main thread reads come from memory: a QSettings of
+// its own for each of them checks the file on disk, and settings are read
+// for every message and repaint. Writes are saved when this object goes.
+class SettingsFile final {
+public:
+	SettingsFile();
+	SettingsFile(const SettingsFile &) = delete;
+	SettingsFile &operator=(const SettingsFile &) = delete;
+	~SettingsFile();
+
+	[[nodiscard]] QVariant value(const QString &key, const QVariant &fallback = QVariant()) const;
+	[[nodiscard]] bool contains(const QString &key) const;
+	void setValue(const QString &key, const QVariant &value);
+	void remove(const QString &key);
+	// Saves now, and reads what something else wrote to the file.
+	void sync();
+
+	// For code that takes a QSettings.
+	[[nodiscard]] const QSettings &forReading() const;
+	[[nodiscard]] QSettings &forWriting();
+
+private:
+	[[nodiscard]] QSettings &own() const;
+	[[nodiscard]] QSettings &reader() const;
+
+	mutable std::unique_ptr<QSettings> _own;
+
+};
 
 // Accounts: up to kMaxAccounts in one data folder (accounts/N), one open
 // per run; switching restarts into another.
