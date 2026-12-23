@@ -317,7 +317,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.id = u"chats.status"_q,
 			.title = u"Use Status"_q,
 			.section = u"Status"_q,
-			.keywords = u"status stories green rings photos"_q,
+			.keywords = u"status stories green rings photos view chat menu right-click"_q,
 			.page = P::Status,
 			.targetId = u"chats.status"_q,
 			.icon = &st::menuIconStatus,

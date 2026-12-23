@@ -513,7 +513,10 @@ void ShowStatusComposer(QWidget *parent, not_null<Bridge::Core*> core) {
 	} else if (minutes < 60) {
 		return u"%1 min ago"_q.arg(minutes);
 	}
-	return QLocale().toString(QDateTime::fromSecsSinceEpoch(ts).time(), QLocale::ShortFormat);
+	const auto when = QDateTime::fromSecsSinceEpoch(ts);
+	const auto time = QLocale().toString(when.time(), QLocale::ShortFormat);
+	// A status lives for a day, so many are from yesterday.
+	return (when.date() < QDate::currentDate()) ? u"Yesterday, "_q + time : time;
 }
 
 // WhatsApp's text statuses come on a colored background.
@@ -536,6 +539,13 @@ bool HasUnseenStatuses(not_null<Bridge::Core*> core) {
 		return !status.fromMe && !snapshot.muted.contains(status.sender)
 			&& !snapshot.viewed.contains(status.id)
 			&& status.expiresAt > now;
+	});
+}
+
+bool HasStatuses(not_null<Bridge::Core*> core, const QString &sender) {
+	const auto now = QDateTime::currentSecsSinceEpoch();
+	return ranges::any_of(core->statuses().items, [&](const Bridge::Message &status) {
+		return !status.fromMe && status.sender == sender && status.expiresAt > now;
 	});
 }
 
@@ -584,17 +594,20 @@ void PaintStatusRing(QPainter &p, QRectF rect, const std::vector<bool> &unseen) 
 StatusList::StatusList(
 		Ui::ElasticScroll *scroll,
 		QWidget *overlayParent,
-		not_null<Bridge::Core*> core)
+		not_null<Bridge::Core*> core,
+		Place place)
 : RpWidget(scroll)
 , _scroll(scroll)
 , _overlayParent(overlayParent)
 , _core(core)
+, _place(place)
 , _add(this, st::infoBoxClose) {
 	setObjectName(u"statusList"_q);
 	setAccessibleName(u"Status updates"_q);
 	setMouseTracking(true);
 	setFocusPolicy(Qt::StrongFocus);
-	_add->setIconOverride(&st::menuIconAddMembers);
+	const auto addIcon = (_place == Place::Popup) ? &st::statusAddIcon : &st::menuIconAddMembers;
+	_add->setIconOverride(addIcon, addIcon);
 	_add->setAccessibleName(u"Add status"_q);
 	_add->setFocusPolicy(Qt::TabFocus);
 	_add->setClickedCallback([=] { ShowStatusComposer(_overlayParent, _core); });
@@ -614,14 +627,30 @@ StatusList::StatusList(
 	refresh();
 }
 
+int StatusList::rowsHeight() const {
+	return _tops.empty() ? 0 : _tops.back();
+}
+
+rpl::producer<> StatusList::rowsHeightChanges() const {
+	return _rowsHeightChanges.events();
+}
+
+QRect StatusList::rowRect(int row) const {
+	const auto band = (_place == Place::Popup && _rows[row].heading) ? st::infoDividerHeight : 0;
+	const auto top = _tops[row] + band;
+	return QRect(0, top, width(), _tops[row + 1] - top);
+}
+
 int StatusList::resizeGetHeight(int newWidth) {
-	_add->moveToRight(st::dialogsPadding.right(),
+	// In the popup, right under its close button.
+	_add->moveToRight((_place == Place::Popup) ? 0 : st::dialogsPadding.right(),
 		(st::dialogsRowHeight - _add->height()) / 2,
 		newWidth);
 	return _tops.empty() ? _scroll->height() : std::max(_tops.back(), _scroll->height());
 }
 
 void StatusList::refresh() {
+	const auto oldHeight = rowsHeight();
 	const auto oldTop = _scroll->scrollTop();
 	const auto first = _tops.empty() || oldTop >= _tops.back()
 		? -1
@@ -631,9 +660,11 @@ void StatusList::refresh() {
 	_rows.clear();
 	_tops = { 0 };
 	const auto append = [&](StatusAuthor row) {
-		const auto rowHeight = row.heading
-			? st::settingsSectionHeight
-			: st::dialogsRowHeight;
+		const auto rowHeight = !row.heading
+			? st::dialogsRowHeight
+			: (_place == Place::Popup)
+			? (st::infoDividerHeight + st::infoSectionHeader)
+			: st::settingsSectionHeight;
 		_rows.push_back(std::move(row));
 		_tops.push_back(_tops.back() + rowHeight);
 	};
@@ -706,6 +737,9 @@ void StatusList::refresh() {
 		setCursor(style::cur_default);
 	}
 	update();
+	if (rowsHeight() != oldHeight) {
+		_rowsHeightChanges.fire({});
+	}
 }
 
 bool StatusList::selectable(int row) const {
@@ -719,24 +753,35 @@ int StatusList::rowAt(QPoint point) const {
 		return -1;
 	}
 	const auto row = int(ranges::upper_bound(_tops, point.y()) - _tops.begin()) - 1;
-	return selectable(row) ? row : -1;
+	return (selectable(row) && rowRect(row).contains(point)) ? row : -1;
 }
 
 void StatusList::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(e->rect(), st::dialogsBg);
-	const auto left = st::dialogsPadding.left();
-	const auto right = width() - st::dialogsPadding.right();
+	const auto popup = (_place == Place::Popup);
+	const auto &bg = popup ? st::boxBg : st::dialogsBg;
+	const auto &bgOver = popup ? st::windowBgOver : st::dialogsBgOver;
+	const auto &nameFg = popup ? st::windowBoldFg : st::dialogsNameFg;
+	const auto &textFg = popup ? st::windowSubTextFg : st::dialogsTextFg;
+	p.fillRect(e->rect(), bg);
+	// The popup's rows line up with its title.
+	const auto left = popup ? st::forwardPadding.left() : st::dialogsPadding.left();
+	const auto right = width() - (popup ? st::forwardPadding.right() : st::dialogsPadding.right());
+	const auto photoSkip = popup ? st::forwardPhotoSkip : left;
 	const auto first = std::max(0, int(ranges::upper_bound(_tops, e->rect().top()) - _tops.begin()) - 1);
 	for (auto i = first; i < int(_rows.size()) && _tops[i] <= e->rect().bottom(); ++i) {
-		const auto top = _tops[i];
-		const auto h = _tops[i + 1] - top;
+		const auto rect = rowRect(i);
+		const auto top = rect.y();
+		const auto h = rect.height();
 		const auto &row = _rows[i];
+		if (top > _tops[i]) {
+			p.fillRect(0, _tops[i], width(), top - _tops[i], st::boxDividerBg);
+		}
 		const auto over = (_selected == i && hasFocus()) ? 1. : _hover.value(i);
 		if (over > 0.) {
-			p.fillRect(0, top, width(), h, anim::color(st::dialogsBg, st::dialogsBgOver, over));
+			p.fillRect(0, top, width(), h, anim::color(bg, bgOver, over));
 		}
-		const auto rippleColor = st::dialogsRippleBg->c;
+		const auto rippleColor = (popup ? st::windowBgRipple : st::dialogsRippleBg)->c;
 		_ripple.paint(p, i, 0, top, width(), &rippleColor);
 		if (row.heading) {
 			const auto muted = row.section == StatusSection::Muted;
@@ -744,7 +789,7 @@ void StatusList::paintEvent(QPaintEvent *e) {
 			const auto label = muted ? row.name + u" · "_q + QString::number(row.count) : row.name;
 			const auto available = std::max(0, right - left - (muted ? icon.width() + left : 0));
 			p.setFont(st::semiboldFont);
-			p.setPen(st::dialogsTextFg);
+			p.setPen(popup ? st::windowActiveTextFg : st::dialogsTextFg);
 			p.drawText(QRect(left, top, available, h), Qt::AlignVCenter, st::semiboldFont->elided(label, available));
 			if (muted) {
 				p.save();
@@ -758,7 +803,7 @@ void StatusList::paintEvent(QPaintEvent *e) {
 		}
 		if (row.section == StatusSection::Empty) {
 			p.setFont(st::normalFont);
-			p.setPen(st::dialogsTextFg);
+			p.setPen(textFg);
 			p.drawText(QRect(left, top, std::max(0, right - left), h),
 				Qt::AlignCenter | Qt::TextWordWrap, row.name);
 			continue;
@@ -771,13 +816,13 @@ void StatusList::paintEvent(QPaintEvent *e) {
 			_avatars.insert(row.sender, image);
 		}
 		PaintAuthor(p, *image, row, bounds);
-		const auto textLeft = bounds.right() + 1 + left;
+		const auto textLeft = bounds.right() + 1 + photoSkip;
 		const auto mine = row.section == StatusSection::Mine;
 		if (mine && _add->hasFocus()) {
 			p.save();
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
-			p.setBrush(st::dialogsBgOver);
+			p.setBrush(bgOver);
 			p.drawEllipse(_add->geometry());
 			p.restore();
 		}
@@ -787,11 +832,11 @@ void StatusList::paintEvent(QPaintEvent *e) {
 				+ u" · "_q + Ago(row.newest)
 			: u"Add a status update"_q;
 		p.setFont(st::semiboldFont);
-		p.setPen(st::dialogsNameFg);
+		p.setPen(nameFg);
 		p.drawText(textLeft, top + h / 2 - st::semiboldFont->descent,
 			st::semiboldFont->elided(row.name, available));
 		p.setFont(st::normalFont);
-		p.setPen(st::dialogsTextFg);
+		p.setPen(textFg);
 		p.drawText(textLeft, top + h / 2 + st::normalFont->ascent,
 			st::normalFont->elided(subtitle, available));
 	}
@@ -818,8 +863,8 @@ void StatusList::mousePressEvent(QMouseEvent *e) {
 	if (const auto index = rowAt(e->pos()); index >= 0) {
 		setFocus(Qt::MouseFocusReason);
 		_selected = _pressed = index;
-		_ripple.start(index, QSize(width(), _tops[index + 1] - _tops[index]),
-			e->pos() - QPoint(0, _tops[index]), [=] { update(); });
+		const auto rect = rowRect(index);
+		_ripple.start(index, rect.size(), e->pos() - rect.topLeft(), [=] { update(); });
 		update();
 	}
 }
@@ -878,7 +923,11 @@ StatusLayer::StatusLayer(QWidget *parent, not_null<Bridge::Core*> core)
 , _scroll(this, st::dialogsScrollArea)
 , _close(this, st::infoBoxClose) {
 	setObjectName(u"statusLayer"_q);
-	_list = _scroll->setOwnedWidget(object_ptr<StatusList>(_scroll.data(), parent, core));
+	_list = _scroll->setOwnedWidget(object_ptr<StatusList>(
+		_scroll.data(),
+		parent,
+		core,
+		StatusList::Place::Popup));
 	_list->show();
 	_close->setAccessibleName(u"Close status"_q);
 	_close->setClickedCallback([=] { dismiss(); });
@@ -886,6 +935,7 @@ StatusLayer::StatusLayer(QWidget *parent, not_null<Bridge::Core*> core)
 	const auto escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
 	escape->setContext(Qt::WidgetWithChildrenShortcut);
 	connect(escape, &QShortcut::activated, this, [=] { dismiss(); });
+	_list->rowsHeightChanges() | rpl::on_next([=] { relayout(); }, lifetime());
 	relayout();
 	show();
 	Ui::Whatagram::FadeInLayer(this);
@@ -904,18 +954,25 @@ void StatusLayer::dismiss() {
 
 int StatusLayer::layoutContent(int left, int top, int width) {
 	const auto panelWidth = std::max(0, width + st::forwardPadding.left() + st::forwardPadding.right());
-	const auto viewport = std::clamp(
-		height() - 2 * st::forwardMargin - st::forwardTitleHeight - st::forwardRadius,
-		0,
-		6 * st::dialogsRowHeight);
+	// As tall as the list, up to a limit or the window's own height.
+	const auto available = height() - 2 * st::forwardMargin - st::forwardTitleHeight - st::forwardRadius;
+	const auto viewport = std::max(
+		std::min({ _list->rowsHeight(), available, int(st::statusPopupMaxHeight) }),
+		0);
 	const auto x = left - st::forwardPadding.left();
 	_scroll->setGeometry(x, top, panelWidth, viewport);
 	_close->moveToLeft(x + panelWidth - _close->width(), top - st::forwardTitleHeight);
 	return viewport + st::forwardRadius;
 }
-StatusViewer::StatusViewer(QWidget *parent, not_null<Bridge::Core*> core, const QString &sender)
+
+StatusViewer::StatusViewer(
+	QWidget *parent,
+	not_null<Bridge::Core*> core,
+	const QString &sender,
+	Range range)
 : RpWidget(parent)
 , _core(core)
+, _range(range)
 , _close(this, st::mediaViewClose)
 , _menu(this, st::statusMore)
 , _mute(this, st::statusVolume)
@@ -1283,6 +1340,9 @@ void StatusViewer::layoutControls() {
 }
 
 std::vector<QString> StatusViewer::playableAuthors() const {
+	if (_range == Range::OneContact) {
+		return { _sender };
+	}
 	auto out = std::vector<QString>();
 	const auto includeMuted = ranges::any_of(CollectStatusAuthors(_core), [&](const StatusAuthor &a) {
 		return a.section == StatusSection::Muted && a.sender == _sender;

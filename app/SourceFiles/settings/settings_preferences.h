@@ -158,6 +158,8 @@ struct CategoryInfo {
 [[nodiscard]] bool StatusEnabled();
 // The rings on photos of contacts with an unseen Status.
 [[nodiscard]] bool StatusRingsShown();
+// "View status" in the menu of a chat whose contact has a Status.
+[[nodiscard]] bool StatusInChatMenu();
 // ZF15: a subgroup's community tag on its chat-list row (on by default).
 [[nodiscard]] bool CommunityTagsShown();
 // A photo or video the phone no longer has: a one-line note instead of a

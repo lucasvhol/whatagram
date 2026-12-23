@@ -39,13 +39,26 @@ struct StatusAuthor {
 };
 
 [[nodiscard]] bool HasUnseenStatuses(not_null<Bridge::Core*> core);
+// Whether a contact has a status to open, seen or not.
+[[nodiscard]] bool HasStatuses(not_null<Bridge::Core*> core, const QString &sender);
 [[nodiscard]] std::map<QString, std::vector<bool>> StatusRings(not_null<Bridge::Core*> core);
 void PaintStatusRing(QPainter &p, QRectF rect, const std::vector<bool> &unseen);
 
 class StatusList final : public Ui::RpWidget {
 public:
-	StatusList(Ui::ElasticScroll *scroll, QWidget *overlayParent, not_null<Bridge::Core*> core);
+	// Where it is shown: the sidebar's Status tab, looking like the chat
+	// list, or the Status popup, looking like the info panel.
+	enum class Place { Sidebar, Popup };
+
+	StatusList(
+		Ui::ElasticScroll *scroll,
+		QWidget *overlayParent,
+		not_null<Bridge::Core*> core,
+		Place place = Place::Sidebar);
 	void refresh();
+	// The height of all the rows, whatever the visible area.
+	[[nodiscard]] int rowsHeight() const;
+	[[nodiscard]] rpl::producer<> rowsHeightChanges() const;
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -61,10 +74,13 @@ private:
 	void updateHover(QPoint point);
 	[[nodiscard]] int rowAt(QPoint point) const;
 	[[nodiscard]] bool selectable(int row) const;
+	// The part of a row under the band that separates popup sections.
+	[[nodiscard]] QRect rowRect(int row) const;
 
 	const not_null<Ui::ElasticScroll*> _scroll;
 	const not_null<QWidget*> _overlayParent;
 	const not_null<Bridge::Core*> _core;
+	const Place _place;
 	object_ptr<Ui::IconButton> _add;
 	std::vector<StatusAuthor> _rows;
 	std::vector<int> _tops;
@@ -75,6 +91,7 @@ private:
 	Ui::Whatagram::HoverAnimator<int> _hover;
 	Ui::Whatagram::RowRipple<int> _ripple;
 	int _pressed = -1;
+	rpl::event_stream<> _rowsHeightChanges;
 };
 
 class StatusLayer final : public LayerPanel {
@@ -93,7 +110,15 @@ private:
 
 class StatusViewer final : public Ui::RpWidget {
 public:
-	StatusViewer(QWidget *parent, not_null<Bridge::Core*> core, const QString &sender);
+	// Which statuses it plays: on to the next contacts' after this one's
+	// (from the list), or only this contact's (from their chat).
+	enum class Range { Everyone, OneContact };
+
+	StatusViewer(
+		QWidget *parent,
+		not_null<Bridge::Core*> core,
+		const QString &sender,
+		Range range = Range::Everyone);
 	~StatusViewer() override;
 	[[nodiscard]] int feedbackBottomInset() const;
 
@@ -142,6 +167,7 @@ private:
 	[[nodiscard]] QRect viewersRect() const;
 
 	const not_null<Bridge::Core*> _core;
+	const Range _range;
 	QString _sender;
 	QString _owner;
 	std::vector<Bridge::Message> _items;

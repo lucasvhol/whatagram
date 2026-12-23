@@ -797,6 +797,14 @@ print(bernoulli(n))```"),
                 })?;
                 b.set_expiry(status_chat, &id, status_expiry(now - 3600 * (3 - i as i64)))?;
             }
+            // Run again with this set: Ada posts another one, unseen.
+            if std::env::var_os("WHATAGRAM_DEMO_NEW_STATUS").is_some() {
+                b.upsert_message(&NewMessage {
+                    chat: status_chat, id: "ST_NEW", sender: people[0].0, from_me: false, ts: now - 30,
+                    kind: kind::TEXT, text: Some("One more note"), status: status::NONE, raw: None, ..Default::default()
+                })?;
+                b.set_expiry(status_chat, "ST_NEW", status_expiry(now - 30))?;
+            }
         }
         // An archived chat with unread messages, and a muted one.
         b.set_archived(people[6].0, true)?;

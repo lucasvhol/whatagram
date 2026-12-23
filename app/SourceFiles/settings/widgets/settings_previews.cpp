@@ -303,6 +303,25 @@ void StatusPreview::paintEvent(QPaintEvent *e) {
 			QRectF(row.x() + padding.left() - 2., row.y() + padding.top() - 2., size + 4., size + 4.),
 			{ true, true, false });
 	}
+	if (StatusInChatMenu()) {
+		// The chat's menu, open over the row.
+		const auto text = u"View status"_q;
+		const auto &icon = st::menuIconStatus;
+		const auto w = S(12) + icon.width() + S(10) + st::normalFont->width(text) + S(16);
+		const auto h = st::dialogsRowHeight - S(20);
+		const auto menu = QRect(row.right() - S(8) - w, row.y() + S(10), w, h);
+		Ui::Whatagram::PaintPanelShadow(p, menu, S(8));
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::menuBg);
+		p.drawRoundedRect(menu, S(8), S(8));
+		icon.paint(p, menu.x() + S(12), menu.y() + (h - icon.height()) / 2, width());
+		p.setFont(st::normalFont);
+		p.setPen(st::windowFg);
+		p.drawText(
+			QRect(menu.x() + S(12) + icon.width() + S(10), menu.y(), w, h),
+			Qt::AlignVCenter | Qt::AlignLeft,
+			text);
+	}
 }
 
 LoopingPreview::LoopingPreview(QWidget *parent, int periodMs, int stillMs)

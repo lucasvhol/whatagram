@@ -85,9 +85,17 @@ int UnreadChatsIn(not_null<Bridge::Core*> core, Filter filter, const QString &la
 	return result;
 }
 
-// A small photo or video mark for the preview line, drawn in `color` so it
-// follows the theme: a framed landscape, or a camera with its lens.
-void PaintMediaGlyph(QPainter &p, bool video, QRectF rect, QColor color) {
+// Kinds the preview line marks with a glyph instead of the word.
+[[nodiscard]] bool HasMediaGlyph(Bridge::Kind kind) {
+	return kind == Bridge::Kind::Image
+		|| kind == Bridge::Kind::Video
+		|| kind == Bridge::Kind::Document;
+}
+
+// A small photo, video or file mark for the preview line, drawn in `color`
+// so it follows the theme: a framed landscape, a camera with its lens, or a
+// page with a folded corner.
+void PaintMediaGlyph(QPainter &p, Bridge::Kind kind, QRectF rect, QColor color) {
 	auto hq = PainterHighQualityEnabler(p);
 	const auto stroke = std::max(rect.height() / 9., 1.);
 	auto pen = QPen(color, stroke);
@@ -97,7 +105,7 @@ void PaintMediaGlyph(QPainter &p, bool video, QRectF rect, QColor color) {
 	p.setBrush(Qt::NoBrush);
 	const auto inner = rect.adjusted(stroke / 2., stroke / 2., -stroke / 2., -stroke / 2.);
 	const auto radius = inner.height() / 5.;
-	if (video) {
+	if (kind == Bridge::Kind::Video) {
 		const auto body = QRectF(inner.left(), inner.top() + inner.height() * 0.12, inner.width() * 0.66, inner.height() * 0.76);
 		p.drawRoundedRect(body, radius, radius);
 		auto lens = QPainterPath();
@@ -107,6 +115,29 @@ void PaintMediaGlyph(QPainter &p, bool video, QRectF rect, QColor color) {
 		lens.closeSubpath();
 		p.setBrush(color);
 		p.drawPath(lens);
+	} else if (kind == Bridge::Kind::Document) {
+		// Narrower than the others, centered so the text after it lines up.
+		const auto width = inner.height() * 0.78;
+		const auto page = QRectF(inner.center().x() - width / 2., inner.top(), width, inner.height());
+		const auto fold = width * 0.42;
+		auto outline = QPainterPath();
+		outline.moveTo(page.right() - fold, page.top());
+		outline.lineTo(page.left() + radius, page.top());
+		outline.quadTo(page.topLeft(), QPointF(page.left(), page.top() + radius));
+		outline.lineTo(page.left(), page.bottom() - radius);
+		outline.quadTo(page.bottomLeft(), QPointF(page.left() + radius, page.bottom()));
+		outline.lineTo(page.right() - radius, page.bottom());
+		outline.quadTo(page.bottomRight(), QPointF(page.right(), page.bottom() - radius));
+		outline.lineTo(page.right(), page.top() + fold);
+		outline.closeSubpath();
+		p.drawPath(outline);
+		auto corner = QPainterPath();
+		corner.moveTo(page.right() - fold, page.top());
+		corner.lineTo(page.right() - fold, page.top() + fold);
+		corner.lineTo(page.right(), page.top() + fold);
+		corner.closeSubpath();
+		p.setBrush(color);
+		p.drawPath(corner);
 	} else {
 		p.drawRoundedRect(inner, radius, radius);
 		auto hills = QPainterPath();
@@ -1087,16 +1118,15 @@ void List::paintRow(
 		p.drawText(x, baseline, shown);
 		x += st::dialogsDateFont->width(shown);
 	}
-	// A photo or video shows as a small mark before its caption, not as
-	// the word; without a caption the word follows the mark.
+	// A photo, video or file shows as a small mark before its caption (or
+	// file name), not as the word; without one the word follows the mark.
 	const auto lastKind = Bridge::Kind(chat.lastKind);
-	const auto visual = !draft && (lastKind == Bridge::Kind::Image || lastKind == Bridge::Kind::Video);
-	if (visual) {
+	if (!draft && HasMediaGlyph(lastKind)) {
 		const auto size = st::dialogsDateFont->ascent * 0.92;
 		const auto width = size * 1.2;
 		if (textRight - x > width + 6) {
 			const auto color = (active ? st::dialogsTextFgActive : st::dialogsTextFgService)->c;
-			PaintMediaGlyph(p, lastKind == Bridge::Kind::Video, QRectF(x, baseline - size + 1, width, size), color);
+			PaintMediaGlyph(p, lastKind, QRectF(x, baseline - size + 1, width, size), color);
 			x += int(std::ceil(width)) + 5;
 			p.setFont(st::dialogsDateFont);
 		}

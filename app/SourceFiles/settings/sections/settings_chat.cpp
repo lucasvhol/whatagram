@@ -323,7 +323,13 @@ void SettingsBox::buildStatusPage(not_null<SettingsPage*> raw) {
 		}, [](bool on) {
 			SetBool(u"dialogs/status_rings"_q, on);
 		});
-		raw->addDescription(u"The ring around a contact's photo while they have a Status you haven't seen."_q);
+		raw->addDescription(u"The ring around a contact's photo while they have a Status you haven't seen. It goes away once you've seen everything, until they post again."_q);
+		raw->addToggle(nullptr, u"View status from a chat's menu"_q, [] {
+			return Flag(u"status/chat_menu"_q, true);
+		}, [](bool on) {
+			SetBool(u"status/chat_menu"_q, on);
+		});
+		raw->addDescription(u"Right-click a chat to open that contact's Status, without going through everyone else's."_q);
 	} else {
 		raw->addDescription(u"Status is hidden everywhere: no tab, no menu item, no rings on photos."_q);
 	}

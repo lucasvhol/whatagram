@@ -1867,6 +1867,11 @@ void MainWindow::startCall(const QString &chat, bool video) {
 void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, bool inChat) {
 	_chatMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto id = chat.id;
+	if (chat.kind == 0 && StatusInChatMenu() && HasStatuses(_core, id)) {
+		_chatMenu->addAction(u"View status"_q, [=] {
+			Ui::CreateChild<StatusViewer>(this, _core, id, StatusViewer::Range::OneContact);
+		}, &st::menuIconStatus);
+	}
 	const auto folder = _dialogs->folder();
 	const auto archived = (folder == Dialogs::Folder::Locked)
 		? chat.archived
@@ -3284,9 +3289,16 @@ void MainWindow::debugMessageInfo(const QString &id) {
 	Ui::CreateChild<MessageInfoBox>(this, _core, _history->chat(), id);
 }
 
-void MainWindow::debugChatMenu(const QString &chat) {
+void MainWindow::debugChatMenu(const QString &chat, const QString &action) {
 	if (const auto info = _core->chat(chat)) {
 		showChatMenu(*info, mapToGlobal(QPoint(200, 300)), _history->chat() == chat);
+		for (const auto &item : _chatMenu->actions()) {
+			if (!action.isEmpty() && item->text() == action) {
+				item->trigger(); // runs queued: the menu must outlive this
+				_chatMenu->hideMenu(true);
+				break;
+			}
+		}
 	}
 }
 

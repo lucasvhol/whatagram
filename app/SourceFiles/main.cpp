@@ -977,7 +977,11 @@ int main(int argc, char *argv[]) {
 	}
 	if (const auto i = args.indexOf(u"--chat-menu"_q); i >= 0 && i + 1 < args.size()) {
 		const auto chat = args[i + 1];
-		QTimer::singleShot(1000, &window, [&window, chat] { window.debugChatMenu(chat); });
+		// --chat-menu CHAT [ACTION]: opens the menu, or runs an action in it
+		// ("_" for spaces).
+		auto action = (i + 2 < args.size() && !args[i + 2].startsWith(u"--"_q)) ? args[i + 2] : QString();
+		action.replace(u'_', u' ');
+		QTimer::singleShot(1000, &window, [&window, chat, action] { window.debugChatMenu(chat, action); });
 	}
 	if (const auto i = args.indexOf(u"--confirm-delete"_q); i >= 0 && i + 1 < args.size()) {
 		const auto chat = args[i + 1];

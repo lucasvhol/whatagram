@@ -583,6 +583,8 @@ menuIconExpand: icon {{ "menu/expand", menuIconFg }};
 statusDisclosure: icon {{ "intro_country_dropdown", dialogsTextFg }};
 statusRingWidth: 2px;
 statusRingGap: 3px;
+statusAddIcon: icon {{ "menu/add", windowActiveTextFg }};
+statusPopupMaxHeight: 480px;
 dialogsArchiveCollapsedIcon: icon {{ "menu/archive", dialogsArchiveFg }};
 menuIconUnarchive: icon {{ "menu/unarchive", menuIconFg }};
 menuIconMarkRead: icon {{ "menu/read", menuIconFg }};

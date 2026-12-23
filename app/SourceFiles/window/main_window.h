@@ -148,7 +148,7 @@ public:
 	void debugBackgroundNotify(int account, const QString &chat, const QString &id, const QString &path);
 	void debugChatSearch(const QString &query);
 	void debugFilter(int filter);
-	void debugChatMenu(const QString &chat);
+	void debugChatMenu(const QString &chat, const QString &action = QString());
 	void confirmClearChat(const QString &chat, const QString &title);
 	void confirmDeleteChat(const QString &chat, const QString &title);
 	void debugMessageInfo(const QString &id);
