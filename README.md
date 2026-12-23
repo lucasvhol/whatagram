@@ -43,6 +43,7 @@ Whatagram brings a native desktop experience back to WhatsApp on Windows. Built 
 ### Messaging and calls
 
 - Text messages, media, voice notes, stickers, polls, reactions, replies and forwarding.
+- **Media player** — videos play while they download, with speed, loop, fullscreen and picture-in-picture; GIFs play in the chat and voice messages have their own speed.
 - Voice and video calls, including group video calls.
 - Statuses, scheduled messages and events.
 - Groups, channels, communities and business profiles with interactive buttons.
@@ -64,7 +65,7 @@ Whatagram brings a native desktop experience back to WhatsApp on Windows. Built 
 ### Privacy and local storage
 
 - **Privacy controls** — ghost mode, read-receipt controls and private status viewing.
-- **Message history** — optionally retain deleted and edited messages.
+- **Message history** — download older messages from your phone, and optionally retain deleted and edited messages.
 - **Screen privacy** — blur names, messages and media.
 - **Encrypted storage** — encrypted message archive and media cache, with keys held by Windows Credential Manager.
 
