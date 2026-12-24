@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QtGui/QtEvents>
 #include <QtGui/QKeySequence>
+#include <QtGui/QShortcut>
 #include <QtMultimedia/QMediaCaptureSession>
 #include <QtMultimedia/QMediaFormat>
 #include <QtMultimedia/QMediaRecorder>
@@ -520,6 +521,10 @@ int main(int argc, char *argv[]) {
 			window.debugReactionNotify(reaction, path);
 		});
 	}
+	// --held-targets: messages go from under the mouse in the open chat.
+	if (args.contains(u"--held-targets"_q)) {
+		QTimer::singleShot(2000, &window, [&window] { window.debugHeldTargets(); });
+	}
 	// --reactors-menu EMOJI: who gave the open chat's last message it.
 	if (const auto i = args.indexOf(u"--reactors-menu"_q); i > 0 && i + 1 < args.size()) {
 		QTimer::singleShot(1500, &window, [&window, emoji = args[i + 1]] { window.debugShowReactors(emoji); });
@@ -774,6 +779,13 @@ int main(int argc, char *argv[]) {
 					QApplication::sendEvent(focused ? focused : &window, &press);
 				};
 				const auto combination = QKeySequence::fromString(name)[0];
+				// A sent key press does not reach the window's shortcuts.
+				for (const auto shortcut : window.findChildren<QShortcut*>()) {
+					if (shortcut->key() == QKeySequence(combination)) {
+						Q_EMIT shortcut->activated();
+						return;
+					}
+				}
 				if (combination.key() != Qt::Key_unknown && name != name.toLower()) {
 					send(combination.key(), combination.keyboardModifiers(), QString());
 					return;

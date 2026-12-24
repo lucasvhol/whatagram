@@ -176,6 +176,11 @@ public:
 	bool makeRoom(int limit, bool keepOldest);
 	// Short chats sit at the bottom of the visible area, as in tdesktop.
 	void setMinHeight(int height);
+	// The area the wallpaper covers, from the scroll area's top left: the
+	// whole chat, so what is behind the header and the composer goes on here.
+	void setWallpaperArea(QRect area);
+	// Tests: the message under the mouse, held down, and the list changes.
+	void debugHeldTargets();
 
 	int resizeGetHeight(int newWidth) override;
 
@@ -382,9 +387,19 @@ private:
 
 	const bool _group;
 	int _minHeight = 0;
+	QRect _wallpaperArea;
 	std::vector<Item> _items;
 	Target _pressed;
 	Target _overTarget;
+	// Those two know their message by its place in _items: every change of
+	// the list goes between these, which find it again or let it go.
+	struct HeldTargets {
+		QString over;
+		QString pressed;
+	};
+	[[nodiscard]] HeldTargets holdTargets() const;
+	void restoreTargets(const HeldTargets &held);
+	[[nodiscard]] bool pointedAt(const Item &item) const;
 	QString _highlighted;
 	Ui::Animations::Simple _highlightAnimation;
 	QTimer _highlightTimer;

@@ -250,6 +250,8 @@ PRIVATE
     window/tray.h
     window/user_verify.cpp
     window/user_verify.h
+    window/window_placement.cpp
+    window/window_placement.h
     window/forward_box.cpp
     window/feedback.cpp
     window/feedback.h
@@ -811,6 +813,8 @@ add_executable(WhatagramSettingsTests
     SourceFiles/window/seasonal.h
     SourceFiles/window/theme.cpp
     SourceFiles/window/theme.h
+    SourceFiles/window/window_placement.cpp
+    SourceFiles/window/window_placement.h
     Tests/settings_tests.cpp
 )
 init_target(WhatagramSettingsTests)

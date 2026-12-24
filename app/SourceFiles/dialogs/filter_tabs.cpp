@@ -218,6 +218,12 @@ Filter FilterTabs::active() const {
 	return _active;
 }
 
+std::optional<Filter> FilterTabs::tabInPlace(int place) const {
+	return (place >= 0 && place < int(_tabs.size()))
+		? std::make_optional(_tabs[place].filter)
+		: std::nullopt;
+}
+
 rpl::producer<Filter> FilterTabs::changes() const {
 	return _changes.events();
 }

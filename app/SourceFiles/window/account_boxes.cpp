@@ -522,7 +522,7 @@ using Section = ShortcutsBox::Section;
 			{ u"Navigation"_q, {
 				{ u"Next chat"_q, { { u"Alt"_q, down }, { u"Ctrl"_q, u"Tab"_q } } },
 				{ u"Previous chat"_q, { { u"Alt"_q, up }, { u"Ctrl"_q, u"Shift"_q, u"Tab"_q } } },
-				{ u"All, Unread, Personal, Groups"_q, { { u"Ctrl"_q, u"1\u20134"_q } } },
+				{ u"First four categories"_q, { { u"Ctrl"_q, u"1\u20134"_q } } },
 				{ u"Status"_q, { { u"Ctrl"_q, u"5"_q } } },
 				{ u"Search chats"_q, { { u"Ctrl"_q, u"J"_q } } },
 				{ u"Search in this chat"_q, { { u"Ctrl"_q, u"F"_q } } },

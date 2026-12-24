@@ -10,6 +10,8 @@
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
 
+#include <optional>
+
 namespace Ui {
 class PopupMenu;
 } // namespace Ui
@@ -58,6 +60,8 @@ public:
 	// The width that shows every tab without the "more" chip.
 	[[nodiscard]] int requiredWidth() const;
 	[[nodiscard]] Filter active() const;
+	// The tab in this place, counting from All chats (0).
+	[[nodiscard]] std::optional<Filter> tabInPlace(int place) const;
 	[[nodiscard]] rpl::producer<Filter> changes() const;
 	// Right-click on the bar: the window offers which tabs to show.
 	[[nodiscard]] rpl::producer<QPoint> menuRequests() const {

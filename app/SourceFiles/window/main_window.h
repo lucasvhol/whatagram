@@ -2,6 +2,7 @@
 #pragma once
 
 #include "window/notification_content.h"
+#include "window/window_placement.h"
 
 #include "bridge/bridge.h"
 #include "ui/rp_widget.h"
@@ -117,6 +118,7 @@ public:
 	void debugOnboardingStep(int step, bool withQr = false);
 	void debugHistoryPage();
 	void debugHistoryScroll(int delta);
+	void debugHeldTargets();
 	void debugSettingsClick(int y);
 	void debugSchedule(int which);
 	void debugOnline(const QString &chat);
@@ -285,6 +287,7 @@ private:
 	std::map<QString, Bridge::Incoming> _incompletePopups; // by chat
 	bool _nativeNotifications = false;
 	bool _quitting = false;
+	crl::time _quitStarted = 0;
 	bool _quitComplete = false;
 	bool _restartAfterQuit = false;
 	QString _installAfterQuit; // a verified update's installer
@@ -292,6 +295,11 @@ private:
 	bool _remoteLogoutAsked = false; // once per run
 	QTimer _quitPoll;
 	void finishQuit();
+	// Where the window is, saved a moment after it moves.
+	void restorePlacement();
+	void savePlacement();
+	WindowPlacement _placement;
+	QTimer _placementTimer;
 	// New messages are batched briefly, so a burst is one notification.
 	struct DeferredNotify {
 		Bridge::Incoming item;

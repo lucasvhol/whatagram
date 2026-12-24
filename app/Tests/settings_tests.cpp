@@ -22,6 +22,7 @@
 #include "window/seasonal.h"
 #include "window/settings_box.h"
 #include "window/theme.h"
+#include "window/window_placement.h"
 
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QSet>
@@ -100,6 +101,8 @@ private Q_SLOTS:
 	void searchRankingPrefersTitlePrefixOverKeywords();
 	void preferencesPreserveDefaultsAndRoundTrip();
 	void settingsAreReadFromMemoryAndSavedAtOnce();
+	void windowPlacementIsKeptBetweenRuns();
+	void windowPlacementFitsTheScreensThereAre();
 	void settingsPageKeyboardNavigationAndHighlight();
 	void rendersWidgetsAcrossAllThemesWithoutCrash();
 };
@@ -215,6 +218,53 @@ void SettingsTests::settingsAreReadFromMemoryAndSavedAtOnce() {
 	Core::SettingsFile().remove(key);
 	QVERIFY(!Core::SettingsFile().contains(key));
 	QVERIFY(!onDisk().contains("memory="));
+}
+
+void SettingsTests::windowPlacementIsKeptBetweenRuns() {
+	{
+		auto settings = Core::SettingsFile();
+		settings.remove(u"window/geometry"_q);
+		settings.remove(u"window/maximized"_q);
+	}
+	QVERIFY(!Window::SavedWindowPlacement());
+	Window::SaveWindowPlacement({}); // nothing to keep yet
+	QVERIFY(!Window::SavedWindowPlacement());
+	const auto left = Window::WindowPlacement{ QRect(-1500, 40, 1200, 800), false };
+	Window::SaveWindowPlacement(left);
+	QVERIFY(Window::SavedWindowPlacement() == left);
+	// Maximized, it still knows where to go back to.
+	const auto maximized = Window::WindowPlacement{ left.normal, true };
+	Window::SaveWindowPlacement(maximized);
+	QVERIFY(Window::SavedWindowPlacement() == maximized);
+	// As another run reads it.
+	Core::SettingsFile().sync();
+	const auto file = QSettings(Core::DataDir() + u"/settings.ini"_q, QSettings::IniFormat);
+	QCOMPARE(file.value(u"window/geometry"_q).toRect(), left.normal);
+	QCOMPARE(file.value(u"window/maximized"_q).toBool(), true);
+}
+
+void SettingsTests::windowPlacementFitsTheScreensThereAre() {
+	const auto minimum = QSize(640, 480);
+	const auto main = QRect(0, 0, 1920, 1040); // without the taskbar
+	const auto left = QRect(-1920, 0, 1920, 1040);
+	const auto fit = [&](QRect wanted, std::vector<QRect> screens) {
+		return Window::FitWindowPlacement(wanted, screens, minimum);
+	};
+	// Where it was, also partly off a screen or across two.
+	for (const auto &same : { QRect(100, 80, 1100, 720), QRect(1500, 500, 1100, 720), QRect(-600, 10, 1200, 800), main }) {
+		QCOMPARE(fit(same, { main, left }), same);
+	}
+	// The second screen is gone: the default place, not out of sight.
+	QVERIFY(fit(QRect(-1500, 40, 1200, 800), { main }).isEmpty());
+	QVERIFY(fit(QRect(100, 80, 1100, 720), {}).isEmpty());
+	QVERIFY(fit(QRect(), { main }).isEmpty());
+	// Only its bottom shows: the title bar comes back into reach.
+	QCOMPARE(fit(QRect(100, -300, 1100, 720), { main }), QRect(100, 0, 1100, 720));
+	QCOMPARE(fit(QRect(1880, 100, 1100, 720), { main }), QRect(820, 100, 1100, 720));
+	// The screen is smaller now.
+	QCOMPARE(fit(QRect(100, 80, 1800, 1000), { QRect(0, 0, 1280, 680) }), QRect(0, 0, 1280, 680));
+	// Never smaller than the window can be.
+	QCOMPARE(fit(QRect(10, 10, 200, 100), { main }), QRect(QPoint(10, 10), minimum));
 }
 
 void SettingsTests::settingsPageKeyboardNavigationAndHighlight() {

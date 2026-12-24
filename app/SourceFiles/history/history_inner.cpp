@@ -1245,7 +1245,64 @@ void Inner::hydrateLinkPreview(const QString &url, const Bridge::WebPage &page) 
 	}
 }
 
+Inner::HeldTargets Inner::holdTargets() const {
+	const auto idOf = [&](const Target &target) {
+		return (target.item >= 0 && target.item < int(_items.size()))
+			? _items[target.item].message.id
+			: QString();
+	};
+	return { idOf(_overTarget), idOf(_pressed) };
+}
+
+void Inner::restoreTargets(const HeldTargets &held) {
+	const auto restore = [&](Target &target, const QString &id) {
+		if (target.item >= 0) {
+			target.item = indexOfId(id);
+			if (target.item < 0) {
+				target = Target();
+			}
+		}
+	};
+	restore(_overTarget, held.over);
+	restore(_pressed, held.pressed);
+	if (!_pressed) {
+		// Nothing left to drag from.
+		_textDragging = false;
+		_dragMessages = false;
+		_autoScrollTimer.stop();
+	}
+}
+
+void Inner::debugHeldTargets() {
+	if (_items.size() < 8) {
+		return;
+	}
+	const auto tell = [&](const char *when) {
+		const auto held = holdTargets();
+		std::fprintf(stderr, "[held-targets] %s: %d messages, over=%s pressed=%s dragging=%d\n",
+			when, int(_items.size()), qPrintable(held.over), qPrintable(held.pressed), int(_dragMessages));
+	};
+	const auto newest = _items.back().message.id;
+	_overTarget = _pressed = Target{ .item = int(_items.size()) - 1, .pill = 0, .quote = true };
+	_dragMessages = true;
+	tell("at first");
+	remove({ _items[0].message.id, _items[1].message.id, _items[2].message.id });
+	repaint();
+	tell("older ones gone");
+	remove({ newest });
+	repaint();
+	updateDrag(QPoint(width() / 2, height() / 2));
+	tell("it is gone");
+}
+
+bool Inner::pointedAt(const Item &item) const {
+	return (_overTarget.item >= 0)
+		&& (_overTarget.item < int(_items.size()))
+		&& (_items[_overTarget.item].message.id == item.message.id);
+}
+
 void Inner::setMessages(std::vector<Bridge::Message> messages) {
+	const auto held = holdTargets();
 	// A reload (history sync sends one per chunk) keeps decoded previews,
 	// so visible images don't fall back to the blurry thumbnail.
 	auto decoded = std::map<QString, Item>();
@@ -1271,6 +1328,7 @@ void Inner::setMessages(std::vector<Bridge::Message> messages) {
 		}
 		_items.push_back(std::move(item));
 	}
+	restoreTargets(held);
 	refreshNeighbours();
 	resizeToWidth(width());
 	schedulePrefetch();
@@ -1281,6 +1339,7 @@ void Inner::prepend(std::vector<Bridge::Message> messages) {
 	if (messages.empty()) {
 		return;
 	}
+	const auto held = holdTargets();
 	auto items = std::vector<Item>();
 	items.reserve(messages.size() + _items.size());
 	for (auto &m : messages) {
@@ -1290,6 +1349,7 @@ void Inner::prepend(std::vector<Bridge::Message> messages) {
 		items.push_back(std::move(item));
 	}
 	_items = std::move(items);
+	restoreTargets(held);
 	refreshNeighbours();
 	resizeToWidth(width());
 	schedulePrefetch();
@@ -1361,6 +1421,7 @@ void Inner::prefetchNow() {
 }
 
 void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
+	const auto held = holdTargets();
 	for (auto &m : messages) {
 		const auto i = ranges::find(_items, m.id, [](const Item &item) {
 			return item.message.id;
@@ -1385,12 +1446,14 @@ void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
 		}
 		_items.insert(where, makeItem(std::move(m)));
 	}
+	restoreTargets(held);
 	refreshNeighbours();
 	resizeToWidth(width());
 	update();
 }
 
 void Inner::remove(const QStringList &ids) {
+	const auto held = holdTargets();
 	for (const auto &id : ids) {
 		_requested.erase(id);
 		_failedMedia.erase(id);
@@ -1404,6 +1467,7 @@ void Inner::remove(const QStringList &ids) {
 		return;
 	}
 	_items.erase(removed, end(_items));
+	restoreTargets(held);
 	refreshNeighbours();
 	resizeToWidth(width());
 	update();
@@ -1429,11 +1493,13 @@ bool Inner::makeRoom(int limit, bool keepOldest) {
 	if (excess <= 0) {
 		return false;
 	}
+	const auto held = holdTargets();
 	if (keepOldest) {
 		_items.erase(end(_items) - excess, end(_items));
 	} else {
 		_items.erase(begin(_items), begin(_items) + excess);
 	}
+	restoreTargets(held);
 	return true;
 }
 
@@ -2107,6 +2173,13 @@ void Inner::setMinHeight(int height) {
 	_minHeight = height;
 }
 
+void Inner::setWallpaperArea(QRect area) {
+	if (_wallpaperArea != area) {
+		_wallpaperArea = area;
+		update();
+	}
+}
+
 int Inner::resizeGetHeight(int newWidth) {
 	auto top = st::historyPaddingTop;
 	for (auto &item : _items) {
@@ -2141,9 +2214,9 @@ void Inner::paintEvent(QPaintEvent *e) {
 	const auto clip = e->rect();
 	// The wallpaper stays put while the list scrolls: paint the part of it
 	// behind the visible area (the scroll repaints us on every move).
-	const auto viewport = QRect(
-		QPoint(0, -y()),
-		parentWidget() ? parentWidget()->size() : size());
+	const auto viewport = _wallpaperArea.isEmpty()
+		? QRect(QPoint(0, -y()), parentWidget() ? parentWidget()->size() : size())
+		: _wallpaperArea.translated(0, -y());
 	Window::Background::Paint(p, viewport, clip);
 	const auto from = ranges::upper_bound(_items, clip.top(), std::less<>(), [](const Item &item) {
 		return item.top + item.height;
@@ -2184,6 +2257,12 @@ void Inner::paintEvent(QPaintEvent *e) {
 			p.drawText(bar, Qt::AlignCenter, u"Unread messages"_q);
 		}
 		const auto appear = _appearing.empty() ? 1. : appearProgress(i->message.id);
+		// However this message is done with, the next is painted as usual.
+		const auto appeared = gsl::finally([&] {
+			if (appear < 1.) {
+				p.restore();
+			}
+		});
 		if (appear < 1.) {
 			p.save();
 			p.setOpacity(appear);
@@ -2227,9 +2306,7 @@ void Inner::paintEvent(QPaintEvent *e) {
 					name);
 			}
 		}
-		if (appear < 1.) {
-			p.restore();
-		} else if (!selecting() && !_hoverRowId.isEmpty() && i->message.id == _hoverRowId) {
+		if (appear >= 1. && !selecting() && !_hoverRowId.isEmpty() && i->message.id == _hoverRowId) {
 			const auto shown = _hoverPillAnim.value(1.);
 			if (shown > 0.) {
 				paintHoverPill(p, *i, shown);
@@ -2425,9 +2502,7 @@ void Inner::paintQuote(QPainter &p, const Item &item, QRect bubble) const {
 	const auto &quotedBy = item.albumQuote >= 0 ? _items[item.albumQuote] : item;
 	const auto out = item.message.fromMe;
 	const auto rect = item.quoteRect.translated(bubble.topLeft());
-	const auto hovered = (_overTarget.item >= 0)
-		&& (_items[_overTarget.item].message.id == item.message.id)
-		&& _overTarget.quote;
+	const auto hovered = pointedAt(item) && _overTarget.quote;
 	const auto color = out
 		? st::msgOutReplyBarColor->c
 		: Ui::Whatagram::NameFg(quotedBy.quoteColor);
@@ -2468,8 +2543,7 @@ void Inner::paintReactions(QPainter &p, const Item &item, QRect bubble) const {
 	// emoji, then the userpics or the count. No flying or effect
 	// animations: hover only deepens the faint fill.
 	const auto out = item.message.fromMe;
-	const auto overItem = (_overTarget.item >= 0)
-		&& (_items[_overTarget.item].message.id == item.message.id);
+	const auto overItem = pointedAt(item);
 	const auto fill = (out ? st::msgFileOutBg : st::msgFileInBg)->c;
 	const auto bubbleBg = (out ? st::msgOutBg : st::msgInBg)->c;
 	// tdesktop's kIn/kOutNonChosenOpacity.
@@ -3811,8 +3885,7 @@ void Inner::paintWebPage(QPainter &p, const Item &item, QRect bubble) const {
 	const auto accent = (out ? st::msgOutReplyBarColor : st::msgInReplyBarColor)->c;
 	const auto url = page.url.isEmpty() ? item.autoPreviewUrl : page.url;
 	const auto targetUrl = url.isEmpty() ? QString() : QUrl::fromUserInput(url).toString();
-	const auto hovered = (_overTarget.item >= 0)
-		&& (_items[_overTarget.item].message.id == item.message.id)
+	const auto hovered = pointedAt(item)
 		&& _overTarget.link
 		&& !targetUrl.isEmpty()
 		&& (_overTarget.link->url() == targetUrl);

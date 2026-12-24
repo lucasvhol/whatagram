@@ -123,6 +123,7 @@ public:
 	void debugShowMenuForLast();
 	void debugShowReactors(const QString &emoji);
 	void debugReplyToLast();
+	void debugHeldTargets();
 	void debugSelectLast(int count);
 	void debugRingTest();
 	void debugSelectText(const QString &id);

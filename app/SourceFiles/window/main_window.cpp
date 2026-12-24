@@ -58,6 +58,7 @@
 #include "window/sound.h"
 #include "window/main_menu.h"
 #include "window/call_panel.h"
+#include <QtGui/QScreen>
 #include <QtGui/QShortcut>
 #include "core/application.h"
 #include "ui/widgets/menu/menu.h"
@@ -115,6 +116,10 @@ constexpr auto kSettleCapMs = 15000;
 }
 constexpr auto kStatusShowDelay = 1200;
 constexpr auto kStatusSlideMs = 160;
+// The window's place is saved once it has stopped moving for this long.
+constexpr auto kPlacementSaveDelayMs = 500;
+// Quitting: messages not sent by now are worth a word.
+constexpr auto kQuitHintDelayMs = 1500;
 
 [[nodiscard]] int StatusLines(const PersistentStatusView &view) {
 	return int(!view.text.isEmpty()) + int(!view.syncText.isEmpty());
@@ -376,6 +381,13 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		cleanIfEnabled();
 	}, lifetime());
 	_core->sendActivity() | rpl::on_next([=](bool active) {
+		// Tests: sends that take this long, ms.
+		static const auto delay = (qEnvironmentVariable("WHATAGRAM_DEBUG_HOOKS") == u"1"_q)
+			? qEnvironmentVariableIntValue("WHATAGRAM_QUIT_DELAY")
+			: 0;
+		if (_quitting && delay > 0 && crl::now() - _quitStarted < delay) {
+			return;
+		}
 		if (_quitting && !active && !_history->preparingAttachments()) {
 			finishQuit();
 		}
@@ -573,7 +585,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_shell->setTitle(u"Whatagram"_q);
 	_shell->setMinimumSize(QSize(st::windowMinWidth, st::windowMinHeight));
-	_shell->resize(st::windowDefaultWidth, st::windowDefaultHeight);
+	restorePlacement();
 
 	_dialogs = _dialogsScroll->setOwnedWidget(
 		object_ptr<Dialogs::List>(_dialogsScroll.data(), core));
@@ -1165,6 +1177,14 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
 		if (event->type() == QEvent::Close) {
 			closeEvent(static_cast<QCloseEvent*>(event));
 			return !event->isAccepted();
+		} else if (event->type() == QEvent::Move
+			|| event->type() == QEvent::Resize
+			|| event->type() == QEvent::WindowStateChange) {
+			// Not at once: Windows moves the window before it tells that it
+			// was maximized.
+			_placementTimer.start();
+		} else if (event->type() == QEvent::Hide && _placementTimer.isActive()) {
+			savePlacement();
 		} else if (event->type() == QEvent::ActivationChange) {
 			_core->setActive(_shell->isActiveWindow() && !GhostMode());
 			if (_shell->isActiveWindow()) {
@@ -1353,12 +1373,51 @@ bool MainWindow::hasTray() const {
 	return _tray != nullptr;
 }
 
+void MainWindow::restorePlacement() {
+	_placementTimer.setSingleShot(true);
+	_placementTimer.setInterval(kPlacementSaveDelayMs);
+	connect(&_placementTimer, &QTimer::timeout, this, [=] { savePlacement(); });
+	_shell->resize(st::windowDefaultWidth, st::windowDefaultHeight);
+	const auto saved = SavedWindowPlacement();
+	if (!saved) {
+		return;
+	}
+	auto screens = std::vector<QRect>();
+	for (const auto screen : QGuiApplication::screens()) {
+		screens.push_back(screen->availableGeometry());
+	}
+	const auto fit = FitWindowPlacement(saved->normal, screens, _shell->minimumSize());
+	if (fit.isEmpty()) {
+		return;
+	}
+	_placement = { fit, saved->maximized };
+	// The widget's own geometry, as saved: the shell's setGeometry is about
+	// what is inside its title bar.
+	_shell->QWidget::setGeometry(fit);
+	if (saved->maximized) {
+		_shell->setWindowState(_shell->windowState() | Qt::WindowMaximized);
+	}
+}
+
+void MainWindow::savePlacement() {
+	_placementTimer.stop();
+	const auto state = _shell->windowState();
+	if (state & (Qt::WindowMinimized | Qt::WindowFullScreen)) {
+		return;
+	}
+	_placement.maximized = bool(state & Qt::WindowMaximized);
+	if (!_placement.maximized) {
+		_placement.normal = _shell->geometry();
+	}
+	SaveWindowPlacement(_placement);
+}
+
 void MainWindow::showAndActivate() {
 	if (_shell->isMinimized()) {
-		_shell->showNormal();
-	} else {
-		_shell->show();
+		// Not showNormal(): a maximized window comes back maximized.
+		_shell->setWindowState(_shell->windowState() & ~Qt::WindowMinimized);
 	}
+	_shell->show();
 	_shell->raise();
 	_shell->activateWindow();
 }
@@ -1376,8 +1435,21 @@ void MainWindow::quit() {
 		return;
 	}
 	_quitting = true;
+	_quitStarted = crl::now();
 	_shell->hide();
 	_quitPoll.start(250);
+	QTimer::singleShot(kQuitHintDelayMs, this, [=] {
+		if (_quitComplete) {
+			return;
+		}
+		// The window is gone but the app is not: say why.
+		qWarning() << "quit: waiting for messages to be sent";
+		if (_tray) {
+			_tray->showHint(
+				u"Sending your last messages"_q,
+				u"Whatagram closes when they are sent, within a minute at most."_q);
+		}
+	});
 	_core->querySendActivity();
 	QTimer::singleShot(60000, this, [=] { finishQuit(); });
 }
@@ -1548,7 +1620,7 @@ void MainWindow::flushNotifications() {
 			combined.push_back({ std::move(one), now });
 		}
 	}
-	const auto reading = isActiveWindow() && isVisible() && !isMinimized();
+	const auto reading = isActiveWindow() && isVisible() && !_shell->isMinimized();
 	if (NotificationsPaused()) {
 		// The tray's "Disable notifications": no popups and no sound.
 		return;
@@ -2747,7 +2819,10 @@ void MainWindow::setupShortcuts() {
 	}
 	for (auto i = 0; i != 4; ++i) {
 		add(QKeySequence(u"Ctrl+%1"_q.arg(i + 1)), [=] {
-			_filterTabs->setActive(Dialogs::Filter(i));
+			// By place, as on the bar: it may be reordered, or hidden.
+			if (const auto filter = _filterTabs->tabInPlace(i); filter && CategoryBarShown()) {
+				_filterTabs->setActive(*filter);
+			}
 		});
 	}
 	add(QKeySequence(u"Ctrl+5"_q), [=] { showStatus(); });
@@ -2788,8 +2863,15 @@ void MainWindow::setupShortcuts() {
 			FeedbackSeverity::RoutineInfo,
 			u"screen_privacy"_q);
 	});
-	add(QKeySequence(u"Ctrl+W"_q), [=] { hide(); });
-	add(QKeySequence(u"Ctrl+M"_q), [=] { showMinimized(); });
+	add(QKeySequence(u"Ctrl+W"_q), [=] {
+		// Without the tray there would be no way back to a hidden window.
+		if (_tray) {
+			_shell->hide();
+		} else {
+			_shell->showMinimized();
+		}
+	});
+	add(QKeySequence(u"Ctrl+M"_q), [=] { _shell->showMinimized(); });
 	add(QKeySequence(u"Ctrl+/"_q), [=] { showShortcuts(); });
 	add(QKeySequence(u"F1"_q), [=] { showShortcuts(); });
 }
@@ -2816,6 +2898,10 @@ void MainWindow::debugHistoryPage() {
 	}
 	std::fprintf(stderr, "[history-page] loaded=%d page=%lld ms, one message=%lld ms\n",
 		_history->loadedCount(), static_cast<long long>(page), static_cast<long long>(timer.elapsed()));
+}
+
+void MainWindow::debugHeldTargets() {
+	_history->debugHeldTargets();
 }
 
 void MainWindow::debugHistoryScroll(int delta) {
@@ -3080,8 +3166,8 @@ MediaView *MainWindow::openMediaView(
 		const auto row = _core->viewable(chat, id);
 		if (!row || !row->media) {
 			return;
-		} else if (isMinimized()) {
-			setWindowState(windowState() & ~Qt::WindowMinimized);
+		} else if (_shell->isMinimized()) {
+			_shell->setWindowState(_shell->windowState() & ~Qt::WindowMinimized);
 		}
 		activateWindow();
 		raise();
@@ -3780,6 +3866,10 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 		return;
 	}
 	const auto dialogsWidth = this->dialogsWidth();
+	// Under the chats and the separator: that one is translucent, and a list
+	// pulled past its end uncovers what is below it. The open chat paints all
+	// of its own.
+	p.fillRect(0, 0, dialogsWidth + st::lineWidth, height(), st::dialogsBg);
 	// Dialogs header: app name or connection state (tdesktop shows
 	// "Connecting..." / "Updating..." in the same place).
 	p.fillRect(0, 0, dialogsWidth, st::dialogsHeaderHeight, st::dialogsBg);

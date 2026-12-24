@@ -2178,6 +2178,12 @@ void Widget::debugShowMenuForLast() {
 	}
 }
 
+void Widget::debugHeldTargets() {
+	if (_inner) {
+		_inner->debugHeldTargets();
+	}
+}
+
 void Widget::debugShowReactors(const QString &emoji) {
 	if (const auto last = _core->messagesBefore(_chat, std::nullopt, 1); !last.empty()) {
 		showReactorsMenu(last.front().id, emoji, mapToGlobal(QPoint(width() / 2, height() / 2)));
@@ -5522,7 +5528,10 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 	if (update.chat != _chat || !_inner) {
 		return;
 	} else if (_pageLoading) {
-		_pageUpdates.push_back(update);
+		// One reload does for several in a row (a history sync sends many).
+		if (!update.ids.isEmpty() || _pageUpdates.empty() || !_pageUpdates.back().ids.isEmpty()) {
+			_pageUpdates.push_back(update);
+		}
 		return;
 	}
 	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
@@ -5953,6 +5962,7 @@ void Widget::updateControlsGeometry() {
 	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 	_scroll->setGeometry(0, top, width(), height() - top - _composeHeight);
 	if (_inner) {
+		_inner->setWallpaperArea(QRect(-_scroll->pos(), size()));
 		_inner->setMinHeight(_scroll->height());
 		_inner->resizeToWidth(_scroll->width());
 		if (wasAtBottom) {
@@ -5967,13 +5977,21 @@ void Widget::updateControlsGeometry() {
 
 void Widget::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
+	// One wallpaper behind the whole chat. The messages paint their part of
+	// it; here is the rest: behind the header and the composer, and what the
+	// list uncovers when it is pulled past its end.
+	auto uncovered = e->region();
+	if (_inner && !_inner->isHidden()) {
+		uncovered -= _inner->geometry().translated(_scroll->pos()).intersected(_scroll->geometry());
+	}
+	for (const auto &part : uncovered) {
+		Window::Background::Paint(p, rect(), part);
+	}
 	const auto &padding = st::historyTopBarPadding;
 	// Top bar.
 	const auto headerHover = _headerHoverAnimation.value(_headerOver ? 1. : 0.);
 	auto header = anim::color(st::windowBg, st::windowBgOver, headerHover * 0.45);
 	if (_modern) {
-		const auto viewport = QRect(0, _scroll->y(), width(), std::max(_scroll->height(), 1));
-		Window::Background::Paint(p, viewport, QRect(0, 0, width(), st::historyTopBarHeight));
 		header.setAlphaF(.88);
 	}
 	p.fillRect(0, 0, width(), st::historyTopBarHeight, header);
@@ -6112,8 +6130,6 @@ void Widget::paintEvent(QPaintEvent *e) {
 	const auto pill = composePillRect();
 	const auto pillRadius = (barHeight() > 0 || _field->height() > st::historyComposeField.heightMin + 8) ? 20. : 23.;
 	if (_modern) {
-		const auto viewport = QRect(0, _scroll->y(), width(), std::max(_scroll->height(), 1));
-		Window::Background::Paint(p, viewport, QRect(0, composeTop, width(), _composeHeight));
 		if (_restrictBar->isHidden()) {
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
