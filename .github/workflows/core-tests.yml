@@ -48,6 +48,12 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('core/Cargo.lock', 'core/rust-toolchain.toml') }}
 
       # The toolchain and its components come from core/rust-toolchain.toml.
+      # Builds the FFI bridge and the CLI too, so an SDK bump that breaks
+      # them fails here before the full app build.
+      - name: Build workspace
+        working-directory: core
+        run: cargo build --workspace --locked --all-targets
+
       - name: Test
         working-directory: core
         run: cargo test -p tz-core --locked --no-fail-fast

@@ -19,13 +19,15 @@ New-Item -ItemType Directory -Force $Tools | Out-Null
 
 git -C $Root submodule update --init
 
-# Qt 6.12.1, MSVC 2022 x64 (qtbase, qtsvg, qtdeclarative, qttools...) + imageformats.
-if (-not (Test-Path "$Qt\lib\cmake\Qt6")) {
+# Qt 6.12.1, MSVC 2022 x64 (qtbase, qtsvg, qtdeclarative, qttools...) + imageformats
+# + multimedia (the app's find_package needs Multimedia and MultimediaWidgets).
+if (-not (Test-Path "$Qt\lib\cmake\Qt6Multimedia")) {
     $venv = Join-Path $Tools "aqt-venv"
     if (-not (Test-Path $venv)) { python -m venv $venv; & "$venv\Scripts\python" -m pip install -q aqtinstall }
     & "$venv\Scripts\python" -I "$PSScriptRoot\qtfetch.py" `
         "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64" `
-        $Qt qt.qt6.6121.win64_msvc2022_64 qt.qt6.6121.addons.qtimageformats.win64_msvc2022_64
+        $Qt qt.qt6.6121.win64_msvc2022_64 qt.qt6.6121.addons.qtimageformats.win64_msvc2022_64 `
+        qt.qt6.6121.addons.qtmultimedia.win64_msvc2022_64
 }
 
 # vcpkg at the manifest's baseline (OpenSSL, zlib, libjpeg-turbo, lz4).

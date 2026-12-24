@@ -1,0 +1,205 @@
+// Renovate: weekly dependency update PRs, gated by CI (core-tests.yml and
+// app-build.yml). Only patch-level crates.io updates and GitHub Actions merge
+// themselves; the WhatsApp protocol SDK, the desktop-app libraries, Qt, vcpkg
+// and the Rust toolchain always wait for a human review.
+// SPDX-License-Identifier: GPL-3.0-or-later
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: [
+    'config:recommended',
+    // Actions are referenced by full commit SHA with the tag as a comment.
+    'helpers:pinGitHubActionDigests',
+  ],
+  timezone: 'Etc/UTC',
+  // Monday morning, one batch a week.
+  schedule: ['* 0-5 * * 1'],
+  prConcurrentLimit: 6,
+  prHourlyLimit: 0,
+  labels: ['dependencies'],
+  commitMessagePrefix: 'Deps:',
+  commitMessageAction: 'update',
+  rebaseWhen: 'behind-base-branch',
+  // Auto-merge happens only after every required check has passed.
+  automergeType: 'pr',
+  platformAutomerge: true,
+  'git-submodules': {
+    enabled: true,
+  },
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ['* 0-5 1 * *'],
+    automerge: false,
+  },
+  vulnerabilityAlerts: {
+    labels: ['dependencies', 'security'],
+    schedule: ['at any time'],
+    automerge: false,
+  },
+  packageRules: [
+    // ---- Rust crates (crates.io).
+    {
+      description: 'Let crates.io releases settle before proposing them.',
+      matchDatasources: ['crate'],
+      minimumReleaseAge: '3 days',
+    },
+    {
+      description: 'Patch-level crates.io updates merge themselves once CI is green.',
+      matchDatasources: ['crate'],
+      matchUpdateTypes: ['patch'],
+      groupName: 'Rust crates (patch)',
+      groupSlug: 'rust-crates-patch',
+      automerge: true,
+    },
+    {
+      description: 'Minor updates of 1.x+ crates: one grouped PR, reviewed by hand. A 0.x minor is a breaking change in Cargo and gets its own PR.',
+      matchDatasources: ['crate'],
+      matchUpdateTypes: ['minor'],
+      matchCurrentValue: '!/^0\\./',
+      groupName: 'Rust crates (minor)',
+      groupSlug: 'rust-crates-minor',
+    },
+    {
+      description: 'cxx and cxx-build must move in lockstep (the generated bridge depends on both).',
+      matchDatasources: ['crate'],
+      matchPackageNames: ['cxx', 'cxx-build'],
+      groupName: 'cxx',
+      automerge: false,
+    },
+    {
+      description: 'These crates share versions with whatsapp-rust (libsqlite3-sys, the transport, media crypto). Grouped on their own (a bump may have to wait for the SDK) and never auto-merged.',
+      matchDatasources: ['crate'],
+      matchPackageNames: [
+        'rusqlite',
+        'diesel',
+        'tokio-websockets',
+        'http',
+        'aes-gcm',
+        'hkdf',
+        'sha2',
+      ],
+      groupName: 'crates shared with whatsapp-rust',
+      automerge: false,
+      labels: ['dependencies', 'protocol'],
+    },
+
+    // ---- WhatsApp protocol SDK: git dependency pinned to a commit (rev).
+    {
+      description: 'whatsapp-rust follows upstream main by commit SHA. Protocol changes need a human: never auto-merge.',
+      matchManagers: ['cargo'],
+      matchDatasources: ['git-refs'],
+      matchPackageNames: ['https://github.com/oxidezap/whatsapp-rust'],
+      groupName: 'whatsapp-rust',
+      automerge: false,
+      labels: ['dependencies', 'protocol'],
+      prBodyNotes: [
+        '**Upstream changes:** https://github.com/oxidezap/whatsapp-rust/compare/{{{currentDigest}}}...{{{newDigest}}}',
+        'Before merging: read the protocol/session changes, then pair, catch up, send/receive (text, media, reactions) and place a call on a test account. A broken session can get an account flagged.',
+      ],
+    },
+
+    // ---- C++ submodules.
+    {
+      description: 'desktop-app libraries move together (lib_ui and cmake_helpers expect matching lib_base/lib_rpl/lib_crl/codegen).',
+      matchManagers: ['git-submodules'],
+      matchDepNames: [
+        'cmake',
+        'third_party/lib_ui',
+        'third_party/lib_base',
+        'third_party/lib_rpl',
+        'third_party/lib_crl',
+        'third_party/lib_qr',
+        'third_party/codegen',
+      ],
+      groupName: 'desktop-app libraries',
+      automerge: false,
+      labels: ['dependencies', 'ui'],
+      prBodyNotes: [
+        'The lib_ui patches in `third_party/patches/` must still apply: the CMake configure step in **App build** fails if one does not. Check menus, input fields, emoji and window state by hand before merging.',
+      ],
+    },
+    {
+      description: 'Header-only/third-party C++ submodules: one grouped PR a month.',
+      matchManagers: ['git-submodules'],
+      matchDepNames: [
+        'third_party/GSL',
+        'third_party/expected',
+        'third_party/range-v3',
+        'third_party/xxHash',
+        'third_party/QR',
+      ],
+      groupName: 'third-party C++ submodules',
+      schedule: ['* 0-5 1-7 * 1'],
+      automerge: false,
+    },
+
+    // ---- Toolchains and native dependency baselines.
+    {
+      description: 'The Rust toolchain changes codegen and lints for the whole core.',
+      matchManagers: ['rust-toolchain'],
+      automerge: false,
+    },
+    {
+      description: 'vcpkg baseline (OpenSSL, zlib, codecs, rlottie): monthly, reviewed.',
+      matchDepNames: ['vcpkg-baseline'],
+      groupName: 'vcpkg baseline',
+      schedule: ['* 0-5 1-7 * 1'],
+      automerge: false,
+    },
+    {
+      matchDepNames: ['corrosion-rs/corrosion'],
+      automerge: false,
+    },
+
+    // ---- GitHub Actions.
+    {
+      description: 'Non-major GitHub Actions updates (and digest pins) merge themselves once CI is green.',
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['minor', 'patch', 'digest', 'pin', 'pinDigest'],
+      groupName: 'GitHub Actions',
+      automerge: true,
+    },
+    {
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['major'],
+      automerge: false,
+    },
+    {
+      description: 'windows-2022 is pinned on purpose: newer Windows images ship Visual Studio 2026 only, and the build uses the VS 2022 generator.',
+      matchManagers: ['github-actions'],
+      matchDatasources: ['github-runners'],
+      matchPackageNames: ['windows'],
+      enabled: false,
+    },
+
+    // ---- Majors are never automatic, whatever the source.
+    {
+      matchUpdateTypes: ['major'],
+      automerge: false,
+      addLabels: ['major'],
+    },
+  ],
+  customManagers: [
+    {
+      description: 'vcpkg builtin-baseline in vcpkg.json and the matching commit in bootstrap-win.ps1.',
+      customType: 'regex',
+      managerFilePatterns: ['/^vcpkg\\.json$/', '/^tools/bootstrap-win\\.ps1$/'],
+      matchStrings: [
+        '"builtin-baseline":\\s*"(?<currentDigest>[0-9a-f]{40})"',
+        '\\$VcpkgCommit\\s*=\\s*"(?<currentDigest>[0-9a-f]{40})"',
+      ],
+      depNameTemplate: 'vcpkg-baseline',
+      packageNameTemplate: 'https://github.com/microsoft/vcpkg',
+      datasourceTemplate: 'git-refs',
+      currentValueTemplate: 'master',
+    },
+    {
+      description: 'Corrosion (CMake <-> cargo) in the top-level CMakeLists.txt.',
+      customType: 'regex',
+      managerFilePatterns: ['/^CMakeLists\\.txt$/'],
+      matchStrings: [
+        'GIT_REPOSITORY https://github\\.com/(?<depName>corrosion-rs/corrosion)\\.git\\s+GIT_TAG (?<currentValue>v[0-9.]+)',
+      ],
+      datasourceTemplate: 'github-tags',
+    },
+  ],
+}
