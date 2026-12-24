@@ -173,6 +173,9 @@ mod ffi {
         media_gif: bool,
         /// The phone no longer has the file: don't fetch it by itself.
         media_unavailable: bool,
+        /// Our own view-once photo or video, still on this computer: no
+        /// media here, own_view_once() has it for the viewer.
+        own_view_once: bool,
         /// A sharper server thumbnail exists and is not fetched yet.
         media_thumb_wanted: bool,
     }
@@ -376,6 +379,9 @@ mod ffi {
         fn react_status(self: &Core, id: &str, emoji: &str);
         fn reply_status(self: &Core, id: &str, text: &str);
         fn messages_by_id(self: &Core, chat: &str, ids: Vec<String>) -> Result<Vec<MessageDto>>;
+        /// Zero or one: a view-once photo or video we sent, with its media.
+        /// media_bytes and open_media_stream read it; it can't be exported.
+        fn own_view_once(self: &Core, chat: &str, id: &str) -> Result<Vec<MessageDto>>;
 
         /// `reply_to`: id of the quoted message, or empty.
         /// `mentions`: [text as typed, JID, ...] for each @mention;
@@ -1339,6 +1345,15 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
     })
 }
 
+/// A message as the media viewer reads it: with its media also when it is a
+/// view-once photo or video of ours.
+fn viewable(r: &Reader, chat: &str, id: &str) -> anyhow::Result<Option<MessageRow>> {
+    match r.messages_by_id(chat, &[id.to_owned()])?.pop() {
+        Some(row) if row.own_view_once.is_some() => r.own_view_once(chat, id),
+        row => Ok(row),
+    }
+}
+
 fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> MessageDto {
     let mut media = m.media.clone().unwrap_or_default();
     if m.from_me && m.kind == tz_core::content::kind::AUDIO && media.file_name.is_empty() {
@@ -1422,6 +1437,7 @@ fn message_dto(m: MessageRow, cache: Option<&tz_core::media::MediaCache>) -> Mes
         media_cached: has_media && cache.is_some_and(|c| c.contains(&media.cache_name)),
         media_gif: media.gif,
         media_unavailable: m.media_unavailable,
+        own_view_once: m.own_view_once.as_deref().is_some_and(|name| cache.is_some_and(|c| c.contains(name))),
         media_thumb_wanted: thumb_wanted,
         sound: m.sound.is_some(),
         sound_cached: m.sound.as_ref().is_some_and(|sound| cache.is_some_and(|c| c.contains(&sound.cache_name))),
@@ -2763,20 +2779,20 @@ impl Core {
             let Some(meta) = tz_core::media::meta(&raw, chat, id) else { return Ok(None) };
             return Ok(cache.get(&meta.cache_name)?.map(|bytes| (meta, bytes)));
         }
-        let rows = self.with_reader(|r| r.messages_by_id(chat, &[id.to_owned()]))?;
-        let Some(meta) = rows.into_iter().next().and_then(|m| m.media) else { return Ok(None) };
+        let row = self.with_reader(|r| viewable(r, chat, id))?;
+        let Some(meta) = row.and_then(|m| m.media) else { return Ok(None) };
         Ok(cache.get(&meta.cache_name)?.map(|bytes| (meta, bytes)))
     }
 
     fn open_media_stream(&self, chat: &str, id: &str, for_export: bool) -> anyhow::Result<Box<MediaStream>> {
         let cache = self.media.as_deref().ok_or_else(|| anyhow::anyhow!("no account open"))?;
-        let rows = self.with_reader(|r| {
+        let row = self.with_reader(|r| {
             if for_export {
                 anyhow::ensure!(r.can_export(chat, id)?, "media cannot be exported");
             }
-            r.messages_by_id(chat, &[id.to_owned()])
+            viewable(r, chat, id)
         })?;
-        let message = rows.into_iter().next().ok_or_else(|| anyhow::anyhow!("no media"))?;
+        let message = row.ok_or_else(|| anyhow::anyhow!("no media"))?;
         if for_export {
             anyhow::ensure!(!message.deleted && message.expires_at.is_none()
                 && message.kind != tz_core::content::kind::VIEW_ONCE, "media cannot be exported");
@@ -2981,6 +2997,10 @@ impl Core {
 
     fn messages_by_id(&self, chat: &str, ids: Vec<String>) -> anyhow::Result<Vec<MessageDto>> {
         self.with_reader(|r| Ok(r.messages_by_id(chat, &ids)?.into_iter().map(|m| message_dto(m, self.media.as_deref())).collect()))
+    }
+
+    fn own_view_once(&self, chat: &str, id: &str) -> anyhow::Result<Vec<MessageDto>> {
+        self.with_reader(|r| Ok(r.own_view_once(chat, id)?.into_iter().map(|m| message_dto(m, self.media.as_deref())).collect()))
     }
 
     #[allow(clippy::too_many_arguments)]

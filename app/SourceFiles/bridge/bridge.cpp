@@ -200,6 +200,7 @@ Message Convert(const tz::MessageDto &m) {
 			}),
 		.sound = m.sound,
 		.soundCached = m.sound_cached,
+		.ownViewOnce = m.own_view_once,
 	};
 }
 
@@ -2712,6 +2713,21 @@ std::vector<Message> Core::messagesById(
 	}
 }
 
+std::optional<Message> Core::viewable(const QString &chat, const QString &id) const {
+	auto rows = messagesById(chat, { id });
+	if (!rows.empty() && rows.front().ownViewOnce) {
+		try {
+			const auto c = chat.toUtf8();
+			const auto i = id.toUtf8();
+			rows = Convert((*_private->core)->own_view_once(R(c), R(i)));
+		} catch (const rust::Error &e) {
+			qWarning() << "own_view_once:" << e.what();
+			return std::nullopt;
+		}
+	}
+	return rows.empty() ? std::nullopt : std::make_optional(std::move(rows.front()));
+}
+
 void Core::sendText(
 		const QString &chat,
 		const QString &text,
@@ -2826,6 +2842,10 @@ void Core::watchPresence(const QString &chat) {
 	}
 	const auto c = chat.toUtf8();
 	(*_private->core)->watch_presence(R(c));
+}
+
+QString OwnViewOnceLabel(const QString &text) {
+	return (text == u"Video"_q) ? u"View once video"_q : u"View once photo"_q;
 }
 
 QString KindLabel(Kind kind) {

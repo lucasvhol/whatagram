@@ -328,6 +328,7 @@ struct Message {
 	std::optional<Card> card;
 	bool sound = false; // a sticker with sound (download it as "id#audio")
 	bool soundCached = false;
+	bool ownViewOnce = false; // Kind::ViewOnce sent from here: Core::viewable()
 };
 
 struct StatusSnapshot {
@@ -902,6 +903,11 @@ public:
 	[[nodiscard]] std::vector<Message> messagesById(
 		const QString &chat,
 		const QStringList &ids) const;
+	// A message as the media viewer shows it: a view-once photo or video
+	// we sent comes with its media too (messagesById leaves that out).
+	[[nodiscard]] std::optional<Message> viewable(
+		const QString &chat,
+		const QString &id) const;
 
 	// `replyTo`: id of the quoted message, or empty.
 	// `mentions`: (text as typed, e.g. "@Ada", JID) for each @mention.
@@ -1064,5 +1070,8 @@ private:
 };
 
 [[nodiscard]] QString KindLabel(Kind kind);
+
+// Kind::ViewOnce sent by us; `text` is the stored one ("Photo", "Video").
+[[nodiscard]] QString OwnViewOnceLabel(const QString &text);
 
 } // namespace Bridge

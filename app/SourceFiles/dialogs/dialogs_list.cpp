@@ -157,6 +157,9 @@ void PaintMediaGlyph(QPainter &p, Bridge::Kind kind, QRectF rect, QColor color) 
 QString LastMessagePreview(const Bridge::Chat &chat) {
 	const auto kind = Bridge::Kind(chat.lastKind);
 	const auto label = Bridge::KindLabel(kind);
+	if (kind == Bridge::Kind::ViewOnce && chat.lastFromMe) {
+		return Bridge::OwnViewOnceLabel(chat.lastText);
+	}
 	auto result = (kind == Bridge::Kind::Call)
 		? Bridge::ParseCallEntry(chat.lastText).title
 		: Ui::Whatagram::WhatsAppPlain(chat.lastText);

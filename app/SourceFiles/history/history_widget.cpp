@@ -4416,6 +4416,12 @@ void Widget::openMedia(const QString &id) {
 		return;
 	}
 	const auto message = _inner->find(id);
+	if (message && message->ownViewOnce) {
+		if (auto own = _core->viewable(_chat, id); own && own->media) {
+			_viewRequests.fire(std::move(*own));
+		}
+		return;
+	}
 	if (!message || !message->media) {
 		return;
 	}

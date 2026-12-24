@@ -999,10 +999,12 @@ Inner::Item Inner::makeItem(Bridge::Message &&message, const Item *old) const {
 	auto item = Item();
 	item.label = Bridge::KindLabel(message.kind);
 	if (message.kind == Bridge::Kind::ViewOnce && message.fromMe) {
-		// Ours: sent from here; the content is not kept (as on the phone).
-		item.label = (message.text == u"Video"_q)
-			? u"View once video"_q
-			: u"View once photo"_q;
+		// Ours. What was sent from here opens in the viewer; the chat
+		// itself never shows it.
+		item.label = Bridge::OwnViewOnceLabel(message.text);
+		if (message.ownViewOnce) {
+			item.label += u" \u00B7 click to view"_q;
+		}
 	}
 	// WhatsApp formatting (*bold*, _italic_...), links and @mentions.
 	item.text = Ui::Text::String(st::msgMinWidth);
@@ -1111,6 +1113,10 @@ Inner::Item Inner::makeItem(Bridge::Message &&message, const Item *old) const {
 		// button to call back.
 		item.call = true;
 		item.label.clear();
+		item.text = Ui::Text::String(st::msgMinWidth);
+	}
+	if (message.kind == Bridge::Kind::ViewOnce) {
+		// The label says it all.
 		item.text = Ui::Text::String(st::msgMinWidth);
 	}
 	if (const auto &card = message.card) {
@@ -4081,6 +4087,9 @@ Inner::Target Inner::targetAt(QPoint point) const {
 				}
 			}
 		}
+	}
+	if (item.message.ownViewOnce) {
+		result.media = true;
 	}
 	if (!item.text.isEmpty()) {
 		auto request = Ui::Text::StateRequest();

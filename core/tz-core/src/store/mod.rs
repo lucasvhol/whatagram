@@ -506,6 +506,29 @@ CREATE TRIGGER IF NOT EXISTS shared_media_count_delete AFTER DELETE ON shared_me
     UPDATE shared_media_counts SET count = count - 1 WHERE chat = old.chat AND category = old.category;
     DELETE FROM shared_media_counts WHERE chat = old.chat AND category = old.category AND count = 0;
 END;
+-- View-once photos and videos sent from here (the protobuf, before it was
+-- wrapped): only the media viewer reads them. Their messages row stays a
+-- placeholder without content, as for received ones, which never get here.
+CREATE TABLE IF NOT EXISTS own_view_once (
+    chat       TEXT NOT NULL,
+    id         TEXT NOT NULL,
+    raw        BLOB NOT NULL,
+    cache_name TEXT NOT NULL,
+    PRIMARY KEY (chat, id)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS own_view_once_deleted AFTER DELETE ON messages WHEN old.kind = 12 BEGIN
+    DELETE FROM own_view_once WHERE chat = old.chat AND id = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS own_view_once_revoked AFTER UPDATE OF revoked ON messages
+WHEN old.kind = 12 AND new.revoked != 0 BEGIN
+    DELETE FROM own_view_once WHERE chat = old.chat AND id = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS own_view_once_moved AFTER UPDATE OF chat ON messages WHEN old.kind = 12 BEGIN
+    UPDATE own_view_once SET chat = new.chat WHERE chat = old.chat AND id = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS own_view_once_file AFTER DELETE ON own_view_once BEGIN
+    INSERT OR IGNORE INTO protected_cache_cleanup VALUES (old.cache_name);
+END;
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, seq);
 -- Our messages not acked by the server yet (the outbox).
 CREATE INDEX IF NOT EXISTS messages_outbox ON messages(ts, seq) WHERE from_me = 1 AND status = 1;
@@ -1019,6 +1042,9 @@ pub struct MessageRow {
     pub revoked_by: Option<String>,
     /// The phone no longer has the file: not downloaded automatically.
     pub media_unavailable: bool,
+    /// Our own view-once photo or video, still here: its cache file. The row
+    /// has no `media`; `Reader::own_view_once` does.
+    pub own_view_once: Option<String>,
     pub status_text_style: (u32, u32, i32),
     /// Locations and contacts: what the card shows.
     pub card: Option<content::Card>,
@@ -2864,12 +2890,24 @@ impl Batch<'_> {
         Ok(())
     }
 
-    /// Our own view-once photo or video once sent: kept as received ones
-    /// are, a placeholder without its content.
+    /// Our own view-once photo or video once sent: its row is kept as
+    /// received ones are, a placeholder without its content.
     pub fn make_view_once(&self, chat: &str, id: &str, text: &str) -> Result<()> {
         self.tx
             .prepare_cached("UPDATE messages SET kind = 12, raw = NULL, text = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1")?
             .execute(params![chat, id, text])?;
+        // Listed as a photo while it was being sent.
+        sync_shared_media_row(self.tx, chat, id)
+    }
+
+    /// Lets the media viewer still open our own view-once photo or video
+    /// (`Reader::own_view_once`), until its message is gone.
+    pub fn keep_own_view_once(&self, chat: &str, id: &str, raw: &[u8], cache_name: &str) -> Result<()> {
+        self.tx
+            .prepare_cached("INSERT OR REPLACE INTO own_view_once (chat, id, raw, cache_name)
+                             SELECT chat, id, ?3, ?4 FROM messages
+                             WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND kind = 12 AND revoked = 0")?
+            .execute(params![chat, id, raw, cache_name])?;
         Ok(())
     }
 
@@ -4456,7 +4494,8 @@ const MESSAGE_COLUMNS: &str = concat!("m.seq, m.chat, m.id, m.sender, ", display
                                         WHEN q.seq IS NULL THEN m.reply_text ELSE q.text END, \
      CASE WHEN m.kind IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) THEN m.raw END, m.played, m.album, m.starred, m.revoked = 2, \
      CASE WHEN m.revoked = 2 THEN coalesce(", display_name!("rv", "m.revoked_by"), ", m.revoked_by) END, m.expires_at,      EXISTS(SELECT 1 FROM media_unavailable mu WHERE mu.chat = m.chat AND mu.id = m.id), \
-     coalesce(nullif(c.full_name, ''), nullif(c.first_name, '')) IS NOT NULL, m.kept_expiry IS NOT NULL");
+     coalesce(nullif(c.full_name, ''), nullif(c.first_name, '')) IS NOT NULL, m.kept_expiry IS NOT NULL, \
+     CASE WHEN m.kind = 12 THEN (SELECT v.cache_name FROM own_view_once v WHERE v.chat = m.chat AND v.id = m.id) END");
 
 /// The quoted original (`q`) when stored, so a quote shows its edits and
 /// deletion; else the reply's snapshot.
@@ -4540,6 +4579,7 @@ fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         deleted: r.get(22)?,
         revoked_by: r.get(23)?,
         media_unavailable: r.get(25)?,
+        own_view_once: r.get(28)?,
         status_text_style: if r.get::<_, String>(1)? == STATUS_CHAT && r.get::<_, i64>(7)? == content::kind::TEXT {
             r.get::<_, Option<Vec<u8>>>(18)?.as_deref().map(content::status_text_style).unwrap_or_default()
         } else {
@@ -4647,7 +4687,8 @@ fn media_to_keep(conn: &Connection) -> Result<std::collections::HashSet<String>>
             keep.insert(meta.cache_name);
         }
     }
-    let mut stmt = conn.prepare_cached("SELECT hash FROM favorite_stickers")?;
+    // Favorites, and our view-once files: the only copy there is.
+    let mut stmt = conn.prepare_cached("SELECT hash FROM favorite_stickers UNION SELECT cache_name FROM own_view_once")?;
     for hash in stmt.query_map([], |r| r.get::<_, String>(0))? {
         keep.insert(hash?);
     }
@@ -4685,6 +4726,16 @@ fn media_cache_categories(
             if let Some(meta) = crate::media::meta(&raw, &chat, &id) {
                 map.entry(meta.cache_name).or_insert(cat);
             }
+        }
+    }
+    let mut stmt = conn.prepare_cached("SELECT chat, id, raw FROM own_view_once")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))?;
+    for row in rows {
+        let (chat, id, raw) = row?;
+        if let Some(meta) = crate::media::meta(&raw, &chat, &id)
+            && let Some(cat) = crate::media::StorageCategory::from_content_kind(meta.kind)
+        {
+            map.entry(meta.cache_name).or_insert(cat);
         }
     }
     Ok(map)
@@ -5625,6 +5676,26 @@ impl Reader {
         self.fill_group_status(chat, &mut out)?;
         self.fill_reactions(&mut out)?;
         Ok(out)
+    }
+
+    /// Our own view-once photo or video with its media and caption, for the
+    /// media viewer. None for a received one: those are never kept.
+    pub fn own_view_once(&self, chat: &str, id: &str) -> Result<Option<MessageRow>> {
+        let Some(mut row) = self.messages_by_id(chat, &[id.to_owned()])?.pop() else { return Ok(None) };
+        if !row.from_me || row.own_view_once.is_none() {
+            return Ok(None);
+        }
+        let raw: Vec<u8> = self
+            .conn
+            .prepare_cached("SELECT raw FROM own_view_once WHERE chat = ?1 AND id = ?2")?
+            .query_row(params![chat, id], |r| r.get(0))?;
+        use whatsapp_rust::waproto::protobuf::Message as _;
+        row.media = crate::media::meta(&raw, chat, id);
+        row.text = match whatsapp_rust::waproto::whatsapp::Message::decode_from_slice(&raw).map(|m| content::classify(&m)) {
+            Ok(content::Classified::Show { text, .. }) => text,
+            _ => None,
+        };
+        Ok(Some(row))
     }
 
     fn fill_group_status(&self, chat: &str, rows: &mut [MessageRow]) -> Result<()> {
@@ -7676,6 +7747,33 @@ mod tests {
         let queued: std::collections::HashSet<String> = store.protected_cache_cleanup().unwrap().into_iter().collect();
         assert_eq!(queued.len(), 1);
         assert_eq!(store.cache_names_in_use(&queued).unwrap(), queued, "the ordinary copy still uses the file");
+    }
+
+    #[test]
+    fn our_view_once_follows_a_merged_chat_and_leaves_with_a_cleared_one() {
+        let (_d, path, mut store) = open_tmp(29);
+        store
+            .batch(|b| {
+                b.ensure_chat("lid", chat_kind::USER)?;
+                for (id, name) in [("v1", "f1"), ("v2", "f2")] {
+                    b.upsert_message(&NewMessage { from_me: true, kind: content::kind::IMAGE, ..msg("lid", id, 1, "") })?;
+                    b.make_view_once("lid", id, "Photo")?;
+                    b.keep_own_view_once("lid", id, b"raw", name)?;
+                }
+                // Already in the other chat: the copy left behind goes.
+                b.upsert_message(&NewMessage { from_me: true, kind: content::kind::VIEW_ONCE, ..msg("c", "v2", 1, "") })?;
+                b.merge_chat_rows("lid", "c")
+            })
+            .unwrap();
+        assert_eq!(row(&path, 29, "c", "v1").own_view_once.as_deref(), Some("f1"));
+        assert_eq!(row(&path, 29, "c", "v2").own_view_once, None);
+        assert_eq!(store.protected_cache_cleanup().unwrap(), ["f2"]);
+        store.batch(|b| b.clear_chat("c", true).map(|_| ())).unwrap();
+        let mut files = store.protected_cache_cleanup().unwrap();
+        files.sort();
+        assert_eq!(files, ["f1", "f2"]);
+        let left: i64 = store.conn.query_row("SELECT count(*) FROM own_view_once", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

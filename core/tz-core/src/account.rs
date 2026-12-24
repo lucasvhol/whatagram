@@ -752,7 +752,8 @@ pub struct OutgoingMedia {
 }
 
 /// Meta key marking a queued photo or video as view once until the
-/// server has it (then the row keeps no content, as received ones).
+/// server has it (then the row keeps no content, as received ones; the
+/// viewer can still open ours, see `finish_view_once_send`).
 fn view_once_key(id: &str) -> String {
     format!("view_once_send/{id}")
 }
@@ -4527,6 +4528,97 @@ mod text_preview_tests {
         Ok(media::meta(&raw, chat, id).unwrap().cache_name)
     }
 
+    /// Sends a view-once photo the way the app does, up to the server's ack.
+    fn sent_view_once(worker: &mut Worker, chat: &str, id: &str, bytes: &[u8]) -> Result<()> {
+        let item = worker.prepare_media(OutgoingMedia {
+            chat: chat.into(), kind: content::kind::IMAGE, bytes: bytes.to_vec(), file_name: "p.jpg".into(),
+            mime: "image/jpeg".into(), width: 4, height: 3, thumbnail: Vec::new(), duration_secs: 0, waveform: Vec::new(),
+            album: None, caption: "look".into(), mentions: Vec::new(), reply_to: None, view_once: true,
+        }, id.into())?;
+        assert!(item.view_once);
+        worker.store.batch(|b| {
+            b.ensure_chat(chat, chat_kind::USER)?;
+            b.upsert_message(&NewMessage {
+                chat, id, sender: "me@s.whatsapp.net", from_me: true, ts: 100, kind: item.kind,
+                text: item.text.as_deref(), status: status::PENDING, raw: Some(&item.raw), ..Default::default()
+            })?;
+            b.set_meta(&view_once_key(id), "1")
+        })?;
+        worker.awaiting_ack.insert(id.into(), chat.into());
+        worker.handle_server_ack(&whatsapp_rust::types::events::ServerAck::builder().id(id.to_owned()).build())
+    }
+
+    #[test]
+    fn our_view_once_media_opens_in_the_viewer_only_until_deleted() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let chat = "15550000003@s.whatsapp.net";
+        let reader = store::Reader::open(&worker.config.dirs.archive_db(), &StoreKey::from_bytes([8; 32]))?;
+        let row = |id: &str| reader.messages_by_id(chat, &[id.to_owned()]).unwrap().pop();
+        sent_view_once(&mut worker, chat, "A", b"photo one")?;
+
+        // The chat's row is a placeholder nothing can read, export or forward.
+        let placeholder = row("A").unwrap();
+        assert_eq!(placeholder.kind, content::kind::VIEW_ONCE);
+        assert_eq!(placeholder.media, None);
+        assert_eq!(placeholder.text.as_deref(), Some("Photo"));
+        assert_eq!(reader.message_raw(chat, "A")?, None);
+        assert!(!reader.can_export(chat, "A")?);
+        let name = placeholder.own_view_once.expect("ours is kept");
+        assert_eq!(reader.shared_category_counts(chat)?, [0; store::shared_category::COUNT], "not in the gallery");
+
+        // The viewer gets the photo and its caption.
+        let own = reader.own_view_once(chat, "A")?.expect("viewable");
+        assert_eq!(own.media.as_ref().map(|m| (m.kind, m.cache_name.as_str())), Some((content::kind::IMAGE, name.as_str())));
+        assert_eq!(own.text.as_deref(), Some("look"));
+        assert_eq!(worker.media.get(&name)?.as_deref(), Some(&b"photo one"[..]));
+        assert!(reader.media_to_keep()?.contains(&name), "clearing the cache leaves the only copy");
+
+        // The phone's copy of the message (history sync) changes nothing.
+        worker.store.batch(|b| b.upsert_message(&NewMessage {
+            chat, id: "A", sender: "me@s.whatsapp.net", from_me: true, ts: 100, kind: content::kind::VIEW_ONCE, ..Default::default()
+        }).map(|_| ()))?;
+        assert!(reader.own_view_once(chat, "A")?.is_some());
+
+        // The same photo sent twice: the file goes with the last of them.
+        sent_view_once(&mut worker, chat, "B", b"photo one")?;
+        worker.command(Command::DeleteForMe { chat: chat.into(), id: "A".into() })?;
+        assert!(row("A").is_none() && reader.own_view_once(chat, "A")?.is_none());
+        assert!(worker.media.contains(&name), "still used by B");
+        worker.command(Command::DeleteForMe { chat: chat.into(), id: "B".into() })?;
+        assert!(!worker.media.contains(&name));
+        assert!(worker.store.protected_cache_cleanup()?.is_empty());
+
+        // Deleted for everyone, and disappeared: the file goes too.
+        sent_view_once(&mut worker, chat, "C", b"photo two")?;
+        let name = row("C").unwrap().own_view_once.unwrap();
+        worker.store.batch(|b| b.revoke_message(chat, "C", "me@s.whatsapp.net", false).map(|_| ()))?;
+        worker.discard_deleted_files();
+        assert!(!worker.media.contains(&name) && reader.own_view_once(chat, "C")?.is_none());
+        sent_view_once(&mut worker, chat, "D", b"photo three")?;
+        let name = row("D").unwrap().own_view_once.unwrap();
+        worker.store.batch(|b| b.set_expiry(chat, "D", now_secs() - 1))?;
+        assert!(reader.own_view_once(chat, "D")?.is_none(), "not shown past its time");
+        worker.purge_expired()?;
+        assert!(!worker.media.contains(&name));
+        Ok(())
+    }
+
+    #[test]
+    fn received_view_once_media_is_never_kept() -> Result<()> {
+        let (_runtime, _dir, mut worker, _sink) = feedback_worker()?;
+        let chat = "15550000004@s.whatsapp.net";
+        worker.store.batch(|b| {
+            b.ensure_chat(chat, chat_kind::USER)?;
+            b.upsert_message(&NewMessage { chat, id: "R", sender: chat, ts: 100, kind: content::kind::VIEW_ONCE, ..Default::default() })?;
+            b.keep_own_view_once(chat, "R", b"raw", "file")
+        })?;
+        let reader = store::Reader::open(&worker.config.dirs.archive_db(), &StoreKey::from_bytes([8; 32]))?;
+        let row = reader.messages_by_id(chat, &["R".to_owned()])?.pop().unwrap();
+        assert_eq!((row.own_view_once, row.media), (None, None));
+        assert!(reader.own_view_once(chat, "R")?.is_none());
+        Ok(())
+    }
+
     fn fake_queued(name: &str, priority: bool) -> QueuedDownload {
         QueuedDownload {
             limit: download_cap(priority),
@@ -5989,16 +6081,7 @@ impl Worker {
         }
         let expired = self.store.batch(|b| b.purge_expired(now))?;
         if let Some(at) = self.store.next_expiry()? { self.arm_expiry(at); }
-        let files = self.store.protected_cache_cleanup()?;
-        if !files.is_empty() {
-            let mut keep = self.store.media_to_keep()?;
-            keep.extend(self.store.cache_names_in_use(&files.iter().cloned().collect())?);
-            for name in files {
-                if keep.contains(&name) || self.media.discard(&name).is_ok() {
-                    self.store.batch(|b| b.finish_cache_cleanup(&name))?;
-                }
-            }
-        }
+        self.discard_protected_files()?;
         if expired.is_empty() {
             return Ok(());
         }
@@ -6013,6 +6096,30 @@ impl Worker {
             self.emit(Event::MessagesChanged { chat, ids });
         }
         Ok(())
+    }
+
+    /// Deletes the files of disappeared and deleted view-once messages,
+    /// unless another message uses the same one.
+    fn discard_protected_files(&mut self) -> Result<()> {
+        let files = self.store.protected_cache_cleanup()?;
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut keep = self.store.media_to_keep()?;
+        keep.extend(self.store.cache_names_in_use(&files.iter().cloned().collect())?);
+        for name in files {
+            if keep.contains(&name) || self.media.discard(&name).is_ok() {
+                self.store.batch(|b| b.finish_cache_cleanup(&name))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The same right after a delete; what fails waits for the next purge.
+    fn discard_deleted_files(&mut self) {
+        if let Err(e) = self.discard_protected_files() {
+            log::warn!("deleting protected files failed: {e:#}");
+        }
     }
 
     fn arm_expiry(&mut self, at: i64) {
@@ -7804,6 +7911,7 @@ impl Worker {
                     b.delete_meta(&channel_meta_key(&chat))?;
                     b.delete_chat(&chat).map(|_| ())
                 })?;
+                self.discard_deleted_files();
                 self.emit(Event::ChatsChanged);
             }
             GroupOutcome::Channel(facts) => {
@@ -7914,32 +8022,34 @@ impl Worker {
     }
 
     /// A view-once photo or video the server now has: the row keeps no
-    /// content and the plaintext copy leaves the cache (MSG-01).
+    /// content, so nothing can forward, export, quote or find it (MSG-01).
+    /// Our own file stays in the encrypted cache for the media viewer, until
+    /// the message is deleted or disappears.
     fn finish_view_once_send(&mut self, chat: &str, id: &str) {
         let key = view_once_key(id);
         if self.store.meta(&key).ok().flatten().is_none() {
             return;
         }
-        let cache = self
+        let own = self
             .store
             .message_info(chat, id)
             .ok()
             .flatten()
-            .and_then(|info| info.raw.and_then(|raw| media::meta(&raw, chat, id)).map(|m| (info.kind, m.cache_name)));
-        let text = match cache.as_ref().map(|c| c.0) {
+            .and_then(|info| info.raw)
+            .and_then(|raw| media::meta(&raw, chat, id).map(|meta| (raw, meta)));
+        let text = match own.as_ref().map(|(_, meta)| meta.kind) {
             Some(content::kind::VIDEO) => "Video",
             _ => "Photo",
         };
         let result = self.store.batch(|b| {
             b.make_view_once(chat, id, text)?;
+            if let Some((raw, meta)) = &own {
+                b.keep_own_view_once(chat, id, raw, &meta.cache_name)?;
+            }
             b.delete_meta(&key)
         });
         if let Err(e) = result {
             log::warn!("view once send cleanup failed: {e:#}");
-            return;
-        }
-        if let Some((_, name)) = cache {
-            let _ = self.media.discard(&name);
         }
     }
 
@@ -9291,6 +9401,7 @@ impl Worker {
             E::DeleteChatUpdate(u) => {
                 let chat = self.canonical(&u.jid);
                 if self.store.batch(|b| b.delete_chat(&chat))? {
+                    self.discard_deleted_files();
                     self.emit(Event::ChatsChanged);
                     self.emit(Event::MessagesChanged { chat, ids: Vec::new() });
                 }
@@ -9299,6 +9410,7 @@ impl Worker {
                 let chat = self.canonical(&u.chat_jid);
                 let id = u.message_id.clone();
                 if self.store.batch(|b| b.delete_for_me(&chat, &id))? {
+                    self.discard_deleted_files();
                     self.emit(Event::ChatsChanged);
                     self.emit(Event::MessagesChanged { chat, ids: vec![id] });
                 }
@@ -9568,6 +9680,7 @@ impl Worker {
             E::ClearChatUpdate(u) => {
                 let chat = self.canonical(&u.jid);
                 if self.store.batch(|b| b.clear_chat(&chat, u.delete_starred))? {
+                    self.discard_deleted_files();
                     self.emit(Event::ChatsChanged);
                     self.emit(Event::MessagesChanged { chat, ids: Vec::new() });
                 }
@@ -10238,6 +10351,7 @@ impl Worker {
         // Poll votes to open once stored polls are known: (chat, poll,
         // voter as sent, payload, iv, ms).
         let mut poll_votes: Vec<(String, String, Jid, Vec<u8>, Vec<u8>, i64)> = Vec::new();
+        let mut revoked = false;
         // Resolved after the batch is stored, never before (SY S2).
         let mut lids: Vec<Jid> = Vec::new();
         // 1:1 chats with incoming messages, for business lookups (SY S5).
@@ -10302,6 +10416,7 @@ impl Worker {
             let mut notify = false;
             let mut fresh_unread = false;
             let mut download = false;
+            revoked |= matches!(classified, Classified::Revoke { .. });
             let changed_id = self.store.batch(|b| {
                 b.ensure_chat(&chat, kind)?;
                 if let Some(name) = &push_name {
@@ -10408,6 +10523,9 @@ impl Worker {
         }
         for (chat, poll_id, voter, enc_payload, enc_iv, ts_ms) in poll_votes {
             self.after_commit(Held::PollVote { chat, poll_id, voter, enc_payload, enc_iv, ts_ms, inbox_seq });
+        }
+        if revoked {
+            self.discard_deleted_files();
         }
         if !changed.is_empty() {
             self.emit(Event::ChatsChanged);
@@ -11054,6 +11172,7 @@ impl Worker {
             Command::DeleteForMe { chat, id } => {
                 let info = self.store.message_info(&chat, &id)?;
                 if self.store.batch(|b| b.delete_for_me(&chat, &id))? {
+                    self.discard_deleted_files();
                     self.emit(Event::MessagesChanged { chat: chat.clone(), ids: vec![id.clone()] });
                     self.emit(Event::ChatsChanged);
                 }
@@ -12093,6 +12212,7 @@ impl Worker {
             }
             let deleted = matches!(action, Action::DeleteChat { .. });
             self.store.batch(|b| if deleted { b.delete_chat(chat) } else { b.clear_chat(chat, false) })?;
+            self.discard_deleted_files();
             self.emit(Event::ChatsChanged);
             self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: Vec::new() });
             return Ok(());
@@ -12536,6 +12656,7 @@ impl Worker {
             }
             Applied::Revoke { chat, id, author, any_author } => {
                 let changed = self.store.batch(|b| b.revoke_message(&chat, &id, &author, any_author))?;
+                self.discard_deleted_files();
                 (chat, id, changed)
             }
             Applied::React { chat, id, emoji, ts_ms } => {

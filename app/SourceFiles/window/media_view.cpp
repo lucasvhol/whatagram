@@ -214,14 +214,14 @@ MediaView::MediaView(
 		for (const auto &id : update.ids) {
 			_pendingDeletes.erase(id);
 		}
-		const auto rows = _core->messagesById(_chat, { _message.id });
-		if (rows.empty() || !rows.front().media || rows.front().deleted) {
+		const auto row = _core->viewable(_chat, _message.id);
+		if (!row || !row->media || row->deleted) {
 			removeCurrent();
 			return;
 		}
-		if ((!_message.media || !_message.media->cached) && rows.front().media->cached) {
+		if ((!_message.media || !_message.media->cached) && row->media->cached) {
 			_failedDownloads.erase(_message.id);
-			_message = rows.front();
+			_message = *row;
 			_downloadProgress = -1.;
 			_downloadFailed = false;
 			if (_arriving) {
@@ -411,8 +411,8 @@ void MediaView::showIndex(int index) {
 		_overNav = Nav::None;
 		_navHover.clear(nullptr);
 	}
-	const auto rows = _core->messagesById(_chat, { _ids[index] });
-	if (rows.empty() || !rows.front().media || rows.front().deleted) {
+	const auto row = _core->viewable(_chat, _ids[index]);
+	if (!row || !row->media || row->deleted) {
 		// Deleted meanwhile: drop it from the gallery.
 		_ids.removeAt(index);
 		if (_ids.isEmpty()) {
@@ -422,7 +422,7 @@ void MediaView::showIndex(int index) {
 		}
 		return;
 	}
-	_message = rows.front();
+	_message = *row;
 	if (_windowDirty
 		|| (_moreOlder && _index < kRefillThreshold)
 		|| (_moreNewer && _ids.size() - _index <= kRefillThreshold)) {
@@ -586,6 +586,10 @@ void MediaView::toggleFavorite() {
 	_faveButton->setIconOverride(
 		favorite ? nullptr : &st::mediaViewUnfaveIcon,
 		favorite ? nullptr : &st::mediaViewUnfaveIcon);
+}
+
+bool MediaView::viewOnly() const {
+	return _message.expiresAt > 0 || _message.kind == Bridge::Kind::ViewOnce;
 }
 
 bool MediaView::isVideo() const {
@@ -993,7 +997,10 @@ void MediaView::resizeEvent(QResizeEvent *e) {
 	_faveButton->setVisible(isSticker());
 	const auto photo = !isVideo();
 	_rotateButton->setVisible(photo && !isSticker() && !_image.isNull());
-	_copyButton->setVisible(photo && !_image.isNull());
+	const auto viewOnce = (_message.kind == Bridge::Kind::ViewOnce);
+	_copyButton->setVisible(photo && !_image.isNull() && !viewOnce);
+	_saveButton->setVisible(!viewOnce);
+	_forwardButton->setVisible(!viewOnce);
 	for (const auto button : {
 		_deleteButton.data(),
 		_saveButton.data(),
@@ -1985,7 +1992,7 @@ void MediaView::rotate() {
 }
 
 void MediaView::copy() {
-	if (_message.expiresAt > 0) {
+	if (viewOnly()) {
 		return;
 	}
 	Viewer::CopyImage(parentWidget(), _image);
@@ -2008,7 +2015,7 @@ void MediaView::showContextMenu(QPoint globalPosition) {
 	wakeControls();
 	_contextMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto menu = _contextMenu.get();
-	const auto viewOnce = (_message.expiresAt > 0);
+	const auto viewOnce = viewOnly();
 	const auto photo = !isVideo();
 	const auto ready = !_loading && !_downloadFailed && !_arriving;
 	if (!viewOnce && ready) {
@@ -2427,7 +2434,7 @@ void MediaView::removeCurrent() {
 }
 
 void MediaView::save() {
-	if (_message.expiresAt > 0) {
+	if (viewOnly()) {
 		return;
 	}
 	if (_loading || _arriving || _downloadFailed) {

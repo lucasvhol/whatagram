@@ -3039,15 +3039,15 @@ MediaView *MainWindow::openMediaView(
 		openChatAt(what.first, what.second);
 	}, view->lifetime());
 	view->setReopenHandler(crl::guard(this, [=](const QString &chat, const QString &id) {
-		const auto rows = _core->messagesById(chat, { id });
-		if (rows.empty()) {
+		const auto row = _core->viewable(chat, id);
+		if (!row || !row->media) {
 			return;
 		} else if (isMinimized()) {
 			setWindowState(windowState() & ~Qt::WindowMinimized);
 		}
 		activateWindow();
 		raise();
-		openMediaView(chat, rows.front());
+		openMediaView(chat, *row);
 	}));
 	view->closedAt() | rpl::on_next([=](QString id) {
 		if (shared) {
@@ -3059,9 +3059,8 @@ MediaView *MainWindow::openMediaView(
 
 void MainWindow::debugViewMedia(const QString &id) {
 	const auto chat = _history->chat();
-	const auto rows = _core->messagesById(chat, { id });
-	if (!rows.empty()) {
-		openMediaView(chat, rows.front());
+	if (const auto row = _core->viewable(chat, id); row && row->media) {
+		openMediaView(chat, *row);
 	}
 }
 

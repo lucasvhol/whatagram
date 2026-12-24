@@ -385,6 +385,36 @@ print(bernoulli(n))```"),
             let mut clip = wa::Message::default();
             clip.video_message = video.into();
             let clip_raw = clip.encode_to_vec();
+            // View once: one received (only a placeholder), and a photo and
+            // a video (with DEMO_VIDEO) we sent, which the viewer opens.
+            if std::env::var_os("WHATAGRAM_DEMO_VIEW_ONCE").is_some() {
+                b.upsert_message(&NewMessage {
+                    chat: grace,
+                    id: "ONCE_IN",
+                    sender: grace,
+                    ts: now,
+                    kind: kind::VIEW_ONCE,
+                    ..Default::default()
+                })?;
+                for (id, kind, raw, file, text) in [
+                    ("ONCE_PHOTO", kind::IMAGE, &photo_raw, name.clone(), "Photo"),
+                    ("ONCE_VIDEO", kind::VIDEO, &clip_raw, "11".repeat(32), "Video"),
+                ] {
+                    b.upsert_message(&NewMessage {
+                        chat: grace,
+                        id,
+                        sender: "me@s.whatsapp.net",
+                        from_me: true,
+                        ts: now,
+                        kind,
+                        status: status::READ,
+                        raw: Some(raw),
+                        ..Default::default()
+                    })?;
+                    b.make_view_once(grace, id, text)?;
+                    b.keep_own_view_once(grace, id, raw, &file)?;
+                }
+            }
             // As many chats as a real account has.
             if let Some(count) = std::env::var("WHATAGRAM_DEMO_MANY_CHATS").ok().and_then(|v| v.parse::<i64>().ok()) {
                 for n in 0..count {

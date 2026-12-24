@@ -83,6 +83,9 @@ protected:
 	void leaveEventHook(QEvent *e) override;
 
 private:
+	// Only looked at: disappearing messages and our view-once ones can't be
+	// saved, copied or forwarded from here.
+	[[nodiscard]] bool viewOnly() const;
 	enum class Nav {
 		None,
 		Previous,
