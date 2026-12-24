@@ -155,6 +155,12 @@ void PaintMediaGlyph(QPainter &p, Bridge::Kind kind, QRectF rect, QColor color) 
 }
 
 QString LastMessagePreview(const Bridge::Chat &chat) {
+	if (!chat.reactionEmoji.isEmpty()) {
+		return Bridge::ReactionText(
+			chat.reactionEmoji,
+			Bridge::Kind(chat.reactionKind),
+			Ui::Whatagram::WhatsAppPlain(chat.reactionText));
+	}
 	const auto kind = Bridge::Kind(chat.lastKind);
 	const auto label = Bridge::KindLabel(kind);
 	if (kind == Bridge::Kind::ViewOnce && chat.lastFromMe) {
@@ -932,7 +938,7 @@ void List::paintRow(
 		const auto size = st::dialogsDateFont->height;
 		nameRight -= size + st::dialogsDateSkip;
 		Ui::Whatagram::PaintSendFailed(p, nameRight, top + st::dialogsNameTop, size);
-	} else if (chat.lastFromMe && chat.lastKind >= 0) {
+	} else if (chat.lastFromMe && chat.lastKind >= 0 && chat.reactionEmoji.isEmpty()) {
 		const style::icon *icon = nullptr;
 		if (chat.lastStatus <= Bridge::Status::Pending) {
 			icon = active ? &st::dialogsSendingIconActive : &st::dialogsSendingIcon;
@@ -1100,9 +1106,14 @@ void List::paintRow(
 	p.setFont(st::dialogsDateFont);
 	auto sender = QString();
 	const auto draft = !active && !chat.draft.trimmed().isEmpty();
+	const auto reaction = !draft && !chat.reactionEmoji.isEmpty();
 	if (draft) {
 		sender = u"Draft: "_q;
 		preview = Ui::Whatagram::WhatsAppPlain(chat.draft).simplified();
+	} else if (reaction) {
+		if (chat.kind == 1 && !chat.reactionSender.isEmpty()) {
+			sender = chat.reactionSender.section(' ', 0, 0) + u": "_q;
+		}
 	} else if (chat.lastFromMe
 		&& chat.lastKind >= 0
 		&& Bridge::Kind(chat.lastKind) != Bridge::Kind::Call
@@ -1124,7 +1135,7 @@ void List::paintRow(
 	// A photo, video or file shows as a small mark before its caption (or
 	// file name), not as the word; without one the word follows the mark.
 	const auto lastKind = Bridge::Kind(chat.lastKind);
-	if (!draft && HasMediaGlyph(lastKind)) {
+	if (!draft && !reaction && HasMediaGlyph(lastKind)) {
 		const auto size = st::dialogsDateFont->ascent * 0.92;
 		const auto width = size * 1.2;
 		if (textRight - x > width + 6) {
@@ -1139,7 +1150,7 @@ void List::paintRow(
 	}
 	p.setPen(active
 		? st::dialogsTextFgActive
-		: (!draft && !label.isEmpty() && chat.lastText.isEmpty())
+		: (!draft && !reaction && !label.isEmpty() && chat.lastText.isEmpty())
 		? st::dialogsTextFgService
 		: over ? st::dialogsTextFgOver : st::dialogsTextFg);
 	p.drawText(

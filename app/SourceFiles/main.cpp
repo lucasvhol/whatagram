@@ -513,6 +513,17 @@ int main(int argc, char *argv[]) {
 			window.debugBackgroundNotify(account, chat, id, path);
 		});
 	}
+	// --reaction-notify JID ID WHO EMOJI FILE: the notification of WHO's
+	// reaction to our message ID, saved to FILE.
+	if (const auto i = args.indexOf(u"--reaction-notify"_q); i > 0 && i + 5 < args.size()) {
+		QTimer::singleShot(1500, &window, [&window, reaction = Bridge::Incoming{ args[i + 1], args[i + 2], args[i + 3], args[i + 4] }, path = args[i + 5]] {
+			window.debugReactionNotify(reaction, path);
+		});
+	}
+	// --reactors-menu EMOJI: who gave the open chat's last message it.
+	if (const auto i = args.indexOf(u"--reactors-menu"_q); i > 0 && i + 1 < args.size()) {
+		QTimer::singleShot(1500, &window, [&window, emoji = args[i + 1]] { window.debugShowReactors(emoji); });
+	}
 	// --event-box: the New Event box in the open chat.
 	if (args.contains(u"--event-box"_q)) {
 		QTimer::singleShot(2000, &window, [&window] { window.debugEventBox(); });

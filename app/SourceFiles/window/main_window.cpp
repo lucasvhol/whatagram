@@ -2,6 +2,7 @@
 #include "window/main_window.h"
 
 #include "window/main_menu_items.h"
+#include "ui/wa_markup.h"
 #include "window/notification_content.h"
 #include "window/user_verify.h"
 
@@ -1439,13 +1440,14 @@ void MainWindow::updateUnread() {
 	SetTaskbarBadge(_shell.get(), TaskbarCounter() ? badgeCount : 0, onlyMuted);
 }
 
-NotificationData MainWindow::popupData(const QString &chat, const QString &id, bool *complete) const {
+NotificationData MainWindow::popupData(const Bridge::Incoming &one, bool *complete) const {
+	const auto &chat = one.chat;
 	const auto info = _core->chat(chat);
 	const auto named = info && !info->title.isEmpty();
 	const auto title = named ? info->title : Ui::Whatagram::FallbackTitle(chat);
 	const auto policy = CurrentNotificationPolicy();
 	const auto content = BuildNotificationContent(policy, title, [&] {
-		return notificationMessage(info, chat, id);
+		return notificationMessage(info, one);
 	});
 	*complete = (named || !policy.showName)
 		&& (content.messageRead || !policy.showText);
@@ -1460,15 +1462,25 @@ NotificationData MainWindow::popupData(const QString &chat, const QString &id, b
 
 std::optional<NotificationMessage> MainWindow::notificationMessage(
 		const std::optional<Bridge::Chat> &info,
-		const QString &chat,
-		const QString &id) const {
-	const auto rows = _core->messagesById(chat, { id });
+		const Bridge::Incoming &one) const {
+	const auto rows = _core->messagesById(one.chat, { one.id });
 	if (rows.empty()) {
 		return std::nullopt;
 	}
 	const auto &m = rows.front();
 	// Disappearing content stays out of the notification centre.
 	const auto expiring = (m.expiresAt > 0);
+	if (!one.emoji.isEmpty()) {
+		auto result = NotificationMessage{ .text = Bridge::ReactionText(
+			one.emoji,
+			expiring ? Bridge::Kind::Unsupported : m.kind,
+			expiring ? QString() : Ui::Whatagram::WhatsAppPlain(m.text)) };
+		if (info && info->kind == 1) {
+			const auto name = _core->chatTitle(one.reactor);
+			result.sender = name.isEmpty() ? Ui::Whatagram::FallbackTitle(one.reactor) : name;
+		}
+		return result;
+	}
 	auto result = NotificationMessage{
 		.text = expiring ? u"New message"_q : m.text,
 		.kindLabel = expiring ? QString() : Bridge::KindLabel(m.kind),
@@ -1488,7 +1500,7 @@ void MainWindow::refreshIncompletePopups(const QString &chat) {
 			continue;
 		}
 		auto complete = true;
-		_notifications->refresh(popupData(i->first, i->second, &complete));
+		_notifications->refresh(popupData(i->second, &complete));
 		i = complete ? _incompletePopups.erase(i) : std::next(i);
 	}
 }
@@ -1507,6 +1519,9 @@ bool MainWindow::isNotificationReady(const Bridge::Incoming &one) const {
 	if (rows.empty()) {
 		return false;
 	}
+	if (!one.emoji.isEmpty()) {
+		return true;
+	}
 	const auto &m = rows.front();
 	if (needPreview && m.kind == Bridge::Kind::Text && m.text.isEmpty()) {
 		return false;
@@ -1519,11 +1534,15 @@ bool MainWindow::isNotificationReady(const Bridge::Incoming &one) const {
 
 void MainWindow::flushNotifications() {
 	const auto now = crl::now();
+	const auto keyOf = [](const Bridge::Incoming &one) {
+		const auto message = one.chat + u':' + one.id;
+		return one.emoji.isEmpty() ? message : (message + u':' + one.reactor + u':' + one.emoji);
+	};
 	auto combined = std::exchange(_deferredNotify, {});
 	for (auto &one : std::exchange(_pendingNotify, {})) {
-		const auto key = one.chat + u':' + one.id;
+		const auto key = keyOf(one);
 		const auto already = ranges::any_of(combined, [&](const DeferredNotify &d) {
-			return d.item.chat == one.chat && d.item.id == one.id;
+			return keyOf(d.item) == key;
 		});
 		if (!already && !_dispatchedNotifyKeys.contains(key)) {
 			combined.push_back({ std::move(one), now });
@@ -1537,7 +1556,9 @@ void MainWindow::flushNotifications() {
 	// Chats of a kind turned off in Settings or muted stay quiet.
 	std::erase_if(combined, [&](const DeferredNotify &d) {
 		const auto group = d.item.chat.endsWith(u"@g.us"_q);
-		return (group ? !NotifyGroups() : !NotifyPrivateChats()) || _core->chatMuted(d.item.chat);
+		return (group ? !NotifyGroups() : !NotifyPrivateChats())
+			|| (!d.item.emoji.isEmpty() && !NotifyReactions())
+			|| _core->chatMuted(d.item.chat);
 	});
 	if (combined.empty()) {
 		return;
@@ -1546,7 +1567,7 @@ void MainWindow::flushNotifications() {
 	auto pending = std::vector<Bridge::Incoming>();
 	for (auto &d : combined) {
 		if (isNotificationReady(d.item) || (now - d.firstSeen >= kMaxNotifyDeferMs)) {
-			const auto key = d.item.chat + u':' + d.item.id;
+			const auto key = keyOf(d.item);
 			if (_dispatchedNotifyKeys.insert(key).second) {
 				_dispatchedNotifyOrder.push_back(key);
 				if (_dispatchedNotifyOrder.size() > 2048) {
@@ -1573,7 +1594,10 @@ void MainWindow::flushNotifications() {
 	auto activePending = std::vector<Bridge::Incoming>();
 	for (const auto &one : pending) {
 		if (reading && one.chat == _history->chat()) {
-			activePending.push_back(one);
+			// A reaction shows up right there: no sound for it.
+			if (one.emoji.isEmpty()) {
+				activePending.push_back(one);
+			}
 		} else {
 			popupPending.push_back(one);
 		}
@@ -1600,13 +1624,15 @@ void MainWindow::flushNotifications() {
 		QString chosenChat;
 		for (const auto &one : list) {
 			const auto chatGroup = one.chat.endsWith(u"@g.us"_q);
-			if (_core->mentionsMe(one.chat, one.id)) {
+			if (one.emoji.isEmpty() && _core->mentionsMe(one.chat, one.id)) {
 				mention = true;
 				isGroup = chatGroup;
 				chosenChat = one.chat;
 				chosenId = one.id;
 			} else if (!chatGroup || GroupSounds()) {
-				const auto rows = _core->messagesById(one.chat, { one.id });
+				const auto rows = one.emoji.isEmpty()
+					? _core->messagesById(one.chat, { one.id })
+					: std::vector<Bridge::Message>();
 				if (!rows.empty()) {
 					const auto &m = rows.front();
 					if (m.kind == Bridge::Kind::Video) {
@@ -1620,7 +1646,7 @@ void MainWindow::flushNotifications() {
 				if (chosenId.isEmpty()) {
 					isGroup = chatGroup;
 					chosenChat = one.chat;
-					chosenId = one.id;
+					chosenId = keyOf(one).mid(one.chat.size() + 1);
 				}
 			}
 		}
@@ -1659,23 +1685,23 @@ void MainWindow::flushNotifications() {
 		// Telegram-style popups: one per chat, its newest message.
 		auto order = QStringList();
 		auto counts = std::map<QString, int>();
-		auto lastId = std::map<QString, QString>();
+		auto newest = std::map<QString, Bridge::Incoming>();
 		for (const auto &one : popupPending) {
 			if (!counts.contains(one.chat)) {
 				order.push_back(one.chat);
 			}
 			++counts[one.chat];
-			lastId[one.chat] = one.id;
+			newest[one.chat] = one;
 		}
 		for (const auto &chat : order) {
 			auto complete = true;
-			_notifications->show(popupData(chat, lastId[chat], &complete));
+			_notifications->show(popupData(newest[chat], &complete));
 			if (complete) {
 				_incompletePopups.erase(chat);
 			} else {
 				// Shown after the 800 ms wait without its name or preview:
 				// filled in when they arrive (refreshIncompletePopups).
-				_incompletePopups[chat] = lastId[chat];
+				_incompletePopups[chat] = newest[chat];
 			}
 		}
 		return;
@@ -1695,7 +1721,7 @@ void MainWindow::flushNotifications() {
 	const auto content = BuildNotificationContent(
 		CurrentNotificationPolicy(),
 		title,
-		[&] { return notificationMessage(info, last.chat, last.id); });
+		[&] { return notificationMessage(info, last); });
 	const auto chat = last.chat;
 	_tray->notify(content.title, content.text, [=] {
 		showAndActivate();
@@ -2419,7 +2445,13 @@ void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
 	if (!NotifyAllAccounts() || !DesktopNotifications()) {
 		return;
 	}
-	const auto data = _core->backgroundNotification(incoming.account, incoming.chat, incoming.id);
+	const auto reaction = !incoming.emoji.isEmpty();
+	if (reaction && !NotifyReactions()) {
+		return;
+	}
+	const auto data = reaction
+		? _core->backgroundReaction(incoming)
+		: _core->backgroundNotification(incoming.account, incoming.chat, incoming.id);
 	if (!data) {
 		return;
 	}
@@ -2435,7 +2467,8 @@ void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
 		.appFocused = isActiveWindow(),
 		.chatMuted = false,
 		.historySync = false,
-		.eventKey = u"msg:%1:"_q.arg(incoming.account) + incoming.chat + u':' + incoming.id,
+		.eventKey = u"msg:%1:"_q.arg(incoming.account) + incoming.chat + u':' + incoming.id
+			+ (reaction ? (u':' + incoming.reactor + u':' + incoming.emoji) : QString()),
 	});
 	// Which account it came to, as Telegram does with several.
 	const auto suffix = u" → "_q + accountLabel(incoming.account);
@@ -2444,7 +2477,12 @@ void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
 		data->title + suffix,
 		[&] {
 			return std::make_optional(NotificationMessage{
-				.text = data->preview,
+				.text = reaction
+					? Bridge::ReactionText(
+						incoming.emoji,
+						Bridge::Kind(data->reactionKind),
+						Ui::Whatagram::WhatsAppPlain(data->preview))
+					: data->preview,
 				.sender = data->sender,
 			});
 		},
@@ -3245,6 +3283,20 @@ void MainWindow::debugNotify(const QString &path) {
 		_notifications->grabNewest().save(path);
 		quit(); // through MainWindow::quit(): the tray refuses a bare quit
 	});
+}
+
+void MainWindow::debugReactionNotify(const Bridge::Incoming &reaction, const QString &path) {
+	_nativeNotifications = false;
+	_pendingNotify.push_back(reaction);
+	flushNotifications();
+	QTimer::singleShot(800, this, [=] {
+		_notifications->grabNewest().save(path);
+		quit();
+	});
+}
+
+void MainWindow::debugShowReactors(const QString &emoji) {
+	_history->debugShowReactors(emoji);
 }
 
 void MainWindow::debugBackgroundNotify(int account, const QString &chat, const QString &id, const QString &path) {

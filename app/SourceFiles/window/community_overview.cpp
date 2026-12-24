@@ -519,11 +519,13 @@ void CommunityOverview::reload() {
 			row.unread = int(chat.unread);
 			row.muted = chat.muted;
 			if (!row.status.isEmpty() && chat.lastKind >= 0) {
-				row.sender = chat.lastFromMe
+				const auto reaction = !chat.reactionEmoji.isEmpty();
+				const auto &sender = reaction ? chat.reactionSender : chat.lastSender;
+				row.sender = (!reaction && chat.lastFromMe)
 					? Tr("You") + u": "_q
-					: chat.lastSender.isEmpty()
+					: sender.isEmpty()
 					? QString()
-					: chat.lastSender.section(' ', 0, 0) + u": "_q;
+					: sender.section(' ', 0, 0) + u": "_q;
 			}
 		}
 		if (row.status.isEmpty() && group.members > 0) {

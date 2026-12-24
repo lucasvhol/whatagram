@@ -304,6 +304,12 @@ pub fn album_parent(message: &wa::Message) -> Option<String> {
     })
 }
 
+/// An album's header: no bubble of its own, but reactions to the whole
+/// album name it.
+pub fn is_album_header(message: &wa::Message) -> bool {
+    message.album_message.as_option().is_some() || message.get_base_message().album_message.as_option().is_some()
+}
+
 /// Messages WhatsApp shows no bubble for, although they carry media: an
 /// album's header (its photos are messages of their own), the HD or
 /// original-quality copy sent next to a photo or video, the video half of

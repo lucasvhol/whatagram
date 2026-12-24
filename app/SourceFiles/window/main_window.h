@@ -145,6 +145,8 @@ public:
 	void debugStatus(const QString &sender);
 	void debugPollBox();
 	void debugEventBox();
+	void debugReactionNotify(const Bridge::Incoming &reaction, const QString &path);
+	void debugShowReactors(const QString &emoji);
 	void debugBackgroundNotify(int account, const QString &chat, const QString &id, const QString &path);
 	void debugChatSearch(const QString &query);
 	void debugFilter(int filter);
@@ -225,12 +227,11 @@ private:
 	NotificationPolicy _notificationPolicy;
 	// A popup's title and text for a chat's newest message; `complete` is
 	// false while the title or the message itself has not arrived yet.
-	[[nodiscard]] NotificationData popupData(const QString &chat, const QString &id, bool *complete) const;
+	[[nodiscard]] NotificationData popupData(const Bridge::Incoming &one, bool *complete) const;
 	// The message for a notification (read only when its text is shown).
 	[[nodiscard]] std::optional<NotificationMessage> notificationMessage(
 		const std::optional<Bridge::Chat> &info,
-		const QString &chat,
-		const QString &id) const;
+		const Bridge::Incoming &one) const;
 	void refreshIncompletePopups(const QString &chat = QString());
 	void updateGeometries();
 	void refreshSeasonalOverlays();
@@ -281,7 +282,7 @@ private:
 	std::unique_ptr<Tray> _tray;
 	UpdateChecker *_updater = nullptr;
 	std::unique_ptr<Notifications> _notifications;
-	std::map<QString, QString> _incompletePopups; // chat -> message id
+	std::map<QString, Bridge::Incoming> _incompletePopups; // by chat
 	bool _nativeNotifications = false;
 	bool _quitting = false;
 	bool _quitComplete = false;

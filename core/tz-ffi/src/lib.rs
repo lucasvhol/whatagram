@@ -83,6 +83,12 @@ mod ffi {
         verified: bool,
         /// In the archive folder.
         archived: bool,
+        /// Someone's reaction to a message of ours, newer than the last
+        /// message (empty: none), and that message.
+        reaction_emoji: String,
+        reaction_sender: String,
+        reaction_kind: i64,
+        reaction_text: String,
     }
 
     #[derive(Debug, Clone)]
@@ -322,13 +328,17 @@ mod ffi {
         /// The other linked accounts, connected in the background (their
         /// new messages and unread counts only). Returns their ids.
         /// `offline`: not connected (tests).
-        fn open_background_accounts(self: &mut Core, data_dir: &str, device_name: &str, offline: bool) -> Vec<u32>;
+        fn open_background_accounts(self: &Core, data_dir: &str, device_name: &str, offline: bool) -> Vec<u32>;
         /// A background account's unread chats: [unmuted, muted].
         fn background_unread(self: &Core, id: u32) -> Result<Vec<i64>>;
         /// A background account's new message, for a notification:
         /// [chat title, sender (groups), preview]; empty when it should
         /// not notify (muted, locked, ours, gone).
         fn background_notification(self: &Core, id: u32, chat: &str, message: &str) -> Result<Vec<String>>;
+        /// The same for a reaction to a message of ours: the title, who
+        /// reacted (groups), and the message's kind and text (none when it
+        /// disappears).
+        fn background_reaction(self: &Core, id: u32, chat: &str, message: &str, reactor: &str) -> Result<Vec<String>>;
         /// A notification's reply from a background account (then read).
         fn background_reply(self: &Core, id: u32, chat: &str, text: &str);
         /// Drains up to `max` pending events (UI thread).
@@ -680,8 +690,17 @@ mod ffi {
         /// Authoritative receipt summary: [is_group, membership_known,
         /// applicable_recipients, delivered_count, read_count, played_count, aggregate_status].
         fn message_receipt_summary(self: &Core, chat: &str, id: &str) -> Result<Vec<i64>>;
-        /// Who reacted: [sender, emoji, "1" if us] per reaction, newest first.
-        fn reactors(self: &Core, chat: &str, id: &str) -> Result<Vec<String>>;
+        /// Who reacted to any of `ids`: [sender, emoji, "1" if us, the
+        /// message] per reaction, newest first.
+        fn reactors(self: &Core, chat: &str, ids: Vec<String>) -> Result<Vec<String>>;
+        /// The message whose bubble stands for `id` (an album's first photo).
+        fn bubble_of(self: &Core, chat: &str, id: &str) -> Result<String>;
+        /// A page of messages, read off the UI thread on a connection of its
+        /// own: up to `before` older than the anchor (`inclusive`: and
+        /// itself), or the newest without one, then up to `after` newer.
+        fn message_page(
+            self: &Core, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, inclusive: bool, before: i64, after: i64,
+        ) -> Result<Vec<MessageDto>>;
         /// Ids of the chat's photos and videos, oldest first.
         /// [text, reply_to, suppressed_preview] of the chat's draft, or empty.
         fn draft(self: &Core, chat: &str) -> Result<Vec<String>>;
@@ -808,6 +827,8 @@ pub mod kind {
     pub const IDENTITY_CHANGED: u32 = 30;
     pub const BUSINESS_PROFILE: u32 = 31;
     pub const OLDER_HISTORY_FINISHED: u32 = 32;
+    /// ids: the message, who reacted, the emoji.
+    pub const REACTION: u32 = 33;
     pub const STRESS: u32 = 100;
 }
 
@@ -927,6 +948,10 @@ fn chat_dto(c: tz_core::store::ChatListRow, now: i64) -> ChatDto {
         synced_until: c.chat.muted_until,
         local_until: c.local_muted_until,
     };
+    let (reaction_emoji, reaction_sender, reaction_kind, reaction_text) = c.reaction.map_or_else(
+        || (String::new(), String::new(), -1, String::new()),
+        |r| (r.emoji, r.sender_name.unwrap_or_default(), r.kind, r.text.unwrap_or_default()),
+    );
     ChatDto {
         title: c.title.unwrap_or_default(),
         kind: c.chat.kind,
@@ -949,6 +974,10 @@ fn chat_dto(c: tz_core::store::ChatListRow, now: i64) -> ChatDto {
         verified: c.verified,
         archived: c.chat.archived,
         id: c.chat.id,
+        reaction_emoji,
+        reaction_sender,
+        reaction_kind,
+        reaction_text,
     }
 }
 
@@ -1192,6 +1221,12 @@ impl account::EventSink for Shared {
                 ev.ids = vec![id];
                 ev
             }
+            A::Reaction { chat, id, sender, emoji } => {
+                let mut ev = event(kind::REACTION, account);
+                ev.chat = chat;
+                ev.ids = vec![id, sender, emoji];
+                ev
+            }
             A::OutgoingAck { chat, id, is_voice } => {
                 let mut ev = event(kind::OUTGOING_ACK, account);
                 ev.chat = chat;
@@ -1259,7 +1294,7 @@ impl account::EventSink for BackgroundSink {
     fn emit(&self, account: u32, e: account::Event) {
         use account::Event as A;
         match e {
-            A::Incoming { .. } | A::ChatsChanged | A::Link(LinkState::LoggedOut | LinkState::Connected | LinkState::Disconnected) => {
+            A::Incoming { .. } | A::Reaction { .. } | A::ChatsChanged | A::Link(LinkState::LoggedOut | LinkState::Connected | LinkState::Disconnected) => {
                 self.0.emit(account, e);
             }
             _ => {}
@@ -1274,12 +1309,14 @@ const _: fn() = || {
 };
 
 pub struct Core {
-    background: Vec<BackgroundAccount>,
+    background: Mutex<Vec<BackgroundAccount>>,
     shared: Arc<Shared>,
     runtime: Option<tokio::runtime::Runtime>,
     account: Option<Account>,
     reader: Mutex<Option<Reader>>,
     shared_media_reader: Mutex<Option<Reader>>,
+    /// Pages of a chat, read off the UI thread (`message_page`).
+    page_reader: Mutex<Option<Reader>>,
     media: Option<Arc<tz_core::media::MediaCache>>,
     open_dir: PathBuf,
 }
@@ -1324,7 +1361,7 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
         .build()
         .expect("tokio runtime");
     Box::new(Core {
-        background: Vec::new(),
+        background: Mutex::new(Vec::new()),
         shared: Arc::new(Shared {
             queue: SegQueue::new(),
             waker: Waker {
@@ -1340,6 +1377,7 @@ unsafe fn core_start(wake_fn: usize, wake_ctx: usize) -> Box<Core> {
         account: None,
         reader: Mutex::new(None),
         shared_media_reader: Mutex::new(None),
+        page_reader: Mutex::new(None),
         media: None,
         open_dir: PathBuf::new(),
     })
@@ -1630,6 +1668,7 @@ impl Core {
         )?;
         *self.reader.lock().unwrap() = Some(account.reader()?);
         *self.shared_media_reader.lock().unwrap() = account.reader().ok();
+        *self.page_reader.lock().unwrap() = Some(account.reader()?);
         self.media = Some(account.media());
         // Plaintext copies opened in other apps are not kept between runs.
         self.open_dir = tz_core::media::open_dir(&PathBuf::from(data_dir));
@@ -1638,11 +1677,11 @@ impl Core {
         Ok(())
     }
 
-    fn open_background_accounts(&mut self, data_dir: &str, device_name: &str, offline: bool) -> Vec<u32> {
+    fn open_background_accounts(&self, data_dir: &str, device_name: &str, offline: bool) -> Vec<u32> {
         let Some(runtime) = self.runtime.as_ref() else { return Vec::new() };
         let shown = self.account.as_ref().map(|a| a.id());
         for id in 1..=MAX_ACCOUNTS {
-            if Some(id) == shown || self.background.iter().any(|b| b.id == id) {
+            if Some(id) == shown || self.background.lock().unwrap().iter().any(|b| b.id == id) {
                 continue;
             }
             let dirs = account::account_dirs(&PathBuf::from(data_dir), id);
@@ -1669,23 +1708,24 @@ impl Core {
             match opened {
                 Ok(background) => {
                     log::info!("account {id} connected in the background");
-                    self.background.push(background);
+                    self.background.lock().unwrap().push(background);
                 }
                 Err(e) => log::info!("account {id} not kept in the background: {e:#}"),
             }
         }
-        self.background.iter().map(|b| b.id).collect()
+        self.background.lock().unwrap().iter().map(|b| b.id).collect()
     }
 
     fn background_reader<T>(&self, id: u32, f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> anyhow::Result<T> {
-        let background = self.background.iter().find(|b| b.id == id)
+        let accounts = self.background.lock().unwrap();
+        let background = accounts.iter().find(|b| b.id == id)
             .ok_or_else(|| anyhow::anyhow!("account {id} is not open"))?;
         let reader = background.reader.lock().unwrap();
         f(&reader)
     }
 
     fn background_reply(&self, id: u32, chat: &str, text: &str) {
-        if let Some(background) = self.background.iter().find(|b| b.id == id) {
+        if let Some(background) = self.background.lock().unwrap().iter().find(|b| b.id == id) {
             background.account.send(Command::SendText {
                 chat: chat.to_owned(),
                 text: text.to_owned(),
@@ -1727,6 +1767,29 @@ impl Core {
                 String::new()
             };
             Ok(vec![title, sender, background_preview(&row)])
+        })
+    }
+
+    fn background_reaction(&self, id: u32, chat: &str, message: &str, reactor: &str) -> anyhow::Result<Vec<String>> {
+        self.background_reader(id, |r| {
+            if r.chat_mutes(chat)?.is_muted(now_secs()) || r.locked_chat_row(chat)?.is_some() {
+                return Ok(Vec::new());
+            }
+            let Some(row) = r.messages_by_id(chat, &[message.to_owned()])?.into_iter().next() else {
+                return Ok(Vec::new());
+            };
+            let number = |jid: &str| jid.split('@').next().unwrap_or_default().to_owned();
+            let title = r.chat_title(chat)?.filter(|t| !t.is_empty()).unwrap_or_else(|| number(chat));
+            let sender = if chat.ends_with("@g.us") {
+                r.contact_name(reactor)?.unwrap_or_else(|| number(reactor))
+            } else {
+                String::new()
+            };
+            let (kind, text) = match row.expires_at {
+                Some(_) => (tz_core::content::kind::UNSUPPORTED, String::new()),
+                None => (row.kind, row.text.unwrap_or_default()),
+            };
+            Ok(vec![title, sender, kind.to_string(), text])
         })
     }
 
@@ -2611,13 +2674,35 @@ impl Core {
         })
     }
 
-    fn reactors(&self, chat: &str, id: &str) -> anyhow::Result<Vec<String>> {
+    fn reactors(&self, chat: &str, ids: Vec<String>) -> anyhow::Result<Vec<String>> {
         self.with_reader(|r| {
-            Ok(r.reactors(chat, id)?
+            Ok(r.reactors(chat, &ids)?
                 .into_iter()
-                .flat_map(|(sender, emoji, me)| [sender, emoji, if me { "1".into() } else { "0".into() }])
+                .flat_map(|r| [r.sender, r.emoji, if r.me { "1".into() } else { "0".into() }, r.message])
                 .collect())
         })
+    }
+
+    fn bubble_of(&self, chat: &str, id: &str) -> anyhow::Result<String> {
+        self.with_reader(|r| r.bubble_of(chat, id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn message_page(
+        &self, chat: &str, has_anchor: bool, anchor_ts: i64, anchor_seq: i64, inclusive: bool, before: i64, after: i64,
+    ) -> anyhow::Result<Vec<MessageDto>> {
+        let guard = self.page_reader.lock().unwrap();
+        let reader = guard.as_ref().ok_or_else(|| anyhow::anyhow!("no account open"))?;
+        let anchor = has_anchor.then_some(Anchor { ts: anchor_ts, seq: anchor_seq });
+        let mut rows = Vec::new();
+        if before > 0 {
+            let from = anchor.map(|a| Anchor { ts: a.ts, seq: a.seq + i64::from(inclusive) });
+            rows = reader.messages_before(chat, from, before)?;
+        }
+        if let Some(anchor) = anchor.filter(|_| after > 0) {
+            rows.extend(reader.messages_after(chat, anchor, after)?);
+        }
+        Ok(rows.into_iter().map(|m| message_dto(m, self.media.as_deref())).collect())
     }
 
     fn draft(&self, chat: &str) -> anyhow::Result<Vec<String>> {
@@ -3109,11 +3194,12 @@ impl Core {
 
     fn shutdown(&mut self) {
         self.shared.waker.kill();
-        for mut background in std::mem::take(&mut self.background) {
+        for mut background in std::mem::take(self.background.get_mut().unwrap()) {
             background.account.shutdown();
         }
         *self.reader.lock().unwrap() = None;
         *self.shared_media_reader.lock().unwrap() = None;
+        *self.page_reader.lock().unwrap() = None;
         if let Some(mut account) = self.account.take() {
             account.shutdown();
         }

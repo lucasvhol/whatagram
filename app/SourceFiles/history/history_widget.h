@@ -121,6 +121,7 @@ public:
 	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const;
 	// Debug: the context menu of the newest message, at its bubble.
 	void debugShowMenuForLast();
+	void debugShowReactors(const QString &emoji);
 	void debugReplyToLast();
 	void debugSelectLast(int count);
 	void debugRingTest();
@@ -158,7 +159,22 @@ private:
 	void updateControlsGeometry();
 	void checkLoadOlder();
 	void checkLoadNewer();
-	std::vector<Bridge::Message> historyAround(Bridge::Anchor anchor, int before, int after);
+	// Reads a page off this thread (Bridge::Core::readPage). `apply` runs at
+	// once or later, never for a chat left meanwhile; changes that come in
+	// between are told again after it.
+	void loadPage(Bridge::Core::PageRequest request, int wait, Fn<void(std::vector<Bridge::Message>)> apply);
+	// `apply` gets the page and whether the chat goes on after it.
+	void loadAround(Bridge::Anchor anchor, int before, int after, int wait, Fn<void(std::vector<Bridge::Message>, bool hasNewer)> apply);
+	void cancelPage();
+	// Our reaction on a message as its bubble shows it, and which message to
+	// change it on: a photo of an album also stands for the album.
+	struct OwnReaction {
+		QString id;
+		QString emoji;
+	};
+	[[nodiscard]] OwnReaction ownReaction(const Bridge::Message &message) const;
+	[[nodiscard]] QStringList bubbleIds(const QString &id) const;
+	void menuShot();
 	// `scheduleAt`: unix seconds to send it then (0: now).
 	void send(int64_t scheduleAt = 0);
 public:
@@ -247,7 +263,8 @@ private:
 	QTimer _presenceRefresh;
 	QTimer _identityRefresh;
 	bool _group = false;
-	bool _loadingOlder = false;
+	bool _pageLoading = false;
+	std::vector<Bridge::MessagesChanged> _pageUpdates; // came while a page loads
 	bool _storeExhausted = false;
 	// Showing an older part of the chat: newer messages load on scroll.
 	bool _hasNewer = false;

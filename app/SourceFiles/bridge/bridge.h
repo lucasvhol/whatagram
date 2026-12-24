@@ -173,6 +173,11 @@ struct Chat {
 	bool localPinned = false; // pinned on this computer only
 	bool verified = false; // an official business account
 	bool archived = false; // in the archive folder
+	// Someone's reaction to a message of ours, newer than the last message.
+	QString reactionEmoji; // empty: none
+	QString reactionSender;
+	int64_t reactionKind = -1; // the message it was given to
+	QString reactionText;
 };
 
 // Unread totals for badges: messages, or chats with unread messages.
@@ -460,6 +465,9 @@ struct JoinRequests {
 struct Incoming {
 	QString chat;
 	QString id;
+	// Someone reacted to it (a message of ours) instead of writing.
+	QString reactor;
+	QString emoji;
 };
 
 // A new message in an account connected in the background.
@@ -467,6 +475,8 @@ struct BackgroundIncoming {
 	int account = 0;
 	QString chat;
 	QString id;
+	QString reactor; // as in Incoming
+	QString emoji;
 };
 
 // What a notification of a background account shows.
@@ -474,6 +484,8 @@ struct BackgroundNotification {
 	QString title;
 	QString sender; // groups
 	QString preview;
+	// A reaction: the message it was given to (`preview` is its text).
+	int64_t reactionKind = -1;
 };
 
 struct OutgoingAck {
@@ -554,6 +566,7 @@ public:
 	// Unread chats, not muted, of a background account.
 	[[nodiscard]] int backgroundUnread(int account) const;
 	// Nothing to show (muted, locked, ours): std::nullopt.
+	[[nodiscard]] std::optional<BackgroundNotification> backgroundReaction(const BackgroundIncoming &incoming) const;
 	[[nodiscard]] std::optional<BackgroundNotification> backgroundNotification(
 		int account,
 		const QString &chat,
@@ -842,8 +855,13 @@ public:
 		QString sender;
 		QString emoji;
 		bool me = false;
+		QString message; // the one of `ids` it is on
 	};
-	[[nodiscard]] std::vector<Reactor> reactors(const QString &chat, const QString &id) const;
+	// Newest first; `ids`: one message, or all of an album's.
+	[[nodiscard]] std::vector<Reactor> reactors(const QString &chat, const QStringList &ids) const;
+	// The message whose bubble stands for `id`: itself, or an album's first
+	// photo when it names the album as a whole.
+	[[nodiscard]] QString bubbleOf(const QString &chat, const QString &id) const;
 	// The chat's photos and videos, oldest first.
 	void checkNumber(const QString &phone);
 	[[nodiscard]] rpl::producer<NumberCheck> numberChecked() const;
@@ -892,6 +910,21 @@ public:
 	void saveContact(const QString &jid, const QString &fullName, const QString &firstName, bool onPhone);
 	// Keeps a disappearing message for everyone, or undoes it (online only).
 	void keepMessage(const QString &chat, const QString &id, bool keep);
+	// A page of a chat: up to `before` messages older than the anchor (with
+	// it, if `inclusive`) or the newest without one, then up to `after` newer.
+	struct PageRequest {
+		QString chat;
+		std::optional<Anchor> anchor;
+		bool inclusive = false;
+		int before = 0;
+		int after = 0;
+	};
+	// Reads it on a worker, so a slow disk never holds the window. Ready
+	// within `wait` ms, as nearly always, `done` runs before this returns and
+	// nothing shows half loaded; otherwise it runs later on this thread. A
+	// newer request, or cancelPage, drops one still under way.
+	void readPage(PageRequest request, int wait, std::function<void(std::vector<Message>)> done);
+	void cancelPage();
 	[[nodiscard]] std::vector<Message> messagesBefore(
 		const QString &chat,
 		std::optional<Anchor> anchor,
@@ -1070,6 +1103,8 @@ private:
 };
 
 [[nodiscard]] QString KindLabel(Kind kind);
+// "Reacted <emoji> to your photo", or to its text in quotes.
+[[nodiscard]] QString ReactionText(const QString &emoji, Kind kind, const QString &text);
 
 // Kind::ViewOnce sent by us; `text` is the stored one ("Photo", "Video").
 [[nodiscard]] QString OwnViewOnceLabel(const QString &text);

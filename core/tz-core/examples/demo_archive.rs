@@ -790,6 +790,38 @@ print(bernoulli(n))```"),
                 ..Default::default()
             })?;
             b.set_album(grace, "GH_ALBUM_VIDEO", "GH_ALBUM")?;
+            // To the whole album (its header, which has no bubble) and to one photo.
+            b.set_reaction(grace, "GH_ALBUM", grace, "\u{2764}\u{FE0F}", now * 1000 - 4000)?;
+            b.set_reaction(grace, "GH_ALBUM2", me, "\u{1F44D}", now * 1000 - 3000)?;
+            // Photos of ours in the group, reacted to as a whole and one by
+            // one, and pinned as a whole; the chat's last messages.
+            if std::env::var_os("WHATAGRAM_DEMO_OWN_ALBUM").is_some() {
+                for (n, (w, h)) in [(640u32, 420u32), (420, 640), (600, 480)].into_iter().enumerate() {
+                    let full = scene(w, h);
+                    let hash = sha2::Sha256::digest(&full).to_vec();
+                    let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+                    cache.put(&name, &full)?;
+                    let mut image = wa::message::ImageMessage::default();
+                    image.width = Some(w);
+                    image.height = Some(h);
+                    image.file_sha256 = Some(hash);
+                    image.jpeg_thumbnail = Some(scene(w / 20, h / 20));
+                    let mut photo = wa::Message::default();
+                    photo.image_message = image.into();
+                    let id = format!("AE_ALBUM{n}");
+                    b.upsert_message(&NewMessage {
+                        chat: group, id: &id, sender: me, from_me: true, ts: now - 20 + n as i64, kind: kind::IMAGE,
+                        status: status::READ, raw: Some(&photo.encode_to_vec()), ..Default::default()
+                    })?;
+                    b.set_album(group, &id, "AE_ALBUM")?;
+                }
+                let at = now * 1000;
+                b.set_reaction(group, "AE_ALBUM", me, "\u{2764}\u{FE0F}", at - 9000)?;
+                b.set_reaction(group, "AE_ALBUM", people[0].0, "\u{2764}\u{FE0F}", at - 8000)?;
+                b.set_reaction(group, "AE_ALBUM1", people[1].0, "\u{2764}\u{FE0F}", at - 7000)?;
+                b.set_reaction(group, "AE_ALBUM2", people[2].0, "\u{1F44D}", at - 6000)?;
+                b.set_pin(group, "AE_ALBUM", true, now, now + 86_400)?;
+            }
             let status_chat = tz_core::store::STATUS_CHAT;
             b.ensure_chat(status_chat, chat_kind::STATUS)?;
             for (id, sender, kind, caption, raw) in [

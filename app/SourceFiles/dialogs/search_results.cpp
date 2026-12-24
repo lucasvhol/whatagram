@@ -189,7 +189,8 @@ void SearchResults::paintChat(QPainter &p, const Row &row, const QColor &bg) con
 	p.drawText(left, row.top + st::dialogsNameTop + st::dialogsNameFont->ascent, st::dialogsNameFont->elided(title, available));
 	p.setFont(st::dialogsDateFont);
 	// As in the chat list: a bare "Sticker" or "Location" in the service color.
-	const auto labelOnly = row.chat.lastText.isEmpty()
+	const auto labelOnly = row.chat.reactionEmoji.isEmpty()
+		&& row.chat.lastText.isEmpty()
 		&& !Bridge::KindLabel(Bridge::Kind(row.chat.lastKind)).isEmpty();
 	p.setPen(labelOnly ? st::dialogsTextFgService : st::dialogsTextFg);
 	const auto preview = LastMessagePreview(row.chat);

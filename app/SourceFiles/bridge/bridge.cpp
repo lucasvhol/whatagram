@@ -7,6 +7,9 @@
 #include "tz-ffi/src/lib.rs.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <QtCore/QThread>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -64,6 +67,7 @@ constexpr uint32_t kEventProfileUpdated = 29;
 constexpr uint32_t kEventIdentityChanged = 30;
 constexpr uint32_t kEventBusinessProfile = 31;
 constexpr uint32_t kEventOlderHistoryFinished = 32;
+constexpr uint32_t kEventReaction = 33;
 
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
@@ -231,6 +235,8 @@ struct Core::Private {
 	std::optional<rust::Box<tz::Core>> core;
 	QThreadPool sharedMediaReads;
 	QThreadPool sharedMediaStreams;
+	QThreadPool pageReads;
+	std::atomic<int> pageRequest = 0;
 	QTimer muteExpiry;
 	QTimer statusExpiry;
 	QString statusSettingsPath;
@@ -241,6 +247,7 @@ struct Core::Private {
 Core::Core() : _private(std::make_unique<Private>()) {
 	_private->sharedMediaReads.setMaxThreadCount(1);
 	_private->sharedMediaStreams.setMaxThreadCount(2);
+	_private->pageReads.setMaxThreadCount(1);
 	_private->core.emplace(tz::core_start(
 		reinterpret_cast<size_t>(&Core::Wake),
 		reinterpret_cast<size_t>(this)));
@@ -259,6 +266,8 @@ Core::Core() : _private(std::make_unique<Private>()) {
 }
 
 Core::~Core() {
+	cancelPage();
+	_private->pageReads.waitForDone();
 	_private->sharedMediaReads.waitForDone();
 	_private->sharedMediaStreams.waitForDone();
 	if (_private->core) {
@@ -365,6 +374,22 @@ std::optional<BackgroundNotification> Core::backgroundNotification(
 	}
 }
 
+std::optional<BackgroundNotification> Core::backgroundReaction(const BackgroundIncoming &incoming) const {
+	try {
+		const auto c = incoming.chat.toUtf8();
+		const auto i = incoming.id.toUtf8();
+		const auto r = incoming.reactor.toUtf8();
+		const auto parts = (*_private->core)->background_reaction(uint32_t(incoming.account), R(c), R(i), R(r));
+		if (parts.size() < 4) {
+			return std::nullopt;
+		}
+		return BackgroundNotification{ Q(parts[0]), Q(parts[1]), Q(parts[3]), Q(parts[2]).toLongLong() };
+	} catch (const rust::Error &e) {
+		qWarning() << "background_reaction:" << e.what();
+		return std::nullopt;
+	}
+}
+
 void Core::scheduleMuteExpiry() {
 	try {
 		const auto expiry = (*_private->core)->next_mute_expiry();
@@ -415,6 +440,8 @@ void Core::drain() {
 			// Another account, connected in the background.
 			if (e.kind == kEventIncoming && !e.ids.empty()) {
 				_backgroundIncoming.fire({ int(e.account), Q(e.chat), Q(e.ids[0]) });
+			} else if (e.kind == kEventReaction && e.ids.size() >= 3) {
+				_backgroundIncoming.fire({ int(e.account), Q(e.chat), Q(e.ids[0]), Q(e.ids[1]), Q(e.ids[2]) });
 			} else if (e.kind == kEventChatsChanged || e.kind == kEventLink) {
 				_backgroundChanged.fire(int(e.account));
 			}
@@ -605,6 +632,11 @@ void Core::drain() {
 				_incoming.fire({ Q(e.chat), Q(e.ids[0]) });
 			}
 			break;
+		case kEventReaction:
+			if (e.ids.size() >= 3) {
+				_incoming.fire({ Q(e.chat), Q(e.ids[0]), Q(e.ids[1]), Q(e.ids[2]) });
+			}
+			break;
 		case kEventOutgoingAck:
 			if (!e.ids.empty()) {
 				_outgoingAcks.fire({ Q(e.chat), Q(e.ids[0]), e.flag });
@@ -764,19 +796,34 @@ std::vector<QString> Core::searchInChat(const QString &chat, const QString &quer
 	return result;
 }
 
-std::vector<Core::Reactor> Core::reactors(const QString &chat, const QString &id) const {
+std::vector<Core::Reactor> Core::reactors(const QString &chat, const QStringList &ids) const {
 	auto result = std::vector<Reactor>();
 	try {
 		const auto c = chat.toUtf8();
-		const auto i = id.toUtf8();
-		const auto flat = (*_private->core)->reactors(R(c), R(i));
-		for (auto k = 0; k + 2 < int(flat.size()); k += 3) {
-			result.push_back({ Q(flat[k]), Q(flat[k + 1]), Q(flat[k + 2]) == u"1"_q });
+		auto list = rust::Vec<rust::String>();
+		for (const auto &id : ids) {
+			const auto i = id.toUtf8();
+			list.push_back(rust::String(i.constData(), size_t(i.size())));
+		}
+		const auto flat = (*_private->core)->reactors(R(c), std::move(list));
+		for (auto k = 0; k + 3 < int(flat.size()); k += 4) {
+			result.push_back({ Q(flat[k]), Q(flat[k + 1]), Q(flat[k + 2]) == u"1"_q, Q(flat[k + 3]) });
 		}
 	} catch (const rust::Error &e) {
 		qWarning() << "reactors:" << e.what();
 	}
 	return result;
+}
+
+QString Core::bubbleOf(const QString &chat, const QString &id) const {
+	try {
+		const auto c = chat.toUtf8();
+		const auto i = id.toUtf8();
+		return Q((*_private->core)->bubble_of(R(c), R(i)));
+	} catch (const rust::Error &e) {
+		qWarning() << "bubble_of:" << e.what();
+		return id;
+	}
 }
 
 Draft Core::draft(const QString &chat) const {
@@ -1751,6 +1798,10 @@ rpl::producer<QString> Core::errors() const {
 		.localPinned = c.local_pinned,
 		.verified = c.verified,
 		.archived = c.archived,
+		.reactionEmoji = Q(c.reaction_emoji),
+		.reactionSender = Q(c.reaction_sender),
+		.reactionKind = c.reaction_kind,
+		.reactionText = Q(c.reaction_text),
 	};
 }
 
@@ -2661,6 +2712,68 @@ rpl::producer<> Core::statusesChanged() const {
 	return _statusesChanged.events();
 }
 
+void Core::cancelPage() {
+	++_private->pageRequest;
+}
+
+void Core::readPage(PageRequest request, int wait, std::function<void(std::vector<Message>)> done) {
+	struct State {
+		std::mutex mutex;
+		std::condition_variable ready;
+		std::optional<std::vector<Message>> rows;
+		bool late = false;
+	};
+	const auto state = std::make_shared<State>();
+	const auto id = ++_private->pageRequest;
+	const auto current = [=, this] { return _private->pageRequest.load() == id; };
+	_private->pageReads.start([=, this] {
+		if (!current()) {
+			return;
+		}
+		// Tests: a slow disk.
+		static const auto delay = (qEnvironmentVariable("WHATAGRAM_DEBUG_HOOKS") == u"1"_q)
+			? qEnvironmentVariableIntValue("WHATAGRAM_PAGE_DELAY")
+			: 0;
+		if (delay > 0) {
+			QThread::msleep(delay);
+		}
+		auto rows = std::vector<Message>();
+		try {
+			const auto chat = request.chat.toUtf8();
+			rows = Convert((*_private->core)->message_page(
+				R(chat),
+				request.anchor.has_value(),
+				request.anchor ? request.anchor->ts : 0,
+				request.anchor ? request.anchor->seq : 0,
+				request.inclusive,
+				request.before,
+				request.after));
+		} catch (const rust::Error &e) {
+			qWarning() << "message_page:" << e.what();
+		}
+		auto lock = std::unique_lock(state->mutex);
+		state->rows = std::move(rows);
+		if (!state->late) {
+			state->ready.notify_one();
+			return;
+		}
+		lock.unlock();
+		QMetaObject::invokeMethod(this, [=] {
+			if (current()) {
+				done(std::move(*state->rows));
+			}
+		}, Qt::QueuedConnection);
+	});
+	auto lock = std::unique_lock(state->mutex);
+	if (!state->ready.wait_for(lock, std::chrono::milliseconds(wait), [&] { return state->rows.has_value(); })) {
+		state->late = true;
+		return;
+	}
+	auto rows = std::move(*state->rows);
+	lock.unlock();
+	done(std::move(rows));
+}
+
 std::vector<Message> Core::messagesBefore(
 		const QString &chat,
 		std::optional<Anchor> anchor,
@@ -2868,6 +2981,27 @@ QString KindLabel(Kind kind) {
 	case Kind::Notice: return QString(); // the text says it
 	}
 	return QString();
+}
+
+QString ReactionText(const QString &emoji, Kind kind, const QString &text) {
+	const auto plain = text.simplified();
+	const auto what = (kind != Kind::Call && !plain.isEmpty())
+		? (QChar(0x201C) + plain + QChar(0x201D))
+		: [&] {
+			switch (kind) {
+			case Kind::Image: return u"your photo"_q;
+			case Kind::Video: return u"your video"_q;
+			case Kind::Voice: return u"your voice message"_q;
+			case Kind::Audio: return u"your audio"_q;
+			case Kind::Document: return u"your file"_q;
+			case Kind::Sticker: return u"your sticker"_q;
+			case Kind::Location: return u"your location"_q;
+			case Kind::Contact: return u"your contact"_q;
+			case Kind::Poll: return u"your poll"_q;
+			default: return u"your message"_q;
+			}
+		}();
+	return u"Reacted "_q + emoji + u" to "_q + what;
 }
 
 CallEntry ParseCallEntry(const QString &text) {

@@ -222,6 +222,7 @@ bool DesktopNotifications() { return Flag(u"notifications/desktop"_q, true); }
 bool NotifyAllAccounts() { return Flag(u"notifications/all_accounts"_q, true); }
 bool NotifyPrivateChats() { return Flag(u"notifications/private"_q, true); }
 bool NotifyGroups() { return Flag(u"notifications/groups"_q, true); }
+bool NotifyReactions() { return Flag(u"notifications/reactions"_q, true); }
 bool NotifyShowName() { return Flag(u"notifications/show_name"_q, true); }
 bool FlashTaskbar() { return Flag(u"notifications/flash"_q, true); }
 bool AcceptCallsHere() { return Flag(u"calls/accept"_q, true); }

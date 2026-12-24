@@ -632,7 +632,7 @@ fn main() -> Result<()> {
                 }
             }
             Event::Typing { chat, active, .. } => println!("{} typing chat={} active={active}", t(at), id(&chat)),
-            Event::Incoming { .. } | Event::OutgoingAck { .. } | Event::PictureChanged { .. } | Event::ChatInfo { .. } | Event::IdentityChanged { .. } | Event::BusinessProfile { .. } | Event::NumberChecked { .. } | Event::MediaProgress { .. } | Event::MediaFailed { .. } => {}
+            Event::Incoming { .. } | Event::Reaction { .. } | Event::OutgoingAck { .. } | Event::PictureChanged { .. } | Event::ChatInfo { .. } | Event::IdentityChanged { .. } | Event::BusinessProfile { .. } | Event::NumberChecked { .. } | Event::MediaProgress { .. } | Event::MediaFailed { .. } => {}
             Event::SyncStatus { kind, active, ok, text } => {
                 println!("{} sync_status kind={kind} active={active} ok={ok} text={text}", t(at))
             }

@@ -403,6 +403,9 @@ pub enum Event {
     /// A new message from someone else, in a chat that is not muted, worth
     /// a desktop notification (the UI decides whether to show it).
     Incoming { chat: String, id: String },
+    /// Someone reacted to a message of ours (`id`; for an album its first
+    /// photo), in a chat that is not muted: worth a notification too.
+    Reaction { chat: String, id: String, sender: String, emoji: String },
     /// A locally sent message received its first server acknowledgement (`SENT`).
     OutgoingAck { chat: String, id: String, is_voice: bool },
     /// Details for the chat info panel: a contact's "about", or a group's
@@ -5531,7 +5534,7 @@ impl Worker {
                     self.emit(Event::SyncStatus { kind: "notice".into(), active: false, ok: true, text: text.into() });
                 }
                 Input::MessageKept { chat, id, keep } => {
-                    if self.store.batch(|b| b.set_kept(&chat, &id, keep)).unwrap_or(false) {
+                    if self.store.batch(|b| b.set_kept(&chat, &id, keep)).is_ok_and(|changed| !changed.is_empty()) {
                         self.emit(Event::MessagesChanged { chat, ids: vec![id] });
                     }
                 }
@@ -9380,8 +9383,9 @@ impl Worker {
                 let chat = self.canonical(&u.chat_jid);
                 let id = u.message_id.clone();
                 let Some(starred) = u.action.starred else { return Ok(()) };
-                if self.store.batch(|b| b.apply_remote_star(&chat, &id, starred, u.action_timestamp.map_or(0, |t| t.as_millis())))? {
-                    self.emit(Event::MessagesChanged { chat, ids: vec![id] });
+                let ids = self.store.batch(|b| b.apply_remote_star(&chat, &id, starred, u.action_timestamp.map_or(0, |t| t.as_millis())))?;
+                if !ids.is_empty() {
+                    self.emit(Event::MessagesChanged { chat, ids });
                 }
             }
             E::ArchiveUpdate(u) => {
@@ -9409,6 +9413,7 @@ impl Worker {
             E::DeleteMessageForMeUpdate(u) => {
                 let chat = self.canonical(&u.chat_jid);
                 let id = u.message_id.clone();
+                self.note_album_delete(&chat, &id, "for this account");
                 if self.store.batch(|b| b.delete_for_me(&chat, &id))? {
                     self.discard_deleted_files();
                     self.emit(Event::ChatsChanged);
@@ -10074,6 +10079,7 @@ impl Worker {
             expires: Option<i64>,
             expired: bool,
             album: Option<String>,
+            album_header: bool,
             starred: bool,
             /// Polls: votes carried by the record (voter, option hashes, ms).
             poll_votes: Vec<(String, Vec<Vec<u8>>, i64)>,
@@ -10216,6 +10222,7 @@ impl Worker {
                     expires,
                     expired: retention == Retention::Expired,
                     album: safe.as_deref().and_then(content::album_parent),
+                    album_header: safe.as_deref().is_some_and(content::is_album_header),
                     starred: retention == Retention::Message && info.starred.unwrap_or(false),
                     poll_votes: info
                         .poll_updates
@@ -10326,6 +10333,15 @@ impl Worker {
                     Classified::Keep { target_id, keep } => {
                         b.set_kept(&r.chat, target_id, *keep)?;
                     }
+                    Classified::Ignore if r.album_header => {
+                        // Not shown itself; its first photo shows these.
+                        if r.starred {
+                            b.star_album_from_history(&r.chat, &r.id)?;
+                        }
+                        for (reactor, emoji, ts_ms) in &r.reactions {
+                            b.set_reaction(&r.chat, &r.id, reactor, emoji, *ts_ms)?;
+                        }
+                    }
                     Classified::Ignore => {}
                 }
             }
@@ -10417,6 +10433,11 @@ impl Worker {
             let mut fresh_unread = false;
             let mut download = false;
             revoked |= matches!(classified, Classified::Revoke { .. });
+            let mut reacted: Option<(String, String)> = None;
+            let mut kept = Vec::new();
+            if let Classified::Revoke { target_id } = &classified {
+                self.note_album_delete(&chat, target_id, "for everyone");
+            }
             let changed_id = self.store.batch(|b| {
                 b.ensure_chat(&chat, kind)?;
                 if let Some(name) = &push_name {
@@ -10488,11 +10509,19 @@ impl Worker {
                         b.revoke_message(&chat, &target_id, &sender, any_author)?.then_some(target_id)
                     }
                     Classified::React { target_id, emoji, ts_ms } => {
-                        b.set_reaction(&chat, &target_id, &sender, &emoji, reaction_ts(ts_ms, ts))?
-                            .then_some(target_id)
+                        if b.set_reaction(&chat, &target_id, &sender, &emoji, reaction_ts(ts_ms, ts))? {
+                            let shown = b.bubble_of(&chat, &target_id)?;
+                            if !from_me && !is_status && !emoji.is_empty() && b.is_ours(&chat, &shown)? {
+                                reacted = Some((shown.clone(), emoji));
+                            }
+                            Some(shown)
+                        } else {
+                            None
+                        }
                     }
                     Classified::Keep { target_id, keep } => {
-                        b.set_kept(&chat, &target_id, keep)?.then_some(target_id)
+                        kept = b.set_kept(&chat, &target_id, keep)?;
+                        None
                     }
                     Classified::Ignore => None,
                 };
@@ -10515,6 +10544,14 @@ impl Worker {
             // Not for a backlog delivered after a long time offline.
             if notify && now_secs() - ts < NOTIFY_MAX_AGE_SECS && !self.chat_muted(&chat) && !self.store.chat_locked(&chat) {
                 self.emit(Event::Incoming { chat: chat.clone(), id: id.clone() });
+            }
+            if let Some((id, emoji)) = reacted
+                && now_secs() - ts < NOTIFY_MAX_AGE_SECS && !self.chat_muted(&chat) && !self.store.chat_locked(&chat)
+            {
+                self.emit(Event::Reaction { chat: chat.clone(), id, sender: sender.clone(), emoji });
+            }
+            if !kept.is_empty() {
+                changed.entry(chat.clone()).or_default().extend(kept);
             }
             if let Some(id) = changed_id {
                 if let Some(at) = expires { self.arm_expiry(at); }
@@ -11184,12 +11221,25 @@ impl Worker {
             }
             Command::React { chat, id, emoji } => {
                 let info = self.store.message_info(&chat, &id)?.ok_or_else(|| anyhow!("message not found"))?;
-                let old = self.store.reaction_of(&chat, &id, &self.me())?;
+                let me = self.me();
+                let mut old = self.store.reaction_of(&chat, &id, &me)?;
+                let mut target = id;
+                // A photo sent in a group of them: the reaction is to the
+                // group, as on the phone (it names the album's header). One we
+                // gave to this very photo before is changed where it is.
+                if old.is_empty() && !chat.ends_with("@newsletter")
+                    && let Some(album) = self.store.album_of(&chat, &target)?
+                {
+                    let given = self.store.reaction_of(&chat, &album, &me)?;
+                    if !given.is_empty() || self.store.named_messages(&chat, &album)?.len() > 1 {
+                        (target, old) = (album, given);
+                    }
+                }
                 if old == emoji {
                     return Ok(());
                 }
                 let sender = (!info.from_me).then(|| info.sender.clone());
-                self.queue_action(chat, id, Action::React { emoji, old, sender, from_me: info.from_me })?;
+                self.queue_action(chat, target, Action::React { emoji, old, sender, from_me: info.from_me })?;
             }
             Command::MarkUnread { chat, unread } => {
                 let was = self.store.marked_unread(&chat)?;
@@ -11350,7 +11400,14 @@ impl Worker {
             Command::PinMessage { chat, id, secs } => {
                 let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
                 let sender = (!info.from_me && chat.ends_with("@g.us")).then(|| info.sender.clone());
-                let was = self.store.pin(&chat, &id)?;
+                let mut was = self.store.pin(&chat, &id)?;
+                let mut id = id;
+                // The album this photo stands for may be what is pinned.
+                if was.is_none() && let Some(album) = self.store.album_of(&chat, &id)?
+                    && let Some(pin) = self.store.pin(&chat, &album)?
+                {
+                    (id, was) = (album, Some(pin));
+                }
                 self.queue_action(chat, id, Action::PinMessage { secs, sender, from_me: info.from_me, was })?;
             }
             Command::KeepMessage { chat, id, keep } => {
@@ -11405,6 +11462,12 @@ impl Worker {
             Command::Star { chat, id, starred } => {
                 let Some(info) = self.store.message_info(&chat, &id)? else { return Ok(()) };
                 let sender = (!info.from_me && chat.ends_with("@g.us")).then(|| info.sender.clone());
+                // Starred on the phone as part of its album: that star goes too.
+                if !starred && let Some(album) = self.store.album_of(&chat, &id)?
+                    && self.store.synced_star(&chat, &album)?
+                {
+                    self.queue_action(chat.clone(), album, Action::Star { starred, sender: sender.clone(), from_me: info.from_me })?;
+                }
                 self.queue_action(chat, id, Action::Star { starred, sender, from_me: info.from_me })?;
             }
             Command::SetEphemeral { chat, secs } => {
@@ -12162,6 +12225,17 @@ impl Worker {
         });
     }
 
+    /// A delete that names an album's header. How phones delete an album is
+    /// not known, so its photos stay (each has a delete of its own when the
+    /// phone sends one); the log tells if this ever arrives.
+    fn note_album_delete(&self, chat: &str, target: &str, what: &str) {
+        if let Ok(photos) = self.store.named_messages(chat, target)
+            && photos.first().is_some_and(|id| id != target)
+        {
+            log::info!("a delete {what} names an album; its {} stored items stay", photos.len());
+        }
+    }
+
     /// Applies a user action locally at once (where it can be undone) and
     /// queues it for the server; see actions.rs.
     fn queue_action(&mut self, chat: String, target: String, action: Action) -> Result<()> {
@@ -12194,7 +12268,10 @@ impl Worker {
         }
         if let Action::Star { starred, .. } = action {
             let value = if undo { !*starred } else { *starred };
-            if self.store.batch(|b| b.set_starred(chat, target, value))? {
+            if self.store.batch(|b| {
+                b.note_star(chat, target, value)?;
+                b.set_starred(chat, target, value)
+            })? {
                 self.emit(Event::MessagesChanged { chat: chat.to_owned(), ids: vec![target.to_owned()] });
             }
             return Ok(());
@@ -12660,8 +12737,10 @@ impl Worker {
                 (chat, id, changed)
             }
             Applied::React { chat, id, emoji, ts_ms } => {
-                let changed = self.store.batch(|b| b.set_reaction(&chat, &id, &me, &emoji, ts_ms))?;
-                (chat, id, changed)
+                let (changed, shown) = self.store.batch(|b| {
+                    Ok((b.set_reaction(&chat, &id, &me, &emoji, ts_ms)?, b.bubble_of(&chat, &id)?))
+                })?;
+                (chat, shown, changed)
             }
         };
         if changed {

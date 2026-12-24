@@ -271,6 +271,169 @@ fn a_failed_commit_announces_nothing() -> Result<()> {
     Ok(())
 }
 
+/// A photo of ours in the album `album`, or (no `id`) the album's header.
+fn album_part(id: Option<&str>, album: &str) -> wa::Message {
+    let mut message = wa::Message::default();
+    let Some(id) = id else {
+        message.album_message = wa::message::AlbumMessage::default().into();
+        return message;
+    };
+    let mut image = wa::message::ImageMessage::default();
+    image.mimetype = Some("image/jpeg".into());
+    image.direct_path = Some(format!("/v/{id}.enc"));
+    message.image_message = image.into();
+    attach_album_association(&mut message, "15550000333@s.whatsapp.net", album);
+    message
+}
+
+fn reaction_to(target: &str, emoji: &str, ms: i64) -> wa::Message {
+    let mut reaction = wa::message::ReactionMessage::default();
+    let mut key = wa::MessageKey::default();
+    key.id = Some(target.into());
+    key.from_me = Some(true);
+    reaction.key = Some(key).into();
+    reaction.text = Some(emoji.into());
+    reaction.sender_timestamp_ms = Some(ms);
+    let mut message = wa::Message::default();
+    message.reaction_message = Some(reaction).into();
+    message
+}
+
+/// Reacting to a group of photos names the album's header, which shows no
+/// bubble: the first photo shows the reaction and is what the UI refreshes.
+#[test]
+fn a_reaction_to_an_album_refreshes_its_first_photo() -> Result<()> {
+    let now = now_secs();
+    let dir = tempfile::tempdir()?;
+    let (_r, mut worker, _inbox, log) = fixture(dir.path(), 76)?;
+    let chat = "15550000333@s.whatsapp.net";
+    let send = |worker: &mut Worker, n: usize, id: &str, from_me: bool, message: wa::Message| {
+        worker.project_messages(&[with_message(inbound(chat, n, now - 60 + n as i64, false), id, from_me, message)], None)
+    };
+    send(&mut worker, 0, "ALBUM", true, album_part(None, "ALBUM"))?;
+    for (n, id) in ["P1", "P2", "P3"].into_iter().enumerate() {
+        send(&mut worker, n + 1, id, true, album_part(Some(id), "ALBUM"))?;
+    }
+    let refreshed = |log: &Log| -> Vec<String> {
+        log.take().into_iter().filter_map(|e| match e {
+            Event::MessagesChanged { ids, .. } => Some(ids),
+            _ => None,
+        }).flatten().collect()
+    };
+    let shown = |id: &str| -> Result<Vec<(String, i64, bool)>> {
+        let reader = Reader::open(&AccountDirs { root: dir.path().into() }.archive_db(), &StoreKey::from_bytes([76; 32]))?;
+        Ok(reader.messages_by_id(chat, &[id.to_owned()])?.remove(0).reactions.into_iter()
+            .map(|r| (r.emoji, r.count, r.mine)).collect())
+    };
+    log.take();
+    send(&mut worker, 5, "R1", false, reaction_to("ALBUM", "❤️", now * 1000))?;
+    let events = log.take();
+    let told: Vec<_> = events.iter().filter_map(|e| match e {
+        Event::Reaction { id, sender, emoji, .. } => Some((id.as_str(), sender.as_str(), emoji.as_str())),
+        _ => None,
+    }).collect();
+    assert_eq!(told, [("P1", chat, "❤️")], "it is to a message of ours: a notification");
+    log.0.lock().unwrap().extend(events);
+    assert_eq!(refreshed(&log), ["P1"]);
+    assert_eq!(shown("P1")?, [("❤️".to_owned(), 1, false)]);
+    // A reaction to one photo stays on that photo.
+    send(&mut worker, 6, "R2", false, reaction_to("P2", "👍", now * 1000 + 1))?;
+    assert_eq!(refreshed(&log), ["P2"]);
+    // Taken back: no notification.
+    send(&mut worker, 7, "R3", false, reaction_to("ALBUM", "", now * 1000 + 2))?;
+    let events = log.take();
+    assert!(!events.iter().any(|e| matches!(e, Event::Reaction { .. })));
+    log.0.lock().unwrap().extend(events);
+    assert_eq!(refreshed(&log), ["P1"]);
+    assert!(shown("P1")?.is_empty());
+
+    // Ours, given to the album on the phone: clicking it changes that one
+    // instead of adding a second to the photo that shows it.
+    let me = worker.me();
+    worker.store.batch(|b| {
+        b.set_meta("me_pn", &me)?;
+        b.set_reaction(chat, "ALBUM", &me, "😂", now * 1000)
+    })?;
+    assert_eq!(shown("P1")?, [("😂".to_owned(), 1, true)]);
+    log.take();
+    worker.command(Command::React { chat: chat.into(), id: "P1".into(), emoji: String::new() })?;
+    assert_eq!(refreshed(&log), ["P1"]);
+    assert!(shown("P1")?.is_empty());
+    let target: String = worker.store.test_conn().query_row("SELECT target FROM actions", [], |r| r.get(0))?;
+    assert_eq!(target, "ALBUM");
+
+    // A new one, from any of its photos, is to the group; one we gave to a
+    // photo before is changed there.
+    let targets = |worker: &Worker| -> Result<Vec<String>> {
+        Ok(worker.store.test_conn().prepare("SELECT target FROM actions ORDER BY seq")?
+            .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    };
+    worker.command(Command::React { chat: chat.into(), id: "P3".into(), emoji: "🎉".into() })?;
+    assert_eq!(shown("P1")?, [("🎉".to_owned(), 1, true)]);
+    worker.command(Command::React { chat: chat.into(), id: "P1".into(), emoji: String::new() })?;
+    worker.store.batch(|b| b.set_reaction(chat, "P2", &me, "😮", now * 1000))?;
+    worker.command(Command::React { chat: chat.into(), id: "P2".into(), emoji: "👏".into() })?;
+    assert_eq!(targets(&worker)?.last().map(String::as_str), Some("P2"));
+    assert!(targets(&worker)?.iter().rev().skip(1).all(|t| t == "ALBUM"));
+
+    // Pinned and starred on the phone as one: taken back here the same way.
+    worker.store.batch(|b| {
+        b.set_pin(chat, "ALBUM", true, now, now + 86_400)?;
+        b.apply_remote_star(chat, "ALBUM", true, 1).map(|_| ())
+    })?;
+    worker.command(Command::PinMessage { chat: chat.into(), id: "P1".into(), secs: 0 })?;
+    assert_eq!(worker.store.pin(chat, "ALBUM")?, None);
+    assert_eq!(targets(&worker)?.last().map(String::as_str), Some("ALBUM"));
+    worker.command(Command::Star { chat: chat.into(), id: "P2".into(), starred: false })?;
+    assert_eq!(&targets(&worker)?[targets(&worker)?.len() - 2..], ["ALBUM", "P2"]);
+    assert!(!worker.store.synced_star(chat, "ALBUM")?);
+    Ok(())
+}
+
+/// History sync carries an album's reactions on its header's record.
+#[test]
+fn history_keeps_the_reactions_of_an_albums_header() -> Result<()> {
+    let now = now_secs();
+    let dir = tempfile::tempdir()?;
+    let (_r, mut worker, _inbox, _log) = fixture(dir.path(), 77)?;
+    let chat = "15550000333@s.whatsapp.net";
+    let record = |id: &str, n: u64, message: wa::Message, emoji: Option<&str>| {
+        let mut info = wa::WebMessageInfo::default();
+        let mut key = wa::MessageKey::default();
+        key.id = Some(id.into());
+        key.remote_jid = Some(chat.into());
+        key.from_me = Some(true);
+        info.key = Some(key).into();
+        info.message_timestamp = Some(now as u64 - 60 + n);
+        info.message = message.into();
+        if let Some(emoji) = emoji {
+            let mut reaction = wa::Reaction::default();
+            let mut key = wa::MessageKey::default();
+            key.from_me = Some(false);
+            reaction.key = key.into();
+            reaction.text = Some(emoji.into());
+            reaction.sender_timestamp_ms = Some(now * 1000);
+            info.reactions = vec![reaction];
+        }
+        let mut history = wa::HistorySyncMsg::default();
+        history.message = Some(info).into();
+        history
+    };
+    let mut conversation = wa::Conversation::default();
+    conversation.id = chat.into();
+    conversation.messages = vec![
+        record("P2", 2, album_part(Some("P2"), "ALBUM"), None),
+        record("P1", 1, album_part(Some("P1"), "ALBUM"), None),
+        record("ALBUM", 0, album_part(None, "ALBUM"), Some("❤️")),
+    ];
+    worker.project_history_rows(&conversation, false, None, &mut Default::default(), &mut 0, &mut Default::default())?;
+    let reader = Reader::open(&AccountDirs { root: dir.path().into() }.archive_db(), &StoreKey::from_bytes([77; 32]))?;
+    let rows = reader.messages_by_id(chat, &["P1".into(), "P2".into()])?;
+    let shown: Vec<_> = rows.iter().map(|m| m.reactions.iter().map(|r| r.emoji.as_str()).collect::<Vec<_>>()).collect();
+    assert_eq!(shown, [vec!["❤️"], vec![]]);
+    Ok(())
+}
+
 #[test]
 fn held_events_merge_per_chat() {
     let merged = merge_held(vec![

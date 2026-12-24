@@ -364,6 +364,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.depth = 1,
 		},
 		{
+			.id = u"notifications.reactions"_q,
+			.title = u"Reactions to your messages"_q,
+			.section = u"Notifications and sounds"_q,
+			.keywords = u"reactions emoji react notifications"_q,
+			.page = P::Notifications,
+			.targetId = u"notifications.reactions"_q,
+			.icon = &st::menuIconFave,
+			.depth = 1,
+		},
+		{
 			.id = u"notifications.all_accounts"_q,
 			.title = u"Notifications from all accounts"_q,
 			.section = u"Notifications and sounds"_q,

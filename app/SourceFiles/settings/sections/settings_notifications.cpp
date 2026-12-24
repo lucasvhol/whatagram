@@ -157,6 +157,10 @@ void SettingsBox::buildNotificationsPage(not_null<SettingsPage*> raw) {
 	raw->addToggle(&st::menuIconGroups, u"Groups"_q, [] { return NotifyGroups(); }, [](bool on) {
 		SetBool(u"notifications/groups"_q, on);
 	});
+	raw->addToggle(&st::menuIconFave, u"Reactions to your messages"_q, [] { return NotifyReactions(); }, [](bool on) {
+		SetBool(u"notifications/reactions"_q, on);
+	});
+	raw->setLastEntryId(u"notifications.reactions"_q);
 	raw->addDescription(u"Muted chats stay quiet either way; mute or unmute one from its menu."_q);
 	if (Core::Accounts().size() > 1) {
 		raw->addDivider();

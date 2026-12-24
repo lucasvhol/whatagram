@@ -60,6 +60,7 @@ void SetOwnProfileName(const QString &name);
 [[nodiscard]] bool NotifyAllAccounts();
 [[nodiscard]] bool NotifyPrivateChats();
 [[nodiscard]] bool NotifyGroups();
+[[nodiscard]] bool NotifyReactions(); // to our messages
 [[nodiscard]] bool NotifyShowName();
 [[nodiscard]] bool FlashTaskbar();
 [[nodiscard]] bool AcceptCallsHere();

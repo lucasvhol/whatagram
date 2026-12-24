@@ -161,7 +161,12 @@ const CHAT_LIST_SELECT: &str = concat!("SELECT ch.id, ch.name, ch.kind, ch.last_
                          THEN 10 ELSE m.kind END,
                     m.from_me, m.status,
                     ", display_name!("mc", "m.sender"), ",
-                    d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL, coalesce(bn.verified, 0), ch.local_muted_until
+                    d.text, ch.ephemeral, ch.marked_unread, lp.ts IS NOT NULL, coalesce(bn.verified, 0), ch.local_muted_until,
+                    -- A reaction to a message of ours, newer than the last message.
+                    CASE WHEN rm.from_me = 1 AND rm.revoked = 0 AND lr.ts >= coalesce(m.ts, 0) * 1000
+                              AND lr.sender NOT IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))
+                         THEN lr.emoji END,
+                    ", display_name!("rc", "lr.sender"), ", rm.kind, rm.text
              FROM chats ch
              LEFT JOIN local_pins lp ON lp.chat = ch.id
              LEFT JOIN business_names bn ON bn.jid = ch.id
@@ -171,7 +176,14 @@ const CHAT_LIST_SELECT: &str = concat!("SELECT ch.id, ch.name, ch.kind, ch.last_
                 -- 15: a system note is not the chat's last message.
                 SELECT seq FROM messages WHERE chat = ch.id AND kind != 15 AND (expires_at IS NULL OR expires_at > unixepoch())
                 ORDER BY ts DESC, seq DESC LIMIT 1)
-             LEFT JOIN contacts mc ON mc.jid = m.sender");
+             LEFT JOIN contacts mc ON mc.jid = m.sender
+             LEFT JOIN reactions lr ON lr.rowid = (
+                SELECT rowid FROM reactions WHERE chat = ch.id AND emoji <> '' ORDER BY ts DESC LIMIT 1)
+             LEFT JOIN messages rm ON rm.seq = coalesce(
+                (SELECT seq FROM messages WHERE chat = ch.id AND id = lr.msg_id),
+                -- To an album as a whole: its first photo (see `ALBUM_LEAD`).
+                (SELECT seq FROM messages WHERE chat = ch.id AND album = lr.msg_id AND revoked != 1 ORDER BY ts, seq LIMIT 1))
+             LEFT JOIN contacts rc ON rc.jid = lr.sender");
 
 /// Chats the list shows: not communities' hidden parents, not status, not
 /// locked on the phone.
@@ -208,6 +220,10 @@ fn chat_list_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatListRow> {
         local_pinned: r.get(17)?,
         verified: r.get(18)?,
         local_muted_until: r.get(19)?,
+        reaction: match r.get::<_, Option<String>>(20)? {
+            Some(emoji) => Some(LastReaction { emoji, sender_name: r.get(21)?, kind: r.get(22)?, text: r.get(23)? }),
+            None => None,
+        },
     })
 }
 
@@ -432,6 +448,8 @@ CREATE TABLE IF NOT EXISTS reactions (
     PRIMARY KEY (chat, msg_id, sender)
 );
 CREATE INDEX IF NOT EXISTS reactions_lid_sender ON reactions(sender) WHERE sender LIKE '%@lid';
+-- A chat's newest reaction, for the chat list.
+CREATE INDEX IF NOT EXISTS reactions_newest ON reactions(chat, ts) WHERE emoji <> '';
 CREATE INDEX IF NOT EXISTS messages_lid_reply ON messages(reply_sender) WHERE reply_sender LIKE '%@lid';
 
 -- Full-text search over message text (external content: no second copy of
@@ -975,6 +993,17 @@ pub struct ChatListRow {
     pub local_pinned: bool,
     /// An official business account (WhatsApp's verified badge).
     pub verified: bool,
+    /// Someone's reaction to a message of ours, newer than the last message.
+    pub reaction: Option<LastReaction>,
+}
+
+/// A reaction as the chat list tells it, with the message it was given to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastReaction {
+    pub emoji: String,
+    pub sender_name: Option<String>,
+    pub kind: i64,
+    pub text: Option<String>,
 }
 
 /// Mute expiries in Unix seconds. A negative value is an indefinite mute.
@@ -1888,6 +1917,9 @@ impl Store {
                 )?;
             }
             conn.execute_batch("CREATE INDEX IF NOT EXISTS group_info_parent ON group_info(parent) WHERE parent IS NOT NULL;")?;
+            // An album's photos, first to last (`ALBUM_LEAD`). No schema
+            // bump: older builds still open the archive.
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS messages_album ON messages(chat, album, ts, seq) WHERE album IS NOT NULL;")?;
             // v40: seed the inbox totals from one scan (the triggers keep them
             // from here). The same transaction created the triggers, so no
             // insert can slip between the scan and the seed.
@@ -2394,6 +2426,25 @@ impl Store {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    /// The album a message belongs to (its header's id).
+    pub fn album_of(&self, chat: &str, id: &str) -> Result<Option<String>> {
+        album_of(&self.conn, chat, id)
+    }
+
+    /// The messages something done to `target` is about: an album's photos
+    /// when it names the album's header.
+    pub fn named_messages(&self, chat: &str, target: &str) -> Result<Vec<String>> {
+        named_messages(&self.conn, chat, target)
+    }
+
+    /// Whether the phone starred `id`, as last synced.
+    pub fn synced_star(&self, chat: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT 1 FROM synced_stars WHERE chat = ?1 AND id = ?2 AND starred = 1")?
+            .exists(params![chat, id])?)
     }
 
     /// A voter's current choice in a poll (option hashes).
@@ -3316,7 +3367,8 @@ impl Batch<'_> {
         let n = self.tx.prepare(&format!("DELETE FROM messages WHERE chat = ?1{keep}"))?.execute([id])?;
         for sql in [
             "DELETE FROM shared_media_index WHERE chat = ?1 AND msg_id NOT IN (SELECT id FROM messages WHERE chat = ?1)",
-            "DELETE FROM reactions WHERE chat = ?1 AND msg_id NOT IN (SELECT id FROM messages WHERE chat = ?1)",
+            "DELETE FROM reactions WHERE chat = ?1 AND msg_id NOT IN (SELECT id FROM messages WHERE chat = ?1)
+                 AND msg_id NOT IN (SELECT album FROM messages WHERE chat = ?1 AND album IS NOT NULL)",
             "DELETE FROM pins WHERE chat = ?1",
             "UPDATE chats SET unread = 0, marked_unread = 0 WHERE id = ?1",
         ] {
@@ -3627,6 +3679,19 @@ impl Batch<'_> {
         Ok(current.map_or(!emoji.is_empty(), |(old, _)| old != emoji))
     }
 
+    /// The message whose bubble shows a reaction to `target` (to refresh).
+    pub fn bubble_of(&self, chat: &str, target: &str) -> Result<String> {
+        bubble_of(self.tx, chat, target)
+    }
+
+    /// Whether a stored message is ours.
+    pub fn is_ours(&self, chat: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .tx
+            .prepare_cached("SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND revoked = 0")?
+            .exists(params![chat, id])?)
+    }
+
     /// Deletes a message on this device only. It stays deleted: a later
     /// history sync or re-delivery does not bring it back.
     /// Saves (or, when empty, removes) the chat's unsent text; true if it
@@ -3718,7 +3783,8 @@ impl Batch<'_> {
 
     /// Keep in chat: the message stops disappearing; its deadline is put
     /// aside and comes back if the keep is undone. Returns whether it changed.
-    pub fn set_kept(&self, chat: &str, id: &str, keep: bool) -> Result<bool> {
+    /// `id` may name an album: then all of it. Returns the changed messages.
+    pub fn set_kept(&self, chat: &str, id: &str, keep: bool) -> Result<Vec<String>> {
         let sql = if keep {
             "UPDATE messages SET kept_expiry = expires_at, expires_at = NULL
              WHERE chat = ?1 AND id = ?2 AND expires_at IS NOT NULL AND kept_expiry IS NULL"
@@ -3726,7 +3792,17 @@ impl Batch<'_> {
             "UPDATE messages SET expires_at = kept_expiry, kept_expiry = NULL
              WHERE chat = ?1 AND id = ?2 AND kept_expiry IS NOT NULL"
         };
-        Ok(self.tx.prepare_cached(sql)?.execute(params![chat, id])? > 0)
+        let mut changed = named_messages(self.tx, chat, id)?;
+        let mut stmt = self.tx.prepare_cached(sql)?;
+        let mut error = None;
+        changed.retain(|id| match stmt.execute(params![chat, id]) {
+            Ok(n) => n > 0,
+            Err(e) => {
+                error = Some(e);
+                false
+            }
+        });
+        error.map_or(Ok(changed), |e| Err(e.into()))
     }
 
     /// Deletes disappearing messages whose time is up (as WhatsApp does on
@@ -3767,10 +3843,20 @@ impl Batch<'_> {
         self.tx.prepare_cached("DELETE FROM media_unavailable WHERE chat = ?1 AND id = ?2")?.execute(params![chat, id])?;
         // Its earlier versions go with it (not shown once the row is gone).
         self.tx.prepare_cached("DELETE FROM edit_history WHERE chat = ?1 AND id = ?2")?.execute(params![chat, id])?;
+        let album = album_of(self.tx, chat, id)?;
         let n = self
             .tx
             .prepare_cached("DELETE FROM messages WHERE chat = ?1 AND id = ?2")?
             .execute(params![chat, id])?;
+        if let Some(album) = album {
+            // Reactions to the whole album go with the last of it.
+            self.tx
+                .prepare_cached(
+                    "DELETE FROM reactions WHERE chat = ?1 AND msg_id = ?2
+                     AND NOT EXISTS (SELECT 1 FROM messages WHERE chat = ?1 AND album = ?2)",
+                )?
+                .execute(params![chat, album])?;
+        }
         Ok(n > 0)
     }
 
@@ -3949,11 +4035,26 @@ impl Batch<'_> {
         Ok(n > 0)
     }
 
-    pub(crate) fn apply_remote_star(&self, chat: &str, id: &str, starred: bool, at: i64) -> Result<bool> {
-        if !self.accept_app_state(chat, "star", id, at)? { return Ok(false); }
+    /// Ours, to a star the phone set: what it said no longer holds.
+    pub fn note_star(&self, chat: &str, id: &str, starred: bool) -> Result<()> {
+        self.tx
+            .prepare_cached("UPDATE synced_stars SET starred = ?3 WHERE chat = ?1 AND id = ?2")?
+            .execute(params![chat, id, starred])?;
+        Ok(())
+    }
+
+    /// `id` may name an album: then all of it. Returns the changed messages.
+    pub(crate) fn apply_remote_star(&self, chat: &str, id: &str, starred: bool, at: i64) -> Result<Vec<String>> {
+        if !self.accept_app_state(chat, "star", id, at)? { return Ok(Vec::new()); }
         self.tx.prepare_cached("INSERT INTO synced_stars VALUES (?1, ?2, ?3)
             ON CONFLICT(chat, id) DO UPDATE SET starred = excluded.starred")?.execute(params![chat, id, starred])?;
-        self.set_starred(chat, id, starred)
+        let mut changed = Vec::new();
+        for id in named_messages(self.tx, chat, id)? {
+            if self.set_starred(chat, &id, starred)? {
+                changed.push(id);
+            }
+        }
+        Ok(changed)
     }
 
     pub(crate) fn star_from_history(&self, chat: &str, id: &str) -> Result<()> {
@@ -3962,10 +4063,32 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// An album starred as one message, in history: its photos, filed or yet
+    /// to be (see `set_album`), unless a newer sync said otherwise.
+    pub(crate) fn star_album_from_history(&self, chat: &str, header: &str) -> Result<()> {
+        let new = self
+            .tx
+            .prepare_cached("INSERT OR IGNORE INTO synced_stars VALUES (?1, ?2, 1)")?
+            .execute(params![chat, header])?;
+        if new > 0 {
+            self.tx
+                .prepare_cached("UPDATE messages SET starred = 1 WHERE chat = ?1 AND album = ?2")?
+                .execute(params![chat, header])?;
+        }
+        Ok(())
+    }
+
     /// Records the album a photo or video belongs to.
     pub fn set_album(&self, chat: &str, id: &str, album: &str) -> Result<()> {
         self.tx
             .prepare_cached("UPDATE messages SET album = ?3 WHERE chat = ?1 AND id = ?2")?
+            .execute(params![chat, id, album])?;
+        // The album was starred on the phone before this photo was filed.
+        self.tx
+            .prepare_cached(
+                "UPDATE messages SET starred = 1 WHERE chat = ?1 AND id = ?2 AND starred = 0
+                 AND EXISTS (SELECT 1 FROM synced_stars WHERE chat = ?1 AND id = ?3 AND starred = 1)",
+            )?
             .execute(params![chat, id, album])?;
         Ok(())
     }
@@ -4484,6 +4607,67 @@ pub type ScheduledRow = (i64, i64, String, i64, i64);
 /// Read-only view for the UI. Cheap to open; open several.
 pub struct Reader {
     conn: Connection,
+}
+
+/// One person's reaction; `message` is the one (of those asked) showing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reactor {
+    pub sender: String,
+    pub emoji: String,
+    pub me: bool,
+    pub message: String,
+}
+
+/// The message that shows what was given to an album as a whole: its first
+/// photo or video still there.
+const ALBUM_LEAD: &str = "SELECT id FROM messages WHERE chat = ?1 AND album = ?2 AND revoked != 1 \
+     AND (expires_at IS NULL OR expires_at > unixepoch()) ORDER BY ts, seq LIMIT 1";
+
+/// The messages something done to `target` is about: itself, or, when it
+/// names an album's header (which has no bubble or row), the album's photos
+/// and videos, first to last.
+fn named_messages(conn: &Connection, chat: &str, target: &str) -> Result<Vec<String>> {
+    let stored = conn
+        .prepare_cached("SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2")?
+        .exists(params![chat, target])?;
+    if !stored {
+        let members: Vec<String> = conn
+            .prepare_cached("SELECT id FROM messages WHERE chat = ?1 AND album = ?2 AND revoked != 1 ORDER BY ts, seq")?
+            .query_map(params![chat, target], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !members.is_empty() {
+            return Ok(members);
+        }
+    }
+    Ok(vec![target.to_owned()])
+}
+
+/// The message whose bubble shows what was given to `target` as a whole.
+fn bubble_of(conn: &Connection, chat: &str, target: &str) -> Result<String> {
+    Ok(named_messages(conn, chat, target)?.swap_remove(0))
+}
+
+/// Whether `id` shows reactions given to its album as a whole.
+fn album_reacted_on(conn: &Connection, chat: &str, id: &str, album: &str) -> Result<bool> {
+    // Few albums have any: the album's first photo is looked up only then.
+    if !conn
+        .prepare_cached("SELECT 1 FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND emoji <> '' LIMIT 1")?
+        .exists(params![chat, album])?
+    {
+        return Ok(false);
+    }
+    let lead: Option<String> =
+        conn.prepare_cached(ALBUM_LEAD)?.query_row(params![chat, album], |r| r.get(0)).optional()?;
+    Ok(lead.as_deref() == Some(id))
+}
+
+/// The album a message belongs to (its header's id).
+fn album_of(conn: &Connection, chat: &str, id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .prepare_cached("SELECT album FROM messages WHERE chat = ?1 AND id = ?2")?
+        .query_row(params![chat, id], |r| r.get(0))
+        .optional()?
+        .flatten())
 }
 
 const MESSAGE_COLUMNS: &str = concat!("m.seq, m.chat, m.id, m.sender, ", display_name!("c", "m.sender"), ", \
@@ -5467,14 +5651,41 @@ impl Reader {
         compute_receipt_summary(&self.conn, chat, id)
     }
 
-    /// Who reacted to a message: (sender, emoji, is it us), newest first.
-    pub fn reactors(&self, chat: &str, id: &str) -> Result<Vec<(String, String, bool)>> {
+    /// Who reacted to `ids` (one message, or an album's), newest first: once
+    /// per photo, as the count under the album has it. An album's first photo
+    /// brings those who reacted to the album as a whole.
+    pub fn reactors(&self, chat: &str, ids: &[String]) -> Result<Vec<Reactor>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT sender, emoji, sender IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))
-             FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND emoji != '' ORDER BY ts DESC",
+            "SELECT sender, emoji, sender IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid')), ts
+             FROM reactions WHERE chat = ?1 AND msg_id IN (?2, ?3) AND emoji != ''",
         )?;
-        let rows = stmt.query_map(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut found: Vec<(i64, Reactor)> = Vec::new();
+        for id in ids {
+            let album = match album_of(&self.conn, chat, id)? {
+                Some(album) if album_reacted_on(&self.conn, chat, id, &album)? => album,
+                _ => id.clone(),
+            };
+            for row in stmt.query_map(params![chat, id, album], |r| {
+                Ok((r.get(3)?, Reactor { sender: r.get(0)?, emoji: r.get(1)?, me: r.get(2)?, message: id.clone() }))
+            })? {
+                found.push(row?);
+            }
+        }
+        found.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
+        let mut out: Vec<Reactor> = Vec::with_capacity(found.len());
+        for (_, reactor) in found {
+            // The same to the album and to its first photo counts once.
+            if !out.contains(&reactor) {
+                out.push(reactor);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The message whose bubble stands for `target`: an album's first photo
+    /// when it names the album (e.g. a reply to it).
+    pub fn bubble_of(&self, chat: &str, target: &str) -> Result<String> {
+        bubble_of(&self.conn, chat, target)
     }
 
     /// The chat's unsent text, the message it answers, and any suppressed link preview URL.
@@ -5715,29 +5926,34 @@ impl Reader {
         Ok(())
     }
 
-    /// Reactions per message, grouped by emoji (most used first).
+    /// Reactions per message, grouped by emoji (most used first). Those to
+    /// an album as a whole count on its first photo.
     fn fill_reactions(&self, rows: &mut [MessageRow]) -> Result<()> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT emoji, count(*),
                     max(sender IN (SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid'))), min(ts)
-             FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND emoji <> ''
+             FROM reactions WHERE chat = ?1 AND msg_id IN (?2, ?3) AND emoji <> ''
              GROUP BY emoji ORDER BY count(*) DESC, min(ts) ASC",
         )?;
         // The newest reactors of one emoji (JIDs hold no newlines).
         let mut senders = self.conn.prepare_cached(
-            "SELECT sender FROM reactions WHERE chat = ?1 AND msg_id = ?2 AND emoji = ?3
-             ORDER BY ts DESC, sender LIMIT ?4",
+            "SELECT sender FROM reactions WHERE chat = ?1 AND msg_id IN (?2, ?3) AND emoji = ?4
+             GROUP BY sender ORDER BY max(ts) DESC, sender LIMIT ?5",
         )?;
         for row in rows.iter_mut() {
+            let also = match &row.album {
+                Some(album) if album_reacted_on(&self.conn, &row.chat, &row.id, album)? => album,
+                _ => &row.id,
+            };
             let mut list: Vec<ReactionCount> = stmt
-                .query_map(params![row.chat, row.id], |r| {
+                .query_map(params![row.chat, row.id, also], |r| {
                     Ok(ReactionCount { emoji: r.get(0)?, count: r.get(1)?, mine: r.get(2)?, senders: Vec::new() })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             for reaction in &mut list {
                 reaction.senders = senders
                     .query_map(
-                        params![row.chat, row.id, reaction.emoji, REACTION_SENDERS_MAX as i64],
+                        params![row.chat, row.id, also, reaction.emoji, REACTION_SENDERS_MAX as i64],
                         |r| r.get(0),
                     )?
                     .collect::<rusqlite::Result<_>>()?;
@@ -5829,14 +6045,23 @@ impl Reader {
         Ok(rows)
     }
 
-    /// The chat's pinned messages still in force, newest pin first.
+    /// The chat's pinned messages still in force, newest pin first. A pinned
+    /// album is its first photo.
     pub fn pins(&self, chat: &str, now: i64) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT p.id FROM pins p JOIN messages m ON m.chat = p.chat AND m.id = p.id
-             WHERE p.chat = ?1 AND p.expires_at > ?2 AND m.revoked = 0 ORDER BY p.pinned_at DESC",
-        )?;
-        let rows = stmt.query_map(params![chat, now], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let pinned: Vec<String> = self
+            .conn
+            .prepare_cached("SELECT id FROM pins WHERE chat = ?1 AND expires_at > ?2 ORDER BY pinned_at DESC")?
+            .query_map(params![chat, now], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut live = self.conn.prepare_cached("SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2 AND revoked = 0")?;
+        let mut out = Vec::with_capacity(pinned.len());
+        for id in pinned {
+            let shown = bubble_of(&self.conn, chat, &id)?;
+            if !out.contains(&shown) && live.exists(params![chat, shown])? {
+                out.push(shown);
+            }
+        }
+        Ok(out)
     }
 
     /// Starred messages across chats, newest first (shaped like search hits).
@@ -6115,9 +6340,9 @@ mod tests {
             assert!(b.accept_app_state("chat", "mute", "", 20_000)?);
             assert!(!b.accept_app_state("chat", "mute", "", 19_999)?);
             assert!(!b.accept_app_state("chat", "mute", "", 0)?);
-            assert!(!b.apply_remote_star("chat", "future-star", true, 200)?);
+            assert!(b.apply_remote_star("chat", "future-star", true, 200)?.is_empty());
             b.upsert_message(&msg("chat", "future-star", 16, "starred"))?;
-            assert!(!b.apply_remote_star("chat", "future-star", false, 199)?);
+            assert!(b.apply_remote_star("chat", "future-star", false, 199)?.is_empty());
             Ok(())
         })?;
         let view = Reader::open(&path, &key(76))?;
@@ -7518,9 +7743,9 @@ mod tests {
                 b.upsert_message(&msg("c", "kept", 10, "keep me"))?;
                 b.upsert_message(&msg("c", "plain", 11, "never disappears"))?;
                 b.set_expiry("c", "kept", now - 1)?;
-                assert!(b.set_kept("c", "kept", true)?);
-                assert!(!b.set_kept("c", "kept", true)?, "keeping twice is not a change");
-                assert!(!b.set_kept("c", "plain", true)?, "nothing to keep without a timer");
+                assert_eq!(b.set_kept("c", "kept", true)?, ["kept"]);
+                assert!(b.set_kept("c", "kept", true)?.is_empty(), "keeping twice is not a change");
+                assert!(b.set_kept("c", "plain", true)?.is_empty(), "nothing to keep without a timer");
                 // A later timer update must not re-arm a kept message.
                 b.set_expiry("c", "kept", now - 5)?;
                 Ok(())
@@ -7530,7 +7755,7 @@ mod tests {
         let reader = Reader::open(&path, &key(24)).unwrap();
         assert_eq!(reader.messages_by_id("c", &["kept".into()]).unwrap().len(), 1);
         // Undo: the original deadline (already past) applies again.
-        assert!(store.batch(|b| b.set_kept("c", "kept", false)).unwrap());
+        assert_eq!(store.batch(|b| b.set_kept("c", "kept", false)).unwrap(), ["kept"]);
         let expired = store.batch(|b| b.purge_expired(now)).unwrap();
         assert_eq!(expired, vec![("c".to_owned(), "kept".to_owned())]);
     }
@@ -7604,6 +7829,7 @@ mod tests {
                  ALTER TABLE messages DROP COLUMN revoked_by;
                  ALTER TABLE messages DROP COLUMN send_ttl;
                  ALTER TABLE messages DROP COLUMN played;
+                 DROP INDEX messages_album;
                  ALTER TABLE messages DROP COLUMN album;
                  ALTER TABLE messages DROP COLUMN starred;
                  ALTER TABLE chats DROP COLUMN ephemeral;
@@ -7650,6 +7876,146 @@ mod tests {
         assert_eq!(m.reactions[0].senders, vec![people[3], people[2], people[1]]);
         assert_eq!(m.reactions[1].senders, vec![ALICE]);
         assert!(m.reactions.iter().all(|r| r.senders.len() <= REACTION_SENDERS_MAX));
+    }
+
+    /// An album of `ids` (sent by us) under the header `album`.
+    fn put_album(b: &Batch<'_>, chat: &str, album: &str, ids: &[&str]) -> Result<()> {
+        for (n, id) in ids.iter().enumerate() {
+            b.upsert_message(&NewMessage {
+                from_me: true, kind: content::kind::IMAGE, text: None, status: status::SENT,
+                ..msg(chat, id, 10 + n as i64, "")
+            })?;
+            b.set_album(chat, id, album)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_reaction_to_a_whole_album_shows_on_its_first_photo() {
+        // WhatsApp addresses it to the album's header, which has no row.
+        let (_d, path, mut store) = open_tmp(24);
+        let bob = "b@s.whatsapp.net";
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.set_reaction("c", "album", ALICE, "❤️", 50)?; // before the photos
+                put_album(b, "c", "album", &["one", "two", "three"])?;
+                put_album(b, "c", "other", &["four", "five"])?;
+                b.set_reaction("c", "one", bob, "❤️", 60)?;
+                b.set_reaction("c", "two", ALICE, "👍", 70)
+            })
+            .unwrap();
+        let shown = |id: &str| -> Vec<(String, i64, Vec<String>)> {
+            row(&path, 24, "c", id).reactions.into_iter().map(|r| (r.emoji, r.count, r.senders)).collect()
+        };
+        assert_eq!(shown("one"), [("❤️".to_owned(), 2, vec![bob.to_owned(), ALICE.to_owned()])]);
+        assert_eq!(shown("two"), [("👍".to_owned(), 1, vec![ALICE.to_owned()])], "counted once, not on every photo");
+        assert!(shown("three").is_empty() && shown("four").is_empty() && shown("five").is_empty());
+        let reader = Reader::open(&path, &key(24)).unwrap();
+        let who = |ids: &[&str]| -> Vec<(String, String, String)> {
+            let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+            reader.reactors("c", &ids).unwrap().into_iter().map(|r| (r.sender, r.emoji, r.message)).collect()
+        };
+        let one = |who: &str, emoji: &str, on: &str| (who.to_owned(), emoji.to_owned(), on.to_owned());
+        assert_eq!(who(&["one"]), [one(bob, "❤️", "one"), one(ALICE, "❤️", "one")]);
+        assert_eq!(who(&["three"]), []);
+        // The whole group: everyone, newest first, whichever photo it was on.
+        assert_eq!(who(&["one", "two", "three"]), [one(ALICE, "👍", "two"), one(bob, "❤️", "one"), one(ALICE, "❤️", "one")]);
+
+        // The first photo goes: the next one shows it. All of them: it goes too.
+        store.batch(|b| b.revoke_message("c", "one", ALICE, false)).unwrap();
+        assert_eq!(shown("two").len(), 2);
+        let left = |store: &Store| -> i64 {
+            store.conn.query_row("SELECT count(*) FROM reactions WHERE msg_id = 'album'", [], |r| r.get(0)).unwrap()
+        };
+        store.batch(|b| b.delete_for_me("c", "one").and(b.delete_for_me("c", "two"))).unwrap();
+        assert_eq!((shown("three").len(), left(&store)), (1, 1));
+        store.batch(|b| b.set_starred("c", "three", true)).unwrap();
+        store.batch(|b| b.clear_chat("c", false)).unwrap();
+        assert_eq!((shown("three").len(), left(&store)), (1, 1), "a starred photo keeps it");
+        store.batch(|b| b.delete_for_me("c", "three")).unwrap();
+        assert_eq!(left(&store), 0);
+    }
+
+    #[test]
+    fn pins_stars_and_keeps_of_a_whole_album_reach_its_photos() {
+        let (_d, path, mut store) = open_tmp(26);
+        let shown = |id: &str| row(&path, 26, "c", id);
+        store
+            .batch(|b| {
+                b.ensure_chat("c", chat_kind::USER)?;
+                put_album(b, "c", "album", &["one", "two"])?;
+                b.upsert_message(&msg("c", "plain", 5, "hi"))?;
+                b.set_pin("c", "album", true, 100, i64::MAX)?;
+                b.set_pin("c", "plain", true, 90, i64::MAX)?;
+                assert_eq!(b.apply_remote_star("c", "album", true, 1)?, ["one", "two"]);
+                b.set_expiry("c", "one", i64::MAX)?;
+                b.set_expiry("c", "two", i64::MAX)?;
+                assert_eq!(b.set_kept("c", "album", true)?, ["one", "two"]);
+                assert!(b.set_kept("c", "album", true)?.is_empty());
+                // Filed after the album was starred.
+                b.upsert_message(&NewMessage { from_me: true, kind: content::kind::IMAGE, ..msg("c", "late", 12, "") })?;
+                b.set_album("c", "late", "album")
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(26)).unwrap();
+        assert_eq!(reader.pins("c", 100).unwrap(), ["one", "plain"]);
+        assert_eq!(reader.bubble_of("c", "album").unwrap(), "one");
+        assert_eq!(reader.bubble_of("c", "plain").unwrap(), "plain");
+        assert_eq!(reader.bubble_of("c", "unknown").unwrap(), "unknown");
+        assert!(shown("one").starred && shown("two").starred && shown("late").starred && !shown("plain").starred);
+        assert!(shown("one").kept && shown("two").kept);
+        // Its first photo goes: the pin moves to the next, nothing else does.
+        store.batch(|b| b.revoke_message("c", "one", ALICE, false)).unwrap();
+        assert_eq!(reader.pins("c", 100).unwrap(), ["two", "plain"]);
+        // A delete naming the album takes no photo with it.
+        store.batch(|b| b.delete_for_me("c", "album").and(b.revoke_message("c", "album", ALICE, false))).unwrap();
+        assert_eq!(reader.message_count("c").unwrap(), 4);
+        assert_eq!(shown("two").kind, content::kind::IMAGE);
+    }
+
+    #[test]
+    fn the_chat_list_tells_a_reaction_to_ours_until_a_newer_message() {
+        let (_d, path, mut store) = open_tmp(27);
+        let me = "me@s.whatsapp.net";
+        store
+            .batch(|b| {
+                b.set_meta("me_pn", me)?;
+                b.ensure_chat("c", chat_kind::USER)?;
+                b.upsert_message(&msg("c", "theirs", 5, "hello"))?;
+                put_album(b, "c", "album", &["one", "two"]) // at 10 and 11 s
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(27)).unwrap();
+        let shown = || reader.chat_list(false, 0, 10).unwrap().remove(0).reaction.map(|r| (r.emoji, r.kind));
+        let react = |store: &mut Store, id: &str, who: &str, emoji: &str, ms: i64| {
+            store.batch(|b| b.set_reaction("c", id, who, emoji, ms)).unwrap();
+        };
+        assert_eq!(shown(), None);
+        react(&mut store, "album", ALICE, "❤️", 12_000);
+        assert_eq!(shown(), Some(("❤️".to_owned(), content::kind::IMAGE)));
+        react(&mut store, "theirs", ALICE, "👍", 13_000);
+        assert_eq!(shown(), None, "to a message of theirs");
+        react(&mut store, "theirs", ALICE, "", 14_000);
+        assert_eq!(shown().map(|r| r.0).as_deref(), Some("❤️"), "taken back: the one before");
+        react(&mut store, "two", me, "👍", 15_000);
+        assert_eq!(shown(), None, "our own");
+        react(&mut store, "one", ALICE, "😂", 16_000);
+        assert_eq!(shown().map(|r| r.0).as_deref(), Some("😂"));
+        store.batch(|b| b.upsert_message(&msg("c", "newer", 17, "later"))).unwrap();
+        assert_eq!(shown(), None);
+    }
+
+    #[test]
+    fn finding_an_albums_first_photo_uses_an_index() {
+        let (_d, _path, store) = open_tmp(25);
+        let plan: String = store.conn
+            .query_row(&format!("EXPLAIN QUERY PLAN {ALBUM_LEAD}"), ["c", "album"], |r| r.get(3))
+            .unwrap();
+        assert!(plan.contains("messages_album"), "{plan}");
+        let newest = "SELECT rowid FROM reactions WHERE chat = 'c' AND emoji <> '' ORDER BY ts DESC LIMIT 1";
+        let plan: String = store.conn.query_row(&format!("EXPLAIN QUERY PLAN {newest}"), [], |r| r.get(3)).unwrap();
+        assert!(plan.contains("reactions_newest"), "{plan}");
     }
 
     #[test]

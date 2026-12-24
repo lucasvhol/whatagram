@@ -30,6 +30,10 @@ constexpr auto kChats = 5000;
 [[nodiscard]] QString SenderPrefix(const Bridge::Chat &chat) {
 	if (chat.lastKind < 0) {
 		return QString();
+	} else if (!chat.reactionEmoji.isEmpty()) {
+		return chat.reactionSender.isEmpty()
+			? QString()
+			: (chat.reactionSender.section(' ', 0, 0) + u": "_q);
 	} else if (chat.lastFromMe) {
 		return Tr("You") + u": "_q;
 	} else if (!chat.lastSender.isEmpty()) {

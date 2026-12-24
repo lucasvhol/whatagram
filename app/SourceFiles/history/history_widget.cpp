@@ -89,6 +89,10 @@ constexpr auto kPage = 60;
 // user scrolls there. Every change lays all loaded ones out.
 constexpr auto kLoadedLimit = 600;
 constexpr auto kReloadLimit = 4 * kPage;
+// How long the window waits for a page before going on without it, ms: a
+// chat just opened would show empty first; more to scroll to is out of view.
+constexpr auto kOpenWait = 30;
+constexpr auto kScrollWait = 8;
 constexpr auto kComposingTimeout = 5000;
 constexpr auto kTypingShownFor = 6000;
 // "last seen N minutes ago" changes every minute.
@@ -125,6 +129,14 @@ QString LastSeenText(int64_t lastSeen) {
 // within about 2 days (the server has the final word).
 constexpr auto kEditWindow = 15 * 60;
 constexpr auto kRevokeWindow = 2 * 24 * 3600;
+
+// Ours, sent, and recent enough.
+bool CanDeleteForEveryone(const Bridge::Message &message) {
+	return message.fromMe
+		&& message.kind != Bridge::Kind::Revoked
+		&& message.status > Bridge::Status::Pending
+		&& QDateTime::currentSecsSinceEpoch() - message.ts < kRevokeWindow;
+}
 
 const auto kQuickReactions = std::array{
 	u"\U0001F44D"_q, // thumbs up
@@ -2166,6 +2178,24 @@ void Widget::debugShowMenuForLast() {
 	}
 }
 
+void Widget::debugShowReactors(const QString &emoji) {
+	if (const auto last = _core->messagesBefore(_chat, std::nullopt, 1); !last.empty()) {
+		showReactorsMenu(last.front().id, emoji, mapToGlobal(QPoint(width() / 2, height() / 2)));
+		menuShot();
+	}
+}
+
+// Tests: a picture of the menu (WHATAGRAM_MENU_SHOT=file).
+void Widget::menuShot() {
+	if (const auto shot = qEnvironmentVariable("WHATAGRAM_MENU_SHOT"); !shot.isEmpty()) {
+		QTimer::singleShot(600, this, [=] {
+			if (_menu) {
+				_menu->grab().save(shot);
+			}
+		});
+	}
+}
+
 void Widget::debugShowStickers() {
 	showEmojiPanel();
 	_emojiPanel->setStickersMode(true);
@@ -2247,13 +2277,7 @@ void Widget::deleteSelected() {
 	}
 	const auto messages = _inner->selectedMessages();
 	// For everyone only when all are ours, sent, and recent enough.
-	const auto now = QDateTime::currentSecsSinceEpoch();
-	const auto everyone = ranges::all_of(messages, [&](const Bridge::Message &m) {
-		return m.fromMe
-			&& m.kind != Bridge::Kind::Revoked
-			&& m.status > Bridge::Status::Pending
-			&& now - m.ts < kRevokeWindow;
-	});
+	const auto everyone = ranges::all_of(messages, CanDeleteForEveryone);
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto chat = _chat;
 	AddAttentionAction(_menu.get(), u"Delete for me"_q, [=] {
@@ -2645,11 +2669,14 @@ QRect Widget::messagesGeometry() const {
 void Widget::toDownClicked() {
 	if (_hasNewer) {
 		// We show an older part of the chat: load the newest page.
-		const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
-		_hasNewer = false;
-		_storeExhausted = false;
-		_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, kPage));
-		enqueueMissingPreviews();
+		loadPage({ .chat = _chat, .before = kPage }, kOpenWait, [=](std::vector<Bridge::Message> rows) {
+			_hasNewer = false;
+			_storeExhausted = false;
+			_inner->setMessages(std::move(rows));
+			enqueueMissingPreviews();
+			toDownClicked();
+		});
+		return;
 	}
 	_toDownUnread = 0;
 	animatedScrollTo(_scroll->scrollTopMax());
@@ -2791,7 +2818,7 @@ void Widget::setupInner() {
 		} else if (action == 1) {
 			startReply(*message);
 		} else if (action == 2) {
-			_core->react(_chat, id, u"\u2764\uFE0F"_q);
+			_core->react(_chat, ownReaction(*message).id, u"\u2764\uFE0F"_q);
 		}
 	}, _inner->lifetime());
 	_inner->phoneClicks() | rpl::on_next([=](QString digits) {
@@ -2819,13 +2846,8 @@ void Widget::setupInner() {
 	_inner->reactRequests() | rpl::on_next([=](QString id) {
 		if (const auto message = _inner->find(id); message && message->kind != Bridge::Kind::Revoked) {
 			const auto heart = u"\u2764\uFE0F"_q;
-			auto alreadyHeart = false;
-			for (const auto &r : message->reactions) {
-				if (r.mine && r.emoji == heart) {
-					alreadyHeart = true;
-				}
-			}
-			_core->react(_chat, id, alreadyHeart ? QString() : heart);
+			const auto own = ownReaction(*message);
+			_core->react(_chat, own.id, (own.emoji == heart) ? QString() : heart);
 		}
 	}, _inner->lifetime());
 	_inner->quoteClicks() | rpl::on_next([=](QString id) {
@@ -2937,15 +2959,17 @@ struct ResolvedReactor {
 	QString name;
 	QString emoji;
 	bool me = false;
+	QString message;
 };
 
-// Who reacted to a message, newest first, with names to show.
+// Who reacted to a message, or to any of an album's, newest first, with
+// names to show.
 [[nodiscard]] static std::vector<ResolvedReactor> ResolveReactors(
 		not_null<Bridge::Core*> core,
 		const QString &chat,
-		const QString &id) {
+		const QStringList &ids) {
 	auto result = std::vector<ResolvedReactor>();
-	for (const auto &reactor : core->reactors(chat, id)) {
+	for (const auto &reactor : core->reactors(chat, ids)) {
 		const auto name = reactor.me
 			? u"You"_q
 			: [&] {
@@ -2959,7 +2983,29 @@ struct ResolvedReactor {
 		const auto jid = (reactor.me && !core->myJid().isEmpty())
 			? core->myJid()
 			: reactor.sender;
-		result.push_back({ jid, name, reactor.emoji, reactor.me });
+		result.push_back({ jid, name, reactor.emoji, reactor.me, reactor.message });
+	}
+	return result;
+}
+
+QStringList Widget::bubbleIds(const QString &id) const {
+	const auto album = _inner->albumIds(id);
+	return album.empty() ? QStringList{ id } : QStringList(album.begin(), album.end());
+}
+
+Widget::OwnReaction Widget::ownReaction(const Bridge::Message &message) const {
+	const auto mine = [](const Bridge::Message &m) {
+		const auto i = ranges::find(m.reactions, true, &Bridge::Reaction::mine);
+		return (i != end(m.reactions)) ? i->emoji : QString();
+	};
+	auto result = OwnReaction{ message.id, mine(message) };
+	if (result.emoji.isEmpty() && !message.album.isEmpty()) {
+		// What was given to the album as a whole shows on its first photo.
+		if (const auto first = _inner->find(bubbleIds(message.id).front())) {
+			if (const auto emoji = mine(*first); !emoji.isEmpty()) {
+				result = { first->id, emoji };
+			}
+		}
 	}
 	return result;
 }
@@ -2968,7 +3014,7 @@ void Widget::showReactorsMenu(const QString &id, const QString &emoji, QPoint gl
 	// WhatsApp: a group's reaction shows who reacted with it. Our own row
 	// takes it back; adding this reaction is one more click, not a slip.
 	const auto chat = _chat;
-	auto reactors = ResolveReactors(_core, chat, id);
+	auto reactors = ResolveReactors(_core, chat, bubbleIds(id));
 	reactors.erase(ranges::remove_if(reactors, [&](const ResolvedReactor &r) {
 		return r.emoji != emoji;
 	}), reactors.end());
@@ -2987,12 +3033,13 @@ void Widget::showReactorsMenu(const QString &id, const QString &emoji, QPoint gl
 		const auto jid = reactor.jid;
 		if (reactor.me) {
 			mine = true;
+			const auto on = reactor.message;
 			_menu->addAction(base::make_unique_q<ReactorItem>(
 				_menu->menu(),
 				jid,
 				u"You \u00B7 click to remove"_q,
 				reactor.emoji,
-				[=] { _core->react(chat, id, QString()); }));
+				[=] { _core->react(chat, on, QString()); }));
 		} else {
 			_menu->addAction(base::make_unique_q<ReactorItem>(
 				_menu->menu(),
@@ -3177,30 +3224,23 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 	}
 	if (!revoked && !pending) {
 		beginGroup();
-		const auto mine = [&] {
-			for (const auto &r : message.reactions) {
-				if (r.mine) {
-					return r.emoji;
-				}
-			}
-			return QString();
-		}();
+		const auto [reactTo, mine] = ownReaction(message);
 		_menu->addAction(base::make_unique_q<QuickReactions>(
 			_menu->menu(),
 			mine,
-			[=](QString emoji) {
-				_core->react(chat, id, (emoji == mine) ? QString() : emoji);
+			[=, reactTo = reactTo, mine = mine](QString emoji) {
+				_core->react(chat, reactTo, (emoji == mine) ? QString() : emoji);
 			},
-			[=] {
+			[=, reactTo = reactTo] {
 				// Any emoji: the panel picks the reaction.
-				_reactTarget = id;
+				_reactTarget = reactTo;
 				showEmojiPanel();
 			}));
 		// tdesktop: who reacted, newest first, tucked into a submenu like
 		// receipts. Groups only: in a chat with one person, the reaction
 		// under the message already says who it was.
 		const auto resolved = _group
-			? ResolveReactors(_core, chat, id)
+			? ResolveReactors(_core, chat, bubbleIds(id))
 			: std::vector<ResolvedReactor>();
 		if (!resolved.empty()) {
 			_menu->addSeparator();
@@ -3226,7 +3266,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			const auto sub = _menu->ensureSubmenu(reactionsAction, st::popupMenuWithIcons);
 			constexpr auto kMaxSubmenuReactors = 20;
 			auto shown = 0;
-			for (const auto &[jid, name, emoji, me] : resolved) {
+			for (const auto &[jid, name, emoji, me, on] : resolved) {
 				if (++shown > kMaxSubmenuReactors) {
 					sub->addAction(u"and %1 more"_q.arg(count - kMaxSubmenuReactors), [] {})->setEnabled(false);
 					break;
@@ -3370,6 +3410,27 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		_menu->addAction(starred ? u"Unstar"_q : u"Star"_q, [=] {
 			_core->star(chat, id, !starred);
 		}, &st::menuIconStar);
+		if (album.size() > 1) {
+			auto change = std::vector<QString>();
+			const auto unstar = ranges::all_of(album, [&](const QString &member) {
+				const auto row = _inner->find(member);
+				return row && row->starred;
+			});
+			for (const auto &member : album) {
+				if (const auto row = _inner->find(member); row
+					&& row->starred == unstar
+					&& !(row->fromMe && row->status <= Bridge::Status::Pending)) {
+					change.push_back(member);
+				}
+			}
+			if (!change.empty()) {
+				_menu->addAction(unstar ? u"Unstar album"_q : u"Star album"_q, [=] {
+					for (const auto &member : change) {
+						_core->star(chat, member, !unstar);
+					}
+				}, &st::menuIconStar);
+			}
+		}
 		if (message.expiresAt > 0 || message.kept) {
 			const auto keep = !message.kept;
 			_menu->addAction(keep ? u"Keep in chat"_q : u"Stop keeping"_q, [=] {
@@ -3439,20 +3500,34 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}, &st::menuIconDeleteMe);
 	}
 	if (album.size() > 1 && !revoked) {
+		const auto everyone = ranges::all_of(album, [&](const QString &member) {
+			const auto row = _inner->find(member);
+			return row && CanDeleteForEveryone(*row);
+		});
 		AddAttentionAction(_menu.get(), u"Delete album…"_q, [=] {
-			Ui::CreateChild<Window::ConfirmBox>(window(), u"Delete album"_q,
-				u"Delete all items in this album from your chat?"_q, u"Delete"_q, crl::guard(this, [=] {
-					for (const auto &member : album) {
+			const auto remove = crl::guard(this, [=](bool everyone) {
+				for (const auto &member : album) {
+					if (_replyTo == member || _editing == member) {
+						cancelReplyOrEdit();
+					}
+					if (everyone) {
+						_core->revokeMessage(chat, member);
+					} else {
 						_core->deleteForMe(chat, member);
 					}
-				}), true);
+				}
+			});
+			const auto text = u"Delete all items in this album from your chat?"_q;
+			if (everyone) {
+				Ui::CreateChild<Window::ConfirmBox>(window(), u"Delete album"_q,
+					text, u"Delete for everyone"_q, false, u"Delete"_q, remove);
+			} else {
+				Ui::CreateChild<Window::ConfirmBox>(window(), u"Delete album"_q,
+					text, u"Delete"_q, [=] { remove(false); }, true);
+			}
 		}, &st::menuIconDeleteAttention);
 	}
-	const auto canDeleteForEveryone = message.fromMe
-		&& !revoked
-		&& !pending
-		&& age < kRevokeWindow;
-	if (canDeleteForEveryone) {
+	if (CanDeleteForEveryone(message)) {
 		const auto deleteAction = AddAttentionAction(
 			_menu.get(),
 			u"Delete"_q,
@@ -3482,14 +3557,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}, &st::menuIconDeleteAttention);
 	}
 	_menu->popup(globalPosition);
-	// Tests: a picture of the menu (WHATAGRAM_MENU_SHOT=file).
-	if (const auto shot = qEnvironmentVariable("WHATAGRAM_MENU_SHOT"); !shot.isEmpty()) {
-		QTimer::singleShot(600, this, [=] {
-			if (_menu) {
-				_menu->grab().save(shot);
-			}
-		});
-	}
+	menuShot();
 }
 
 int Widget::replyBarHeight() const {
@@ -4725,20 +4793,51 @@ void Widget::hideSearch() {
 	}
 }
 
-std::vector<Bridge::Message> Widget::historyAround(Bridge::Anchor anchor, int before, int after) {
-	// messagesBefore is exclusive: seq + 1 includes the message itself.
-	auto messages = _core->messagesBefore(_chat, Bridge::Anchor{ anchor.ts, anchor.seq + 1 }, before + 1);
-	auto newer = _core->messagesAfter(_chat, anchor, after + 1);
-	_hasNewer = (int(newer.size()) > after);
-	if (_hasNewer) {
-		newer.pop_back();
-	}
-	messages.insert(end(messages), std::make_move_iterator(begin(newer)), std::make_move_iterator(end(newer)));
-	return messages;
+void Widget::loadPage(Bridge::Core::PageRequest request, int wait, Fn<void(std::vector<Bridge::Message>)> apply) {
+	_pageLoading = true;
+	_core->readPage(std::move(request), wait, crl::guard(this, [=](std::vector<Bridge::Message> rows) {
+		const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+		_pageLoading = false;
+		apply(std::move(rows));
+		// The page may have been read before these.
+		for (const auto &update : base::take(_pageUpdates)) {
+			messagesChanged(update);
+		}
+	}));
+}
+
+void Widget::loadAround(
+		Bridge::Anchor anchor,
+		int before,
+		int after,
+		int wait,
+		Fn<void(std::vector<Bridge::Message>, bool hasNewer)> apply) {
+	loadPage({
+		.chat = _chat,
+		.anchor = anchor,
+		.inclusive = true,
+		.before = before + 1,
+		.after = after + 1,
+	}, wait, [=](std::vector<Bridge::Message> rows) {
+		const auto newer = ranges::count_if(rows, [&](const Bridge::Message &row) {
+			return std::tie(row.ts, row.seq) > std::tie(anchor.ts, anchor.seq);
+		});
+		const auto hasNewer = (int(newer) > after);
+		if (hasNewer) {
+			rows.pop_back();
+		}
+		apply(std::move(rows), hasNewer);
+	});
+}
+
+void Widget::cancelPage() {
+	_core->cancelPage();
+	_pageLoading = false;
+	_pageUpdates.clear();
 }
 
 void Widget::checkLoadNewer() {
-	if (!_inner || !_hasNewer || _loadingOlder) {
+	if (!_inner || !_hasNewer || _pageLoading) {
 		return;
 	}
 	if (_scroll->scrollTop() < _scroll->scrollTopMax() - height()) {
@@ -4748,51 +4847,64 @@ void Widget::checkLoadNewer() {
 	if (!last) {
 		return;
 	}
-	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
-	const auto position = readingPosition();
-	auto newer = _core->messagesAfter(_chat, *last, kPage + 1);
-	_hasNewer = (int(newer.size()) > kPage);
-	if (_hasNewer) {
-		newer.pop_back();
-	}
-	if (!newer.empty()) {
-		if (position && !_inner->selecting()
-			&& _inner->makeRoom(kLoadedLimit - int(newer.size()), false)) {
-			_storeExhausted = false;
+	loadPage({
+		.chat = _chat,
+		.anchor = last,
+		.after = kPage + 1,
+	}, kScrollWait, [=](std::vector<Bridge::Message> newer) {
+		const auto position = readingPosition();
+		_hasNewer = (int(newer.size()) > kPage);
+		if (_hasNewer) {
+			newer.pop_back();
 		}
-		_inner->upsert(std::move(newer), false);
-		if (position) {
-			restoreReadingPosition(*position);
+		if (!newer.empty()) {
+			if (position && !_inner->selecting()
+				&& _inner->makeRoom(kLoadedLimit - int(newer.size()), false)) {
+				_storeExhausted = false;
+			}
+			_inner->upsert(std::move(newer), false);
+			if (position) {
+				restoreReadingPosition(*position);
+			}
 		}
-	}
+	});
 }
 
-void Widget::jumpToMessage(const QString &id) {
-	if (!_inner || id.isEmpty()) {
+void Widget::jumpToMessage(const QString &target) {
+	if (!_inner || target.isEmpty()) {
 		return;
 	}
 	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 	_scrollAnimation.stop();
-	if (!_inner->bubbleTop(id)) {
-		const auto rows = _core->messagesById(_chat, { id });
-		if (!rows.empty()) {
-			_storeExhausted = false;
-			_inner->setMessages(historyAround({ rows.front().ts, rows.front().seq }, kPage / 2, kPage / 2));
-			enqueueMissingPreviews();
-			if (const auto top = _inner->bubbleTop(id)) {
-				_scroll->scrollToY(std::max(*top - _scroll->height() / 3, 0));
-				_inner->highlight(id);
-				updateToDown();
-				return;
-			}
-		}
-	}
+	// A reply to an album as a whole goes to its first photo.
+	const auto id = _inner->bubbleTop(target) ? target : _core->bubbleOf(_chat, target);
 	if (const auto top = _inner->bubbleTop(id)) {
 		animatedScrollTo(std::max(*top - _scroll->height() / 3, 0), id);
 		_inner->highlight(id);
-	} else {
-		Window::ShowFeedbackToast(window(), u"This message is unavailable."_q);
+		return;
 	}
+	const auto unavailable = [=] {
+		Window::ShowFeedbackToast(window(), u"This message is unavailable."_q);
+	};
+	const auto rows = _core->messagesById(_chat, { id });
+	if (rows.empty()) {
+		unavailable();
+		return;
+	}
+	const auto anchor = Bridge::Anchor{ rows.front().ts, rows.front().seq };
+	loadAround(anchor, kPage / 2, kPage / 2, kOpenWait, [=](std::vector<Bridge::Message> rows, bool hasNewer) {
+		_hasNewer = hasNewer;
+		_storeExhausted = false;
+		_inner->setMessages(std::move(rows));
+		enqueueMissingPreviews();
+		if (const auto top = _inner->bubbleTop(id)) {
+			_scroll->scrollToY(std::max(*top - _scroll->height() / 3, 0));
+			_inner->highlight(id);
+			updateToDown();
+		} else {
+			unavailable();
+		}
+	});
 }
 
 void Widget::setupEmojiPanel() {
@@ -5015,13 +5127,16 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 		: QPixmap();
 	_scrollAnimation.stop();
 	clearOlderPhoneRequest();
-	if (!_chat.isEmpty()) {
+	if (_pageLoading && _inner && _inner->empty()) {
+		// Left before it showed: the place saved for it still holds.
+	} else if (!_chat.isEmpty()) {
 		if (const auto position = readingPosition(); position && !chat.isEmpty()) {
 			_readingPositions[_chat] = *position;
 		} else {
 			_readingPositions.erase(_chat);
 		}
 	}
+	cancelPage();
 	// Keep what was typed in the chat we leave; start the next one clean.
 	saveDraft();
 	_previewTimer.stop();
@@ -5075,7 +5190,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	_videoCallButton->setVisible(chat.endsWith(u"@s.whatsapp.net"_q) || chat.endsWith(u"@g.us"_q));
 	_moreButton->show();
 	hideSearch();
-	_loadingOlder = _storeExhausted = _askedPhone = _hasNewer = false;
+	_storeExhausted = _askedPhone = _hasNewer = false;
 	cancelReplyOrEdit();
 	finishRecording(false);
 	if (_recorded) {
@@ -5103,42 +5218,17 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 		const auto info = _core->chat(chat);
 		return info ? int(std::min<int64_t>(info->unread, 300)) : 0;
 	}();
-	auto saved = _readingPositions.find(chat);
+	const auto saved = [&]() -> std::optional<ReadingPosition> {
+		const auto i = _readingPositions.find(chat);
+		return (i != end(_readingPositions)) ? std::make_optional(i->second) : std::nullopt;
+	}();
 	const auto target = messageId.isEmpty()
 		? std::vector<Bridge::Message>()
 		: _core->messagesById(chat, { messageId });
 	const auto position = !target.empty()
 		? std::optional{ Bridge::Anchor{ target.front().ts, target.front().seq } }
-		: (saved != end(_readingPositions)) ? std::optional{ saved->second.anchor } : std::nullopt;
-	auto rows = position
-		? historyAround(*position, kPage / 2, kPage / 2)
-		: _core->messagesBefore(chat, std::nullopt, std::max(kPage, unread + 20));
-	auto firstUnread = QString();
+		: saved ? std::optional{ saved->anchor } : std::nullopt;
 	_unreadMentions.clear();
-	if (unread > 0 && !_hasNewer) {
-		auto left = unread;
-		for (auto i = rows.rbegin(); i != rows.rend() && left > 0; ++i) {
-			if (!i->fromMe) {
-				firstUnread = i->id;
-				--left;
-				if (group && _core->mentionsMe(chat, i->id)) {
-					_unreadMentions.push_back(i->id);
-				}
-			}
-		}
-		std::reverse(begin(_unreadMentions), end(_unreadMentions));
-	}
-	if (!firstUnread.isEmpty()) {
-		_inner->setUnreadBar(firstUnread);
-	}
-	const auto sparseInitialHistory = !position && !rows.empty() && int(rows.size()) < 20;
-	if (_inner) {
-		_inner->setMessages(std::move(rows));
-		enqueueMissingPreviews();
-	}
-	if (sparseInitialHistory) {
-		requestOlderFromPhone(false);
-	}
 	_field->clear();
 	loadDraft();
 	if (const auto reply = std::exchange(_privateReply, std::nullopt)) {
@@ -5156,31 +5246,65 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 	updateRestriction();
 	updateControlsGeometry();
 	_pinToBottomOnOpen = false;
-	const auto targetTop = messageId.isEmpty() ? std::nullopt : _inner->bubbleTop(messageId);
-	const auto unreadTop = firstUnread.isEmpty() ? std::nullopt : _inner->bubbleTop(firstUnread);
-	if (targetTop) {
-		_scroll->scrollToY(std::max(*targetTop - _scroll->height() / 3, 0));
-		_inner->highlight(messageId);
-	} else if (saved != end(_readingPositions) && restoreReadingPosition(saved->second)) {
-		// The saved position takes precedence over the unread bar.
-	} else if (const auto top = unreadTop) {
-		_scroll->scrollToY(std::max(*top - st::historyUnreadBarHeight - st::historyUnreadBarMargin - 8, 0));
-	} else {
-		_pinToBottomOnOpen = true;
-		scrollToBottom();
-		const auto openedChat = chat;
-		QTimer::singleShot(0, this, [=] {
-			if (_chat == openedChat && _pinToBottomOnOpen && !_hasNewer) {
-				scrollToBottom();
+	const auto apply = [=](std::vector<Bridge::Message> rows, bool hasNewer) {
+		_hasNewer = hasNewer;
+		auto firstUnread = QString();
+		if (unread > 0 && !_hasNewer) {
+			auto left = unread;
+			for (auto i = rows.rbegin(); i != rows.rend() && left > 0; ++i) {
+				if (!i->fromMe) {
+					firstUnread = i->id;
+					--left;
+					if (group && _core->mentionsMe(chat, i->id)) {
+						_unreadMentions.push_back(i->id);
+					}
+				}
 			}
+			std::reverse(begin(_unreadMentions), end(_unreadMentions));
+		}
+		if (!firstUnread.isEmpty()) {
+			_inner->setUnreadBar(firstUnread);
+		}
+		const auto sparseInitialHistory = !position && !rows.empty() && int(rows.size()) < 20;
+		_inner->setMessages(std::move(rows));
+		enqueueMissingPreviews();
+		if (sparseInitialHistory) {
+			requestOlderFromPhone(false);
+		}
+		const auto targetTop = messageId.isEmpty() ? std::nullopt : _inner->bubbleTop(messageId);
+		const auto unreadTop = firstUnread.isEmpty() ? std::nullopt : _inner->bubbleTop(firstUnread);
+		if (targetTop) {
+			_scroll->scrollToY(std::max(*targetTop - _scroll->height() / 3, 0));
+			_inner->highlight(messageId);
+		} else if (saved && restoreReadingPosition(*saved)) {
+			// The saved position takes precedence over the unread bar.
+		} else if (const auto top = unreadTop) {
+			_scroll->scrollToY(std::max(*top - st::historyUnreadBarHeight - st::historyUnreadBarMargin - 8, 0));
+		} else {
+			_pinToBottomOnOpen = true;
+			scrollToBottom();
+			QTimer::singleShot(0, this, [=] {
+				if (_chat == chat && _pinToBottomOnOpen && !_hasNewer) {
+					scrollToBottom();
+				}
+			});
+		}
+		updateToDown();
+		if (!messageId.isEmpty() && !targetTop) {
+			Window::ShowFeedbackToast(window(), u"This message is unavailable."_q);
+		}
+	};
+	if (chat.isEmpty()) {
+		updateToDown();
+	} else if (position) {
+		loadAround(*position, kPage / 2, kPage / 2, kOpenWait, apply);
+	} else {
+		loadPage({ .chat = chat, .before = std::max(kPage, unread + 20) }, kOpenWait, [=](std::vector<Bridge::Message> rows) {
+			apply(std::move(rows), false);
 		});
 	}
 	_field->setFocus();
 	_core->markRead(chat);
-	updateToDown();
-	if (!messageId.isEmpty() && !targetTop) {
-		Window::ShowFeedbackToast(window(), u"This message is unavailable."_q);
-	}
 	if (!from.isNull() && _scroll->geometry() == scrollArea) {
 		const auto overlay = Ui::CreateChild<Ui::RpWidget>(this);
 		overlay->setGeometry(scrollArea);
@@ -5317,23 +5441,26 @@ void Widget::scrollToBottom() {
 }
 
 void Widget::checkLoadOlder() {
-	if (!_inner || _loadingOlder || _scroll->scrollTop() > height()) {
+	if (!_inner || _pageLoading || _scroll->scrollTop() > height()) {
 		return;
 	}
 	if (_storeExhausted) {
 		requestOlderFromPhone(false);
 		return;
 	}
-	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
-	const auto loading = QScopedValueRollback(_loadingOlder, true);
-	const auto position = readingPosition();
-	const auto older = _core->messagesBefore(_chat, _inner->firstAnchor(), kPage);
-	if (older.empty()) {
-		_storeExhausted = true;
-		if (_scroll->scrollTop() <= 0) {
-			requestOlderFromPhone(false);
+	loadPage({
+		.chat = _chat,
+		.anchor = _inner->firstAnchor(),
+		.before = kPage,
+	}, kScrollWait, [=](std::vector<Bridge::Message> older) {
+		if (older.empty()) {
+			_storeExhausted = true;
+			if (_scroll->scrollTop() <= 0) {
+				requestOlderFromPhone(false);
+			}
+			return;
 		}
-	} else {
+		const auto position = readingPosition();
 		if (position && !_inner->selecting()
 			&& _inner->makeRoom(kLoadedLimit - int(older.size()), true)) {
 			_hasNewer = true;
@@ -5345,7 +5472,7 @@ void Widget::checkLoadOlder() {
 		} else {
 			scrollToBottom();
 		}
-	}
+	});
 }
 
 void Widget::requestOlderFromPhone(bool announce) {
@@ -5394,10 +5521,23 @@ void Widget::clearOlderPhoneRequest() {
 void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 	if (update.chat != _chat || !_inner) {
 		return;
+	} else if (_pageLoading) {
+		_pageUpdates.push_back(update);
+		return;
 	}
 	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 	const auto wasAtBottom = atLiveBottom();
 	const auto position = readingPosition();
+	const auto finish = [=](bool wasAtBottom, const std::optional<ReadingPosition> &position) {
+		refreshPins();
+		if (wasAtBottom) {
+			scrollToBottom();
+		} else if (position) {
+			restoreReadingPosition(*position);
+		}
+		updateToDown();
+		markReadIfVisible();
+	};
 	if (update.ids.isEmpty()) {
 		// History arrived (sync or phone answer): reload what we show and
 		// some of what is around it. No more than that: pages may arrive for
@@ -5406,18 +5546,30 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 		const auto limit = _inner->selecting() ? std::max(loaded, kReloadLimit) : kReloadLimit;
 		_storeExhausted = false;
 		clearOlderPhoneRequest();
+		const auto apply = [=](std::vector<Bridge::Message> rows, bool hasNewer) {
+			// The user may have scrolled while it was read.
+			const auto wasAtBottom = atLiveBottom();
+			const auto position = readingPosition();
+			_hasNewer = hasNewer;
+			_inner->setMessages(std::move(rows));
+			enqueueMissingPreviews();
+			finish(wasAtBottom, position);
+		};
 		if (position) {
 			const auto before = _inner->countBefore(position->id);
 			const auto side = _inner->selecting() ? limit : (limit / 2);
-			_inner->setMessages(historyAround(
+			loadAround(
 				position->anchor,
 				std::clamp(before, kPage, side),
-				std::clamp(loaded - before, kPage, side)));
+				std::clamp(loaded - before, kPage, side),
+				kScrollWait,
+				apply);
 		} else {
-			_hasNewer = false;
-			_inner->setMessages(_core->messagesBefore(_chat, std::nullopt, std::clamp(loaded, kPage, limit)));
+			loadPage({ .chat = _chat, .before = std::clamp(loaded, kPage, limit) }, kScrollWait, [=](std::vector<Bridge::Message> rows) {
+				apply(std::move(rows), false);
+			});
 		}
-		enqueueMissingPreviews();
+		return;
 	} else {
 		auto rows = _core->messagesById(_chat, update.ids);
 		if (!wasAtBottom) {
@@ -5483,14 +5635,7 @@ void Widget::messagesChanged(const Bridge::MessagesChanged &update) {
 			}
 		}
 	}
-	refreshPins();
-	if (wasAtBottom) {
-		scrollToBottom();
-	} else if (position) {
-		restoreReadingPosition(*position);
-	}
-	updateToDown();
-	markReadIfVisible();
+	finish(wasAtBottom, position);
 }
 
 void Widget::markReadIfVisible() {
