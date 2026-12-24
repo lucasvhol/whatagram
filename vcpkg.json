@@ -2,7 +2,7 @@
   "name": "whatagram",
   "version-string": "1.4.0",
   "description": "Native WhatsApp desktop client with a Telegram Desktop-style interface",
-  "builtin-baseline": "9fa95bf687fa6ae7f2da0673a8067e5fc1515c27",
+  "builtin-baseline": "d7174ea7ca8398c3aa270ce7d8e48470913fd71b",
   "dependencies": [
     "openssl",
     "zlib",

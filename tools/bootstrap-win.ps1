@@ -11,7 +11,7 @@
 param(
     [string]$Tools = "D:\tools",
     [string]$Qt = "D:\Qt\6.12.1",
-    [string]$VcpkgCommit = "9fa95bf687fa6ae7f2da0673a8067e5fc1515c27"
+    [string]$VcpkgCommit = "d7174ea7ca8398c3aa270ce7d8e48470913fd71b"
 )
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
