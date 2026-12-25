@@ -11,6 +11,7 @@
 #include "styles/style_basic.h"
 #include "styles/style_whatagram.h"
 #include "styles/style_widgets.h"
+#include "ui/effects/festive_icons.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/effects/seasonal_effect.h"
 #include "ui/fade.h"
@@ -281,6 +282,12 @@ void SettingsPage::relayout() {
 
 void SettingsPage::setRevealCallback(Fn<void(int top, int bottom)> callback) {
 	_revealCallback = std::move(callback);
+}
+
+void SettingsPage::setLastFestiveIcon(const QString &resource) {
+	if (!_entries.empty()) {
+		_entries.back().festiveIcon = resource;
+	}
 }
 
 void SettingsPage::setLastEntryId(const QString &id) {
@@ -621,7 +628,11 @@ void SettingsPage::paintNavigation(QPainter &p, const Entry &entry) {
 		const auto box = st::menuIconSettings.width();
 		const auto x = left + (box - entry.icon->width()) / 2;
 		const auto y = entry.top + (entry.height - entry.icon->height()) / 2;
-		if (selected) {
+		const auto festive = QRect(left, entry.top + (entry.height - box) / 2, box, box);
+		const auto &fg = selected ? st::windowActiveTextFg : st::menuIconFg;
+		if (Ui::PaintFestiveIcon(p, entry.festiveIcon, festive, fg->c)) {
+			// Painted.
+		} else if (selected) {
 			entry.icon->paint(p, x, y, width(), st::windowActiveTextFg->c);
 		} else {
 			entry.icon->paint(p, x, y, width());
@@ -796,7 +807,11 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 				paintNavigation(p, entry);
 				break;
 			}
-			if (entry.icon) {
+			const auto box = st::menuIconSettings.width();
+			const auto festive = QRect(padding.left() - 2, entry.top + (entry.height - box) / 2, box, box);
+			if (Ui::PaintFestiveIcon(p, entry.festiveIcon, festive, st::menuIconFg->c)) {
+				// Painted.
+			} else if (entry.icon) {
 				PaintRowIcon(p, *entry.icon, padding.left() - 2, entry.top, entry.height, width());
 			} else if (entry.paintIcon) {
 				// The same box as the menu icons, the same left edge.

@@ -586,7 +586,8 @@ void SeasonalPreview::refreshIcons() {
 			_icons.push_back(std::move(resource));
 		}
 	}
-	_iconsOn = prefs.festiveMenuIcons && (prefs.mode != Window::SeasonalMode::Disabled);
+	_iconsOn = (prefs.festiveMenuIcons || prefs.festiveSettingsIcons)
+		&& (prefs.mode != Window::SeasonalMode::Disabled);
 	update();
 }
 

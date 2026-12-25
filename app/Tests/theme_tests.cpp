@@ -457,7 +457,7 @@ int main(int argc, char **argv) {
 }
 void ThemeTests::festiveThemesBringTheirIconPack() {
 	// The six regular themes have no pack of their own; each festive one
-	// has its season's. Christmas and New Year share the winter pack.
+	// has its season's.
 	const auto expected = std::vector<std::tuple<Theme::Kind, Season, MenuIconPack>>{
 		{ Theme::Kind::WhatsAppLight, Season::None, MenuIconPack::Standard },
 		{ Theme::Kind::WhatsAppDark, Season::None, MenuIconPack::Standard },
@@ -465,8 +465,8 @@ void ThemeTests::festiveThemesBringTheirIconPack() {
 		{ Theme::Kind::Day, Season::None, MenuIconPack::Standard },
 		{ Theme::Kind::OceanDusk, Season::None, MenuIconPack::Standard },
 		{ Theme::Kind::Night, Season::None, MenuIconPack::Standard },
-		{ Theme::Kind::Christmas, Season::Christmas, MenuIconPack::Winter },
-		{ Theme::Kind::NewYear, Season::NewYear, MenuIconPack::Winter },
+		{ Theme::Kind::Christmas, Season::Christmas, MenuIconPack::Christmas },
+		{ Theme::Kind::NewYear, Season::NewYear, MenuIconPack::NewYear },
 		{ Theme::Kind::Valentine, Season::Valentine, MenuIconPack::Valentine },
 		{ Theme::Kind::Halloween, Season::Halloween, MenuIconPack::Halloween },
 	};

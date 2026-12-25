@@ -103,6 +103,7 @@ private Q_SLOTS:
 	void menuExtras();
 	void effectsFollowFestiveThemes();
 	void festiveIconPackPolicy();
+	void festiveSettingsIconsHaveTheirOwnOption();
 	void festiveIconPackCalendar();
 	void festiveIconPackFollowsThemeAndPrefsAtRuntime();
 	void festiveIconManifestUsesStableIds();
@@ -251,6 +252,17 @@ void SeasonalTests::settingsPersist() {
 	QVERIFY(!defaults.menuSnow); // opt-in extras
 	QVERIFY(!defaults.effectsWithThemes); // holidays only
 	QVERIFY(!defaults.festiveMenuIcons);
+	QVERIFY(!defaults.festiveSettingsIcons);
+
+	// The Settings icons came later: they follow the menu's until chosen.
+	auto older = QSettings(_data.filePath(u"older.ini"_q), QSettings::IniFormat);
+	older.setValue(u"seasonal/festive_menu_icons"_q, true);
+	QVERIFY(ReadSeasonalPrefs(older).festiveSettingsIcons);
+	auto chosen = ReadSeasonalPrefs(older);
+	chosen.festiveSettingsIcons = false;
+	WriteSeasonalPrefs(older, chosen);
+	QVERIFY(ReadSeasonalPrefs(older).festiveMenuIcons);
+	QVERIFY(!ReadSeasonalPrefs(older).festiveSettingsIcons);
 }
 
 void SeasonalTests::runtimeChangesNotify() {
@@ -965,21 +977,21 @@ void SeasonalTests::festiveIconPackPolicy() {
 
 	// 3. A festive theme brings its pack, any day, over the calendar's.
 	const auto automatic = Festive(SeasonalMode::Automatic);
-	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::Christmas), MenuIconPack::Winter);
-	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::NewYear), MenuIconPack::Winter);
+	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::Christmas), MenuIconPack::Christmas);
+	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::NewYear), MenuIconPack::NewYear);
 	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::Valentine), MenuIconPack::Valentine);
 	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::Halloween), MenuIconPack::Halloween);
 	QCOMPARE(ResolveMenuIconPack(automatic, christmas, Season::Halloween), MenuIconPack::Halloween);
 
 	// 4. Otherwise the experience of the day (Automatic or Custom).
-	QCOMPARE(ResolveMenuIconPack(automatic, christmas, Season::None), MenuIconPack::Winter);
+	QCOMPARE(ResolveMenuIconPack(automatic, christmas, Season::None), MenuIconPack::Christmas);
 	QCOMPARE(ResolveMenuIconPack(automatic, plain, Season::None), MenuIconPack::Standard);
 	const auto expected = std::map<Season, MenuIconPack>{
-		{ Season::Christmas, MenuIconPack::Winter },
-		{ Season::NewYear, MenuIconPack::Winter },
+		{ Season::Christmas, MenuIconPack::Christmas },
+		{ Season::NewYear, MenuIconPack::NewYear },
 		{ Season::Valentine, MenuIconPack::Valentine },
 		{ Season::Halloween, MenuIconPack::Halloween },
-		{ Season::Birthday, MenuIconPack::Standard }, // 5. no birthday pack
+		{ Season::Birthday, MenuIconPack::Birthday },
 	};
 	for (const auto &[season, pack] : expected) {
 		QCOMPARE(MenuIconPackForSeason(season), pack);
@@ -994,16 +1006,58 @@ void SeasonalTests::festiveIconPackPolicy() {
 	quiet.icons = false;
 	quiet.menuSnow = false;
 	quiet.chatEffects = quiet.chatListEffects = false;
-	QCOMPARE(ResolveMenuIconPack(quiet, christmas, Season::None), MenuIconPack::Winter);
+	QCOMPARE(ResolveMenuIconPack(quiet, christmas, Season::None), MenuIconPack::Christmas);
 	quiet.menuSnow = quiet.chatEffects = quiet.chatListEffects = true;
-	QCOMPARE(ResolveMenuIconPack(quiet, christmas, Season::None), MenuIconPack::Winter);
+	QCOMPARE(ResolveMenuIconPack(quiet, christmas, Season::None), MenuIconPack::Christmas);
 
-	// Birthday on a Christmas day: the birthday wins the day, and has no
-	// pack, so the icons are standard (unless a festive theme is in use).
+	// Birthday on a Christmas day: the birthday wins the day (unless a
+	// festive theme is in use).
 	auto birthday = Festive(SeasonalMode::Automatic);
 	birthday.birthday = D(2000, 12, 15);
-	QCOMPARE(ResolveMenuIconPack(birthday, christmas, Season::None), MenuIconPack::Standard);
-	QCOMPARE(ResolveMenuIconPack(birthday, christmas, Season::Christmas), MenuIconPack::Winter);
+	QCOMPARE(ResolveMenuIconPack(birthday, christmas, Season::None), MenuIconPack::Birthday);
+	QCOMPARE(ResolveMenuIconPack(birthday, christmas, Season::Christmas), MenuIconPack::Christmas);
+}
+
+void SeasonalTests::festiveSettingsIconsHaveTheirOwnOption() {
+	const auto christmas = D(2026, 12, 15);
+	const auto plain = D(2027, 6, 1);
+	auto prefs = SeasonalPrefs();
+	prefs.festiveMenuIcons = true;
+	QCOMPARE(ResolveSettingsIconPack(prefs, christmas, Season::None), MenuIconPack::Standard);
+	prefs.festiveMenuIcons = false;
+	prefs.festiveSettingsIcons = true;
+	QCOMPARE(ResolveMenuIconPack(prefs, christmas, Season::None), MenuIconPack::Standard);
+	// On, it follows the menu's policy: the theme first, then the day.
+	QCOMPARE(ResolveSettingsIconPack(prefs, christmas, Season::None), MenuIconPack::Christmas);
+	QCOMPARE(ResolveSettingsIconPack(prefs, christmas, Season::Halloween), MenuIconPack::Halloween);
+	QCOMPARE(ResolveSettingsIconPack(prefs, D(2026, 12, 31), Season::None), MenuIconPack::NewYear);
+	QCOMPARE(ResolveSettingsIconPack(prefs, plain, Season::None), MenuIconPack::Standard);
+	prefs.mode = SeasonalMode::Disabled;
+	QCOMPARE(ResolveSettingsIconPack(prefs, christmas, Season::Halloween), MenuIconPack::Standard);
+
+	// Every section has artwork in every pack, at the three scales; no two
+	// sections of a pack share it.
+	QCOMPARE(int(FestiveSettingsSections().size()), 13);
+	for (const auto pack : AllFestiveMenuIconPacks()) {
+		auto seen = std::vector<QImage>();
+		for (const auto &section : FestiveSettingsSections()) {
+			const auto base = FestiveSettingsIconResource(pack, section, Bundled);
+			QVERIFY2(!base.isEmpty(), qPrintable(MenuIconPackKey(pack) + u'/' + section));
+			for (const auto &[suffix, size] : std::vector<std::pair<QString, int>>{
+					{ u".png"_q, 24 }, { u"@2x.png"_q, 48 }, { u"@3x.png"_q, 72 } }) {
+				const auto image = QImage(base + suffix);
+				QCOMPARE(image.size(), QSize(size, size));
+				QVERIFY(image.hasAlphaChannel());
+				if (size == 72) {
+					QVERIFY(std::find(seen.begin(), seen.end(), image) == seen.end());
+					seen.push_back(image);
+				}
+			}
+		}
+	}
+	QVERIFY(FestiveSettingsIconResource(MenuIconPack::Standard, u"chats"_q, Bundled).isEmpty());
+	QVERIFY(FestiveSettingsIconResource(MenuIconPack::Christmas, u"Chats"_q, Bundled).isEmpty());
+	QVERIFY(FestiveSettingsIconResource(MenuIconPack::Christmas, u"chats"_q, nullptr).isEmpty());
 }
 
 void SeasonalTests::festiveIconPackCalendar() {
@@ -1013,10 +1067,10 @@ void SeasonalTests::festiveIconPackCalendar() {
 		return ResolveMenuIconPack(prefs, D(y, m, d), Season::None);
 	};
 	QCOMPARE(at(2026, 11, 30), MenuIconPack::Standard);
-	QCOMPARE(at(2026, 12, 1), MenuIconPack::Winter);
-	QCOMPARE(at(2026, 12, 30), MenuIconPack::Winter); // Christmas
-	QCOMPARE(at(2026, 12, 31), MenuIconPack::Winter); // New Year
-	QCOMPARE(at(2027, 1, 1), MenuIconPack::Winter);
+	QCOMPARE(at(2026, 12, 1), MenuIconPack::Christmas);
+	QCOMPARE(at(2026, 12, 30), MenuIconPack::Christmas); // Christmas
+	QCOMPARE(at(2026, 12, 31), MenuIconPack::NewYear);
+	QCOMPARE(at(2027, 1, 1), MenuIconPack::NewYear);
 	QCOMPARE(at(2027, 1, 2), MenuIconPack::Standard);
 	QCOMPARE(at(2027, 2, 13), MenuIconPack::Standard);
 	QCOMPARE(at(2027, 2, 14), MenuIconPack::Valentine);
@@ -1024,7 +1078,7 @@ void SeasonalTests::festiveIconPackCalendar() {
 	QCOMPARE(at(2027, 10, 30), MenuIconPack::Standard);
 	QCOMPARE(at(2027, 10, 31), MenuIconPack::Halloween);
 	QCOMPARE(at(2027, 11, 1), MenuIconPack::Standard);
-	QCOMPARE(at(2028, 12, 1), MenuIconPack::Winter); // leap year
+	QCOMPARE(at(2028, 12, 1), MenuIconPack::Christmas); // leap year
 }
 
 void SeasonalTests::festiveIconPackFollowsThemeAndPrefsAtRuntime() {
@@ -1047,9 +1101,9 @@ void SeasonalTests::festiveIconPackFollowsThemeAndPrefsAtRuntime() {
 	Theme::SetCurrent(Theme::Kind::Valentine);
 	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Valentine);
 	Theme::SetCurrent(Theme::Kind::NewYear);
-	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Winter);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::NewYear);
 	Theme::SetCurrent(Theme::Kind::Christmas);
-	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Winter);
+	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Christmas);
 	Theme::SetCurrent(Theme::Kind::Halloween);
 	QCOMPARE(Theme::CurrentMenuIconPack(), MenuIconPack::Halloween);
 
@@ -1150,8 +1204,8 @@ void SeasonalTests::festiveIconAssetsAreBundled() {
 
 void SeasonalTests::festiveIconMissingResourceFallsBack() {
 	const auto none = [](const QString&) { return false; };
-	QVERIFY(FestiveMenuIconResource(MenuIconPack::Winter, u"settings"_q, none).isEmpty());
-	QVERIFY(FestiveMenuIconResource(MenuIconPack::Winter, u"settings"_q, nullptr).isEmpty());
+	QVERIFY(FestiveMenuIconResource(MenuIconPack::Christmas, u"settings"_q, none).isEmpty());
+	QVERIFY(FestiveMenuIconResource(MenuIconPack::Christmas, u"settings"_q, nullptr).isEmpty());
 	// A bad path paints nothing and says so; the menu then paints the
 	// standard icon.
 	auto image = QImage(48, 48, QImage::Format_ARGB32_Premultiplied);
@@ -1220,7 +1274,7 @@ void SeasonalTests::festiveIconRendersInEveryThemeAndScale() {
 
 void SeasonalTests::festiveIconPaintIsCached() {
 	Ui::ClearFestiveIconCache();
-	const auto resource = FestiveMenuIconResource(MenuIconPack::Winter, u"new_group"_q, Bundled);
+	const auto resource = FestiveMenuIconResource(MenuIconPack::Christmas, u"new_group"_q, Bundled);
 	auto image = QImage(64, 64, QImage::Format_ARGB32_Premultiplied);
 	image.fill(Qt::white);
 	auto p = QPainter(&image);
@@ -1246,18 +1300,30 @@ void SeasonalTests::festiveIconPaintIsCached() {
 }
 
 void SeasonalTests::festivePreviewShowsIcons() {
-	SetSeasonalPrefs(Festive(SeasonalMode::Custom, Season::Valentine));
 	auto host = QWidget();
 	host.resize(320, 140);
 	host.show();
 	auto preview = Ui::SeasonalPreview(&host);
 	preview.resize(300, preview.height());
 	preview.show();
-	const auto with = PaintedPixels(&preview);
-	// Birthday has no pack: the card without icons.
-	SetSeasonalPrefs(Festive(SeasonalMode::Custom, Season::Birthday));
-	const auto without = PaintedPixels(&preview);
-	QVERIFY(with > without);
+	// Its first row: every season's own icons, no two seasons' alike.
+	auto rows = std::vector<QImage>();
+	for (const auto season : AllSeasons()) {
+		SetSeasonalPrefs(Festive(SeasonalMode::Custom, season));
+		auto image = QImage(preview.size(), QImage::Format_RGB32);
+		image.fill(st::windowBg->c);
+		preview.render(&image);
+		const auto row = image.copy(14, 14, 180, 24);
+		auto painted = 0;
+		for (auto y = 0; y != row.height(); ++y) {
+			for (auto x = 0; x != row.width(); ++x) {
+				painted += (row.pixel(x, y) != st::windowBg->c.rgb()) ? 1 : 0;
+			}
+		}
+		QVERIFY2(painted > 100, qPrintable(SeasonName(season)));
+		QVERIFY(std::find(rows.begin(), rows.end(), row) == rows.end());
+		rows.push_back(row);
+	}
 }
 
 #include "seasonal_tests.moc"

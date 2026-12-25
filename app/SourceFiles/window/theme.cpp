@@ -1455,6 +1455,13 @@ MenuIconPack CurrentMenuIconPack() {
 		FestiveSeason(Current()));
 }
 
+MenuIconPack CurrentSettingsIconPack() {
+	return ResolveSettingsIconPack(
+		CurrentSeasonalPrefs(),
+		QDate::currentDate(),
+		FestiveSeason(Current()));
+}
+
 Season CurrentEffectSeason() {
 	return ResolveEffectSeason(
 		CurrentSeasonalPrefs(),

@@ -7,7 +7,7 @@ Whatagram (formerly Telezap) is GPL-3.0-or-later (see `LICENSE`). Components it 
 | desktop-app lib_ui, lib_base, lib_rpl, lib_crl, lib_qr, codegen, cmake_helpers | `third_party/*`, `cmake/` (git submodules, pinned to tdesktop `1fdd0ea`'s commits) | GPL-3.0-or-later with OpenSSL exception (desktop-app/legal) | Linked |
 | Telegram Desktop icons | `third_party/Resources/icons` | GPL-3.0-or-later with OpenSSL exception | Copied (see [resource provenance](#resource-provenance)) |
 | Telegram Desktop particle effects (`Ui::Snowflakes`, `Ui::FireworksAnimation`, `Ui::DriftingParticles`) | `app/SourceFiles/ui/effects/` | GPL-3.0-or-later with OpenSSL exception | Copied (seasonal effects; each file notes its origin) |
-| Telegram Android festive drawer icons | `app/Resources/icons/seasonal/` | GPL-2.0-or-later (used under GPL-3.0) | Copied and adapted (see [festive menu icons](#festive-menu-icons)) |
+| Telegram Android festive drawer icons | `app/Resources/icons/seasonal/` | GPL-2.0-or-later (used under GPL-3.0) | Copied and adapted (see [festive menu and Settings icons](#festive-menu-and-settings-icons)) |
 | GSL | `third_party/GSL` | MIT | Header-only |
 | range-v3 | `third_party/range-v3` | BSL-1.0 | Header-only |
 | tl-expected | `third_party/expected` | CC0-1.0 | Header-only |
@@ -114,7 +114,7 @@ ZapFast records it); they are separate data files Whatagram plays.
 They were taken from ZapFast's `assets/sounds/`, which copies them from that
 release unmodified.
 
-### Festive menu icons
+### Festive menu and Settings icons
 
 `app/Resources/icons/seasonal/{christmas,valentine,halloween}/` holds the side
 menu's festive icon packs, built by `tools/festive-menu-icons.py`. The source
@@ -137,7 +137,7 @@ the 1x and 2x files are box-filtered from it):
 
 | Pack | Files (upstream name) |
 |---|---|
-| `christmas` (Christmas and New Year) | `groups`, `contacts`, `calls`, `saved`, `settings`, `invite`, `help`, `secret` (`msg_*_ny`) |
+| `christmas` | `groups`, `contacts`, `calls`, `saved`, `settings`, `invite`, `help`, `secret` (`msg_*_ny`) |
 | `valentine` | `groups`, `contacts`, `calls`, `saved`, `settings` (`msg_*_14`; upstream has no Valentine invite or help icon) |
 | `halloween` | `groups`, `contacts`, `calls`, `saved`, `settings`, `invite`, `help` (`msg_*_hw`) |
 
@@ -148,6 +148,13 @@ the top-right corner: a snowflake, a heart or a pumpkin, drawn after the
 upstream artwork at its stroke weight. A gap is cut around the motif. Locked
 Chats and Add Account keep their standard icons. Calls, invite, help and
 secret are bundled for completeness, and the current menu does not use them.
+
+Drawn for Whatagram by `tools/festive-settings-icons.py`, with no upstream
+artwork: the `settings_*` icons of every pack (the Settings column), and in
+the `new_year` and `birthday` packs `contacts`, `groups`, `saved` and
+`settings`. Those two packs' `new_chat`, `new_channel`, `join`, `status`,
+`shortcuts`, `night` and `archive` are Whatagram's standard menu icons with a
+sparkle or a balloon in the corner, made the same way as above.
 
 
 The off-thread avatar loader, the byte-budgeted image caches and the merging

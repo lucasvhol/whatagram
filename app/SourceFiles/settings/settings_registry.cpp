@@ -110,7 +110,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.id = u"appearance.seasonal"_q,
 			.title = u"Seasonal customization"_q,
 			.section = u"Appearance > Seasonal"_q,
-			.keywords = u"seasonal christmas new year valentine halloween birthday festive icons snow hearts fireworks moons animations"_q,
+			.keywords = u"seasonal christmas new year valentine halloween birthday festive menu settings icons snow hearts fireworks moons animations"_q,
 			.page = P::Seasonal,
 			.icon = &st::menuIconStar,
 			.depth = 2,

@@ -515,6 +515,11 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 			}
 		}
 	}, lifetime());
+	rpl::merge(
+		style::PaletteChanged() | rpl::to_empty,
+		SeasonalChanges()
+	) | rpl::on_next([=] { refreshFestiveIcons(); }, lifetime());
+	_festivePack = Theme::CurrentSettingsIconPack();
 	_core->pictureChanged() | rpl::on_next([=] {
 		for (const auto page : { _content.data(), _navigation.data() }) {
 			if (page) {
@@ -844,6 +849,22 @@ void SettingsBox::refreshNavigation() {
 	_navigation->show();
 	_navigationScroll->show();
 	_navigationScroll->scrollToY(0);
+}
+
+void SettingsBox::refreshFestiveIcons() {
+	const auto pack = Theme::CurrentSettingsIconPack();
+	if (_festivePack == pack) {
+		return;
+	}
+	_festivePack = pack;
+	if (_wide) {
+		const auto top = _navigationScroll->scrollTop();
+		refreshNavigation();
+		layout();
+		_navigationScroll->scrollToY(top);
+	} else if (_page == Page::Main && _content) {
+		rebuild();
+	}
 }
 
 void SettingsBox::showPage(Page page, bool forward) {

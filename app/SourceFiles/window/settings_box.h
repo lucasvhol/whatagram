@@ -9,6 +9,7 @@
 #include "bridge/bridge.h"
 #include "settings/settings_preferences.h"
 #include "settings/widgets/sound_pack_selector.h"
+#include "window/seasonal.h"
 #include "window/sound.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
@@ -153,6 +154,8 @@ private:
 	[[nodiscard]] int pageWidth() const;
 	void setContent(Page page);
 	void refreshNavigation();
+	// A season, a theme or the option can bring or take away the icons.
+	void refreshFestiveIcons();
 	void buildNavigation(not_null<SettingsPage*> page);
 	void addSearchResults(not_null<SettingsPage*> page, const QString &query, bool navigation);
 	void layoutWide();
@@ -208,6 +211,7 @@ private:
 	Page _page = Page::Main;
 	std::vector<Page> _history;
 	bool _wide = false;
+	MenuIconPack _festivePack = MenuIconPack::Standard;
 	object_ptr<Ui::ElasticScroll> _navigationScroll;
 	QPointer<SettingsPage> _navigation;
 	// The arrow keys move in the sections, not in the page.

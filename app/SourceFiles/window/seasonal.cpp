@@ -20,6 +20,7 @@ constexpr auto kAnimations = "seasonal/animations";
 constexpr auto kIcons = "seasonal/icons";
 constexpr auto kMenuSnow = "seasonal/menu_snow";
 constexpr auto kFestiveMenuIcons = "seasonal/festive_menu_icons";
+constexpr auto kFestiveSettingsIcons = "seasonal/festive_settings_icons";
 constexpr auto kChatListEffects = "seasonal/chat_list_effects";
 constexpr auto kChatEffects = "seasonal/chat_effects";
 constexpr auto kEffectsWithThemes = "seasonal/effects_with_themes";
@@ -279,20 +280,22 @@ QString ResolveIconResource(
 
 const std::vector<MenuIconPack> &AllFestiveMenuIconPacks() {
 	static const auto result = std::vector<MenuIconPack>{
-		MenuIconPack::Winter,
+		MenuIconPack::Christmas,
+		MenuIconPack::NewYear,
 		MenuIconPack::Valentine,
 		MenuIconPack::Halloween,
+		MenuIconPack::Birthday,
 	};
 	return result;
 }
 
 MenuIconPack MenuIconPackForSeason(Season season) {
 	switch (season) {
-	case Season::Christmas:
-	case Season::NewYear: return MenuIconPack::Winter;
+	case Season::Christmas: return MenuIconPack::Christmas;
+	case Season::NewYear: return MenuIconPack::NewYear;
 	case Season::Valentine: return MenuIconPack::Valentine;
 	case Season::Halloween: return MenuIconPack::Halloween;
-	case Season::Birthday:
+	case Season::Birthday: return MenuIconPack::Birthday;
 	case Season::None: return MenuIconPack::Standard;
 	}
 	return MenuIconPack::Standard;
@@ -300,25 +303,57 @@ MenuIconPack MenuIconPackForSeason(Season season) {
 
 QString MenuIconPackKey(MenuIconPack pack) {
 	switch (pack) {
-	case MenuIconPack::Winter: return u"christmas"_q;
+	case MenuIconPack::Christmas: return u"christmas"_q;
+	case MenuIconPack::NewYear: return u"new_year"_q;
 	case MenuIconPack::Valentine: return u"valentine"_q;
 	case MenuIconPack::Halloween: return u"halloween"_q;
+	case MenuIconPack::Birthday: return u"birthday"_q;
 	case MenuIconPack::Standard: return QString();
 	}
 	return QString();
 }
 
-MenuIconPack ResolveMenuIconPack(
+namespace {
+
+[[nodiscard]] MenuIconPack ResolveIconPack(
+		bool enabled,
 		const SeasonalPrefs &prefs,
 		QDate date,
 		Season themeSeason) {
-	if (!prefs.festiveMenuIcons || prefs.mode == SeasonalMode::Disabled) {
+	if (!enabled || prefs.mode == SeasonalMode::Disabled) {
 		return MenuIconPack::Standard;
 	}
 	if (const auto pack = MenuIconPackForSeason(themeSeason); pack != MenuIconPack::Standard) {
 		return pack;
 	}
 	return MenuIconPackForSeason(ResolveSeason(prefs, date));
+}
+
+[[nodiscard]] QString BundledIcon(
+		MenuIconPack pack,
+		const QString &name,
+		const std::function<bool(const QString&)> &exists) {
+	const auto base = QString::fromLatin1(kFestiveMenuIconRoot)
+		+ MenuIconPackKey(pack)
+		+ u'/'
+		+ name;
+	return (exists && exists(base + u"@3x.png"_q)) ? base : QString();
+}
+
+} // namespace
+
+MenuIconPack ResolveMenuIconPack(
+		const SeasonalPrefs &prefs,
+		QDate date,
+		Season themeSeason) {
+	return ResolveIconPack(prefs.festiveMenuIcons, prefs, date, themeSeason);
+}
+
+MenuIconPack ResolveSettingsIconPack(
+		const SeasonalPrefs &prefs,
+		QDate date,
+		Season themeSeason) {
+	return ResolveIconPack(prefs.festiveSettingsIcons, prefs, date, themeSeason);
 }
 
 QString FestiveMenuIconName(MenuIconPack pack, const QString &actionId) {
@@ -352,14 +387,36 @@ QString FestiveMenuIconResource(
 		const QString &actionId,
 		const std::function<bool(const QString&)> &exists) {
 	const auto name = FestiveMenuIconName(pack, actionId);
-	if (name.isEmpty()) {
-		return QString();
-	}
-	const auto base = QString::fromLatin1(kFestiveMenuIconRoot)
-		+ MenuIconPackKey(pack)
-		+ u'/'
-		+ name;
-	return (exists && exists(base + u"@3x.png"_q)) ? base : QString();
+	return name.isEmpty() ? QString() : BundledIcon(pack, name, exists);
+}
+
+const std::vector<QString> &FestiveSettingsSections() {
+	static const auto result = std::vector<QString>{
+		u"appearance"_q,
+		u"chats"_q,
+		u"writing"_q,
+		u"status"_q,
+		u"chat_list"_q,
+		u"notifications"_q,
+		u"privacy"_q,
+		u"data"_q,
+		u"devices"_q,
+		u"battery"_q,
+		u"advanced"_q,
+		u"shortcuts"_q,
+		u"about"_q,
+	};
+	return result;
+}
+
+QString FestiveSettingsIconResource(
+		MenuIconPack pack,
+		const QString &section,
+		const std::function<bool(const QString&)> &exists) {
+	const auto &sections = FestiveSettingsSections();
+	return (pack == MenuIconPack::Standard || std::find(begin(sections), end(sections), section) == end(sections))
+		? QString()
+		: BundledIcon(pack, u"settings_"_q + section, exists);
 }
 
 SeasonalPrefs ReadSeasonalPrefs(const QSettings &settings) {
@@ -376,6 +433,8 @@ SeasonalPrefs ReadSeasonalPrefs(const QSettings &settings) {
 	result.icons = settings.value(kIcons, true).toBool();
 	result.menuSnow = settings.value(kMenuSnow, false).toBool();
 	result.festiveMenuIcons = settings.value(kFestiveMenuIcons, false).toBool();
+	// Newer than the menu's: until it is chosen, it follows that one.
+	result.festiveSettingsIcons = settings.value(kFestiveSettingsIcons, result.festiveMenuIcons).toBool();
 	result.chatListEffects = settings.value(kChatListEffects, false).toBool();
 	result.chatEffects = settings.value(kChatEffects, false).toBool();
 	result.effectsWithThemes = settings.value(kEffectsWithThemes, false).toBool();
@@ -400,6 +459,7 @@ void WriteSeasonalPrefs(QSettings &settings, const SeasonalPrefs &prefs) {
 	settings.setValue(kIcons, prefs.icons);
 	settings.setValue(kMenuSnow, prefs.menuSnow);
 	settings.setValue(kFestiveMenuIcons, prefs.festiveMenuIcons);
+	settings.setValue(kFestiveSettingsIcons, prefs.festiveSettingsIcons);
 	settings.setValue(kChatListEffects, prefs.chatListEffects);
 	settings.setValue(kChatEffects, prefs.chatEffects);
 	settings.setValue(kEffectsWithThemes, prefs.effectsWithThemes);

@@ -125,8 +125,13 @@ void SettingsBox::addSeasonalSection(not_null<SettingsPage*> raw) {
 		}, [=](bool on) {
 			change([=](SeasonalPrefs &p) { p.festiveMenuIcons = on; }, false);
 		});
+		raw->addToggle(&st::menuIconSettings, u"Festive icons in Settings"_q, [] {
+			return CurrentSeasonalPrefs().festiveSettingsIcons;
+		}, [=](bool on) {
+			change([=](SeasonalPrefs &p) { p.festiveSettingsIcons = on; }, false);
+		});
 		raw->addDescription(
-			u"Picking another theme during a holiday temporarily turns off Seasonal themes. Festive menu icons adapt to your active theme."_q);
+			u"Picking another theme during a holiday temporarily turns off Seasonal themes. Festive icons adapt to your active theme."_q);
 	}
 
 	raw->addDivider();

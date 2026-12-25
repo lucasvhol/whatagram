@@ -104,6 +104,8 @@ public:
 	void relayout();
 
 	void setLastEntryId(const QString &id);
+	// Festive artwork (a FestiveSettingsIconResource) in the icon's place.
+	void setLastFestiveIcon(const QString &resource);
 	[[nodiscard]] std::optional<QRect> entryRectById(const QString &id) const;
 	void highlightId(const QString &id);
 
@@ -143,6 +145,7 @@ private:
 		QString id;
 		QString text;
 		const style::icon *icon = nullptr;
+		QString festiveIcon;
 		Fn<void(QPainter&, QRect)> paintIcon;
 		bool bold = false;
 		bool navigation = false;
