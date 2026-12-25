@@ -23,6 +23,8 @@ SoundPackSelector::SoundPackSelector(
 : RpWidget(parent)
 , _onChanged(std::move(onChanged)) {
 	setMouseTracking(true);
+	setFocusPolicy(Qt::TabFocus);
+	setAccessibleName(u"Sound pack"_q);
 	_items = {
 		{ SoundPack::WhatagramDay, u"Ocean"_q, true },
 		{ SoundPack::WhatagramNight, u"Ethereal"_q, true },
@@ -55,7 +57,7 @@ QRect SoundPackSelector::previewRect(int index) const {
 		return {};
 	}
 	const auto r = rowRect(index);
-	const auto side = 34;
+	const auto side = style::ConvertScale(34);
 	return QRect(
 		r.right() + 1 - st::settingsPadding.right() - side,
 		r.y() + (r.height() - side) / 2,
@@ -90,7 +92,7 @@ void SoundPackSelector::paintEvent(QPaintEvent *e) {
 		}
 		const auto selected = (item.pack == activePack);
 		auto hq = PainterHighQualityEnabler(p);
-		const auto r = 9.;
+		const auto r = double(style::ConvertScale(9));
 		const auto c = QPointF(padding.left() + r, rr.y() + rr.height() / 2.);
 		p.setPen(QPen(selected ? st::windowActiveTextFg->c : st::windowSubTextFg->c, 2.));
 		p.setBrush(Qt::NoBrush);
@@ -98,11 +100,20 @@ void SoundPackSelector::paintEvent(QPaintEvent *e) {
 		if (selected) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::windowActiveTextFg);
-			p.drawEllipse(c, 5., 5.);
+			p.drawEllipse(c, r * 5. / 9., r * 5. / 9.);
+			if (hasFocus()) {
+				const auto stroke = style::ConvertScale(2);
+				p.setPen(QPen(st::windowBgActive, stroke));
+				p.setBrush(Qt::NoBrush);
+				p.drawRoundedRect(
+					QRectF(rr).adjusted(stroke, stroke, -stroke, -stroke),
+					st::toggleRowRadius,
+					st::toggleRowRadius);
+			}
 		}
 		const auto pr = previewRect(i);
-		const auto textLeft = padding.left() + 2 * int(r) + 16;
-		const auto textRight = pr.isEmpty() ? (width() - padding.right()) : (pr.left() - 8);
+		const auto textLeft = padding.left() + 2 * int(r) + style::ConvertScale(16);
+		const auto textRight = pr.isEmpty() ? (width() - padding.right()) : (pr.left() - style::ConvertScale(8));
 		p.setFont(st::settingsRowFont);
 		p.setPen(st::windowBoldFg);
 		p.drawText(
@@ -190,24 +201,60 @@ void SoundPackSelector::mouseReleaseEvent(QMouseEvent *e) {
 		update();
 		return;
 	}
-	const auto pack = _items[row].pack;
 	if (btn && _items[row].previewable) {
-		if (_previewing && *_previewing == pack) {
-			_previewing.reset();
-			StopSoundPreview();
-		} else {
-			_previewing = pack;
-			const auto guard = QPointer<SoundPackSelector>(this);
-			PreviewSound(PackSoundChoice(pack, SoundCategory::IncomingMessage), [guard, pack] {
-				if (guard && guard->_previewing && *guard->_previewing == pack) {
-					guard->_previewing.reset();
-					guard->update();
-				}
-			});
-		}
-		update();
-		return;
+		togglePreview(_items[row].pack);
+	} else {
+		choose(_items[row].pack);
 	}
+}
+
+void SoundPackSelector::togglePreview(SoundPack pack) {
+	if (_previewing && *_previewing == pack) {
+		_previewing.reset();
+		StopSoundPreview();
+	} else {
+		_previewing = pack;
+		const auto guard = QPointer<SoundPackSelector>(this);
+		PreviewSound(PackSoundChoice(pack, SoundCategory::IncomingMessage), [guard, pack] {
+			if (guard && guard->_previewing && *guard->_previewing == pack) {
+				guard->_previewing.reset();
+				guard->update();
+			}
+		});
+	}
+	update();
+}
+
+// Up and Down move the choice, Space plays it.
+void SoundPackSelector::keyPressEvent(QKeyEvent *e) {
+	auto current = 0;
+	for (auto i = 0; i != int(_items.size()); ++i) {
+		if (_items[i].pack == CurrentSoundPack()) {
+			current = i;
+		}
+	}
+	if (e->key() == Qt::Key_Down && current + 1 < int(_items.size())) {
+		choose(_items[current + 1].pack);
+	} else if (e->key() == Qt::Key_Up && current > 0) {
+		choose(_items[current - 1].pack);
+	} else if (e->key() == Qt::Key_Space && _items[current].previewable) {
+		togglePreview(_items[current].pack);
+	} else {
+		RpWidget::keyPressEvent(e);
+	}
+}
+
+void SoundPackSelector::focusInEvent(QFocusEvent *e) {
+	RpWidget::focusInEvent(e);
+	update();
+}
+
+void SoundPackSelector::focusOutEvent(QFocusEvent *e) {
+	RpWidget::focusOutEvent(e);
+	update();
+}
+
+void SoundPackSelector::choose(SoundPack pack) {
 	if (CurrentSoundPack() != pack) {
 		SetCurrentSoundPack(pack);
 		NotifySettingsChanged();

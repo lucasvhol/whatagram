@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/application.h"
 #include "dialogs/category_editor.h"
+#include "ui/widgets/buttons.h"
+#include "intro/phone_number.h"
 #include "intro/category_preview.h"
 #include "intro/intro_widget.h"
 #include "intro/menu_card.h"
@@ -62,6 +64,9 @@ void SoundPackSelector::mousePressEvent(QMouseEvent*) {}
 void SoundPackSelector::mouseReleaseEvent(QMouseEvent*) {}
 void SoundPackSelector::leaveEventHook(QEvent*) {}
 void SoundPackSelector::hideEvent(QHideEvent*) {}
+void SoundPackSelector::keyPressEvent(QKeyEvent*) {}
+void SoundPackSelector::focusInEvent(QFocusEvent*) {}
+void SoundPackSelector::focusOutEvent(QFocusEvent*) {}
 MicTestWidget::MicTestWidget(QWidget *parent, const QAudioDevice&) : RpWidget(parent) {}
 MicTestWidget::~MicTestWidget() = default;
 int MicTestWidget::resizeGetHeight(int) { return 0; }
@@ -136,6 +141,10 @@ private Q_SLOTS:
 	void notificationContentHidesWhatPolicyHides();
 	void stayConnectedStepSyncsAndPreviews();
 	void keyboardReachesEveryControl();
+	void pagesFitAtEveryScale();
+	void codeDoesNotMoveThePage();
+	void enterContinues();
+	void phoneNumbers();
 	void stageTiming();
 };
 
@@ -790,11 +799,17 @@ void WizardTests::stayConnectedStepSyncsAndPreviews() {
 	QVERIFY(!desktop->checked());
 	SetDesktopNotifications(true);
 
-	// The card's left edge is the column's.
+	// The card starts the column's second half, right of the sound packs;
+	// in a narrow window it is under them, on the column's edge.
+	const auto cardLeft = [&] {
+		return preview->mapTo(&widget, QPoint(st::introPrefsNotificationPreviewShadow, 0)).x();
+	};
 	const auto g = widget.prefsGeometry();
-	QCOMPARE(
-		preview->mapTo(&widget, QPoint(st::introPrefsNotificationPreviewShadow, 0)).x(),
-		g.content.left());
+	const auto half = (g.content.width() - st::introPrefsGroupGap) / 2;
+	QCOMPARE(cardLeft(), g.content.left() + g.content.width() - half);
+	widget.resize(560, 800);
+	QVERIFY(!widget.grab().isNull()); // a hidden widget lays out when drawn
+	QCOMPARE(cardLeft(), widget.prefsGeometry().content.left());
 }
 
 // Every control on steps 3-6 can be reached with Tab: lists what can't.
@@ -809,7 +824,11 @@ void WizardTests::keyboardReachesEveryControl() {
 		Intro::Stage::ChatYourWay,
 		Intro::Stage::Layout,
 		Intro::Stage::StayConnected,
+		Intro::Stage::Welcome,
+		Intro::Stage::Auth,
+		Intro::Stage::Complete,
 	};
+	widget.setQr(u"2@test"_q);
 	for (const auto stage : steps) {
 		widget.setStage(stage);
 		QCoreApplication::processEvents();
@@ -820,6 +839,8 @@ void WizardTests::keyboardReachesEveryControl() {
 			}
 			if (dynamic_cast<Ui::ToggleRow*>(child)
 				|| dynamic_cast<Ui::Checkbox*>(child)
+				|| dynamic_cast<Ui::LinkButton*>(child)
+				|| (dynamic_cast<Ui::RoundButton*>(child) && child->parentWidget() == &widget)
 				|| dynamic_cast<Window::Theme::ThemeFamilyCards*>(child)) {
 				// (MessageLayoutCards is stubbed in this binary.)
 				wanted.insert(child);
@@ -849,6 +870,138 @@ void WizardTests::keyboardReachesEveryControl() {
 }
 
 // Building the wizard and switching steps: reported, loosely bounded.
+// Welcome, Link, Sync and Complete, in the smallest window and in the
+// default one: every row inside the window and under the one before.
+void WizardTests::pagesFitAtEveryScale() {
+	RERUN_AT_OTHER_SCALES(pagesFitAtEveryScale);
+
+	anim::SetDisabled(true);
+	enum class Case { Welcome, Loading, Qr, Failed, Phone, PhoneFailed, PairCode, Sync, SyncFailed, Complete };
+	for (const auto size : { QSize(st::windowMinWidth, st::windowMinHeight - style::ConvertScale(24)), QSize(st::windowDefaultWidth, st::windowDefaultHeight - style::ConvertScale(24)) }) {
+		for (auto i = int(Case::Welcome); i <= int(Case::Complete); ++i) {
+			const auto what = Case(i);
+			Intro::Widget widget(nullptr);
+			widget.resize(size);
+			const auto auth = (what > Case::Welcome && what < Case::Sync);
+			widget.setStage((what == Case::Welcome)
+				? Intro::Stage::Welcome
+				: auth
+				? Intro::Stage::Auth
+				: (what == Case::Complete)
+				? Intro::Stage::Complete
+				: Intro::Stage::Sync);
+			QVERIFY(!widget.grab().isNull()); // a hidden widget lays out when drawn
+			if (what == Case::Qr) {
+				widget.setQr(QString(230, u'x'));
+			} else if (what == Case::Phone || what == Case::PhoneFailed) {
+				widget.showPhoneEntryMode();
+			} else if (what == Case::PairCode) {
+				widget.setPairCode(u"ABCD1234"_q);
+			} else if (what == Case::Sync) {
+				widget.setSyncProgress(40, 120);
+			}
+			if (what == Case::Failed || what == Case::PhoneFailed || what == Case::SyncFailed) {
+				widget.setAuthError(u"WhatsApp could not be reached. Check your connection and try again."_q);
+			}
+			const auto &page = widget.page();
+			auto rows = std::vector<QRect>();
+			for (const auto &row : { page.mark, page.title, page.text, page.steps, page.fields, page.status, page.bar, page.link }) {
+				if (!row.isEmpty()) {
+					rows.push_back(row);
+				}
+			}
+			if (!auth || what == Case::Phone || what == Case::PhoneFailed) {
+				rows.push_back(page.primary);
+			} else {
+				QVERIFY(page.mark.contains(page.primary)); // Retry, in the card
+			}
+			ranges::sort(rows, ranges::less(), [](const QRect &r) { return r.y(); });
+			const auto where = u"case %1 in %2x%3"_q.arg(i).arg(size.width()).arg(size.height()).toUtf8();
+			QVERIFY2(rows.size() > 3, where.constData());
+			auto bottom = 0;
+			for (const auto &row : rows) {
+				QVERIFY2(row.y() >= bottom, where.constData());
+				QVERIFY2(row.x() >= 0 && row.right() < size.width(), where.constData());
+				bottom = row.y() + row.height();
+			}
+			QVERIFY2(bottom <= size.height(), where.constData());
+			QVERIFY(!widget.grab().isNull());
+		}
+	}
+}
+
+void WizardTests::codeDoesNotMoveThePage() {
+	anim::SetDisabled(true);
+	Intro::Widget widget(nullptr);
+	widget.resize(1100, 696);
+	widget.setStage(Intro::Stage::Auth);
+	QVERIFY(!widget.grab().isNull());
+	const auto before = widget.page();
+	widget.setQr(QString(230, u'x'));
+	QCOMPARE(widget.page().mark, before.mark);
+	QCOMPARE(widget.page().steps, before.steps);
+	QCOMPARE(widget.page().link, before.link);
+
+	// An error on the phone page keeps the button where it was.
+	widget.showPhoneEntryMode();
+	const auto form = widget.page();
+	widget.setAuthError(u"Wrong number"_q);
+	QCOMPARE(widget.page().primary, form.primary);
+}
+
+// Enter is the page's main button, whatever was clicked last; a button
+// reached with Tab keeps its own.
+void WizardTests::enterContinues() {
+	anim::SetDisabled(true);
+	Intro::Widget widget(nullptr);
+	widget.resize(1280, 800);
+	widget.show();
+	widget.activateWindow();
+	QVERIFY(QTest::qWaitForWindowExposed(&widget));
+	const auto enter = [&] {
+		const auto focus = QApplication::focusWidget();
+		QTest::keyClick(focus ? focus : &widget, Qt::Key_Return);
+	};
+	QCOMPARE(widget.stage(), Intro::Stage::Welcome);
+	enter();
+	QCOMPARE(widget.stage(), Intro::Stage::Auth);
+	enter(); // nothing to continue with yet
+	QCOMPARE(widget.stage(), Intro::Stage::Auth);
+
+	widget.setStage(Intro::Stage::ChatYourWay);
+	const auto row = FindToggleRow(&widget, u"Capitalize first letter"_q);
+	QVERIFY(row);
+	const auto was = row->checked();
+	row->setFocus(Qt::MouseFocusReason);
+	enter();
+	QCOMPARE(row->checked(), was);
+	QCOMPARE(widget.stage(), Intro::Stage::Layout);
+
+	for (const auto child : widget.findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
+		if (dynamic_cast<Ui::RoundButton*>(child) && child->x() < widget.width() / 2) {
+			child->setFocus(Qt::TabFocusReason); // Back
+		}
+	}
+	enter();
+	QCOMPARE(widget.stage(), Intro::Stage::ChatYourWay);
+}
+
+void WizardTests::phoneNumbers() {
+	using namespace Intro;
+	QCOMPARE(CallingCode(u"BR"_q), u"55"_q);
+	QCOMPARE(CallingCode(u"us"_q), u"1"_q);
+	QCOMPARE(CallingCode(u"AD"_q), u"376"_q);
+	QCOMPARE(CallingCode(u"ZW"_q), u"263"_q);
+	QCOMPARE(CallingCode(u"XX"_q), QString());
+	QCOMPARE(CallingCode(QString()), QString());
+
+	QCOMPARE(ParsePhoneNumber(u"+55"_q, u"(11) 91234-5678"_q).full, u"+5511912345678"_q);
+	QCOMPARE(ParsePhoneNumber(u"55 "_q, u"11 91234 5678"_q).full, u"+5511912345678"_q);
+	QCOMPARE(ParsePhoneNumber(u"+55"_q, u"+351 912 345 678"_q).full, u"+351912345678"_q);
+	QCOMPARE(int(ParsePhoneNumber(u"+"_q, u"912345678"_q).problem), int(PhoneProblem::NoCountryCode));
+	QCOMPARE(int(ParsePhoneNumber(u"+55"_q, u" - "_q).problem), int(PhoneProblem::NoNumber));
+}
+
 void WizardTests::stageTiming() {
 	anim::SetDisabled(true);
 	auto timer = QElapsedTimer();

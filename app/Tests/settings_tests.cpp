@@ -48,6 +48,9 @@ void SoundPackSelector::mousePressEvent(QMouseEvent*) {}
 void SoundPackSelector::mouseReleaseEvent(QMouseEvent*) {}
 void SoundPackSelector::leaveEventHook(QEvent*) {}
 void SoundPackSelector::hideEvent(QHideEvent*) {}
+void SoundPackSelector::keyPressEvent(QKeyEvent*) {}
+void SoundPackSelector::focusInEvent(QFocusEvent*) {}
+void SoundPackSelector::focusOutEvent(QFocusEvent*) {}
 MicTestWidget::MicTestWidget(QWidget *parent, const QAudioDevice&) : RpWidget(parent) {}
 MicTestWidget::~MicTestWidget() = default;
 int MicTestWidget::resizeGetHeight(int) { return 0; }

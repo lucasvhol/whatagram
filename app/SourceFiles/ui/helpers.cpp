@@ -1233,7 +1233,7 @@ void MessageLayoutCards::paintEvent(QPaintEvent *) {
 
 		const auto pad = st::layoutCardPadding;
 		const auto imgW = r.width() - 2 * pad;
-		const auto imgH = int(std::round(imgW * 0.62));
+		const auto imgH = int(std::round(imgW * _previewRatio));
 		const auto imgRect = QRect(r.x() + pad, r.y() + pad, imgW, imgH);
 		{
 			const auto imageRadius = double(st::layoutCardImageRadius);
@@ -1361,7 +1361,7 @@ int MessageLayoutCards::computeHeight(int totalW) const {
 	const auto pad = st::layoutCardPadding;
 	const auto cardW = std::max((totalW - st::layoutCardGap) / 2, st::layoutCardMinWidth);
 	const auto textW = std::max(cardW - 2 * pad, 1);
-	const auto imgH = int(std::round(textW * 0.62));
+	const auto imgH = int(std::round(textW * _previewRatio));
 	auto descH = 0;
 	for (const auto &text : {
 			u"Sent messages on the right, received messages on the left."_q,

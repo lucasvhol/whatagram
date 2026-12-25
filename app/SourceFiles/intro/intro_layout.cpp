@@ -15,6 +15,9 @@ namespace {
 
 // The free space above content that fits, out of all of it (40 / 60).
 constexpr auto kTopBias = 0.4;
+// The same for the pages with one centred column.
+constexpr auto kPageTopBias = 0.45;
+constexpr auto kLeastSkip = 1. / 3;
 
 [[nodiscard]] QRect DescriptionRect(int width, const QString &description) {
 	return QFontMetrics(st::normalFont->f).boundingRect(
@@ -24,6 +27,45 @@ constexpr auto kTopBias = 0.4;
 }
 
 } // namespace
+
+std::vector<int> StackPageRows(
+		int available,
+		int margin,
+		const std::vector<PageRow> &rows) {
+	auto heights = 0;
+	auto skips = 0;
+	for (auto i = 0; i != int(rows.size()); ++i) {
+		heights += rows[i].height;
+		skips += i ? rows[i].skip : 0;
+	}
+	const auto room = available - 2 * margin;
+	const auto factor = (skips > 0)
+		? std::clamp((room - heights) / double(skips), kLeastSkip, 1.)
+		: 1.;
+	const auto free = room - heights - int(skips * factor);
+	auto y = margin + ((free > 0) ? int(free * kPageTopBias) : 0);
+	auto result = std::vector<int>();
+	result.reserve(rows.size());
+	for (auto i = 0; i != int(rows.size()); ++i) {
+		y += i ? int(rows[i].skip * factor) : 0;
+		result.push_back(y);
+		y += rows[i].height;
+	}
+	return result;
+}
+
+int QrCardSide(
+		int available,
+		int margin,
+		const std::vector<PageRow> &others,
+		int least,
+		int most) {
+	auto left = available - 2 * margin;
+	for (const auto &row : others) {
+		left -= row.height + row.skip;
+	}
+	return std::clamp(left, least, most);
+}
 
 PrefsChrome ComputePrefsChrome(QSize size) {
 	const auto margin = st::introPrefsMargin;

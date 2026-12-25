@@ -1310,13 +1310,45 @@ infoBoxClose: IconButton(defaultIconButton) {
 
 // ---- intro (QR login)
 
-introQrPixel: 4px;
-introQrMaxSize: 280px;
-introQrTop: 64px;
+// Welcome, Link, Sync and Complete: one centred column, its rows stacked
+// and measured (Intro::StackPageRows).
+introPageMargin: 16px;
+introPageWidth: 460px;
+introPageButtonWidth: 220px;
+introPageBackWidth: 92px;
+introPageBackLeft: 24px;
+introWelcomeIcon: 88px;
+introCompleteIcon: 80px;
+introSyncRing: 84px;
+introSyncIcon: 60px;
+introSyncBarWidth: 300px;
+introSyncBarHeight: 7px;
+introQrCardMin: 190px;
+introQrCardMax: 300px;
+introQrPadding: 12px;
+introQrRadius: 12px;
+introPairCodeHeight: 120px;
+introPhoneWidth: 320px;
+introPhoneCodeWidth: 84px;
+introPhoneGap: 10px;
+introPhoneField: InputField(dialogsSearchField) {
+	textMargins: margins(12px, 8px, 12px, 5px);
+	border: 1px;
+	borderActive: 2px;
+	borderFg: windowSubTextFg;
+	borderFgActive: windowActiveTextFg;
+}
+introLink: LinkButton(defaultLinkButton) {
+	font: font(14px);
+	overFont: font(14px underline);
+}
+introScrollFade: 40px;
+introBackButton: RoundButton(defaultBoxButton) {
+	textBg: windowBg;
+}
 introTitleFont: font(20px semibold);
 introTextFont: font(14px);
 introStepSkip: 10px;
-introWidth: 420px;
 introSpinner: InfiniteRadialAnimation(defaultInfiniteRadialAnimation) {
 	color: windowActiveTextFg;
 	thickness: 3px;
@@ -1366,7 +1398,7 @@ introPrefsCategoryPreviewFade: 48px;
 introPrefsMenuCardInset: 4px;
 introPrefsPatternHeight: 102px;
 introPrefsPatternGap: 10px;
-introPrefsPatternPad: 4px;
+introPrefsPatternPad: 2px;
 introPrefsPatternLabelHeight: 20px;
 introPrefsPatternRadius: 8px;
 introPrefsPatternMinWidth: 48px;
@@ -1379,12 +1411,13 @@ layoutCardMinWidth: 100px;
 introPrefsThemeTileGap: 8px;
 introPrefsThemeFamilyHeaderHeight: 22px;
 introPrefsThemeFamilyGap: 12px;
+introPrefsThemeOneRowWidth: 700px; // both families side by side from here
+introPrefsThemeFamilySkip: 24px; // between them then
 introPrefsThemeTileMinWidth: 72px;
 introPrefsThemeTileRadius: 7px;
 introPrefsThemeTileInset: 2px;
 introPrefsThemeLabelSkip: 6px;
 introPrefsThemeBadgeSize: 13px;
 introPrefsThemeBadgeInset: 5px;
-introPrefsThemeFestiveDot: 9px;
 introPrefsFocusRingWidth: 2px;
 introPrefsFocusRingGap: 3px;

@@ -10,11 +10,34 @@
 #include <QtCore/QSize>
 #include <QtCore/QString>
 
+#include <vector>
+
 class QPainter;
 
 namespace Intro {
 
 enum class Stage;
+
+// A row of the pages with one centred column (Welcome, Link, Sync,
+// Complete): its height and the space above it.
+struct PageRow {
+	int height = 0;
+	int skip = 0;
+};
+// The top of each row in a page `available` high. The page sits a little
+// above the middle; short of room, the space between the rows shrinks (to
+// a third) before anything runs past the margin.
+[[nodiscard]] std::vector<int> StackPageRows(
+	int available,
+	int margin,
+	const std::vector<PageRow> &rows);
+// The side of the QR code's card: what the other rows leave.
+[[nodiscard]] int QrCardSide(
+	int available,
+	int margin,
+	const std::vector<PageRow> &others,
+	int least,
+	int most);
 
 // Where the personalization chrome goes in a wizard of `size`. Nothing
 // here depends on the stage, so the header and footer stay put between

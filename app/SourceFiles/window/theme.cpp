@@ -1740,36 +1740,51 @@ ThemeFamilyCards::ThemeFamilyCards(QWidget *parent)
 	style::PaletteChanged() | rpl::on_next([=] { update(); }, lifetime());
 }
 
-int ThemeFamilyCards::previewHeight(int tileWidth) const {
-	// Every tile is the same size: a 0.62 preview, then its label.
-	return int(std::round(tileWidth * 0.62));
-}
-
-int ThemeFamilyCards::computeHeight(int totalW) const {
+ThemeFamilyCards::Tiles ThemeFamilyCards::tiles(int totalW) const {
+	// Every tile is the same size: its preview, then its label. The two
+	// families are side by side where there is room for six.
 	const auto tileGap = st::introPrefsThemeTileGap;
-	const auto tileW = std::max((totalW - 2 * tileGap) / 3, st::introPrefsThemeTileMinWidth);
-	const auto rowH = previewHeight(tileW)
+	auto result = Tiles();
+	result.oneRow = (totalW >= st::introPrefsThemeOneRowWidth);
+	result.width = std::max(
+		(result.oneRow
+			? (totalW - 4 * tileGap - st::introPrefsThemeFamilySkip) / 6
+			: (totalW - 2 * tileGap) / 3),
+		st::introPrefsThemeTileMinWidth);
+	result.previewHeight = int(std::round(result.width * (result.oneRow ? 0.75 : 0.62)));
+	result.height = result.previewHeight
 		+ st::introPrefsThemeLabelSkip
 		+ st::normalFont->height
 		+ st::introPrefsThemeLabelSkip;
-	return 2 * (st::introPrefsThemeFamilyHeaderHeight + rowH) + st::introPrefsThemeFamilyGap;
+	return result;
+}
+
+int ThemeFamilyCards::computeHeight(int totalW) const {
+	const auto tile = tiles(totalW);
+	const auto family = st::introPrefsThemeFamilyHeaderHeight + tile.height;
+	return tile.oneRow
+		? family
+		: (2 * family + st::introPrefsThemeFamilyGap);
 }
 
 std::array<QRect, 6> ThemeFamilyCards::tileRects() const {
 	const auto tileGap = st::introPrefsThemeTileGap;
 	const auto headerH = st::introPrefsThemeFamilyHeaderHeight;
 	const auto familyGap = st::introPrefsThemeFamilyGap;
-	const auto tileW = std::max((width() - 2 * tileGap) / 3, st::introPrefsThemeTileMinWidth);
-	const auto rowH = previewHeight(tileW)
-		+ st::introPrefsThemeLabelSkip
-		+ st::normalFont->height
-		+ st::introPrefsThemeLabelSkip;
+	const auto tile = tiles(width());
+	const auto tileW = tile.width;
 	std::array<QRect, 6> rects;
 	for (int i = 0; i < 6; ++i) {
 		const auto family = i / 3;
 		const auto col = i % 3;
-		const auto y = family * (headerH + rowH + familyGap) + headerH;
-		rects[i] = QRect(col * (tileW + tileGap), y, tileW, rowH);
+		// The second family: right of the first one, or under it. Its last
+		// tile ends at the widget's edge, whatever the division left over.
+		const auto familyLeft = (tile.oneRow && family)
+			? (width() - 3 * tileW - 2 * tileGap)
+			: 0;
+		const auto y = headerH
+			+ (tile.oneRow ? 0 : (family * (headerH + tile.height + familyGap)));
+		rects[i] = QRect(familyLeft + col * (tileW + tileGap), y, tileW, tile.height);
 	}
 	return rects;
 }
@@ -1808,8 +1823,8 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 	auto hq = PainterHighQualityEnabler(p);
 	const auto &items = ThemeItems();
 	const auto rects = tileRects();
-	// The theme the user chose, even while a festive one stands in for
-	// it (then marked with a dot: "festive on top").
+	// The theme the user chose. While a festive one stands in for it, it
+	// is not the one showing: only outlined, without the check.
 	const auto chosen = ChosenBase();
 	const auto festiveOnTop = IsFestive(Current()) && SeasonalKind().has_value();
 	const auto inset = st::introPrefsThemeTileInset;
@@ -1817,10 +1832,14 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 
 	for (int f = 0; f < 2; ++f) {
 		const auto headerH = st::introPrefsThemeFamilyHeaderHeight;
-		const auto headerY = (f == 0) ? 0 : (rects[3].y() - headerH);
+		const auto &firstTile = rects[f * 3];
+		const auto headerY = firstTile.y() - headerH;
 		p.setFont(st::normalFont);
 		p.setPen(st::windowSubTextFg);
-		p.drawText(QRect(0, headerY, width(), headerH), Qt::AlignLeft | Qt::AlignVCenter, items[f * 3].family);
+		p.drawText(
+			QRect(firstTile.x(), headerY, rects[f * 3 + 2].right() + 1 - firstTile.x(), headerH),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			items[f * 3].family);
 	}
 
 	for (int i = 0; i < 6; ++i) {
@@ -1829,7 +1848,7 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 		const auto selected = (item.kind == chosen);
 		const auto over = _hover.value(i);
 		const auto pressed = (_pressed == i);
-		const auto previewH = previewHeight(r.width());
+		const auto previewH = tiles(width()).previewHeight;
 		const auto previewRect = QRect(
 			r.x() + inset,
 			r.y() + inset,
@@ -1846,9 +1865,11 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 		PaintThemePreview(p, previewRect, item.kind);
 		p.restore();
 
-		const auto border = selected
-			? st::windowActiveTextFg->c
-			: anim::color(st::shadowFg, st::windowSubTextFg, over);
+		const auto border = !selected
+			? anim::color(st::shadowFg, st::windowSubTextFg, over)
+			: festiveOnTop
+			? st::windowSubTextFg->c
+			: st::windowActiveTextFg->c;
 		const auto borderW = selected
 			? st::introPrefsFocusRingWidth
 			: st::lineWidth;
@@ -1866,7 +1887,7 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 				std::max(radius - gap, 0.));
 		}
 
-		if (selected) {
+		if (selected && !festiveOnTop) {
 			const auto size = st::introPrefsThemeBadgeSize;
 			const auto badgeInset = st::introPrefsThemeBadgeInset;
 			const auto badge = QRectF(
@@ -1885,21 +1906,10 @@ void ThemeFamilyCards::paintEvent(QPaintEvent *) {
 			p.drawLine(
 				QPointF(badge.x() + 5 * u, badge.y() + 9 * u),
 				QPointF(badge.x() + 10 * u, badge.y() + 4 * u));
-			if (festiveOnTop) {
-				const auto dotSize = st::introPrefsThemeFestiveDot;
-				const auto dot = QRectF(
-					previewRect.x() + badgeInset,
-					previewRect.y() + badgeInset,
-					dotSize,
-					dotSize);
-				p.setPen(QPen(st::boxBg->c, 1.5 * u));
-				p.setBrush(st::attentionButtonFg);
-				p.drawEllipse(dot);
-			}
 		}
 
 		p.setFont(selected ? st::semiboldFont : st::normalFont);
-		p.setPen(selected ? st::windowActiveTextFg : st::windowFg);
+		p.setPen((selected && !festiveOnTop) ? st::windowActiveTextFg : st::windowFg);
 		p.drawText(
 			QRect(
 				r.x(),

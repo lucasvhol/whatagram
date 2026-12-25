@@ -7,6 +7,7 @@
 #include "intro/notification_preview.h"
 #include "window/main_menu_items.h"
 #include "intro/intro_layout.h"
+#include "intro/phone_number.h"
 
 #include "core/application.h"
 #include "dialogs/category_editor.h"
@@ -35,7 +36,10 @@
 #include <QtCore/QSettings>
 #include <QtGui/QIcon>
 #include <QtGui/QPainterPath>
+#include <QtGui/QPixmap>
+#include <QtGui/QShortcut>
 #include <QtGui/QtEvents>
+#include <QtWidgets/QApplication>
 
 #include <algorithm>
 #include <map>
@@ -48,6 +52,8 @@ constexpr auto kOnboardingCompletedKey = "onboarding/completed";
 constexpr auto kOnboardingStepKey = "onboarding/step";
 constexpr auto kQrExpirySecs = 60;
 constexpr auto kSlideDuration = crl::time(240);
+constexpr auto kQrFadeDuration = crl::time(180);
+constexpr auto kQrQuiet = 2; // white modules around the code
 // "Step N of 4" counts the steps between Sync and Complete.
 constexpr auto kPersonalizationSteps = 4;
 // The stage saved since the Layout step (5) was added; "onboarding/step"
@@ -118,6 +124,69 @@ private:
 	std::unique_ptr<Window::SlideAnimation> _telegram;
 	Ui::Animations::Simple _progress;
 };
+
+// Over the bottom of the steps while there is more below. The arrow says
+// so where the page happens to be blank just there.
+class ScrollFade final : public Ui::RpWidget {
+public:
+	explicit ScrollFade(QWidget *parent) : RpWidget(parent) {
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Q_UNUSED(e);
+		auto p = QPainter(this);
+		auto clear = st::windowBg->c;
+		clear.setAlpha(0);
+		auto gradient = QLinearGradient(0, 0, 0, height());
+		gradient.setColorAt(0., clear);
+		gradient.setColorAt(1., st::windowBg->c);
+		p.fillRect(rect(), gradient);
+
+		auto hq = PainterHighQualityEnabler(p);
+		const auto half = style::ConvertScale(6);
+		const auto middle = width() / 2.;
+		const auto tip = height() - style::ConvertScale(6.);
+		p.setPen(QPen(
+			st::windowSubTextFg->c,
+			style::ConvertScale(150) / 100.,
+			Qt::SolidLine,
+			Qt::RoundCap,
+			Qt::RoundJoin));
+		p.setBrush(Qt::NoBrush);
+		p.drawPolyline(QPolygonF({
+			QPointF(middle - half, tip - half),
+			QPointF(middle, tip),
+			QPointF(middle + half, tip - half),
+		}));
+	}
+};
+
+[[nodiscard]] int TextHeight(const style::font &font, int width, const QString &text) {
+	return QFontMetrics(font->f).boundingRect(
+		QRect(0, 0, std::max(width, 1), 100000),
+		Qt::TextWordWrap | Qt::AlignHCenter | Qt::AlignTop,
+		text).height();
+}
+
+void PaintCentered(QPainter &p, const style::font &font, const style::color &color, QRect rect, const QString &text) {
+	p.setFont(font);
+	p.setPen(color);
+	p.drawText(rect, Qt::TextWordWrap | Qt::AlignHCenter | Qt::AlignTop, text);
+}
+
+[[nodiscard]] QString WelcomeText() {
+	return u"A fast, native WhatsApp desktop experience with Telegram's polish and keyboard-first design."_q;
+}
+
+[[nodiscard]] QString PhoneText() {
+	return u"You get a code here to type into WhatsApp on your phone."_q;
+}
+
+[[nodiscard]] QString CompleteText() {
+	return u"You can adjust any of these preferences anytime in Settings."_q;
+}
 
 Core::SettingsFile OnboardingSettings() {
 	return Core::SettingsFile();
@@ -452,26 +521,31 @@ void SetSavedOnboardingStage(Stage stage) {
 
 Widget::Widget(QWidget *parent)
 : RpWidget(parent)
-, _spinner([=] { update(); }, st::introSpinner)
-, _countryCode(this, st::dialogsSearchField, rpl::single(u"+1"_q))
-, _phoneNumber(this, st::dialogsSearchField, rpl::single(u"Phone number"_q))
+, _spinner([=] { repaintAnimated(); }, st::introSpinner)
+, _countryCode(this, st::introPhoneField, rpl::single(u"+1"_q))
+, _phoneNumber(this, st::introPhoneField, rpl::single(u"Phone number"_q))
 , _primaryButton(this, rpl::single(u"Start messaging"_q), st::defaultActiveButton)
-, _backButton(this, rpl::single(u"Back"_q), st::defaultBoxButton)
+, _backButton(this, rpl::single(u"Back"_q), st::introBackButton)
 , _skipLink(this, u"Skip"_q, st::defaultLinkButton)
+, _phoneLink(this, QString(), st::introLink)
+, _refreshLink(this, u"Refresh QR"_q, st::defaultLinkButton)
 , _prefsScroll(this, st::defaultScrollArea) {
-	setMouseTracking(true);
-	_countryCode->setText(u"+"_q);
+	// The computer's country is a good guess, and can be typed over.
+	_countryCode->setText(u"+"_q + CallingCode(SystemRegion()));
+	_countryCode->setMaxLength(5);
+	_countryCode->setAccessibleName(u"Country code"_q);
+	_phoneNumber->setAccessibleName(u"Phone number"_q);
 
 	_qrExpiryTimer.setInterval(1000);
 	connect(&_qrExpiryTimer, &QTimer::timeout, this, [=] {
 		if (_stage == Stage::Auth && !_qr.isNull() && !_phoneEntryMode && _pairCode.isEmpty()) {
 			if (_qrRemainingSecs > 0) {
 				--_qrRemainingSecs;
-				update();
 			} else {
 				_qrExpiryTimer.stop();
-				update();
 			}
+			layoutControls();
+			update(_page.status);
 		} else {
 			_qrExpiryTimer.stop();
 		}
@@ -484,11 +558,46 @@ Widget::Widget(QWidget *parent)
 		}
 	});
 
+	_countryCode->submits() | rpl::on_next([=](Qt::KeyboardModifiers) {
+		_phoneNumber->setFocus();
+	}, lifetime());
 	_phoneNumber->submits() | rpl::on_next([=](Qt::KeyboardModifiers) {
 		submitInlinePhone();
 	}, lifetime());
 
 	buildPreferencesScroll();
+
+	_scrollFade = Ui::CreateChild<ScrollFade>(this);
+	_prefsScroll->scrolls() | rpl::on_next([=] {
+		updateScrollFade();
+	}, lifetime());
+
+	// Tab goes through the page's own controls, then these.
+	for (const auto button : std::initializer_list<Ui::AbstractButton*>{
+			_phoneLink.data(),
+			_refreshLink.data(),
+			_backButton.data(),
+			_skipLink.data(),
+			_primaryButton.data() }) {
+		button->setFocusPolicy(Qt::TabFocus);
+	}
+	setTabOrder(_taskbarBadge, _phoneLink);
+	setTabOrder(_phoneLink, _refreshLink);
+	setTabOrder(_refreshLink, _backButton);
+	setTabOrder(_backButton, _skipLink);
+	setTabOrder(_skipLink, _primaryButton);
+	for (const auto key : { Qt::Key_Return, Qt::Key_Enter }) {
+		const auto enter = new QShortcut(QKeySequence(key), this);
+		enter->setContext(Qt::WidgetWithChildrenShortcut);
+		enter->setAutoRepeat(false);
+		connect(enter, &QShortcut::activated, this, [=] { submitByKey(); });
+	}
+	connect(qApp, &QApplication::focusChanged, this, [=](QWidget*, QWidget *now) {
+		if (now && _prefsInner && _prefsInner->isAncestorOf(now)) {
+			_prefsScroll->scrollToWidget(now);
+		}
+		update(); // the ring around the focused button
+	});
 
 	_primaryButton->setClickedCallback([=] {
 		switch (_stage) {
@@ -503,6 +612,8 @@ Widget::Widget(QWidget *parent)
 				_status = u"Reconnecting…"_q;
 				_retryClicks.fire({});
 				updateControlsVisibility();
+				layoutControls();
+				syncSpinner();
 				update();
 			}
 			break;
@@ -566,6 +677,27 @@ Widget::Widget(QWidget *parent)
 		}
 	});
 
+	_phoneLink->setClickedCallback([=] {
+		if (phoneFormShown() || !_pairCode.isEmpty()) {
+			showQrMode();
+			_phonePairingCancelled.fire({});
+		} else {
+			showPhoneEntryMode();
+		}
+	});
+	_refreshLink->setClickedCallback([=] {
+		_qr = QImage();
+		_qrRemainingSecs = 0;
+		_qrExpiryTimer.stop();
+		_authError.clear();
+		_status = u"Refreshing QR code…"_q;
+		_retryClicks.fire({});
+		updateControlsVisibility();
+		layoutControls();
+		syncSpinner();
+		update();
+	});
+
 	updateControlsVisibility();
 	syncSpinner();
 }
@@ -601,6 +733,7 @@ void Widget::buildPreferencesScroll() {
 		[] { return Window::MessagesOnLeft(); },
 		[](bool allLeft) { Window::SetMessagesOnLeft(allLeft); },
 		Window::SettingsChanges());
+	_layoutCards->setPreviewRatio(0.46); // the whole step fits the window
 	_sendWithEnter = Ui::CreateChild<Ui::ToggleRow>(
 		_prefsInner,
 		u"Send messages with Enter"_q,
@@ -682,8 +815,15 @@ void Widget::buildPreferencesScroll() {
 		prefs.seasonalThemes = on;
 		Window::SetSeasonalPrefs(prefs);
 	}, lifetime());
-	Window::SeasonalChanges() | rpl::on_next([=] {
+	rpl::merge(
+		Window::SeasonalChanges(),
+		style::PaletteChanged()
+	) | rpl::on_next([=] {
 		refreshPreferencesUi();
+		if (_stage == Stage::MakeItYours) {
+			layoutControls(); // the note about a holiday's theme
+			_prefsInner->update();
+		}
 	}, lifetime());
 	_categoryBar->checkedChanges() | rpl::on_next([=](bool on) {
 		Window::SetCategoryBarShown(on);
@@ -746,10 +886,12 @@ void Widget::setStage(Stage stage) {
 	if (_stage == stage) {
 		return;
 	}
-	if (!_slide && isVisible() && !anim::Disabled() && !size().isEmpty()) {
-		slideToStage(stage);
-		return;
-	}
+	slide(slideArea(_stage, stage), int(stage) > int(_stage), [=] {
+		applyStage(stage);
+	});
+}
+
+void Widget::applyStage(Stage stage) {
 	if (_stage == Stage::StayConnected) {
 		Window::StopSoundPreview();
 	}
@@ -763,7 +905,9 @@ void Widget::setStage(Stage stage) {
 	}
 	updateControlsVisibility();
 	layoutControls();
+	_prefsScroll->scrollToY(0);
 	syncSpinner();
+	focusPage();
 	update();
 }
 
@@ -777,18 +921,73 @@ QRect Widget::slideArea(Stage from, Stage to) const {
 		: rect();
 }
 
-void Widget::slideToStage(Stage stage) {
-	const auto forward = (int(stage) > int(_stage));
-	const auto area = slideArea(_stage, stage);
+void Widget::slide(QRect area, bool forward, Fn<void()> change) {
+	if (_slide == this
+		|| !isVisible()
+		|| anim::Disabled()
+		|| area.isEmpty()) {
+		change();
+		return;
+	} else if (_slide) {
+		delete _slide.data(); // a quick next click starts from its page
+	}
 	auto from = Ui::GrabWidget(this, area, st::windowBg->c);
-	_slide = this; // marks the switch below as instant
-	setStage(stage);
+	_slide = this; // marks the changes below as instant
+	change();
 	_slide = nullptr;
-	if (from.isNull() || area.isEmpty()) {
+	if (from.isNull()) {
 		return;
 	}
 	auto to = Ui::GrabWidget(this, area, st::windowBg->c);
 	_slide = Ui::CreateChild<StageSlide>(this, area, std::move(from), std::move(to), forward);
+}
+
+void Widget::focusPage() {
+	const auto now = QApplication::focusWidget();
+	if (!isVisible() || (now && now != this && !isAncestorOf(now) && now != window())) {
+		return; // a box over the wizard keeps it
+	} else if (phoneFormShown()) {
+		const auto known = (_countryCode->getLastText().trimmed().size() > 1);
+		(known ? _phoneNumber : _countryCode)->setFocus();
+	} else {
+		setFocus();
+	}
+}
+
+void Widget::submitByKey() {
+	const auto focused = QApplication::focusWidget();
+	for (const auto button : std::initializer_list<Ui::AbstractButton*>{
+			_backButton.data(),
+			_skipLink.data(),
+			_phoneLink.data(),
+			_refreshLink.data() }) {
+		if (focused == button) {
+			button->clicked({}, Qt::LeftButton);
+			return;
+		}
+	}
+	if (_primaryButton->isVisible()) {
+		_primaryButton->clicked({}, Qt::LeftButton);
+	}
+}
+
+void Widget::updateScrollFade() {
+	const auto shown = isPersonalizationStage()
+		&& (_prefsScroll->scrollTop() < _prefsScroll->scrollTopMax());
+	if (shown) {
+		const auto area = _prefsScroll->geometry();
+		const auto height = int(st::introScrollFade);
+		_scrollFade->setGeometry(
+			area.x(),
+			area.y() + area.height() - height,
+			area.width() - st::defaultScrollArea.width,
+			height);
+		_scrollFade->raise();
+		if (_slide && _slide != this) {
+			_slide->raise();
+		}
+	}
+	_scrollFade->setVisible(shown);
 }
 
 void Widget::refreshPreferencesUi() {
@@ -835,20 +1034,27 @@ void Widget::refreshPreferencesUi() {
 	}
 }
 
+bool Widget::phoneFormShown() const {
+	return (_stage == Stage::Auth) && _phoneEntryMode && _pairCode.isEmpty();
+}
+
 void Widget::submitInlinePhone() {
-	const auto cc = _countryCode->getLastText().trimmed();
-	const auto num = _phoneNumber->getLastText().trimmed();
-	if (num.isEmpty()) {
-		setAuthError(u"Enter your phone number to get a pairing code."_q);
-		_phoneNumber->setFocus();
+	const auto phone = ParsePhoneNumber(
+		_countryCode->getLastText(),
+		_phoneNumber->getLastText());
+	if (phone.problem != PhoneProblem::None) {
+		const auto noCode = (phone.problem == PhoneProblem::NoCountryCode);
+		setAuthError(noCode
+			? u"Add your country code first, like +55."_q
+			: u"Enter your phone number to get a code."_q);
+		(noCode ? _countryCode : _phoneNumber)->setFocus();
 		return;
 	}
-	auto full = cc.startsWith(u'+') ? (cc + num) : (u"+"_q + cc + num);
-	full.remove(u' ');
 	_authError.clear();
-	_status = u"Requesting pairing code…"_q;
-	_phonePairingSubmits.fire_copy(full);
+	_status = u"Requesting a code…"_q;
+	_phonePairingSubmits.fire_copy(phone.full);
 	updateControlsVisibility();
+	layoutControls();
 	update();
 }
 
@@ -860,9 +1066,20 @@ void Widget::updateControlsVisibility() {
 	const auto isComplete = (_stage == Stage::Complete);
 
 	_prefsScroll->setVisible(isPrefs);
-	const auto showInlinePhone = isAuth && _phoneEntryMode && _pairCode.isEmpty();
+	const auto showInlinePhone = phoneFormShown();
 	_countryCode->setVisible(showInlinePhone);
 	_phoneNumber->setVisible(showInlinePhone);
+
+	_phoneLink->setVisible(isAuth);
+	_phoneLink->setText((showInlinePhone || !_pairCode.isEmpty())
+		? u"Link with a QR code instead"_q
+		: u"Link with phone number instead"_q);
+	_refreshLink->setVisible(isAuth
+		&& !showInlinePhone
+		&& _pairCode.isEmpty()
+		&& !_qr.isNull()
+		&& _authError.isEmpty()
+		&& _status.isEmpty());
 
 	if (_themeCards) _themeCards->setVisible(_stage == Stage::MakeItYours);
 	if (_patternCards) _patternCards->setVisible(_stage == Stage::MakeItYours);
@@ -890,7 +1107,7 @@ void Widget::updateControlsVisibility() {
 		_primaryButton->setText(rpl::single(u"Start messaging"_q));
 		_primaryButton->show();
 	} else if (isAuth && showInlinePhone) {
-		_primaryButton->setText(rpl::single(u"Get pairing code"_q));
+		_primaryButton->setText(rpl::single(u"Get code"_q));
 		_primaryButton->show();
 	} else if (isAuth && !_authError.isEmpty()) {
 		_primaryButton->setText(rpl::single(u"Retry connection"_q));
@@ -926,44 +1143,149 @@ void Widget::updateControlsVisibility() {
 	_backButton->setVisible(showBack);
 }
 
-void Widget::layoutControls() {
-	const auto columnWidth = std::min(st::introPrefsMaxWidth, std::max(width() - style::ConvertScale(48), style::ConvertScale(280)));
+Widget::Page Widget::computePage() const {
+	const auto margin = int(st::introPageMargin);
+	const auto column = std::max(
+		std::min(width() - 2 * margin, int(st::introPageWidth)),
+		0);
+	struct Item {
+		QRect Page::*rect = nullptr;
+		int width = 0;
+		PageRow row;
+	};
+	auto items = std::vector<Item>();
+	const auto add = [&](QRect Page::*rect, int skip, int width, int height) {
+		items.push_back({ rect, std::min(width, column), { height, skip } });
+	};
+	const auto addText = [&](QRect Page::*rect, int skip, const style::font &font, const QString &text, int lines = 1) {
+		add(rect, skip, column, std::max(TextHeight(font, column, text), lines * font->height));
+	};
+	const auto px = [](int value) { return style::ConvertScale(value); };
+	const auto button = _primaryButton->height();
+	const auto line = st::introTextFont->height;
+	const auto stepSkip = int(st::introStepSkip);
 
 	if (_stage == Stage::Welcome) {
-		const auto centerY = std::max(height() / 2 - 120, 48);
-		_primaryButton->resizeToWidth(std::min(220, columnWidth));
-		_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, centerY + 190);
+		add(&Page::mark, 0, st::introWelcomeIcon, st::introWelcomeIcon);
+		add(&Page::title, px(16), column, st::introTitleFont->height);
+		addText(&Page::text, px(8), st::introTextFont, WelcomeText());
+		add(&Page::primary, px(26), st::introPageButtonWidth, button);
+	} else if (phoneFormShown()) {
+		add(&Page::title, 0, column, st::introTitleFont->height);
+		addText(&Page::text, px(8), st::introTextFont, PhoneText());
+		add(&Page::fields, px(22), st::introPhoneWidth, _phoneNumber->height());
+		// Its place is kept: an error does not push the button away.
+		addText(&Page::status, px(8), st::normalFont, _status);
+		add(&Page::primary, px(10), st::introPageButtonWidth, button);
+		add(&Page::link, px(20), column, _phoneLink->height());
 	} else if (_stage == Stage::Auth) {
-		_backButton->resizeToWidth(92);
-		_backButton->moveToLeft(24, height() - st::introPrefsFooterHeight + 16);
-		if (_phoneEntryMode && _pairCode.isEmpty()) {
-			const auto rowW = std::min(320, width() - 48);
-			const auto rowLeft = (width() - rowW) / 2;
-			const auto top = std::max(st::introQrTop, (height() - 460) / 2) + 46;
-			_countryCode->setGeometry(rowLeft, top, 74, 34);
-			_phoneNumber->setGeometry(rowLeft + 84, top, rowW - 84, 34);
-			_primaryButton->resizeToWidth(std::min(220, rowW));
-			_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, top + 52);
+		const auto steps = int(authSteps().size());
+		add(&Page::mark, 0, 0, 0);
+		add(&Page::title, px(20), column, st::introTitleFont->height);
+		add(&Page::steps, px(16), column, steps * (line + stepSkip) - stepSkip);
+		add(&Page::link, px(18), column, _phoneLink->height());
+		add(&Page::status, px(10), column, st::normalFont->height);
+		if (_pairCode.isEmpty()) {
+			auto others = std::vector<PageRow>();
+			for (auto i = items.begin() + 1; i != items.end(); ++i) {
+				others.push_back(i->row);
+			}
+			const auto side = QrCardSide(
+				height(),
+				margin,
+				others,
+				st::introQrCardMin,
+				st::introQrCardMax);
+			items.front().width = items.front().row.height = side;
 		} else {
-			_primaryButton->resizeToWidth(std::min(220, columnWidth));
-			_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, height() - st::introPrefsFooterHeight - 54);
+			items.front().width = column;
+			items.front().row.height = st::introPairCodeHeight;
 		}
 	} else if (_stage == Stage::Sync) {
-		const auto centerY = std::max(height() / 2 - 114, 44);
-		_primaryButton->resizeToWidth(std::min(240, columnWidth));
-		_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, centerY + 198);
-		const auto skipTop = _primaryButton->isHidden()
-			? (centerY + 202)
-			: (_primaryButton->y() + _primaryButton->height() + 14);
-		_skipLink->moveToLeft((width() - _skipLink->width()) / 2, skipTop);
-	} else if (isPersonalizationStage()) {
-		layoutPreferences();
+		add(&Page::mark, 0, st::introSyncRing, st::introSyncRing);
+		add(&Page::title, px(14), column, st::introTitleFont->height);
+		addText(&Page::text, px(8), st::introTextFont, syncText(), 2);
+		add(&Page::bar, px(12), st::introSyncBarWidth, st::introSyncBarHeight);
+		add(&Page::primary, px(24), st::introPageButtonWidth, button);
+		add(&Page::link, px(14), column, _skipLink->height());
 	} else if (_stage == Stage::Complete) {
-		const auto centerY = std::max(height() / 2 - 110, 48);
-		_primaryButton->resizeToWidth(std::min(220, columnWidth));
-		_primaryButton->moveToLeft((width() - _primaryButton->width()) / 2, centerY + 196);
-		_backButton->resizeToWidth(92);
-		_backButton->moveToLeft(24, height() - st::introPrefsFooterHeight + 16);
+		add(&Page::mark, 0, st::introCompleteIcon, st::introCompleteIcon);
+		add(&Page::title, px(16), column, st::introTitleFont->height);
+		addText(&Page::status, px(10), st::semiboldFont, completeSummary());
+		addText(&Page::text, px(6), st::normalFont, CompleteText());
+		add(&Page::primary, px(26), st::introPageButtonWidth, button);
+	} else {
+		return Page();
+	}
+
+	auto rows = std::vector<PageRow>();
+	for (const auto &item : items) {
+		rows.push_back(item.row);
+	}
+	const auto tops = StackPageRows(height(), margin, rows);
+	auto result = Page();
+	for (auto i = 0; i != int(items.size()); ++i) {
+		const auto &item = items[i];
+		result.*item.rect = QRect(
+			(width() - item.width) / 2,
+			tops[i],
+			item.width,
+			item.row.height);
+	}
+	if (_stage == Stage::Auth && !phoneFormShown()) {
+		// Retry, in the card under what went wrong.
+		const auto pad = int(st::introQrPadding);
+		const auto &card = result.mark;
+		const auto w = std::min(card.width() - 2 * pad, int(st::introPageButtonWidth));
+		result.primary = QRect(
+			card.x() + (card.width() - w) / 2,
+			card.y() + card.height() - pad - button,
+			w,
+			button);
+	}
+	return result;
+}
+
+void Widget::layoutControls() {
+	if (isPersonalizationStage()) {
+		layoutPreferences();
+		return;
+	}
+	_scrollFade->hide();
+	_page = computePage();
+
+	const auto centered = [&](Ui::RpWidget *widget, QRect rect) {
+		widget->moveToLeft(rect.x() + (rect.width() - widget->width()) / 2, rect.y());
+	};
+	_primaryButton->resizeToWidth(_page.primary.width());
+	centered(_primaryButton.data(), _page.primary);
+
+	const auto footer = int(st::introPrefsFooterHeight);
+	_backButton->resizeToWidth(st::introPageBackWidth);
+	_backButton->moveToLeft(
+		st::introPageBackLeft,
+		height() - footer + (footer - _backButton->height()) / 2);
+
+	if (_stage == Stage::Auth) {
+		centered(_phoneLink.data(), _page.link);
+		const auto full = st::normalFont->width(expiryText()) + _refreshLink->width();
+		_refreshLink->moveToLeft(
+			(width() + full) / 2 - _refreshLink->width(),
+			_page.status.y());
+		if (phoneFormShown()) {
+			const auto &fields = _page.fields;
+			const auto code = int(st::introPhoneCodeWidth);
+			const auto rest = code + st::introPhoneGap;
+			_countryCode->resizeToWidth(code);
+			_countryCode->moveToLeft(fields.x(), fields.y());
+			_phoneNumber->resizeToWidth(fields.width() - rest);
+			_phoneNumber->moveToLeft(fields.x() + rest, fields.y());
+		}
+	} else if (_stage == Stage::Sync) {
+		// Skip takes the button's place until there is one.
+		centered(
+			_skipLink.data(),
+			_primaryButton->isHidden() ? _page.primary : _page.link);
 	}
 }
 
@@ -1003,6 +1325,7 @@ void Widget::layoutPreferences() {
 	_backButton->moveToLeft(footer.back.x(), footer.back.y());
 	_skipLink->moveToLeft(footer.skip.x(), footer.skip.y());
 	_primaryButton->moveToLeft(footer.primary.x(), footer.primary.y());
+	updateScrollFade();
 }
 
 int Widget::layoutPreferencesStage(int left, int width, int top) {
@@ -1010,6 +1333,29 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 	_categoryHint = QRect();
 	auto y = top;
 	auto first = true;
+	// Two groups side by side, each taking half of the column; one under
+	// the other when it is too narrow for both.
+	const auto pair = [&](const auto &one, const auto &two) {
+		const auto gap = int(st::introPrefsGroupGap);
+		if (width < 2 * st::introPrefsCategoryMinWidth + gap) {
+			one();
+			two();
+			return;
+		}
+		const auto fullLeft = left;
+		const auto fullWidth = width;
+		const auto pairTop = y;
+		const auto wasFirst = first;
+		width = (fullWidth - gap) / 2;
+		one();
+		const auto bottom = std::exchange(y, pairTop);
+		first = wasFirst;
+		left = fullLeft + fullWidth - width;
+		two();
+		y = std::max(y, bottom);
+		left = fullLeft;
+		width = fullWidth;
+	};
 	// Each section: its header (with an optional description), then its
 	// controls; introPrefsSectionSkip apart, header included.
 	const auto section = [&](const QString &title, const QString &description = QString()) {
@@ -1040,7 +1386,14 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 	};
 
 	if (_stage == Stage::MakeItYours) {
-		section(u"Theme"_q);
+		// A holiday's theme covers the chosen one: say so.
+		const auto shown = Window::Theme::Current();
+		const auto covered = Window::Theme::IsFestive(shown)
+			&& Window::Theme::SeasonalKind().has_value();
+		section(u"Theme"_q, covered
+			? u"%1 is on now and covers your outlined theme. Pick any theme to use it instead."_q
+				.arg(Window::Theme::ThemeName(shown))
+			: QString());
 		place(_themeCards);
 		section(u"Wallpaper pattern"_q);
 		place(_patternCards);
@@ -1049,18 +1402,22 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 	} else if (_stage == Stage::ChatYourWay) {
 		section(u"Message layout"_q);
 		place(_layoutCards);
-		section(u"Sending"_q);
-		placeRow(_sendWithEnter);
-		placeRow(_capitalize);
-		section(
-			u"Media"_q,
-			u"Download automatically. Larger files and other chats wait for a click; change it any time in Data and storage."_q);
-		for (const auto &option : _downloadOptions) {
-			option->resizeToWidth(width);
-			option->moveToLeft(left, y);
-			y += option->height() + st::introPrefsRowSkip;
-		}
-		y -= st::introPrefsRowSkip;
+		pair([&] {
+			section(u"Sending"_q);
+			placeRow(_sendWithEnter);
+			placeRow(_capitalize);
+		}, [&] {
+			section(
+				u"Media"_q,
+				u"Download automatically. The rest waits for a click; change it any time in Data and storage."_q);
+			y += st::introPrefsRowSkip;
+			for (const auto &option : _downloadOptions) {
+				option->resizeToWidth(width);
+				option->moveToLeft(left, y);
+				y += option->height() + st::introPrefsRowSkip;
+			}
+			y -= st::introPrefsRowSkip;
+		});
 	} else if (_stage == Stage::Layout) {
 		// Two equal cards side by side, the side menu and the chat
 		// categories, each under its header; one under the other when
@@ -1127,21 +1484,28 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 		}
 		y = std::max(y, sideBySide ? menuBottom : y);
 	} else if (_stage == Stage::StayConnected) {
-		section(u"Sound pack"_q);
-		place(_soundSelector);
-		section(u"Notifications"_q);
-		placeRow(_desktopNotify);
-		placeRow(_soundNotify);
-		placeRow(_showText);
-		placeRow(_taskbarBadge);
-		y += st::introPrefsRowSkip;
-		{
+		pair([&] {
+			section(u"Sound pack"_q);
+			// As the toggle rows: the circles on the column's edge, the
+			// play buttons over the switches below, the hover around both.
+			const auto &pad = st::settingsPadding;
+			_soundSelector->resizeToWidth(width + pad.left() + pad.right());
+			_soundSelector->moveToLeft(left - pad.left(), y);
+			y += _soundSelector->height();
+		}, [&] {
+			section(u"Preview"_q);
+			y += st::introPrefsRowSkip;
 			// The card on the column's edge, its shadow in the margin.
 			const auto shadow = st::introPrefsNotificationPreviewShadow;
 			_notificationPreview->resizeToWidth(width + 2 * shadow);
 			_notificationPreview->moveToLeft(left - shadow, y - shadow);
 			y += _notificationPreview->height() - 2 * shadow;
-		}
+		});
+		section(u"Notifications"_q);
+		placeRow(_desktopNotify);
+		placeRow(_soundNotify);
+		placeRow(_showText);
+		placeRow(_taskbarBadge);
 	}
 	return y - top;
 }
@@ -1167,6 +1531,12 @@ void Widget::resizeEvent(QResizeEvent *e) {
 	layoutControls();
 }
 
+void Widget::showEvent(QShowEvent *e) {
+	RpWidget::showEvent(e);
+	syncSpinner();
+	focusPage();
+}
+
 void Widget::syncSpinner() {
 	const auto active = !anim::Disabled()
 		&& isVisible()
@@ -1177,7 +1547,19 @@ void Widget::syncSpinner() {
 			_spinner.start();
 		}
 	} else {
-		_spinner.stop();
+		// At once: nothing paints its last turn, so it would tick on, and
+		// not start again for a code asked for in that time.
+		_spinner.stop(anim::type::instant);
+	}
+}
+
+// Only what moves: the rest of the page is still.
+void Widget::repaintAnimated() {
+	if (_stage == Stage::Auth || _stage == Stage::Sync) {
+		update(_page.mark);
+	}
+	if (_stage == Stage::Sync) {
+		update(_page.bar);
 	}
 }
 
@@ -1193,32 +1575,18 @@ void Widget::setQr(const QString &code) {
 	const auto qr = qrcodegen::QrCode::encodeText(
 		code.toUtf8().constData(),
 		qrcodegen::QrCode::Ecc::LOW);
-	constexpr auto kQuiet = 2;
 	const auto modules = qr.getSize();
-	const auto total = modules + kQuiet * 2;
-	const auto ratio = devicePixelRatioF();
-	auto pixel = std::max(1, st::introQrMaxSize / total);
-	while (pixel > 1 && total * pixel > st::introQrMaxSize) {
-		--pixel;
-	}
-	const auto side = total * pixel * ratio;
-	auto image = QImage(side, side, QImage::Format_RGB32);
-	// High-contrast white QR backing across all 6 themes (REQ-OB-02).
+	auto image = QImage(modules, modules, QImage::Format_RGB32);
 	image.fill(Qt::white);
-	{
-		auto p = QPainter(&image);
-		const auto cell = pixel * ratio;
-		for (auto y = 0; y != modules; ++y) {
-			for (auto x = 0; x != modules; ++x) {
-				if (qr.getModule(x, y)) {
-					p.fillRect((x + kQuiet) * cell, (y + kQuiet) * cell, cell, cell, Qt::black);
-				}
+	for (auto y = 0; y != modules; ++y) {
+		for (auto x = 0; x != modules; ++x) {
+			if (qr.getModule(x, y)) {
+				image.setPixel(x, y, qRgb(0, 0, 0));
 			}
 		}
 	}
 	const auto hadQr = !_qr.isNull();
 	_qr = std::move(image);
-	_qr.setDevicePixelRatio(ratio);
 	_qrRemainingSecs = kQrExpirySecs;
 	_qrExpiryTimer.start();
 	_phoneEntryMode = false;
@@ -1228,80 +1596,77 @@ void Widget::setQr(const QString &code) {
 	layoutControls();
 	syncSpinner();
 	if (!hadQr && _pairCode.isEmpty() && !anim::Disabled() && isVisible()) {
-		_fadingOutPair = false;
-		_modeFade.start([=] { update(); }, 0., 1., 180, anim::easeOutCirc);
+		_qrFade.start([=] { update(_page.mark); }, 0., 1., kQrFadeDuration, anim::easeOutCirc);
 	}
 	update();
 }
 
 void Widget::setPairCode(const QString &code) {
 	const auto formatted = (code.size() == 8) ? (code.left(4) + u'-' + code.mid(4)) : code;
-	const auto changed = _pairCode.isEmpty() && !formatted.isEmpty();
-	_pairCode = formatted;
-	_phoneEntryMode = false;
-	_qrExpiryTimer.stop();
-	_status.clear();
-	_authError.clear();
-	updateControlsVisibility();
-	layoutControls();
-	syncSpinner();
-	if (changed && !anim::Disabled() && isVisible()) {
-		_fadingOutPair = false;
-		_fadePairCode.clear();
-		_modeFade.start([=] { update(); }, 0., 1., 180, anim::easeOutCirc);
+	const auto apply = [=] {
+		_pairCode = formatted;
+		_phoneEntryMode = false;
+		_qrExpiryTimer.stop();
+		_status.clear();
+		_authError.clear();
+		updateControlsVisibility();
+		layoutControls();
+		syncSpinner();
+		focusPage();
+		update();
+	};
+	if (_stage == Stage::Auth && _pairCode.isEmpty() && !formatted.isEmpty()) {
+		slide(rect(), true, apply);
+	} else {
+		apply();
 	}
-	update();
 }
 
 void Widget::showQrMode() {
-	_phoneEntryMode = false;
-	_authError.clear();
-	_status.clear();
-	const auto hadPair = !_pairCode.isEmpty();
-	if (hadPair && !anim::Disabled() && isVisible()) {
-		_fadePairCode = std::move(_pairCode);
+	const auto apply = [=] {
+		_phoneEntryMode = false;
 		_pairCode.clear();
-		_fadingOutPair = true;
-		_modeFade.start([=] {
-			if (!_modeFade.animating()) {
-				_fadingOutPair = false;
-				_fadePairCode.clear();
-			}
-			update();
-		}, 0., 1., 180, anim::easeOutCirc);
+		_authError.clear();
+		_status.clear();
+		if (!_qr.isNull()) {
+			_qrExpiryTimer.start();
+		}
+		updateControlsVisibility();
+		layoutControls();
+		syncSpinner();
+		focusPage();
+		update();
+	};
+	if (_stage == Stage::Auth && (_phoneEntryMode || !_pairCode.isEmpty())) {
+		slide(rect(), false, apply);
 	} else {
-		_pairCode.clear();
-		_fadingOutPair = false;
-		_fadePairCode.clear();
+		apply();
 	}
-	if (!_qr.isNull()) {
-		_qrExpiryTimer.start();
-	}
-	updateControlsVisibility();
-	layoutControls();
-	syncSpinner();
-	update();
 }
 
 void Widget::showPhoneEntryMode() {
-	_phoneEntryMode = true;
-	_pairCode.clear();
-	_authError.clear();
-	_status.clear();
-	_qrExpiryTimer.stop();
-	updateControlsVisibility();
-	layoutControls();
-	syncSpinner();
-	_phoneNumber->setFocus();
-	update();
+	const auto back = !_pairCode.isEmpty();
+	const auto apply = [=] {
+		_phoneEntryMode = true;
+		_pairCode.clear();
+		_authError.clear();
+		_status.clear();
+		_qrExpiryTimer.stop();
+		updateControlsVisibility();
+		layoutControls();
+		syncSpinner();
+		focusPage();
+		update();
+	};
+	if (_stage == Stage::Auth && !phoneFormShown()) {
+		slide(rect(), !back, apply);
+	} else {
+		apply();
+	}
 }
 
 bool Widget::pairCodeShown() const {
 	return !_pairCode.isEmpty();
-}
-
-rpl::producer<> Widget::phoneLinkClicks() const {
-	return _phoneLinkClicks.events();
 }
 
 rpl::producer<QString> Widget::phonePairingSubmits() const {
@@ -1320,65 +1685,25 @@ rpl::producer<> Widget::completed() const {
 	return _completed.events();
 }
 
-void Widget::mouseMoveEvent(QMouseEvent *e) {
-	const auto overLink = (_stage == Stage::Auth) && _linkRect.contains(e->pos());
-	const auto overRefresh = (_stage == Stage::Auth) && !_refreshRect.isEmpty() && _refreshRect.contains(e->pos());
-	setCursor((overLink || overRefresh) ? style::cur_pointer : style::cur_default);
-	if (_linkOver != overLink || _refreshOver != overRefresh) {
-		_linkOver = overLink;
-		_refreshOver = overRefresh;
-		if (anim::Disabled()) {
-			_linkHoverAnim.stop();
-			update();
-		} else {
-			_linkHoverAnim.start([=] { update(); }, _linkHoverAnim.value(overLink ? 0. : 1.), overLink ? 1. : 0., 120, anim::easeOutCirc);
-		}
-	}
-}
-
-void Widget::leaveEventHook(QEvent *e) {
-	Q_UNUSED(e);
-	if (_linkOver || _refreshOver) {
-		_linkOver = false;
-		_refreshOver = false;
-		_linkHoverAnim.stop();
-		update();
-	}
-}
-
-void Widget::mousePressEvent(QMouseEvent *e) {
-	if (_stage != Stage::Auth || e->button() != Qt::LeftButton) {
-		return;
-	}
-	if (_linkRect.contains(e->pos())) {
-		if (_phoneEntryMode || !_pairCode.isEmpty()) {
-			showQrMode();
-			_phonePairingCancelled.fire({});
-		} else {
-			showPhoneEntryMode();
-		}
-		_phoneLinkClicks.fire({});
-	} else if (!_refreshRect.isEmpty() && _refreshRect.contains(e->pos())) {
-		_qr = QImage();
-		_qrRemainingSecs = 0;
-		_qrExpiryTimer.stop();
-		_authError.clear();
-		_status = u"Refreshing QR code…"_q;
-		_retryClicks.fire({});
-		syncSpinner();
-		update();
-	}
-}
-
 void Widget::setStatus(const QString &status) {
 	_status = status;
+	updateControlsVisibility();
+	layoutControls();
 	syncSpinner();
 	update();
 }
 
 void Widget::setSyncProgress(int percent, int chatCount) {
-	_syncPercent = std::clamp(percent, 0, 100);
+	const auto was = std::exchange(_syncPercent, std::clamp(percent, 0, 100));
 	_syncChatCount = chatCount;
+	if (_syncPercent != was && _stage == Stage::Sync && isVisible() && !anim::Disabled()) {
+		_syncShown.start(
+			[=] { update(_page.bar); },
+			_syncShown.value(was),
+			_syncPercent,
+			kSlideDuration,
+			anim::easeOutCirc);
+	}
 	updateControlsVisibility();
 	layoutControls();
 	syncSpinner();
@@ -1399,262 +1724,50 @@ void Widget::setAuthError(const QString &error) {
 	update();
 }
 
-void Widget::paintAuthTarget(
-		QPainter &p,
-		const QRect &box,
-		bool showPair,
-		const QString &pairCode) {
-	if (showPair && !pairCode.isEmpty()) {
-		auto font = st::introTitleFont->f;
-		font.setPixelSize(st::introTitleFont->height * 2);
-		font.setLetterSpacing(QFont::AbsoluteSpacing, 4.);
-		p.setFont(font);
-		p.setPen(st::windowBoldFg);
-		p.drawText(QRect(0, box.y(), width(), box.height()), Qt::AlignCenter, pairCode);
-	} else if (_qr.isNull()) {
-		{
-			// The frame the code will fill, so the screen does not jump.
-			auto hq = PainterHighQualityEnabler(p);
-			p.setPen(QPen(st::menuSeparatorFg, 1.));
-			p.setBrush(st::windowBgOver);
-			p.drawRoundedRect(box.adjusted(-10, -10, 10, 10), 12, 12);
-		}
-		if (_status.isEmpty() && _authError.isEmpty() && !anim::Disabled()) {
-			if (!_spinner.animating()) {
-				_spinner.start();
-			}
-			const auto spinnerSize = st::introSpinner.size;
-			const auto pos = QPoint(
-				box.x() + (box.width() - spinnerSize.width()) / 2,
-				box.y() + (box.height() - spinnerSize.height()) / 2);
-			_spinner.draw(p, pos, width());
-		} else {
-			p.setPen(_authError.isEmpty() ? st::windowSubTextFg : st::attentionButtonFg);
-			p.setFont(st::introTextFont);
-			p.drawText(
-				box,
-				Qt::AlignCenter | Qt::TextWordWrap,
-				_status.isEmpty() ? u"Loading…"_q : _status);
-		}
-	} else {
-		auto hq = PainterHighQualityEnabler(p);
-		const auto card = box.adjusted(-10, -10, 10, 10);
-		p.setPen(QPen(st::menuSeparatorFg, 1.));
-		p.setBrush(Qt::white);
-		p.drawRoundedRect(card, 12, 12);
-		p.drawImage(box.topLeft(), _qr);
+void Widget::paintAppIcon(QPainter &p, QRect rect) {
+	const auto ratio = devicePixelRatioF();
+	const auto size = rect.size() * ratio;
+	if (_appIcon.size() != size) {
+		_appIcon = QPixmap(size);
+		_appIcon.setDevicePixelRatio(ratio);
+		_appIcon.fill(Qt::transparent);
+		auto q = QPainter(&_appIcon);
+		QIcon(u":/app/whatagram.ico"_q).paint(&q, QRect(QPoint(), rect.size()));
 	}
+	p.drawPixmap(rect.topLeft(), _appIcon);
 }
 
-void Widget::paintWelcome(QPainter &p) {
-	const auto columnWidth = std::min(st::introPrefsMaxWidth, width() - 48);
-	const auto left = (width() - columnWidth) / 2;
-	const auto centerY = std::max(height() / 2 - 120, 48);
-
-	const auto icon = QIcon(u":/app/whatagram.ico"_q);
-	const auto iconSize = 88;
-	icon.paint(&p, QRect((width() - iconSize) / 2, centerY, iconSize, iconSize));
-
-	p.setFont(st::introTitleFont);
-	p.setPen(st::windowBoldFg);
-	p.drawText(QRect(left, centerY + 104, columnWidth, st::introTitleFont->height), Qt::AlignCenter, u"Whatagram Desktop"_q);
-
-	p.setFont(st::introTextFont);
-	p.setPen(st::windowSubTextFg);
-	p.drawText(
-		QRect(left, centerY + 138, columnWidth, 48),
-		Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
-		u"A fast, native WhatsApp desktop experience with Telegram's polish and keyboard-first design."_q);
-}
-
-void Widget::paintAuth(QPainter &p) {
-	const auto columnWidth = std::min(st::introWidth, width());
-	const auto left = (width() - columnWidth) / 2;
-	_refreshRect = QRect();
-
-	if (_phoneEntryMode && _pairCode.isEmpty()) {
-		auto top = std::max(st::introQrTop, (height() - 460) / 2);
-		p.setFont(st::introTitleFont);
-		p.setPen(st::windowBoldFg);
-		p.drawText(QRect(left, top, columnWidth, st::introTitleFont->height), Qt::AlignHCenter, u"Enter your phone number"_q);
-		top += 150;
-		p.setFont(st::introTextFont);
-		p.setPen(st::windowSubTextFg);
-		p.drawText(
-			QRect(left, top, columnWidth, 44),
-			Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
-			u"Include your country code. WhatsApp will display an 8-character pairing code."_q);
-		top += 54;
-		if (!_status.isEmpty()) {
-			p.setPen(_authError.isEmpty() ? st::windowActiveTextFg : st::attentionButtonFg);
-			p.drawText(QRect(left, top, columnWidth, st::introTextFont->height), Qt::AlignHCenter, _status);
-			top += st::introTextFont->height + 12;
-		}
-		const auto text = u"Link with a QR code instead"_q;
-		const auto w = st::introTextFont->width(text);
-		_linkRect = QRect((width() - w) / 2, top, w, st::introTextFont->height);
-		p.setPen(st::windowActiveTextFg);
-		p.drawText(_linkRect.x(), top + st::introTextFont->ascent, text);
-		return;
-	}
-
-	auto top = std::max(st::introQrTop, (height() - 480) / 2);
-	const auto qrSize = _qr.isNull() ? st::introQrMaxSize : int(_qr.width() / _qr.devicePixelRatio());
-	const auto targetBox = QRect((width() - qrSize) / 2, top, qrSize, qrSize);
-	if (_modeFade.animating()) {
-		const auto t = _modeFade.value(1.);
-		if (_fadingOutPair) {
-			p.setOpacity(1. - t);
-			paintAuthTarget(p, targetBox, true, _fadePairCode);
-			p.setOpacity(t);
-			paintAuthTarget(p, targetBox, false, {});
-		} else if (!_pairCode.isEmpty()) {
-			p.setOpacity(1. - t);
-			paintAuthTarget(p, targetBox, false, {});
-			p.setOpacity(t);
-			paintAuthTarget(p, targetBox, true, _pairCode);
-		} else {
-			p.setOpacity(t);
-			paintAuthTarget(p, targetBox, false, {});
-		}
-		p.setOpacity(1.);
-	} else {
-		paintAuthTarget(p, targetBox, !_pairCode.isEmpty(), _pairCode);
-	}
-	top += qrSize + st::introStepSkip * 3;
-
-	p.setFont(st::introTitleFont);
-	p.setPen(st::windowBoldFg);
-	p.drawText(QRect(left, top, columnWidth, st::introTitleFont->height), Qt::AlignHCenter, u"Link Whatagram to WhatsApp"_q);
-	top += st::introTitleFont->height + st::introStepSkip * 2;
-
+QStringList Widget::authSteps() const {
 	const auto code = !_pairCode.isEmpty();
-	const QString steps[] = {
+	auto result = QStringList{
 		u"1. Open WhatsApp on your phone"_q,
 		u"2. Go to Settings > Linked devices"_q,
-		code
+		(code
 			? u"3. Tap Link a device > Link with phone number instead"_q
-			: u"3. Tap Link a device and scan this code"_q,
+			: u"3. Tap Link a device and scan this code"_q),
 	};
-	p.setFont(st::introTextFont);
-	p.setPen(st::windowFg);
-	for (const auto &step : steps) {
-		p.drawText(left, top + st::introTextFont->ascent, step);
-		top += st::introTextFont->height + st::introStepSkip;
-	}
 	if (code) {
-		p.drawText(left, top + st::introTextFont->ascent, u"4. Enter this code"_q);
-		top += st::introTextFont->height + st::introStepSkip;
+		result.push_back(u"4. Enter this code"_q);
 	}
-	{
-		top += st::introStepSkip;
-		const auto text = code ? u"Link with a QR code instead"_q : u"Link with phone number instead"_q;
-		const auto w = st::introTextFont->width(text);
-		_linkRect = QRect((width() - w) / 2, top, w, st::introTextFont->height);
-		const auto linkHover = anim::Disabled()
-			? (_linkOver ? 1. : 0.)
-			: _linkHoverAnim.value(_linkOver ? 1. : 0.);
-		auto linkColor = anim::color(st::windowActiveTextFg->c, st::windowBoldFg->c, 0.14 * linkHover);
-		p.setPen(linkColor);
-		p.drawText(_linkRect.x(), top + st::introTextFont->ascent, text);
-		if (linkHover > 0.) {
-			auto underlineColor = linkColor;
-			underlineColor.setAlphaF(underlineColor.alphaF() * linkHover);
-			p.fillRect(
-				_linkRect.x(),
-				top + st::introTextFont->ascent + 2,
-				w,
-				1,
-				underlineColor);
-		}
-		top += st::introTextFont->height + st::introStepSkip;
-	}
-	if (!code && !_qr.isNull()) {
-		const auto expiryText = (_qrRemainingSecs > 0)
-			? u"Expires in %1s · "_q.arg(_qrRemainingSecs)
-			: u"QR expired · "_q;
-		const auto refreshText = u"Refresh QR"_q;
-		const auto totalW = st::normalFont->width(expiryText) + st::normalFont->width(refreshText);
-		const auto sx = (width() - totalW) / 2;
-		p.setFont(st::normalFont);
-		p.setPen(_qrRemainingSecs > 0 ? st::windowSubTextFg : st::attentionButtonFg);
-		p.drawText(sx, top + st::normalFont->ascent, expiryText);
-		const auto rx = sx + st::normalFont->width(expiryText);
-		const auto rw = st::normalFont->width(refreshText);
-		_refreshRect = QRect(rx, top, rw, st::normalFont->height + 4);
-		p.setPen(st::windowActiveTextFg);
-		p.drawText(rx, top + st::normalFont->ascent, refreshText);
-		top += st::normalFont->height + st::introStepSkip;
-	}
-	if (!_qr.isNull() && !_status.isEmpty()) {
-		top += st::introStepSkip;
-		p.setPen(_authError.isEmpty() ? st::windowActiveTextFg : st::attentionButtonFg);
-		p.drawText(QRect(left, top, columnWidth, st::introTextFont->height), Qt::AlignHCenter, _status);
-	}
+	return result;
 }
 
-void Widget::paintSync(QPainter &p) {
-	const auto columnWidth = std::min(st::introPrefsMaxWidth, std::max(width() - 48, 280));
-	const auto left = (width() - columnWidth) / 2;
-	const auto centerY = std::max(height() / 2 - 114, 44);
-	auto hq = PainterHighQualityEnabler(p);
+QString Widget::expiryText() const {
+	return (_qrRemainingSecs > 0)
+		? u"Expires in %1s · "_q.arg(_qrRemainingSecs)
+		: u"QR expired · "_q;
+}
 
-	if (!_authError.isEmpty()) {
-		const auto badge = QRect((width() - 56) / 2, centerY, 56, 56);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::attentionButtonFg);
-		p.drawEllipse(badge);
-		p.setFont(st::introTitleFont);
-		p.setPen(st::activeButtonFg);
-		p.drawText(badge, Qt::AlignCenter, u"!"_q);
-	} else if (_syncPercent >= 100) {
-		const auto badge = QRect((width() - 56) / 2, centerY, 56, 56);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::windowActiveTextFg);
-		p.drawEllipse(badge);
-		p.setPen(QPen(st::activeButtonFg->c, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		p.drawLine(badge.x() + 17, badge.y() + 29, badge.x() + 25, badge.y() + 37);
-		p.drawLine(badge.x() + 25, badge.y() + 37, badge.x() + 39, badge.y() + 21);
-	} else {
-		// The app icon inside a turning ring: one centred mark, clear of
-		// the title below it.
-		const auto ringSize = 84;
-		const auto iconSize = 60;
-		const auto ring = QRectF((width() - ringSize) / 2., centerY - 2, ringSize, ringSize);
-		const auto icon = QIcon(u":/app/whatagram.ico"_q);
-		icon.paint(&p, QRect(
-			(width() - iconSize) / 2,
-			int(ring.y()) + (ringSize - iconSize) / 2,
-			iconSize,
-			iconSize));
-		const auto inner = ring.adjusted(1.5, 1.5, -1.5, -1.5);
-		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(st::windowBgOver->c, 3., Qt::SolidLine, Qt::RoundCap));
-		p.drawEllipse(inner);
-		p.setPen(QPen(st::windowActiveTextFg->c, 3., Qt::SolidLine, Qt::RoundCap));
-		if (anim::Disabled()) {
-			p.drawArc(inner, 90 * 16, -90 * 16);
-		} else {
-			if (!_spinner.animating()) {
-				_spinner.start(); // drives the repaints
-			}
-			const auto turn = (crl::now() % 1400) / 1400.;
-			p.drawArc(inner, int((90. - 360. * turn) * 16), -100 * 16);
-		}
-	}
-
-	p.setFont(st::introTitleFont);
-	p.setPen(st::windowBoldFg);
-	const auto title = !_authError.isEmpty()
+QString Widget::syncTitle() const {
+	return !_authError.isEmpty()
 		? u"Synchronization interrupted"_q
 		: (_syncPercent >= 100)
 		? u"Synchronization complete"_q
 		: u"Syncing your account"_q;
-	p.drawText(QRect(left, centerY + 96, columnWidth, st::introTitleFont->height), Qt::AlignCenter, title);
+}
 
-	p.setFont(st::introTextFont);
-	p.setPen(_authError.isEmpty() ? st::windowSubTextFg : st::attentionButtonFg);
-	const auto sub = !_authError.isEmpty()
+QString Widget::syncText() const {
+	return !_authError.isEmpty()
 		? _authError
 		: (_syncPercent >= 100)
 		? u"%1 conversations restored. Moving to personalization…"_q.arg(_syncChatCount)
@@ -1663,27 +1776,237 @@ void Widget::paintSync(QPainter &p) {
 			.arg(_syncChatCount)
 			.arg(_syncPercent)
 		: u"Restoring your conversations, pinned chats, and contacts (%1%)…"_q.arg(_syncPercent);
-	p.drawText(QRect(left, centerY + 130, columnWidth, 44), Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, sub);
+}
 
-	if (_authError.isEmpty() && _syncPercent < 100) {
-		const auto barW = std::min(300, columnWidth);
-		const auto barH = 7;
-		const auto barRect = QRect((width() - barW) / 2, centerY + 178, barW, barH);
-		p.setPen(QPen(st::menuSeparatorFg, 1.));
+QString Widget::completeSummary() const {
+	const auto packName = [&] {
+		switch (Window::CurrentSoundPack()) {
+		case Window::SoundPack::Telegram: return u"Telegram"_q;
+		case Window::SoundPack::WhatagramDay: return u"Ocean"_q;
+		case Window::SoundPack::WhatagramNight: return u"Ethereal"_q;
+		case Window::SoundPack::Custom: return u"Custom"_q;
+		}
+		return u"Telegram"_q;
+	}();
+	return u"%1  ·  %2 layout  ·  %3 sounds"_q
+		.arg(Window::Theme::ThemeName(Window::Theme::Current()))
+		.arg(Window::MessagesOnLeft() ? u"Telegram"_q : u"WhatsApp"_q)
+		.arg(packName);
+}
+
+// The QR code, or what is there instead: loading, the code to type on the
+// phone, or what went wrong. The card keeps its size when the code comes.
+void Widget::paintAuthCard(QPainter &p) {
+	auto hq = PainterHighQualityEnabler(p);
+	const auto pad = int(st::introQrPadding);
+	const auto &card = _page.mark;
+	const auto frame = [&](QRect rect) {
+		p.setPen(QPen(st::menuSeparatorFg, st::lineWidth));
 		p.setBrush(st::windowBgOver);
-		p.drawRoundedRect(barRect, barH / 2., barH / 2.);
+		p.drawRoundedRect(rect, st::introQrRadius, st::introQrRadius);
+	};
+	if (!_pairCode.isEmpty()) {
+		auto font = st::introTitleFont->f;
+		font.setPixelSize(st::introTitleFont->height * 2);
+		font.setLetterSpacing(QFont::AbsoluteSpacing, style::ConvertScale(4));
+		const auto width = std::min(
+			QFontMetrics(font).horizontalAdvance(_pairCode) + 6 * pad,
+			card.width());
+		frame(QRect(card.x() + (card.width() - width) / 2, card.y(), width, card.height()));
+		p.setFont(font);
+		p.setPen(st::windowBoldFg);
+		p.drawText(card, Qt::AlignCenter, _pairCode);
+		return;
+	}
+	const auto inner = card.marginsRemoved({ pad, pad, pad, pad });
+	const auto fade = _qr.isNull() ? 0. : _qrFade.value(1.);
+	if (fade < 1. || !_authError.isEmpty()) {
+		frame(card);
+	}
+	if (!_authError.isEmpty()) {
+		PaintCentered(
+			p,
+			st::introTextFont,
+			st::attentionButtonFg,
+			[&] {
+				const auto room = QRect(inner.topLeft(), QPoint(inner.right(), _page.primary.y() - pad));
+				const auto height = std::min(
+					TextHeight(st::introTextFont, room.width(), _authError),
+					room.height());
+				return QRect(room.x(), room.y() + (room.height() - height) / 2, room.width(), height);
+			}(),
+			_authError);
+		return;
+	}
+	if (_qr.isNull()) {
+		const auto size = st::introSpinner.size;
+		const auto skip = style::ConvertScale(12);
+		const auto text = _status.isEmpty()
+			? 0
+			: (skip + TextHeight(st::introTextFont, inner.width(), _status));
+		const auto top = inner.y() + (inner.height() - size.height() - text) / 2;
+		_spinner.draw(p, QPoint(card.x() + (card.width() - size.width()) / 2, top), width());
+		if (text) {
+			PaintCentered(
+				p,
+				st::introTextFont,
+				st::windowSubTextFg,
+				QRect(inner.x(), top + size.height() + skip, inner.width(), text - skip),
+				_status);
+		}
+		return;
+	}
+	p.setOpacity(fade);
+	// High-contrast white backing in every theme (REQ-OB-02).
+	p.setPen(QPen(st::menuSeparatorFg, st::lineWidth));
+	p.setBrush(Qt::white);
+	p.drawRoundedRect(card, st::introQrRadius, st::introQrRadius);
+
+	// Whole device pixels for each module, so its edges stay sharp.
+	const auto ratio = devicePixelRatioF();
+	const auto modules = _qr.width();
+	const auto module = std::max(
+		int(inner.width() * ratio) / (modules + 2 * kQrQuiet),
+		1);
+	const auto side = module * modules / ratio;
+	const auto aligned = [&](int from, int full) {
+		return std::round((from + (full - side) / 2.) * ratio) / ratio;
+	};
+	p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+	p.setRenderHint(QPainter::Antialiasing, false);
+	p.drawImage(
+		QRectF(
+			aligned(card.x(), card.width()),
+			aligned(card.y(), card.height()),
+			side,
+			side),
+		_qr);
+	p.setOpacity(1.);
+}
+
+void Widget::paintWelcome(QPainter &p) {
+	paintAppIcon(p, _page.mark);
+	PaintCentered(p, st::introTitleFont, st::windowBoldFg, _page.title, u"Whatagram Desktop"_q);
+	PaintCentered(p, st::introTextFont, st::windowSubTextFg, _page.text, WelcomeText());
+}
+
+void Widget::paintAuth(QPainter &p) {
+	const auto &statusFg = _authError.isEmpty()
+		? st::windowSubTextFg
+		: st::attentionButtonFg;
+	if (phoneFormShown()) {
+		PaintCentered(p, st::introTitleFont, st::windowBoldFg, _page.title, u"Enter your phone number"_q);
+		PaintCentered(p, st::introTextFont, st::windowSubTextFg, _page.text, PhoneText());
+		PaintCentered(p, st::normalFont, statusFg, _page.status, _status);
+		return;
+	}
+	paintAuthCard(p);
+	PaintCentered(p, st::introTitleFont, st::windowBoldFg, _page.title, u"Link Whatagram to WhatsApp"_q);
+
+	// The steps start on one line, the block of them is centred.
+	const auto steps = authSteps();
+	p.setFont(st::introTextFont);
+	p.setPen(st::windowFg);
+	auto widest = 0;
+	for (const auto &step : steps) {
+		widest = std::max(widest, st::introTextFont->width(step));
+	}
+	auto top = _page.steps.y();
+	for (const auto &step : steps) {
+		p.drawText((width() - widest) / 2, top + st::introTextFont->ascent, step);
+		top += st::introTextFont->height + st::introStepSkip;
+	}
+
+	if (_pairCode.isEmpty() && !_qr.isNull() && _authError.isEmpty()) {
+		if (!_status.isEmpty()) {
+			PaintCentered(p, st::normalFont, st::windowActiveTextFg, _page.status, _status);
+			return;
+		}
+		p.setFont(st::normalFont);
+		p.setPen((_qrRemainingSecs > 0) ? st::windowSubTextFg : st::attentionButtonFg);
+		p.drawText(
+			_refreshLink->x() - st::normalFont->width(expiryText()),
+			_page.status.y() + st::normalFont->ascent,
+			expiryText());
+	}
+}
+
+void Widget::paintSync(QPainter &p) {
+	auto hq = PainterHighQualityEnabler(p);
+	const auto &mark = _page.mark;
+	const auto stroke = style::ConvertScale(3);
+	const auto done = _authError.isEmpty() && (_syncPercent >= 100);
+
+	if (!_authError.isEmpty() || done) {
+		const auto size = style::ConvertScale(56);
+		const auto badge = QRect(
+			mark.x() + (mark.width() - size) / 2,
+			mark.y() + (mark.height() - size) / 2,
+			size,
+			size);
 		p.setPen(Qt::NoPen);
-		if (_syncPercent > 0) {
-			const auto fillW = std::max(barH, (barW * _syncPercent) / 100);
-			p.setBrush(st::windowBgActive);
-			p.drawRoundedRect(QRect(barRect.x(), barRect.y(), fillW, barH), barH / 2., barH / 2.);
+		p.setBrush(done ? st::windowActiveTextFg : st::attentionButtonFg);
+		p.drawEllipse(badge);
+		if (done) {
+			const auto at = [&](int x, int y) {
+				return QPointF(badge.x() + size * x / 56., badge.y() + size * y / 56.);
+			};
+			p.setPen(QPen(st::activeButtonFg->c, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.drawLine(at(17, 29), at(25, 37));
+			p.drawLine(at(25, 37), at(39, 21));
+		} else {
+			p.setFont(st::introTitleFont);
+			p.setPen(st::activeButtonFg);
+			p.drawText(badge, Qt::AlignCenter, u"!"_q);
+		}
+	} else {
+		// The app icon inside a turning ring.
+		const auto icon = int(st::introSyncIcon);
+		paintAppIcon(p, QRect(
+			mark.x() + (mark.width() - icon) / 2,
+			mark.y() + (mark.height() - icon) / 2,
+			icon,
+			icon));
+		const auto half = stroke / 2.;
+		const auto inner = QRectF(mark).adjusted(half, half, -half, -half);
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(st::windowBgOver->c, stroke, Qt::SolidLine, Qt::RoundCap));
+		p.drawEllipse(inner);
+		p.setPen(QPen(st::windowActiveTextFg->c, stroke, Qt::SolidLine, Qt::RoundCap));
+		if (anim::Disabled()) {
+			p.drawArc(inner, 90 * 16, -90 * 16);
+		} else {
+			const auto turn = (crl::now() % 1400) / 1400.;
+			p.drawArc(inner, int((90. - 360. * turn) * 16), -100 * 16);
+		}
+	}
+
+	PaintCentered(p, st::introTitleFont, st::windowBoldFg, _page.title, syncTitle());
+	PaintCentered(
+		p,
+		st::introTextFont,
+		_authError.isEmpty() ? st::windowSubTextFg : st::attentionButtonFg,
+		_page.text,
+		syncText());
+
+	if (_authError.isEmpty()) {
+		const auto &bar = _page.bar;
+		const auto radius = bar.height() / 2.;
+		p.setPen(QPen(st::menuSeparatorFg, st::lineWidth));
+		p.setBrush(st::windowBgOver);
+		p.drawRoundedRect(bar, radius, radius);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowBgActive);
+		const auto shown = _syncShown.value(_syncPercent);
+		if (shown > 0.) {
+			const auto fill = std::max(double(bar.height()), bar.width() * shown / 100.);
+			p.drawRoundedRect(QRectF(bar.x(), bar.y(), fill, bar.height()), radius, radius);
 		} else {
 			// Nothing counted yet: a segment travels along the bar.
-			const auto pulseW = barW / 3;
+			const auto pulse = bar.width() / 3.;
 			const auto t = anim::Disabled() ? 0.5 : ((crl::now() % 1600) / 1600.);
-			const auto x = barRect.x() + int((barW - pulseW) * (0.5 - 0.5 * std::cos(t * 2. * 3.14159265358979)));
-			p.setBrush(st::windowBgActive);
-			p.drawRoundedRect(QRect(x, barRect.y(), pulseW, barH), barH / 2., barH / 2.);
+			const auto x = bar.x() + (bar.width() - pulse) * (0.5 - 0.5 * std::cos(t * 2. * 3.14159265358979));
+			p.drawRoundedRect(QRectF(x, bar.y(), pulse, bar.height()), radius, radius);
 		}
 	}
 }
@@ -1727,41 +2050,34 @@ void Widget::paintPersonalizationChrome(QPainter &p) {
 }
 
 void Widget::paintComplete(QPainter &p) {
-	const auto columnWidth = std::min(st::introPrefsMaxWidth, width() - 48);
-	const auto left = (width() - columnWidth) / 2;
-	const auto centerY = std::max(height() / 2 - 110, 48);
+	paintAppIcon(p, _page.mark);
+	PaintCentered(p, st::introTitleFont, st::windowBoldFg, _page.title, u"You're all set"_q);
+	PaintCentered(p, st::semiboldFont, st::windowActiveTextFg, _page.status, completeSummary());
+	PaintCentered(p, st::normalFont, st::windowSubTextFg, _page.text, CompleteText());
+}
 
-	const auto icon = QIcon(u":/app/whatagram.ico"_q);
-	const auto iconSize = 80;
-	icon.paint(&p, QRect((width() - iconSize) / 2, centerY, iconSize, iconSize));
-
-	p.setFont(st::introTitleFont);
-	p.setPen(st::windowBoldFg);
-	p.drawText(QRect(left, centerY + 96, columnWidth, st::introTitleFont->height), Qt::AlignCenter, u"You're all set"_q);
-
-	const auto packName = [&] {
-		switch (Window::CurrentSoundPack()) {
-		case Window::SoundPack::Telegram: return u"Telegram"_q;
-		case Window::SoundPack::WhatagramDay: return u"Ocean"_q;
-		case Window::SoundPack::WhatagramNight: return u"Ethereal"_q;
-		case Window::SoundPack::Custom: return u"Custom"_q;
+// The buttons have no focus look of their own.
+void Widget::paintFocus(QPainter &p) {
+	const auto focused = QApplication::focusWidget();
+	for (const auto button : std::initializer_list<Ui::AbstractButton*>{
+			_backButton.data(),
+			_skipLink.data(),
+			_phoneLink.data(),
+			_refreshLink.data(),
+			_primaryButton.data() }) {
+		if (button != focused || !button->isVisible()) {
+			continue;
 		}
-		return u"Telegram"_q;
-	}();
-	const auto summary = u"%1  ·  %2 layout  ·  %3 sounds"_q
-		.arg(Window::Theme::ThemeName(Window::Theme::Current()))
-		.arg(Window::MessagesOnLeft() ? u"Telegram"_q : u"WhatsApp"_q)
-		.arg(packName);
-	p.setFont(st::semiboldFont);
-	p.setPen(st::windowActiveTextFg);
-	p.drawText(QRect(left, centerY + 130, columnWidth, st::semiboldFont->height + 4), Qt::AlignCenter, summary);
-
-	p.setFont(st::normalFont);
-	p.setPen(st::windowSubTextFg);
-	p.drawText(
-		QRect(left, centerY + 156, columnWidth, 32),
-		Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
-		u"You can adjust any of these preferences anytime in Settings."_q);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto stroke = int(st::introPrefsFocusRingWidth);
+		const auto out = int(st::introPrefsFocusRingGap);
+		p.setPen(QPen(st::windowActiveTextFg->c, stroke));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(
+			QRectF(button->geometry()).adjusted(-out, -out, out, out),
+			st::toggleRowRadius,
+			st::toggleRowRadius);
+	}
 }
 
 void Widget::paintEvent(QPaintEvent *e) {
@@ -1780,6 +2096,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 		break;
 	case Stage::Complete: paintComplete(p); break;
 	}
+	paintFocus(p);
 }
 
 } // namespace Intro

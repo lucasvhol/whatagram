@@ -145,7 +145,13 @@ protected:
 
 private:
 	[[nodiscard]] int computeHeight(int totalW) const;
-	[[nodiscard]] int previewHeight(int tileWidth) const;
+	struct Tiles {
+		bool oneRow = false;
+		int width = 0;
+		int previewHeight = 0;
+		int height = 0; // with its label
+	};
+	[[nodiscard]] Tiles tiles(int totalW) const;
 	[[nodiscard]] std::array<QRect, 6> tileRects() const;
 	[[nodiscard]] int tileAt(QPoint pos) const;
 	void selectTile(int index);

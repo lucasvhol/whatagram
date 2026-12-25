@@ -111,6 +111,8 @@ PRIVATE
     intro/notification_preview.cpp
     intro/notification_preview.h
     intro/intro_widget.h
+    intro/phone_number.cpp
+    intro/phone_number.h
     window/auto_download.cpp
     window/auto_download.h
     window/background.cpp
@@ -904,6 +906,8 @@ add_executable(WhatagramWizardTests
     SourceFiles/dialogs/category_editor.h
     SourceFiles/intro/intro_layout.cpp
     SourceFiles/intro/intro_layout.h
+    SourceFiles/intro/phone_number.cpp
+    SourceFiles/intro/phone_number.h
     SourceFiles/intro/category_preview.cpp
     SourceFiles/dialogs/filter_tabs.cpp
     SourceFiles/intro/intro_widget.cpp

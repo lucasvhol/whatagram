@@ -89,7 +89,6 @@ public:
 	[[nodiscard]] bool pairCodeShown() const;
 	[[nodiscard]] bool phoneEntryShown() const { return _phoneEntryMode; }
 
-	[[nodiscard]] rpl::producer<> phoneLinkClicks() const;
 	[[nodiscard]] rpl::producer<QString> phonePairingSubmits() const;
 	[[nodiscard]] rpl::producer<> phonePairingCancelled() const;
 	[[nodiscard]] rpl::producer<> retryClicks() const;
@@ -108,12 +107,25 @@ public:
 	};
 	[[nodiscard]] PrefsGeometry prefsGeometry() const;
 
+	// The other pages: one centred column of rows, top to bottom. Painting
+	// and the controls share it.
+	struct Page {
+		QRect mark; // the app icon, the sync ring, the code's card
+		QRect title;
+		QRect text;
+		QRect steps;
+		QRect fields;
+		QRect status; // what is going on, or the code's time left
+		QRect bar;
+		QRect primary;
+		QRect link;
+	};
+	[[nodiscard]] const Page &page() const { return _page; }
+
 protected:
 	void resizeEvent(QResizeEvent *e) override;
+	void showEvent(QShowEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
-	void mouseMoveEvent(QMouseEvent *e) override;
-	void mousePressEvent(QMouseEvent *e) override;
-	void leaveEventHook(QEvent *e) override;
 
 private:
 	void buildPreferencesScroll();
@@ -126,44 +138,49 @@ private:
 	int layoutPreferencesStage(int left, int width, int top);
 	void refreshPreferencesUi();
 	void submitInlinePhone();
+	// Runs `change` with the page sliding over to what it makes of it.
+	void slide(QRect area, bool forward, Fn<void()> change);
+	void applyStage(Stage stage);
+	// Enter: the focused button, else the page's main one.
+	void submitByKey();
+	void focusPage();
+	void updateScrollFade();
+	void repaintAnimated();
+	[[nodiscard]] Page computePage() const;
+	[[nodiscard]] QStringList authSteps() const;
+	[[nodiscard]] QString syncTitle() const;
+	[[nodiscard]] QString syncText() const;
+	[[nodiscard]] QString completeSummary() const;
+	[[nodiscard]] QString expiryText() const;
+	[[nodiscard]] bool phoneFormShown() const;
+	void paintAppIcon(QPainter &p, QRect rect);
+	void paintFocus(QPainter &p);
 	[[nodiscard]] bool isPersonalizationStage() const;
-	void paintAuthTarget(
-		QPainter &p,
-		const QRect &box,
-		bool showPair,
-		const QString &pairCode);
+	void paintAuthCard(QPainter &p);
 	void paintWelcome(QPainter &p);
 	void paintAuth(QPainter &p);
 	void paintSync(QPainter &p);
 	void paintPersonalizationChrome(QPainter &p);
 	void paintComplete(QPainter &p);
-	// The page under the header slides over to the next one (the
-	// animation style's own slide), Back sliding the other way.
-	void slideToStage(Stage stage);
 	[[nodiscard]] QRect slideArea(Stage from, Stage to) const;
 
 	Stage _stage = Stage::Welcome;
-	QImage _qr;
+	Page _page;
+	QImage _qr; // a pixel for each module
 	QString _status;
 	QString _authError;
 	QString _pairCode;
-	QString _fadePairCode;
 	int _qrRemainingSecs = 0;
 	QTimer _qrExpiryTimer;
 	int _syncPercent = 0;
 	int _syncChatCount = 0;
 	bool _syncAutoAdvanced = false;
 	QTimer _syncAdvanceTimer;
-	bool _fadingOutPair = false;
 	bool _phoneEntryMode = false;
-	bool _linkOver = false;
-	bool _refreshOver = false;
-	mutable QRect _linkRect;
-	mutable QRect _refreshRect;
+	QPixmap _appIcon; // drawn once for its size
 	Ui::InfiniteRadialAnimation _spinner;
-	Ui::Animations::Simple _modeFade;
-	Ui::Animations::Simple _linkHoverAnim;
-	rpl::event_stream<> _phoneLinkClicks;
+	Ui::Animations::Simple _qrFade;
+	Ui::Animations::Simple _syncShown;
 	rpl::event_stream<QString> _phonePairingSubmits;
 	rpl::event_stream<> _phonePairingCancelled;
 	rpl::event_stream<> _retryClicks;
@@ -177,9 +194,12 @@ private:
 	object_ptr<Ui::RoundButton> _primaryButton = { nullptr };
 	object_ptr<Ui::RoundButton> _backButton = { nullptr };
 	object_ptr<Ui::LinkButton> _skipLink = { nullptr };
+	object_ptr<Ui::LinkButton> _phoneLink = { nullptr };
+	object_ptr<Ui::LinkButton> _refreshLink = { nullptr };
 
 	// Scrollable Personalization container & step widgets.
 	object_ptr<Ui::ElasticScroll> _prefsScroll = { nullptr };
+	QPointer<Ui::RpWidget> _scrollFade; // more below
 	QPointer<Ui::RpWidget> _prefsInner;
 	QPointer<Window::Theme::ThemeFamilyCards> _themeCards;
 	QPointer<WallpaperPatternCards> _patternCards;

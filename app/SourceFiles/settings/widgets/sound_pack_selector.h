@@ -27,6 +27,9 @@ protected:
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 	void hideEvent(QHideEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
+	void focusInEvent(QFocusEvent *e) override;
+	void focusOutEvent(QFocusEvent *e) override;
 
 private:
 	struct Item {
@@ -34,6 +37,8 @@ private:
 		QString title;
 		bool previewable = true;
 	};
+	void choose(SoundPack pack);
+	void togglePreview(SoundPack pack);
 	[[nodiscard]] QRect rowRect(int index) const;
 	[[nodiscard]] QRect previewRect(int index) const;
 	[[nodiscard]] int rowAt(QPoint pos) const;

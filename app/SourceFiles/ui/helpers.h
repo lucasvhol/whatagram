@@ -166,6 +166,11 @@ public:
 		Fn<void(bool)> setAllLeft,
 		rpl::producer<> updates);
 
+	// The previews' height for their width.
+	void setPreviewRatio(double ratio) {
+		_previewRatio = ratio;
+	}
+
 protected:
 	void resizeEvent(QResizeEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
@@ -185,6 +190,7 @@ private:
 	Fn<void(bool)> _setAllLeft;
 	QImage _waPreview;
 	QImage _tgPreview;
+	double _previewRatio = 0.62;
 	int _hover = -1;
 	int _pressed = -1;
 };
