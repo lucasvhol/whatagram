@@ -5,20 +5,28 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
-// Imported unchanged from Telegram Desktop (Telegram/SourceFiles/ui/effects,
-// snapshot of 2026-12-02) for Whatagram's seasonal effects (Phase 10G).
+// Imported from Telegram Desktop (Telegram/SourceFiles/ui/effects, snapshot
+// of 2026-12-02) for Whatagram's seasonal effects (Phase 10G). Changed: the
+// flakes look and move the same, but their host tells them the time and
+// repaints them (upstream each instance ticks and updates by itself).
 #pragma once
 
-#include "ui/effects/animations.h"
+#include <QtGui/QBrush>
+#include <QtGui/QImage>
+#include <QtGui/QRegion>
+
+class QPainter;
 
 namespace Ui {
 
 class Snowflakes final {
 public:
-	Snowflakes(Fn<void(const QRect &r)> updateCallback);
+	explicit Snowflakes(crl::time now);
 
-	void paint(QPainter &p, const QRectF &rect);
-	void setPaused(bool paused);
+	void advance(crl::time now);
+	void paint(QPainter &p, const QRectF &rect) const;
+	// What paint() touches.
+	[[nodiscard]] QRegion region(const QRectF &rect) const;
 	void setBrush(QBrush brush);
 
 private:
@@ -44,8 +52,9 @@ private:
 		Type type;
 	};
 
+	template <typename Callback>
+	void enumerate(const QRectF &rect, Callback &&callback) const;
 	void createParticle(crl::time now);
-	[[nodiscard]] crl::time timeNow() const;
 	[[nodiscard]] int randomInterval(
 		const Interval &interval,
 		const gsl::byte &random) const;
@@ -63,19 +72,13 @@ private:
 	const QMarginsF _dotMargins;
 	const QMargins _renderMargins;
 
-	Ui::Animations::Basic _animation;
 	QImage _sprite;
 
 	std::vector<Particle> _particles;
 
+	crl::time _now = 0;
 	crl::time _nextBirthTime = 0;
-	struct {
-		crl::time diff = 0;
-		crl::time at = 0;
-	} _paused;
 	QBrush _brush;
-
-	QRect _rectToUpdate;
 
 };
 

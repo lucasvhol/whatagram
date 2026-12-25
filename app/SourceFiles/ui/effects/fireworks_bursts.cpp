@@ -41,16 +41,14 @@ constexpr auto kRocketTrail = 90;
 
 } // namespace
 
-FireworksBursts::FireworksBursts(Args args, Fn<void(const QRect &r)> update)
+FireworksBursts::FireworksBursts(Args args, crl::time now)
 : _colors(std::move(args.colors))
 , _salvo(std::max(args.salvo, 0))
 , _density(std::max(args.density, 0.25))
-, _update(std::move(update))
-, _animation([=](crl::time now) { tick(now); }) {
+, _now(now) {
 	if (_colors.empty()) {
 		_colors.push_back(Qt::white);
 	}
-	const auto now = crl::now();
 	if (_salvo) {
 		auto at = now;
 		for (auto i = 0; i != _salvo; ++i) {
@@ -60,17 +58,10 @@ FireworksBursts::FireworksBursts(Args args, Fn<void(const QRect &r)> update)
 	} else {
 		_nextLaunch = now + 150; // the first one soon after it appears
 	}
-	if (!anim::Disabled()) {
-		_animation.start();
-	}
 }
 
 const QColor &FireworksBursts::color(int index) const {
 	return _colors[index % int(_colors.size())];
-}
-
-crl::time FireworksBursts::timeNow() const {
-	return _paused.at ? _paused.at : (crl::now() - _paused.diff);
 }
 
 void FireworksBursts::launch(crl::time at) {
@@ -132,60 +123,45 @@ QRect FireworksBursts::bounds(const Burst &burst, const QRectF &area) const {
 	return result.toAlignedRect().marginsAdded({ margin, margin, margin, margin });
 }
 
-void FireworksBursts::tick(crl::time) {
-	if (_paused.at) {
-		return;
-	}
-	const auto now = timeNow();
+void FireworksBursts::advance(crl::time now) {
+	_now = now;
 	if (!_salvo && now >= _nextLaunch) {
 		launch(now);
 		_nextLaunch = now + crl::time(_random.value(kAmbientGapMin, kAmbientGapMax) / _density);
 	}
-	auto dirty = QRect();
-	for (auto i = begin(_bursts); i != end(_bursts);) {
-		if (now >= i->launch + i->flight + i->life) {
-			i = _bursts.erase(i);
-			continue;
+	_bursts.erase(ranges::remove_if(_bursts, [&](const Burst &burst) {
+		return now >= burst.launch + burst.flight + burst.life;
+	}), end(_bursts));
+}
+
+QRegion FireworksBursts::region(const QRectF &rect) const {
+	auto result = QRegion();
+	for (const auto &burst : _bursts) {
+		if (_now >= burst.launch) {
+			result += bounds(burst, rect);
 		}
-		if (now >= i->launch && !_area.isEmpty()) {
-			dirty |= bounds(*i, _area);
-		}
-		++i;
 	}
-	if (_area.isEmpty()) {
-		_update(QRect()); // not painted yet: all of it
-	} else if (const auto rect = dirty | _lastDirty; !rect.isEmpty()) {
-		_update(rect); // where they are, and where they were
-	}
-	_lastDirty = dirty;
-	if (finished()) {
-		_animation.stop();
-	}
+	return result;
 }
 
 bool FireworksBursts::finished() const {
 	return _salvo && (_launched >= _salvo) && _bursts.empty();
 }
 
-bool FireworksBursts::paint(QPainter &p, const QRectF &rect) {
-	_area = rect;
-	if (finished()) {
-		return false;
-	}
-	const auto now = timeNow();
+void FireworksBursts::paint(QPainter &p, const QRectF &rect) const {
 	PainterHighQualityEnabler hq(p);
 	p.save();
-	p.setClipRect(rect);
+	p.setClipRect(rect, Qt::IntersectClip);
 	for (const auto &burst : _bursts) {
-		if (now >= burst.launch) {
-			paintBurst(p, burst, rect, now);
+		if (_now >= burst.launch) {
+			paintBurst(p, burst, rect);
 		}
 	}
 	p.restore();
-	return true;
 }
 
-void FireworksBursts::paintBurst(QPainter &p, const Burst &burst, const QRectF &area, crl::time now) {
+void FireworksBursts::paintBurst(QPainter &p, const Burst &burst, const QRectF &area) const {
+	const auto now = _now;
 	const auto r = radius(burst, area);
 	const auto c = Center(burst.x, burst.y, r, area);
 	const auto line = [&](QColor color, float64 width, QPointF from, QPointF to) {
@@ -234,16 +210,6 @@ void FireworksBursts::paintBurst(QPainter &p, const Burst &burst, const QRectF &
 			continue;
 		}
 		line(WithAlpha(color(spark.color), alpha), width, at(std::max(e - kSparkTrail, 0.)), at(e));
-	}
-}
-
-void FireworksBursts::setPaused(bool paused) {
-	paused |= anim::Disabled();
-	if (paused && !_paused.at) {
-		_paused.at = crl::now();
-	} else if (!paused && _paused.at) {
-		_paused.diff += crl::now() - _paused.at;
-		_paused.at = 0;
 	}
 }
 

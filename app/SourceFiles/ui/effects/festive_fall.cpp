@@ -131,7 +131,7 @@ QImage FestiveFall::Sprite(Kind kind, bool shape, float64 size, QColor color) {
 		: Accent(kind, style::ConvertScaleExact(size), color);
 }
 
-FestiveFall::FestiveFall(Kind kind, Fn<void(const QRect &r)> updateCallback, bool rising)
+FestiveFall::FestiveFall(Kind kind, crl::time now, bool rising)
 : _kind(kind)
 , _rising(rising)
 , _lifeLength({ 300 * 2, 100 * 2 })
@@ -143,28 +143,21 @@ FestiveFall::FestiveFall(Kind kind, Fn<void(const QRect &r)> updateCallback, boo
 , _appearProgressTill(200. / _deathTime.from)
 , _disappearProgressAfter(_appearProgressTill)
 , _renderMargins(1, 1, 1, 1)
-, _animation([=](crl::time now) {
-	if (now > _nextBirthTime && !_paused.at) {
-		createParticle(now);
-	}
-	if (_rectToUpdate.isValid()) {
-		updateCallback(base::take(_rectToUpdate));
-	}
-}) {
-	{
-		// Already falling when it appears, as the snow is.
-		const auto from = _deathTime.from + _deathTime.length;
-		auto r = bytes::vector(from + 1);
-		base::RandomFill(r.data(), r.size());
+, _now(now) {
+	// Already falling when it appears, as the snow is.
+	const auto from = _deathTime.from + _deathTime.length;
+	auto r = bytes::vector(from + 1);
+	base::RandomFill(r.data(), r.size());
 
-		const auto now = crl::now();
-		for (auto i = -from; i < 0; i += randomInterval(_lifeLength, r[-i])) {
-			createParticle(now + i);
-		}
-		updateCallback(_rectToUpdate);
+	for (auto i = -from; i < 0; i += randomInterval(_lifeLength, r[-i])) {
+		createParticle(now + i);
 	}
-	if (!anim::Disabled()) {
-		_animation.start();
+}
+
+void FestiveFall::advance(crl::time now) {
+	_now = now;
+	if (now > _nextBirthTime) {
+		createParticle(now);
 	}
 }
 
@@ -174,24 +167,19 @@ int FestiveFall::randomInterval(
 	return interval.from + (uchar(random) % interval.length);
 }
 
-crl::time FestiveFall::timeNow() const {
-	return _paused.at ? _paused.at : (crl::now() - _paused.diff);
-}
-
 const QImage &FestiveFall::sprite(const Particle &particle) const {
 	return (particle.type == Type::Shape)
 		? _shapes[particle.size]
 		: _accents[particle.size];
 }
 
-void FestiveFall::paint(QPainter &p, const QRectF &rect) {
-	const auto opacity = p.opacity();
-	PainterHighQualityEnabler hq(p);
-	const auto now = timeNow();
+template <typename Callback>
+void FestiveFall::enumerate(const QRectF &rect, Callback &&callback) const {
 	for (const auto &particle : _particles) {
-		const auto progress = (now - particle.birthTime)
+		const auto progress = (_now - particle.birthTime)
 			/ float64(particle.deathTime - particle.birthTime);
-		if (progress > 1.) {
+		const auto &image = sprite(particle);
+		if (progress > 1. || image.isNull()) {
 			continue;
 		}
 		const auto appearProgress = std::clamp(
@@ -201,8 +189,6 @@ void FestiveFall::paint(QPainter &p, const QRectF &rect) {
 		const auto disappearProgress = 1.
 			- (std::clamp(progress - _disappearProgressAfter, 0., 1.)
 				/ (1. - _disappearProgressAfter));
-
-		p.setOpacity(appearProgress * disappearProgress * opacity);
 
 		const auto startX = rect.x() + rect.width() * particle.relativeX;
 		// Rising: the same path, mirrored from the bottom edge.
@@ -215,27 +201,28 @@ void FestiveFall::paint(QPainter &p, const QRectF &rect) {
 		const auto x = anim::interpolateF(startX, endX, progress);
 		const auto y = anim::interpolateF(startY, endY, progress);
 
-		const auto &image = sprite(particle);
-		if (image.isNull()) {
-			continue;
-		}
 		const auto size = QSizeF(image.size()) / image.devicePixelRatio();
 		const auto pos = QPointF(x - size.width() / 2., y - size.height() / 2.);
-		p.drawImage(pos, image);
-		_rectToUpdate |= QRectF(pos, size).toAlignedRect() + _renderMargins;
+		callback(image, QRectF(pos, size), appearProgress * disappearProgress);
 	}
+}
+
+void FestiveFall::paint(QPainter &p, const QRectF &rect) const {
+	const auto opacity = p.opacity();
+	PainterHighQualityEnabler hq(p);
+	enumerate(rect, [&](const QImage &image, const QRectF &box, float64 shown) {
+		p.setOpacity(shown * opacity);
+		p.drawImage(box.topLeft(), image);
+	});
 	p.setOpacity(opacity);
 }
 
-void FestiveFall::setPaused(bool paused) {
-	paused |= anim::Disabled();
-	if (paused) {
-		_paused.diff = 0;
-		_paused.at = crl::now();
-	} else {
-		_paused.diff = _paused.at ? (crl::now() - _paused.at) : 0;
-		_paused.at = 0;
-	}
+QRegion FestiveFall::region(const QRectF &rect) const {
+	auto result = QRegion();
+	enumerate(rect, [&](const QImage &, const QRectF &box, float64) {
+		result += box.toAlignedRect() + _renderMargins;
+	});
+	return result;
 }
 
 void FestiveFall::setColor(QColor color) {

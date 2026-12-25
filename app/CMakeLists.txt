@@ -147,6 +147,8 @@ PRIVATE
     window/window_slide_animation.h
     window/seasonal.cpp
     window/seasonal.h
+    ui/effects/live_layer.cpp
+    ui/effects/live_layer.h
     ui/effects/snowflakes.cpp
     ui/effects/snowflakes.h
     ui/effects/festive_fall.cpp
@@ -786,6 +788,8 @@ add_executable(WhatagramSeasonalTests
     SourceFiles/window/theme.h
     SourceFiles/window/tray.cpp
     SourceFiles/window/tray.h
+    SourceFiles/ui/effects/live_layer.cpp
+    SourceFiles/ui/effects/live_layer.h
     SourceFiles/ui/effects/snowflakes.cpp
     SourceFiles/ui/effects/snowflakes.h
     SourceFiles/ui/effects/festive_fall.cpp

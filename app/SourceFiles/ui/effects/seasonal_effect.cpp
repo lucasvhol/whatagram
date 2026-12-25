@@ -12,8 +12,10 @@
 #include "styles/palette.h"
 #include "styles/style_widgets.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
 #include <QtCore/QTimer>
+#include <QtGui/QPaintEvent>
 
 #include <array>
 #include <optional>
@@ -24,6 +26,11 @@ namespace {
 // Subtle on purpose: a handful of sprites drifting over the cover.
 constexpr auto kDriftCount = 12;
 constexpr auto kDriftSpeed = 1.6;
+
+// The particles take ten seconds for some 150 px, half a pixel a frame; the
+// fireworks' sparks are quick.
+constexpr auto kFrameInterval = 33;
+constexpr auto kQuickFrameInterval = 16;
 
 [[nodiscard]] bool DarkBackground() {
 	return st::windowBg->c.lightnessF() < 0.5;
@@ -141,6 +148,73 @@ constexpr auto kConfetti = std::array{ 0xE8BC2C, 0xD0049E, 0x02CBFE, 0xFE8C27, 0
 
 } // namespace
 
+// One pace for all that is on the screen (the chat list and a conversation
+// have an effect each), so a frame of them all is shown at once.
+class SeasonalTicker final : public QObject {
+public:
+	static void Set(not_null<SeasonalEffect*> effect, int interval) {
+		if (!Instance) {
+			Instance = new SeasonalTicker(QCoreApplication::instance());
+		}
+		Instance->_list.emplace_or_assign(effect, Entry{ interval });
+		Instance->refresh();
+	}
+	static void Remove(not_null<SeasonalEffect*> effect) {
+		if (Instance && Instance->_list.remove(effect)) {
+			Instance->refresh();
+		}
+	}
+
+private:
+	struct Entry {
+		int interval = 0;
+		crl::time shown = 0;
+	};
+
+	explicit SeasonalTicker(QObject *parent) : QObject(parent) {
+		_timer.setTimerType(Qt::PreciseTimer); // an even pace
+		_timer.callOnTimeout(this, [=] { tick(); });
+	}
+
+	void refresh() {
+		auto interval = 0;
+		for (const auto &[effect, entry] : _list) {
+			interval = interval ? std::min(interval, entry.interval) : entry.interval;
+		}
+		if (!interval) {
+			_timer.stop();
+		} else if (!_timer.isActive() || _timer.interval() != interval) {
+			_timer.start(interval);
+		}
+	}
+
+	void tick() {
+		const auto now = crl::now();
+		auto due = std::vector<not_null<SeasonalEffect*>>();
+		for (auto &[effect, entry] : _list) {
+			// Next to a quicker one: every other tick, or so.
+			if (now - entry.shown + _timer.interval() / 2 >= entry.interval) {
+				entry.shown = now;
+				due.push_back(effect);
+			}
+		}
+		for (const auto &effect : due) {
+			if (_list.contains(effect)) {
+				effect->frame();
+			}
+		}
+		LiveLayer::Flush();
+	}
+
+	static QPointer<SeasonalTicker> Instance;
+
+	base::flat_map<not_null<SeasonalEffect*>, Entry> _list;
+	QTimer _timer;
+
+};
+
+QPointer<SeasonalTicker> SeasonalTicker::Instance;
+
 SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 : RpWidget(parent)
 , _season(args.season)
@@ -148,11 +222,10 @@ SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 , _style(args.style.value_or(Window::StyleFor(Window::CurrentSeasonalPrefs(), args.season)))
 , _background(std::move(args.background))
 , _snowLayers(std::clamp(args.snowLayers, 1, 4))
-, _frameInterval(args.frameInterval)
 , _opacity(args.opacity)
 , _pauseWhenInactive(args.pauseWhenInactive)
 , _celebratePending(args.celebrate && Window::IsCelebration(args.season))
-, _driftAnimation([=] { driftFrame(); }) {
+, _layer(this) {
 	setAttribute(Qt::WA_TransparentForMouseEvents);
 	// Not WA_OpaquePaintEvent (as tdesktop's own snow widget): Qt moves an
 	// opaque widget by copying its old pixels, and the menu slides it in,
@@ -177,41 +250,64 @@ SeasonalEffect::SeasonalEffect(QWidget *parent, Args args)
 	}
 }
 
-SeasonalEffect::~SeasonalEffect() = default;
-
-// One step of the drifting sprites: they move here, once a frame, and only
-// the spots they leave and reach repaint (over a live chat that keeps the
-// content beneath from repainting whole every frame).
-void SeasonalEffect::driftFrame() {
-	if (!_drift) {
-		return;
-	}
-	if (_pauseWhenInactive && !window()->isActiveWindow()) {
-		return;
-	}
-	if (_background) {
-		_drift->advance();
-		update();
-		return;
-	}
-	auto dirty = _drift->region();
-	_drift->advance();
-	dirty += _drift->region();
-	update(dirty);
+SeasonalEffect::~SeasonalEffect() {
+	SeasonalTicker::Remove(this);
 }
 
-void SeasonalEffect::requestFrame() {
-	if (_pauseWhenInactive && !window()->isActiveWindow()) {
+// The particles' time: stands still while nothing should move, so they go
+// on from where they were.
+crl::time SeasonalEffect::clock() const {
+	return (_heldAt ? _heldAt : crl::now()) - _heldFor;
+}
+
+void SeasonalEffect::hold(bool still) {
+	if (still == (_heldAt != 0)) {
+		return;
+	} else if (still) {
+		_heldAt = crl::now();
+	} else {
+		_heldFor += crl::now() - std::exchange(_heldAt, 0);
+	}
+	if (_drift) {
+		_drift->setPaused(still); // has a clock of its own
+	}
+}
+
+// Everything moves here, once a frame, and only the spots the particles
+// leave and reach are drawn.
+void SeasonalEffect::frame() {
+	const auto covered = _layer.covered();
+	hold(covered);
+	if (covered) {
 		return;
 	}
-	if (_frameInterval > 0) {
-		const auto now = crl::now();
-		if (now - _lastFrame < _frameInterval) {
-			return;
-		}
-		_lastFrame = now;
+	auto changed = particlesRegion();
+	const auto now = clock();
+	for (const auto &snow : _snow) {
+		snow->advance(now);
 	}
-	update();
+	for (const auto &fall : _fall) {
+		fall->advance(now);
+	}
+	if (_drift) {
+		_drift->advance();
+	}
+	if (_bursts) {
+		_bursts->advance(now);
+	}
+	if (_salvo) {
+		_salvo->advance(now);
+	}
+	changed += particlesRegion();
+	if (_salvo && _salvo->finished()) {
+		_salvo = nullptr; // finite: done, freed
+		refreshAnimation();
+	}
+	if (_fireworks) {
+		update(changed); // it needs a usual repaint anyway
+	} else {
+		_layer.repaint(changed, [&](QPainter &p) { paintParticles(p); });
+	}
 }
 
 bool SeasonalEffect::hasSnow() const {
@@ -235,7 +331,11 @@ bool SeasonalEffect::celebrating() const {
 }
 
 bool SeasonalEffect::driftAnimating() const {
-	return _driftAnimation.animating();
+	return _drift && animating();
+}
+
+bool SeasonalEffect::animating() const {
+	return _ticking && !_heldAt;
 }
 
 void SeasonalEffect::create() {
@@ -244,30 +344,20 @@ void SeasonalEffect::create() {
 	if (_season == Season::None || anim::Disabled()) {
 		return;
 	}
-	const auto repaint = [=](const QRect &r) {
-		if (_frameInterval > 0 || _pauseWhenInactive) {
-			requestFrame();
-		} else {
-			update(r);
-		}
-	};
 	using Style = Window::EffectStyle;
 	const auto falls = (_style == Style::Fall) || (_style == Style::Rise);
 	if (_season == Season::Christmas && falls && _snow.empty()) {
 		for (auto i = 0; i != _snowLayers; ++i) {
-			auto snow = std::make_unique<Snowflakes>(repaint);
+			auto snow = std::make_unique<Snowflakes>(clock());
 			snow->setBrush(SnowColor());
-			snow->setPaused(_paused);
 			_snow.push_back(std::move(snow));
 		}
 	}
-	// The other festive themes fall exactly as the snow: as many layers,
-	// the same updates.
+	// The other festive themes fall exactly as the snow, as many layers.
 	if (const auto kind = FallKind(_season); kind && falls && _fall.empty()) {
 		for (auto i = 0; i != _snowLayers; ++i) {
-			auto fall = std::make_unique<FestiveFall>(*kind, repaint, _style == Style::Rise);
+			auto fall = std::make_unique<FestiveFall>(*kind, clock(), _style == Style::Rise);
 			fall->setColor(FallColor(_season));
-			fall->setPaused(_paused);
 			_fall.push_back(std::move(fall));
 		}
 	}
@@ -275,14 +365,7 @@ void SeasonalEffect::create() {
 		_bursts = std::make_unique<FireworksBursts>(FireworksBursts::Args{
 			.colors = BurstColors(_season),
 			.density = float64(_snowLayers), // as many on a taller area
-		}, [=](const QRect &r) {
-			if (r.isEmpty()) {
-				update();
-			} else {
-				repaint(r);
-			}
-		});
-		_bursts->setPaused(_paused);
+		}, clock());
 	}
 	if (_style == Style::Drift && !_drift) {
 		auto sprites = Sprites(_season);
@@ -296,13 +379,13 @@ void SeasonalEffect::create() {
 				.spread = true,
 			});
 			applyDriftGeometry();
-			_drift->setPaused(_paused);
+			_drift->setPaused(_heldAt != 0);
 		}
 	}
 	if (!_paused) {
 		startFireworks();
 	}
-	refreshDriftAnimation();
+	refreshAnimation();
 }
 
 void SeasonalEffect::destroy() {
@@ -310,10 +393,11 @@ void SeasonalEffect::destroy() {
 	destroyAmbient();
 	_fireworks = nullptr;
 	_salvo = nullptr;
+	_layer.forget();
+	refreshAnimation();
 }
 
 void SeasonalEffect::destroyAmbient() {
-	_driftAnimation.stop();
 	_snow.clear();
 	_fall.clear();
 	_drift = nullptr;
@@ -330,25 +414,37 @@ void SeasonalEffect::startFireworks() {
 		_salvo = std::make_unique<FireworksBursts>(FireworksBursts::Args{
 			.colors = BurstColors(_season),
 			.salvo = 5,
-		}, [=](const QRect &r) {
-			if (r.isEmpty()) {
-				update();
-			} else {
-				update(r);
-			}
-		});
+		}, clock());
+		refreshAnimation();
 		return;
 	}
+	// Upstream's: ticks by itself while it lasts, over the whole area.
 	_fireworks = std::make_unique<FireworksAnimation>([=] { update(); });
 }
 
-void SeasonalEffect::refreshDriftAnimation() {
-	const auto run = _drift && !_paused && isVisible() && !anim::Disabled();
-	if (run && !_driftAnimation.animating()) {
-		_driftAnimation.start();
-	} else if (!run && _driftAnimation.animating()) {
-		_driftAnimation.stop();
+void SeasonalEffect::refreshAnimation() {
+	const auto quick = (_bursts || _salvo);
+	const auto any = quick || _drift || !_snow.empty() || !_fall.empty();
+	const auto run = any
+		&& !_paused
+		&& isVisible()
+		&& !anim::Disabled()
+		&& (!_pauseWhenInactive || isActiveWindow());
+	hold(!run);
+	_ticking = run;
+	if (run) {
+		SeasonalTicker::Set(this, quick ? kQuickFrameInterval : kFrameInterval);
+	} else {
+		SeasonalTicker::Remove(this);
 	}
+}
+
+bool SeasonalEffect::eventHook(QEvent *e) {
+	const auto type = e->type();
+	if (type == QEvent::WindowActivate || type == QEvent::WindowDeactivate) {
+		refreshAnimation();
+	}
+	return RpWidget::eventHook(e);
 }
 
 void SeasonalEffect::setPaused(bool paused) {
@@ -356,25 +452,10 @@ void SeasonalEffect::setPaused(bool paused) {
 		return;
 	}
 	_paused = paused;
-	for (const auto &snow : _snow) {
-		snow->setPaused(paused);
-	}
-	for (const auto &fall : _fall) {
-		fall->setPaused(paused);
-	}
-	if (_drift) {
-		_drift->setPaused(paused);
-	}
-	if (_bursts) {
-		_bursts->setPaused(paused);
-	}
-	if (_salvo) {
-		_salvo->setPaused(paused);
-	}
+	refreshAnimation();
 	if (!paused) {
 		startFireworks();
 	}
-	refreshDriftAnimation();
 	update();
 }
 
@@ -449,17 +530,32 @@ void SeasonalEffect::applyDriftGeometry() {
 
 void SeasonalEffect::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	const auto clip = e->rect();
 	if (_background) {
-		_background(p, clip);
+		p.save();
+		_background(p, e->rect());
+		p.restore();
 	}
+	_layer.keep(p, e->region());
+	p.save();
+	paintParticles(p);
+	p.restore();
+	if (_fireworks && !_fireworks->paint(p, rect())) {
+		_fireworks = nullptr; // finite: done, freed
+	}
+}
+
+// Each layer covers its own band, so density matches the cover's.
+QRectF SeasonalEffect::band(int index, int count) const {
+	const auto size = height() / float64(std::max(count, 1));
+	return QRectF(0., size * index, width(), size);
+}
+
+void SeasonalEffect::paintParticles(QPainter &p) {
 	p.setOpacity(_opacity);
-	// Each layer covers its own band, so density matches the cover's.
 	const auto paintBands = [&](const auto &layers) {
 		const auto count = int(layers.size());
-		const auto band = height() / float64(std::max(count, 1));
 		for (auto i = 0; i != count; ++i) {
-			layers[i]->paint(p, QRectF(0., band * i, width(), band));
+			layers[i]->paint(p, band(i, count));
 		}
 	};
 	paintBands(_snow);
@@ -470,12 +566,31 @@ void SeasonalEffect::paintEvent(QPaintEvent *e) {
 	if (_bursts) {
 		_bursts->paint(p, QRectF(rect()));
 	}
-	if (_fireworks && !_fireworks->paint(p, rect())) {
-		_fireworks = nullptr; // finite: done, freed
+	if (_salvo) {
+		_salvo->paint(p, QRectF(rect()));
 	}
-	if (_salvo && !_salvo->paint(p, QRectF(rect()))) {
-		_salvo = nullptr; // finite: done, freed
+}
+
+QRegion SeasonalEffect::particlesRegion() const {
+	auto result = QRegion();
+	const auto addBands = [&](const auto &layers) {
+		const auto count = int(layers.size());
+		for (auto i = 0; i != count; ++i) {
+			result += layers[i]->region(band(i, count));
+		}
+	};
+	addBands(_snow);
+	addBands(_fall);
+	if (_drift) {
+		result += _drift->region();
 	}
+	if (_bursts) {
+		result += _bursts->region(QRectF(rect()));
+	}
+	if (_salvo) {
+		result += _salvo->region(QRectF(rect()));
+	}
+	return result;
 }
 
 namespace {

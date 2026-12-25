@@ -3800,9 +3800,9 @@ void MainWindow::updateGeometries() {
 }
 
 // Seasonal effects over the chat list and the open conversation (their own
-// options next to "Effects on the whole menu"). Over live content only the
-// spots the sprites leave and reach repaint each frame; they are a little
-// fainter, and stop while the window is in the background.
+// options next to "Effects on the whole menu"), a little fainter there. The
+// content beneath is not painted again for them (Ui::LiveLayer), and they
+// stop while the window is in the background.
 void MainWindow::refreshSeasonalOverlays() {
 	const auto prefs = CurrentSeasonalPrefs();
 	const auto season = Theme::CurrentEffectSeason();

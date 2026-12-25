@@ -20,6 +20,7 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QProcess>
 #include <QtCore/QRandomGenerator>
 #include <algorithm>
 #include <cmath>
@@ -29,8 +30,12 @@
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QTimer>
 #include <QtCore/QTimeZone>
+#include <QtGui/QBackingStore>
 #include <QtGui/QPainter>
+#include <QtGui/QPaintEvent>
+#include <QtWidgets/QGraphicsOpacityEffect>
 #include <QtTest/QtTest>
 
 namespace Window {
@@ -118,6 +123,9 @@ private Q_SLOTS:
 	void hiddenEffectStopsScheduling();
 	void festiveFallsAsTheSnowDoes();
 	void pausedEffectHoldsStill();
+	void framesLeaveTheContentAlone();
+	void framesMatchAFullRepaint();
+	void nothingMovesUnseen();
 	void fireworksAreFiniteAndWaitForShow();
 	void effectStylesChangeTheEffect();
 	void destroyingWhileAnimatingIsSafe();
@@ -540,6 +548,300 @@ void SeasonalTests::pausedEffectHoldsStill() {
 	QVERIFY(effect.driftAnimating());
 	effect.setPaused(true);
 	QVERIFY(!effect.driftAnimating());
+}
+
+namespace {
+
+// Stands for a conversation: rows of different colors that can scroll and
+// change, counting how often it is asked to paint.
+class LiveContent final : public QWidget {
+public:
+	using QWidget::QWidget;
+
+	int paints = 0;
+	int shift = 0;
+	QRect gif; // plays there
+	int gifFrame = 0;
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		++paints;
+		auto p = QPainter(this);
+		p.fillRect(e->rect(), QColor(20, 30, 40));
+		p.setRenderHint(QPainter::Antialiasing);
+		for (auto y = 0; y < height(); y += 23) {
+			const auto row = (y + shift) / 23;
+			p.setBrush(QColor((row * 37) % 255, (row * 71) % 255, (row * 113) % 255));
+			p.setPen(Qt::white);
+			p.drawRoundedRect(QRectF(7.3 + (row % 5) * 11, y + 1.5, width() * 0.6, 19.), 6, 6);
+			p.drawText(QPointF(20., y + 15.), QString::number(row * 1234567));
+		}
+		if (!gif.isEmpty()) {
+			p.setRenderHint(QPainter::Antialiasing, false);
+			p.fillRect(gif, QColor((gifFrame * 47) % 255, (gifFrame * 91) % 255, 80));
+			p.fillRect(QRect(gif.x() + (gifFrame * 5) % gif.width(), gif.y(), 1, gif.height()), Qt::white);
+		}
+	}
+};
+
+// Something above the effect: a round button, a bar.
+class Above final : public QWidget {
+public:
+	Above(QWidget *parent, QColor color) : QWidget(parent), _color(color) {
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(_color);
+		p.drawEllipse(rect());
+	}
+
+private:
+	const QColor _color;
+
+};
+
+[[nodiscard]] QImage Shown(QWidget *window) {
+	const auto device = window->backingStore()->paintDevice();
+	return static_cast<QImage*>(device)->copy();
+}
+
+constexpr auto kSameColor = 2; // of 255
+
+// The window as the frames left it against all of it painted again.
+[[nodiscard]] QString DiffersFromRepaint(QWidget *window, Ui::SeasonalEffect &effect) {
+	const auto shown = Shown(window);
+	effect.setPaused(true); // the same moment
+	window->repaint();
+	const auto right = Shown(window);
+	effect.setPaused(false);
+	if (shown == right) {
+		return QString();
+	}
+	auto count = 0;
+	auto most = 0;
+	auto first = QPoint();
+	for (auto y = 0; y != right.height(); ++y) {
+		for (auto x = 0; x != right.width(); ++x) {
+			const auto a = shown.pixel(x, y);
+			const auto b = right.pixel(x, y);
+			if (a != b && !count++) {
+				first = { x, y };
+			}
+			most = std::max({
+				most,
+				std::abs(qRed(a) - qRed(b)),
+				std::abs(qGreen(a) - qGreen(b)),
+				std::abs(qBlue(a) - qBlue(b)),
+			});
+		}
+	}
+	// A turned sprite is sampled from where each of its pieces starts: Qt
+	// rounds a pixel of it differently by a step or two.
+	return (most <= kSameColor)
+		? QString()
+		: u"%1 pixels, by up to %2, first at %3,%4"_q.arg(count).arg(most).arg(first.x()).arg(first.y());
+}
+
+struct EveryStyle {
+	Season season;
+	EffectStyle style;
+};
+[[nodiscard]] std::vector<EveryStyle> EveryEffect() {
+	auto result = std::vector<EveryStyle>();
+	for (const auto season : AllSeasons()) {
+		for (const auto style : EffectStyles(season)) {
+			result.push_back({ season, style });
+		}
+	}
+	return result;
+}
+
+} // namespace
+
+void SeasonalTests::framesLeaveTheContentAlone() {
+	// The reason for Ui::LiveLayer: a frame over a conversation used to
+	// paint every message again, half of a processor core in all.
+	auto host = QWidget();
+	host.resize(420, 520);
+	auto content = LiveContent(&host);
+	content.setGeometry(host.rect());
+	host.show();
+	QVERIFY(QTest::qWaitForWindowExposed(&host));
+	for (const auto &[season, style] : EveryEffect()) {
+		const auto tag = SeasonName(season) + u" / "_q + EffectStyleName(season, style);
+		auto effect = Ui::SeasonalEffect(&host, { .season = season, .style = style, .snowLayers = 2, .opacity = 0.7 });
+		effect.setGeometry(QRect(10, 20, 380, 470));
+		effect.show();
+		Spin(100);
+		const auto paints = content.paints;
+		const auto direct = effect.directFrames();
+		Spin(300);
+		QVERIFY2(effect.directFrames() > direct + 3, qPrintable(tag));
+		QCOMPARE(content.paints, paints);
+
+		// After a picture of the window (a transition) the copy is taken
+		// again, all of it at once.
+		(void)host.grab();
+		Spin(100);
+		const auto after = content.paints;
+		Spin(200);
+		QCOMPARE(content.paints, after);
+	}
+}
+
+void SeasonalTests::framesMatchAFullRepaint() {
+	auto runs = std::vector<std::unique_ptr<QProcess>>();
+	if (!qEnvironmentVariableIsSet("WHATAGRAM_TEST_RATIO")) {
+		// The window's own scale is set before the application starts: these
+		// run next to this one.
+		for (const auto ratio : { "1.25", "1.5", "2" }) {
+			auto env = QProcessEnvironment::systemEnvironment();
+			env.insert(u"WHATAGRAM_TEST_RATIO"_q, QString::fromLatin1(ratio));
+			env.insert(u"QT_SCALE_FACTOR"_q, QString::fromLatin1(ratio));
+			runs.push_back(std::make_unique<QProcess>());
+			runs.back()->setProcessEnvironment(env);
+			runs.back()->setProcessChannelMode(QProcess::MergedChannels);
+			runs.back()->start(
+				QCoreApplication::applicationFilePath(),
+				{ u"framesMatchAFullRepaint"_q, u"-o"_q, _data.filePath(u"ratio_%1.txt"_q.arg(QString::fromLatin1(ratio))) + u",txt"_q });
+		}
+	}
+	auto host = QWidget();
+	host.resize(421, 523); // odd: edges fall between pixels
+	auto content = LiveContent(&host);
+	content.setGeometry(3, 5, 411, 507);
+	host.show();
+	QVERIFY(QTest::qWaitForWindowExposed(&host));
+	if (qEnvironmentVariableIsSet("WHATAGRAM_TEST_RATIO")) {
+		QCOMPARE(host.devicePixelRatio(), qEnvironmentVariable("WHATAGRAM_TEST_RATIO").toDouble());
+	}
+	for (const auto &[season, style] : EveryEffect()) {
+		const auto tag = SeasonName(season) + u" / "_q + EffectStyleName(season, style);
+		auto effect = Ui::SeasonalEffect(&host, { .season = season, .style = style, .snowLayers = 2, .opacity = 0.7 });
+		effect.setGeometry(QRect(11, 21, 379, 467));
+		effect.show();
+		auto button = Above(&host, QColor(255, 255, 255, 120));
+		button.setGeometry(140, 101, 151, 303);
+		button.show();
+		auto solid = Above(&host, QColor(0, 90, 60));
+		solid.setGeometry(37, 41, 93, 87);
+		solid.show();
+		const auto check = [&](const QString &when) {
+			const auto before = effect.directFrames();
+			QElapsedTimer timer;
+			timer.start();
+			do {
+				Spin(100);
+			} while (effect.directFrames() < before + 3 && timer.elapsed() < 3000);
+			const auto differs = DiffersFromRepaint(&host, effect);
+			QVERIFY2(effect.directFrames() > before, qPrintable(tag + u": no frame "_q + when));
+			QVERIFY2(differs.isEmpty(), qPrintable(tag + u", "_q + when + u": "_q + differs));
+		};
+		check(u"at rest"_q);
+		// A new message: a part of the content.
+		content.shift += 23 * 7;
+		content.update(0, 200, content.width(), 61);
+		content.update(0, 0, content.width(), 200);
+		content.update(0, 261, content.width(), content.height() - 261);
+		check(u"the content changed"_q);
+		content.scroll(0, -23);
+		content.shift += 23;
+		content.update();
+		check(u"scrolled"_q);
+		button.move(97, 188);
+		check(u"something above moved"_q);
+		effect.setGeometry(QRect(31, 60, 345, 401));
+		check(u"moved and resized"_q);
+		// A GIF plays beneath, and the effect goes on over it.
+		content.gif = QRect(60, 90, 220, 260);
+		auto player = QTimer();
+		player.callOnTimeout([&] {
+			++content.gifFrame;
+			content.update(content.gif);
+		});
+		player.start(20);
+		const auto played = effect.directFrames();
+		Spin(400);
+		player.stop();
+		QCoreApplication::processEvents(); // its last frame
+		QVERIFY2(effect.directFrames() > played, qPrintable(tag));
+		check(u"after a GIF played"_q);
+		content.gif = QRect();
+		content.update();
+		// Faded as a whole, as a page change does, and back.
+		const auto fade = new QGraphicsOpacityEffect(&content);
+		fade->setOpacity(0.4);
+		content.setGraphicsEffect(fade);
+		check(u"the content faded"_q);
+		content.setGraphicsEffect(nullptr);
+		check(u"and back"_q);
+		(void)host.grab(); // a picture of it, for a transition
+		check(u"after a picture"_q);
+		button.hide();
+		check(u"nothing above"_q);
+	}
+	for (const auto &run : runs) {
+		QVERIFY(run->waitForFinished(60000));
+		auto log = QFile(run->arguments().back().chopped(4));
+		const auto text = log.open(QIODevice::ReadOnly) ? log.readAll() : QByteArray("no log");
+		QVERIFY2(run->exitCode() == 0, text.constData());
+	}
+}
+
+void SeasonalTests::nothingMovesUnseen() {
+	auto host = QWidget();
+	host.resize(300, 320);
+	auto content = LiveContent(&host);
+	content.setGeometry(host.rect());
+	host.show();
+	QVERIFY(QTest::qWaitForWindowExposed(&host));
+	host.activateWindow();
+	QVERIFY(QTest::qWaitForWindowActive(&host));
+	auto effect = Ui::SeasonalEffect(&host, { .season = Season::Christmas, .snowLayers = 2, .pauseWhenInactive = true });
+	effect.setGeometry(host.rect());
+	effect.show();
+	const auto still = [&] {
+		const auto frames = effect.directFrames();
+		const auto paints = content.paints;
+		Spin(200);
+		return (effect.directFrames() == frames) && (content.paints == paints);
+	};
+	Spin(100);
+	QVERIFY(effect.animating());
+	QVERIFY(!still());
+
+	// Settings or a box, all over it.
+	auto box = Above(&host, QColor(0, 0, 0, 90));
+	box.setGeometry(host.rect());
+	box.show();
+	Spin(100);
+	QVERIFY(!effect.animating());
+	QVERIFY(still());
+	// One that lets the mouse through is only a decoration.
+	box.setAttribute(Qt::WA_TransparentForMouseEvents);
+	Spin(100);
+	QVERIFY(effect.animating());
+	box.hide();
+	Spin(100);
+	QVERIFY(!still());
+
+	// Another window in front.
+	auto other = QWidget();
+	other.show();
+	other.activateWindow();
+	QVERIFY(QTest::qWaitForWindowActive(&other));
+	Spin(50);
+	QVERIFY(!effect.animating());
+	QVERIFY(still());
+	other.hide();
+	host.activateWindow();
+	QVERIFY(QTest::qWaitForWindowActive(&host));
+	QVERIFY(effect.animating());
+	QVERIFY(!still());
 }
 
 void SeasonalTests::fireworksAreFiniteAndWaitForShow() {

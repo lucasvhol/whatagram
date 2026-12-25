@@ -5,8 +5,9 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
-// Imported unchanged from Telegram Desktop (Telegram/SourceFiles/ui/effects,
-// snapshot of 2026-12-02) for Whatagram's seasonal effects (Phase 10G).
+// Imported from Telegram Desktop (Telegram/SourceFiles/ui/effects, snapshot
+// of 2026-12-02) for Whatagram's seasonal effects (Phase 10G), changed as
+// the header says.
 #include "ui/effects/snowflakes.h"
 
 #include "base/random.h"
@@ -75,7 +76,7 @@ namespace {
 
 } // namespace
 
-Snowflakes::Snowflakes(Fn<void(const QRect &r)> updateCallback)
+Snowflakes::Snowflakes(crl::time now)
 : _lifeLength({ 300 * 2, 100 * 2 })
 , _deathTime({ 2000 * 5, 100 * 5 })
 , _scale({ 60, 100 })
@@ -87,27 +88,20 @@ Snowflakes::Snowflakes(Fn<void(const QRect &r)> updateCallback)
 , _disappearProgressAfter(_appearProgressTill)
 , _dotMargins(3., 3., 3., 3.)
 , _renderMargins(1., 1., 1., 1.)
-, _animation([=](crl::time now) {
-	if (now > _nextBirthTime && !_paused.at) {
-		createParticle(now);
-	}
-	if (_rectToUpdate.isValid()) {
-		updateCallback(base::take(_rectToUpdate));
-	}
-}) {
-	{
-		const auto from = _deathTime.from + _deathTime.length;
-		auto r = bytes::vector(from + 1);
-		base::RandomFill(r.data(), r.size());
+, _now(now) {
+	const auto from = _deathTime.from + _deathTime.length;
+	auto r = bytes::vector(from + 1);
+	base::RandomFill(r.data(), r.size());
 
-		const auto now = crl::now();
-		for (auto i = -from; i < 0; i += randomInterval(_lifeLength, r[-i])) {
-			createParticle(now + i);
-		}
-		updateCallback(_rectToUpdate);
+	for (auto i = -from; i < 0; i += randomInterval(_lifeLength, r[-i])) {
+		createParticle(now + i);
 	}
-	if (!anim::Disabled()) {
-		_animation.start();
+}
+
+void Snowflakes::advance(crl::time now) {
+	_now = now;
+	if (now > _nextBirthTime) {
+		createParticle(now);
 	}
 }
 
@@ -117,18 +111,10 @@ int Snowflakes::randomInterval(
 	return interval.from + (uchar(random) % interval.length);
 }
 
-crl::time Snowflakes::timeNow() const {
-	return _paused.at ? _paused.at : (crl::now() - _paused.diff);
-}
-
-void Snowflakes::paint(QPainter &p, const QRectF &rect) {
-	const auto opacity = p.opacity();
-	PainterHighQualityEnabler hq(p);
-	p.setPen(Qt::NoPen);
-	p.setBrush(_brush);
-	const auto now = timeNow();
+template <typename Callback>
+void Snowflakes::enumerate(const QRectF &rect, Callback &&callback) const {
 	for (const auto &particle : _particles) {
-		const auto progress = (now - particle.birthTime)
+		const auto progress = (_now - particle.birthTime)
 			/ float64(particle.deathTime - particle.birthTime);
 		if (progress > 1.) {
 			continue;
@@ -141,8 +127,6 @@ void Snowflakes::paint(QPainter &p, const QRectF &rect) {
 			- (std::clamp(progress - _disappearProgressAfter, 0., 1.)
 				/ (1. - _disappearProgressAfter));
 
-		p.setOpacity(appearProgress * dissappearProgress * opacity);
-
 		const auto startX = rect.x() + rect.width() * particle.relativeX;
 		const auto startY = rect.y() + rect.height() * particle.relativeY;
 		const auto endX = startX + particle.velocityX;
@@ -151,31 +135,40 @@ void Snowflakes::paint(QPainter &p, const QRectF &rect) {
 		const auto x = anim::interpolateF(startX, endX, progress);
 		const auto y = anim::interpolateF(startY, endY, progress);
 
-		if (particle.type == Type::Dot) {
-			const auto renderRect = QRectF(x, y, 0., 0.)
-				+ _dotMargins * particle.scale;
-			p.drawEllipse(renderRect);
-			_rectToUpdate |= renderRect.toRect() + _renderMargins;
-		} else if (particle.type == Type::Snowflake) {
+		const auto box = [&] {
+			if (particle.type == Type::Dot) {
+				return QRectF(x, y, 0., 0.) + _dotMargins * particle.scale;
+			}
 			const auto s = _sprite.size() / style::DevicePixelRatio();
 			const auto h = s.height() / 2.;
-			const auto pos = QPointF(x - h, y - h);
-			p.drawImage(pos, _sprite);
-			_rectToUpdate |= QRectF(pos, s).toRect() + _renderMargins;
-		}
+			return QRectF(QPointF(x - h, y - h), s);
+		}();
+		callback(particle, box, appearProgress * dissappearProgress);
 	}
+}
+
+void Snowflakes::paint(QPainter &p, const QRectF &rect) const {
+	const auto opacity = p.opacity();
+	PainterHighQualityEnabler hq(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(_brush);
+	enumerate(rect, [&](const Particle &particle, const QRectF &box, float64 shown) {
+		p.setOpacity(shown * opacity);
+		if (particle.type == Type::Dot) {
+			p.drawEllipse(box);
+		} else {
+			p.drawImage(box.topLeft(), _sprite);
+		}
+	});
 	p.setOpacity(opacity);
 }
 
-void Snowflakes::setPaused(bool paused) {
-	paused |= anim::Disabled();
-	if (paused) {
-		_paused.diff = 0;
-		_paused.at = crl::now();
-	} else {
-		_paused.diff = _paused.at ? (crl::now() - _paused.at) : 0;
-		_paused.at = 0;
-	}
+QRegion Snowflakes::region(const QRectF &rect) const {
+	auto result = QRegion();
+	enumerate(rect, [&](const Particle &, const QRectF &box, float64) {
+		result += box.toAlignedRect() + _renderMargins;
+	});
+	return result;
 }
 
 void Snowflakes::setBrush(QBrush brush) {

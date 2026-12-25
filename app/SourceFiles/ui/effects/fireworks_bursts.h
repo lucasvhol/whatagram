@@ -9,12 +9,13 @@
 //   Salvo    a few bursts in quick succession, then done (the main menu's
 //            New Year celebration).
 //
-// Time-based like Ui::Snowflakes: a frame only computes where each spark is
-// now, and repaints only the bursts' own boxes.
+// Like Ui::Snowflakes the host tells it the time (advance) and repaints
+// what it touches (region).
 #pragma once
 
-#include "ui/effects/animations.h"
 #include "ui/effects/drifting_particles.h" // ParticlesRandom
+
+#include <QtGui/QRegion>
 
 namespace Ui {
 
@@ -28,13 +29,16 @@ public:
 		float64 density = 1.;
 	};
 
-	FireworksBursts(Args args, Fn<void(const QRect &r)> update);
+	FireworksBursts(Args args, crl::time now);
 
-	// Draws the bursts alive now within `rect`; false once a salvo is over.
-	bool paint(QPainter &p, const QRectF &rect);
-	void setPaused(bool paused);
+	void advance(crl::time now);
+	// Draws the bursts alive now within `rect`.
+	void paint(QPainter &p, const QRectF &rect) const;
+	// What paint() touches.
+	[[nodiscard]] QRegion region(const QRectF &rect) const;
 	void setColors(std::vector<QColor> colors);
 
+	// A salvo is over.
 	[[nodiscard]] bool finished() const;
 
 private:
@@ -56,30 +60,21 @@ private:
 		std::vector<Spark> sparks;
 	};
 
-	void tick(crl::time now);
 	void launch(crl::time at);
-	[[nodiscard]] crl::time timeNow() const;
 	[[nodiscard]] const QColor &color(int index) const;
 	[[nodiscard]] float64 radius(const Burst &burst, const QRectF &area) const;
 	[[nodiscard]] QRect bounds(const Burst &burst, const QRectF &area) const;
-	void paintBurst(QPainter &p, const Burst &burst, const QRectF &area, crl::time now);
+	void paintBurst(QPainter &p, const Burst &burst, const QRectF &area) const;
 
 	std::vector<QColor> _colors;
 	const int _salvo = 0;
 	const float64 _density = 1.;
-	Fn<void(const QRect &r)> _update;
 
 	ParticlesRandom _random;
 	std::vector<Burst> _bursts;
-	Ui::Animations::Basic _animation;
+	crl::time _now = 0;
 	crl::time _nextLaunch = 0;
 	int _launched = 0;
-	QRectF _area;
-	QRect _lastDirty;
-	struct {
-		crl::time diff = 0;
-		crl::time at = 0;
-	} _paused;
 
 };
 

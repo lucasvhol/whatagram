@@ -29,14 +29,16 @@ public:
 	};
 
 	// `rising`: they float up from the bottom instead (the Rise style).
-	FestiveFall(Kind kind, Fn<void(const QRect &r)> updateCallback, bool rising = false);
+	FestiveFall(Kind kind, crl::time now, bool rising = false);
 
 	// One of its sprites, as it falls: the outlined shape or the small
 	// accent, `size` logical px (the Drift styles reuse them).
 	[[nodiscard]] static QImage Sprite(Kind kind, bool shape, float64 size, QColor color);
 
-	void paint(QPainter &p, const QRectF &rect);
-	void setPaused(bool paused);
+	void advance(crl::time now);
+	void paint(QPainter &p, const QRectF &rect) const;
+	// What paint() touches.
+	[[nodiscard]] QRegion region(const QRectF &rect) const;
 	void setColor(QColor color);
 
 	[[nodiscard]] Kind kind() const {
@@ -68,8 +70,9 @@ private:
 		int size = 0; // 0 .. kSizeSteps - 1
 	};
 
+	template <typename Callback>
+	void enumerate(const QRectF &rect, Callback &&callback) const;
 	void createParticle(crl::time now);
-	[[nodiscard]] crl::time timeNow() const;
 	[[nodiscard]] int randomInterval(
 		const Interval &interval,
 		const gsl::byte &random) const;
@@ -88,19 +91,13 @@ private:
 	const float64 _disappearProgressAfter;
 	const QMargins _renderMargins;
 
-	Ui::Animations::Basic _animation;
 	std::array<QImage, kSizeSteps> _shapes;
 	std::array<QImage, kSizeSteps> _accents;
 
 	std::vector<Particle> _particles;
 
+	crl::time _now = 0;
 	crl::time _nextBirthTime = 0;
-	struct {
-		crl::time diff = 0;
-		crl::time at = 0;
-	} _paused;
-
-	QRect _rectToUpdate;
 
 };
 

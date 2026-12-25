@@ -6,7 +6,12 @@
 // menu snow it paints the cover beneath the particles itself (an opaque
 // widget's content), drawn from a cache so a particle frame stays cheap.
 //
-// Inherited from Telegram Desktop: Ui::Snowflakes (Christmas, unchanged),
+// Every effect moves by one clock, on one timer for them all, and a frame draws
+// only the spots the particles leave and reach, without asking what is
+// beneath to paint again (Ui::LiveLayer). Nothing ticks while it is hidden,
+// paused, or covered.
+//
+// Inherited from Telegram Desktop: Ui::Snowflakes (Christmas),
 // Ui::FireworksAnimation (the Birthday celebration's confetti, finite), and
 // Ui::DriftingParticles (Birthday's confetti stars, Ui::FourPointStarImage).
 // The other festive themes fall as the snow does (Ui::FestiveFall, the same
@@ -19,7 +24,7 @@
 #pragma once
 
 #include "ui/rp_widget.h"
-#include "ui/effects/animations.h"
+#include "ui/effects/live_layer.h"
 #include "window/seasonal.h"
 
 #include <optional>
@@ -31,6 +36,7 @@ class FestiveFall;
 class FireworksAnimation;
 class FireworksBursts;
 class DriftingParticles;
+class SeasonalTicker;
 
 class SeasonalEffect final : public RpWidget {
 public:
@@ -47,10 +53,8 @@ public:
 		// (the whole side menu) runs this many of them, for the same density
 		// (the snow and the other seasons' falls alike).
 		int snowLayers = 1;
-		// Over live content (the chat list, a conversation) every frame
-		// repaints what is beneath: at most one frame per this many ms,
-		// fainter particles, and none while the window is inactive.
-		crl::time frameInterval = 0;
+		// Over live content (the chat list, a conversation): fainter
+		// particles, holding still while the window is inactive.
 		float64 opacity = 1.;
 		bool pauseWhenInactive = false;
 	};
@@ -78,8 +82,13 @@ public:
 	}
 	[[nodiscard]] bool celebrating() const;
 	[[nodiscard]] bool driftAnimating() const;
+	[[nodiscard]] bool animating() const;
+	[[nodiscard]] int directFrames() const {
+		return _layer.direct();
+	}
 
 protected:
+	bool eventHook(QEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void showEvent(QShowEvent *e) override;
 	void hideEvent(QHideEvent *e) override;
@@ -90,21 +99,26 @@ private:
 	void destroy();
 	void destroyAmbient(); // the style's particles, not a celebration
 	void startFireworks();
-	void refreshDriftAnimation();
+	void refreshAnimation();
+	void hold(bool still);
+	[[nodiscard]] crl::time clock() const;
 	void applyPalette();
 	void applyDriftGeometry();
-	void requestFrame();
-	void driftFrame();
+	friend class SeasonalTicker;
+	void frame();
+	void paintParticles(QPainter &p);
+	[[nodiscard]] QRegion particlesRegion() const;
+	[[nodiscard]] QRectF band(int index, int count) const;
 
 	const Window::Season _season;
 	const std::optional<Window::EffectStyle> _chosenStyle;
 	Window::EffectStyle _style = Window::EffectStyle::Fall;
 	const Fn<void(QPainter&, QRect)> _background;
 	const int _snowLayers = 1;
-	const crl::time _frameInterval = 0;
 	const float64 _opacity = 1.;
 	const bool _pauseWhenInactive = false;
-	crl::time _lastFrame = 0;
+	crl::time _heldAt = 0; // the particles' clock stands still since
+	crl::time _heldFor = 0; // and stood still before, in all
 	bool _celebratePending = false;
 	bool _paused = false;
 	QRect _excluded;
@@ -114,7 +128,8 @@ private:
 	std::unique_ptr<FireworksBursts> _bursts; // the Fireworks style
 	std::unique_ptr<FireworksAnimation> _fireworks; // a celebration's confetti
 	std::unique_ptr<FireworksBursts> _salvo; // a celebration's fireworks
-	Animations::Basic _driftAnimation;
+	LiveLayer _layer;
+	bool _ticking = false;
 };
 
 // The settings' preview: a small cover card that plays an experience on
