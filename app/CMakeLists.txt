@@ -99,6 +99,8 @@ PRIVATE
     history/composer_preview.h
     history/history_widget.cpp
     history/history_widget.h
+    history/message_people.cpp
+    history/message_people.h
     intro/intro_layout.cpp
     intro/intro_layout.h
     intro/category_preview.cpp
@@ -588,6 +590,28 @@ if (WIN32)
     )
 endif()
 add_test(NAME IdentityTests COMMAND WhatagramIdentityTests)
+
+add_executable(WhatagramMessagePeopleTests
+    SourceFiles/history/message_people.cpp
+    SourceFiles/history/message_people.h
+    Tests/message_people_tests.cpp
+)
+init_target(WhatagramMessagePeopleTests)
+set_target_properties(WhatagramMessagePeopleTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramMessagePeopleTests PRIVATE ${src_loc})
+target_link_libraries(WhatagramMessagePeopleTests
+PRIVATE
+    Qt6::Core
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramMessagePeopleTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramMessagePeopleTests> $<TARGET_FILE_DIR:WhatagramMessagePeopleTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME MessagePeopleTests COMMAND WhatagramMessagePeopleTests)
 
 add_executable(WhatagramImageCacheTests
     SourceFiles/bridge/event_coalescing.h

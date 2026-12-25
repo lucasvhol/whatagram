@@ -92,8 +92,8 @@ protected:
 		auto y = 0;
 		const auto &padding = st::forwardPadding;
 		const auto readTitle = (_summary.isGroup && _summary.membershipKnown && _summary.applicableRecipients > 0)
-			? u"Read by (%1 of %2)"_q.arg(_read.size()).arg(_summary.applicableRecipients)
-			: u"Read by"_q;
+			? u"Seen by (%1 of %2)"_q.arg(_read.size()).arg(_summary.applicableRecipients)
+			: u"Seen by"_q;
 		const auto sections = {
 			std::pair{ &_read, readTitle },
 			std::pair{ &_played, u"Played by"_q },

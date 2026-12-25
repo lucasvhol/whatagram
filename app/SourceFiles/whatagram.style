@@ -619,6 +619,8 @@ menuIconSearch: icon {{ "menu/search", menuIconFg }};
 menuIconChecked: icon {{ "player/player_check", windowActiveTextFg }};
 menuIconStar: icon {{ "menu/star", menuIconFg }};
 menuIconFave: icon {{ "menu/favorite", menuIconFg }};
+menuIconReactions: icon {{ "menu/group_reactions", menuIconFg }};
+menuPeopleHeart: icon {{ "menu/read_react_s", windowSubTextFg }};
 menuIconSoundOn: icon {{ "menu/sound_enable", menuIconFg }};
 menuIconSync: icon {{ "menu/restore", menuIconFg }};
 menuIconUnfave: icon {{ "menu/unfavorite", menuIconFg }};

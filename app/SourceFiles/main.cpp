@@ -1024,8 +1024,17 @@ int main(int argc, char *argv[]) {
 	if (args.contains(u"--starred"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugStarred(); });
 	}
-	if (args.contains(u"--message-menu"_q)) {
-		QTimer::singleShot(1200, &window, [&window] { window.debugShowMessageMenu(); });
+	// --message-menu [ID]: the menu of a message, the newest one without an id.
+	if (const auto i = args.indexOf(u"--message-menu"_q); i >= 0) {
+		const auto id = args.value(i + 1).startsWith(u"--"_q) ? QString() : args.value(i + 1);
+		QTimer::singleShot(1200, &window, [&window, id] { window.debugShowMessageMenu(id); });
+	}
+	// --react ID EMOJI MS: we react to a message of the open chat, e.g. while
+	// its menu is open ("" takes the reaction back).
+	if (const auto i = args.indexOf(u"--react"_q); i >= 0 && i + 3 < args.size()) {
+		QTimer::singleShot(args[i + 3].toInt(), &window, [&window, id = args[i + 1], emoji = args[i + 2]] {
+			window.debugReact(id, emoji);
+		});
 	}
 	if (args.contains(u"--emoji-panel"_q)) {
 		QTimer::singleShot(1200, &window, [&window] { window.debugShowEmojiPanel(); });

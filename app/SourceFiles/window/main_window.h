@@ -134,7 +134,8 @@ public:
 	bool activateFromAnotherLaunch();
 	void openChatAt(const QString &chat, const QString &messageId);
 	void debugShowEmojiPanel();
-	void debugShowMessageMenu();
+	void debugShowMessageMenu(const QString &id);
+	void debugReact(const QString &id, const QString &emoji);
 	void debugSelectLast(int count);
 	void debugRingTest();
 	void debugLockChat(const QString &chat);

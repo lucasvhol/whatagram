@@ -926,6 +926,12 @@ print(bernoulli(n))```"),
             b.set_receipt(group, "G039", people[0].0, status::READ, now - 50)?;
             b.set_receipt(group, "G039", people[1].0, status::READ, now - 3600)?;
             b.set_receipt(group, "G039", people[2].0, status::DELIVERED, now - 7200)?;
+            // One of the readers reacted, and so did we.
+            b.set_reaction(group, "G039", people[0].0, "\u{1F44D}", (now - 45) * 1000)?;
+            b.set_reaction(group, "G039", me, "\u{2764}\u{FE0F}", (now - 44) * 1000)?;
+            b.set_reaction(group, "G037", people[2].0, "\u{1F44D}", (now - 43) * 1000)?;
+            b.set_reaction(group, "G037", me, "\u{1F602}", (now - 42) * 1000)?;
+            b.set_receipt(people[0].0, "ADA017", people[0].0, status::READ, now - 5)?;
         }
         // Group notes name people by number.
         b.insert_notice("120363000000000001@g.us", "NOTICE-demo", people[2].0, now - 30, "@15550000003 added @15550000004")?;

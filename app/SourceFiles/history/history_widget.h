@@ -44,6 +44,8 @@ struct LinkPreviewData;
 
 namespace History {
 
+struct MessagePeople;
+
 class ChatSearchBar;
 
 class Inner;
@@ -120,7 +122,8 @@ public:
 	// A photo or video to show in the media viewer.
 	[[nodiscard]] rpl::producer<Bridge::Message> viewRequests() const;
 	// Debug: the context menu of the newest message, at its bubble.
-	void debugShowMenuForLast();
+	void debugShowMessageMenu(const QString &id = QString());
+	void debugReact(const QString &id, const QString &emoji);
 	void debugShowReactors(const QString &emoji);
 	void debugReplyToLast();
 	void debugHeldTargets();
@@ -175,6 +178,13 @@ private:
 	};
 	[[nodiscard]] OwnReaction ownReaction(const Bridge::Message &message) const;
 	[[nodiscard]] QStringList bubbleIds(const QString &id) const;
+	// The last row of the message menu: who saw the message and who reacted.
+	void addPeopleRow(const Bridge::Message &message);
+	void fillPeopleList(
+		not_null<Ui::PopupMenu*> menu,
+		const MessagePeople &people,
+		bool own,
+		Fn<void()> showInfo);
 	void menuShot();
 	// `scheduleAt`: unix seconds to send it then (0: now).
 	void send(int64_t scheduleAt = 0);

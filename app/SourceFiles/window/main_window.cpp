@@ -3487,8 +3487,12 @@ void MainWindow::debugRingTest() {
 	_history->debugRingTest();
 }
 
-void MainWindow::debugShowMessageMenu() {
-	_history->debugShowMenuForLast();
+void MainWindow::debugReact(const QString &id, const QString &emoji) {
+	_history->debugReact(id, emoji);
+}
+
+void MainWindow::debugShowMessageMenu(const QString &id) {
+	_history->debugShowMessageMenu(id);
 }
 
 void MainWindow::debugShowEmojiPanel() {
