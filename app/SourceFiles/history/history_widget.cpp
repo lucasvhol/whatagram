@@ -5982,13 +5982,15 @@ void Widget::paintEvent(QPaintEvent *e) {
 		: !_presenceText.isEmpty()
 		? _presenceText
 		: _membersText;
-	// Without a status line the name sits in the middle of the bar.
-	const auto nameBaseline = status.isEmpty()
+	const auto selectedCount = _inner ? int(_inner->selected().size()) : 0;
+	const auto selecting = _inner && _inner->selecting();
+	// Without a status line the name sits in the middle of the bar; what is
+	// selected takes the place of both.
+	const auto withStatus = !status.isEmpty() && !selecting && !selectedCount;
+	const auto nameBaseline = !withStatus
 		? ((st::historyTopBarHeight - st::historyTopBarNameFont->height) / 2
 			+ st::historyTopBarNameFont->ascent)
 		: (padding.top() + st::historyTopBarNameFont->ascent);
-	const auto selectedCount = _inner ? int(_inner->selected().size()) : 0;
-	const auto selecting = _inner && _inner->selecting();
 	const auto shownTitle = (selecting && !selectedCount)
 		? u"Select messages"_q
 		: selectedCount
@@ -6002,7 +6004,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 	const auto elidedTitle = st::historyTopBarNameFont->elided(shownTitle, std::max(0, shownWidth - badgeWidth));
 	p.drawText(
 		textLeft,
-		selectedCount ? ((st::historyTopBarHeight - st::historyTopBarNameFont->height) / 2 + st::historyTopBarNameFont->ascent) : nameBaseline,
+		nameBaseline,
 		elidedTitle);
 	if (showBadge) {
 		const auto x = textLeft + st::historyTopBarNameFont->width(elidedTitle) + st::dialogsVerifiedSkip;
@@ -6011,7 +6013,9 @@ void Widget::paintEvent(QPaintEvent *e) {
 		st::dialogsVerifiedBadgeBg.paint(p, x, y, width());
 		st::dialogsVerifiedBadge.paint(p, x, y, width());
 	}
-	if (!status.isEmpty()) {
+	if (!withStatus) {
+		_switcherRect = QRect();
+	} else {
 		const auto active = !_typingText.isEmpty() || (_presence && _presence->online);
 		p.setFont(st::historyTopBarStatusFont);
 		p.setPen(active ? st::windowActiveTextFg : st::windowSubTextFg);

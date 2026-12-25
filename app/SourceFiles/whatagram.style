@@ -584,7 +584,7 @@ statusDisclosure: icon {{ "intro_country_dropdown", dialogsTextFg }};
 statusRingWidth: 2px;
 statusRingGap: 3px;
 statusAddIcon: icon {{ "menu/add", windowActiveTextFg }};
-statusPopupMaxHeight: 480px;
+statusPopupMaxHeight: 720px;
 dialogsArchiveCollapsedIcon: icon {{ "menu/archive", dialogsArchiveFg }};
 menuIconUnarchive: icon {{ "menu/unarchive", menuIconFg }};
 menuIconMarkRead: icon {{ "menu/read", menuIconFg }};
@@ -872,6 +872,25 @@ statusVolume: IconButton(statusMore) {
 	icon: icon {{ "player/player_volume_on", mediaViewFg }};
 	iconOver: icon {{ "player/player_volume_on", mediaViewFg }};
 }
+statusDownload: IconButton(statusMore) {
+	icon: icon {{ "mediaview/download", mediaViewFg }};
+	iconOver: icon {{ "mediaview/download", mediaViewFg }};
+}
+// Taller than its circle: a near miss must not close the viewer.
+statusNext: IconButton(mediaViewClose) {
+	width: 56px;
+	height: 120px;
+	icon: mediaViewNextIcon;
+	iconOver: mediaViewNextIcon;
+	rippleAreaPosition: point(6px, 38px);
+	rippleAreaSize: 44px;
+}
+statusPrevious: IconButton(statusNext) {
+	icon: mediaViewPrevIcon;
+	iconOver: mediaViewPrevIcon;
+}
+statusFrameRadius: 10px;
+statusFramePhoto: 36px;
 statusReact: IconButton(statusMore) {
 	width: 34px;
 	height: 34px;
@@ -1048,8 +1067,8 @@ groupDescriptionField: InputField(pollBoxField) {
 // ---- settings box
 
 settingsWidth: 440px;
-settingsWideWidth: 860px;
-settingsWideHeight: 760px;
+settingsWideWidth: 960px;
+settingsWideHeight: 860px;
 settingsWideMin: 720px;
 settingsNavigationWidth: 280px;
 settingsNavigationRow: 40px;

@@ -2,13 +2,17 @@
 #pragma once
 
 #include "window/group_boxes.h"
+#include "window/status_layout.h"
 #include "ui/box_chrome.h"
+#include "ui/effects/animations.h"
 #include "base/unique_qptr.h"
 
 #include <QtCore/QCache>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtGui/QPixmap>
 #include <QtMultimedia/QVideoFrame>
+#include <array>
 #include <map>
 
 class QAudioOutput;
@@ -129,6 +133,7 @@ protected:
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
 	bool eventFilter(QObject *watched, QEvent *e) override;
 
 private:
@@ -136,6 +141,8 @@ private:
 	void showAt(int index);
 	void next();
 	void previous();
+	// To the person before or after, their status sliding in.
+	void moveToAuthor(const QString &sender, int step);
 	void close();
 	void load();
 	void ready();
@@ -160,7 +167,19 @@ private:
 	[[nodiscard]] bool hasAudio() const;
 	[[nodiscard]] std::vector<QString> playableAuthors() const;
 	[[nodiscard]] double progress() const;
+	[[nodiscard]] StatusMetrics metrics() const;
+	// The frame, following the shape of what it shows.
 	[[nodiscard]] QRect contentRect() const;
+	[[nodiscard]] QSize largestMedia() const; // device pixels
+	void updateArrows();
+	void setShape(QSize media);
+	void setImage(QImage image);
+	// The frame's picture (media, backdrop, shades, caption), painted once
+	// for each video frame and otherwise kept.
+	void refreshCard();
+	void paintBackdrop(QPainter &p, QSize size, const QImage &media);
+	[[nodiscard]] QRect loadingRect() const;
+	[[nodiscard]] QRect wavesRect() const;
 	[[nodiscard]] QRect composerRect() const;
 	[[nodiscard]] QRect volumeSliderRect() const;
 	[[nodiscard]] QRect retryRect() const;
@@ -172,13 +191,26 @@ private:
 	QString _owner;
 	std::vector<Bridge::Message> _items;
 	int _index = 0;
-	// The sender title painted every frame: looked up once per sender.
-	mutable QString _titleSender;
-	mutable QString _title;
+	QString _title; // the sender's name, looked up once per status
 	int _generation = 0;
 	int _viewerCount = 0;
 	QImage _image;
 	QVideoFrame _videoFrame;
+	QImage _videoImage; // the frame, upright
+	bool _videoStale = false;
+	QSize _shape;
+	QImage _backdrop;
+	QImage _card;
+	bool _cardStale = true;
+	std::array<QImage, 4> _corners;
+	// Everyone's statuses in the order they were in when it opened.
+	std::vector<QString> _order;
+	Ui::Animations::Simple _slide;
+	QPixmap _slideFrom;
+	QPoint _slideFromAt;
+	int _slideBy = 0;
+	bool _grabbing = false;
+	bool _arrowsFit = false;
 	QTimer _timer;
 	QTimer _tick;
 	int _remaining = 0;
@@ -190,9 +222,14 @@ private:
 	double _volume = 1.;
 	bool _muted = false;
 	bool _adjustingVolume = false;
+	bool _volumeOver = false;
+	bool _saveWhenReady = false;
 	object_ptr<Ui::IconButton> _close;
 	object_ptr<Ui::IconButton> _menu;
 	object_ptr<Ui::IconButton> _mute;
+	object_ptr<Ui::IconButton> _download;
+	object_ptr<Ui::IconButton> _previousButton;
+	object_ptr<Ui::IconButton> _nextButton;
 	object_ptr<Ui::IconButton> _react;
 	object_ptr<Ui::IconButton> _send;
 	object_ptr<Ui::InputField> _reply;

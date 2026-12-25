@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/status_box.h"
 #include "media/audio_output.h"
+#include "window/viewer_helpers.h"
 
 #include "core/application.h"
 #include "window/confirm_box.h"
@@ -10,6 +11,9 @@
 #include "history/send_files.h"
 #include "window/feedback.h"
 #include "ui/fade.h"
+#include "ui/image/image_prepare.h"
+#include "ui/thumbnail_blur.h"
+#include "ui/ui_utility.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
@@ -84,6 +88,7 @@ protected:
 
 constexpr auto kStatusChat = "status@broadcast";
 constexpr auto kShowTime = crl::time(5000); // a photo or a short text
+constexpr auto kSlideDuration = crl::time(260); // from one person to another
 constexpr auto kTextTimePerChar = crl::time(40); // longer texts stay longer
 
 QString StatusChat() {
@@ -976,6 +981,9 @@ StatusViewer::StatusViewer(
 , _close(this, st::mediaViewClose)
 , _menu(this, st::statusMore)
 , _mute(this, st::statusVolume)
+, _download(this, st::statusDownload)
+, _previousButton(this, st::statusPrevious)
+, _nextButton(this, st::statusNext)
 , _react(object_ptr<StatusEmojiButton>(this, st::statusReact))
 , _send(this, st::statusSend)
 , _reply(this, st::statusReplyField, rpl::single(u"Reply to status\u2026"_q)) {
@@ -991,6 +999,16 @@ StatusViewer::StatusViewer(
 	_menu->setClickedCallback([=] { showMenu(); });
 	_mute->setAccessibleName(u"Mute or unmute status audio"_q);
 	_mute->setClickedCallback([=] { toggleAudioMute(); });
+	_mute->installEventFilter(this);
+	_download->setAccessibleName(u"Save status"_q);
+	_download->setToolTip(u"Save as (Ctrl+S)"_q);
+	_download->setClickedCallback([=] { save(); });
+	_previousButton->setAccessibleName(u"Previous status"_q);
+	_previousButton->setToolTip(u"Previous (Left)"_q);
+	_previousButton->setClickedCallback([=] { previous(); });
+	_nextButton->setAccessibleName(u"Next status"_q);
+	_nextButton->setToolTip(u"Next (Right)"_q);
+	_nextButton->setClickedCallback([=] { next(); });
 	_react->setAccessibleName(u"Emoji and reactions"_q);
 	_react->setToolTip(u"Emoji & reactions"_q);
 	_send->setAccessibleName(u"Send reply"_q);
@@ -1027,7 +1045,16 @@ StatusViewer::StatusViewer(
 	_timer.setSingleShot(true);
 	connect(&_timer, &QTimer::timeout, this, [=] { next(); });
 	_tick.setInterval(33);
-	connect(&_tick, &QTimer::timeout, this, [=] { update(); });
+	connect(&_tick, &QTimer::timeout, this, [=] {
+		// Only what moves: the rest is repainted with everything under it.
+		const auto r = contentRect();
+		update(QRect(r.x(), r.y(), r.width(), 14));
+		if (_loading) {
+			update(loadingRect());
+		} else if (hasAudio() && _items[_index].kind != Bridge::Kind::Video) {
+			update(wavesRect());
+		}
+	});
 
 	_owner = _core->statuses().owner;
 	_core->statusesChanged() | rpl::on_next([=] { reconcile(); }, lifetime());
@@ -1059,12 +1086,18 @@ StatusViewer::StatusViewer(
 			update();
 		}
 	}, lifetime());
+	_core->pictureChanged() | rpl::on_next([=] {
+		_cardStale = true;
+		update();
+	}, lifetime());
 	updateAudioControls();
 	RpWidget::show();
 	raise();
 	Ui::Whatagram::FadeInLayer(this);
 	setFocus();
-	setAuthor(sender == _owner ? QString() : sender);
+	_sender = (sender == _owner) ? QString() : sender;
+	_order = playableAuthors();
+	setAuthor(_sender);
 }
 
 StatusViewer::~StatusViewer() {
@@ -1134,7 +1167,19 @@ void StatusViewer::setAudioVolumeAt(int x) {
 	update();
 }
 
+void StatusViewer::leaveEventHook(QEvent *e) {
+	if (_volumeOver && !_adjustingVolume) {
+		_volumeOver = false;
+		update();
+	}
+	RpWidget::leaveEventHook(e);
+}
+
 bool StatusViewer::eventFilter(QObject *watched, QEvent *e) {
+	if (watched == _mute.data() && e->type() == QEvent::Enter && !_volumeOver) {
+		_volumeOver = true;
+		update();
+	}
 	if (watched == _reply && (e->type() == QEvent::FocusIn || e->type() == QEvent::FocusOut)) {
 		QTimer::singleShot(0, this, [=] {
 			updatePause();
@@ -1165,22 +1210,93 @@ bool StatusViewer::eventFilter(QObject *watched, QEvent *e) {
 
 void StatusViewer::resizeEvent(QResizeEvent *e) {
 	RpWidget::resizeEvent(e);
+	if (_index < int(_items.size()) && _arrowsFit != StatusArrowsFit(width(), metrics())) {
+		updateArrows();
+	}
 	layoutControls();
 }
 
+void StatusViewer::updateArrows() {
+	_arrowsFit = StatusArrowsFit(width(), metrics());
+	const auto authors = _arrowsFit ? playableAuthors() : std::vector<QString>();
+	const auto reachable = [&](int step) {
+		const auto at = _index + step;
+		return _arrowsFit
+			&& ((at >= 0 && at < int(_items.size())) || StatusNeighbour(_order, authors, _sender, step));
+	};
+	_previousButton->setVisible(reachable(-1));
+	_nextButton->setVisible(reachable(1));
+}
+
+namespace {
+
+// Sizes of the viewer follow the interface scale.
+[[nodiscard]] int Px(int value) {
+	return style::ConvertScale(value);
+}
+
+} // namespace
+
+StatusMetrics StatusViewer::metrics() const {
+	const auto scaled = [](int value) { return style::ConvertScale(value); };
+	const auto base = StatusMetrics();
+	return {
+		.top = scaled(base.top),
+		.bottom = scaled(base.bottom),
+		.margin = scaled(base.margin),
+		.arrows = scaled(base.arrows),
+		.arrowsFrom = scaled(base.arrowsFrom),
+		.minWidth = scaled(base.minWidth),
+		.minHeight = scaled(base.minHeight),
+		.maxWidth = scaled(base.maxWidth),
+		.closeSize = st::mediaViewClose.width,
+	};
+}
+
 QRect StatusViewer::contentRect() const {
-	const auto h = std::max(height() - 88, 1);
-	const auto w = std::max(1, std::min(std::max(h * 9 / 16, 320), width() - 24));
-	return QRect((width() - w) / 2, 16, w, h);
+	const auto shift = _slide.animating() ? int(std::lround(_slideBy * (1. - _slide.value(1.)))) : 0;
+	return StatusFrame(size(), _shape, metrics()).translated(shift, 0);
+}
+
+QSize StatusViewer::largestMedia() const {
+	return StatusLargestFrame(size(), metrics()) * style::DevicePixelRatio();
+}
+
+void StatusViewer::setShape(QSize media) {
+	if (media.isEmpty() || _shape == media) {
+		return;
+	}
+	const auto was = contentRect();
+	_shape = media;
+	_cardStale = true;
+	if (contentRect() != was) {
+		layoutControls();
+		update();
+	}
+}
+
+void StatusViewer::setImage(QImage image) {
+	_image = std::move(image);
+	_cardStale = true;
+	setShape(_image.size());
+}
+
+QRect StatusViewer::loadingRect() const {
+	return QRect(contentRect().center() - QPoint(20, 20), QSize(40, 40));
+}
+
+QRect StatusViewer::wavesRect() const {
+	return QRect(contentRect().center() - QPoint(90, 70), QSize(180, 140));
 }
 
 QRect StatusViewer::volumeSliderRect() const {
-	if (!hasAudio()) {
+	const auto r = contentRect();
+	// A narrow frame keeps the place for the name until it is wanted.
+	if (!hasAudio() || (r.width() < style::ConvertScale(420) && !_volumeOver && !_adjustingVolume)) {
 		return QRect();
 	}
-	const auto r = contentRect();
-	const auto sliderW = 56;
-	return QRect(_mute->x() - sliderW - 6, r.top() + 28, sliderW, 20);
+	const auto size = QSize(Px(56), Px(20));
+	return QRect(QPoint(_mute->x() - size.width() - Px(6), _mute->y() + (_mute->height() - size.height()) / 2), size);
 }
 
 QRect StatusViewer::retryRect() const {
@@ -1188,7 +1304,7 @@ QRect StatusViewer::retryRect() const {
 		return QRect();
 	}
 	const auto r = contentRect();
-	return QRect(r.center().x() - 70, r.center().y() + 24, 140, 34);
+	return QRect(r.center().x() - Px(70), r.center().y() + Px(24), Px(140), Px(34));
 }
 
 QRect StatusViewer::viewersRect() const {
@@ -1196,7 +1312,7 @@ QRect StatusViewer::viewersRect() const {
 		return QRect();
 	}
 	const auto r = contentRect();
-	return QRect(r.center().x() - 68, r.bottom() + 8, 136, 36);
+	return QRect(r.center().x() - Px(68), r.bottom() + Px(8), Px(136), Px(36));
 }
 
 QRect StatusViewer::composerRect() const {
@@ -1204,11 +1320,12 @@ QRect StatusViewer::composerRect() const {
 		return QRect();
 	}
 	const auto r = contentRect();
-	return QRect(r.left(), r.bottom() + 8, r.width(), 40);
+	const auto width = std::min(r.width(), Px(560));
+	return QRect(r.x() + (r.width() - width) / 2, r.bottom() + Px(8), width, Px(40));
 }
 
 int StatusViewer::feedbackBottomInset() const {
-	return height() - (contentRect().bottom() + 8);
+	return height() - (contentRect().bottom() + Px(8));
 }
 
 void StatusViewer::updateSendState() {
@@ -1323,14 +1440,20 @@ void StatusViewer::layoutControls() {
 	}
 	_close->moveToRight(0, 0);
 	const auto r = contentRect();
-	_menu->move(r.right() - _menu->width() - 6, r.top() + 20);
-	_mute->move(_menu->x() - _mute->width() - 4, r.top() + 20);
-	_text->setGeometry(r.adjusted(24, 68, -24, -20));
-	const auto cr = QRect(r.left(), r.bottom() + 8, r.width(), 40);
-	_send->move(cr.right() + 1 - 4 - _send->width(), cr.y() + (cr.height() - _send->height()) / 2);
-	_react->move(_send->x() - 2 - _react->width(), cr.y() + (cr.height() - _react->height()) / 2);
-	const auto replyW = std::max(1, _react->x() - cr.x() - 4);
-	_reply->setGeometry(cr.x() + 2, cr.y() + (cr.height() - 36) / 2, replyW, 36);
+	_menu->move(r.right() - _menu->width() - Px(6), r.top() + Px(20));
+	_download->move(_menu->x() - _download->width() - Px(2), r.top() + Px(20));
+	_mute->move(_download->x() - _mute->width() - Px(2), r.top() + Px(20));
+	_text->setGeometry(r.adjusted(Px(24), Px(68), -Px(24), -Px(20)));
+	// These two stay put: the next click lands on the same place.
+	const auto middle = metrics().top + StatusLargestFrame(size(), metrics()).height() / 2;
+	const auto side = (metrics().arrows - _nextButton->width()) / 2;
+	_previousButton->move(side, middle - _previousButton->height() / 2);
+	_nextButton->move(width() - side - _nextButton->width(), middle - _nextButton->height() / 2);
+	const auto cr = composerRect().isEmpty() ? QRect(r.left(), r.bottom() + Px(8), r.width(), Px(40)) : composerRect();
+	_send->move(cr.right() + 1 - Px(4) - _send->width(), cr.y() + (cr.height() - _send->height()) / 2);
+	_react->move(_send->x() - Px(2) - _react->width(), cr.y() + (cr.height() - _react->height()) / 2);
+	const auto replyW = std::max(1, _react->x() - cr.x() - Px(4));
+	_reply->setGeometry(cr.x() + Px(2), cr.y() + (cr.height() - Px(36)) / 2, replyW, Px(36));
 	if (_emojiPopup && _emojiPopup->isVisible()) {
 		const auto x = std::clamp(cr.right() + 1 - _emojiPopup->width(), 8, std::max(width() - _emojiPopup->width() - 8, 8));
 		const auto y = std::max(8, cr.top() - _emojiPopup->height() - 8);
@@ -1340,18 +1463,18 @@ void StatusViewer::layoutControls() {
 }
 
 std::vector<QString> StatusViewer::playableAuthors() const {
-	if (_range == Range::OneContact) {
+	// Ours (kept under no sender) are played on their own.
+	if (_range == Range::OneContact || _sender.isEmpty()) {
 		return { _sender };
 	}
 	auto out = std::vector<QString>();
-	const auto includeMuted = ranges::any_of(CollectStatusAuthors(_core), [&](const StatusAuthor &a) {
+	const auto authors = CollectStatusAuthors(_core);
+	const auto includeMuted = ranges::any_of(authors, [&](const StatusAuthor &a) {
 		return a.section == StatusSection::Muted && a.sender == _sender;
 	});
-	for (const auto &author : CollectStatusAuthors(_core)) {
-		if (author.section == StatusSection::Empty) {
-			continue;
-		}
-		if (author.section == StatusSection::Muted && !includeMuted) {
+	for (const auto &author : authors) {
+		if (author.section == StatusSection::Mine
+			|| (author.section == StatusSection::Muted && !includeMuted)) {
 			continue;
 		}
 		out.push_back(author.sender);
@@ -1411,13 +1534,23 @@ void StatusViewer::showAt(int index) {
 	closeEmojiPicker();
 	_popup = false;
 	_adjustingVolume = false;
+	_saveWhenReady = false;
 	_index = index;
-	_image = {};
+	_videoImage = _backdrop = {};
+	_videoStale = false;
+	_cardStale = true;
 	Ui::Whatagram::ReleaseVideoFrame(_videoFrame);
 	_ready = _failed = _loading = _held = false;
 	_downloadProgress = 0.;
 	_reply->setText(QString());
 	const auto &item = _items[_index];
+	const auto visual = item.media && (item.kind == Bridge::Kind::Image || item.kind == Bridge::Kind::Video);
+	_image = visual ? QImage::fromData(item.media->thumbnail) : QImage();
+	_shape = visual ? StatusMediaShape({ item.media->width, item.media->height }, _image.size()) : QSize();
+	_title = item.fromMe ? u"My status"_q : _core->chatTitle(item.sender);
+	if (_title.isEmpty()) {
+		_title = !item.senderName.isEmpty() ? item.senderName : Ui::Whatagram::FallbackTitle(item.sender);
+	}
 	_duration = item.kind == Bridge::Kind::Text
 		? int(std::max(kShowTime, crl::time(item.text.size()) * kTextTimePerChar))
 		: int(kShowTime);
@@ -1446,6 +1579,8 @@ void StatusViewer::showAt(int index) {
 	_reply->setVisible(!item.fromMe);
 	_react->setVisible(!item.fromMe);
 	_send->setVisible(!item.fromMe);
+	_download->setVisible(item.media.has_value());
+	updateArrows();
 	updateAudioControls();
 	refreshViewers();
 	layoutControls();
@@ -1519,7 +1654,6 @@ void StatusViewer::load() {
 	}
 	_loading = true;
 	updateTickTimer();
-	_image = QImage::fromData(item.media->thumbnail);
 	const auto generation = _generation;
 	// Downloaded in the background since the list was read: open it now.
 	auto device = item.media->cached ? nullptr : _core->openMediaStream(StatusChat(), item.id);
@@ -1557,11 +1691,11 @@ void StatusViewer::load() {
 		// so it is decoded here rather than queued behind the shared
 		// background pool (where it waited, blurry, every time), and the
 		// last few stay decoded for reopening.
-		const auto target = contentRect().size() * devicePixelRatioF();
+		const auto target = largestMedia();
 		const auto key = item.id + u'@' + QString::number(target.width()) + u'x' + QString::number(target.height());
 		static auto decoded = std::vector<std::pair<QString, QImage>>();
 		if (const auto i = ranges::find(decoded, key, &std::pair<QString, QImage>::first); i != decoded.end()) {
-			_image = i->second;
+			setImage(i->second);
 			ready();
 			return;
 		}
@@ -1586,7 +1720,7 @@ void StatusViewer::load() {
 				if (decoded.size() > 6) {
 					decoded.erase(decoded.begin());
 				}
-				_image = std::move(image);
+				setImage(std::move(image));
 				ready();
 				return;
 			}
@@ -1596,12 +1730,12 @@ void StatusViewer::load() {
 				return;
 			}
 		}
-		Ui::Whatagram::ReadMediaPreview(this, std::move(device), contentRect().size() * devicePixelRatioF(), true, [=](QImage image) {
+		Ui::Whatagram::ReadMediaPreview(this, std::move(device), largestMedia(), true, [=](QImage image) {
 			if (_generation == generation && !_closing) {
 				if (image.isNull()) {
 					failed();
 				} else {
-					_image = std::move(image);
+					setImage(std::move(image));
 					ready();
 				}
 			}
@@ -1620,9 +1754,9 @@ void StatusViewer::load() {
 		// frame from the file right away (shown until real frames come),
 		// and count the status as loaded once it plays.
 		if (auto still = _core->openMediaStream(StatusChat(), item.id)) {
-			Ui::Whatagram::ReadVideoPreview(this, std::move(still), item.media->mime, contentRect().size() * devicePixelRatioF(), [=](QImage image) {
+			Ui::Whatagram::ReadVideoPreview(this, std::move(still), item.media->mime, largestMedia(), [=](QImage image) {
 				if (_generation == generation && !_closing && !image.isNull() && !_videoFrame.isValid()) {
-					_image = std::move(image);
+					setImage(std::move(image));
 					update(contentRect());
 				}
 			});
@@ -1637,6 +1771,13 @@ void StatusViewer::load() {
 		connect(sink, &QVideoSink::videoFrameChanged, this, [=](const QVideoFrame &frame) {
 			if (_generation == generation && !_closing && frame.isValid()) {
 				_videoFrame = frame;
+				_videoStale = _cardStale = true;
+				if (_videoImage.isNull()) {
+					// Its true shape, whatever the sender stated.
+					_videoStale = false;
+					_videoImage = _videoFrame.toImage();
+					setShape(_videoImage.size());
+				}
 				ready();
 				update(contentRect());
 			}
@@ -1675,6 +1816,14 @@ void StatusViewer::ready() {
 	_core->markStatusViewed(id, SendStatusViewReceipts());
 	updatePause();
 	update();
+	if (std::exchange(_saveWhenReady, false)) {
+		const auto generation = _generation;
+		QTimer::singleShot(0, this, [=] {
+			if (generation == _generation && !_closing) {
+				save();
+			}
+		});
+	}
 }
 
 void StatusViewer::failed() {
@@ -1745,15 +1894,11 @@ void StatusViewer::next() {
 	}
 	if (_index + 1 < int(_items.size())) {
 		showAt(_index + 1);
-		return;
+	} else if (const auto after = StatusNeighbour(_order, playableAuthors(), _sender, 1)) {
+		moveToAuthor(*after, 1);
+	} else {
+		close();
 	}
-	const auto authors = playableAuthors();
-	const auto it = ranges::find(authors, _sender);
-	if (it != authors.end() && std::next(it) != authors.end()) {
-		setAuthor(*std::next(it), false);
-		return;
-	}
-	close();
 }
 
 void StatusViewer::previous() {
@@ -1762,17 +1907,46 @@ void StatusViewer::previous() {
 	}
 	if (_index > 0) {
 		showAt(_index - 1);
-		return;
-	}
-	const auto authors = playableAuthors();
-	const auto it = ranges::find(authors, _sender);
-	if (it != authors.end() && it != authors.begin()) {
-		setAuthor(*std::prev(it), true);
-		return;
-	}
-	if (!_items.empty()) {
+	} else if (const auto before = StatusNeighbour(_order, playableAuthors(), _sender, -1)) {
+		moveToAuthor(*before, -1);
+	} else if (!_items.empty()) {
 		showAt(0);
 	}
+}
+
+void StatusViewer::moveToAuthor(const QString &sender, int step) {
+	const auto shown = [&] {
+		const auto r = contentRect();
+		return r.united(composerRect()).united(viewersRect());
+	};
+	const auto to = QString(sender); // may be inside _order
+	const auto animated = isVisible() && !anim::Disabled() && !_items.empty() && !graphicsEffect();
+	auto from = QPixmap();
+	const auto was = shown().intersected(rect());
+	if (animated) {
+		closeEmojiPicker();
+		_grabbing = true;
+		from = Ui::GrabWidget(this, was);
+		_grabbing = false;
+	}
+	_slide.stop();
+	setAuthor(to, step < 0);
+	if (!animated || _closing) {
+		return;
+	}
+	_slideFrom = std::move(from);
+	_slideFromAt = was.topLeft();
+	// Side by side on their way: the two never overlap.
+	_slideBy = step * ((was.width() + shown().width()) / 2 + style::ConvertScale(24));
+	_slide.start([=] {
+		if (!_slide.animating()) {
+			_slideFrom = QPixmap();
+		}
+		layoutControls();
+		update();
+	}, 0., 1., kSlideDuration, anim::easeOutCirc);
+	layoutControls();
+	update();
 }
 
 void StatusViewer::close() {
@@ -1792,7 +1966,7 @@ void StatusViewer::showMenu() {
 	const auto item = _items[_index];
 	const auto generation = _generation;
 	_popupMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-	if (item.media && item.media->cached) {
+	if (item.media) {
 		_popupMenu->addAction(u"Save as…"_q, [=] { save(); }, &st::menuIconDownload);
 	}
 	_popupMenu->addAction(u"Forward…"_q, [=] {
@@ -1855,55 +2029,176 @@ void StatusViewer::showViewers() {
 }
 
 void StatusViewer::save() {
-	const auto item = _items[_index];
-	auto device = _core->openMediaStream(StatusChat(), item.id);
-	if (!device || !item.media) {
+	if (_index >= int(_items.size()) || !_items[_index].media) {
 		return;
 	}
-	const auto ext = QMimeDatabase().mimeTypeForName(item.media->mime.section(u';', 0, 0)).preferredSuffix();
+	const auto item = _items[_index];
+	auto device = _core->openMediaStream(StatusChat(), item.id);
+	if (!device) {
+		_saveWhenReady = _loading;
+		ShowFeedbackToast(
+			this,
+			_loading ? u"It will be saved once it is downloaded."_q : u"The file is not downloaded yet."_q,
+			FeedbackCategory::Storage,
+			_loading ? FeedbackSeverity::RoutineInfo : FeedbackSeverity::Warning);
+		return;
+	}
+	const auto video = (item.kind == Bridge::Kind::Video);
+	const auto suffix = QMimeDatabase().mimeTypeForName(item.media->mime.section(u';', 0, 0)).preferredSuffix();
+	const auto ext = !suffix.isEmpty()
+		? suffix
+		: video
+		? u"mp4"_q
+		: (item.kind == Bridge::Kind::Image)
+		? u"jpg"_q
+		: u"ogg"_q;
 	_popup = true;
 	updatePause();
 	const auto guard = QPointer<StatusViewer>(this);
 	const auto generation = _generation;
-	const auto path = QFileDialog::getSaveFileName(this, u"Save status"_q, u"status"_q + (ext.isEmpty() ? QString() : u'.' + ext));
+	const auto stream = std::shared_ptr<QIODevice>(std::move(device));
+	Viewer::SaveMedia(
+		this,
+		this,
+		u"status_%1.%2"_q
+			.arg(QDateTime::currentDateTime().toString(u"yyyyMMdd_HHmmss"_q))
+			.arg(ext),
+		video,
+		[=](const QString &path) { return Ui::Whatagram::CopyDeviceToFile(*stream, path); });
 	if (!guard || _closing || generation != _generation) {
 		return;
 	}
 	_popup = false;
 	updatePause();
-	if (path.isEmpty()) {
-		return;
-	}
-	if (!Ui::Whatagram::CopyDeviceToFile(*device, path)) {
-		ShowFeedbackToast(this, u"Could not save the status."_q, FeedbackCategory::Storage, FeedbackSeverity::Warning);
-	}
 }
 
-void StatusViewer::paintEvent(QPaintEvent *) {
+void StatusViewer::paintBackdrop(QPainter &p, QSize size, const QImage &media) {
+	if (_backdrop.isNull()) {
+		_backdrop = Images::Blur(media.scaled(
+			QSize(48, 48),
+			Qt::KeepAspectRatio,
+			Qt::SmoothTransformation
+		).convertToFormat(QImage::Format_RGB32)); // with alpha its edges go dark
+	}
+	const auto cover = _backdrop.size().scaled(size, Qt::KeepAspectRatioByExpanding);
+	p.drawImage(QRect(QPoint((size.width() - cover.width()) / 2, (size.height() - cover.height()) / 2), cover), _backdrop);
+	p.fillRect(QRect(QPoint(), size), QColor(0, 0, 0, 96));
+}
+
+void StatusViewer::refreshCard() {
+	const auto size = contentRect().size();
+	const auto ratio = style::DevicePixelRatio();
+	if (!_cardStale && _card.size() == size * ratio) {
+		return;
+	}
+	_cardStale = false;
+	if (std::exchange(_videoStale, false)) {
+		// toImage() also turns the frame upright (phones record rotated).
+		if (auto image = _videoFrame.toImage(); !image.isNull()) {
+			_videoImage = std::move(image);
+		}
+	}
+	if (_card.size() != size * ratio) {
+		_card = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
+	}
+	_card.setDevicePixelRatio(ratio);
+	const auto &item = _items[_index];
+	const auto full = QRect(QPoint(), size);
+	{
+		auto p = QPainter(&_card);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto visual = (item.kind == Bridge::Kind::Image) || (item.kind == Bridge::Kind::Video);
+		p.fillRect(full, visual
+			? st::mediaviewVideoBg->c
+			: item.statusBackground
+			? QColor::fromRgba(item.statusBackground)
+			: TextBackground(item.id));
+		if (const auto &media = !_videoImage.isNull() ? _videoImage : _image; visual && !media.isNull()) {
+			const auto rect = StatusMediaRect(size, media.size());
+			if (rect != full) {
+				paintBackdrop(p, size, media);
+			}
+			// Not here yet: its tiny thumbnail, blurred as in the chats.
+			p.drawImage(rect, Ui::Whatagram::ShouldBlurThumbnail(media)
+				? Ui::Whatagram::BlurThumbnail(media)
+				: media);
+		} else if (item.kind == Bridge::Kind::Voice || item.kind == Bridge::Kind::Audio) {
+			const auto photo = style::ConvertScale(96);
+			Ui::Whatagram::PaintInitialsUserpic(
+				p,
+				(size.width() - photo) / 2,
+				size.height() / 2 - style::ConvertScale(56) - photo,
+				photo,
+				item.fromMe ? _owner : item.sender,
+				_title);
+		}
+		const auto shade = [&](QRect rect, QColor color, bool down) {
+			auto clear = color;
+			clear.setAlpha(0);
+			auto gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft());
+			gradient.setColorAt(0., down ? clear : color);
+			gradient.setColorAt(1., down ? color : clear);
+			p.fillRect(rect, gradient);
+		};
+		if (visual) {
+			// The name and the buttons stay readable over a bright picture.
+			shade(QRect(0, 0, size.width(), std::min(style::ConvertScale(112), size.height())), QColor(0, 0, 0, 150), false);
+		}
+		if (item.kind != Bridge::Kind::Text && !item.text.isEmpty()) {
+			const auto width = std::min(size.width() - 28, style::ConvertScale(640));
+			const auto flags = int(Qt::AlignHCenter | Qt::AlignBottom | Qt::TextWordWrap);
+			const auto room = QRect((size.width() - width) / 2, size.height() / 2, width, size.height() / 2 - 14);
+			const auto text = QFontMetrics(st::normalFont->f).boundingRect(room, flags, item.text);
+			const auto height = std::min(text.height(), room.height()) + style::ConvertScale(56);
+			auto bottom = st::mediaviewCaptionBg->c;
+			bottom.setAlpha(std::max(bottom.alpha(), 210));
+			shade(QRect(0, size.height() - height, size.width(), height), bottom, true);
+			p.setFont(st::normalFont);
+			p.setPen(st::mediaviewCaptionFg);
+			p.setClipRect(QRect(0, room.y(), size.width(), size.height() - room.y()));
+			p.drawText(room, flags, item.text);
+		}
+	}
+	if (_corners[0].isNull()) {
+		_corners = Images::CornersMask(st::statusFrameRadius);
+	}
+	_card = Images::Round(std::move(_card), _corners);
+	_card.setDevicePixelRatio(ratio);
+}
+
+void StatusViewer::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(rect(), st::mediaviewBg);
+	if (!_grabbing) {
+		p.fillRect(e->rect(), st::mediaviewBg);
+	}
 	if (_index >= int(_items.size())) {
 		return;
 	}
 	const auto &item = _items[_index];
 	const auto content = contentRect();
 	auto hq = PainterHighQualityEnabler(p);
-	p.fillRect(content, item.kind == Bridge::Kind::Text
-		? (item.statusBackground ? QColor::fromRgba(item.statusBackground) : TextBackground(item.id))
-		: st::mediaviewVideoBg->c);
-	if (_videoFrame.isValid()) {
-		const auto size = _videoFrame.size().scaled(content.size(), Qt::KeepAspectRatio);
-		_videoFrame.paint(&p, QRectF(content.center() - QPoint(size.width() / 2, size.height() / 2), size), {});
-	} else if (!_image.isNull()) {
-		const auto size = _image.size().scaled(content.size(), Qt::KeepAspectRatio);
-		p.drawImage(QRect(content.center() - QPoint(size.width() / 2, size.height() / 2), size), _image);
+	if (_slide.animating() && !_grabbing && !_slideFrom.isNull()) {
+		const auto gone = _slide.value(1.);
+		p.setOpacity(1. - gone);
+		p.drawPixmap(_slideFromAt - QPoint(int(std::lround(_slideBy * gone)), 0), _slideFrom);
+		p.setOpacity(1.);
 	}
+	for (const auto button : { _previousButton.data(), _nextButton.data() }) {
+		if (!_grabbing && !button->isHidden()) {
+			const auto size = st::statusNext.rippleAreaSize;
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::mediaviewControlBg);
+			p.drawEllipse(QRect(button->pos() + st::statusNext.rippleAreaPosition, QSize(size, size)));
+		}
+	}
+	refreshCard();
+	p.drawImage(content.topLeft(), _card);
 	if (_loading || _failed) {
 		p.setPen(st::mediaviewControlFg);
 		p.setFont(st::normalFont);
 		if (_loading) {
 			p.setPen(QPen(st::mediaviewControlFg->c, 3));
-			const auto ring = QRect(content.center() - QPoint(16, 16), QSize(32, 32));
+			const auto ring = loadingRect().adjusted(4, 4, -4, -4);
 			const auto sweep = _downloadProgress > 0. ? int(5760 * std::clamp(_downloadProgress, 0., 1.)) : 1440;
 			p.drawArc(ring, int((crl::now() % 1000) * 5760 / 1000), sweep);
 		} else {
@@ -1934,20 +2229,7 @@ void StatusViewer::paintEvent(QPaintEvent *) {
 			p.drawLine(center.x() + (i - 14) * 6, center.y() - height / 2, center.x() + (i - 14) * 6, center.y() + height / 2);
 		}
 	}
-	if (item.kind != Bridge::Kind::Text && !item.text.isEmpty()) {
-		const auto shade = content.adjusted(0, content.height() * 3 / 4, 0, 0);
-		auto gradient = QLinearGradient(shade.topLeft(), shade.bottomLeft());
-		auto bottom = st::mediaviewCaptionBg->c;
-		bottom.setAlpha(std::max(bottom.alpha(), 210));
-		auto top = bottom;
-		top.setAlpha(0);
-		gradient.setColorAt(0., top);
-		gradient.setColorAt(1., bottom);
-		p.fillRect(shade, gradient);
-		p.setFont(st::normalFont);
-		p.setPen(st::mediaviewCaptionFg);
-		p.drawText(shade.adjusted(14, 0, -14, -12), Qt::AlignHCenter | Qt::AlignBottom | Qt::TextWordWrap, item.text);
-	}
+
 	const auto count = int(_items.size());
 	const auto slot = double(std::max(content.width() - 16, 1)) / count;
 	const auto gap = std::min(4., slot * .18);
@@ -1960,21 +2242,28 @@ void StatusViewer::paintEvent(QPaintEvent *) {
 		filled.setWidth(bar.width() * (i < _index ? 1. : i == _index ? progress() : 0.));
 		p.fillRect(filled, st::mediaviewControlFg);
 	}
-	if (!item.fromMe && _titleSender != item.sender) {
-		_titleSender = item.sender;
-		_title = _core->chatTitle(item.sender);
-	}
-	const auto title = item.fromMe ? u"My status"_q : _title;
-	const auto name = !title.isEmpty() ? title : !item.senderName.isEmpty() ? item.senderName : Ui::Whatagram::FallbackTitle(item.sender);
-	const auto rightReserved = hasAudio() ? 160 : 54;
+	const auto photo = int(st::statusFramePhoto);
+	const auto photoTop = _menu->y() + (_menu->height() - photo) / 2;
+	Ui::Whatagram::PaintInitialsUserpic(p, content.x() + 12, photoTop, photo, item.fromMe ? _owner : item.sender, _title);
+	const auto slider = volumeSliderRect();
+	const auto buttons = !slider.isEmpty()
+		? slider.x()
+		: hasAudio()
+		? _mute->x()
+		: item.media
+		? _download->x()
+		: _menu->x();
+	const auto textLeft = content.x() + 12 + photo + 10;
+	const auto textWidth = std::max(buttons - 8 - textLeft, 0);
+	const auto textTop = photoTop + (photo - st::semiboldFont->height - st::normalFont->height) / 2;
 	p.setFont(st::semiboldFont);
 	p.setPen(st::mediaviewControlFg);
-	p.drawText(content.x() + 14, content.y() + 32, st::semiboldFont->elided(name, std::max(content.width() - rightReserved, 0)));
+	p.drawText(textLeft, textTop + st::semiboldFont->ascent, st::semiboldFont->elided(_title, textWidth));
 	p.setFont(st::normalFont);
 	p.setPen(st::mediaviewPlaybackProgressFg);
-	p.drawText(content.x() + 14, content.y() + 50, item.deleted
+	p.drawText(textLeft, textTop + st::semiboldFont->height + st::normalFont->ascent, st::normalFont->elided(item.deleted
 		? (Ago(item.ts) + u" \u00B7 Deleted"_q)
-		: Ago(item.ts));
+		: Ago(item.ts), textWidth));
 
 	if (const auto vRect = volumeSliderRect(); !vRect.isEmpty()) {
 		const auto vTrack = QRect(vRect.x(), vRect.center().y() - 2, vRect.width(), 4);
@@ -2039,6 +2328,10 @@ void StatusViewer::mousePressEvent(QMouseEvent *e) {
 		showViewers();
 		return;
 	}
+	if (_previousButton->isHidden() && !_nextButton->isHidden() && _previousButton->geometry().contains(pos)) {
+		// One click too many on "previous": the first status stays open.
+		return;
+	}
 	if (!contentRect().contains(pos)) {
 		close();
 		return;
@@ -2050,6 +2343,11 @@ void StatusViewer::mousePressEvent(QMouseEvent *e) {
 
 void StatusViewer::mouseMoveEvent(QMouseEvent *e) {
 	const auto pos = e->pos();
+	if (_volumeOver && !_adjustingVolume
+		&& !volumeSliderRect().united(_mute->geometry()).marginsAdded({ 4, 8, 4, 8 }).contains(pos)) {
+		_volumeOver = false;
+		update();
+	}
 	if (_adjustingVolume) {
 		setAudioVolumeAt(pos.x());
 		QToolTip::showText(e->globalPosition().toPoint(), u"Volume: %1%"_q.arg(int(std::lround((_muted ? 0. : _volume) * 100.))), this);
@@ -2095,6 +2393,11 @@ void StatusViewer::keyPressEvent(QKeyEvent *e) {
 	case Qt::Key_Left: previous(); break;
 	case Qt::Key_Right: next(); break;
 	case Qt::Key_Space: _paused = !_paused; updatePause(); break;
+	case Qt::Key_S:
+		if (e->modifiers() & Qt::ControlModifier) {
+			save();
+		}
+		break;
 	case Qt::Key_M:
 		if (hasAudio()) {
 			toggleAudioMute();

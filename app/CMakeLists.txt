@@ -136,6 +136,7 @@ PRIVATE
     window/communities_list.h
     window/join_requests_box.cpp
     window/status_box.cpp
+    window/status_layout.cpp
     window/photo_view.cpp
     window/sound.cpp
     window/main_menu.cpp
@@ -180,6 +181,7 @@ PRIVATE
     window/blocked_box.h
     window/join_requests_box.h
     window/status_box.h
+    window/status_layout.h
     window/photo_view.h
     window/group_boxes.h
     window/confirm_box.cpp
@@ -613,6 +615,28 @@ if (WIN32)
 endif()
 add_test(NAME MessagePeopleTests COMMAND WhatagramMessagePeopleTests)
 
+add_executable(WhatagramStatusLayoutTests
+    SourceFiles/window/status_layout.cpp
+    SourceFiles/window/status_layout.h
+    Tests/status_layout_tests.cpp
+)
+init_target(WhatagramStatusLayoutTests)
+set_target_properties(WhatagramStatusLayoutTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramStatusLayoutTests PRIVATE ${src_loc})
+target_link_libraries(WhatagramStatusLayoutTests
+PRIVATE
+    Qt6::Core
+    Qt6::Test
+)
+if (WIN32)
+    add_custom_command(TARGET WhatagramStatusLayoutTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramStatusLayoutTests> $<TARGET_FILE_DIR:WhatagramStatusLayoutTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+add_test(NAME StatusLayoutTests COMMAND WhatagramStatusLayoutTests)
+
 add_executable(WhatagramImageCacheTests
     SourceFiles/bridge/event_coalescing.h
     SourceFiles/ui/image_cache.h
@@ -822,6 +846,8 @@ add_executable(WhatagramSettingsTests
     SourceFiles/core/application.cpp
     SourceFiles/core/application.h
     SourceFiles/settings/settings_page.cpp
+    SourceFiles/ui/effects/festive_icons.cpp
+    SourceFiles/ui/effects/festive_icons.h
     SourceFiles/settings/settings_page.h
     SourceFiles/settings/settings_preferences.cpp
     SourceFiles/settings/settings_preferences.h
@@ -889,6 +915,8 @@ add_executable(WhatagramWizardTests
     SourceFiles/window/main_menu_items.cpp
     SourceFiles/intro/intro_widget.h
     SourceFiles/settings/settings_page.cpp
+    SourceFiles/ui/effects/festive_icons.cpp
+    SourceFiles/ui/effects/festive_icons.h
     SourceFiles/settings/settings_page.h
     SourceFiles/settings/settings_preferences.cpp
     SourceFiles/settings/settings_preferences.h
