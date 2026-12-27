@@ -176,8 +176,10 @@ historyTextInFg: #fafafa;
 historyTextOutFg: #fafafa;
 historyLinkInFg: #06cf9c;
 historyLinkOutFg: #71eb85;
-historyInMonoFg: #fafafa;
-historyOutMonoFg: #fafafa;
+msgInMonoFg: #fafafa;
+msgOutMonoFg: #fafafa;
+msgInMonoFgSelected: #fafafa;
+msgOutMonoFgSelected: #fafafa;
 historyOutIconFg: #9dc1b9;
 historyOutIconFgSelected: #53bdeb;
 historySendingOutIconFg: #ffffff99;
@@ -240,6 +242,15 @@ historyScrollBarBg: #ffffff22;
 historyScrollBarBgOver: #ffffff44;
 toastBg: #eeeeeef2;
 toastFg: #0a0a0a;
+searchedBarBg: #18242b;
+searchedBarFg: #ffffff99;
+msgSelectOverlay: #00a8844c;
+msgStickerOverlay: #00a8847f;
+callAnswerBg: #00a884;
+callAnswerRipple: #008069;
+callAnswerBgOuter: #00a88426;
+historyCallArrowInFg: #00a884;
+tooltipBorderFg: #2a3942;
 )";
 
 // Forest Night: WhatsApp Web dark palette (client revision 1056776232).
@@ -366,8 +377,10 @@ historyTextInFg: #fafafa;
 historyTextOutFg: #fafafa;
 historyLinkInFg: #21c063;
 historyLinkOutFg: #71eb85;
-historyInMonoFg: #fafafa;
-historyOutMonoFg: #fafafa;
+msgInMonoFg: #fafafa;
+msgOutMonoFg: #fafafa;
+msgInMonoFgSelected: #fafafa;
+msgOutMonoFgSelected: #fafafa;
 historyOutIconFg: #a1b8af;
 historyOutIconFgSelected: #53bdeb;
 historySendingOutIconFg: #ffffff99;
@@ -430,6 +443,15 @@ historyScrollBarBg: #ffffff22;
 historyScrollBarBgOver: #ffffff44;
 toastBg: #eeeeeef2;
 toastFg: #0a0a0a;
+searchedBarBg: #1d1f1f;
+searchedBarFg: #ffffff99;
+msgSelectOverlay: #21c0634c;
+msgStickerOverlay: #21c0637f;
+callAnswerBg: #21c063;
+callAnswerRipple: #1daa61;
+callAnswerBgOuter: #21c06326;
+historyCallArrowInFg: #21c063;
+tooltipBorderFg: #2d2e2e;
 )";
 // Forest Day: WhatsApp Web light palette (client revision 1056776232).
 constexpr auto kWhatsAppLight = R"(
@@ -555,8 +577,10 @@ historyTextInFg: #0a0a0a;
 historyTextOutFg: #0a0a0a;
 historyLinkInFg: #1b8755;
 historyLinkOutFg: #15603e;
-historyInMonoFg: #0a0a0a;
-historyOutMonoFg: #0a0a0a;
+msgInMonoFg: #0a0a0a;
+msgOutMonoFg: #0a0a0a;
+msgInMonoFgSelected: #0a0a0a;
+msgOutMonoFgSelected: #0a0a0a;
 historyOutIconFg: #576554;
 historyOutIconFgSelected: #007bfc;
 historySendingOutIconFg: #00000099;
@@ -912,6 +936,11 @@ historyComposeButtonBgOver: #22382e;
 historyBg: #0d1813;
 mainMenuBg: #0f1a16;
 mainMenuCoverBg: #3a1b22;
+searchedBarBg: #14221c;
+msgSelectOverlay: #d8414f4c;
+msgStickerOverlay: #d8414f7f;
+historyCallArrowInFg: #d8414f;
+tooltipBorderFg: #1d2e26;
 )";
 
 // Valentine: the same dark base in deep wine, rose bubbles and pink accents.
@@ -1010,6 +1039,11 @@ historyComposeButtonBgOver: #3d2331;
 historyBg: #170d12;
 mainMenuBg: #1a1015;
 mainMenuCoverBg: #4a1a2f;
+searchedBarBg: #21141b;
+msgSelectOverlay: #ff5c8a4c;
+msgStickerOverlay: #ff5c8a7f;
+historyCallArrowInFg: #ff5c8a;
+tooltipBorderFg: #301c27;
 )";
 // Halloween: night purple surfaces, purple bubbles, pumpkin orange and amber.
 constexpr auto kHalloween = R"(
@@ -1107,6 +1141,11 @@ historyComposeButtonBgOver: #33243e;
 historyBg: #100c15;
 mainMenuBg: #130e19;
 mainMenuCoverBg: #3a2150;
+searchedBarBg: #19121f;
+msgSelectOverlay: #f07c1e4c;
+msgStickerOverlay: #f07c1e7f;
+historyCallArrowInFg: #f07c1e;
+tooltipBorderFg: #281c31;
 )";
 
 // New Year: midnight navy, indigo bubbles, electric blue and gold.
@@ -1205,6 +1244,11 @@ historyComposeButtonBgOver: #29314f;
 historyBg: #0a0d1a;
 mainMenuBg: #0c1020;
 mainMenuCoverBg: #2a2f6a;
+searchedBarBg: #121729;
+msgSelectOverlay: #6f7bff4c;
+msgStickerOverlay: #6f7bff7f;
+historyCallArrowInFg: #6f7bff;
+tooltipBorderFg: #1f263f;
 )";
 
 constexpr auto kMediaViewTokens = R"(

@@ -2,7 +2,6 @@
 #include "window/notifications.h"
 
 #include "window/notification_card.h"
-#include "ui/fade.h"
 #include "window/settings_box.h"
 
 #include "ui/helpers.h"
@@ -20,16 +19,6 @@
 
 namespace Window {
 namespace {
-
-// tdesktop: notifications fade and move over st::notifyFastAnim (150), linearly.
-crl::time NotifyAnimDuration(crl::time ours) {
-	return Ui::Whatagram::TelegramAnimationProfile() ? 150 : ours;
-}
-
-anim::transition NotifyAnimEase(anim::transition ours) {
-	return Ui::Whatagram::TelegramAnimationProfile() ? anim::transition(anim::linear) : ours;
-}
-
 
 constexpr auto kShowFor = 5000; // ms
 constexpr auto kNotifyShadow = 10;
@@ -204,7 +193,7 @@ void NotificationPopup::update(const NotificationData &data) {
 			const auto from = _fadeAnimation.value(0.);
 			_fadeAnimation.start([=] {
 				setWindowOpacity(_fadeAnimation.value(1.));
-			}, from, 1., NotifyAnimDuration(180), NotifyAnimEase(anim::easeOutCirc));
+			}, from, 1., 180, anim::easeOutCirc);
 		}
 	}
 	RpWidget::update();
@@ -231,8 +220,7 @@ void NotificationPopup::moveToSlot(QPoint bottomRight) {
 		_targetPos = target;
 		const auto corner = NotifyCorner();
 		const auto left = (corner == 1 || corner == 3);
-		// Telegram profile: tdesktop fades notifications in place.
-		_slideX = Ui::Whatagram::TelegramAnimationProfile() ? 0. : (left ? -kSlideOffset : kSlideOffset);
+		_slideX = left ? -kSlideOffset : kSlideOffset;
 		if (anim::Disabled()) {
 			_slideX = 0.;
 			move(_targetPos);
@@ -243,7 +231,7 @@ void NotificationPopup::moveToSlot(QPoint bottomRight) {
 		_fadeAnimation.start([=] {
 			setWindowOpacity(_fadeAnimation.value(1.));
 			applyPosition();
-		}, 0., 1., NotifyAnimDuration(200), NotifyAnimEase(anim::easeOutCirc));
+		}, 0., 1., 200, anim::easeOutCirc);
 		return;
 	}
 	if (_targetPos == target) {
@@ -258,7 +246,7 @@ void NotificationPopup::moveToSlot(QPoint bottomRight) {
 	const auto slidePx = _fadingIn ? int(std::lround(_slideX * (1. - _fadeAnimation.value(1.)))) : 0;
 	_moveFrom = pos() - QPoint(slidePx, 0);
 	_targetPos = target;
-	_moveAnimation.start([=] { applyPosition(); }, 0., 1., NotifyAnimDuration(160), NotifyAnimEase(anim::easeOutCirc));
+	_moveAnimation.start([=] { applyPosition(); }, 0., 1., 160, anim::easeOutCirc);
 }
 
 void NotificationPopup::startHideTimer() {
@@ -289,7 +277,7 @@ void NotificationPopup::fadeOut() {
 			_manager->closed(this);
 			deleteLater();
 		}
-	}, from, 0., NotifyAnimDuration(160), NotifyAnimEase(anim::easeInCubic));
+	}, from, 0., 160, anim::easeInCubic);
 }
 
 void NotificationPopup::startReply() {
@@ -399,7 +387,7 @@ void NotificationPopup::enterEventHook(QEnterEvent *e) {
 			const auto from = _fadeAnimation.value(0.);
 			_fadeAnimation.start([=] {
 				setWindowOpacity(_fadeAnimation.value(1.));
-			}, from, 1., NotifyAnimDuration(180), NotifyAnimEase(anim::easeOutCirc));
+			}, from, 1., 180, anim::easeOutCirc);
 		}
 	}
 }

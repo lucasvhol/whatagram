@@ -335,6 +335,7 @@ private:
 	[[nodiscard]] QString deletedByText(const Item &item, const QString &action) const;
 	void paintPill(QPainter &p, const Item &item, const QString &text) const;
 	bool _screenPrivacy = false;
+	bool _loaded = false; // the messages were asked for and came
 	bool _modern = false;
 	[[nodiscard]] QRect infoRect(const Item &item) const;
 	bool _allLeft = false;

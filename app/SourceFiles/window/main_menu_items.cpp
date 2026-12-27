@@ -18,6 +18,7 @@ const std::vector<MainMenuItem> &MainMenuItems() {
 		{ u"join"_q, u"join"_q, u"Join group or channel"_q, u"Join group or channel"_q, &st::menuIconLink, C::None, 2 },
 		{ u"status"_q, u"status"_q, u"Status"_q, u"Status"_q, &st::menuIconStatus, C::None, 3 },
 		{ u"communities"_q, u"communities"_q, u"Communities"_q, u"Communities"_q, &st::communityMenuIcon, C::None, 3 },
+		{ u"calls"_q, u"calls"_q, u"Calls"_q, u"Calls"_q, &st::menuIconPhone, C::None, 3 },
 		{ u"starred"_q, u"starred"_q, u"Starred messages"_q, u"Starred messages"_q, &st::menuIconStar, C::None, 3 },
 		{ u"settings"_q, QString(), u"Settings"_q, u"Settings"_q, &st::menuIconSettings, C::None, 4 },
 		{ u"shortcuts"_q, u"shortcuts"_q, u"Keyboard shortcuts"_q, u"Keyboard shortcuts"_q, &st::menuIconShortcuts, C::None, 4 },

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <QtCore/QLocale>
 #include <QtCore/QString>
 
 namespace Ui::Whatagram {
@@ -12,6 +13,9 @@ namespace Ui::Whatagram {
 
 // Formats an E.164 phone string (e.g. "+554199687027") for readable display.
 [[nodiscard]] QString FormatPhoneNumber(const QString &phone);
+
+// Every "09:00" in `text` (business hours) written as the PC writes times.
+[[nodiscard]] QString WithLocalTimes(const QString &text, const QLocale &locale = QLocale::system());
 
 // Localizable "Unknown contact".
 [[nodiscard]] QString UnknownContactTitle();

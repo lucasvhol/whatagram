@@ -2,8 +2,6 @@
 #include "ui/fade.h"
 
 #include "ui/effects/animations.h"
-#include "ui/box_chrome.h"
-#include "styles/palette.h"
 
 #include <QtCore/QEvent>
 #include <QtCore/QPointer>
@@ -18,101 +16,10 @@ namespace {
 constexpr auto kShowDuration = crl::time(180);
 constexpr auto kHideDuration = crl::time(140);
 constexpr auto kClosingProperty = "whatagramClosing";
-constexpr auto kBoundProperty = "whatagramGeometryBound";
-// tdesktop st::boxDuration.
-constexpr auto kTelegramLayerDuration = crl::time(200);
-
-bool TelegramProfile = false;
+constexpr auto kBoundProperty = kOverlayProperty;
+constexpr auto kReturnFocusProperty = "whatagramReturnFocus";
 // Layers (boxes, the dim behind them) show and close without a fade.
 constexpr auto kInstantLayers = true;
-
-// Telegram profile: tdesktop's LayerStackWidget fades a cached image of the
-// box, never the live widget. Shown: the box waits hidden under its image
-// and appears (focus back) when the fade ends. Hidden: the box is gone at
-// once, only its image fades out. A sibling over the layer, input passes.
-class SnapshotFader final : public QWidget {
-public:
-	SnapshotFader(not_null<QWidget*> layer, bool show)
-	: QWidget(layer->parentWidget())
-	, _layer(layer.get())
-	, _show(show)
-	, _image(GrabWithoutDim(layer, &_boxOnly)) {
-		setAttribute(Qt::WA_TransparentForMouseEvents);
-		// An overlay too: a layout pass during the fade (the chat card's
-		// corners, the split handle) raises it back on top instead of
-		// drawing a line across it.
-		setProperty(kBoundProperty, true);
-		setGeometry(layer->geometry());
-		if (show) {
-			const auto focus = QApplication::focusWidget();
-			if (focus && layer->isAncestorOf(focus)) {
-				_focus = focus;
-			}
-			layer->hide();
-		}
-		QWidget::show();
-		raise();
-		_animation.start([=] {
-			update();
-			if (!_animation.animating()) {
-				finish();
-			}
-		}, show ? 0. : 1., show ? 1. : 0., kTelegramLayerDuration, anim::linear); // tdesktop _a_layerShown
-	}
-
-protected:
-	void paintEvent(QPaintEvent *e) override {
-		auto p = QPainter(this);
-		const auto t = _animation.value(_show ? 1. : 0.);
-		if (_boxOnly) {
-			// Only the dim fades (in with easeOutCirc, out linearly). The
-			// box itself is solid at once and gone at once: a half-faded
-			// box let the chat show through it, which read as a flash.
-			p.setOpacity(_show ? anim::easeOutCirc(1., t) : t);
-			p.fillRect(rect(), st::layerBg);
-			if (_show) {
-				p.setOpacity(1.);
-				p.drawPixmap(0, 0, _image);
-			}
-			return;
-		}
-		p.setOpacity(t);
-		p.drawPixmap(0, 0, _image);
-	}
-
-private:
-	[[nodiscard]] static QPixmap GrabWithoutDim(not_null<QWidget*> layer, bool *boxOnly) {
-		const auto was = LayerDimsSkipped();
-		SetLayerDimSuppressed(true);
-		auto result = layer->grab();
-		SetLayerDimSuppressed(false);
-		*boxOnly = (LayerDimsSkipped() != was);
-		return result;
-	}
-
-	void finish() {
-		if (_show && _layer && !_layer->property(kClosingProperty).toBool()) {
-			_layer->show();
-			_layer->raise();
-			if (_focus) {
-				_focus->setFocus();
-			}
-		}
-		// Repaint what it covered: no stale strip stays on screen.
-		if (const auto parent = parentWidget()) {
-			parent->update(geometry());
-		}
-		hide();
-		deleteLater();
-	}
-
-	QPointer<QWidget> _layer;
-	QPointer<QWidget> _focus;
-	const bool _show = true;
-	bool _boxOnly = false; // set while the image is grabbed
-	const QPixmap _image;
-	Ui::Animations::Simple _animation;
-};
 
 class ParentGeometryFollower final : public QObject {
 public:
@@ -226,22 +133,34 @@ void RaiseBoundOverlays(not_null<QWidget*> parent) {
 	}
 }
 
-void SetTelegramAnimationProfile(bool telegram) {
-	TelegramProfile = telegram;
+void RememberFocus(not_null<QWidget*> layer) {
+	// The window's, not the application's: a menu may just be closing.
+	const auto focus = layer->window()->focusWidget();
+	if (focus && focus != layer && !layer->isAncestorOf(focus)) {
+		layer->setProperty(kReturnFocusProperty, QVariant::fromValue(QPointer<QWidget>(focus)));
+	}
 }
 
-bool TelegramAnimationProfile() {
-	return TelegramProfile;
+void ReturnFocus(not_null<QWidget*> layer) {
+	const auto focus = layer->window()->focusWidget();
+	const auto back = layer->property(kReturnFocusProperty).value<QPointer<QWidget>>();
+	layer->clearFocus();
+	if (focus
+		&& (focus == layer || layer->isAncestorOf(focus))
+		&& back
+		&& back->isVisible()
+		&& back->isEnabled()) {
+		// Back to the message field or the box this one was opened from.
+		focus->clearFocus();
+		back->setFocus();
+	}
 }
 
 void FadeInLayer(not_null<QWidget*> layer) {
 	BindOverlayGeometry(layer);
+	RememberFocus(layer);
 	// Boxes appear at once: any fade read as a flash before the box.
 	if (anim::Disabled() || kInstantLayers) {
-		return;
-	}
-	if (TelegramProfile && layer->parentWidget()) {
-		new SnapshotFader(layer, true);
 		return;
 	}
 	new Fader(layer, true, 0.);
@@ -253,16 +172,8 @@ void FadeOutLayer(not_null<QWidget*> layer) {
 	}
 	layer->setProperty(kClosingProperty, true);
 	layer->setAttribute(Qt::WA_TransparentForMouseEvents);
-	layer->clearFocus();
+	ReturnFocus(layer);
 	if (anim::Disabled() || kInstantLayers) {
-		layer->hide();
-		layer->deleteLater();
-		return;
-	}
-	if (TelegramProfile && layer->parentWidget()) {
-		if (layer->isVisible()) {
-			new SnapshotFader(layer, false);
-		}
 		layer->hide();
 		layer->deleteLater();
 		return;

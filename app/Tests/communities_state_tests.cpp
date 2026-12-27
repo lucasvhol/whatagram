@@ -260,6 +260,13 @@ private Q_SLOTS:
 		QCOMPARE(roomy.members, u"12 members"_s);
 		QVERIFY(roomy.communityWidth >= 300 * 3 / 5);
 		QVERIFY(roomy.communityWidth + Measure(sep) + Measure(roomy.members) <= 300);
+		// Just over 60%: the community stays whole, only the members are cut.
+		const auto whole = Measure(u"Garden club"_s) + arrow;
+		const auto over = LayoutHeaderStatus(u"Garden club"_s, longMembers, 120, arrow, sep, Measure, Elide);
+		QVERIFY(whole > 120 * 3 / 5);
+		QCOMPARE(over.community, u"Garden club"_s);
+		QVERIFY(over.members.endsWith(QChar(0x2026)));
+		QVERIFY(over.communityWidth + Measure(sep) + Measure(over.members) <= 120);
 		// Very narrow: never an empty community part.
 		for (const auto width : { 0, 4, 12, 30, 60 }) {
 			const auto narrow = LayoutHeaderStatus(longName, u"12 members"_s, width, arrow, sep, Measure, Elide);

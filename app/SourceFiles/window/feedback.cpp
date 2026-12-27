@@ -4,6 +4,7 @@
 
 #include "core/application.h"
 
+#include "ui/fade.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/labels.h"
 #include "styles/palette.h"
@@ -146,7 +147,11 @@ bool FeedbackController::notify(
 	const auto cooldown = (severity == FeedbackSeverity::RoutineInfo)
 		? kRoutineCooldownMs
 		: kErrorCooldownMs;
+	// "Added", "Removed", "Added": what the user does is answered each time,
+	// or the last answer would be the opposite of what was done.
+	const auto answers = (category == FeedbackCategory::Action) && (key != _lastShown);
 	if (const auto it = _lastShownMs.find(key); it != _lastShownMs.end()
+			&& !answers
 			&& (now - it->second) < cooldown) {
 		return false;
 	}
@@ -161,6 +166,7 @@ bool FeedbackController::notify(
 		_lastShownMs.erase(oldest);
 	}
 	_lastShownMs[key] = now;
+	_lastShown = key;
 	if (_toastSink) {
 		_toastSink({
 			.category = category,
@@ -569,6 +575,7 @@ void FeedbackToast::show(
 	_active = Ui::Toast::Show(parent, std::move(config));
 	if (const auto active = _active.get()) {
 		const auto widget = active->widget();
+		widget->setProperty(Ui::Whatagram::kOverlayProperty, true);
 		// Messages never take clicks: the interface under them still works.
 		widget->setAttribute(Qt::WA_TransparentForMouseEvents);
 		for (const auto child : widget->findChildren<QWidget*>()) {

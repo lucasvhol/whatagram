@@ -44,7 +44,8 @@ Whatagram brings a native desktop experience back to WhatsApp on Windows. Built 
 
 - Text messages, media, voice notes, stickers, polls, reactions, replies and forwarding.
 - **Media player** — videos play while they download, with speed, loop, fullscreen and picture-in-picture; GIFs play in the chat and voice messages have their own speed.
-- Voice and video calls, including group video calls.
+- **Spelling check** — mistakes are underlined as you write, with corrections in the right-click menu. It uses the languages you have in Windows and works on your computer.
+- Voice and video calls, including group video calls, and a list of past calls.
 - Statuses, scheduled messages and events.
 - Groups, channels, communities and business profiles with interactive buttons.
 
@@ -53,13 +54,14 @@ Whatagram brings a native desktop experience back to WhatsApp on Windows. Built 
 - **Chat categories** — Unread, Personal, Groups, Communities, Favorites, Channels, Status and lists from your phone. Show, hide and reorder categories, with an overflow menu for tabs that do not fit.
 - **Communities** — browse communities and their groups in the sidebar, and join or open groups without leaving the chat list.
 - **Archive and locked chats** — unlock protected chats with Windows Hello.
-- **Search and navigation** — find chats, messages, shared media and favorites.
+- **Search and navigation** — find chats, messages, shared media and favorites, or jump to a date in a chat.
+- **Several chats at once** — select chats to mark them as read, mute, archive or delete them together.
 
 ### Appearance and customization
 
 - **Themes** — Forest and Ocean theme families in day, dusk and night variants, plus seasonal themes for the holidays.
 - **Chat appearance** — Telegram-style and WhatsApp-style message layouts, customizable chat backgrounds and sound packs.
-- **Animations** — choose between Telegram and Whatagram animation styles for every transition.
+- **Animations** — smooth transitions throughout, with switches for stickers, GIFs and chat effects, and fewer of them on battery saver.
 - **Interface** — customizable side menu and a guided first-run setup, with the option to skip any step.
 
 ### Privacy and local storage

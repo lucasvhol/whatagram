@@ -53,11 +53,15 @@ public:
 	void setCategories(std::vector<Category> categories);
 	void setActive(Filter filter);
 	void setStatusUnseen(bool unseen);
-	// Unread chats in a category, shown beside it in the "more" menu.
-	void setUnreadCounter(Fn<int(Filter, QString)> counter);
+	// Unread chats per category, given as (filter, label id): shown after
+	// the tabs' names, and beside them in the "more" menu.
+	using UnreadCounter = Fn<std::vector<int>(const std::vector<std::pair<Filter, QString>> &)>;
+	void setUnreadCounter(UnreadCounter counter);
+	void refreshUnread();
 	// The label id behind a label filter; empty for the other filters.
 	[[nodiscard]] QString labelId(Filter filter) const;
-	// The width that shows every tab without the "more" chip.
+	// The width that shows every tab without the "more" chip. Unread
+	// counts are left out: the sidebar must not resize with every message.
 	[[nodiscard]] int requiredWidth() const;
 	[[nodiscard]] Filter active() const;
 	// The tab in this place, counting from All chats (0).
@@ -86,7 +90,9 @@ private:
 		Filter filter = Filter::All;
 		QString key;
 		QString text;
-		int width = 0; // its natural width
+		int textWidth = 0; // its natural width
+		int unread = 0; // chats
+		int width = 0; // with the count, if counts are shown
 		int left = 0; // where it is laid out, when visible
 		bool visible = true;
 	};
@@ -100,15 +106,19 @@ private:
 	[[nodiscard]] QRect moreRect() const;
 	[[nodiscard]] std::pair<double, double> barOf(Filter filter) const;
 	[[nodiscard]] int indexOf(Filter filter) const;
+	[[nodiscard]] static QString CountText(int count);
+	[[nodiscard]] static int CountWidth(int count);
+	void paintDot(QPainter &p, int right) const;
 
 	std::vector<Tab> _tabs;
 	std::vector<Category> _categories;
 	// Label filters are LabelFirst + an index into this.
 	std::vector<QString> _labelIds;
 	bool _more = false; // some tabs don't fit
+	bool _counts = false; // the unread counts fit: else a dot marks the tab
 	int _visibleCount = 0;
 	bool _statusUnseen = false;
-	Fn<int(Filter, QString)> _unreadCounter;
+	UnreadCounter _unreadCounter;
 	rpl::event_stream<QPoint> _menuRequests;
 	Filter _active = Filter::All;
 	Ui::Animations::Simple _barAnimation;

@@ -57,7 +57,7 @@ void FilterTabs::setCategories(std::vector<Category> categories) {
 	_labelIds.clear();
 	const auto add = [&](Filter filter, const QString &key, const QString &text) {
 		const auto w = st::dialogsFilterFont->width(text) + 2 * st::dialogsFilterPadding;
-		_tabs.push_back({ .filter = filter, .key = key, .text = text, .width = w });
+		_tabs.push_back({ .filter = filter, .key = key, .text = text, .textWidth = w, .width = w });
 	};
 	add(Filter::All, QString(), u"All chats"_q);
 	for (const auto &category : _categories) {
@@ -75,6 +75,7 @@ void FilterTabs::setCategories(std::vector<Category> categories) {
 	_ripple.reset();
 	_pressed = -1;
 	_visibleCount = int(_tabs.size());
+	refreshUnread();
 	relayout();
 	if (_active == Filter::All && activeKey != QString()) {
 		_changes.fire_copy(Filter::All);
@@ -93,9 +94,21 @@ QString FilterTabs::labelId(Filter filter) const {
 int FilterTabs::requiredWidth() const {
 	auto result = 2 * st::dialogsFilterSkip;
 	for (const auto &tab : _tabs) {
-		result += tab.width;
+		result += tab.textWidth;
 	}
 	return _tabs.empty() ? 0 : result;
+}
+
+QString FilterTabs::CountText(int count) {
+	return (count > 99) ? u"99+"_q : QString::number(count);
+}
+
+int FilterTabs::CountWidth(int count) {
+	return (count > 0)
+		? std::max(
+			st::dialogsFilterCountFont->width(CountText(count)) + 2 * st::dialogsFilterCountPadding,
+			st::dialogsFilterCountHeight)
+		: 0;
 }
 
 int FilterTabs::moreWidth() const {
@@ -119,8 +132,16 @@ void FilterTabs::relayout() {
 	const auto wasVisible = _visibleCount;
 	const auto available = width() - 2 * st::dialogsFilterSkip;
 	_more = (requiredWidth() > width()) && (_tabs.size() > 1);
+	auto withCounts = requiredWidth();
+	for (const auto &tab : _tabs) {
+		withCounts += tab.unread ? (st::dialogsFilterCountSkip + CountWidth(tab.unread)) : 0;
+	}
+	_counts = (withCounts <= width());
 	for (auto &tab : _tabs) {
 		tab.visible = !_more;
+		tab.width = tab.textWidth + ((_counts && tab.unread)
+			? (st::dialogsFilterCountSkip + CountWidth(tab.unread))
+			: 0);
 	}
 	if (_more) {
 		// Tabs in order while they fit next to the "more" chip; the active
@@ -198,8 +219,35 @@ void FilterTabs::setStatusUnseen(bool unseen) {
 	}
 }
 
-void FilterTabs::setUnreadCounter(Fn<int(Filter, QString)> counter) {
+void FilterTabs::setUnreadCounter(UnreadCounter counter) {
 	_unreadCounter = std::move(counter);
+	refreshUnread();
+}
+
+void FilterTabs::refreshUnread() {
+	if (!_unreadCounter || _tabs.empty()) {
+		return;
+	}
+	auto asked = std::vector<std::pair<Filter, QString>>();
+	asked.reserve(_tabs.size());
+	for (const auto &tab : _tabs) {
+		asked.push_back({ tab.filter, labelId(tab.filter) });
+	}
+	const auto counts = _unreadCounter(asked);
+	// All chats would repeat the number of Unread beside it.
+	const auto repeated = (indexOf(Filter::Unread) >= 0);
+	auto changed = false;
+	for (auto i = 0; i != int(_tabs.size()); ++i) {
+		const auto count = (i >= int(counts.size()) || (repeated && _tabs[i].filter == Filter::All))
+			? 0
+			: counts[i];
+		changed = changed || (_tabs[i].unread != count);
+		_tabs[i].unread = count;
+	}
+	if (changed) {
+		relayout();
+		update();
+	}
 }
 
 void FilterTabs::setActive(Filter filter) {
@@ -251,10 +299,8 @@ void FilterTabs::showMore() {
 		auto text = tab.text;
 		if (filter == Filter::Status && _statusUnseen) {
 			text += QString::fromUtf8(" \xE2\x80\xA2"); // •
-		} else if (_unreadCounter && filter != Filter::Status) {
-			if (const auto count = _unreadCounter(filter, labelId(filter)); count > 0) {
-				text += u"  (%1)"_q.arg(count);
-			}
+		} else if (tab.unread > 0) {
+			text += u"  (%1)"_q.arg(tab.unread);
 		}
 		_menu->addAction(text, [=] { setActive(filter); });
 	}
@@ -264,6 +310,18 @@ void FilterTabs::showMore() {
 
 void FilterTabs::resizeEvent(QResizeEvent *e) {
 	relayout();
+}
+
+void FilterTabs::paintDot(QPainter &p, int right) const {
+	const auto size = st::dialogsFilterDot;
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::windowActiveTextFg);
+	p.drawEllipse(
+		right - st::dialogsFilterDotRight - size / 2,
+		st::dialogsFilterDotTop - size / 2,
+		size,
+		size);
 }
 
 void FilterTabs::paintEvent(QPaintEvent *e) {
@@ -295,13 +353,27 @@ void FilterTabs::paintEvent(QPaintEvent *e) {
 			paintHover(i, pillOf(tab.left, tab.width));
 		}
 		_ripple.paint(p, i, tab.left, 0, width());
+		p.setFont(st::dialogsFilterFont);
 		p.setPen(active ? st::windowActiveTextFg : st::windowSubTextFg);
-		p.drawText(QRect(tab.left, 0, tab.width, height()), Qt::AlignCenter, tab.text);
-		if (tab.filter == Filter::Status && _statusUnseen) {
+		p.drawText(QRect(tab.left, 0, tab.textWidth, height()), Qt::AlignCenter, tab.text);
+		if (tab.unread > 0 && _counts) {
+			const auto h = st::dialogsFilterCountHeight;
+			const auto w = CountWidth(tab.unread);
+			const auto rect = QRect(
+				tab.left + tab.width - st::dialogsFilterPadding - w,
+				(height() - h) / 2,
+				w,
+				h);
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
-			p.setBrush(st::windowActiveTextFg);
-			p.drawEllipse(QPointF(tab.left + tab.width - 7., 8.), 3., 3.);
+			p.setBrush(st::dialogsUnreadBg);
+			p.drawRoundedRect(rect, h / 2., h / 2.);
+			p.setFont(st::dialogsFilterCountFont);
+			p.setPen(st::dialogsUnreadFg);
+			p.drawText(rect, Qt::AlignCenter, CountText(tab.unread));
+		} else if ((tab.unread > 0 && !active)
+			|| (tab.filter == Filter::Status && _statusUnseen)) {
+			paintDot(p, tab.left + tab.width);
 		}
 	}
 	p.setOpacity(1.);
@@ -320,14 +392,12 @@ void FilterTabs::paintEvent(QPaintEvent *e) {
 				p.drawEllipse(center + QPointF(i * radius * 3.2, 0.), radius, radius);
 			}
 		}
-		const auto statusHidden = ranges::any_of(_tabs, [](const Tab &tab) {
-			return !tab.visible && tab.filter == Filter::Status;
+		const auto hiddenNews = ranges::any_of(_tabs, [&](const Tab &tab) {
+			return !tab.visible
+				&& (tab.unread > 0 || (tab.filter == Filter::Status && _statusUnseen));
 		});
-		if (statusHidden && _statusUnseen) {
-			auto hq = PainterHighQualityEnabler(p);
-			p.setPen(Qt::NoPen);
-			p.setBrush(st::windowActiveTextFg);
-			p.drawEllipse(QPointF(more.x() + more.width() - 7., 8.), 3., 3.);
+		if (hiddenNews) {
+			paintDot(p, more.x() + more.width());
 		}
 	}
 	{

@@ -85,9 +85,7 @@ void SeasonalPreview::paintEvent(QPaintEvent*) {}
 void SeasonalPreview::resizeEvent(QResizeEvent*) {}
 namespace Whatagram {
 void OpenAppFooterLink(FooterLink) {}
-bool TelegramAnimationProfile() { return false; }
 void PaintInitialsUserpic(QPainter&, int, int, int, const QString&, const QString&) {}
-QString FallbackTitle(const QString &s, const QString &) { return s; }
 int AppFooterHeight() { return 0; }
 FooterLink AppFooterHitTest(const QRect&, QPoint) { return FooterLink::None; }
 void PaintAppFooter(QPainter&, const QRect&, const QColor&, FooterLink, double) {}
@@ -509,7 +507,7 @@ void WizardTests::mainMenuTableIsTheOneOrder() {
 	QCOMPARE(ids, (QStringList{
 		u"accounts"_q, u"add_account"_q, u"archived"_q,
 		u"locked"_q, u"new_chat"_q, u"new_group"_q, u"new_channel"_q,
-		u"join"_q, u"status"_q, u"communities"_q, u"starred"_q,
+		u"join"_q, u"status"_q, u"communities"_q, u"calls"_q, u"starred"_q,
 		u"settings"_q, u"shortcuts"_q }));
 	// Entries of one group stand together.
 	auto group = 0;

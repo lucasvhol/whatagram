@@ -64,7 +64,7 @@ void ToggleRow::setChecked(bool checked, anim::type animated, Notify notify) {
 			[=] { update(); },
 			from,
 			_checked ? 1. : 0.,
-			Window::SettingsInternal::ToggleDuration(),
+			Window::SettingsInternal::kToggleDuration,
 			anim::easeOutCirc);
 	}
 	update();

@@ -70,7 +70,7 @@ void ConfirmLogout(QWidget *parent, not_null<Bridge::Core*> core) {
 		u"Log out"_q,
 		[=] {
 			core->logout();
-			ShowFeedbackToast(parent, u"Logging out…"_q, FeedbackCategory::Connection);
+			ShowFeedbackToast(parent, u"Logging out…"_q, FeedbackCategory::Action);
 		});
 }
 
@@ -91,7 +91,7 @@ ProfileBox::ProfileBox(
 , _avatar(_body.data(), st::profileAvatar)
 , _camera(_body.data(), st::profileCamera)
 , _nameField(_body.data(), st::profileField, Ui::InputField::Mode::SingleLine, rpl::single(u"Name"_q))
-, _aboutField(_body.data(), st::profileField, Ui::InputField::Mode::SingleLine, rpl::single(u"Bio"_q))
+, _aboutField(_body.data(), st::profileField, Ui::InputField::Mode::SingleLine, rpl::single(u"About"_q))
 , _nameLimit(_nameField.data(), st::defaultInputFieldLimit)
 , _aboutLimit(_aboutField.data(), st::defaultInputFieldLimit)
 , _status(this, st::defaultSubTextLabel)
@@ -102,7 +102,7 @@ ProfileBox::ProfileBox(
 	_camera->setAccessibleName(u"Profile photo options"_q);
 	_camera->setToolTip(u"Profile photo options"_q);
 	_nameField->setAccessibleName(u"Name"_q);
-	_aboutField->setAccessibleName(u"Bio"_q);
+	_aboutField->setAccessibleName(u"About"_q);
 	_nameField->setMaxLength(kNameLimit);
 	_aboutField->setMaxLength(kAboutLimit);
 	_nameLimit->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -165,19 +165,11 @@ ProfileBox::ProfileBox(
 }
 
 QRect ProfileBox::panelRect() const {
-	// My Account slides in from Settings, so under the Telegram style it
-	// takes the Settings layer's place: same width, pinned at the same top
-	// (Info::LayerWidget) instead of centered, or the card jumps when the
-	// slide ends.
-	const auto telegram = _slid && Ui::Whatagram::TelegramAnimationProfile();
-	const auto wanted = telegram ? SettingsLayerWidth() : st::profileWidth;
-	const auto w = std::max(0, std::min(wanted, width() - 2 * st::forwardMargin));
-	const auto margin = telegram ? TelegramLayerTop(height()) : st::profileVerticalMargin;
+	const auto w = std::max(0, std::min(st::profileWidth, width() - 2 * st::forwardMargin));
 	const auto h = std::max(0, std::min(
 		st::forwardTitleHeight + _body->height() + st::profileFooterHeight,
-		height() - 2 * margin));
-	const auto top = telegram ? margin : (height() - h) / 2;
-	return QRect((width() - w) / 2, top, w, h);
+		height() - 2 * st::profileVerticalMargin));
+	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
 
 void ProfileBox::layout() {
@@ -267,7 +259,8 @@ void ProfileBox::paintBody() {
 		Qt::AlignHCenter | Qt::AlignTop,
 		st::profileNameFont->elided(displayName, w));
 	if (_profile.jid.endsWith(u"@s.whatsapp.net"_q)) {
-		const auto phone = u'+' + _profile.jid.section(u'@', 0, 0).section(u':', 0, 0);
+		const auto phone = Ui::Whatagram::FormatPhoneNumber(
+			u'+' + _profile.jid.section(u'@', 0, 0).section(u':', 0, 0));
 		const auto top = nameTop + st::profileNameFont->height + st::profilePhoneSkip;
 		p.setFont(st::normalFont);
 		p.setPen(st::windowSubTextFg);
@@ -491,7 +484,7 @@ void ProfileBox::finishUpdate(const Bridge::ProfileUpdate &result) {
 		const auto aboutChanged = _aboutField->getLastText().trimmed() != _initialAbout;
 		const auto message = (nameChanged && aboutChanged)
 			? u"Could not save your profile. %1"_q
-			: nameChanged ? u"Could not save your name. %1"_q : u"Could not save your bio. %1"_q;
+			: nameChanged ? u"Could not save your name. %1"_q : u"Could not save your about text. %1"_q;
 		ShowFeedbackToast(
 			this,
 			message.arg(_saveError),
@@ -526,12 +519,14 @@ using Section = ShortcutsBox::Section;
 				{ u"Status"_q, { { u"Ctrl"_q, u"5"_q } } },
 				{ u"Search chats"_q, { { u"Ctrl"_q, u"J"_q } } },
 				{ u"Search in this chat"_q, { { u"Ctrl"_q, u"F"_q } } },
+				{ u"Close the chat"_q, { { u"Esc"_q } } },
 			} },
 			{ u"Chats"_q, {
 				{ u"New chat"_q, { { u"Ctrl"_q, u"N"_q } } },
 				{ u"New group"_q, { { u"Ctrl"_q, u"Shift"_q, u"N"_q } } },
 				{ u"Mark as read or unread"_q, { { u"Ctrl"_q, u"Shift"_q, u"U"_q } } },
 				{ u"Mute or unmute"_q, { { u"Ctrl"_q, u"Alt"_q, u"M"_q } } },
+				{ u"Select several chats"_q, { { u"Ctrl"_q, u"Click"_q } } },
 				{ u"Archive or unarchive"_q, { { u"Ctrl"_q, u"E"_q } } },
 			} },
 		},

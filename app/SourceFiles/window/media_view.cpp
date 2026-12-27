@@ -295,6 +295,7 @@ MediaView::MediaView(
 	applyControlsOpacity(1.);
 	show();
 	raise();
+	Ui::Whatagram::RememberFocus(this);
 	setFocus();
 }
 
@@ -909,7 +910,7 @@ void MediaView::animateZoomTo(double targetZoom, QPointF targetPan) {
 			_animCurrentZoom = 0.;
 		}
 		update();
-	}, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 160, anim::easeOutCirc); // tdesktop zooms at once
+	}, 0., 1., 160, anim::easeOutCirc);
 }
 
 QRect MediaView::navRect(Nav nav) const {
@@ -1779,7 +1780,7 @@ void MediaView::togglePlay(bool feedback) {
 	_centerFeedbackPlaying = willPlay;
 	if (!feedback) {
 		_centerFeedbackAnimation.stop();
-	} else if (!Ui::Whatagram::TelegramAnimationProfile()) { // tdesktop shows no play/pause bubble
+	} else {
 		_centerFeedbackAnimation.start([=] { update(); }, 0., 1., 340, anim::easeOutCirc);
 	}
 }
@@ -1988,7 +1989,7 @@ void MediaView::rotate() {
 	const auto nextFit = fitRect();
 	_rotateStartScale = prevFit.width() / double(std::max(nextFit.height(), 1));
 	_rotateStartAngle = (_rotateAnimation.animating() ? (1. - _rotateAnimation.value(1.)) * _rotateStartAngle : 0.) + 90.;
-	_rotateAnimation.start([=] { update(); }, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 180, anim::easeOutCirc);
+	_rotateAnimation.start([=] { update(); }, 0., 1., 180, anim::easeOutCirc);
 }
 
 void MediaView::copy() {
@@ -2418,8 +2419,9 @@ void MediaView::deleteCurrent() {
 	const auto id = _message.id;
 	_pendingDeletes.insert(id);
 	_core->deleteForMe(_chat, id);
-	ShowFeedbackToast(parentWidget(), u"Message deleted."_q);
 	removeCurrent();
+	// After it: with nothing left the viewer closes, and what it shows too.
+	ShowFeedbackToast(parentWidget(), u"Message deleted."_q);
 }
 
 void MediaView::removeCurrent() {
@@ -2482,6 +2484,7 @@ void MediaView::close() {
 		leaveFullscreen();
 	}
 	setAttribute(Qt::WA_TransparentForMouseEvents);
+	Ui::Whatagram::ReturnFocus(this);
 	// Controls go at once; the picture and the dimming fade out.
 	for (const auto child : findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
 		child->hide();

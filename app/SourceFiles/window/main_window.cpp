@@ -8,7 +8,6 @@
 
 #include <QtCore/QElapsedTimer>
 #include <QtGui/QDesktopServices>
-#include "window/window_slide_animation.h"
 #include "window/auto_download.h"
 
 #include "dialogs/dialogs_list.h"
@@ -42,6 +41,7 @@
 #include "window/shared_media_box.h"
 #include "window/background.h"
 #include "window/theme.h"
+#include "window/calls_box.h"
 #include "window/starred_box.h"
 #include "window/status_box.h"
 #include "window/poll_box.h"
@@ -220,24 +220,6 @@ public:
 	: RpWidget(parent) {
 		setGeometry(rect);
 		setAttribute(Qt::WA_TransparentForMouseEvents);
-		if (Ui::Whatagram::TelegramAnimationProfile()) {
-			// Telegram Desktop opens the archive as a section slide.
-			_telegram = std::make_unique<Window::SlideAnimation>();
-			_telegram->setDirection(opening
-				? Window::SlideDirection::FromRight
-				: Window::SlideDirection::FromLeft);
-			_telegram->setPixmaps(from, to);
-			_telegram->setTopBarShadow(true);
-			_telegram->setTopSkip(st::dialogsHeaderHeight);
-			_telegram->setRepaintCallback([=] { update(); });
-			_telegram->setFinishedCallback([=] {
-				hide();
-				deleteLater();
-			});
-			_telegram->start();
-			show();
-			return;
-		}
 		_slide.setSnapshots(std::move(from), std::move(to));
 		_slide.start(!opening, [=] {
 			if (_slide.animating()) {
@@ -254,15 +236,10 @@ protected:
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
 		p.fillRect(e->rect(), st::dialogsBg);
-		if (_telegram) {
-			_telegram->paintContents(p);
-			return;
-		}
 		_slide.paintFrame(p, 0, 0, width());
 	}
 
 private:
-	std::unique_ptr<Window::SlideAnimation> _telegram;
 	Ui::SlideAnimation _slide;
 };
 
@@ -303,7 +280,8 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		// delivered: the effects themselves are listening to it.
 		crl::on_main(this, [=] { refreshSeasonalOverlays(); });
 	}, lifetime());
-	FeedbackController::Install(this, &_feedback);
+	// Under the outer window: that is what window() gives every widget here.
+	FeedbackController::Install(_shell.get(), &_feedback);
 	_feedback.setToastSink([=](const ToastRequest &request) {
 		showFeedback(request);
 	});
@@ -584,6 +562,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		}
 	}, lifetime());
 	_shell->setTitle(u"Whatagram"_q);
+	// Not the login screen's larger one yet: a window left narrow stays so.
 	_shell->setMinimumSize(QSize(st::windowMinWidth, st::windowMinHeight));
 	restorePlacement();
 
@@ -615,8 +594,8 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		updateGeometries();
 	};
 	_core->chatsChanged() | rpl::on_next(applyCategories, lifetime());
-	_filterTabs->setUnreadCounter([=](Dialogs::Filter filter, QString labelId) {
-		return Dialogs::UnreadChatsIn(_core, filter, labelId);
+	_filterTabs->setUnreadCounter([=](const std::vector<std::pair<Dialogs::Filter, QString>> &filters) {
+		return Dialogs::UnreadChatsIn(_core, _dialogs->unreadChats(), filters);
 	});
 	_filterTabs->menuRequests() | rpl::on_next([=](QPoint position) {
 		// Choose the tabs right here (also in Settings > Chat list).
@@ -659,6 +638,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			_dialogsScroll->scrollToY(0);
 		}
 		updateGeometries();
+	}, lifetime());
+	_dialogs->selectionChanges() | rpl::on_next([=] {
+		refreshSelectionBar();
 	}, lifetime());
 	_dialogs->chosen() | rpl::on_next([=](QString chat) {
 		openChat(chat);
@@ -717,6 +699,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	}, lifetime());
 	_history->communityOverviewRequests() | rpl::on_next([=](QString community) {
 		showCommunityOverview(community);
+	}, lifetime());
+	_history->closeRequests() | rpl::on_next([=] {
+		closeConversation();
 	}, lifetime());
 	_history->infoRequests() | rpl::on_next([=](QString chat) {
 		// tdesktop: a third column on wide windows, a box otherwise.
@@ -859,6 +844,9 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			setFolder(Dialogs::Folder::None);
 		}
 		_dialogs->refresh();
+		if (CategoryBarShown()) {
+			_filterTabs->refreshUnread();
+		}
 		updateUnread();
 		updateArchiveButton();
 		if (!Intro::OnboardingCompleted() && !_mainShown) {
@@ -1028,6 +1016,8 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 
 void MainWindow::showIntro() {
 	_mainShown = false;
+	_dialogs->clearSelection(); // its bar would stay above the login
+	updateMinimumSize();
 	_intro->show();
 	_intro->raise();
 	setupAccountBack();
@@ -1044,6 +1034,7 @@ void MainWindow::showMain() {
 		return;
 	}
 	_mainShown = true;
+	updateMinimumSize();
 	_intro->hide();
 	_dialogsScroll->show();
 	_search->setVisible(!_dialogs->archiveMode());
@@ -1101,7 +1092,7 @@ void MainWindow::showSettings() {
 					_core->logout();
 					_feedback.notify(
 						u"Logging out\u2026"_q,
-						FeedbackCategory::Connection,
+						FeedbackCategory::Action,
 						FeedbackSeverity::RoutineInfo);
 				});
 		},
@@ -1218,7 +1209,47 @@ void MainWindow::openChatAt(const QString &chat, const QString &messageId) {
 	openConversation(chat, messageId);
 }
 
+bool MainWindow::oneColumn() const {
+	const auto photosOnly = (_dialogsWidthWanted > 0)
+		&& (_dialogsWidthWanted <= st::dialogsNarrowWidth);
+	const auto list = photosOnly ? st::dialogsNarrowWidth : st::dialogsMinWidth;
+	return width() < list + st::dialogsChatMinWidth;
+}
+
+void MainWindow::closeConversation(bool gone) {
+	hideCommunityOverview();
+	_dialogs->setActive(QString());
+	if (_communitiesList) {
+		_communitiesList->setActive(QString());
+	}
+	if (gone) {
+		_history->showChat(QString(), QString(), false);
+		_history->hide();
+	} else {
+		_history->closeChat();
+	}
+	updateGeometries();
+	if (_search->isVisibleTo(this)) {
+		_search->setFocus();
+	}
+}
+
+void MainWindow::showListColumn() {
+	if (oneColumn() && (!_history->isHidden() || (_overview && !_overview->isHidden()))) {
+		closeConversation();
+	}
+}
+
+void MainWindow::updateMinimumSize() {
+	_shell->setMinimumSize(QSize(
+		_mainShown ? st::windowMinWidth : st::windowIntroMinWidth,
+		st::windowMinHeight));
+}
+
 int MainWindow::dialogsWidth() const {
+	if (oneColumn()) {
+		return width();
+	}
 	// The chat keeps room for itself.
 	const auto most = std::max(width() - st::dialogsChatMinWidth, st::dialogsMinWidth);
 	const auto categoryMin = (CategoryBarShown() && AutoSidebarResize() && _filterTabs)
@@ -1328,9 +1359,10 @@ void MainWindow::openConversation(const QString &chat, const QString &messageId)
 	}
 	hideCommunityOverview();
 	const auto info = _core->chat(chat);
-	const auto title = (info && !info->title.isEmpty())
-		? info->title
-		: Ui::Whatagram::FallbackTitle(chat);
+	auto title = info ? info->title : _core->chatTitle(chat); // no chat yet: a contact
+	if (title.isEmpty()) {
+		title = Ui::Whatagram::FallbackTitle(chat);
+	}
 	const auto group = info && (info->kind == 1);
 	_dialogs->setActive(chat);
 	if (_communitiesList) {
@@ -1363,7 +1395,7 @@ void MainWindow::debugReplyToLast() {
 MainWindow::~MainWindow() {
 	// ZF7: the avatar pool calls into the core; stop it first.
 	Ui::Whatagram::SetUserpicSource({});
-	FeedbackController::Uninstall(this);
+	FeedbackController::Uninstall(_shell.get());
 	if (parentWidget()) {
 		setParent(nullptr);
 	}
@@ -1813,6 +1845,7 @@ void MainWindow::openLockedChats() {
 		switch (result) {
 		case VerifyResult::Verified:
 			_core->setLockedVisible(true);
+			showListColumn();
 			setFolder(Dialogs::Folder::Locked);
 			break;
 		case VerifyResult::Canceled:
@@ -1838,9 +1871,7 @@ void MainWindow::openLockedChats() {
 void MainWindow::closeHiddenLockedChat() {
 	const auto chat = _history->chat();
 	if (!chat.isEmpty() && !_core->lockedVisible() && _core->chatLocked(chat)) {
-		_history->showChat(QString(), QString(), false);
-		_dialogs->setActive(QString());
-		updateGeometries();
+		closeConversation();
 	}
 }
 
@@ -1862,7 +1893,8 @@ void MainWindow::setFolder(Dialogs::Folder folder) {
 		closeHiddenLockedChat();
 	}
 	const auto sidebar = QRect(0, 0, dialogsWidth(), height() - feedbackStatusHeight());
-	const auto animate = _mainShown && isVisible() && !anim::Disabled();
+	const auto covered = oneColumn() && (!_history->isHidden() || (_overview && !_overview->isHidden()));
+	const auto animate = _mainShown && isVisible() && !covered && !anim::Disabled();
 	// Opened from the main menu, the panel is still closing over the list:
 	// keep it out of both snapshots and above the slide, or it is baked in
 	// and slides away with the list.
@@ -1942,7 +1974,9 @@ void MainWindow::showTrayMenu(QPoint position) {
 
 void MainWindow::startCall(const QString &chat, bool video) {
 	if (_callPanel && !_callPanel->isHidden()) {
-		_callPanel->showNormal();
+		if (_callPanel->isMinimized()) {
+			_callPanel->showNormal();
+		}
 		_callPanel->activateWindow();
 		return;
 	}
@@ -1970,6 +2004,11 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			Ui::CreateChild<StatusViewer>(this, _core, id, StatusViewer::Range::OneContact);
 		}, &st::menuIconStatus);
 	}
+	if (!inChat && !narrowDialogs()) {
+		_chatMenu->addAction(u"Select"_q, [=] {
+			_dialogs->toggleSelected(id);
+		}, &st::menuIconSelect);
+	}
 	const auto folder = _dialogs->folder();
 	const auto archived = (folder == Dialogs::Folder::Locked)
 		? chat.archived
@@ -1993,6 +2032,9 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 		_chatMenu->addAction(u"Search"_q, [=] {
 			_history->showSearch();
 		}, &st::menuIconSearch);
+		_chatMenu->addAction(u"Jump to date"_q, [=] {
+			_history->showJumpToDate();
+		}, &st::menuIconCalendar);
 		_chatMenu->addAction(u"Select messages"_q, [=] {
 			_history->startSelecting();
 		}, &st::menuIconSelect);
@@ -2097,9 +2139,7 @@ void MainWindow::showChatMenu(const Bridge::Chat &chat, QPoint globalPosition, b
 			_core->setLocked(id, !locked);
 			if (!locked) {
 				if (_history->chat() == id) {
-					_history->showChat(QString(), QString(), false);
-					_dialogs->setActive(QString());
-					updateGeometries();
+					closeConversation();
 				}
 				_feedback.notify(
 					u"Chat locked. Open it from Locked chats in the main menu."_q,
@@ -2239,9 +2279,7 @@ void MainWindow::confirmReportChat(const QString &id, const QString &title, bool
 			}
 			_core->deleteChat(id);
 			if (_history->chat() == id) {
-				_history->showChat(QString(), QString(), false);
-				_dialogs->setActive(QString());
-				updateGeometries();
+				closeConversation(true);
 			}
 		});
 }
@@ -2260,8 +2298,7 @@ void MainWindow::confirmDeleteChat(const QString &chat, const QString &title) {
 		[=] {
 			_core->deleteChat(chat);
 			if (_history->chat() == chat) {
-				_history->showChat(QString(), QString(), false);
-				_dialogs->setActive(QString());
+				closeConversation(true);
 			}
 		});
 }
@@ -2310,6 +2347,7 @@ void MainWindow::exportChat(const QString &chat, const QString &title) {
 
 void MainWindow::showStatus() {
 	if (StatusTabShown() && _filterTabs->isVisibleTo(this)) {
+		showListColumn();
 		if (_statusLayer) {
 			_statusLayer->dismiss();
 		}
@@ -2344,6 +2382,7 @@ void MainWindow::showMainMenu() {
 		if (id == u"communities"_q) return [=] { showCommunities(); };
 		if (id == u"settings"_q) return [=] { showSettings(); };
 		if (id == u"shortcuts"_q) return [=] { showShortcuts(); };
+		if (id == u"calls"_q) return [=] { showCalls(); };
 		if (id == u"starred"_q) return [=] {
 			const auto box = Ui::CreateChild<StarredBox>(this, _core);
 			box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
@@ -2714,6 +2753,7 @@ void MainWindow::showCommunityOverview(const QString &community) {
 void MainWindow::hideCommunityOverview() {
 	if (_overview && !_overview->isHidden()) {
 		_overview->hide();
+		positionSeasonalOverlays();
 		if (_communitiesList) {
 			_communitiesList->setActive(_history->chat());
 		}
@@ -2781,6 +2821,130 @@ ForwardBox *MainWindow::showNewChat() {
 	return box;
 }
 
+void MainWindow::refreshSelectionBar() {
+	const auto chats = _dialogs->selected();
+	if (chats.empty()) {
+		if (_selectionBar && !_selectionBar->isHidden()) {
+			// It also ends by itself, when the last chat leaves the list:
+			// not in the middle of a message.
+			const auto focused = Ui::InFocusChain(_selectionBar.data());
+			_selectionBar->hide();
+			if (focused && _search->isVisibleTo(this)) {
+				_search->setFocus();
+			}
+		}
+		return;
+	}
+	if (!_selectionBar) {
+		_selectionBar.create(this);
+		_selectionBar->hide();
+		_selectionBar->actions() | rpl::on_next([=](Dialogs::SelectionBar::Action action) {
+			selectionAction(action);
+		}, _selectionBar->lifetime());
+		_selectionBar->setFocusPolicy(Qt::StrongFocus);
+		_selectionBar->events() | rpl::on_next([=](not_null<QEvent*> e) {
+			if (e->type() == QEvent::KeyPress
+				&& static_cast<QKeyEvent*>(e.get())->key() == Qt::Key_Escape) {
+				_dialogs->clearSelection();
+			}
+		}, _selectionBar->lifetime());
+	}
+	const auto folder = _dialogs->folder();
+	_selectionBar->setChats(chats, (folder == Dialogs::Folder::Locked)
+		? std::nullopt
+		: std::make_optional(folder == Dialogs::Folder::Archive));
+	_selectionBar->setGeometry(0, 0, dialogsWidth(), st::dialogsHeaderHeight);
+	if (_selectionBar->isHidden()) {
+		_selectionBar->show();
+		_selectionBar->raise();
+		Ui::Whatagram::RaiseBoundOverlays(this);
+		_selectionBar->setFocus();
+	}
+}
+
+void MainWindow::selectionAction(Dialogs::SelectionBar::Action action) {
+	using Action = Dialogs::SelectionBar::Action;
+	const auto chats = _dialogs->selected();
+	switch (action) {
+	case Action::Cancel: break;
+	case Action::Read: {
+		const auto read = Dialogs::SelectionBar::AnyUnread(chats);
+		for (const auto &chat : chats) {
+			if (!read) {
+				_core->markUnread(chat.id, true);
+			} else if (chat.unread > 0) {
+				_core->markRead(chat.id);
+			} else if (chat.markedUnread) {
+				_core->markUnread(chat.id, false);
+			}
+		}
+	} break;
+	case Action::Mute: {
+		const auto mute = Dialogs::SelectionBar::AnyUnmuted(chats);
+		for (const auto &chat : chats) {
+			if (mute) {
+				if (!chat.muted) {
+					_core->setMuted(chat.id, -1);
+				}
+				continue;
+			}
+			// Either of them keeps it silent.
+			if (chat.syncedMutedUntil != 0) {
+				_core->setMuted(chat.id, 0);
+			}
+			if (chat.localMutedUntil != 0) {
+				_core->setLocalMuted(chat.id, 0);
+			}
+		}
+	} break;
+	case Action::Archive: {
+		const auto archive = (_dialogs->folder() != Dialogs::Folder::Archive);
+		for (const auto &chat : chats) {
+			_core->setArchived(chat.id, archive);
+		}
+	} break;
+	case Action::Delete: {
+		auto ids = QStringList();
+		for (const auto &chat : chats) {
+			ids.push_back(chat.id);
+		}
+		if (ids.size() == 1) {
+			const auto &title = chats.front().title;
+			confirmDeleteChat(ids.front(), title.isEmpty()
+				? Ui::Whatagram::FallbackTitle(ids.front())
+				: title);
+			break;
+		}
+		Ui::CreateChild<ConfirmBox>(
+			this,
+			u"Delete chats"_q,
+			u"Delete these %1 chats and all their messages? This also deletes them on your phone."_q.arg(ids.size()),
+			u"Delete chats"_q,
+			[=] {
+				for (const auto &id : ids) {
+					_core->deleteChat(id);
+					if (_history->chat() == id) {
+						closeConversation(true);
+					}
+				}
+				_dialogs->clearSelection();
+			});
+		return; // still selected while it asks
+	}
+	}
+	_dialogs->clearSelection();
+}
+
+void MainWindow::showCalls() {
+	const auto box = Ui::CreateChild<CallsBox>(this, _core);
+	box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
+		openChatAt(target.first, target.second);
+	}, box->lifetime());
+	box->callRequests() | rpl::on_next([=](std::pair<QString, bool> request) {
+		startCall(request.first, request.second);
+	}, box->lifetime());
+}
+
 void MainWindow::showNewGroup() {
 	// tdesktop: members first, then the name.
 	const auto box = Ui::CreateChild<ForwardBox>(this, _core, u"New group"_q, u"Next"_q, QStringList());
@@ -2821,6 +2985,7 @@ void MainWindow::setupShortcuts() {
 		add(QKeySequence(u"Ctrl+%1"_q.arg(i + 1)), [=] {
 			// By place, as on the bar: it may be reordered, or hidden.
 			if (const auto filter = _filterTabs->tabInPlace(i); filter && CategoryBarShown()) {
+				showListColumn();
 				_filterTabs->setActive(*filter);
 			}
 		});
@@ -2850,6 +3015,8 @@ void MainWindow::setupShortcuts() {
 		}
 	});
 	add(QKeySequence(u"Ctrl+J"_q), [=] {
+		showListColumn();
+		_dialogs->clearSelection(); // its bar covers the search
 		_search->setFocus();
 		_search->selectAll();
 	});
@@ -2979,7 +3146,7 @@ void MainWindow::showCall(const Bridge::CallState &state) {
 	}
 	if (_callPanel) {
 		_callPanel->update(state);
-		if (state.state == u"incoming"_q) {
+		if (state.state == u"incoming"_q && _callPanel->isMinimized()) {
 			_callPanel->showNormal();
 		}
 		return;
@@ -3032,6 +3199,11 @@ void MainWindow::debugCall(const QString &state) {
 
 void MainWindow::debugCallShot(const QString &path) {
 	if (_callPanel) {
+		// WHATAGRAM_CALL_SIZE=WxH: the window resized to that.
+		const auto parts = qEnvironmentVariable("WHATAGRAM_CALL_SIZE").split(u'x');
+		if (parts.size() == 2) {
+			_callPanel->resize(parts[0].toInt(), parts[1].toInt());
+		}
 		_callPanel->grab().save(path);
 	}
 }
@@ -3465,6 +3637,32 @@ void MainWindow::debugStatus(const QString &sender) {
 	}
 }
 
+void MainWindow::debugSelectChats(int count, const QString &action) {
+	auto id = QString();
+	for (auto i = 0; i != count; ++i) {
+		id = _dialogs->neighbour(id, id.isEmpty() ? 0 : 1);
+		_dialogs->toggleSelected(id);
+	}
+	using Action = Dialogs::SelectionBar::Action;
+	if (action == u"mute-here"_q) {
+		for (const auto &chat : _dialogs->selected()) {
+			_core->setLocalMuted(chat.id, -1);
+		}
+	} else if (action == u"mute"_q) {
+		selectionAction(Action::Mute);
+	} else if (action == u"delete"_q) {
+		selectionAction(Action::Delete);
+	}
+}
+
+void MainWindow::debugCalls() {
+	showCalls();
+}
+
+void MainWindow::debugJumpToDate() {
+	_history->showJumpToDate();
+}
+
 void MainWindow::debugStarred() {
 	const auto box = Ui::CreateChild<StarredBox>(this, _core);
 	box->chosen() | rpl::on_next([=](std::pair<QString, QString> target) {
@@ -3666,14 +3864,20 @@ void MainWindow::showFeedback(const ToastRequest &request) {
 			return;
 		}
 	}
-	_feedbackToast.show(this, request, feedbackBottomInset());
+	// In the outer window: some boxes are there too, over this one.
+	_feedbackToast.show(_shell.get(), request, feedbackBottomInset());
 }
 
 rpl::producer<int> MainWindow::feedbackBottomInset() const {
 	return rpl::combine(
 		_history->feedbackBottomInset(),
 		_feedbackWindowInset.value(),
-		[](int composer, int window) { return composer + window; });
+		_feedbackStatusInset.value(),
+		[](int composer, int window, int status) {
+			// Without a chat there is only the connection strip, under the
+			// list: centered in the window, a message reaches over it.
+			return std::max(composer + window, status);
+		});
 }
 
 void MainWindow::debugUpdateProgress(int percent) {
@@ -3701,6 +3905,9 @@ void MainWindow::updateGeometries() {
 	const auto narrow = narrowDialogs();
 	_dialogs->setNarrow(narrow);
 	const auto tabs = _mainShown && !_dialogs->archiveMode() && !narrow && CategoryBarShown();
+	if (tabs && _filterTabs->isHidden()) {
+		_filterTabs->refreshUnread(); // not counted while hidden
+	}
 	_filterTabs->setVisible(tabs);
 	_filterTabs->setGeometry(0, st::dialogsHeaderHeight, dialogsWidth, st::dialogsFiltersHeight);
 	const auto listTop = st::dialogsHeaderHeight + (tabs ? st::dialogsFiltersHeight : 0);
@@ -3723,7 +3930,7 @@ void MainWindow::updateGeometries() {
 	if (_resizeHandle) {
 		// Place the split handle on the divider's chat side so it never clashes with the scrollbar.
 		_resizeHandle->setGeometry(dialogsWidth, 0, 5, contentHeight);
-		_resizeHandle->setVisible(_mainShown);
+		_resizeHandle->setVisible(_mainShown && !oneColumn());
 		_resizeHandle->raise();
 	}
 	if (narrow && _archiveButton) {
@@ -3748,6 +3955,10 @@ void MainWindow::updateGeometries() {
 	updateSearchVisibility();
 	_menuButton->moveToLeft(narrow ? (dialogsWidth - _menuButton->width()) / 2 : 0, 0);
 	_menuButton->setVisible(_mainShown && !_dialogs->archiveMode());
+	if (_selectionBar && !_selectionBar->isHidden()) {
+		_selectionBar->setGeometry(0, 0, dialogsWidth, st::dialogsHeaderHeight);
+		_selectionBar->raise();
+	}
 	const auto chat = _history->chat();
 	const auto columnAvailable = _mainShown && wideForInfo() && !chat.isEmpty();
 	const auto columnShown = columnAvailable && _infoColumnWanted;
@@ -3759,7 +3970,13 @@ void MainWindow::updateGeometries() {
 	}
 	const auto columnWidth = columnShown ? (infoColumnWidth() + st::lineWidth) : 0;
 	_history->setInfoShown(columnShown);
-	auto chatRect = QRect(
+	const auto single = oneColumn();
+	_history->setBackShown(single);
+	if (_overview) {
+		_overview->setBackShown(single);
+	}
+	// In one column the chat covers the list, not the connection strip.
+	auto chatRect = single ? QRect(0, 0, width(), listHeight) : QRect(
 		dialogsWidth + st::lineWidth,
 		0,
 		width() - dialogsWidth - st::lineWidth - columnWidth,
@@ -3790,7 +4007,20 @@ void MainWindow::updateGeometries() {
 		const auto columnWidth = infoColumnWidth();
 		_infoColumn->setDockGeometry(QRect(width() - columnWidth, 0, columnWidth, contentHeight));
 	}
-	_feedbackWindowInset = (height() - contentHeight) + (modern ? st::modernCardMargin : 0);
+	_feedbackWindowInset = height() - (chatRect.y() + chatRect.height());
+	_feedbackStatusInset = statusHeight;
+	if (single && !_archiveSlide) {
+		// Over the list, buttons included.
+		if (!_history->isHidden()) {
+			_history->raise();
+		}
+		if (_overview && !_overview->isHidden()) {
+			_overview->raise();
+		}
+		if (_chatEffect) {
+			_chatEffect->raise();
+		}
+	}
 	positionSeasonalOverlays();
 	// The raises above are for the chat area: an open overlay (Settings,
 	// the main menu, a box) stays above them, or the card's outline and
@@ -3857,11 +4087,14 @@ void MainWindow::positionSeasonalOverlays() {
 			effect->hide();
 		}
 	};
-	place(_listEffect, _mainShown ? _dialogsScroll.data() : nullptr);
 	const auto chat = (_mainShown && _history && !_history->isHidden())
 		? _history.data()
 		: nullptr;
-	place(_chatEffect, chat, chat ? _history->messagesGeometry() : QRect());
+	const auto covered = chat && oneColumn();
+	place(_listEffect, (_mainShown && !covered) ? _dialogsScroll.data() : nullptr);
+	// The chat stays shown behind a community's page.
+	const auto behind = _overview && !_overview->isHidden();
+	place(_chatEffect, behind ? nullptr : chat, chat ? _history->messagesGeometry() : QRect());
 }
 
 void MainWindow::paintEvent(QPaintEvent *e) {
@@ -3877,11 +4110,7 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 	// Dialogs header: app name or connection state (tdesktop shows
 	// "Connecting..." / "Updating..." in the same place).
 	p.fillRect(0, 0, dialogsWidth, st::dialogsHeaderHeight, st::dialogsBg);
-	if (!Ui::Whatagram::TelegramAnimationProfile() || _filterTabs->isVisible()) {
-		// Telegram Desktop has no line between the search field and the
-		// chats: the list starts right under it.
-		p.fillRect(0, st::dialogsHeaderHeight - st::lineWidth, dialogsWidth, st::lineWidth, st::shadowFg);
-	}
+	p.fillRect(0, st::dialogsHeaderHeight - st::lineWidth, dialogsWidth, st::lineWidth, st::shadowFg);
 	// The main list's header is the search field; the archive has a title.
 	if (_dialogs->archiveMode() && !narrowDialogs()) {
 		p.setFont(st::dialogsHeaderFont);
@@ -3913,9 +4142,11 @@ void MainWindow::paintEvent(QPaintEvent *e) {
 				st::historyTopBarStatusFont->elided(_communitiesList->headerStatus(), textWidth));
 		}
 	}
-	// Separator and empty history placeholder.
+	// Separator and empty history placeholder. The line's color is partly
+	// transparent: it needs the chat list's color under it.
+	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::dialogsBg);
 	p.fillRect(dialogsWidth, 0, st::lineWidth, height(), st::shadowFg);
-	if (_history->isHidden()) {
+	if (_history->isHidden() && !oneColumn()) {
 		const auto r = QRect(dialogsWidth + st::lineWidth, 0, width() - dialogsWidth - st::lineWidth, height());
 		Background::Paint(p, r, r);
 		const auto text = u"Select a chat to start messaging"_q;

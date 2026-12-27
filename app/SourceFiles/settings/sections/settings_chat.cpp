@@ -134,7 +134,7 @@ void SettingsBox::buildChatsPage(not_null<SettingsPage*> raw) {
 		settings.setValue(u"chats/message_spacing"_q, spacing);
 		NotifySettingsChanged();
 	}, false);
-	raw->addDescription(u"Extra room between messages, in pixels. Messages one person sends in a row get half of it."_q);
+	raw->addDescription(u"Extra room between messages. Messages one person sends in a row get half of it."_q);
 	raw->addToggle(nullptr, u"Group photos sent together"_q, [] { return GroupMediaSentTogether(); }, [](bool on) {
 		SetBool(u"chats/group_media"_q, on);
 	});
@@ -255,6 +255,11 @@ void SettingsBox::buildMessagingPage(not_null<SettingsPage*> raw) {
 		SetBool(u"chats/capitalize_first"_q, on);
 	});
 	raw->setLastEntryId(u"chats.capitalize"_q);
+	raw->addToggle(nullptr, u"Check spelling"_q, CheckSpelling, [](bool on) {
+		SetBool(u"chats/check_spelling"_q, on);
+	});
+	raw->setLastEntryId(u"chats.spelling"_q);
+	raw->addDescription(u"Spelling is checked on this computer, in the languages you have in Windows. Right-click an underlined word to correct it."_q);
 	raw->addDivider();
 	{
 		// Translation (from zapfast-plus): off until chosen, asked first.
@@ -318,7 +323,7 @@ void SettingsBox::buildStatusPage(not_null<SettingsPage*> raw) {
 	});
 	raw->setLastEntryId(u"chats.status"_q);
 	if (StatusEnabled()) {
-		raw->addToggle(nullptr, u"Green rings on photos"_q, [] {
+		raw->addToggle(nullptr, u"Rings on photos"_q, [] {
 			return Flag(u"dialogs/status_rings"_q, true);
 		}, [](bool on) {
 			SetBool(u"dialogs/status_rings"_q, on);
@@ -351,7 +356,7 @@ void SettingsBox::buildChatListPage(not_null<SettingsPage*> raw) {
 		raw->addRow(&st::menuIconTagFilter, u"Chat categories"_q, nullptr, [=] {
 			showPage(Page::Categories, true);
 		});
-		raw->addToggle(&st::menuIconExpand, u"Fit sidebar to categories automatically"_q, [] { return AutoSidebarResize(); }, [](bool on) {
+		raw->addToggle(&st::menuIconExpand, u"Fit sidebar to categories"_q, [] { return AutoSidebarResize(); }, [](bool on) {
 			SetBool(u"dialogs/auto_sidebar_resize"_q, on);
 		});
 		raw->addDescription(u"Choose and reorder the tabs over the chat list. Tabs that don't fit go into a menu after the last one; double-click the sidebar's edge to fit them all."_q);

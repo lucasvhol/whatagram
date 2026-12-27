@@ -21,6 +21,23 @@ namespace History {
 class ScheduleBox final : public Window::LayerPanel {
 public:
 	ScheduleBox(QWidget *parent, Fn<void(int64_t at)> chosen);
+	// The same calendar and time for something else that starts later: no
+	// quick choices, and `start` picked at first.
+	struct Moment {
+		QString title;
+		QString confirm;
+		QString summary; // "Starts": then "today at 14:00"
+		QDateTime start;
+	};
+	ScheduleBox(QWidget *parent, Moment moment, Fn<void(int64_t at)> chosen);
+	// Only the calendar, for a day that has been: from `first` to today. A
+	// click chooses it.
+	struct PastDay {
+		QString title;
+		QDate first;
+		QDate shown; // picked at first
+	};
+	ScheduleBox(QWidget *parent, PastDay day, Fn<void(QDate)> chosen);
 
 protected:
 	void paintContent(QPainter &p, QRect panel) override;
@@ -42,6 +59,7 @@ private:
 		Minute,
 	};
 	int layoutContent(int left, int top, int width) override;
+	[[nodiscard]] int quickCount() const; // the ones there is room for
 	[[nodiscard]] int calendarTop() const;
 	[[nodiscard]] int timeTop() const;
 	[[nodiscard]] QRect quickRect(int index) const;
@@ -53,6 +71,11 @@ private:
 	[[nodiscard]] QRect periodRect(int index) const; // 0 AM, 1 PM
 	[[nodiscard]] int hitTest(QPoint point) const;
 	[[nodiscard]] bool canGoBack() const;
+	[[nodiscard]] bool canGoForward() const;
+	// Whether the day can be picked.
+	[[nodiscard]] bool allowed(QDate date) const;
+	void chooseDay();
+	void moveDay(int delta);
 	[[nodiscard]] QDateTime picked() const;
 	void showMonth(int delta);
 	void stepHour(int delta);
@@ -60,8 +83,12 @@ private:
 	void typeDigit(int digit);
 	void focusSegment(Segment segment);
 	void choose(const QDateTime &at);
+	void init(const QDateTime &start);
 
 	Fn<void(int64_t)> _chosen;
+	Fn<void(QDate)> _dayChosen; // days that have been, no time
+	QDate _firstDay;
+	QString _summary;
 	std::vector<Quick> _quick;
 	QDate _month; // first day of the shown month
 	QDate _date;
@@ -74,6 +101,8 @@ private:
 	int _left = 0;
 	int _top = 0;
 	int _width = 0;
+	int _cellHeight = 0;
+	bool _quickShown = true;
 	int _over = -1;
 	bool _tooSoon = false;
 	Ui::Whatagram::HoverAnimator<int> _hover;

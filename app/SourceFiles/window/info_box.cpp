@@ -10,6 +10,7 @@
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/text_match.h"
 #include "ui/text/text.h"
 #include "ui/text/text_entity.h"
 #include "ui/click_handler.h"
@@ -711,11 +712,9 @@ private:
 		const auto query = (_memberSearch && _members.size() >= kMemberSearchMinCount)
 			? _memberSearch->getLastText().trimmed()
 			: QString();
+		const auto words = Ui::Whatagram::SearchWords(query);
 		for (auto i = 0; i != int(_members.size()); ++i) {
-			if (query.isEmpty()
-				|| _members[i].name.contains(query, Qt::CaseInsensitive)
-				|| _members[i].phone.contains(query, Qt::CaseInsensitive)
-				|| _members[i].jid.contains(query, Qt::CaseInsensitive)) {
+			if (words.matches(_members[i].name, _members[i].jid)) {
 				_filteredMembers.push_back(i);
 			}
 		}
@@ -821,16 +820,16 @@ private:
 			}
 		}
 		if (!_about.isEmpty()) {
-			info.push_back({ _about, person ? u"Bio"_q : u"Description"_q });
+			info.push_back({ _about, person ? u"About"_q : u"Description"_q });
 		}
 		for (const auto &[label, value] : _business) {
-			info.push_back({ value, label });
+			info.push_back({ (label == u"Business hours"_q) ? Ui::Whatagram::WithLocalTimes(value) : value, label });
 		}
 		if (!info.empty()) {
 			section(QString());
 			for (const auto &[value, label] : info) {
 				auto rich = std::shared_ptr<Ui::Text::String>();
-				if (label == u"Description"_q || label == u"Bio"_q) {
+				if (label == u"Description"_q || label == u"About"_q) {
 					rich = std::make_shared<Ui::Text::String>(st::msgMinWidth);
 					rich->setMarkedText(
 						st::defaultTextStyle,
@@ -1753,8 +1752,7 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 	show();
 	raise();
 	Ui::Whatagram::FadeInLayer(this);
-	// Telegram Desktop's layers only fade; the panel does not move.
-	if (!anim::Disabled() && !Ui::Whatagram::TelegramAnimationProfile()) {
+	if (!anim::Disabled()) {
 		_slide.start([=] {
 			positionPanel();
 		}, 0., 1., 180, anim::easeOutCubic);
@@ -1764,39 +1762,16 @@ InfoBox::InfoBox(QWidget *parent, not_null<Bridge::Core*> core, const QString &c
 }
 
 void InfoBox::pushChat(const QString &chat) {
-	const auto slide = !_stack.empty();
-	auto from = slide ? capturePanel() : QPixmap();
 	_stack.push_back(chat);
 	rebuildContent(chat);
-	if (slide) {
-		slidePanel(std::move(from), true);
-	}
 }
 
 void InfoBox::popChat() {
 	if (_stack.size() <= 1) {
 		return;
 	}
-	auto from = capturePanel();
 	_stack.pop_back();
 	rebuildContent(_stack.back());
-	slidePanel(std::move(from), false);
-}
-
-QPixmap InfoBox::capturePanel() {
-	// Telegram Desktop slides Info sections like Settings pages.
-	if (!Ui::Whatagram::TelegramAnimationProfile() || anim::Disabled() || !isVisible()) {
-		return {};
-	}
-	return SettingsBox::CapturePage(this, panelRect());
-}
-
-void InfoBox::slidePanel(QPixmap from, bool forward) {
-	if (from.isNull()) {
-		return;
-	}
-	auto to = SettingsBox::CapturePage(this, panelRect());
-	SettingsBox::SlidePages(this, std::move(from), std::move(to), forward, [] {});
 }
 
 void InfoBox::rebuildContent(const QString &chat) {
@@ -1953,8 +1928,7 @@ void InfoColumn::animateSlide(bool closing) {
 			deleteLater();
 		}
 	};
-	// Telegram profile: tdesktop's third column appears and goes at once.
-	if (anim::Disabled() || Ui::Whatagram::TelegramAnimationProfile()) {
+	if (anim::Disabled()) {
 		_slide.stop();
 	} else {
 		_slide.start(updatePosition, from, closing ? 0. : 1., closing ? 180 : 220,
@@ -2023,20 +1997,12 @@ void InfoBox::debugAction(const QString &name) {
 }
 
 QRect InfoBox::panelRect() const {
-	const auto telegram = Ui::Whatagram::TelegramAnimationProfile();
 	const auto w = std::min(st::infoWidth, width() - 2 * st::forwardMargin);
 	const auto content = _content ? _content->height() : 0;
-	const auto margin = telegram ? TelegramLayerTop(height()) : st::forwardMargin;
 	const auto h = std::min(
 		st::forwardTitleHeight + content + st::forwardRadius,
-		height() - 2 * margin);
-	if (telegram) {
-		// Info::LayerWidget: a fixed top, growing down.
-		return QRect((width() - w) / 2, margin, w, h);
-	}
-	const auto progress = Ui::Whatagram::TelegramAnimationProfile()
-		? 1.
-		: _slide.value(_closing ? 0. : 1.);
+		height() - 2 * st::forwardMargin);
+	const auto progress = _slide.value(_closing ? 0. : 1.);
 	return QRect((width() - w) / 2, (height() - h) / 2 + qRound(16 * (1. - progress)), w, h);
 }
 
@@ -2092,7 +2058,7 @@ void InfoBox::close() {
 	if (std::exchange(_closing, true)) {
 		return;
 	}
-	if (!anim::Disabled() && !Ui::Whatagram::TelegramAnimationProfile()) {
+	if (!anim::Disabled()) {
 		_slide.start([=] { positionPanel(); }, _slide.value(1.), 0., 140, anim::easeInCubic);
 	}
 	Ui::Whatagram::FadeOutLayer(this);

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "history/history_inner.h"
 #include "ui/system_emoji.h"
-#include "ui/fade.h"
 #include "window/link_preview.h"
 #include "window/settings_box.h"
 #include "settings/settings_preferences.h"
@@ -14,6 +13,7 @@
 
 #include "ui/helpers.h"
 #include "ui/thumbnail_blur.h"
+#include "ui/text_match.h"
 #include "perf/perf_probe.h"
 #include "window/background.h"
 #include "window/feedback.h"
@@ -442,7 +442,7 @@ Inner::Inner(QWidget *parent, bool group)
 			return;
 		}
 		_hoverRowId = _pendingHoverId;
-		_hoverPillAnim.start([=] { update(); }, 0., 1., Ui::Whatagram::TelegramAnimationProfile() ? 1 : 140, anim::easeOutCirc);
+		_hoverPillAnim.start([=] { update(); }, 0., 1., 140, anim::easeOutCirc);
 	});
 }
 
@@ -1311,6 +1311,7 @@ void Inner::setMessages(std::vector<Bridge::Message> messages) {
 			decoded.emplace(item.message.id, std::move(item));
 		}
 	}
+	_loaded = true;
 	_items.clear();
 	_items.reserve(messages.size());
 	for (auto &m : messages) {
@@ -1436,8 +1437,7 @@ void Inner::upsert(std::vector<Bridge::Message> messages, bool animate) {
 		const auto where = ranges::upper_bound(_items, key, std::less<>(), [](const Item &item) {
 			return std::make_pair(item.message.ts, item.message.seq);
 		});
-		// Telegram profile: tdesktop adds new messages without an appear effect.
-		if (animate && !anim::Disabled() && !Ui::Whatagram::TelegramAnimationProfile() && where == end(_items) && !_items.empty()) {
+		if (animate && !anim::Disabled() && where == end(_items) && !_items.empty()) {
 			// A new message at the bottom (not history loading in).
 			_appearing[m.id] = crl::now();
 			if (!_appearAnimation.animating()) {
@@ -1667,6 +1667,7 @@ void Inner::refreshNeighbours() {
 			while (j < count
 				&& j - i < kAlbumMax
 				&& groupable(_items[j])
+				&& _items[j].message.id != _unreadBarId
 				&& _items[j].message.album == _items[i].message.album
 				&& _items[j].message.sender == _items[i].message.sender) {
 				++j;
@@ -1998,6 +1999,12 @@ void Inner::layoutItem(Item &item, int width) const {
 	auto content = 0;
 	item.infoOwnLine = false;
 	const auto hasPills = !item.pills.empty();
+	// How far from the left the last line reaches. Written from right to left
+	// it stands at the right, where the time goes: that needs its own row.
+	const auto lastLineTill = [&](int width) {
+		const auto lines = item.text.countLinesGeometry(width);
+		return lines.empty() ? 0 : lines.back().rtl ? width : lines.back().width;
+	};
 	if (!hasText) {
 		content = item.visual
 			? headerWidth // the time sits over the photo
@@ -2014,19 +2021,19 @@ void Inner::layoutItem(Item &item, int width) const {
 		item.textHeight = lineHeight;
 	} else {
 		content = std::min(maxContent, std::max(textWidth, headerWidth));
-		auto lines = item.text.countLineWidths(content);
-		if (!lines.empty() && lines.back() + info > content && content < maxContent) {
+		auto till = lastLineTill(content);
+		if (till + info > content && content < maxContent) {
 			// tdesktop's skip block: widen the bubble (within its limit) so
 			// the time fits on the last line, not alone on a row of its own.
-			const auto wider = std::min(maxContent, lines.back() + info);
-			const auto widened = item.text.countLineWidths(wider);
-			if (!widened.empty() && widened.back() + info <= wider) {
+			const auto wider = std::min(maxContent, till + info);
+			const auto widened = lastLineTill(wider);
+			if (widened + info <= wider) {
 				content = wider;
-				lines = widened;
+				till = widened;
 			}
 		}
 		item.textHeight = item.text.countHeight(content);
-		if (!lines.empty() && lines.back() + info > content) {
+		if (till + info > content) {
 			item.infoOwnLine = true;
 		}
 	}
@@ -2050,8 +2057,7 @@ void Inner::layoutItem(Item &item, int width) const {
 		}
 		if (hasText) {
 			item.textHeight = item.text.countHeight(content);
-			const auto lines = item.text.countLineWidths(content);
-			item.infoOwnLine = !lines.empty() && (lines.back() + info > content);
+			item.infoOwnLine = (lastLineTill(content) + info > content);
 		}
 	}
 	item.contentWidth = item.bleed ? content : std::min(std::max(content, 1), maxContent);
@@ -2312,6 +2318,25 @@ void Inner::paintEvent(QPaintEvent *e) {
 				paintHoverPill(p, *i, shown);
 			}
 		}
+	}
+	if (_items.empty() && _loaded) {
+		const auto text = u"No messages here yet"_q;
+		const auto &font = st::msgServiceFont;
+		const auto &padding = st::msgServicePadding;
+		const auto w = font->width(text) + padding.left() + padding.right();
+		const auto h = font->height + padding.top() + padding.bottom();
+		const auto pill = QRect(
+			(width() - w) / 2,
+			viewport.y() + (viewport.height() - h) / 2,
+			w,
+			h);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::msgServiceBg);
+		p.drawRoundedRect(pill, h / 2., h / 2.);
+		p.setFont(font);
+		p.setPen(st::msgServiceFg);
+		p.drawText(pill, Qt::AlignCenter, text);
 	}
 }
 
@@ -3822,6 +3847,8 @@ void Inner::paintCard(QPainter &p, const Item &item, QRect bubble) const {
 	auto subtitle = card.subtitle;
 	if (location && subtitle.isEmpty()) {
 		subtitle = u"%1, %2"_q.arg(card.latitude, 0, 'f', 5).arg(card.longitude, 0, 'f', 5);
+	} else if (!location) {
+		subtitle = Ui::Whatagram::FormatPhoneNumber(subtitle);
 	}
 	p.setFont(st::msgFileInfoFont);
 	p.setPen(out ? st::msgOutDateFg : st::msgInDateFg);
@@ -4021,8 +4048,8 @@ QRect Inner::hoverPillRect(const Item &item) const {
 		return QRect();
 	}
 	const auto bubble = bubbleRect(item);
-	constexpr auto kW = 52;
-	constexpr auto kH = 26;
+	const auto kW = style::ConvertScale(52);
+	const auto kH = style::ConvertScale(26);
 	const auto x = onRight(item)
 		? std::max(bubble.x() - 4 - kW, 4)
 		: std::min(bubble.right() + 5, width() - kW - 4);
@@ -4060,7 +4087,12 @@ void Inner::paintHoverPill(QPainter &p, const Item &item, double shown) const {
 		p.save();
 		p.translate(cell.center().x() + 0.5, cell.center().y() + 0.5);
 		p.scale(scale, scale);
-		icon.paint(p, -icon.width() / 2, -icon.height() / 2, width());
+		if (over) {
+			icon.paint(p, -icon.width() / 2, -icon.height() / 2, width());
+		} else {
+			// On the service color, as a date is.
+			icon.paint(p, -icon.width() / 2, -icon.height() / 2, width(), st::msgServiceFg->c);
+		}
 		p.restore();
 	}
 	p.restore();
@@ -4202,22 +4234,22 @@ void Inner::selectMatch(const QString &id, const QString &query) {
 	const auto &item = _items[index];
 	const auto text = item.text.toString();
 	// The whole query, else its first word found.
-	auto from = text.indexOf(words, 0, Qt::CaseInsensitive);
-	auto length = int(words.size());
-	if (from < 0) {
+	auto found = Ui::Whatagram::FindForSearch(text, words);
+	if (!found) {
 		for (const auto &word : words.split(u' ', Qt::SkipEmptyParts)) {
-			from = text.indexOf(word, 0, Qt::CaseInsensitive);
-			if (from >= 0) {
-				length = int(word.size());
+			found = Ui::Whatagram::FindForSearch(text, word);
+			if (found) {
 				break;
 			}
 		}
 	}
-	if (from < 0) {
+	if (!found) {
 		return;
 	}
 	_textItem = id;
-	_textSelection = TextSelection(uint16(from), uint16(from + length));
+	_textSelection = TextSelection(
+		uint16(found.position),
+		uint16(found.position + found.length));
 	update();
 }
 

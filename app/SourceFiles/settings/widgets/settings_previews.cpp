@@ -244,6 +244,109 @@ void MessageSpacingPreview::paintEvent(QPaintEvent *e) {
 	PaintBubble(p, x + S(40), y, maxWidth, true, u"Sounds good, see you there"_q, time);
 }
 
+ScreenPrivacyPreview::ScreenPrivacyPreview(QWidget *parent)
+: RpWidget(parent) {
+	resize(S(kWidth), S(8) + st::dialogsRowHeight + S(10) + S(56) + S(8) + BubbleHeight() + S(14));
+	RepaintOnSettings(this);
+}
+
+void ScreenPrivacyPreview::enterEventHook(QEnterEvent *e) {
+	_over = true;
+	update();
+}
+
+void ScreenPrivacyPreview::leaveEventHook(QEvent *e) {
+	_over = false;
+	update();
+}
+
+void ScreenPrivacyPreview::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
+	const auto canvas = Canvas(this);
+	auto clip = QPainterPath();
+	clip.addRoundedRect(canvas, S(10), S(10));
+	p.setClipPath(clip);
+	const auto hides = [&](PrivacyPart part) {
+		return ScreenPrivacy() && !_over && ScreenPrivacyHides(part);
+	};
+	const auto cover = [&](QRectF area, const QColor &bg, const QColor &ink) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(anim::color(bg, ink, .28));
+		p.drawRoundedRect(area, 4., 4.);
+	};
+
+	// The chat in the list.
+	const auto row = QRect(canvas.x(), canvas.y(), canvas.width(), st::dialogsRowHeight);
+	p.fillRect(row, st::dialogsBg);
+	const auto name = u"Alex"_q;
+	const auto text = u"Are we still on for lunch?"_q;
+	const auto noName = hides(PrivacyPart::Names);
+	const auto noText = hides(PrivacyPart::Previews);
+	PaintChatRow(p, row, u"preview-alex"_q, name, noText ? QString() : text, Now());
+	const auto left = row.x() + st::dialogsNameLeft;
+	const auto wipe = [&](QRect area) {
+		p.fillRect(area, st::dialogsBg);
+	};
+	if (noName) {
+		const auto area = QRect(left, row.y() + st::dialogsNameTop, st::dialogsNameFont->width(name) + S(2), st::dialogsNameFont->height);
+		wipe(area);
+		cover(QRectF(area).adjusted(0, 3, 0, -3), st::dialogsBg->c, st::dialogsTextFg->c);
+	}
+	if (noText) {
+		cover(
+			QRectF(left, row.y() + st::dialogsTextTop + 3, st::dialogsDateFont->width(text), st::dialogsDateFont->height - 6),
+			st::dialogsBg->c,
+			st::dialogsTextFg->c);
+	}
+	if (hides(PrivacyPart::Avatars)) {
+		const auto photo = QRect(
+			row.x() + st::dialogsPadding.left(),
+			row.y() + st::dialogsPadding.top(),
+			st::dialogsPhotoSize,
+			st::dialogsPhotoSize);
+		wipe(photo.adjusted(-1, -1, 1, 1));
+		p.setPen(Qt::NoPen);
+		p.setBrush(anim::color(st::dialogsBg, st::dialogsTextFg, .28));
+		p.drawEllipse(photo);
+	}
+
+	// A photo and a message in the chat.
+	const auto chat = canvas.adjusted(0, st::dialogsRowHeight, 0, 0);
+	p.fillRect(chat, st::windowBgOver);
+	const auto x = chat.x() + S(14);
+	auto y = chat.y() + S(10);
+	const auto photo = QRect(x, y, S(100), S(56));
+	auto shape = QPainterPath();
+	shape.addRoundedRect(photo, st::msgRadius, st::msgRadius);
+	if (hides(PrivacyPart::Media)) {
+		p.fillPath(shape, anim::color(st::msgInBg, st::msgInDateFg, .28));
+	} else {
+		auto sky = QLinearGradient(photo.topLeft(), photo.bottomLeft());
+		sky.setColorAt(0., QColor(0xf6, 0x8d, 0x5f));
+		sky.setColorAt(1., QColor(0x8f, 0x9f, 0xc8));
+		p.fillPath(shape, sky);
+		p.save();
+		p.setClipPath(shape, Qt::IntersectClip);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0xff, 0xd2, 0x5a));
+		p.drawEllipse(QPointF(photo.x() + photo.width() * 0.7, photo.y() + photo.height() * 0.55), S(9), S(9));
+		p.fillRect(photo.adjusted(0, S(38), 0, 0), QColor(0x2b, 0x5a, 0x74));
+		p.restore();
+	}
+	y += photo.height() + S(8);
+	const auto bubble = PaintBubble(p, x, y, chat.width() - S(28), false, text, Now());
+	if (hides(PrivacyPart::Messages)) {
+		const auto area = QRectF(
+			bubble.x() + st::msgPadding.left(),
+			bubble.y() + st::msgPadding.top(),
+			st::normalFont->width(text),
+			st::normalFont->height);
+		p.fillRect(area, st::msgInBg);
+		cover(area.adjusted(0, 2, 0, -2), st::msgInBg->c, st::msgInDateFg->c);
+	}
+}
+
 StatusPreview::StatusPreview(QWidget *parent)
 : RpWidget(parent) {
 	resize(S(kWidth), st::dialogsFiltersHeight + st::dialogsRowHeight + S(8) + S(8));
@@ -293,7 +396,8 @@ void StatusPreview::paintEvent(QPaintEvent *e) {
 	p.fillRect(QRect(canvas.x(), barTop + st::dialogsFiltersHeight, canvas.width(), 1), line);
 
 	const auto row = QRect(canvas.x(), barTop + st::dialogsFiltersHeight + S(4), canvas.width(), st::dialogsRowHeight);
-	PaintChatRow(p, row, u"preview-alex"_q, u"Alex"_q, u"Are we still on for lunch?"_q, Now());
+	// The menu below covers the time.
+	PaintChatRow(p, row, u"preview-alex"_q, u"Alex"_q, u"Are we still on for lunch?"_q, StatusInChatMenu() ? QString() : Now());
 	if (StatusRingsShown()) {
 		const auto &padding = st::dialogsPadding;
 		const auto size = st::dialogsPhotoSize;
@@ -308,8 +412,8 @@ void StatusPreview::paintEvent(QPaintEvent *e) {
 		const auto text = u"View status"_q;
 		const auto &icon = st::menuIconStatus;
 		const auto w = S(12) + icon.width() + S(10) + st::normalFont->width(text) + S(16);
-		const auto h = st::dialogsRowHeight - S(20);
-		const auto menu = QRect(row.right() - S(8) - w, row.y() + S(10), w, h);
+		const auto h = st::dialogsRowHeight - S(26);
+		const auto menu = QRect(row.right() - S(16) - w, row.y() + S(8), w, h);
 		Ui::Whatagram::PaintPanelShadow(p, menu, S(8));
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::menuBg);
@@ -861,10 +965,16 @@ void MissingMediaPreview::paintEvent(QPaintEvent *e) {
 		// One short line in its bubble, the time after it, under the
 		// message that came with it.
 		const auto &padding = st::msgPadding;
-		const auto label = u"Photo no longer on your phone"_q;
 		const auto lineHeight = st::msgMissingHeight;
-		const auto lineWidth = lineHeight + st::msgFileInfoFont->width(label) + S(12);
 		const auto timeWidth = st::msgDateFont->width(time);
+		const auto lineRoom = canvas.width() - 2 * S(14) - padding.left() - padding.right() - st::msgDateSpace - timeWidth;
+		// The same said shorter where the full text would be cut.
+		const auto full = u"Photo no longer on your phone"_q;
+		const auto labelRoom = std::max(lineRoom - lineHeight - S(12), 0);
+		const auto label = (st::msgFileInfoFont->width(full) <= labelRoom)
+			? full
+			: st::msgFileInfoFont->elided(u"Not on your phone"_q, labelRoom);
+		const auto lineWidth = lineHeight + st::msgFileInfoFont->width(label) + S(12);
 		const auto bubbleHeight = lineHeight + padding.top() + padding.bottom();
 		const auto gap = st::msgMargin.bottom() + st::msgMarginTopAttached;
 		auto y = canvas.y() + (canvas.height() - BubbleHeight() - gap - bubbleHeight) / 2;

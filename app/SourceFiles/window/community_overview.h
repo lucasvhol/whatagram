@@ -36,6 +36,9 @@ public:
 	~CommunityOverview();
 
 	void showCommunity(const QString &community);
+	// A window too narrow for the chat list: the header starts with a
+	// button back to it.
+	void setBackShown(bool shown);
 	// Test hook: the preview of a group you can join.
 	void debugPreview(const QString &group);
 	[[nodiscard]] QString community() const {
@@ -46,7 +49,7 @@ public:
 	[[nodiscard]] rpl::producer<QString> opens() const;
 	// "New group" in this community: its id and name.
 	[[nodiscard]] rpl::producer<std::pair<QString, QString>> groupRequests() const;
-	// Esc, or the community went away.
+	// Esc, the Back button, or the community went away.
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 	// A group we're not in was clicked: show its preview.
 	[[nodiscard]] rpl::producer<QString> previewRequests() const;
@@ -72,6 +75,8 @@ private:
 	bool _known = false;
 	bool _refreshing = false;
 	bool _retrying = false;
+	object_ptr<Ui::IconButton> _back;
+	bool _backShown = false;
 	object_ptr<Ui::IconButton> _more;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	object_ptr<Ui::ScrollArea> _scroll;

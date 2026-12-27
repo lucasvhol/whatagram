@@ -5,6 +5,7 @@
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/text_match.h"
 #include "ui/wa_markup.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
@@ -76,6 +77,11 @@ constexpr auto kThumbSize = 44;
 	case Bridge::Kind::Poll: return u"Poll"_q;
 	default: return QString();
 	}
+}
+
+// Sizes are written at 100%: the interface scale grows them.
+[[nodiscard]] int Px(int size) {
+	return style::ConvertScale(size);
 }
 
 [[nodiscard]] QString EntryKey(const Bridge::SearchHit &hit) {
@@ -175,7 +181,7 @@ protected:
 				p.setFont(st::semiboldFont);
 				p.setPen(st::windowSubTextFg);
 				p.drawText(
-					QRect(st::forwardPadding.left(), r.y() + 4, w - 2 * st::forwardPadding.left(), r.height() - 4),
+					QRect(st::forwardPadding.left(), r.y() + Px(4), w - 2 * st::forwardPadding.left(), r.height() - Px(4)),
 					Qt::AlignVCenter | Qt::AlignLeft,
 					row.header);
 				continue;
@@ -194,7 +200,7 @@ protected:
 
 			auto x = st::forwardPadding.left();
 			if (_selecting) {
-				const auto boxSize = 20;
+				const auto boxSize = Px(20);
 				const auto box = QRect(x, r.y() + (r.height() - boxSize) / 2, boxSize, boxSize);
 				auto hq = PainterHighQualityEnabler(p);
 				if (isSelected) {
@@ -202,46 +208,46 @@ protected:
 					p.setBrush(st::windowBgActive);
 					p.drawEllipse(box);
 					p.setPen(QPen(st::windowFgActive->c, 2., Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-					p.drawLine(box.x() + 5, box.y() + 10, box.x() + 9, box.y() + 14);
-					p.drawLine(box.x() + 9, box.y() + 14, box.x() + 15, box.y() + 7);
+					p.drawLine(box.x() + Px(5), box.y() + Px(10), box.x() + Px(9), box.y() + Px(14));
+					p.drawLine(box.x() + Px(9), box.y() + Px(14), box.x() + Px(15), box.y() + Px(7));
 				} else {
 					p.setPen(QPen(st::windowSubTextFg->c, 1.5));
 					p.setBrush(Qt::NoBrush);
 					p.drawEllipse(box);
 				}
-				x += boxSize + 12;
+				x += boxSize + Px(12);
 			}
 
-			const auto avatarSize = 42;
+			const auto avatarSize = Px(42);
 			const auto avatarRect = QRect(x, r.y() + (r.height() - avatarSize) / 2, avatarSize, avatarSize);
 			Ui::Whatagram::PaintInitialsUserpic(p, avatarRect.x(), avatarRect.y(), avatarSize, entry.hit.chat, entry.chatTitle);
-			x += avatarSize + 12;
+			x += avatarSize + Px(12);
 
 			auto rightEdge = w - st::forwardPadding.right();
 			if (!entry.thumbnail.isNull()) {
 				const auto thumbRect = QRect(
-					rightEdge - kThumbSize,
-					r.y() + (r.height() - kThumbSize) / 2,
-					kThumbSize,
-					kThumbSize);
+					rightEdge - Px(kThumbSize),
+					r.y() + (r.height() - Px(kThumbSize)) / 2,
+					Px(kThumbSize),
+					Px(kThumbSize));
 				auto path = QPainterPath();
 				path.addRoundedRect(thumbRect, 6, 6);
 				p.save();
 				p.setClipPath(path);
 				p.drawImage(thumbRect, entry.thumbnail, Ui::Whatagram::CoverSourceRect(entry.thumbnail.size(), thumbRect.size()));
 				p.restore();
-				rightEdge -= kThumbSize + 10;
+				rightEdge -= Px(kThumbSize) + Px(10);
 			}
 
 			const auto when = entry.hit.ts > 0
 				? QLocale().toString(QDateTime::fromSecsSinceEpoch(entry.hit.ts).time(), QLocale::ShortFormat)
 				: QString();
 			p.setFont(st::normalFont);
-			const auto timeW = when.isEmpty() ? 0 : st::normalFont->width(when) + 8;
+			const auto timeW = when.isEmpty() ? 0 : st::normalFont->width(when) + Px(8);
 			if (!when.isEmpty()) {
 				p.setPen(st::windowSubTextFg);
 				p.drawText(
-					QRect(rightEdge - timeW, r.y() + 10, timeW, st::semiboldFont->height),
+					QRect(rightEdge - timeW, r.y() + Px(10), timeW, st::semiboldFont->height),
 					Qt::AlignVCenter | Qt::AlignRight,
 					when);
 			}
@@ -250,7 +256,7 @@ protected:
 			p.setFont(st::semiboldFont);
 			p.setPen(st::boxTitleFg);
 			p.drawText(
-				QRect(x, r.y() + 10, textW, st::semiboldFont->height),
+				QRect(x, r.y() + Px(10), textW, st::semiboldFont->height),
 				Qt::AlignVCenter | Qt::AlignLeft,
 				st::semiboldFont->elided(entry.chatTitle, textW));
 
@@ -268,9 +274,9 @@ protected:
 				sub = u"Message"_q;
 			}
 			p.setFont(st::normalFont);
-			p.setPen(entry.hasMedia || entry.hasFile || entry.hasLink ? st::windowActiveTextFg : st::windowSubTextFg);
+			p.setPen(st::windowSubTextFg);
 			p.drawText(
-				QRect(x, r.y() + 36, subW, st::normalFont->height + 4),
+				QRect(x, r.y() + Px(36), subW, st::normalFont->height + Px(4)),
 				Qt::AlignVCenter | Qt::AlignLeft,
 				st::normalFont->elided(sub, subW));
 		}
@@ -338,31 +344,31 @@ private:
 
 	void paintEmptyState(QPainter &p, QRect area) {
 		const auto cx = area.center().x();
-		const auto cy = area.center().y() - 16;
+		const auto cy = area.center().y() - Px(16);
 		const auto &icon = st::menuIconStar;
 		auto hq = PainterHighQualityEnabler(p);
 		auto circleBg = st::windowBgActive->c;
 		circleBg.setAlpha(28);
 		p.setPen(Qt::NoPen);
 		p.setBrush(circleBg);
-		p.drawEllipse(QPoint(cx, cy - 34), 30, 30);
-		icon.paint(p, cx - icon.width() / 2, cy - 34 - icon.height() / 2, area.width(), st::windowActiveTextFg->c);
+		p.drawEllipse(QPoint(cx, cy - Px(34)), Px(30), Px(30));
+		icon.paint(p, cx - icon.width() / 2, cy - Px(34) - icon.height() / 2, area.width(), st::windowActiveTextFg->c);
 
 		const auto title = _hasAnyFavorites ? u"No matching messages"_q : u"No starred messages yet"_q;
 		const auto subtitle = _hasAnyFavorites
 			? u"Try other words."_q
 			: u"Star messages to keep them here and easily find them later."_q;
-		const auto textW = std::max(area.width() - 64, 180);
+		const auto textW = std::max(area.width() - Px(64), Px(180));
 		p.setFont(st::semiboldFont);
 		p.setPen(st::boxTitleFg);
 		p.drawText(
-			QRect((area.width() - textW) / 2, cy + 8, textW, st::semiboldFont->height + 6),
+			QRect((area.width() - textW) / 2, cy + Px(8), textW, st::semiboldFont->height + Px(6)),
 			Qt::AlignCenter,
 			title);
 		p.setFont(st::normalFont);
 		p.setPen(st::windowSubTextFg);
 		p.drawText(
-			QRect((area.width() - textW) / 2, cy + 34, textW, st::normalFont->height * 3),
+			QRect((area.width() - textW) / 2, cy + Px(34), textW, st::normalFont->height * 3),
 			Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
 			subtitle);
 	}
@@ -379,19 +385,19 @@ private:
 					.isHeader = true,
 					.header = date,
 					.top = y,
-					.height = kDateHeaderHeight,
+					.height = Px(kDateHeaderHeight),
 				});
-				y += kDateHeaderHeight;
+				y += Px(kDateHeaderHeight);
 			}
 			_rows.push_back(Row{
 				.isHeader = false,
 				.entryIndex = i,
 				.top = y,
-				.height = kRowHeight,
+				.height = Px(kRowHeight),
 			});
-			y += kRowHeight;
+			y += Px(kRowHeight);
 		}
-		_contentHeight = y + 8;
+		_contentHeight = y + Px(8);
 		resizeToWidth(width());
 		update();
 	}
@@ -469,7 +475,7 @@ private:
 StarredBox::StarredBox(QWidget *parent, not_null<Bridge::Core*> core)
 : RpWidget(parent)
 , _core(core)
-, _search(this, st::dialogsSearchField, rpl::single(u"Search starred messages"_q))
+, _search(this, st::forwardSearchField, rpl::single(u"Search starred messages"_q))
 , _searchClear(this, st::dialogsSearchClear)
 , _scroll(this)
 , _close(this, st::infoBoxClose) {
@@ -583,6 +589,7 @@ void StarredBox::reload() {
 }
 
 void StarredBox::applyFilter() {
+	const auto query = Ui::Whatagram::FoldForSearch(_query);
 	std::vector<FavoriteEntry> filtered;
 	filtered.reserve(_allEntries.size());
 	for (const auto &entry : _allEntries) {
@@ -609,12 +616,14 @@ void StarredBox::applyFilter() {
 			}
 			break;
 		}
-		if (!_query.isEmpty()) {
-			const auto matches = entry.chatTitle.contains(_query, Qt::CaseInsensitive)
-				|| entry.senderLabel.contains(_query, Qt::CaseInsensitive)
-				|| entry.previewText.contains(_query, Qt::CaseInsensitive)
-				|| entry.typeLabel.contains(_query, Qt::CaseInsensitive);
-			if (!matches) {
+		if (!query.isEmpty()) {
+			const auto found = [&](const QString &text) {
+				return Ui::Whatagram::FoldForSearch(text).contains(query);
+			};
+			if (!found(entry.chatTitle)
+				&& !found(entry.senderLabel)
+				&& !found(entry.previewText)
+				&& !found(entry.typeLabel)) {
 				continue;
 			}
 		}
@@ -633,44 +642,44 @@ void StarredBox::setFilter(FavoriteFilter filter) {
 }
 
 QRect StarredBox::panelRect() const {
-	const auto w = std::min(st::forwardWidth + 100, width() - 2 * st::forwardMargin);
-	const auto h = std::min(st::forwardHeight + 60, height() - 2 * st::forwardMargin);
+	const auto w = std::min(st::forwardWidth + Px(100), width() - 2 * st::forwardMargin);
+	const auto h = std::min(st::forwardHeight + Px(60), height() - 2 * st::forwardMargin);
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
 
 QRect StarredBox::filterRect(int index) const {
 	const auto panel = panelRect();
-	const auto y = panel.y() + st::forwardTitleHeight + kSearchBarHeight + 4;
+	const auto y = panel.y() + st::forwardTitleHeight + Px(kSearchBarHeight) + Px(4);
 	auto x = panel.x() + st::forwardPadding.left();
 	for (auto i = 0; i != int(kFilterLabels.size()); ++i) {
-		const auto w = st::semiboldFont->width(kFilterLabels[i]) + 22;
-		const auto r = QRect(x, y, w, 26);
+		const auto w = st::semiboldFont->width(kFilterLabels[i]) + Px(22);
+		const auto r = QRect(x, y, w, Px(26));
 		if (i == index) {
 			return r;
 		}
-		x += w + 6;
+		x += w + Px(6);
 	}
 	return QRect();
 }
 
 QRect StarredBox::bulkRemoveRect() const {
 	const auto panel = panelRect();
-	return QRect(panel.right() - 166, panel.y() + 12, 84, 28);
+	return QRect(panel.right() - Px(166), panel.y() + Px(12), Px(84), Px(28));
 }
 
 QRect StarredBox::bulkCancelRect() const {
 	const auto panel = panelRect();
-	return QRect(panel.right() - 78, panel.y() + 12, 34, 28);
+	return QRect(panel.right() - Px(78), panel.y() + Px(12), Px(34), Px(28));
 }
 
 void StarredBox::updateControls() {
 	const auto panel = panelRect();
-	const auto searchTop = panel.y() + st::forwardTitleHeight + 4;
+	const auto searchTop = panel.y() + st::forwardTitleHeight + Px(4);
 	const auto searchLeft = panel.x() + st::forwardPadding.left();
 	const auto searchW = panel.width() - st::forwardPadding.left() - st::forwardPadding.right();
-	_search->setGeometry(searchLeft, searchTop, searchW - _searchClear->width(), kSearchBarHeight - 8);
-	_searchClear->moveToLeft(searchLeft + searchW - _searchClear->width(), searchTop + 2);
-	const auto listTop = panel.y() + st::forwardTitleHeight + kSearchBarHeight + kFilterHeight;
+	_search->setGeometry(searchLeft, searchTop, searchW, Px(kSearchBarHeight) - Px(8));
+	_searchClear->moveToLeft(searchLeft + searchW - _searchClear->width() - Px(2), searchTop + (_search->height() - _searchClear->height()) / 2);
+	const auto listTop = panel.y() + st::forwardTitleHeight + Px(kSearchBarHeight) + Px(kFilterHeight);
 	_scroll->setGeometry(panel.x(), listTop, panel.width(), panel.bottom() + 1 - st::forwardRadius - listTop);
 	_list->setMinHeight(_scroll->height());
 	_list->resizeToWidth(panel.width());

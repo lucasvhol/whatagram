@@ -147,7 +147,7 @@ QFont StatusFont(int font) {
 	return result;
 }
 
-void PaintAuthor(QPainter &p, const QImage &image, const StatusAuthor &row, QRect bounds) {
+void PaintAuthor(QPainter &p, const QImage &image, const StatusAuthor &row, QRect bounds, const QString &ownName) {
 	if (!image.isNull()) {
 		auto path = QPainterPath();
 		path.addEllipse(bounds);
@@ -156,7 +156,9 @@ void PaintAuthor(QPainter &p, const QImage &image, const StatusAuthor &row, QRec
 		p.drawImage(bounds, image, Ui::Whatagram::CoverSourceRect(image.size(), bounds.size()));
 		p.restore();
 	} else {
-		Ui::Whatagram::PaintInitialsUserpic(p, bounds.x(), bounds.y(), bounds.width(), row.sender, row.name);
+		// "My status" is a label, not a name to take initials from.
+		const auto mine = (row.section == StatusSection::Mine);
+		Ui::Whatagram::PaintInitialsUserpic(p, bounds.x(), bounds.y(), bounds.width(), row.sender, mine ? ownName : row.name);
 	}
 	const auto gap = st::statusRingGap;
 	PaintStatusRing(p, QRectF(bounds).adjusted(-gap, -gap, gap, gap), row.segments);
@@ -772,7 +774,7 @@ void StatusList::paintEvent(QPaintEvent *e) {
 	// The popup's rows line up with its title.
 	const auto left = popup ? st::forwardPadding.left() : st::dialogsPadding.left();
 	const auto right = width() - (popup ? st::forwardPadding.right() : st::dialogsPadding.right());
-	const auto photoSkip = popup ? st::forwardPhotoSkip : left;
+	const auto photoSkip = st::forwardPhotoSkip;
 	const auto first = std::max(0, int(ranges::upper_bound(_tops, e->rect().top()) - _tops.begin()) - 1);
 	for (auto i = first; i < int(_rows.size()) && _tops[i] <= e->rect().bottom(); ++i) {
 		const auto rect = rowRect(i);
@@ -820,8 +822,8 @@ void StatusList::paintEvent(QPaintEvent *e) {
 			image = new QImage(QImage::fromData(_core->pictureBytes(row.sender)));
 			_avatars.insert(row.sender, image);
 		}
-		PaintAuthor(p, *image, row, bounds);
-		const auto textLeft = bounds.right() + 1 + photoSkip;
+		PaintAuthor(p, *image, row, bounds, _core->cachedProfile().name);
+		const auto textLeft = popup ? (bounds.right() + 1 + photoSkip) : st::dialogsNameLeft;
 		const auto mine = row.section == StatusSection::Mine;
 		if (mine && _add->hasFocus()) {
 			p.save();
@@ -891,8 +893,7 @@ void StatusList::activate(int index) {
 		const auto from = _disclosure.value(_showMuted ? 1. : 0.);
 		_showMuted = !_showMuted;
 		_disclosure.start([=] { update(); }, from, _showMuted ? 1. : 0.,
-			Ui::Whatagram::TelegramAnimationProfile() ? 150 : 180, // tdesktop's SlideWrap: 150ms linear
-			Ui::Whatagram::TelegramAnimationProfile() ? anim::linear : anim::easeOutCirc);
+			180, anim::easeOutCirc);
 		refresh();
 	} else if (row.section == StatusSection::Mine && !row.count) {
 		ShowStatusComposer(_overlayParent, _core);

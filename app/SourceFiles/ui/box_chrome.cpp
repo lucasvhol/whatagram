@@ -16,39 +16,22 @@ void PaintPanelShadow(QPainter &p, const QRect &panel, int radius) {
 	}
 	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
-	struct Layer {
-		int spread;
-		int offsetY;
-		int alpha;
-	};
-	constexpr Layer kLayers[] = {
-		{ 12, 4, 14 },
-		{ 8, 3, 20 },
-		{ 4, 2, 26 },
-		{ 1, 1, 32 },
-	};
-	for (const auto &layer : kLayers) {
-		p.setBrush(QColor(0, 0, 0, layer.alpha));
-		const auto r = QRectF(panel).adjusted(
-			-layer.spread,
-			-layer.spread + layer.offsetY,
-			layer.spread,
-			layer.spread + layer.offsetY);
-		p.drawRoundedRect(r, radius + layer.spread * 0.5, radius + layer.spread * 0.5);
+	// One step for every pixel: fewer showed as bands around a light box.
+	// The panel covers the middle, so only the edge is drawn.
+	constexpr auto kSpread = 12;
+	const auto outer = panel.adjusted(-kSpread, -kSpread, kSpread, kSpread + 4);
+	const auto inner = panel.adjusted(radius, radius, -radius, -radius);
+	p.save();
+	p.setClipRegion(QRegion(outer).subtracted(inner), Qt::IntersectClip);
+	for (auto spread = kSpread; spread > 0; --spread) {
+		p.setBrush(QColor(0, 0, 0, 4 + (kSpread - spread) * 2 / 3));
+		const auto offset = spread / 3.;
+		p.drawRoundedRect(
+			QRectF(panel).adjusted(-spread, -spread + offset, spread, spread + offset),
+			radius + spread * 0.5,
+			radius + spread * 0.5);
 	}
-}
-
-namespace {
-bool LayerDimSuppressed = false;
-int LayerDimsSkippedCount = 0;
-} // namespace
-
-void SetLayerDimSuppressed(bool suppressed) {
-	LayerDimSuppressed = suppressed;
-}
-
-int LayerDimsSkipped() {
-	return LayerDimsSkippedCount;
+	p.restore();
 }
 
 void PaintBoxSurface(
@@ -57,11 +40,7 @@ void PaintBoxSurface(
 		const QRect &panel,
 		int radius,
 		int headerHeight) {
-	if (LayerDimSuppressed) {
-		++LayerDimsSkippedCount;
-	} else {
-		p.fillRect(fullRect, st::layerBg);
-	}
+	p.fillRect(fullRect, st::layerBg);
 	PaintPanelShadow(p, panel, radius);
 	{
 		auto hq = PainterHighQualityEnabler(p);

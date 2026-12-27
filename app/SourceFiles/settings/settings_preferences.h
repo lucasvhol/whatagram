@@ -116,6 +116,7 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool ScreenPrivacy();
 [[nodiscard]] bool ScreenPrivacyHides(PrivacyPart part);
 [[nodiscard]] bool FormatAsYouType();
+[[nodiscard]] bool CheckSpelling();
 // Messages start with a capital letter as the first one is typed.
 [[nodiscard]] bool CapitalizeFirstLetter();
 [[nodiscard]] bool SyncGroupReadsWithoutReceipts();
@@ -130,14 +131,6 @@ enum class PrivacyPart { Previews, Messages, Media, Names, Avatars };
 [[nodiscard]] bool CategoryBarShown();
 // Calls: suppress the echo of the other side coming back through the mic.
 [[nodiscard]] bool CallEchoSuppression();
-// Animation style: Telegram Desktop's behavior instead of Whatagram's own
-// transitions (read at startup; a change applies after a restart).
-[[nodiscard]] bool TelegramAnimationStyle();
-// Telegram style: the top of a settings/info layer in a window this tall.
-[[nodiscard]] int TelegramLayerTop(int windowHeight);
-// The Settings layer's width, which pages that slide in from Settings
-// (My Account) share so the card doesn't jump at the end of the slide.
-[[nodiscard]] int SettingsLayerWidth();
 // Chat list categories, by key: "unread", "personal", "groups",
 // "communities", "favorites", "channels", "status", and "label:<id>" for
 // each of the phone's custom lists. All chats is always first.

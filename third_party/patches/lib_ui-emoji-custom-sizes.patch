@@ -14,7 +14,7 @@ diff --git a/ui/emoji_config.cpp b/ui/emoji_config.cpp
  
  #include "ui/widgets/fields/input_field.h"
  #include "emoji_suggestions_helper.h"
-@@ -91,6 +95,11 @@
+@@ -91,6 +95,11 @@ auto TouchbarInstance = std::unique_ptr<Instance>();
  auto TouchbarEmoji = (Instance*)nullptr;
  #endif
  
@@ -26,15 +26,15 @@ diff --git a/ui/emoji_config.cpp b/ui/emoji_config.cpp
  auto MainEmojiMap = std::map<int, QPixmap>();
  auto OtherEmojiMap = base::flat_map<int, std::map<int, QPixmap>>();
  
-@@ -153,6 +162,7 @@
+@@ -152,6 +161,7 @@ int ReadCurrentSetId() {
+ void ApplyUniversalImages(std::shared_ptr<UniversalImages> images) {
  	Universal = std::move(images);
  	CanClearUniversal = false;
 +	CustomEmojiMap.clear();
  	MainEmojiMap.clear();
  	OtherEmojiMap.clear();
  	Updates.fire({});
- }
-@@ -528,6 +538,7 @@
+@@ -528,6 +538,7 @@ void Init() {
  }
  
  void Clear() {
@@ -42,7 +42,8 @@ diff --git a/ui/emoji_config.cpp b/ui/emoji_config.cpp
  	MainEmojiMap.clear();
  	OtherEmojiMap.clear();
  
-@@ -796,22 +807,55 @@
+@@ -795,23 +806,56 @@ const QPixmap &SinglePixmap(EmojiPtr emoji, int fontHeight) {
+ 	).first->second;
  }
  
 +void SetCustomDraw(CustomDrawHook hook) {
@@ -53,24 +54,31 @@ diff --git a/ui/emoji_config.cpp b/ui/emoji_config.cpp
 +}
 +
  void Draw(QPainter &p, EmojiPtr emoji, int size, int x, int y) {
-+	Expects(size > 0);
-+	if (CustomDraw && CustomDraw(p, emoji, size, x, y)) {
-+		return;
-+	}
-+	const auto styleDpr = double(style::DevicePixelRatio());
-+	const auto deviceDpr = p.device()->devicePixelRatioF();
-+	if (qFuzzyCompare(styleDpr, deviceDpr)) {
- #ifdef Q_OS_MACOS
+-#ifdef Q_OS_MACOS
 -	const auto s = (style::Scale() == kScaleForTouchBar)
 -		? SizeLarge
 -		: TouchbarSize;
 -	if (size == s) {
 -		TouchbarEmoji->draw(p, emoji, x, y);
++	Expects(size > 0);
++	if (CustomDraw && CustomDraw(p, emoji, size, x, y)) {
+ 		return;
+ 	}
++	const auto styleDpr = double(style::DevicePixelRatio());
++	const auto deviceDpr = p.device()->devicePixelRatioF();
++	if (qFuzzyCompare(styleDpr, deviceDpr)) {
++#ifdef Q_OS_MACOS
 +		if (size == GetSizeTouchbar()) {
 +			TouchbarEmoji->draw(p, emoji, x, y);
 +			return;
 +		}
-+#endif
+ #endif
+-	if (size == SizeNormal) {
+-		InstanceNormal->draw(p, emoji, x, y);
+-	} else if (size == SizeLarge) {
+-		InstanceLarge->draw(p, emoji, x, y);
+-	} else {
+-		Unexpected("Size in Ui::Emoji::Draw.");
 +		if (size == SizeNormal) {
 +			InstanceNormal->draw(p, emoji, x, y);
 +			return;
@@ -87,16 +95,8 @@ diff --git a/ui/emoji_config.cpp b/ui/emoji_config.cpp
 +	const auto target = QRectF(x, y, logicalSize, logicalSize);
 +	if (const auto cached = CustomEmojiMap.object(key)) {
 +		p.drawPixmap(target, *cached, QRectF(cached->rect()));
- 		return;
- 	}
--#endif
--	if (size == SizeNormal) {
--		InstanceNormal->draw(p, emoji, x, y);
--	} else if (size == SizeLarge) {
--		InstanceLarge->draw(p, emoji, x, y);
--	} else {
--		Unexpected("Size in Ui::Emoji::Draw.");
--	}
++		return;
++	}
 +	if (!Universal->ensureLoaded()) {
 +		return;
 +	}
@@ -105,13 +105,24 @@ diff --git a/ui/emoji_config.cpp b/ui/emoji_config.cpp
 +	{
 +		auto painter = QPainter(&pixmap);
 +		Universal->draw(painter, emoji, targetPx, 0, 0);
-+	}
+ 	}
 +	p.drawPixmap(target, pixmap, QRectF(pixmap.rect()));
 +	CustomEmojiMap.insert(key, new QPixmap(std::move(pixmap)), 4 * qsizetype(targetPx) * targetPx);
  }
  
  Instance::Instance(int size) : _id(Universal->id()), _size(size) {
-@@ -934,6 +977,7 @@
+@@ -884,6 +928,10 @@ void Instance::checkUniversalImages() {
+ 
+ void Instance::generateCache() {
+ 	checkUniversalImages();
++	if (_unsupported) {
++		// No sheets at all (Whatagram draws emoji itself).
++		return;
++	}
+ 
+ 	const auto cachePath = internal::CacheFileFolder();
+ 	if (cachePath.isEmpty()) {
+@@ -934,6 +982,7 @@ void ReplaceSourceImages(std::shared_ptr<UniversalImages> images) {
  	Expects(images != nullptr);
  
  	if (Universal->id() == images->id()) {

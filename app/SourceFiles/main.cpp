@@ -32,7 +32,6 @@ extern QColor (*InputFieldSelectionBg)();
 #include "window/settings_box.h"
 #include "window/tray.h"
 #include "window/seasonal.h"
-#include "ui/fade.h"
 #include "ui/effects/animation_value.h"
 #include "window/theme.h"
 #include "ui/effects/animations.h"
@@ -41,6 +40,7 @@ extern QColor (*InputFieldSelectionBg)();
 
 #include <QtCore/QElapsedTimer>
 #include <string_view>
+#include <typeinfo>
 #include <vector>
 #include <QtMultimedia/QMediaFormat>
 #include <QtMultimedia/QMediaPlayer>
@@ -190,14 +190,6 @@ std::vector<char*> ProductionArguments(int argc, char *argv[]) {
 		const auto arg = std::string_view(argv[i]);
 		if (i == 0 || debug || arg == "--autostart" || arg == "--restarted" || arg == "--remove-data") {
 			result.push_back(argv[i]);
-		} else if (arg == "--generate-emoji") {
-			// The emoji generator child (system_emoji.cpp) on first start:
-			// without it the child runs as a second app and hits the
-			// single-instance lock ("Whatagram is already running").
-			result.push_back(argv[i]);
-			if (i + 1 < argc) {
-				result.push_back(argv[++i]);
-			}
 		}
 	}
 	result.push_back(nullptr);
@@ -368,11 +360,6 @@ int main(int argc, char *argv[]) {
 		return 0;
 	}
 
-	// Child process that renders the system emoji set (see system_emoji.h).
-	if (const auto code = Ui::Whatagram::MaybeRunEmojiGenerator(app.arguments()); code >= 0) {
-		return code;
-	}
-
 	// One running instance per data folder: two clients with the same device
 	// keys disconnect each other (this includes tz-cli).
 	if (const auto i = app.arguments().indexOf(u"--write-icon"_q); i >= 0 && i + 1 < app.arguments().size()) {
@@ -445,8 +432,6 @@ int main(int argc, char *argv[]) {
 	}
 	Window::Theme::ApplyFirstRunDefaults();
 	Window::Theme::ApplySaved();
-	// Fixed for the process: a change in Settings asks for a restart.
-	Ui::Whatagram::SetTelegramAnimationProfile(Window::TelegramAnimationStyle());
 	Ui::Whatagram::InitEmoji(uiIntegration.emojiCacheFolder());
 	Ui::InputFieldSelectionBg = &Ui::Whatagram::TextSelectionBg;
 	Ui::Animations::Manager animations;
@@ -762,7 +747,8 @@ int main(int argc, char *argv[]) {
 	}
 	// --keys "Down;Return;night": key names go one by one to an open menu
 	// or whatever has the focus, anything else is typed; a number waits
-	// that many ms.
+	// that many ms, "@X,Y" clicks there. The window's shortcuts work, and
+	// what has the focus after each one is logged.
 	if (const auto i = args.indexOf(u"--keys"_q); i >= 0 && i + 1 < args.size()) {
 		auto delay = 2400;
 		for (const auto &name : args[i + 1].split(u';')) {
@@ -775,17 +761,66 @@ int main(int argc, char *argv[]) {
 				const auto send = [&](int key, Qt::KeyboardModifiers modifiers, const QString &text) {
 					const auto menu = QApplication::activePopupWidget();
 					const auto focused = menu ? menu : window.focusWidget();
-					auto press = QKeyEvent(QEvent::KeyPress, key, modifiers, text);
-					QApplication::sendEvent(focused ? focused : &window, &press);
-				};
-				const auto combination = QKeySequence::fromString(name)[0];
-				// A sent key press does not reach the window's shortcuts.
-				for (const auto shortcut : window.findChildren<QShortcut*>()) {
-					if (shortcut->key() == QKeySequence(combination)) {
-						Q_EMIT shortcut->activated();
-						return;
+					const auto to = focused ? focused : &window;
+					auto override = QKeyEvent(QEvent::ShortcutOverride, key, modifiers, text);
+					override.ignore();
+					QApplication::sendEvent(to, &override);
+					if (!menu && key && !override.isAccepted()) {
+						// Not those of a hidden page, as in Qt.
+						for (const auto shortcut : window.findChildren<QShortcut*>()) {
+							const auto owner = qobject_cast<QWidget*>(shortcut->parent());
+							if (shortcut->key() == QKeySequence(QKeyCombination(modifiers, Qt::Key(key)))
+								&& shortcut->isEnabled()
+								&& (!owner || owner->isVisible())) {
+								Q_EMIT shortcut->activated();
+								return;
+							}
+						}
 					}
+					auto press = QKeyEvent(QEvent::KeyPress, key, modifiers, text);
+					QApplication::sendEvent(to, &press);
+				};
+				QTimer::singleShot(190, &window, [&window, name] {
+					const auto focused = window.focusWidget();
+					auto field = static_cast<Ui::InputField*>(nullptr);
+					for (auto w = focused; w && !field; w = w->parentWidget()) {
+						field = dynamic_cast<Ui::InputField*>(w);
+					}
+					const auto at = focused ? focused->mapTo(&window, QPoint()) : QPoint();
+					qWarning("[keys] %s: %s at %d,%d%s '%s'",
+						name.toUtf8().constData(),
+						focused ? typeid(*focused).name() : "no focus",
+						at.x(),
+						at.y(),
+						(focused && focused->hasFocus()) ? "" : " (inactive window)",
+						field ? field->getLastText().toUtf8().constData() : "");
+				});
+				if (const auto at = name.mid(1).split(u','); name.startsWith(u'@') && at.size() == 2) {
+					const auto point = QPoint(at[0].toInt(), at[1].toInt());
+					const auto to = QPointer<QWidget>(window.childAt(point));
+					for (const auto type : { QEvent::MouseMove, QEvent::MouseButtonPress, QEvent::MouseButtonRelease }) {
+						if (to) {
+							const auto button = (type == QEvent::MouseMove) ? Qt::NoButton : Qt::LeftButton;
+							auto event = QMouseEvent(
+								type,
+								to->mapFrom(&window, point),
+								window.mapToGlobal(point),
+								button,
+								(type == QEvent::MouseButtonRelease) ? Qt::NoButton : button,
+								Qt::NoModifier);
+							// As Qt does: the first one up that takes clicks.
+							for (auto w = to.data(); w && type == QEvent::MouseButtonPress; w = w->parentWidget()) {
+								if (w->focusPolicy() & Qt::ClickFocus) {
+									w->setFocus(Qt::MouseFocusReason);
+									break;
+								}
+							}
+							QApplication::sendEvent(to, &event);
+						}
+					}
+					return;
 				}
+				const auto combination = QKeySequence::fromString(name)[0];
 				if (combination.key() != Qt::Key_unknown && name != name.toLower()) {
 					send(combination.key(), combination.keyboardModifiers(), QString());
 					return;
@@ -823,6 +858,50 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--settings-click"_q); i >= 0 && i + 1 < args.size()) {
 		const auto y = args[i + 1].toInt();
 		QTimer::singleShot(2300, &window, [&window, y] { window.debugSettingsClick(y); });
+	}
+	// --field-menu WORD [N]: right-clicks WORD in the lowest visible field,
+	// then clicks the menu's item number N; logs the text before and after.
+	if (const auto i = args.indexOf(u"--field-menu"_q); i >= 0 && i + 1 < args.size()) {
+		const auto word = args[i + 1];
+		const auto pick = (i + 2 < args.size()) ? args[i + 2].toInt() : 0;
+		QTimer::singleShot(2200, &window, [&window, word, pick] {
+			Ui::InputField *field = nullptr;
+			for (const auto w : window.findChildren<QWidget*>()) {
+				const auto f = dynamic_cast<Ui::InputField*>(w);
+				if (f && f->isVisible() && f->getLastText().contains(word)) {
+					field = f;
+				}
+			}
+			if (!field) {
+				qWarning("[field-menu] no field with the word");
+				return;
+			}
+			const auto edit = field->rawTextEdit();
+			auto cursor = QTextCursor(edit->document());
+			cursor.setPosition(int(edit->document()->toPlainText().indexOf(word)) + 1);
+			const auto local = edit->cursorRect(cursor).center();
+			qWarning("[field-menu] before: '%s'", field->getLastText().toUtf8().constData());
+			auto event = QContextMenuEvent(QContextMenuEvent::Mouse, local, edit->viewport()->mapToGlobal(local));
+			QCoreApplication::sendEvent(edit->viewport(), &event);
+			if (pick <= 0) {
+				return;
+			}
+			QTimer::singleShot(700, field, [=] {
+				auto left = pick;
+				for (const auto top : QApplication::topLevelWidgets()) {
+					if (!dynamic_cast<Ui::PopupMenu*>(top)) {
+						continue;
+					}
+					for (const auto w : top->findChildren<QWidget*>()) {
+						const auto item = dynamic_cast<Ui::Menu::ItemBase*>(w);
+						if (item && !--left) {
+							item->action()->trigger();
+						}
+					}
+				}
+				qWarning("[field-menu] after: '%s'", field->getLastText().toUtf8().constData());
+			});
+		});
 	}
 	// --format-menu-test: types into the composer, selects it, opens its
 	// context menu and clicks Formatting > Bold with window-system mouse
@@ -1020,6 +1099,18 @@ int main(int argc, char *argv[]) {
 	}
 	if (args.contains(u"--poll-box"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugPollBox(); });
+	}
+	// --select-chats N [mute]: selects the first N, then clicks that button.
+	if (const auto i = args.indexOf(u"--select-chats"_q); i >= 0 && i + 1 < args.size()) {
+		const auto count = args[i + 1].toInt();
+		const auto action = args.value(i + 2);
+		QTimer::singleShot(1000, &window, [&window, count, action] { window.debugSelectChats(count, action); });
+	}
+	if (args.contains(u"--calls"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.debugCalls(); });
+	}
+	if (args.contains(u"--jump-to-date"_q)) {
+		QTimer::singleShot(1000, &window, [&window] { window.debugJumpToDate(); });
 	}
 	if (args.contains(u"--starred"_q)) {
 		QTimer::singleShot(1000, &window, [&window] { window.debugStarred(); });

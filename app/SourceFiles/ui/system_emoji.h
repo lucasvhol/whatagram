@@ -2,7 +2,6 @@
 #pragma once
 
 #include <QtCore/QString>
-#include <QtCore/QStringList>
 
 class QPainter;
 
@@ -12,26 +11,17 @@ class One;
 
 namespace Ui::Whatagram {
 
-// lib_ui draws emoji from sprite sheets. Telegram's sheets are not bundled
-// (licence not reviewed), so Whatagram renders its own set from the system
-// emoji font (Segoe UI Emoji) once, into lib_ui's set format, and selects
-// it. Without any set, lib_ui's tables are uninitialized and any emoji in
-// a message crashes the text parser.
+// lib_ui draws emoji from sprite sheets. Telegram's are not bundled (licence
+// not reviewed), so every emoji is drawn from the system emoji font (Segoe UI
+// Emoji) instead, when it is first shown.
 //
-// Call after style::StartManager(). Generates the set on first run (in a
-// child process: lib_ui's emoji tables can be initialized only once per
-// process), then calls Ui::Emoji::Init().
+// Call after style::StartManager(). Fills lib_ui's emoji tables (without
+// them any emoji in a message crashes the text parser) and takes over its
+// drawing.
 void InitEmoji(const QString &emojiCacheFolder);
-
-// The child process entry: `Whatagram --generate-emoji <set folder>`.
-// Returns the process exit code, or -1 if `args` is not this command.
-[[nodiscard]] int MaybeRunEmojiGenerator(const QStringList &args);
 
 // Paints `emoji` in a `size` x `size` logical box at (x, y), rendered from
 // the system emoji font straight at the device's pixel size and cached.
-// Sharper than the sprite sheets (72 px, lossy, resampled twice) wherever
-// an emoji is shown larger than text: reactions, the emoji panel, quick
-// reactions. Falls back to lib_ui's sheets if the font draws nothing.
 void DrawEmoji(
 	QPainter &p,
 	const Ui::Emoji::One *emoji,

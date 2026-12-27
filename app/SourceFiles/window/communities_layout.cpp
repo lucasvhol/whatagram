@@ -166,8 +166,9 @@ HeaderStatus LayoutHeaderStatus(
 	const auto full = measure(community) + arrow;
 	const auto sep = members.isEmpty() ? 0 : measure(separator);
 	const auto membersFull = members.isEmpty() ? 0 : measure(members);
-	// Its full width up to 60% of the line, more when the members are short.
-	const auto cap = width * 3 / 5;
+	// Whole up to three quarters of the line: the members are cut first.
+	// Longer names get 60%, or more when the members are short.
+	const auto cap = (full <= width * 3 / 4) ? full : (width * 3 / 5);
 	auto communityWidth = std::min(full, std::max(cap, width - sep - membersFull));
 	auto membersRoom = width - communityWidth - sep;
 	const auto minMembers = members.isEmpty() ? 0 : measure(members.left(2) + Ellipsis());

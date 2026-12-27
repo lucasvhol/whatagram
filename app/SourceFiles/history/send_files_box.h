@@ -34,7 +34,12 @@ struct SendFilesResult {
 
 class SendFilesBox final : public Ui::RpWidget {
 public:
-	SendFilesBox(QWidget *parent, std::vector<PendingFile> files, const QString &caption);
+	// `names`: the "@Full Name" mentions in the caption, never mistakes.
+	SendFilesBox(
+		QWidget *parent,
+		std::vector<PendingFile> files,
+		const QString &caption,
+		const std::vector<QString> &names = {});
 	~SendFilesBox() override;
 
 	[[nodiscard]] const std::vector<PendingFile> &files() const;
@@ -86,7 +91,16 @@ private:
 	void toggleVideoMute();
 	void seekVideoAt(int x);
 	void stopVideoPreview();
+	// Photos and videos going as an album are tiles with their pictures;
+	// anything else is a list.
+	[[nodiscard]] bool gridShown() const;
+	[[nodiscard]] int gridColumns() const;
+	[[nodiscard]] int gridTile() const;
+	[[nodiscard]] int contentHeight() const;
+	[[nodiscard]] QRect itemRect(int index) const;
 	[[nodiscard]] QRect actionRect(int row, RowAction action) const;
+	void paintGrid(QPainter &p, const QRect &area);
+	void paintActions(QPainter &p, int index);
 
 	std::vector<PendingFile> _files;
 	std::vector<PreviewItem> _previews;

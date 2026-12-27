@@ -68,7 +68,7 @@ void SettingsBox::buildAppearancePage(not_null<SettingsPage*> raw) {
 		QTimer::singleShot(160, this, [=] { Theme::SetNightMode(night); update(); });
 	});
 	raw->setLastEntryId(u"appearance.night_mode"_q);
-	raw->addToggle(&st::menuIconPalette, u"Modern look"_q, [] { return ModernLook(); }, [](bool on) {
+	raw->addToggle(&st::menuIconChatBubble, u"Modern look"_q, [] { return ModernLook(); }, [](bool on) {
 		SetBool(u"appearance/modern"_q, on);
 		Theme::RefreshAppearance();
 	});

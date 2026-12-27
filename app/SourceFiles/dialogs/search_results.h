@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Search results under the chat list's search field (tdesktop
-// dialogs_inner_widget's search mode, reduced): matching chats, then
-// matching messages newest first.
+// dialogs_inner_widget's search mode, reduced): matching chats, contacts
+// without one, then matching messages newest first.
 #pragma once
 
 #include "bridge/bridge.h"
@@ -39,17 +39,23 @@ protected:
 	void leaveEventHook(QEvent *e) override;
 
 private:
-	// Rows: [chats header] chats... [messages header] messages...
+	// Rows: [chats header] chats... [contacts header] contacts...
+	// [messages header] messages...
 	struct Row {
 		enum class Type { Header, Chat, Message } type = Type::Header;
 		QString header;
 		Bridge::Chat chat;
+		QString about; // a contact with no chat: the number
 		Bridge::SearchHit hit;
+		mutable std::optional<QString> snippet; // the hit's text near the match
 		int top = 0;
 		int height = 0;
 	};
 	void rebuild();
+	void requestMessages();
+	void applyMessages();
 	void chooseRow(int index);
+	[[nodiscard]] QString snippet(const Row &row) const;
 	[[nodiscard]] int rowAt(int y) const;
 	void paintChat(QPainter &p, const Row &row, const QColor &bg) const;
 	void paintHit(QPainter &p, const Row &row, const QColor &bg) const;
@@ -57,6 +63,12 @@ private:
 	const not_null<Bridge::Core*> _core;
 	QString _query;
 	std::vector<Row> _rows;
+	int _messagesFrom = 0; // the first row of the messages part
+	std::vector<Bridge::SearchHit> _hits; // the last ones that arrived
+	bool _hitsLoaded = false;
+	bool _hitsOutdated = false; // still the previous query's
+	bool _chooseWhenFound = false; // Enter came before the messages
+	std::vector<Bridge::Contact> _contacts; // read once per search
 	Ui::Whatagram::HoverAnimator<int> _hover;
 	Ui::Whatagram::RowRipple<int> _ripple;
 	int _pressed = -1;

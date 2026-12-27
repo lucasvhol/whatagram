@@ -3,7 +3,6 @@
 
 #include "core/application.h"
 #include "styles/style_whatagram.h"
-#include "ui/fade.h"
 #include "ui/helpers.h"
 
 #include <QtCore/QDateTime>
@@ -267,21 +266,6 @@ bool ModernLook() { return Flag(u"appearance/modern"_q, false); }
 bool NativeWindowFrame() { return Flag(u"advanced/native_window_frame"_q, false); }
 bool CategoryBarShown() { return Flag(u"dialogs/category_bar"_q, true); }
 bool CallEchoSuppression() { return Flag(u"calls/echo_suppression"_q, true); }
-bool TelegramAnimationStyle() { return Flag(u"advanced/telegram_animations"_q, false); }
-
-int SettingsLayerWidth() {
-	return Ui::Whatagram::TelegramAnimationProfile()
-		? style::ConvertScale(392)
-		: st::settingsWidth;
-}
-
-int TelegramLayerTop(int windowHeight) {
-	// Info::LayerWidget::countGeometry: infoLayerTopMinimal..Maximal.
-	return std::clamp(
-		windowHeight / 24,
-		style::ConvertScale(20),
-		style::ConvertScale(40));
-}
 
 QStringList CategoryOrder(const QStringList &labels) {
 	auto s = Settings();
@@ -490,6 +474,10 @@ bool ScreenPrivacyHides(PrivacyPart part) {
 
 bool CapitalizeFirstLetter() {
 	return Flag(u"chats/capitalize_first"_q, false);
+}
+
+bool CheckSpelling() {
+	return Flag(u"chats/check_spelling"_q, true);
 }
 
 bool FormatAsYouType() {

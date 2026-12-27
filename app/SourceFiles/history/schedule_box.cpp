@@ -45,6 +45,11 @@ constexpr auto kHitSegment = 300;
 constexpr auto kHitStep = 310;
 constexpr auto kHitPeriod = 320;
 
+// Sizes are written at 100%: the interface scale grows them.
+[[nodiscard]] int Px(int size) {
+	return style::ConvertScale(size);
+}
+
 QString TimeText(const QTime &time) {
 	return QLocale().toString(time, QLocale::ShortFormat);
 }
@@ -64,19 +69,19 @@ QString WhenText(const QDateTime &at) {
 	return QLocale().toString(at.date(), format) + u" at "_q + time;
 }
 
-QString SummaryText(const QDateTime &at) {
+QString SummaryText(const QString &what, const QDateTime &at) {
 	const auto today = QDate::currentDate();
 	const auto days = today.daysTo(at.date());
 	const auto time = TimeText(at.time());
 	if (days == 0) {
-		return u"Will be sent today at "_q + time;
+		return what + u" today at "_q + time;
 	} else if (days == 1) {
-		return u"Will be sent tomorrow at "_q + time;
+		return what + u" tomorrow at "_q + time;
 	}
 	const auto format = (at.date().year() == today.year())
 		? u"dddd, d MMMM"_q
 		: u"dddd, d MMMM yyyy"_q;
-	return u"Will be sent on "_q
+	return what + u" on "_q
 		+ QLocale().toString(at.date(), format)
 		+ u" at "_q
 		+ time;
@@ -122,11 +127,10 @@ void PaintChevron(QPainter &p, QPointF center, qreal size, int direction) {
 ScheduleBox::ScheduleBox(QWidget *parent, Fn<void(int64_t at)> chosen)
 : LayerPanel(parent, u"Schedule message"_q)
 , _chosen(std::move(chosen))
+, _summary(u"Will be sent"_q)
 , _twelveHour(LocaleUsesTwelveHours())
 , _schedule(this, rpl::single(u"Schedule"_q), st::defaultBoxButton)
 , _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
-	setMouseTracking(true);
-	setFocusPolicy(Qt::StrongFocus);
 	const auto now = QDateTime::currentDateTime();
 	const auto at = [&](int days, int hour) {
 		return QDateTime(now.date().addDays(days), QTime(hour, 0));
@@ -143,7 +147,32 @@ ScheduleBox::ScheduleBox(QWidget *parent, Fn<void(int64_t at)> chosen)
 	// The custom choice starts an hour from now, rounded up to 5 minutes.
 	auto start = now.addSecs(3600);
 	const auto extra = (5 - start.time().minute() % 5) % 5;
-	start = start.addSecs(extra * 60);
+	init(start.addSecs(extra * 60));
+}
+
+ScheduleBox::ScheduleBox(QWidget *parent, Moment moment, Fn<void(int64_t at)> chosen)
+: LayerPanel(parent, moment.title)
+, _chosen(std::move(chosen))
+, _summary(moment.summary)
+, _twelveHour(LocaleUsesTwelveHours())
+, _schedule(this, rpl::single(moment.confirm), st::defaultBoxButton)
+, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+	init(moment.start);
+}
+
+ScheduleBox::ScheduleBox(QWidget *parent, PastDay day, Fn<void(QDate)> chosen)
+: LayerPanel(parent, day.title)
+, _dayChosen(std::move(chosen))
+, _firstDay(std::min(day.first, QDate::currentDate())) // a wrong clock
+, _schedule(this, rpl::single(QString()), st::defaultBoxButton)
+, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+	_schedule->hide();
+	init(QDateTime(std::clamp(day.shown, _firstDay, QDate::currentDate()), QTime()));
+}
+
+void ScheduleBox::init(const QDateTime &start) {
+	setMouseTracking(true);
+	setFocusPolicy(Qt::StrongFocus);
 	_date = start.date();
 	_month = QDate(_date.year(), _date.month(), 1);
 	_hour = start.time().hour();
@@ -161,46 +190,69 @@ int ScheduleBox::layoutContent(int left, int top, int width) {
 	_left = left;
 	_top = top;
 	_width = width;
-	const auto content = (timeTop() - _top) + kTimeHeight + kSummaryHeight;
-	const auto buttons = top + content + kButtonsSkip;
-	const auto right = left + width + st::forwardPadding.right();
-	_schedule->moveToLeft(right - 10 - _schedule->width(), buttons);
-	_cancel->moveToLeft(_schedule->x() - _cancel->width(), buttons);
-	return content + kButtonsSkip + _schedule->height() + kButtonsBottom;
+	// A low window: without the quick choices first, then with tighter weeks.
+	const auto count = [&] {
+		return (timeTop() - _top) + (_dayChosen ? 0 : (Px(kTimeHeight) + Px(kSummaryHeight)));
+	};
+	const auto room = height()
+		- 2 * st::forwardMargin
+		- titleHeight()
+		- (Px(kButtonsSkip) + _cancel->height() + Px(kButtonsBottom));
+	_quickShown = true;
+	_cellHeight = Px(kCellHeight);
+	if (count() > room) {
+		_quickShown = false;
+	}
+	if (const auto extra = count() - room; extra > 0) {
+		_cellHeight = std::max(_cellHeight - (extra + 5) / 6, Px(20));
+	}
+	const auto content = count();
+	const auto buttons = top + content + Px(kButtonsSkip);
+	const auto right = left + width + st::forwardPadding.right() - 10;
+	_schedule->moveToLeft(right - _schedule->width(), buttons);
+	_cancel->moveToLeft((_dayChosen ? right : _schedule->x()) - _cancel->width(), buttons);
+	return content + Px(kButtonsSkip) + _cancel->height() + Px(kButtonsBottom);
+}
+
+int ScheduleBox::quickCount() const {
+	return _quickShown ? int(_quick.size()) : 0;
 }
 
 int ScheduleBox::calendarTop() const {
-	const auto rows = (int(_quick.size()) + 1) / 2;
-	return _top + 4 + rows * kQuickHeight + (rows - 1) * kQuickGap + kSectionSkip;
+	const auto rows = (quickCount() + 1) / 2;
+	if (!rows) {
+		return _top + Px(4);
+	}
+	return _top + Px(4) + rows * Px(kQuickHeight) + (rows - 1) * Px(kQuickGap) + Px(kSectionSkip);
 }
 
 int ScheduleBox::timeTop() const {
-	return calendarTop() + kMonthHeight + kWeekdaysHeight + 6 * kCellHeight + kTimeSkip;
+	return calendarTop() + Px(kMonthHeight) + Px(kWeekdaysHeight) + 6 * _cellHeight + Px(kTimeSkip);
 }
 
 QRect ScheduleBox::quickRect(int index) const {
-	const auto w = (_width - kQuickGap) / 2;
+	const auto w = (_width - Px(kQuickGap)) / 2;
 	const auto row = index / 2;
 	const auto column = index % 2;
 	return QRect(
-		_left + column * (w + kQuickGap),
-		_top + 4 + row * (kQuickHeight + kQuickGap),
+		_left + column * (w + Px(kQuickGap)),
+		_top + Px(4) + row * (Px(kQuickHeight) + Px(kQuickGap)),
 		w,
-		kQuickHeight);
+		Px(kQuickHeight));
 }
 
 QRect ScheduleBox::monthArrowRect(int index) const {
-	const auto size = 32;
-	const auto top = calendarTop() + (kMonthHeight - size) / 2;
+	const auto size = Px(32);
+	const auto top = calendarTop() + (Px(kMonthHeight) - size) / 2;
 	const auto right = _left + _width;
-	return QRect(right - (2 - index) * size - (index ? 0 : 4), top, size, size);
+	return QRect(right - (2 - index) * size - (index ? 0 : Px(4)), top, size, size);
 }
 
 QRect ScheduleBox::cellRect(int index) const {
-	const auto top = calendarTop() + kMonthHeight + kWeekdaysHeight;
+	const auto top = calendarTop() + Px(kMonthHeight) + Px(kWeekdaysHeight);
 	const auto x0 = _left + (index % 7) * _width / 7;
 	const auto x1 = _left + (index % 7 + 1) * _width / 7;
-	return QRect(x0, top + (index / 7) * kCellHeight, x1 - x0, kCellHeight);
+	return QRect(x0, top + (index / 7) * _cellHeight, x1 - x0, _cellHeight);
 }
 
 QDate ScheduleBox::cellDate(int index) const {
@@ -213,52 +265,53 @@ QDate ScheduleBox::cellDate(int index) const {
 QRect ScheduleBox::segmentRect(Segment segment) const {
 	auto right = _left + _width;
 	if (_twelveHour) {
-		right -= 2 * kPeriodWidth + 12;
+		right -= 2 * Px(kPeriodWidth) + Px(12);
 	}
 	const auto top = timeTop();
-	const auto minute = QRect(right - kSegmentWidth, top, kSegmentWidth, kTimeHeight);
+	const auto minute = QRect(right - Px(kSegmentWidth), top, Px(kSegmentWidth), Px(kTimeHeight));
 	if (segment == Segment::Minute) {
 		return minute;
 	}
-	return QRect(minute.x() - kColonWidth - kSegmentWidth, top, kSegmentWidth, kTimeHeight);
+	return QRect(minute.x() - Px(kColonWidth) - Px(kSegmentWidth), top, Px(kSegmentWidth), Px(kTimeHeight));
 }
 
 QRect ScheduleBox::stepRect(int index) const {
 	const auto box = segmentRect((index < 2) ? Segment::Hour : Segment::Minute);
 	const auto half = box.height() / 2;
 	return QRect(
-		box.right() + 1 - kStepWidth,
+		box.right() + 1 - Px(kStepWidth),
 		box.y() + ((index % 2) ? half : 0),
-		kStepWidth,
+		Px(kStepWidth),
 		(index % 2) ? (box.height() - half) : half);
 }
 
 QRect ScheduleBox::periodRect(int index) const {
 	const auto right = _left + _width;
 	return QRect(
-		right - (2 - index) * kPeriodWidth,
+		right - (2 - index) * Px(kPeriodWidth),
 		timeTop(),
-		kPeriodWidth,
-		kTimeHeight);
+		Px(kPeriodWidth),
+		Px(kTimeHeight));
 }
 
 int ScheduleBox::hitTest(QPoint point) const {
-	for (auto i = 0; i != int(_quick.size()); ++i) {
+	for (auto i = 0; i != quickCount(); ++i) {
 		if (quickRect(i).contains(point)) {
 			return kHitQuick + i;
 		}
 	}
 	for (auto i = 0; i != 2; ++i) {
-		if (monthArrowRect(i).contains(point) && (i == 1 || canGoBack())) {
+		if (monthArrowRect(i).contains(point) && (i ? canGoForward() : canGoBack())) {
 			return kHitArrow + i;
 		}
 	}
-	const auto today = QDate::currentDate();
 	for (auto i = 0; i != kCells; ++i) {
 		if (cellRect(i).contains(point)) {
-			const auto date = cellDate(i);
-			return (date.isValid() && date >= today) ? (kHitCell + i) : -1;
+			return allowed(cellDate(i)) ? (kHitCell + i) : -1;
 		}
+	}
+	if (_dayChosen) {
+		return -1;
 	}
 	for (auto i = 0; i != 4; ++i) {
 		if (stepRect(i).contains(point)) {
@@ -281,8 +334,32 @@ int ScheduleBox::hitTest(QPoint point) const {
 }
 
 bool ScheduleBox::canGoBack() const {
+	const auto first = _dayChosen ? _firstDay : QDate::currentDate();
+	return _month > QDate(first.year(), first.month(), 1);
+}
+
+bool ScheduleBox::canGoForward() const {
 	const auto today = QDate::currentDate();
-	return _month > QDate(today.year(), today.month(), 1);
+	return !_dayChosen || _month < QDate(today.year(), today.month(), 1);
+}
+
+bool ScheduleBox::allowed(QDate date) const {
+	const auto today = QDate::currentDate();
+	return date.isValid()
+		&& (_dayChosen ? (date >= _firstDay && date <= today) : (date >= today));
+}
+
+void ScheduleBox::chooseDay() {
+	const auto chosen = _dayChosen;
+	const auto date = _date;
+	close();
+	chosen(date);
+}
+
+void ScheduleBox::moveDay(int delta) {
+	_date = std::clamp(_date.addDays(delta), _firstDay, QDate::currentDate());
+	_month = QDate(_date.year(), _date.month(), 1);
+	update();
 }
 
 QDateTime ScheduleBox::picked() const {
@@ -290,18 +367,21 @@ QDateTime ScheduleBox::picked() const {
 }
 
 void ScheduleBox::showMonth(int delta) {
-	if (delta < 0 && !canGoBack()) {
+	if ((delta < 0 && !canGoBack()) || (delta > 0 && !canGoForward())) {
 		return;
 	}
-	_month = _month.addMonths(delta);
 	const auto today = QDate::currentDate();
-	const auto current = QDate(today.year(), today.month(), 1);
-	if (_month < current) {
-		_month = current;
+	const auto month = [](QDate date) { return QDate(date.year(), date.month(), 1); };
+	_month = std::max(_month.addMonths(delta), month(_dayChosen ? _firstDay : today));
+	if (_dayChosen) {
+		_month = std::min(_month, month(today));
 	}
 	// Keep the same day of the month selected, as far as it exists.
 	const auto day = std::min(_date.day(), _month.daysInMonth());
-	_date = std::max(QDate(_month.year(), _month.month(), day), today);
+	_date = QDate(_month.year(), _month.month(), day);
+	_date = _dayChosen
+		? std::clamp(_date, _firstDay, today)
+		: std::max(_date, today);
 	_tooSoon = false;
 	update();
 }
@@ -392,11 +472,11 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 	const auto full = _width + st::forwardPadding.left() + st::forwardPadding.right();
 
 	// Quick choices, as tiles.
-	for (auto i = 0; i != int(_quick.size()); ++i) {
+	for (auto i = 0; i != quickCount(); ++i) {
 		const auto r = quickRect(i);
 		const auto over = _hover.value(kHitQuick + i);
 		auto path = QPainterPath();
-		path.addRoundedRect(QRectF(r), kQuickRadius, kQuickRadius);
+		path.addRoundedRect(QRectF(r), Px(kQuickRadius), Px(kQuickRadius));
 		p.setPen(Qt::NoPen);
 		p.setBrush(anim::color(st::windowBgOver, st::windowBgRipple, over));
 		p.drawPath(path);
@@ -404,8 +484,8 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 		p.setClipPath(path);
 		_ripple.paint(p, i, r.x(), r.y(), width());
 		p.restore();
-		const auto textLeft = r.x() + 14;
-		const auto textWidth = r.right() - 8 - textLeft;
+		const auto textLeft = r.x() + Px(14);
+		const auto textWidth = r.right() - Px(8) - textLeft;
 		const auto lineHeight = st::semiboldFont->height;
 		const auto textTop = r.y() + (r.height() - lineHeight - st::scheduleSmallFont->height - 2) / 2;
 		p.setFont(st::semiboldFont);
@@ -424,9 +504,11 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 
 	// Divider between the quick choices and the calendar.
 	const auto calendar = calendarTop();
-	p.fillRect(
-		QRect(panel.x(), calendar - kSectionSkip / 2, full, st::lineWidth),
-		st::shadowFg);
+	if (quickCount()) {
+		p.fillRect(
+			QRect(panel.x(), calendar - Px(kSectionSkip) / 2, full, st::lineWidth),
+			st::shadowFg);
+	}
 
 	// Month header: name, then previous and next.
 	const auto monthName = QLocale().standaloneMonthName(_month.month(), QLocale::LongFormat);
@@ -435,12 +517,12 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 	p.setFont(st::scheduleMonthFont);
 	p.setPen(st::windowBoldFg);
 	p.drawText(
-		QRect(_left + 4, calendar, _width, kMonthHeight),
+		QRect(_left + Px(4), calendar, _width, Px(kMonthHeight)),
 		Qt::AlignLeft | Qt::AlignVCenter,
 		monthTitle);
 	for (auto i = 0; i != 2; ++i) {
 		const auto r = monthArrowRect(i);
-		const auto enabled = (i == 1) || canGoBack();
+		const auto enabled = i ? canGoForward() : canGoBack();
 		const auto over = _hover.value(kHitArrow + i);
 		if (over > 0.) {
 			p.setPen(Qt::NoPen);
@@ -452,25 +534,26 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 		pen.setJoinStyle(Qt::RoundJoin);
 		p.setOpacity(enabled ? 1. : 0.3);
 		p.setPen(pen);
-		PaintChevron(p, QRectF(r).center(), 11., i);
+		PaintChevron(p, QRectF(r).center(), Px(11), i);
 		p.setOpacity(1.);
 	}
 
 	// Weekday names, starting from the locale's first day.
 	const auto first = int(QLocale().firstDayOfWeek());
-	const auto weekdays = calendar + kMonthHeight;
+	const auto weekdays = calendar + Px(kMonthHeight);
 	p.setFont(st::scheduleSmallFont);
 	p.setPen(st::windowSubTextFg);
 	for (auto c = 0; c != 7; ++c) {
 		const auto day = ((first - 1 + c) % 7) + 1;
 		const auto r = cellRect(c);
 		p.drawText(
-			QRect(r.x(), weekdays, r.width(), kWeekdaysHeight),
+			QRect(r.x(), weekdays, r.width(), Px(kWeekdaysHeight)),
 			Qt::AlignCenter,
 			QLocale().dayName(day, QLocale::ShortFormat));
 	}
 
 	// Days.
+	const auto circleSize = std::min(Px(kCellCircle), _cellHeight - Px(2));
 	const auto today = QDate::currentDate();
 	for (auto i = 0; i != kCells; ++i) {
 		const auto date = cellDate(i);
@@ -479,12 +562,11 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 		}
 		const auto r = cellRect(i);
 		const auto circle = QRectF(
-			r.x() + (r.width() - kCellCircle) / 2.,
-			r.y() + (r.height() - kCellCircle) / 2.,
-			kCellCircle,
-			kCellCircle);
+			r.x() + (r.width() - circleSize) / 2.,
+			r.y() + (r.height() - circleSize) / 2.,
+			circleSize,
+			circleSize);
 		const auto selected = (date == _date);
-		const auto past = (date < today);
 		if (selected) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(accent);
@@ -507,27 +589,36 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 			: (date == today)
 			? accent
 			: st::windowBoldFg->c);
-		p.setOpacity(past ? 0.3 : 1.);
+		p.setOpacity(allowed(date) ? 1. : 0.3);
 		p.drawText(circle, Qt::AlignCenter, QString::number(date.day()));
 		p.setOpacity(1.);
+	}
+
+	if (_dayChosen) {
+		return;
 	}
 
 	// Time: label, then hour : minute and AM / PM.
 	const auto time = timeTop();
 	p.fillRect(
-		QRect(panel.x(), time - kTimeSkip / 2 - 1, full, st::lineWidth),
+		QRect(panel.x(), time - Px(kTimeSkip) / 2 - 1, full, st::lineWidth),
 		st::shadowFg);
 	st::menuIconSchedule.paint(
 		p,
 		_left,
-		time + (kTimeHeight - st::menuIconSchedule.height()) / 2,
+		time + (Px(kTimeHeight) - st::menuIconSchedule.height()) / 2,
 		width());
 	p.setFont(st::semiboldFont);
 	p.setPen(st::windowBoldFg);
-	p.drawText(
-		QRect(_left + st::menuIconSchedule.width() + 10, time, _width, kTimeHeight),
-		Qt::AlignLeft | Qt::AlignVCenter,
-		u"Time"_q);
+	// Where there is room for the word: the clock says it too.
+	const auto label = u"Time"_q;
+	const auto labelLeft = _left + st::menuIconSchedule.width() + Px(10);
+	if (labelLeft + st::semiboldFont->width(label) <= segmentRect(Segment::Hour).x() - Px(6)) {
+		p.drawText(
+			QRect(labelLeft, time, _width, Px(kTimeHeight)),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			label);
+	}
 	const auto paintSegment = [&](Segment segment, int value, int index) {
 		const auto r = segmentRect(segment);
 		const auto focused = (_segment == segment);
@@ -535,7 +626,7 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 		p.setPen(focused ? QPen(accent, 2.) : Qt::NoPen);
 		p.setBrush(anim::color(st::windowBgOver, st::windowBgRipple, over));
 		p.drawRoundedRect(QRectF(r).adjusted(1, 1, -1, -1), 10., 10.);
-		const auto number = QRect(r.x(), r.y(), r.width() - kStepWidth + 4, r.height());
+		const auto number = QRect(r.x(), r.y(), r.width() - Px(kStepWidth) + Px(4), r.height());
 		p.setFont(st::scheduleTimeFont);
 		p.setPen(st::windowBoldFg);
 		const auto text = (focused && !_typed.isEmpty() && _typed.size() < 2)
@@ -552,8 +643,8 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 			pen.setCapStyle(Qt::RoundCap);
 			pen.setJoinStyle(Qt::RoundJoin);
 			p.setPen(pen);
-			const auto c = QRectF(s).center() + QPointF(-3., k ? -3. : 3.);
-			PaintChevron(p, c, 8., k ? 3 : 2);
+			const auto c = QRectF(s).center() + QPointF(-Px(3), k ? -Px(3) : Px(3));
+			PaintChevron(p, c, Px(8), k ? 3 : 2);
 		}
 	};
 	const auto hourShown = _twelveHour ? ((_hour % 12) ? (_hour % 12) : 12) : _hour;
@@ -563,7 +654,7 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 	p.setFont(st::scheduleTimeFont);
 	p.setPen(st::windowSubTextFg);
 	p.drawText(
-		QRect(hourRect.right() + 1, time, kColonWidth, kTimeHeight - 3),
+		QRect(hourRect.right() + 1, time, Px(kColonWidth), Px(kTimeHeight) - Px(3)),
 		Qt::AlignCenter,
 		u":"_q);
 	if (_twelveHour) {
@@ -593,9 +684,9 @@ void ScheduleBox::paintContent(QPainter &p, QRect panel) {
 	const auto soon = _tooSoon || picked() <= QDateTime::currentDateTime().addSecs(30);
 	p.setFont(st::normalFont);
 	p.setPen(soon ? st::attentionButtonFg : st::windowSubTextFg);
-	const auto summary = soon ? u"Choose a time in the future"_q : SummaryText(picked());
+	const auto summary = soon ? u"Choose a time in the future"_q : SummaryText(_summary, picked());
 	p.drawText(
-		QRect(_left, time + kTimeHeight, _width, kSummaryHeight),
+		QRect(_left, time + Px(kTimeHeight), _width, Px(kSummaryHeight)),
 		Qt::AlignCenter,
 		st::normalFont->elided(summary, _width));
 }
@@ -624,7 +715,7 @@ void ScheduleBox::mousePressEvent(QMouseEvent *e) {
 	}
 	setFocus();
 	const auto hit = hitTest(e->pos());
-	if (hit >= kHitQuick && hit < kHitQuick + int(_quick.size())) {
+	if (hit >= kHitQuick && hit < kHitQuick + quickCount()) {
 		const auto r = quickRect(hit);
 		_pressedQuick = hit;
 		_ripple.start(hit, r.size(), e->pos() - r.topLeft(), [=] { update(); });
@@ -633,6 +724,9 @@ void ScheduleBox::mousePressEvent(QMouseEvent *e) {
 		_date = cellDate(hit - kHitCell);
 		_tooSoon = false;
 		update();
+		if (_dayChosen) {
+			chooseDay();
+		}
 	} else if (hit == kHitArrow || hit == kHitArrow + 1) {
 		showMonth(hit == kHitArrow ? -1 : 1);
 	} else if (hit >= kHitStep && hit < kHitStep + 4) {
@@ -671,9 +765,9 @@ void ScheduleBox::wheelEvent(QWheelEvent *e) {
 		_left,
 		calendarTop(),
 		_width,
-		kMonthHeight + kWeekdaysHeight + 6 * kCellHeight);
-	const auto hour = segmentRect(Segment::Hour);
-	const auto minute = segmentRect(Segment::Minute);
+		Px(kMonthHeight) + Px(kWeekdaysHeight) + 6 * _cellHeight);
+	const auto hour = _dayChosen ? QRect() : segmentRect(Segment::Hour);
+	const auto minute = _dayChosen ? QRect() : segmentRect(Segment::Minute);
 	if (!calendar.contains(point) && !hour.contains(point) && !minute.contains(point)) {
 		return;
 	}
@@ -695,6 +789,20 @@ void ScheduleBox::wheelEvent(QWheelEvent *e) {
 
 void ScheduleBox::keyPressEvent(QKeyEvent *e) {
 	const auto key = e->key();
+	if (_dayChosen) {
+		switch (key) {
+		case Qt::Key_Left: moveDay(-1); return;
+		case Qt::Key_Right: moveDay(1); return;
+		case Qt::Key_Up: moveDay(-7); return;
+		case Qt::Key_Down: moveDay(7); return;
+		case Qt::Key_PageUp: showMonth(-1); return;
+		case Qt::Key_PageDown: showMonth(1); return;
+		case Qt::Key_Return:
+		case Qt::Key_Enter: chooseDay(); return;
+		}
+		LayerPanel::keyPressEvent(e);
+		return;
+	}
 	if (key >= Qt::Key_0 && key <= Qt::Key_9) {
 		typeDigit(key - Qt::Key_0);
 	} else if (key == Qt::Key_Up || key == Qt::Key_Down) {

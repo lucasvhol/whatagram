@@ -63,6 +63,16 @@ public:
 	Widget(QWidget *parent, not_null<Bridge::Core*> core);
 
 	void showChat(const QString &chat, const QString &title, bool group, const QString &messageId = {});
+	// No chat is open any more: hides the widget. The draft and the place
+	// in the messages are kept for the next time.
+	void closeChat();
+	// Picks a day on a calendar and goes to its first message.
+	void showJumpToDate();
+	// A window too narrow for the chat list beside the chat: the header
+	// starts with a button back to the list.
+	void setBackShown(bool shown);
+	// That button, or Esc with nothing else to cancel.
+	[[nodiscard]] rpl::producer<> closeRequests() const;
 	// SY S3: the open chat was merged into `jid` (a LID resolved to its
 	// number). Carries the scroll position and the unsent text over, so
 	// reopening it under the new id changes nothing visible.
@@ -138,11 +148,13 @@ public:
 	void debugRecord(bool preview);
 	void debugSendFiles(const QStringList &paths);
 	void showSendFiles(std::vector<PendingFile> files);
+	[[nodiscard]] std::vector<QString> mentionNames() const;
 	void setDropActive(bool active);
 	void debugShowStickers();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
 	void dragEnterEvent(QDragEnterEvent *e) override;
 	void dragLeaveEvent(QDragLeaveEvent *e) override;
 	void dropEvent(QDropEvent *e) override;
@@ -198,7 +210,11 @@ private:
 	[[nodiscard]] bool atBottom() const;
 	void scrollToBottom();
 	// tdesktop's animated scroll (jump to a message, to the bottom).
-	void animatedScrollTo(int top, const QString &messageId = {});
+	// `above`: what stays in view over the message; a third of the chat.
+	void animatedScrollTo(int top, const QString &messageId = {}, std::optional<int> above = {});
+	void focusField();
+	bool handleChatKey(not_null<QKeyEvent*> e);
+	void escape();
 	Ui::Animations::Simple _scrollAnimation;
 	// tdesktop's floating date: the day of the top message, shown while
 	// the list scrolls and faded out once it stops.
@@ -303,6 +319,12 @@ private:
 	void showSendMenu();
 	void scheduleFiles(const std::vector<PendingFile> &files, const QString &caption, bool compress, int64_t at);
 	base::unique_qptr<Ui::PopupMenu> _sendMenu;
+	object_ptr<Ui::IconButton> _topBarBack;
+	bool _backShown = false;
+	rpl::event_stream<> _closeRequests;
+	[[nodiscard]] int topBarLeft() const;
+	[[nodiscard]] bool narrowTopBar() const;
+	void jumpToDay(QDate day);
 	object_ptr<Ui::IconButton> _infoButton;
 	object_ptr<Ui::IconButton> _searchButton;
 	object_ptr<Ui::IconButton> _callButton;
@@ -331,7 +353,6 @@ private:
 	bool _backendConnected = false;
 	void clearOlderPhoneRequest();
 	void updateToDown();
-	void positionCornerButtons();
 	void toDownClicked();
 	QString _membersText; // groups: "N members" once known
 	// ZF11: the open group's community (read on open and on ChatsChanged).
@@ -463,6 +484,7 @@ private:
 	QString _barText;
 	object_ptr<Ui::InnerDropdown> _emojiDropdown = { nullptr };
 	QPointer<EmojiPanel> _emojiPanel;
+	QPointer<QObject> _draftEnd; // keeps a draft just loaded at its end
 	QTimer _emojiHideCheck;
 	int _composeHeight = 0;
 	rpl::variable<int> _feedbackBottomInset = 0;

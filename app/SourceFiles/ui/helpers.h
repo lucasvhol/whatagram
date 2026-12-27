@@ -23,8 +23,13 @@ class QThread;
 class QVideoFrame;
 
 namespace style {
+struct InputField;
 struct TextPalette;
 } // namespace style
+
+namespace Ui {
+class InputField;
+} // namespace Ui
 
 namespace Bridge {
 struct Media;
@@ -156,6 +161,15 @@ void PaintAppFooter(
 	FooterLink hovered,
 	qreal hoverProgress = 1.);
 void OpenAppFooterLink(FooterLink link);
+
+// The tallest an (empty) field may get: this many lines, none of them cut
+// when a longer text is scrolled to its end.
+void LimitToLines(not_null<Ui::InputField*> field, const style::InputField &st, int lines);
+
+// A field filled with a saved text gets its size later: stays scrolled to
+// the end, where the cursor is, until a key, a click or the wheel. Owned by
+// the field; delete the result to stop earlier.
+QObject *KeepAtEnd(not_null<Ui::InputField*> field);
 
 // Reusable side-by-side visual selector for WhatsApp vs Telegram message layout.
 class MessageLayoutCards final : public Ui::RpWidget {

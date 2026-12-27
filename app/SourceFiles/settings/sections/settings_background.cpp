@@ -55,7 +55,7 @@ protected:
 		p.setPen(st::historyTextInFg);
 		p.drawText(inRect.adjusted(12, 0, -12, 0), Qt::AlignVCenter | Qt::AlignLeft, u"Looking great!"_q);
 		p.setPen(st::historyTextOutFg);
-		p.drawText(outRect.adjusted(12, 0, -12, 0), Qt::AlignVCenter | Qt::AlignLeft, u"Clean & readable"_q);
+		p.drawText(outRect.adjusted(12, 0, -12, 0), Qt::AlignVCenter | Qt::AlignLeft, u"Clean and readable"_q);
 		p.restore();
 
 		p.setPen(QPen(st::shadowFg, 1.));

@@ -99,11 +99,6 @@ private:
 	// Snow (or the season's effect) over the whole side menu: then the
 	// layer covers the panel, and _coverCache holds all of it while idle.
 	bool _fullSnow = false;
-	// Telegram animation style: tdesktop's main menu slide (layer_widget.cpp)
-	// from a cached image of the panel.
-	[[nodiscard]] QImage renderPanel();
-	Ui::Animations::Simple _dim; // Telegram style: the background dim
-	QImage _panelImage; // what slides while animating
 	// Festive icons: the pack's resource for each row (in Action) and for
 	// the night mode switch, resolved when the menu opens and again when
 	// the theme or the seasonal preferences change; empty for standard.

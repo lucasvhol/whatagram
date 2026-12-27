@@ -2,6 +2,7 @@
 #include "history/send_files_box.h"
 
 #include "history/auto_capitalize.h"
+#include "history/draft_highlighter.h"
 #include "settings/settings_preferences.h"
 #include <QtGui/QGuiApplication>
 #include <QtGui/QInputMethod>
@@ -69,7 +70,8 @@ QImage ReadScaledImage(const PendingFile &file, int maxW, int maxH) {
 SendFilesBox::SendFilesBox(
 	QWidget *parent,
 	std::vector<PendingFile> files,
-	const QString &caption)
+	const QString &caption,
+	const std::vector<QString> &names)
 : RpWidget(parent)
 , _files(std::move(files))
 , _caption(
@@ -89,6 +91,7 @@ SendFilesBox::SendFilesBox(
 	updateControls();
 
 	_caption->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
+	Ui::Whatagram::LimitToLines(_caption.get(), st::sendFilesCaption, 4);
 	_caption->setText(caption);
 	// D4: captions capitalize like the composer (after setText, which is
 	// never capitalized).
@@ -96,6 +99,7 @@ SendFilesBox::SendFilesBox(
 		_caption->rawTextEdit(),
 		[] { return Window::CapitalizeFirstLetter(); },
 		[] { return QGuiApplication::inputMethod()->locale(); });
+	SetupDraftHighlighter(_caption.get(), [=] { return names; });
 	_caption->submits() | rpl::on_next([=] { confirm(); }, lifetime());
 	_caption->cancelled() | rpl::on_next([=] { close(); }, lifetime());
 	_caption->heightChanges() | rpl::on_next([=] {
@@ -116,6 +120,7 @@ SendFilesBox::SendFilesBox(
 	auto cursor = _caption->textCursor();
 	cursor.movePosition(QTextCursor::End);
 	_caption->setTextCursor(cursor);
+	Ui::Whatagram::KeepAtEnd(_caption.get());
 }
 
 SendFilesBox::~SendFilesBox() {
@@ -125,8 +130,9 @@ SendFilesBox::~SendFilesBox() {
 void SendFilesBox::loadPreviewsFrom(int startIndex) {
 	const auto singleVisual = (_files.size() == 1)
 		&& (_files.front().isImage() || _files.front().isVideo());
-	const auto targetW = singleVisual ? (st::sendFilesWidth * 2) : (st::sendFilesIconSize * 2);
-	const auto targetH = singleVisual ? (st::sendFilesPreviewMax * 2) : (st::sendFilesIconSize * 2);
+	// Large enough for a tile: the list of files can turn into tiles.
+	const auto targetW = singleVisual ? (st::sendFilesWidth * 2) : st::sendFilesWidth;
+	const auto targetH = singleVisual ? (st::sendFilesPreviewMax * 2) : st::sendFilesWidth;
 	_previews.resize(_files.size());
 	for (auto i = startIndex; i < int(_files.size()); ++i) {
 		const auto &file = _files[i];
@@ -187,7 +193,12 @@ void SendFilesBox::updateControls() {
 			: u"Send as compressed photo / video"_q;
 		_compress.create(this, label, wasChecked);
 		_compress->show();
-		_compress->checkedChanges() | rpl::on_next([=] { update(); }, lifetime());
+		_compress->checkedChanges() | rpl::on_next([=] {
+			// Tiles or a list, of different heights.
+			_scroll = std::clamp(_scroll, 0, maxScroll());
+			resizeEvent(nullptr);
+			update();
+		}, lifetime());
 	}
 	// WhatsApp's HD: photos sent larger and sharper (videos go as they are).
 	const auto photos = ranges::count_if(_files, &PendingFile::isImage);
@@ -309,6 +320,7 @@ QString SendFilesBox::title() const {
 int SendFilesBox::maxPreviewHeight() const {
 	const auto &padding = st::sendFilesPadding;
 	const auto chrome = st::sendFilesTitleHeight
+		+ padding.top()
 		+ padding.bottom()
 		+ (_compress ? (_compress->heightNoMargins() + padding.bottom()) : 0)
 		+ (_audioAsFile ? (_audioAsFile->heightNoMargins() + padding.bottom()) : 0)
@@ -326,11 +338,66 @@ int SendFilesBox::previewHeight() const {
 	const auto cap = maxPreviewHeight();
 	if (_files.size() == 1 && !_previews.empty() && !_previews.front().thumb.isNull()
 		&& (_files.front().isImage() || _files.front().isVideo())) {
-		const auto width = st::sendFilesWidth - st::sendFilesPadding.left() - st::sendFilesPadding.right();
+		const auto width = std::min(st::sendFilesWidth, this->width() - 2 * st::forwardMargin)
+			- st::sendFilesPadding.left()
+			- st::sendFilesPadding.right();
 		return std::min(_previews.front().thumb.size().scaled(width, cap, Qt::KeepAspectRatio).height(), cap);
+	}
+	if (gridShown()) {
+		return std::min(contentHeight(), cap);
 	}
 	const auto rows = std::min(int(_files.size()), kMaxVisibleRows);
 	return std::min(rows * st::sendFilesRowHeight, cap);
+}
+
+bool SendFilesBox::gridShown() const {
+	return (_files.size() > 1)
+		&& _compress
+		&& _compress->checked()
+		&& ranges::all_of(_files, [](const PendingFile &file) {
+			return file.isImage() || file.isVideo();
+		});
+}
+
+int SendFilesBox::gridColumns() const {
+	return std::min(int(_files.size()), 3);
+}
+
+int SendFilesBox::gridTile() const {
+	const auto &padding = st::sendFilesPadding;
+	const auto panel = std::min(st::sendFilesWidth, width() - 2 * st::forwardMargin);
+	const auto inner = panel - padding.left() - padding.right();
+	const auto columns = gridColumns();
+	return std::max((inner - (columns - 1) * st::sendFilesTileSkip) / columns, 1);
+}
+
+int SendFilesBox::contentHeight() const {
+	const auto count = int(_files.size());
+	if (!gridShown()) {
+		return count * st::sendFilesRowHeight;
+	}
+	const auto columns = gridColumns();
+	const auto rows = (count + columns - 1) / columns;
+	return rows * gridTile() + (rows - 1) * st::sendFilesTileSkip;
+}
+
+QRect SendFilesBox::itemRect(int index) const {
+	const auto area = listRect();
+	if (!gridShown()) {
+		return QRect(
+			area.x(),
+			area.y() + index * st::sendFilesRowHeight - _scroll,
+			area.width(),
+			st::sendFilesRowHeight);
+	}
+	const auto tile = gridTile();
+	const auto step = tile + st::sendFilesTileSkip;
+	const auto columns = gridColumns();
+	return QRect(
+		area.x() + (index % columns) * step,
+		area.y() + (index / columns) * step - _scroll,
+		tile,
+		tile);
 }
 
 int SendFilesBox::maxScroll() const {
@@ -339,13 +406,13 @@ int SendFilesBox::maxScroll() const {
 	if (singleThumb) {
 		return 0;
 	}
-	const auto total = int(_files.size()) * st::sendFilesRowHeight;
-	return std::max(total - previewHeight(), 0);
+	return std::max(contentHeight() - previewHeight(), 0);
 }
 
 QRect SendFilesBox::panelRect() const {
 	const auto &padding = st::sendFilesPadding;
 	auto h = st::sendFilesTitleHeight
+		+ padding.top()
 		+ previewHeight()
 		+ padding.bottom()
 		+ (_compress ? (_compress->heightNoMargins() + padding.bottom()) : 0)
@@ -366,17 +433,31 @@ QRect SendFilesBox::listRect() const {
 	const auto &padding = st::sendFilesPadding;
 	return QRect(
 		panel.x() + padding.left(),
-		panel.y() + st::sendFilesTitleHeight,
+		panel.y() + st::sendFilesTitleHeight + padding.top(),
 		panel.width() - padding.left() - padding.right(),
 		previewHeight());
 }
 
 QRect SendFilesBox::actionRect(int row, RowAction action) const {
-	const auto area = listRect();
-	const auto y = area.y() + row * st::sendFilesRowHeight - _scroll;
-	const auto btnSize = 24;
-	const auto cy = y + (st::sendFilesRowHeight - btnSize) / 2;
-	const auto right = area.right() + 1;
+	const auto item = itemRect(row);
+	const auto btnSize = st::sendFilesTileAction;
+	if (gridShown()) {
+		// Remove in the corner; back and forward at the bottom.
+		const auto inset = 6;
+		const auto bottom = item.y() + item.height() - inset - btnSize;
+		switch (action) {
+		case RowAction::Remove:
+			return QRect(item.x() + item.width() - inset - btnSize, item.y() + inset, btnSize, btnSize);
+		case RowAction::MoveUp:
+			return QRect(item.x() + inset, bottom, btnSize, btnSize);
+		case RowAction::MoveDown:
+			return QRect(item.x() + item.width() - inset - btnSize, bottom, btnSize, btnSize);
+		case RowAction::None: break;
+		}
+		return {};
+	}
+	const auto cy = item.y() + (item.height() - btnSize) / 2;
+	const auto right = item.x() + item.width();
 	if (action == RowAction::Remove) {
 		return QRect(right - btnSize, cy, btnSize, btnSize);
 	}
@@ -399,7 +480,7 @@ void SendFilesBox::resizeEvent(QResizeEvent *e) {
 	_addMore->moveToLeft(
 		panel.right() + 1 - _close->width() - _addMore->width(),
 		panel.y() + (st::sendFilesTitleHeight - _addMore->height()) / 2);
-	auto y = panel.y() + st::sendFilesTitleHeight + previewHeight() + padding.bottom();
+	auto y = panel.y() + st::sendFilesTitleHeight + padding.top() + previewHeight() + padding.bottom();
 	if (_compress) {
 		_compress->resizeToNaturalWidth(inner);
 		_compress->moveToLeft(panel.x() + padding.left(), y);
@@ -567,6 +648,11 @@ void SendFilesBox::paintEvent(QPaintEvent *e) {
 
 	p.save();
 	p.setClipRect(area);
+	if (gridShown()) {
+		paintGrid(p, area);
+		p.restore();
+		return;
+	}
 	for (auto i = 0; i != int(_files.size()); ++i) {
 		const auto y = area.y() + i * st::sendFilesRowHeight - _scroll;
 		if (y + st::sendFilesRowHeight <= area.y() || y >= area.bottom() + 1) {
@@ -630,28 +716,89 @@ void SendFilesBox::paintEvent(QPaintEvent *e) {
 			st::msgFileInfoFont->elided(sub, textWidth));
 
 		if (hover > 0. || _overRow == i) {
-			const auto drawBtn = [&](RowAction act, const QString &glyph, bool enabled) {
-				if (!enabled) {
-					return;
-				}
-				const auto r = actionRect(i, act);
-				const auto active = (_overRow == i && _overAction == act);
-				p.setPen(Qt::NoPen);
-				p.setBrush(active ? st::windowBgActive : st::windowBgRipple);
-				auto hq = PainterHighQualityEnabler(p);
-				p.drawEllipse(r);
-				p.setFont(st::semiboldFont);
-				p.setPen(active ? st::windowFgActive : st::windowSubTextFg);
-				p.drawText(r, Qt::AlignCenter, glyph);
-			};
-			if (_files.size() > 1) {
-				drawBtn(RowAction::MoveUp, u"\u25B2"_q, i > 0);
-				drawBtn(RowAction::MoveDown, u"\u25BC"_q, i + 1 < int(_files.size()));
-			}
-			drawBtn(RowAction::Remove, u"\u00D7"_q, true);
+			paintActions(p, i);
 		}
 	}
 	p.restore();
+}
+
+void SendFilesBox::paintActions(QPainter &p, int index) {
+	const auto grid = gridShown();
+	const auto count = int(_files.size());
+	const auto draw = [&](RowAction action, const QString &glyph) {
+		const auto r = actionRect(index, action);
+		const auto active = (_overRow == index && _overAction == action);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(active
+			? st::windowBgActive->c
+			: grid
+			? st::mediaviewControlBg->c
+			: st::windowBgRipple->c);
+		p.drawEllipse(r);
+		p.setFont(st::semiboldFont);
+		p.setPen(active
+			? st::windowFgActive->c
+			: grid
+			? st::mediaviewControlFg->c
+			: st::windowSubTextFg->c);
+		p.drawText(r, Qt::AlignCenter, glyph);
+	};
+	if (index > 0) {
+		draw(RowAction::MoveUp, grid ? u"\u2039"_q : u"\u25B2"_q);
+	}
+	if (index + 1 < count) {
+		draw(RowAction::MoveDown, grid ? u"\u203A"_q : u"\u25BC"_q);
+	}
+	draw(RowAction::Remove, u"\u00D7"_q);
+}
+
+void SendFilesBox::paintGrid(QPainter &p, const QRect &area) {
+	for (auto i = 0; i != int(_files.size()); ++i) {
+		const auto tile = itemRect(i);
+		if (!tile.intersects(area)) {
+			continue;
+		}
+		const auto &preview = _previews[i];
+		auto hq = PainterHighQualityEnabler(p);
+		auto path = QPainterPath();
+		path.addRoundedRect(tile, st::msgMediaRadius, st::msgMediaRadius);
+		p.fillPath(path, st::windowBgOver);
+		if (!preview.thumb.isNull()) {
+			p.save();
+			p.setClipPath(path, Qt::IntersectClip);
+			p.drawImage(tile, preview.thumb, Ui::Whatagram::CoverSourceRect(preview.thumb.size(), tile.size()));
+			p.restore();
+		} else {
+			p.setFont(st::msgFileInfoFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(
+				tile.adjusted(8, 0, -8, 0),
+				Qt::AlignCenter,
+				st::msgFileInfoFont->elided(
+					preview.loading ? u"Loading…"_q : _files[i].displayName(),
+					tile.width() - 16));
+		}
+		if (_files[i].isVideo()) {
+			// Its length, or just what it is until that is known.
+			const auto duration = FormatDuration(preview.durationSecs);
+			const auto text = duration.isEmpty() ? u"Video"_q : duration;
+			const auto pill = QRect(
+				tile.x() + 6,
+				tile.y() + 6,
+				st::msgDateFont->width(text) + 12,
+				st::msgDateFont->height + 4);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::mediaviewControlBg);
+			p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
+			p.setFont(st::msgDateFont);
+			p.setPen(st::mediaviewControlFg);
+			p.drawText(pill, Qt::AlignCenter, text);
+		}
+		if (_overRow == i) {
+			paintActions(p, i);
+		}
+	}
 }
 
 void SendFilesBox::mouseMoveEvent(QMouseEvent *e) {
@@ -679,8 +826,11 @@ void SendFilesBox::mouseMoveEvent(QMouseEvent *e) {
 	auto action = RowAction::None;
 	if (_files.size() > 1 || (_files.size() == 1 && !_files.front().isImage() && !_files.front().isVideo())) {
 		if (area.contains(e->pos())) {
-			const auto idx = (e->pos().y() - area.y() + _scroll) / st::sendFilesRowHeight;
-			if (idx >= 0 && idx < int(_files.size())) {
+			auto idx = 0;
+			while (idx != int(_files.size()) && !itemRect(idx).contains(e->pos())) {
+				++idx;
+			}
+			if (idx < int(_files.size())) {
 				row = idx;
 				for (const auto candidate : { RowAction::Remove, RowAction::MoveDown, RowAction::MoveUp }) {
 					if ((candidate == RowAction::MoveUp && (idx == 0 || _files.size() <= 1))
@@ -737,9 +887,10 @@ void SendFilesBox::mousePressEvent(QMouseEvent *e) {
 	if (e->button() == Qt::LeftButton && _overRow >= 0) {
 		_pressedRow = _overRow;
 		_pressedAction = _overAction;
-		const auto area = listRect();
-		const auto rowRect = QRect(area.x(), area.y() + _overRow * st::sendFilesRowHeight - _scroll, area.width(), st::sendFilesRowHeight);
-		_ripple.start(_overRow, rowRect.size(), e->pos() - rowRect.topLeft(), [=] { update(); });
+		if (!gridShown()) {
+			const auto rowRect = itemRect(_overRow);
+			_ripple.start(_overRow, rowRect.size(), e->pos() - rowRect.topLeft(), [=] { update(); });
+		}
 	}
 }
 

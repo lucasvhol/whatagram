@@ -9,7 +9,6 @@
 #include "ui/fade.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/popup_menu.h"
-#include "ui/widgets/shadow.h"
 #include "ui/effects/panel_animation.h"
 #include "styles/style_layers.h"
 #include "ui/helpers.h"
@@ -76,24 +75,13 @@ MainMenu::MainMenu(
 	_core->fetchProfile();
 	show();
 	raise();
+	Ui::Whatagram::RememberFocus(this);
 	setFocus();
 	setupSeasonal();
-	const auto telegram = Ui::Whatagram::TelegramAnimationProfile() && !anim::Disabled();
-	if (telegram) {
-		// LayerStackWidget::BackgroundWidget: the cached menu slides in
-		// from the left (_a_mainMenuShown, boxDuration, easeOutCirc) while
-		// the background dims (_a_shown, easeOutCirc in, linear out).
-		_panelImage = renderPanel();
-		_dim.start([=] { update(); }, 0., 1., st::boxDuration, anim::easeOutCirc);
-		if (_seasonal) {
-			_seasonal->hide(); // shown once the menu is open
-		}
-	}
 	_shown.start([=] {
 		update();
 		updateSeasonalGeometry();
 		if (!_shown.animating()) {
-			_panelImage = QImage();
 			if (_seasonal) {
 				// Like tdesktop's snow: still while the panel comes in.
 				_seasonal->show();
@@ -101,19 +89,7 @@ MainMenu::MainMenu(
 				_seasonal->update();
 			}
 		}
-	}, 0., 1., telegram ? st::boxDuration : kShowDuration, anim::easeOutCirc);
-}
-
-QImage MainMenu::renderPanel() {
-	const auto ratio = style::DevicePixelRatio();
-	auto result = QImage(QSize(panelWidth(), height()) * ratio, QImage::Format_ARGB32_Premultiplied);
-	result.setDevicePixelRatio(ratio);
-	result.fill(Qt::transparent);
-	auto q = QPainter(&result);
-	q.translate(-panelLeft(), 0);
-	paintPanel(q);
-	q.end();
-	return result;
+	}, 0., 1., kShowDuration, anim::easeOutCirc);
 }
 
 void MainMenu::setupSeasonal() {
@@ -336,24 +312,12 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	const auto shown = _shown.value(_hiding ? 0. : 1.);
 	const auto left = panelLeft();
 	const auto w = panelWidth();
-	if (Ui::Whatagram::TelegramAnimationProfile()) {
-		p.setOpacity(_dim.value(_hiding ? 0. : 1.));
-		p.fillRect(QRect(left + w, 0, width() - left - w, height()), st::layerBg);
-		p.setOpacity(1.);
-		Ui::Shadow::paint(p, QRect(left, 0, w, height()), width(), st::boxRoundShadow, RectPart::Right);
-		if (!_panelImage.isNull()) {
-			// The menu's cached image, as tdesktop's _mainMenuCache.
-			p.drawImage(left, 0, _panelImage);
-			return;
-		}
-	} else {
-		// The window dims as the panel comes in.
-		auto dim = st::layerBg->c;
-		dim.setAlphaF(dim.alphaF() * shown);
-		p.fillRect(rect(), dim);
-		// A soft shadow on the right of the panel.
-		Ui::Whatagram::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
-	}
+	// The window dims as the panel comes in.
+	auto dim = st::layerBg->c;
+	dim.setAlphaF(dim.alphaF() * shown);
+	p.fillRect(rect(), dim);
+	// A soft shadow on the right of the panel.
+	Ui::Whatagram::PaintEdgeShadow(p, QRect(left + w, 0, 10, height()), true);
 	// Under the seasonal layer, if any.
 	paintPanel(p);
 }
@@ -386,7 +350,7 @@ void MainMenu::paintCover(QPainter &p, int left) {
 	p.drawText(
 		left + padding.left(),
 		textTop + st::semiboldFont->height + 2 + st::normalFont->ascent,
-		_profile.jid.isEmpty() ? QString() : Ui::Whatagram::FallbackTitle(_profile.jid));
+		_profile.jid.isEmpty() ? QString() : Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(_profile.jid)));
 }
 
 void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &padding) {
@@ -428,14 +392,14 @@ void MainMenu::paintRows(QPainter &p, int left, int w, const style::margins &pad
 			// tdesktop's toggle switch.
 			const auto on = _nightToggle.value(Theme::NightMode() ? 1. : 0.);
 			auto hq = PainterHighQualityEnabler(p);
-			const auto tw = 34., th = 14.;
+			const auto tw = style::ConvertScaleExact(34.), th = style::ConvertScaleExact(14.);
 			const auto tr = QRectF(r.right() - padding.right() - tw, r.y() + (r.height() - th) / 2., tw, th);
 			auto track = anim::color(st::windowSubTextFg, st::windowActiveTextFg, on);
 			track.setAlphaF(0.45);
 			p.setPen(Qt::NoPen);
 			p.setBrush(track);
 			p.drawRoundedRect(tr, th / 2., th / 2.);
-			const auto knob = 20.;
+			const auto knob = style::ConvertScaleExact(20.);
 			const auto x = tr.x() - 2 + (tr.width() - knob + 4) * on;
 			p.setBrush(anim::color(st::windowBg, st::windowActiveTextFg, on));
 			p.setPen(QPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, on), 1.5));
@@ -564,18 +528,12 @@ void MainMenu::hideAnimated() {
 	}
 	_hiding = true;
 	setAttribute(Qt::WA_TransparentForMouseEvents);
+	// Before the chosen item's box opens: that one remembers it in turn.
+	Ui::Whatagram::ReturnFocus(this);
 	if (_seasonal) {
 		_seasonal->setPaused(true);
 	}
 	const auto from = _shown.value(1.);
-	const auto telegram = Ui::Whatagram::TelegramAnimationProfile() && !anim::Disabled();
-	if (telegram) {
-		_panelImage = renderPanel();
-		_dim.start([=] { update(); }, _dim.value(1.), 0., st::boxDuration, anim::linear);
-		if (_seasonal) {
-			_seasonal->hide();
-		}
-	}
 	_shown.start([=] {
 		update();
 		updateSeasonalGeometry();
@@ -583,7 +541,7 @@ void MainMenu::hideAnimated() {
 			hide();
 			deleteLater();
 		}
-	}, from, 0., telegram ? st::boxDuration : 160, anim::easeOutCirc);
+	}, from, 0., 160, anim::easeOutCirc);
 }
 
 } // namespace Window

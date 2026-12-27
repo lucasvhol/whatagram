@@ -33,6 +33,21 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 };
 
+// Privacy > Screen privacy: a chat and its messages, covered the way the
+// chosen parts are; pointing at it uncovers them, as in the app.
+class ScreenPrivacyPreview final : public Ui::RpWidget {
+public:
+	explicit ScreenPrivacyPreview(QWidget *parent);
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void enterEventHook(QEnterEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
+
+private:
+	bool _over = false;
+};
+
 // A preview that plays a short scene over and over; a still of one moment
 // of it (`stillMs`) when animations are off.
 class LoopingPreview : public Ui::RpWidget {

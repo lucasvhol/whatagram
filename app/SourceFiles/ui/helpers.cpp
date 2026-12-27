@@ -17,9 +17,11 @@
 #include <algorithm>
 
 #include "ui/painter.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/effects/animations.h"
 #include "styles/style_basic.h"
 #include "styles/style_whatagram.h"
+#include "styles/style_widgets.h"
 #include "styles/palette.h"
 
 #include <QtCore/QCoreApplication>
@@ -38,6 +40,9 @@
 #include <QtCore/QUrl>
 #include <QtCore/QThread>
 #include <QtGui/QImageReader>
+#include <QtGui/QTextDocument>
+#include <QtWidgets/QScrollBar>
+#include <QtWidgets/QTextEdit>
 #include <QtGui/QPainter>
 #include <QtMultimedia/QMediaPlayer>
 #include <QtMultimedia/QVideoFrame>
@@ -1021,10 +1026,19 @@ QString MessageTime(int64_t ts) {
 
 QString DayTitle(int64_t ts) {
 	const auto date = QDateTime::fromSecsSinceEpoch(ts).toLocalTime().date();
+	const auto today = QDate::currentDate();
+	if (date == today) {
+		return u"Today"_q;
+	} else if (date == today.addDays(-1)) {
+		return u"Yesterday"_q;
+	}
+	// The day and the month in the order of the PC's own dates.
 	const auto locale = QLocale::system();
-	return (date.year() == QDate::currentDate().year())
-		? locale.toString(date, u"MMMM d"_q)
-		: locale.toString(date, u"MMMM d, yyyy"_q);
+	const auto order = locale.dateFormat(QLocale::ShortFormat);
+	const auto dayFirst = order.indexOf(u'd') < order.indexOf(u'M');
+	return (date.year() == today.year())
+		? locale.toString(date, dayFirst ? u"d MMMM"_q : u"MMMM d"_q)
+		: locale.toString(date, dayFirst ? u"d MMMM yyyy"_q : u"MMMM d, yyyy"_q);
 }
 
 int64_t DayKey(int64_t ts) {
@@ -1088,8 +1102,8 @@ void PaintAppFooter(
 		p.setFont(font);
 		p.setPen(anim::color(st::windowSubTextFg, st::windowActiveTextFg, (id == FooterLink::Version) ? over : std::max(0.4, over)));
 		if (id == FooterLink::Version) {
-			constexpr auto iconSize = 16;
-			constexpr auto gap = 6;
+			const auto iconSize = style::ConvertScale(16);
+			const auto gap = style::ConvertScale(6);
 			const auto textWidth = QFontMetrics(font).horizontalAdvance(text);
 			const auto left = rect.x() + (rect.width() - iconSize - gap - textWidth) / 2;
 			const auto top = rect.y() + (rect.height() - iconSize) / 2;
@@ -1109,7 +1123,7 @@ void PaintAppFooter(
 	p.setFont(githubFont);
 	const auto githubColor = anim::color(st::windowSubTextFg, st::windowActiveTextFg, std::max(0.5, githubOver));
 	p.setPen(githubColor);
-	const auto iconSize = 14;
+	const auto iconSize = style::ConvertScale(14);
 	const auto textW = QFontMetrics(githubFont).horizontalAdvance(githubText);
 	const auto totalW = iconSize + 6 + textW;
 	const auto startX = githubRect.x() + (githubRect.width() - totalW) / 2;
@@ -1511,6 +1525,53 @@ void GroupSenderPreview::paintEvent(QPaintEvent *) {
 	}
 	drawBubble(r.y() + 70, u"example2@s.whatsapp.net"_q, u"+554198887766"_q,
 		unPrimary, unSecondary, unUnsaved, u"And this is an unnamed contact."_q, 5);
+}
+
+namespace {
+
+class EndKeeper final : public QObject {
+public:
+	explicit EndKeeper(not_null<QTextEdit*> edit)
+	: QObject(edit.get())
+	, _bar(edit->verticalScrollBar()) {
+		edit->installEventFilter(this);
+		edit->viewport()->installEventFilter(this);
+		connect(_bar, &QScrollBar::rangeChanged, this, [=](int, int maximum) {
+			_bar->setValue(maximum);
+		});
+		_bar->setValue(_bar->maximum());
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *e) override {
+		switch (e->type()) {
+		case QEvent::KeyPress:
+		case QEvent::InputMethod:
+		case QEvent::MouseButtonPress:
+		case QEvent::Wheel:
+			disconnect(_bar, nullptr, this, nullptr);
+			deleteLater();
+			break;
+		default: break;
+		}
+		return false;
+	}
+
+private:
+	QScrollBar *_bar = nullptr;
+};
+
+} // namespace
+
+void LimitToLines(not_null<Ui::InputField*> field, const style::InputField &st, int lines) {
+	const auto document = field->document();
+	const auto margin = int(std::ceil(document->documentMargin()));
+	const auto line = int(std::ceil(document->size().height())) - 2 * margin;
+	field->setMaxHeight(st.textMargins.top() + st.textMargins.bottom() + margin + lines * line);
+}
+
+QObject *KeepAtEnd(not_null<Ui::InputField*> field) {
+	return new EndKeeper(field->rawTextEdit().get());
 }
 
 } // namespace Ui::Whatagram

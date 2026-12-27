@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dialogs/dialogs_list.h"
-#include "ui/fade.h"
 #include "ui/official_avatar.h"
 #include "window/status_box.h"
 
@@ -71,15 +70,18 @@ Fn<bool(const Bridge::Chat&)> FilterMatcher(
 	};
 }
 
-int UnreadChatsIn(not_null<Bridge::Core*> core, Filter filter, const QString &labelId) {
-	if (filter == Filter::Status) {
-		return 0;
+std::vector<int> UnreadChatsIn(
+		not_null<Bridge::Core*> core,
+		const std::vector<Bridge::Chat> &unread,
+		const std::vector<std::pair<Filter, QString>> &filters) {
+	auto result = std::vector<int>(filters.size(), 0);
+	if (unread.empty()) {
+		return result;
 	}
-	const auto matcher = FilterMatcher(core, filter, labelId, QString());
-	auto result = 0;
-	for (const auto &chat : core->chats(false, 0, kMaxChats)) {
-		if ((chat.unread > 0 || chat.markedUnread) && !chat.muted && matcher(chat)) {
-			++result;
+	for (auto i = 0; i != int(filters.size()); ++i) {
+		const auto &[filter, labelId] = filters[i];
+		if (filter != Filter::Status) {
+			result[i] = int(ranges::count_if(unread, FilterMatcher(core, filter, labelId, QString())));
 		}
 	}
 	return result;
@@ -289,6 +291,9 @@ void List::refresh() {
 		? _core->lockedChats()
 		: _core->chats(_folder == Folder::Archive, 0, kMaxChats);
 	if (_folder == Folder::None) {
+		_unread = next | ranges::views::filter([](const Bridge::Chat &chat) {
+			return !chat.muted && (chat.unread > 0 || chat.markedUnread);
+		}) | ranges::to_vector;
 		const auto matcher = FilterMatcher(_core, _filter, _labelId, _active);
 		std::erase_if(next, [&](const Bridge::Chat &chat) {
 			return !matcher(chat);
@@ -307,6 +312,17 @@ void List::refresh() {
 	}
 	const auto newFolderHeight = folderHeight();
 	const auto id = &Bridge::Chat::id;
+	// Chats that left the list (another view, archived, deleted) are not
+	// selected any more.
+	const auto wasSelecting = !_selected.empty();
+	std::erase_if(_selected, [&](const QString &chat) {
+		return !ranges::contains(next, chat, &Bridge::Chat::id);
+	});
+	const auto selectionGuard = gsl::finally([&] {
+		if (wasSelecting) {
+			_selectionChanges.fire({});
+		}
+	});
 	if (sameView && oldFolderHeight == newFolderHeight && ranges::equal(_chats, next, std::equal_to<>(), id, id)) {
 		_chats = std::move(next);
 		updateHover();
@@ -316,8 +332,7 @@ void List::refresh() {
 	// Capture the displayed positions so a refresh can interrupt a reorder.
 	auto was = std::map<QString, int>();
 	const auto firstChat = hasFolderRow() ? 1 : 0;
-	// Telegram profile: rows take their new place at once, as in tdesktop.
-	if (sameView && !anim::Disabled() && !Ui::Whatagram::TelegramAnimationProfile()) {
+	if (sameView && !anim::Disabled()) {
 		for (auto i = 0; i != int(_chats.size()); ++i) {
 			const auto top = oldFolderHeight + i * st::dialogsRowHeight;
 			was.emplace(_chats[i].id, top + rowOffset(i + firstChat));
@@ -387,6 +402,54 @@ void List::paintOnline(QPainter &p, const QString &chat, int photoLeft, int phot
 	p.drawEllipse(center, size / 2., size / 2.);
 }
 
+void List::toggleSelected(const QString &chat) {
+	if (!_selected.erase(chat) && ranges::contains(_chats, chat, &Bridge::Chat::id)) {
+		_selected.insert(chat);
+	}
+	update();
+	_selectionChanges.fire({});
+}
+
+void List::clearSelection() {
+	if (!_selected.empty()) {
+		_selected.clear();
+		update();
+		_selectionChanges.fire({});
+	}
+}
+
+bool List::selecting() const {
+	return !_selected.empty();
+}
+
+std::vector<Bridge::Chat> List::selected() const {
+	return _chats | ranges::views::filter([&](const Bridge::Chat &chat) {
+		return _selected.contains(chat.id);
+	}) | ranges::to_vector;
+}
+
+rpl::producer<> List::selectionChanges() const {
+	return _selectionChanges.events();
+}
+
+void List::paintSelected(QPainter &p, int photoLeft, int photoTop, const QColor &rowBg) {
+	const auto size = double(style::ConvertScale(20));
+	const auto photo = st::dialogsPhotoSize;
+	const auto circle = QRectF(photoLeft + photo - size + 2, photoTop + photo - size + 2, size, size);
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(QPen(rowBg, 2.));
+	p.setBrush(st::windowBgActive);
+	p.drawEllipse(circle);
+	auto pen = QPen(st::windowFgActive->c, size / 10.);
+	pen.setCapStyle(Qt::RoundCap);
+	pen.setJoinStyle(Qt::RoundJoin);
+	p.setPen(pen);
+	const auto at = [&](double x, double y) {
+		return circle.topLeft() + QPointF(x * size, y * size);
+	};
+	p.drawPolyline(QPolygonF({ at(0.29, 0.52), at(0.44, 0.67), at(0.72, 0.36) }));
+}
+
 void List::typing(const Bridge::Typing &data) {
 	if (data.active) {
 		auto who = QString();
@@ -439,6 +502,7 @@ void List::setArchiveMode(bool archive) {
 
 void List::setFolder(Folder folder) {
 	if (_folder != folder) {
+		clearSelection();
 		_folder = folder;
 		refresh();
 	}
@@ -450,10 +514,15 @@ Folder List::folder() const {
 
 void List::setFilter(Filter filter, const QString &labelId) {
 	if (_filter != filter || _labelId != labelId) {
+		clearSelection();
 		_filter = filter;
 		_labelId = labelId;
 		refresh();
 	}
+}
+
+const std::vector<Bridge::Chat> &List::unreadChats() const {
+	return _unread;
 }
 
 bool List::archiveMode() const {
@@ -492,6 +561,7 @@ rpl::producer<QString> List::chosen() const {
 
 void List::setNarrow(bool narrow) {
 	if (_narrow != narrow) {
+		clearSelection();
 		_narrow = narrow;
 		setToolTip(QString());
 		_over.reset();
@@ -628,7 +698,14 @@ void List::mousePressEvent(QMouseEvent *e) {
 	const auto id = rowId(row);
 	// No press ripple: the row turns active at once, and repainting the
 	// whole list for every ripple frame made clicks feel slow.
+	if (!id.isEmpty()
+		&& !_narrow
+		&& (selecting() || (e->modifiers() & Qt::ControlModifier))) {
+		toggleSelected(id);
+		return;
+	}
 	if (id.isEmpty()) {
+		clearSelection();
 		_archiveChosen.fire({});
 		return;
 	}
@@ -644,7 +721,7 @@ void List::mouseReleaseEvent(QMouseEvent *e) {
 
 void List::contextMenuEvent(QContextMenuEvent *e) {
 	const auto row = rowAt(e->pos());
-	if (row < 0) {
+	if (row < 0 || selecting()) {
 		return;
 	} else if (const auto index = chatIndex(row); index >= 0) {
 		_contextRequests.fire({ _chats[index].id, e->globalPos() });
@@ -873,9 +950,10 @@ void List::paintRow(
 	const auto w = width();
 	const auto &padding = st::dialogsPadding;
 	const auto dropTarget = (_dropTarget && *_dropTarget == chat.id);
+	const auto selected = _selected.contains(chat.id);
 	const auto rowBg = (active || dropTarget)
 		? st::dialogsBgActive->c
-		: anim::color(st::dialogsBg, st::dialogsBgOver, hover);
+		: anim::color(st::dialogsBg, st::dialogsBgOver, selected ? 1. : hover);
 	p.fillRect(0, top, w, st::dialogsRowHeight, rowBg);
 	if (dropTarget) {
 		auto border = st::windowActiveTextFg->c;
@@ -920,6 +998,10 @@ void List::paintRow(
 		}
 	}
 
+	if (selected) {
+		paintSelected(p, padding.left(), top + padding.top(), rowBg);
+	}
+
 	const auto left = st::dialogsNameLeft;
 	const auto right = w - padding.right();
 	const auto over = (hover > 0.5);
@@ -938,6 +1020,7 @@ void List::paintRow(
 		const auto size = st::dialogsDateFont->height;
 		nameRight -= size + st::dialogsDateSkip;
 		Ui::Whatagram::PaintSendFailed(p, nameRight, top + st::dialogsNameTop, size);
+		nameRight -= st::dialogsDateSkip;
 	} else if (chat.lastFromMe && chat.lastKind >= 0 && chat.reactionEmoji.isEmpty()) {
 		const style::icon *icon = nullptr;
 		if (chat.lastStatus <= Bridge::Status::Pending) {

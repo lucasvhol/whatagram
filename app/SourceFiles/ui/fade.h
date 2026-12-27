@@ -17,17 +17,18 @@ void BindOverlayGeometry(not_null<QWidget*> layer);
 // split handle), puts the open overlays (BindOverlayGeometry layers: the
 // settings, the main menu, boxes) back on top, in their own order.
 void RaiseBoundOverlays(not_null<QWidget*> parent);
+// The property it looks for: set it on a small widget over the content that
+// keeps its own geometry (a toast, the update's progress).
+inline constexpr auto kOverlayProperty = "whatagramGeometryBound";
 
-// The animation profile (Settings > Advanced > Animation style), fixed for
-// the process (a change applies after a restart):
-// - Whatagram: Whatagram's own transitions.
-// - Telegram: Telegram Desktop's behavior wherever Whatagram diverged —
-//   cached-snapshot layer fades (tdesktop LayerStackWidget, 200 ms), and
-//   immediate state changes where tdesktop has no animation.
-void SetTelegramAnimationProfile(bool telegram);
-[[nodiscard]] bool TelegramAnimationProfile();
+// For an overlay that takes the focus: call the first one before focusing it,
+// and the second one as it starts to close. If the focus is still in it, it
+// goes back where it was. FadeInLayer() and FadeOutLayer() do both.
+void RememberFocus(not_null<QWidget*> layer);
+void ReturnFocus(not_null<QWidget*> layer);
 
-// Call right after showing a box (an overlay over the main window).
+// Call right after showing a box (an overlay over the main window) and before
+// focusing it: the focus goes back where it was when the box closes.
 void FadeInLayer(not_null<QWidget*> layer);
 
 // Fades the box out, then hides and deletes it. A second call is ignored.

@@ -2,8 +2,25 @@
 #include "ui/fallback_title.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QTime>
 
 namespace Ui::Whatagram {
+
+QString WithLocalTimes(const QString &text, const QLocale &locale) {
+	static const auto kTime = QRegularExpression(QStringLiteral("\\b([01]\\d|2[0-3]):([0-5]\\d)\\b"));
+	auto result = QString();
+	auto from = 0;
+	for (auto i = kTime.globalMatch(text); i.hasNext();) {
+		const auto match = i.next();
+		result += QStringView(text).mid(from, match.capturedStart() - from);
+		result += locale.toString(
+			QTime(match.capturedView(1).toInt(), match.capturedView(2).toInt()),
+			QLocale::ShortFormat);
+		from = match.capturedEnd();
+	}
+	return result + QStringView(text).mid(from);
+}
 
 QString UnknownContactTitle() {
 	return QCoreApplication::translate("Whatagram", "Unknown contact");

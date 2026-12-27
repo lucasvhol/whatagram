@@ -2,6 +2,7 @@
 #include "window/update_progress.h"
 
 #include "base/event_filter.h"
+#include "ui/fade.h"
 #include "ui/painter.h"
 #include "window/feedback.h"
 #include "styles/palette.h"
@@ -63,6 +64,7 @@ UpdateProgress::UpdateProgress(
 	});
 	style::PaletteChanged() | rpl::on_next([=] { update(); }, lifetime());
 	updatePosition();
+	setProperty(Ui::Whatagram::kOverlayProperty, true);
 	show();
 	raise();
 }

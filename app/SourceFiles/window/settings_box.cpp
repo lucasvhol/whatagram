@@ -11,7 +11,6 @@
 #include "window/confirm_box.h"
 #include "window/feedback.h"
 #include "window/sound.h"
-#include "window/window_slide_animation.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
@@ -45,8 +44,6 @@ namespace {
 
 using SettingsInternal::RepaintAll;
 using SettingsInternal::Settings;
-using SettingsInternal::SettingsPanelWidth;
-using SettingsInternal::TelegramLook;
 
 constexpr auto kSlideDuration = crl::time(240);
 
@@ -71,18 +68,6 @@ public:
 		show();
 		raise();
 		setFocus();
-		if (Ui::Whatagram::TelegramAnimationProfile()) {
-			// Info::LayerWidget: the layer's height follows the new
-			// section's over slideDuration (linear) while it slides.
-			_height.start([=] { update(); }, 0., 1., kSlideDuration, anim::linear);
-			_telegram = std::make_unique<Window::SlideAnimation>();
-			_telegram->setDirection(forward ? Window::SlideDirection::FromRight : Window::SlideDirection::FromLeft);
-			_telegram->setPixmaps(_from, _to);
-			_telegram->setRepaintCallback([=] { update(); });
-			_telegram->setFinishedCallback([=] { finish(); });
-			_telegram->start();
-			return;
-		}
 		_slide.setSnapshots(_from, _to);
 		_slide.start(!forward, [=] {
 			if (_slide.animating()) {
@@ -112,16 +97,14 @@ protected:
 
 	void paintEvent(QPaintEvent *) override {
 		const auto state = _slide.state();
-		const auto progress = _telegram
-			? _height.value(1.)
-			: (_forward ? state.rightProgress : state.leftProgress);
+		const auto progress = _forward ? state.rightProgress : state.leftProgress;
 		const auto from = _from.deviceIndependentSize();
 		const auto to = _to.deviceIndependentSize();
 		const auto w = anim::interpolate(qRound(from.width()), qRound(to.width()), progress);
 		const auto h = anim::interpolate(qRound(from.height()), qRound(to.height()), progress);
 		const auto panel = QRect(
 			(width() - w) / 2,
-			_telegram ? TelegramLayerTop(height()) : (height() - h) / 2,
+			(height() - h) / 2,
 			w,
 			h);
 		auto p = QPainter(this);
@@ -130,12 +113,6 @@ protected:
 		auto clip = QPainterPath();
 		clip.addRoundedRect(QRectF(panel), st::forwardRadius, st::forwardRadius);
 		p.setClipPath(clip);
-		if (_telegram) {
-			// Telegram Desktop's own Window::SlideAnimation paints the pages.
-			p.translate(panel.topLeft());
-			_telegram->paintContents(p);
-			return;
-		}
 		const auto direction = _forward ? 1 : -1;
 		const auto entering = direction * qRound(w * (1. - progress));
 		const auto departing = -direction * qRound(w * progress / 3.);
@@ -166,8 +143,6 @@ private:
 		}
 	}
 
-	std::unique_ptr<Window::SlideAnimation> _telegram;
-	Ui::Animations::Simple _height;
 	QPixmap _from;
 	QPixmap _to;
 	bool _forward;
@@ -196,13 +171,6 @@ public:
 		if (_to.isNull()) {
 			setAttribute(Qt::WA_TransparentForMouseEvents);
 			_fade.start(step, 1., 0., 120, anim::easeOutCirc);
-		} else if (Ui::Whatagram::TelegramAnimationProfile()) {
-			_telegram = std::make_unique<Window::SlideAnimation>();
-			_telegram->setDirection(forward ? Window::SlideDirection::FromRight : Window::SlideDirection::FromLeft);
-			_telegram->setPixmaps(_from, _to);
-			_telegram->setRepaintCallback([=] { update(); });
-			_telegram->setFinishedCallback([=] { finish(); });
-			_telegram->start();
 		} else {
 			_slide.setSnapshots(_from, _to);
 			_slide.start(!forward, step, kSlideDuration);
@@ -242,9 +210,6 @@ protected:
 			p.setOpacity(_fade.value(0.));
 			p.drawPixmap(0, 0, _from);
 			return;
-		} else if (_telegram) {
-			_telegram->paintContents(p);
-			return;
 		}
 		const auto state = _slide.state();
 		const auto progress = _forward ? state.rightProgress : state.leftProgress;
@@ -261,136 +226,40 @@ private:
 	Fn<void()> _done;
 	Ui::Animations::Simple _fade;
 	Ui::SlideAnimation _slide;
-	std::unique_ptr<Window::SlideAnimation> _telegram;
 	bool _forward = true;
 	bool _finished = false;
 };
 
-// Telegram style: tdesktop's SlideWrap. When a page is rebuilt in place
-// (a toggle shows or hides rows), the rows that changed open or close over
-// slideWrapDuration (150ms, linear) and everything under them moves with
-// them, the panel growing or shrinking to fit.
-class SettingsReveal final : public Ui::RpWidget {
-public:
-	// The rows that open (or close) and everything under them, painted
-	// over the page while the box's panel grows or shrinks; the rows
-	// above stay live.
-	SettingsReveal(
-		QWidget *parent,
-		QPixmap from,
-		QPixmap to,
-		Fn<QRect()> body,
-		Fn<int()> scrollTop,
-		Fn<float64()> progress)
-	: RpWidget(parent)
-	, _from(std::move(from))
-	, _to(std::move(to))
-	, _body(std::move(body))
-	, _scrollTop(std::move(scrollTop))
-	, _progress(std::move(progress)) {
-		measure();
-		setAttribute(Qt::WA_TransparentForMouseEvents);
-		refresh();
-		show();
-		raise();
-	}
-
-	[[nodiscard]] bool changed() const {
-		return _fromMiddle != _toMiddle;
-	}
-
-	void refresh() {
-		const auto body = _body();
-		const auto cut = body.y() + std::max(_top - _scrollTop(), 0);
-		setGeometry(body.x(), cut, body.width(), std::max(body.y() + body.height() - cut, 0));
-		update();
-	}
-
-protected:
-	void paintEvent(QPaintEvent *) override {
-		const auto t = _progress();
-		const auto middle = anim::interpolate(_fromMiddle, _toMiddle, t);
-		auto p = QPainter(this);
-		p.fillRect(rect(), st::boxBg);
-		const auto y0 = (_body().y() - y()) - _scrollTop();
-		const auto part = [&](const QPixmap &frame, int sourceY, int targetY, int height) {
-			if (height > 0) {
-				const auto r = frame.devicePixelRatio();
-				p.drawPixmap(
-					QRect(0, y0 + targetY, width(), height),
-					frame,
-					QRect(0, qRound(sourceY * r), frame.width(), qRound(height * r)));
-			}
-		};
-		const auto &inner = (_toMiddle >= _fromMiddle) ? _to : _from;
-		part(inner, _top, _top, middle);
-		part(_to, _top + _toMiddle, _top + middle, _bottom);
-	}
-
-private:
-	void measure() {
-		const auto a = _from.toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
-		const auto b = _to.toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
-		const auto ratio = _to.devicePixelRatio();
-		const auto fromH = qRound(a.height() / ratio);
-		const auto toH = qRound(b.height() / ratio);
-		if (a.width() != b.width() || a.isNull() || b.isNull()) {
-			_fromMiddle = fromH;
-			_toMiddle = toH;
-			return;
-		}
-		const auto bytes = size_t(a.width()) * 4;
-		const auto same = [&](int ya, int yb) {
-			return !memcmp(a.constScanLine(ya), b.constScanLine(yb), bytes);
-		};
-		auto top = 0;
-		const auto common = std::min(a.height(), b.height());
-		const auto kSettle = int(8 * ratio);
-		while (true) {
-			while (top < common && same(top, top)) {
-				++top;
-			}
-			if (top >= common) {
-				break;
-			}
-			// A band that changed in place (the clicked row's switch)
-			// with matching lines under it stays live, above the reveal.
-			auto end = top;
-			while (end < common && !same(end, end)) {
-				++end;
-			}
-			auto settled = 0;
-			while (end + settled < common
-				&& settled < kSettle
-				&& same(end + settled, end + settled)) {
-				++settled;
-			}
-			if (settled < kSettle) {
-				break;
-			}
-			top = end + settled;
-		}
-		auto bottom = 0;
-		while (bottom < common - top
-			&& same(a.height() - 1 - bottom, b.height() - 1 - bottom)) {
-			++bottom;
-		}
-		_top = int(top / ratio);
-		_bottom = int(bottom / ratio);
-		_fromMiddle = std::max(fromH - _top - _bottom, 0);
-		_toMiddle = std::max(toH - _top - _bottom, 0);
-	}
-
-	QPixmap _from;
-	QPixmap _to;
-	Fn<QRect()> _body;
-	Fn<int()> _scrollTop;
-	Fn<float64()> _progress;
-	int _top = 0;
-	int _bottom = 0;
-	int _fromMiddle = 0;
-	int _toMiddle = 0;
-};
+// The lists end a little above the panel's rounded corners. While there is
+// more below, they fade out there instead of being cut in the middle of a row.
+void AddScrollFade(not_null<QWidget*> parent, not_null<Ui::ElasticScroll*> scroll) {
+	const auto fade = Ui::CreateChild<Ui::RpWidget>(parent.get());
+	fade->setAttribute(Qt::WA_TransparentForMouseEvents);
+	const auto place = [=] {
+		const auto height = 3 * st::forwardRadius;
+		const auto area = scroll->geometry();
+		fade->setGeometry(area.x(), area.bottom() + 1 - height, area.width(), height);
+		fade->setVisible(!scroll->isHidden() && scroll->scrollTop() < scroll->scrollTopMax());
+		fade->update();
+	};
+	rpl::merge(
+		scroll->geometryValue() | rpl::to_empty,
+		scroll->scrollTopValue() | rpl::to_empty,
+		scroll->shownValue() | rpl::to_empty,
+		scroll->innerResizes()
+	) | rpl::on_next(place, fade->lifetime());
+	fade->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(fade);
+		const auto left = scroll->scrollTopMax() - scroll->scrollTop();
+		p.setOpacity(std::clamp(left / double(fade->height()), 0., 1.));
+		auto solid = st::boxBg->c;
+		auto clear = solid;
+		clear.setAlpha(0);
+		auto gradient = QLinearGradient(0, 0, 0, fade->height());
+		gradient.setStops({ { 0., clear }, { 1., solid } });
+		p.fillRect(fade->rect(), gradient);
+	}, fade->lifetime());
+}
 
 } // namespace
 
@@ -408,6 +277,8 @@ SettingsBox::SettingsBox(QWidget *parent, not_null<Bridge::Core*> core, Settings
 , _more(this, st::settingsMore)
 , _scaleGroup(std::make_shared<Ui::RadiobuttonGroup>(SavedScale() ? SavedScale() : 100))
 , _backgroundGroup(std::make_shared<Ui::RadiobuttonGroup>(int(Background::CurrentMode()))) {
+	AddScrollFade(this, _navigationScroll.data());
+	AddScrollFade(this, _scroll.data());
 	_searchToggle->setAccessibleName(u"Search settings"_q);
 	_searchToggle->setToolTip(u"Search settings (Ctrl+F)"_q);
 	_searchToggle->setClickedCallback([=] {
@@ -607,46 +478,11 @@ object_ptr<SettingsPage> SettingsBox::buildPage(Page page) {
 	return result;
 }
 
-void SettingsBox::startReveal(QPixmap fromContent, int fromHeight) {
-	auto to = Ui::GrabWidget(_content, QRect(QPoint(), _content->size()), st::boxBg->c);
-	const auto overlay = Ui::CreateChild<SettingsReveal>(
-		this,
-		std::move(fromContent),
-		std::move(to),
-		[=] { return _scroll->geometry(); },
-		[=] { return _scroll->scrollTop(); },
-		[=] { return _reveal.value(1.); });
-	if (!overlay->changed()) {
-		delete overlay;
-		return;
-	}
-	_revealOverlay = overlay;
-	_revealFrom = fromHeight;
-	_revealTo = panelHeight();
-	// tdesktop's SlideWrap: slideWrapDuration (150ms), linear.
-	_reveal.start([=] {
-		layout();
-		update();
-		if (const auto raw = _revealOverlay.data()) {
-			static_cast<SettingsReveal*>(raw)->refresh();
-			if (!_reveal.animating()) {
-				delete raw;
-			}
-		}
-	}, 0., 1., 150, anim::linear);
-	layout();
-	overlay->refresh();
-}
-
 int SettingsBox::panelHeight() const {
-	if (_reveal.animating()) {
-		return anim::interpolate(_revealFrom, _revealTo, _reveal.value(1.));
-	}
 	const auto searchH = (_page == Page::Main) ? SearchBarHeight() : 0;
 	const auto content = _content ? _content->height() : 0;
-	const auto margin = TelegramLook() ? TelegramLayerTop(height()) : st::forwardMargin;
 	return std::max(
-		std::min(st::forwardTitleHeight + searchH + content + st::forwardRadius, height() - 2 * margin),
+		std::min(st::forwardTitleHeight + searchH + content + st::forwardRadius, height() - 2 * st::forwardMargin),
 		st::forwardTitleHeight);
 }
 
@@ -662,8 +498,6 @@ void SettingsBox::updateWide() {
 	}
 	_wide = wide;
 	_history.clear();
-	delete _revealOverlay.data();
-	_reveal.stop();
 	if (wide) {
 		_navigationKeys = true;
 		refreshNavigation();
@@ -693,7 +527,7 @@ QRect SettingsBox::paneRect() const {
 int SettingsBox::pageWidth() const {
 	return _wide
 		? paneRect().width()
-		: std::max(0, std::min(SettingsPanelWidth(), width() - 2 * st::forwardMargin));
+		: std::max(0, std::min(st::settingsWidth, width() - 2 * st::forwardMargin));
 }
 
 QRect SettingsBox::panelRect() const {
@@ -703,11 +537,9 @@ QRect SettingsBox::panelRect() const {
 		const auto h = std::min(st::settingsWideHeight, height() - 2 * st::forwardMargin);
 		return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 	}
-	const auto w = std::max(std::min(SettingsPanelWidth(), width() - 2 * st::forwardMargin), 0);
+	const auto w = std::max(std::min(st::settingsWidth, width() - 2 * st::forwardMargin), 0);
 	const auto h = panelHeight();
-	// Telegram style: Info::LayerWidget sits at a fixed top and grows down.
-	const auto top = TelegramLook() ? TelegramLayerTop(height()) : (height() - h) / 2;
-	return QRect((width() - w) / 2, top, w, h);
+	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
 
 QPixmap SettingsBox::CapturePage(QWidget *page, QRect panel) {
@@ -921,9 +753,7 @@ void SettingsBox::slidePane(QPixmap from, bool slide, bool forward) {
 		revealAndHighlightTarget(std::exchange(_pendingTargetId, QString()));
 	};
 	if (!slide) {
-		if (!TelegramLook()) {
-			new SettingsPaneTransition(this, paneRect(), std::move(from), QPixmap(), true, nullptr);
-		}
+		new SettingsPaneTransition(this, paneRect(), std::move(from), QPixmap(), true, nullptr);
 		reveal();
 		return;
 	}
@@ -942,21 +772,11 @@ void SettingsBox::rebuild() {
 	// After the click that asked for it has finished.
 	QTimer::singleShot(0, this, [=] {
 		const auto top = _scroll->scrollTop();
-		const auto reveal = TelegramLook() && !anim::Disabled() && !_sliding && isVisible();
-		auto from = reveal
-			? Ui::GrabWidget(_content, QRect(QPoint(), _content->size()), st::boxBg->c)
-			: QPixmap();
-		const auto fromHeight = panelHeight();
-		delete _revealOverlay.data();
-		_reveal.stop();
 		setContent(_page);
 		_content->resizeToWidth(pageWidth());
 		layout();
 		_scroll->scrollToY(top);
 		update();
-		if (!from.isNull()) {
-			startReveal(std::move(from), fromHeight);
-		}
 	});
 }
 

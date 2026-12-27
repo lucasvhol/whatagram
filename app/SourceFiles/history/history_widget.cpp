@@ -4,7 +4,6 @@
 #include <optional>
 #include <QtCore/QRegularExpression>
 #include "ui/system_emoji.h"
-#include "ui/fade.h"
 #include <QtCore/QScopedValueRollback>
 #include <QtWidgets/QTextEdit>
 #include <QtGui/QSyntaxHighlighter>
@@ -13,6 +12,7 @@
 #include "history/history_widget.h"
 
 #include "history/auto_capitalize.h"
+#include "history/draft_highlighter.h"
 #include "history/message_people.h"
 #include <QtGui/QGuiApplication>
 #include <QtGui/QInputMethod>
@@ -51,6 +51,7 @@
 #include "ui/widgets/inner_dropdown.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/text_match.h"
 #include "ui/ui_utility.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/buttons.h"
@@ -1079,76 +1080,6 @@ private:
 	bool _current = false;
 };
 
-class DraftHighlighter final : public QSyntaxHighlighter {
-public:
-	explicit DraftHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
-		_refresh.setSingleShot(true);
-		connect(document, &QTextDocument::contentsChanged, this, [=] {
-			if (_enabled && !_refresh.isActive()) {
-				_refresh.start(0);
-			}
-		});
-		connect(&_refresh, &QTimer::timeout, this, [=] {
-			if (!_enabled) {
-				return;
-			}
-			// Also when only formats changed (the Formatting menu): the overlay
-			// must be laid out again over the new char formats, or a toggled
-			// tag stays invisible until the next keystroke.
-			const auto text = this->document()->toPlainText();
-			if (text != _raw) {
-				_raw = text;
-				_spans = Ui::Whatagram::WhatsAppDraftSpans(_raw);
-			}
-			const auto blocker = QSignalBlocker(this->document());
-			rehighlight();
-		});
-	}
-
-	void setEnabled(bool enabled) {
-		if (_enabled != enabled) {
-			_enabled = enabled;
-			if (enabled) {
-				_raw = document()->toPlainText();
-				_spans = Ui::Whatagram::WhatsAppDraftSpans(_raw);
-			}
-			rehighlight();
-		}
-	}
-
-private:
-	void highlightBlock(const QString &text) override {
-		if (!_enabled || text.isEmpty()) {
-			return;
-		}
-		const auto offset = currentBlock().position();
-		for (const auto &span : _spans) {
-			const auto end = std::min(int(text.size()), span.offset() + span.length() - offset);
-			for (auto i = std::max(0, span.offset() - offset); i < end; ++i) {
-				if (text[i] == QChar::ObjectReplacementCharacter) {
-					continue;
-				}
-				auto style = format(i);
-				switch (span.type()) {
-				case EntityType::Bold: style.setFontWeight(QFont::Bold); break;
-				case EntityType::Italic: style.setFontItalic(true); break;
-				case EntityType::StrikeOut: style.setFontStrikeOut(true); break;
-				case EntityType::Code:
-				case EntityType::Pre: style.setFontFamilies({ QFontDatabase::systemFont(QFontDatabase::FixedFont).family() }); break;
-				case EntityType::Invalid: style.setForeground(st::windowSubTextFg->c); break;
-				default: break;
-				}
-				setFormat(i, 1, style);
-			}
-		}
-	}
-
-	bool _enabled = false;
-	QTimer _refresh;
-	QString _raw;
-	EntitiesInText _spans;
-};
-
 // The Formatting menu writes WhatsApp's own markers around the selection
 // (*bold*, _italic_, ~strike~, `mono`, "> " quotes), like WhatsApp and
 // ZapFast: what the field shows is exactly what is sent. Per line, spaces
@@ -1326,20 +1257,10 @@ public:
 		_opacity = opacity;
 		update();
 	}
-	// Telegram style: the part below this height is under the compose bar.
-	void setVisibleHeight(int height) {
-		if (_visibleHeight != height) {
-			_visibleHeight = height;
-			update();
-		}
-	}
 
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
-		if (_visibleHeight >= 0) {
-			p.setClipRect(0, 0, width(), _visibleHeight);
-		}
 		p.setOpacity(_opacity);
 		const auto over = isOver() || isDown();
 		const auto top = st::historyToDownPaddingTop;
@@ -1370,8 +1291,9 @@ private:
 	const style::icon &_above;
 	const style::icon &_aboveOver;
 	double _opacity = 1.;
-	int _visibleHeight = -1;
 };
+
+constexpr auto kHeaderHoverDuration = crl::time(120);
 
 Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 : RpWidget(parent)
@@ -1385,6 +1307,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 , _sendButton(object_ptr<SendIconButton>(this, st::historySend))
 , _emojiButton(object_ptr<EmojiToggle>(this, st::historyEmoji))
 , _scheduledButton(this, st::historyScheduled)
+, _topBarBack(this, st::dialogsBack)
 , _infoButton(this, st::historyTopBarInfo)
 , _searchButton(this, st::historyTopBarSearch)
 , _callButton(this, st::historyTopBarCall)
@@ -1547,6 +1470,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	// A fixed-height, emoji-only line can paint below its reported bounds.
 	// Keep the padding inside the document so the viewport can show it.
 	_field->setDocumentMargin(st::historyComposeDocumentMargin);
+	Ui::Whatagram::LimitToLines(_field.get(), st::historyComposeField, 8);
 	_field->document()->clearUndoRedoStacks();
 	setAcceptDrops(true);
 	// Ctrl+V of an image or of copied files opens the send box (tdesktop).
@@ -1561,17 +1485,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		return true;
 	});
 	_barCancel->setClickedCallback([=] { cancelReplyOrEdit(); });
-	_field->cancelled() | rpl::on_next([=] {
-		// Esc: first a text selection, then selected messages, then the
-		// reply or edit being composed.
-		if (_inner->hasTextSelection()) {
-			_inner->clearTextSelection();
-		} else if (_inner->selecting()) {
-			_inner->clearSelection();
-		} else {
-			cancelReplyOrEdit();
-		}
-	}, lifetime());
+	_field->cancelled() | rpl::on_next([=] { escape(); }, lifetime());
 	// tdesktop's formatting (Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+Shift+M,
 	// Ctrl+Shift+., and the Formatting menu), limited to what WhatsApp
 	// shows; sent as WhatsApp's *bold*, _italic_, ~strike~ and code.
@@ -1617,11 +1531,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			.typedTags = false,
 		},
 	}));
-	const auto highlighter = new DraftHighlighter(_field->rawTextEdit()->document());
-	highlighter->setEnabled(Window::FormatAsYouType());
-	Window::SettingsChanges() | rpl::on_next([=] {
-		highlighter->setEnabled(Window::FormatAsYouType());
-	}, lifetime());
+	SetupDraftHighlighter(_field.get(), [=] { return mentionNames(); });
 	const auto applySubmit = [=] {
 		_field->setSubmitSettings(Window::SendWithEnter()
 			? Ui::InputField::SubmitSettings::Enter
@@ -1688,7 +1598,17 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_searchBar->hide();
 	_restrictBar->hide();
 	_floatingDate.create(this);
-	_floatingDate->setAttribute(Qt::WA_TransparentForMouseEvents);
+	// tdesktop: the date opens the calendar; the wheel still scrolls.
+	_floatingDate->setCursor(style::cur_pointer);
+	_floatingDate->events() | rpl::on_next([=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::Wheel) {
+			_scroll->viewportEvent(e);
+		} else if (e->type() == QEvent::MouseButtonRelease
+			&& static_cast<QMouseEvent*>(e.get())->button() == Qt::LeftButton
+			&& _floatingDate->rect().contains(static_cast<QMouseEvent*>(e.get())->pos())) {
+			showJumpToDate();
+		}
+	}, _floatingDate->lifetime());
 	_floatingDate->hide();
 	_floatingDate->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(_floatingDate.data());
@@ -1705,6 +1625,10 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	}, _floatingDate->lifetime());
 	_floatingDateHide.setSingleShot(true);
 	connect(&_floatingDateHide, &QTimer::timeout, [=] {
+		if (_floatingDate->underMouse()) {
+			_floatingDateHide.start(1200); // about to be clicked
+			return;
+		}
 		_floatingDateShown = false;
 		_floatingDateAnimation.start([=] {
 			_floatingDate->update();
@@ -1722,8 +1646,8 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			p.setBrush(st::historyComposeAreaBg);
 			p.drawRoundedRect(r, r.height() / 2., r.height() / 2.);
 		} else {
+			// The compose area under it already has the line on top.
 			p.fillRect(_restrictBar->rect(), st::historyComposeAreaBg);
-			p.fillRect(0, 0, _restrictBar->width(), st::lineWidth, st::shadowFg);
 		}
 		const auto &font = _restrictionClickable ? st::semiboldFont : st::normalFont;
 		p.setFont(font);
@@ -1744,6 +1668,9 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 	_searchButton->setClickedCallback([=] { showSearch(); });
 	_callButton->hide();
 	_videoCallButton->hide();
+	_topBarBack->hide();
+	_topBarBack->setAccessibleName(u"Back to chats"_q);
+	_topBarBack->setClickedCallback([=] { _closeRequests.fire({}); });
 	_moreButton->hide();
 	_moreButton->setClickedCallback([=] {
 		_moreRequests.fire(_moreButton->mapToGlobal(QPoint(_moreButton->width(), _moreButton->height())));
@@ -1807,7 +1734,9 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			p.setFont(st::semiboldFont);
 			p.setPen(st::windowBoldFg);
 			p.drawText(left, top + (h - st::semiboldFont->height) / 2 + st::semiboldFont->ascent,
-				st::semiboldFont->elided(name, _mentionList->width() - left - 8));
+				st::semiboldFont->elided(
+					Ui::Whatagram::FormatPhoneNumber(name),
+					_mentionList->width() - left - 8));
 		}
 	}, _mentionList->lifetime());
 	_mentionList->events() | rpl::on_next([=](not_null<QEvent*> e) {
@@ -1973,7 +1902,7 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 			Window::ShowFeedbackToast(
 				window(),
 				u"Older messages are on your phone, but this linked device does not have access to them."_q,
-				Window::FeedbackCategory::Sync);
+				Window::FeedbackCategory::Action);
 		}
 	}, lifetime());
 	_toMention->setClickedCallback([=] {
@@ -1992,7 +1921,15 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 		if (_group && info.chat == _chat) {
 			_groupMembers.clear();
+			const auto user = [](const QString &jid) {
+				return jid.section(u'@', 0, 0).section(u':', 0, 0)
+					+ u'@' + jid.section(u'@', 1);
+			};
+			const auto me = info.me.isEmpty() ? _core->myJid() : info.me;
 			for (const auto &[jid, role] : info.members) {
+				if (!me.isEmpty() && user(jid) == user(me)) {
+					continue; // for mentions: nobody mentions themselves
+				}
 				auto name = _core->chatTitle(jid);
 				_groupMembers.push_back({ jid, name.isEmpty() ? Ui::Whatagram::FallbackTitle(jid) : name });
 			}
@@ -2190,7 +2127,7 @@ rpl::producer<std::pair<QString, QStringList>> Widget::forwardManyRequests() con
 void Widget::startSelecting() {
 	if (_inner) {
 		_inner->startSelecting();
-		_field->setFocus(); // Esc there ends it
+		focusField(); // Esc there ends it
 	}
 }
 
@@ -2208,8 +2145,8 @@ void Widget::updateSelectionBar() {
 			right -= 4;
 		}
 	}
-	_infoButton->setVisible(!shown && !_chat.isEmpty());
-	_searchButton->setVisible(!shown && !_chat.isEmpty());
+	_infoButton->setVisible(!shown && !_chat.isEmpty() && !_backShown);
+	_searchButton->setVisible(!shown && !_chat.isEmpty() && !narrowTopBar());
 	_callButton->setVisible(!shown && (_chat.endsWith(u"@s.whatsapp.net"_q) || _chat.endsWith(u"@g.us"_q)));
 	_videoCallButton->setVisible(!_callButton->isHidden());
 	_moreButton->setVisible(!shown && !_chat.isEmpty());
@@ -2293,15 +2230,24 @@ void Widget::updateMentionList() {
 	}
 	_mentionShown.clear();
 	if (query) {
+		const auto words = Ui::Whatagram::SearchWords(*query);
 		for (const auto &member : members) {
-			if (query->isEmpty()
-				|| member.second.contains(*query, Qt::CaseInsensitive)
-				|| member.first.startsWith(*query)) {
+			if (words.matches(member.second, member.first)) {
 				_mentionShown.push_back(member);
 			}
 		}
-		std::sort(_mentionShown.begin(), _mentionShown.end(), [](const auto &a, const auto &b) {
-			return a.second.localeAwareCompare(b.second) < 0;
+		// People with a name first, then those known only by a number.
+		const auto unnamed = [](const auto &member) {
+			return member.second.startsWith(u'+')
+				|| (member.second == Ui::Whatagram::UnknownContactTitle());
+		};
+		const auto name = [](const auto &member) {
+			return member.second.startsWith(u'~') ? member.second.mid(1) : member.second;
+		};
+		std::sort(_mentionShown.begin(), _mentionShown.end(), [&](const auto &a, const auto &b) {
+			return (unnamed(a) != unnamed(b))
+				? unnamed(b)
+				: (name(a).localeAwareCompare(name(b)) < 0);
 		});
 	}
 	if (_mentionShown.empty()) {
@@ -2340,7 +2286,7 @@ void Widget::chooseMention(int index) {
 	_field->setTextCursor(cursor);
 	_mentionsTyped.push_back({ typed, jid });
 	_mentionList->hide();
-	_field->setFocus();
+	focusField();
 }
 
 bool Widget::eventFilter(QObject *o, QEvent *e) {
@@ -2385,16 +2331,7 @@ bool Widget::eventFilter(QObject *o, QEvent *e) {
 		}
 		return RpWidget::eventFilter(o, e);
 	}
-	if (e->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(e)->matches(QKeySequence::Find)) {
-		showSearch();
-		return true;
-	}
-	// Ctrl+C copies text selected in a message when the field has none.
-	if (e->type() == QEvent::KeyPress
-		&& static_cast<QKeyEvent*>(e)->matches(QKeySequence::Copy)
-		&& _inner && _inner->hasTextSelection()
-		&& !_field->rawTextEdit()->textCursor().hasSelection()) {
-		TextUtilities::SetClipboardText(_inner->selectedText());
+	if (e->type() == QEvent::KeyPress && handleChatKey(static_cast<QKeyEvent*>(e))) {
 		return true;
 	}
 	// tdesktop: Up in an empty field edits our last message; Ctrl+Up and
@@ -2552,7 +2489,6 @@ void Widget::updateToDown() {
 		st::historyToDownPosition.x(),
 		shown ? (downTop - _toMention->height() + st::historyToDownPaddingTop - st::historyMentionsSkip) : downTop);
 	const auto mentionShown = !_unreadMentions.empty();
-	const auto telegram = Ui::Whatagram::TelegramAnimationProfile();
 	if (_toMentionShown != mentionShown) {
 		_toMentionShown = mentionShown;
 		const auto button = static_cast<ToDownButton*>(_toMention.data());
@@ -2562,11 +2498,7 @@ void Widget::updateToDown() {
 		}
 		_toMentionAnimation.start([=] {
 			const auto value = _toMentionAnimation.value(_toMentionShown ? 1. : 0.);
-			if (telegram) {
-				positionCornerButtons();
-			} else {
-				button->setOpacity(value);
-			}
+			button->setOpacity(value);
 			if (!_toMentionAnimation.animating() && !_toMentionShown) {
 				_toMention->hide();
 			}
@@ -2584,11 +2516,7 @@ void Widget::updateToDown() {
 		}
 		_toDownAnimation.start([=] {
 			const auto value = _toDownAnimation.value(_toDownShown ? 1. : 0.);
-			if (telegram) {
-				positionCornerButtons();
-			} else {
-				button->setOpacity(value);
-			}
+			button->setOpacity(value);
 			if (!_toDownAnimation.animating() && !_toDownShown) {
 				_toDown->hide();
 			}
@@ -2597,36 +2525,6 @@ void Widget::updateToDown() {
 		_toDown->raise();
 		_toDown->update();
 	}
-	if (telegram) {
-		positionCornerButtons();
-	}
-}
-
-// Telegram Desktop's CornerButtons: the down button rises from the bottom
-// edge of the messages, the mentions button slides in from the right and
-// moves up over the down button, each over historyToDownDuration (150).
-void Widget::positionCornerButtons() {
-	const auto bottom = height() - _composeHeight;
-	const auto downShown = _toDownAnimation.value(_toDownShown ? 1. : 0.);
-	const auto mentionShown = _toMentionAnimation.value(_toMentionShown ? 1. : 0.);
-	const auto rise = anim::interpolate(
-		0,
-		_toDown->height() + st::historyToDownPosition.y(),
-		downShown);
-	_toDown->moveToRight(st::historyToDownPosition.x(), bottom - rise);
-	const auto right = anim::interpolate(
-		-_toMention->width(),
-		st::historyToDownPosition.x(),
-		mentionShown);
-	const auto shift = anim::interpolate(
-		0,
-		_toMention->height() - st::historyToDownPaddingTop + st::historyMentionsSkip,
-		downShown);
-	_toMention->moveToRight(
-		right,
-		bottom - _toMention->height() - st::historyToDownPosition.y() - shift);
-	static_cast<ToDownButton*>(_toDown.data())->setVisibleHeight(bottom - _toDown->y());
-	static_cast<ToDownButton*>(_toMention.data())->setVisibleHeight(bottom - _toMention->y());
 }
 
 rpl::producer<QRect> Widget::messagesGeometryValue() const {
@@ -2754,8 +2652,7 @@ void Widget::mouseMoveEvent(QMouseEvent *e) {
 	if (_headerOver != over) {
 		_headerOver = over;
 		const auto from = _headerHoverAnimation.value(over ? 0. : 1.);
-		const auto duration = Ui::Whatagram::TelegramAnimationProfile() ? 1 : 120;
-		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, over ? 1. : 0., duration, anim::easeOutCirc);
+		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, over ? 1. : 0., kHeaderHoverDuration, anim::easeOutCirc);
 	}
 }
 
@@ -2763,8 +2660,7 @@ void Widget::leaveEventHook(QEvent *e) {
 	if (_headerOver) {
 		_headerOver = false;
 		const auto from = _headerHoverAnimation.value(1.);
-		const auto duration = Ui::Whatagram::TelegramAnimationProfile() ? 1 : 120;
-		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, 0., duration, anim::easeOutCirc);
+		_headerHoverAnimation.start([=] { repaintTopBar(); }, from, 0., kHeaderHoverDuration, anim::easeOutCirc);
 	}
 }
 
@@ -2877,14 +2773,8 @@ void Widget::setupInner() {
 		return _core->chatTitle(jid);
 	});
 	_inner->setMentionResolver([=](const QString &digits) {
-		for (const auto &server : { u"@s.whatsapp.net"_q, u"@lid"_q }) {
-			const auto jid = digits + server;
-			const auto name = _core->chatTitle(jid);
-			if (!name.isEmpty()) {
-				return Ui::Whatagram::MentionTarget{ name, jid };
-			}
-		}
-		return Ui::Whatagram::MentionTarget();
+		const auto person = _core->mentioned(digits);
+		return Ui::Whatagram::MentionTarget{ person.name, person.jid };
 	});
 	_inner->setMediaLoader([=](const QString &id) {
 		return _core->mediaBytes(_chat, id);
@@ -3822,7 +3712,7 @@ void Widget::syncPreviewBar(bool animate) {
 	if (_previewBarShown != shown) {
 		const auto from = previewBarHeight();
 		_previewBarShown = shown;
-		if (animate && isVisible() && !Ui::Whatagram::TelegramAnimationProfile()) {
+		if (animate && isVisible()) {
 			_previewBarAnimation.start([=] {
 				updateControlsGeometry();
 				update();
@@ -3952,8 +3842,7 @@ void Widget::setBar(bool edit, const QString &id, const QString &title, const QS
 	if (_replyBarShown != shown) {
 		const auto from = replyBarHeight();
 		_replyBarShown = shown;
-		// Telegram profile: tdesktop shows the reply bar at once.
-		if (isVisible() && !Ui::Whatagram::TelegramAnimationProfile()) {
+		if (isVisible()) {
 			_replyBarAnimation.start([=] {
 				updateControlsGeometry();
 				update();
@@ -4033,7 +3922,7 @@ void Widget::startReply(const Bridge::Message &message) {
 	}
 	setBar(false, message.id, u"Reply to "_q + name, text);
 	_draftTimer.start();
-	_field->setFocus();
+	focusField();
 }
 
 void Widget::startEdit(const Bridge::Message &message) {
@@ -4045,7 +3934,7 @@ void Widget::startEdit(const Bridge::Message &message) {
 	syncPreviewBar(true);
 	setBar(true, message.id, u"Edit message"_q, message.text);
 	_field->setTextWithTags(Ui::Whatagram::TagsFromWhatsApp(message.text));
-	_field->setFocus();
+	focusField();
 	auto cursor = _field->textCursor();
 	cursor.movePosition(QTextCursor::End);
 	_field->setTextCursor(cursor);
@@ -4108,9 +3997,13 @@ void Widget::startRecording() {
 		_recordLockBubble->show();
 		_recordLockBubble->raise();
 	}
+	if (Ui::InFocusChain(_field.data())) {
+		setFocus(); // or typing would go on in the chat search
+	}
 	_field->hide();
 	_attachButton->hide();
 	_emojiButton->hide();
+	_scheduledButton->hide(); // the recording's texts take the row
 	updateSendButton();
 	update();
 }
@@ -4229,11 +4122,70 @@ void Widget::restoreCompose() {
 	_field->show();
 	_attachButton->show();
 	_emojiButton->show();
-	_field->setFocus();
+	focusField();
 	updateRecordControls();
 	updateSendButton();
 	updateRestriction();
+	updateControlsGeometry();
 	update();
+}
+
+// The message field; in a chat where nothing can be written, or while a
+// voice message is recorded, the chat itself (Qt gives the focus to a hidden
+// field too, which then took the typing).
+void Widget::focusField() {
+	if (_restriction.isEmpty() && !_recording && !_recorded) {
+		_field->setFocus();
+	} else {
+		setFocus();
+	}
+}
+
+void Widget::escape() {
+	// Esc: first a text selection, then selected messages, then the emoji
+	// panel, the reply or edit being composed, and the chat.
+	if (_inner && _inner->hasTextSelection()) {
+		_inner->clearTextSelection();
+	} else if (_inner && _inner->selecting()) {
+		_inner->clearSelection();
+	} else if (_emojiDropdown && !_emojiDropdown->isHidden() && !_emojiDropdown->isHiding()) {
+		_emojiDropdown->hideAnimated();
+	} else if (!_replyTo.isEmpty() || !_editing.isEmpty()) {
+		cancelReplyOrEdit();
+	} else {
+		// Not from inside the key press: the field is about to hide.
+		crl::on_main(this, [=] { _closeRequests.fire({}); });
+	}
+}
+
+// What works both from the message field and in a chat without one.
+bool Widget::handleChatKey(not_null<QKeyEvent*> e) {
+	if (e->matches(QKeySequence::Find)) {
+		showSearch();
+		return true;
+	} else if (e->matches(QKeySequence::Copy)
+		&& _inner && _inner->hasTextSelection()
+		&& !_field->rawTextEdit()->textCursor().hasSelection()) {
+		// Ctrl+C copies text selected in a message when the field has none.
+		TextUtilities::SetClipboardText(_inner->selectedText());
+		return true;
+	}
+	return false;
+}
+
+void Widget::keyPressEvent(QKeyEvent *e) {
+	// Only its own: the field passes its Esc on to here after handling it.
+	const auto own = (window()->focusWidget() == this) && !_chat.isEmpty();
+	if (own && handleChatKey(e)) {
+		return;
+	} else if (own && e->key() == Qt::Key_Escape) {
+		// Closing the chat would throw a voice message away.
+		if (!_recording && !_recorded) {
+			escape();
+		}
+	} else {
+		RpWidget::keyPressEvent(e);
+	}
 }
 
 void Widget::updateRestriction() {
@@ -4265,6 +4217,10 @@ void Widget::updateRestriction() {
 		_restrictBar->setGeometry(pill.x(), pill.bottom() + 1 - _sendButton->height(), pill.width(), _sendButton->height());
 		_restrictBar->show();
 		_restrictBar->raise();
+		// Before it hides: Qt would pass the focus on to the search.
+		if (Ui::InFocusChain(_field.data())) {
+			setFocus();
+		}
 		_field->hide();
 		_attachButton->hide();
 		_emojiButton->hide();
@@ -4272,6 +4228,9 @@ void Widget::updateRestriction() {
 	} else if (!_restrictBar->isHidden()) {
 		_restrictBar->hide();
 		_field->show();
+		if (hasFocus()) {
+			_field->setFocus();
+		}
 		_attachButton->show();
 		_emojiButton->show();
 		_sendButton->show();
@@ -4337,6 +4296,12 @@ void Widget::dropEvent(QDropEvent *e) {
 	}
 }
 
+std::vector<QString> Widget::mentionNames() const {
+	return _mentionsTyped
+		| ranges::views::transform([](const auto &mention) { return mention.first; })
+		| ranges::to_vector;
+}
+
 void Widget::showSendFiles(std::vector<PendingFile> files) {
 	if (files.empty() || _chat.isEmpty()) {
 		return;
@@ -4344,7 +4309,10 @@ void Widget::showSendFiles(std::vector<PendingFile> files) {
 	const auto box = Ui::CreateChild<SendFilesBox>(
 		window(),
 		std::move(files),
-		_editing.isEmpty() ? _field->getLastText().trimmed() : QString());
+		(_editing.isEmpty()
+			? Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()).trimmed()
+			: QString()),
+		mentionNames());
 	const auto chat = _chat;
 	box->confirmed() | rpl::on_next([=](SendFilesResult result) {
 		if (_chat != chat) {
@@ -4359,7 +4327,7 @@ void Widget::showSendFiles(std::vector<PendingFile> files) {
 			_field->clear();
 		}
 		cancelReplyOrEdit();
-		_field->setFocus();
+		focusField();
 	}, box->lifetime());
 }
 
@@ -4750,7 +4718,7 @@ void Widget::hideSearch() {
 			_inner->clearTextSelection();
 		}
 		if (!_chat.isEmpty()) {
-			_field->setFocus();
+			focusField();
 		}
 	}
 }
@@ -4869,6 +4837,60 @@ void Widget::jumpToMessage(const QString &target) {
 	});
 }
 
+void Widget::showJumpToDate() {
+	const auto first = (_chat.isEmpty() || !_inner)
+		? std::vector<Bridge::Message>()
+		: _core->messagesAfter(_chat, { 0, 0 }, 1);
+	if (first.empty()) {
+		return;
+	}
+	const auto day = [](const Bridge::Message &message) {
+		return QDateTime::fromSecsSinceEpoch(message.ts).date();
+	};
+	const auto top = _inner->messageAtViewportTop(_scroll->scrollTop());
+	const auto chat = _chat;
+	Ui::CreateChild<ScheduleBox>(window(), ScheduleBox::PastDay{
+		.title = u"Jump to date"_q,
+		.first = day(first.front()),
+		.shown = top ? day(*top) : QDate::currentDate(),
+	}, crl::guard(this, [=](QDate chosen) {
+		if (_chat == chat) {
+			jumpToDay(chosen);
+		}
+	}));
+}
+
+// To the day's first message, or the next one after it on a day without any.
+void Widget::jumpToDay(QDate day) {
+	const auto next = _core->messagesAfter(_chat, { day.startOfDay().toSecsSinceEpoch(), -1 }, 1);
+	if (next.empty()) {
+		toDownClicked();
+		return;
+	}
+	const auto &padding = st::msgServicePadding;
+	const auto &margin = st::msgServiceMargin;
+	// Its date stays in view above it.
+	const auto above = margin.top() + padding.top() + st::msgServiceFont->height + padding.bottom() + margin.bottom();
+	const auto id = _core->bubbleOf(_chat, next.front().id);
+	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
+	_scrollAnimation.stop();
+	if (const auto top = _inner->bubbleTop(id)) {
+		animatedScrollTo(std::max(*top - above, 0), id, above);
+		return;
+	}
+	const auto anchor = Bridge::Anchor{ next.front().ts, next.front().seq };
+	loadAround(anchor, kPage / 2, kPage / 2, kOpenWait, [=](std::vector<Bridge::Message> rows, bool hasNewer) {
+		_hasNewer = hasNewer;
+		_storeExhausted = false;
+		_inner->setMessages(std::move(rows));
+		enqueueMissingPreviews();
+		if (const auto top = _inner->bubbleTop(id)) {
+			_scroll->scrollToY(std::max(*top - above, 0));
+		}
+		updateToDown();
+	});
+}
+
 void Widget::setupEmojiPanel() {
 	// Created last: the dropdown must stack above the message list.
 	_emojiDropdown.create(this, st::emojiPanDropdown);
@@ -4926,7 +4948,7 @@ void Widget::setupEmojiPanel() {
 			return;
 		}
 		_field->rawTextEdit()->insertPlainText(emoji->text());
-		_field->setFocus();
+		focusField();
 		RememberEmoji(emoji);
 	}, lifetime());
 
@@ -5053,6 +5075,7 @@ void Widget::adoptAlias(const QString &alias, const QString &jid) {
 }
 
 void Widget::loadDraft() {
+	delete _draftEnd.data();
 	const auto draft = _core->draft(_chat);
 	_previewController.restoreDraftSuppressed(_chat, draft.suppressedPreview);
 	if (!draft.replyTo.isEmpty()) {
@@ -5066,6 +5089,7 @@ void Widget::loadDraft() {
 		auto cursor = _field->textCursor();
 		cursor.movePosition(QTextCursor::End);
 		_field->setTextCursor(cursor);
+		_draftEnd = Ui::Whatagram::KeepAtEnd(_field.get());
 	}
 	_draftTimer.stop(); // loading is not typing
 	_previewTimer.stop();
@@ -5075,7 +5099,7 @@ void Widget::loadDraft() {
 void Widget::showChat(const QString &chat, const QString &title, bool group, const QString &messageId) {
 	if (!chat.isEmpty() && chat == _chat && _inner) {
 		jumpToMessage(messageId);
-		_field->setFocus();
+		focusField();
 		markReadIfVisible();
 		return;
 	}
@@ -5145,8 +5169,8 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 		}
 		_core->fetchChatInfo(chat);
 	}
-	_infoButton->show();
-	_searchButton->show();
+	_infoButton->setVisible(!_backShown);
+	_searchButton->setVisible(!narrowTopBar());
 	// People and groups: voice and video calls.
 	_callButton->setVisible(chat.endsWith(u"@s.whatsapp.net"_q) || chat.endsWith(u"@g.us"_q));
 	_videoCallButton->setVisible(chat.endsWith(u"@s.whatsapp.net"_q) || chat.endsWith(u"@g.us"_q));
@@ -5265,7 +5289,7 @@ void Widget::showChat(const QString &chat, const QString &title, bool group, con
 			apply(std::move(rows), false);
 		});
 	}
-	_field->setFocus();
+	focusField();
 	_core->markRead(chat);
 	if (!from.isNull() && _scroll->geometry() == scrollArea) {
 		const auto overlay = Ui::CreateChild<Ui::RpWidget>(this);
@@ -5303,6 +5327,41 @@ bool Widget::atBottom() const {
 
 bool Widget::atLiveBottom() const {
 	return !_hasNewer && atBottom();
+}
+
+void Widget::closeChat() {
+	const auto chat = _chat;
+	const auto position = readingPosition();
+	showChat(QString(), QString(), false);
+	if (position && !chat.isEmpty()) {
+		_readingPositions[chat] = *position;
+	}
+	hide();
+}
+
+void Widget::setBackShown(bool shown) {
+	if (_backShown != shown) {
+		_backShown = shown;
+		_topBarBack->moveToLeft(0, 0);
+		_topBarBack->setVisible(shown);
+		// The name opens the same; it needs the room more.
+		_infoButton->setVisible(!shown && !_moreButton->isHidden());
+		updateControlsGeometry();
+		repaintTopBar();
+	}
+}
+
+rpl::producer<> Widget::closeRequests() const {
+	return _closeRequests.events();
+}
+
+// The menu has Search too, and the name needs the room more.
+bool Widget::narrowTopBar() const {
+	return _backShown && (width() < style::ConvertScale(480));
+}
+
+int Widget::topBarLeft() const {
+	return _backShown ? _topBarBack->width() : st::historyTopBarPadding.left();
 }
 
 std::optional<Widget::ReadingPosition> Widget::readingPosition() const {
@@ -5367,7 +5426,7 @@ void Widget::updateFloatingDate() {
 	_floatingDateHide.start(1200);
 }
 
-void Widget::animatedScrollTo(int top, const QString &messageId) {
+void Widget::animatedScrollTo(int top, const QString &messageId, std::optional<int> above) {
 	_scrollAnimation.stop();
 	const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 	top = std::clamp(top, 0, _scroll->scrollTopMax());
@@ -5387,7 +5446,7 @@ void Widget::animatedScrollTo(int top, const QString &messageId) {
 		const auto adjusting = QScopedValueRollback(_adjustingHistory, true);
 		const auto target = (_inner && !messageId.isEmpty()) ? _inner->bubbleTop(messageId) : std::nullopt;
 		const auto to = target
-			? std::clamp(*target - _scroll->height() / 3, 0, _scroll->scrollTopMax())
+			? std::clamp(*target - above.value_or(_scroll->height() / 3), 0, _scroll->scrollTopMax())
 			: top;
 		const auto value = _scrollAnimation.value(1.);
 		_scroll->scrollToY(int(std::round(from + (to - from) * value)));
@@ -5443,7 +5502,7 @@ void Widget::requestOlderFromPhone(bool announce) {
 	}
 	if (_inner->empty()) {
 		if (announce) {
-			Window::ShowFeedbackToast(window(), u"This chat needs a synced message before it can request older history."_q, Window::FeedbackCategory::Sync);
+			Window::ShowFeedbackToast(window(), u"This chat needs a synced message before it can request older history."_q, Window::FeedbackCategory::Action);
 		}
 		return;
 	}
@@ -5457,7 +5516,8 @@ void Widget::requestOlderFromPhone(bool announce) {
 	_askedPhone = true;
 	_phoneHistoryTimer.start();
 	_core->loadOlder(_chat);
-	if (const auto feedback = Window::FeedbackController::ForWidget(this)) {
+	// Scrolling up asks too, but quietly.
+	if (const auto feedback = Window::FeedbackController::ForWidget(this); feedback && announce) {
 		feedback->setOlderHistoryPending(true);
 	}
 }
@@ -5805,7 +5865,7 @@ void Widget::send(int64_t scheduleAt) {
 		return;
 	}
 	const auto text = Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()).trimmed();
-	if (text.isEmpty() || _chat.isEmpty()) {
+	if (text.isEmpty() || _chat.isEmpty() || !_restriction.isEmpty()) {
 		return;
 	}
 	if (!_editing.isEmpty()) {
@@ -5897,11 +5957,16 @@ void Widget::updateControlsGeometry() {
 
 	_moreButton->moveToRight(st::historyTopBarRight, 0);
 	_infoButton->moveToRight(st::historyTopBarRight + _moreButton->width(), 0);
-	_searchButton->moveToRight(st::historyTopBarRight + _moreButton->width() + _infoButton->width(), 0);
+	const auto infoWidth = _backShown ? 0 : _infoButton->width();
+	if (!_moreButton->isHidden()) { // a chat is open, nothing selected
+		_searchButton->setVisible(!narrowTopBar());
+	}
+	const auto searchWidth = narrowTopBar() ? 0 : _searchButton->width();
+	_searchButton->moveToRight(st::historyTopBarRight + _moreButton->width() + infoWidth, 0);
 	// WhatsApp's order: voice call, then video call, then search.
-	_videoCallButton->moveToRight(st::historyTopBarRight + _moreButton->width() + _infoButton->width() + _searchButton->width(), 0);
+	_videoCallButton->moveToRight(st::historyTopBarRight + _moreButton->width() + infoWidth + searchWidth, 0);
 	_callButton->moveToRight(
-		st::historyTopBarRight + _moreButton->width() + _infoButton->width() + _searchButton->width()
+		st::historyTopBarRight + _moreButton->width() + infoWidth + searchWidth
 			// Beside the video call wherever there is one: people and groups.
 			+ ((_chat.endsWith(u"@s.whatsapp.net"_q) || _chat.endsWith(u"@g.us"_q)) ? _videoCallButton->width() : 0),
 		0);
@@ -5955,23 +6020,23 @@ void Widget::paintEvent(QPaintEvent *e) {
 	const auto photo = st::historyTopBarPhotoSize;
 	Ui::Whatagram::PaintInitialsUserpic(
 		p,
-		padding.left(),
+		topBarLeft(),
 		(st::historyTopBarHeight - photo) / 2,
 		photo,
 		_chat,
 		_title);
 	Ui::Whatagram::PaintTtlBadge(
 		p,
-		QRect(padding.left(), (st::historyTopBarHeight - photo) / 2, photo, photo),
+		QRect(topBarLeft(), (st::historyTopBarHeight - photo) / 2, photo, photo),
 		_ephemeral);
-	const auto textLeft = padding.left() + photo + st::historyTopBarPhotoSkip;
+	const auto textLeft = topBarLeft() + photo + st::historyTopBarPhotoSkip;
 	p.setFont(st::historyTopBarNameFont);
 	p.setPen(st::windowBoldFg);
 	const auto textWidth = width()
 		- textLeft
 		- st::historyTopBarRight
-		- _infoButton->width()
-		- _searchButton->width()
+		- (_infoButton->isHidden() ? 0 : _infoButton->width())
+		- (_searchButton->isHidden() ? 0 : _searchButton->width())
 		- (_callButton->isHidden() ? 0 : _callButton->width())
 		- (_videoCallButton->isHidden() ? 0 : _videoCallButton->width())
 		- (_moreButton->isHidden() ? 0 : _moreButton->width())
@@ -6151,10 +6216,11 @@ void Widget::paintEvent(QPaintEvent *e) {
 			? u"Release to cancel"_q
 			: u"Slide up to lock \u00B7 release to send \u00B7 move away to cancel"_q;
 		const auto right = _recordLocked ? _recordStop->x() : (width() - rightInset - _sendButton->width());
+		const auto available = std::max(right - 12 - dotX - 80, 0);
 		p.drawText(
-			QRect(dotX + 80, rowTop, std::max(right - 12 - dotX - 80, 0), _sendButton->height()),
+			QRect(dotX + 80, rowTop, available, _sendButton->height()),
 			Qt::AlignVCenter | Qt::AlignRight,
-			hint);
+			st::historyReplyTextFont->elided(hint, available));
 	} else if (_recorded) {
 		// Preview: the recording's waveform and length, filling as it plays.
 		const auto rowTop = rowBottom - _sendButton->height();

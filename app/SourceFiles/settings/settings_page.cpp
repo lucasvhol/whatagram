@@ -14,7 +14,6 @@
 #include "ui/effects/festive_icons.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/effects/seasonal_effect.h"
-#include "ui/fade.h"
 #include "ui/painter.h"
 #include "ui/widgets/checkbox.h"
 
@@ -76,35 +75,7 @@ void PaintToggle(QPainter &p, QRectF track, double on) {
 	p.drawEllipse(QRectF(x, track.center().y() - knob / 2., knob, knob));
 }
 
-namespace SettingsInternal {
-
-bool TelegramLook() {
-	return Ui::Whatagram::TelegramAnimationProfile();
-}
-
-int SettingsPanelWidth() {
-	return TelegramLook() ? style::ConvertScale(392) : st::settingsWidth;
-}
-
-int SettingsRowHeight() {
-	return TelegramLook() ? style::ConvertScale(40) : st::settingsRowHeight;
-}
-
-int SettingsCoverHeight() {
-	// settingsPhotoTop + infoProfilePhotoSize + settingsPhotoBottom.
-	return TelegramLook() ? style::ConvertScale(8 + 72 + 16) : st::settingsCoverHeight;
-}
-
-crl::time ToggleDuration() {
-	return Ui::Whatagram::TelegramAnimationProfile() ? 120 : 150;
-}
-
-} // namespace SettingsInternal
-
-using SettingsInternal::SettingsCoverHeight;
-using SettingsInternal::SettingsRowHeight;
-using SettingsInternal::TelegramLook;
-using SettingsInternal::ToggleDuration;
+using SettingsInternal::kToggleDuration;
 
 SettingsFooterWidget::SettingsFooterWidget(QWidget *parent)
 : RpWidget(parent) {
@@ -284,6 +255,12 @@ void SettingsPage::setRevealCallback(Fn<void(int top, int bottom)> callback) {
 	_revealCallback = std::move(callback);
 }
 
+void SettingsPage::setLastEntryValue(Fn<QString()> value) {
+	if (!_entries.empty()) {
+		_entries.back().value = std::move(value);
+	}
+}
+
 void SettingsPage::setLastFestiveIcon(const QString &resource) {
 	if (!_entries.empty()) {
 		_entries.back().festiveIcon = resource;
@@ -386,14 +363,14 @@ void SettingsPage::activateEntry(int index) {
 	auto &entry = _entries[index];
 	if (entry.type == Type::Toggle && entry.enabled) {
 		const auto on = !entry.checked();
-		entry.animation->start([=] { update(); }, on ? 0. : 1., on ? 1. : 0., ToggleDuration());
+		entry.animation->start([=] { update(); }, on ? 0. : 1., on ? 1. : 0., kToggleDuration);
 		entry.toggled(on);
 		return;
 	} else if (entry.type == Type::Radio) {
 		const auto fade = [&](int i) {
 			auto &other = _entries[i];
 			if (other.checked()) {
-				other.animation->start([=] { update(); }, 1., 0., ToggleDuration());
+				other.animation->start([=] { update(); }, 1., 0., kToggleDuration);
 			}
 		};
 		for (auto i = index - 1; i >= 0 && _entries[i].type == Type::Radio; --i) {
@@ -402,7 +379,7 @@ void SettingsPage::activateEntry(int index) {
 		for (auto i = index + 1; i < int(_entries.size()) && _entries[i].type == Type::Radio; ++i) {
 			fade(i);
 		}
-		entry.animation->start([=] { update(); }, 0., 1., ToggleDuration());
+		entry.animation->start([=] { update(); }, 0., 1., kToggleDuration);
 	}
 	if (const auto click = entry.click) {
 		const auto weak = QPointer<SettingsPage>(this);
@@ -474,12 +451,12 @@ int SettingsPage::resizeGetHeight(int newWidth) {
 	for (auto &entry : _entries) {
 		entry.top = y;
 		switch (entry.type) {
-		case Type::Cover: entry.height = entry.navigation ? st::settingsNavigationCover : SettingsCoverHeight(); break;
+		case Type::Cover: entry.height = entry.navigation ? st::settingsNavigationCover : st::settingsCoverHeight; break;
 		case Type::Corners: entry.height = st::settingsCornersHeight; break;
 		case Type::Header: entry.height = st::settingsSectionHeight + 4; break;
 		case Type::Row:
 			entry.height = !entry.navigation
-				? SettingsRowHeight()
+				? st::settingsRowHeight
 				: entry.where.isEmpty()
 				? st::settingsNavigationRow
 				: st::settingsNavigationResult;
@@ -488,7 +465,7 @@ int SettingsPage::resizeGetHeight(int newWidth) {
 		case Type::Footer: entry.height = 44; break;
 		case Type::Toggle:
 		case Type::Radio:
-		case Type::Button: entry.height = SettingsRowHeight(); break;
+		case Type::Button: entry.height = st::settingsRowHeight; break;
 		case Type::Description: {
 			const auto w = newWidth - padding.left() - padding.right();
 			entry.height = QFontMetrics(st::normalFont->f).boundingRect(
@@ -709,21 +686,14 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 		case Type::Cover: {
 			const auto profile = _profile ? _profile() : Bridge::Profile();
 			const auto small = entry.navigation;
-			const auto telegram = !small && TelegramLook();
 			const auto size = small
 				? st::settingsNavigationPhoto
-				: telegram
-				? style::ConvertScale(72)
 				: st::settingsCoverPhoto;
 			const auto top = entry.top + (small
 				? ((entry.height - size) / 2)
-				: telegram
-				? style::ConvertScale(8)
 				: st::settingsCoverPhotoTop);
 			const auto x = small
 				? (2 * st::settingsNavigationInset)
-				: telegram
-				? style::ConvertScale(22)
 				: (width() - size) / 2;
 			const auto name = profile.name.isEmpty() ? u"My profile"_q : profile.name;
 			const auto picBytes = _coverPicture ? _coverPicture() : QByteArray();
@@ -746,12 +716,12 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 					top,
 					size,
 					profile.jid.isEmpty() ? u"me"_q : profile.jid,
-					name);
+					profile.name); // no name: the silhouette, not "MP"
 			}
 			if (small) {
 				const auto left = x + size + style::ConvertScale(12);
 				const auto available = std::max(width() - left - 2 * st::settingsNavigationInset, 1);
-				const auto phone = profile.jid.isEmpty() ? QString() : Ui::Whatagram::FallbackTitle(profile.jid);
+				const auto phone = profile.jid.isEmpty() ? QString() : Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(profile.jid));
 				const auto textTop = entry.top + (entry.height - st::semiboldFont->height - st::normalFont->height - 2) / 2;
 				p.setFont(st::semiboldFont);
 				p.setPen(st::windowBoldFg);
@@ -759,22 +729,6 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 				p.setFont(st::normalFont);
 				p.setPen(st::windowSubTextFg);
 				p.drawText(left, textTop + st::semiboldFont->height + 2 + st::normalFont->ascent, st::normalFont->elided(phone, available));
-				break;
-			}
-			if (telegram) {
-				const auto left = style::ConvertScale(112);
-				const auto available = std::max(width() - left - padding.right(), 1);
-				const auto &nameFont = st::settingsTelegramCoverNameFont;
-				p.setFont(nameFont);
-				p.setPen(st::windowBoldFg);
-				p.drawText(left, entry.top + style::ConvertScale(12) + nameFont->ascent, nameFont->elided(name, available));
-				p.setFont(st::normalFont);
-				p.setPen(st::windowFg);
-				const auto phone = profile.jid.isEmpty() ? QString() : Ui::Whatagram::FallbackTitle(profile.jid);
-				p.drawText(left, entry.top + style::ConvertScale(37) + st::normalFont->ascent, st::normalFont->elided(phone, available));
-				p.setPen(st::windowSubTextFg);
-				const auto about = profile.about.isEmpty() ? u"Add about"_q : profile.about;
-				p.drawText(left, entry.top + style::ConvertScale(58) + st::normalFont->ascent, st::normalFont->elided(about, available));
 				break;
 			}
 			const auto available = width() - padding.left() - padding.right();
@@ -787,7 +741,7 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 				st::settingsCoverNameFont->elided(name, available));
 			p.setFont(st::normalFont);
 			p.setPen(st::windowSubTextFg);
-			const auto phone = profile.jid.isEmpty() ? QString() : Ui::Whatagram::FallbackTitle(profile.jid);
+			const auto phone = profile.jid.isEmpty() ? QString() : Ui::Whatagram::FormatPhoneNumber(Ui::Whatagram::FallbackTitle(profile.jid));
 			p.drawText(
 				QRect(padding.left(), nameTop + st::settingsCoverNameFont->height + 2, available, st::normalFont->height),
 				Qt::AlignHCenter | Qt::AlignTop,
@@ -862,7 +816,19 @@ void SettingsPage::paintEvent(QPaintEvent *e) {
 			p.setFont(st::settingsRowFont);
 			p.setPen(st::windowBoldFg);
 			const auto switchLeft = width() - padding.right() - st::settingsToggleWidth - ToggleOverhang().right();
-			const auto textWidth = std::max(switchLeft - 12 - left, 0);
+			const auto value = entry.value ? entry.value() : QString();
+			const auto valueWidth = value.isEmpty() ? 0 : (st::normalFont->width(value) + 12);
+			const auto textWidth = std::max(switchLeft - 12 - valueWidth - left, 0);
+			if (valueWidth) {
+				p.setFont(st::normalFont);
+				p.setPen(st::windowSubTextFg);
+				p.drawText(
+					QRect(switchLeft - valueWidth, entry.top, valueWidth - 12, entry.height),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					value);
+				p.setFont(st::settingsRowFont);
+				p.setPen(st::windowBoldFg);
+			}
 			p.drawText(
 				QRect(left, entry.top, textWidth, entry.height),
 				Qt::AlignVCenter | Qt::AlignLeft,
@@ -1078,14 +1044,14 @@ void SettingsPage::mouseReleaseEvent(QMouseEvent *e) {
 		auto &entry = _entries[pressed];
 		if (entry.type == Type::Toggle) {
 			const auto on = !entry.checked();
-			entry.animation->start([=] { update(); }, on ? 0. : 1., on ? 1. : 0., ToggleDuration());
+			entry.animation->start([=] { update(); }, on ? 0. : 1., on ? 1. : 0., kToggleDuration);
 			entry.toggled(on);
 			return;
 		} else if (entry.type == Type::Radio) {
 			const auto fade = [&](int i) {
 				auto &other = _entries[i];
 				if (other.checked()) {
-					other.animation->start([=] { update(); }, 1., 0., ToggleDuration());
+					other.animation->start([=] { update(); }, 1., 0., kToggleDuration);
 				}
 			};
 			for (auto i = pressed - 1; i >= 0 && _entries[i].type == Type::Radio; --i) {
@@ -1094,7 +1060,7 @@ void SettingsPage::mouseReleaseEvent(QMouseEvent *e) {
 			for (auto i = pressed + 1; i < int(_entries.size()) && _entries[i].type == Type::Radio; ++i) {
 				fade(i);
 			}
-			entry.animation->start([=] { update(); }, 0., 1., ToggleDuration());
+			entry.animation->start([=] { update(); }, 0., 1., kToggleDuration);
 		}
 		const auto click = entry.click;
 		if (click) {
@@ -1324,10 +1290,23 @@ void SettingsPage::paintTiles(QPainter &p, const Entry &entry) {
 		}
 		p.setFont(st::normalFont);
 		p.setPen(tile.selected() ? st::windowActiveTextFg : st::windowSubTextFg);
+		const auto grid = TileGrid(int(entry.tiles.size()), width());
+		const auto col = k % grid.cols;
+		// From its middle, up to the neighbour's label or the page's edge.
+		const auto side = [&](int neighbour, bool exists, int edge) {
+			const auto taken = exists ? st::normalFont->width(entry.tiles[neighbour].label) : 0;
+			return exists
+				? int(grid.step - taken / 2. - st::normalFont->spacew)
+				: edge;
+		};
+		const auto middle = r.x() + r.width() / 2;
+		const auto half = std::max(r.width() / 2 + 5, std::min(
+			side(k - 1, col > 0, middle),
+			side(k + 1, (col + 1 < grid.cols) && (k + 1 < int(entry.tiles.size())), width() - middle)));
 		p.drawText(
-			QRect(r.x() - 6, r.bottom() + 6, r.width() + 12, st::normalFont->height),
+			QRect(middle - half, r.bottom() + 6, 2 * half, st::normalFont->height),
 			Qt::AlignHCenter | Qt::AlignVCenter,
-			st::normalFont->elided(tile.label, r.width() + 10));
+			st::normalFont->elided(tile.label, 2 * half));
 	}
 }
 

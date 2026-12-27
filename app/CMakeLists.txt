@@ -27,6 +27,10 @@ PRIVATE
     bridge/event_coalescing.h
     ui/fallback_title.cpp
     ui/fallback_title.h
+    ui/spell_check.cpp
+    ui/spell_check.h
+    ui/text_match.cpp
+    ui/text_match.h
     ui/official_avatar.cpp
     ui/official_avatar.h
     ui/communities_state.cpp
@@ -52,6 +56,8 @@ PRIVATE
     ui/helpers.h
     ui/system_emoji.cpp
     ui/system_emoji.h
+    dialogs/selection_bar.cpp
+    dialogs/selection_bar.h
     dialogs/search_results.cpp
     dialogs/search_results.h
     dialogs/category_editor.cpp
@@ -83,6 +89,8 @@ PRIVATE
     history/voice_recorder.h
     history/auto_capitalize.cpp
     history/auto_capitalize.h
+    history/draft_highlighter.cpp
+    history/draft_highlighter.h
     history/send_files_box.cpp
     history/send_files_box.h
     history/schedule_box.cpp
@@ -143,8 +151,6 @@ PRIVATE
     window/sound.cpp
     window/main_menu.cpp
     window/main_menu.h
-    window/window_slide_animation.cpp
-    window/window_slide_animation.h
     window/seasonal.cpp
     window/seasonal.h
     ui/effects/live_layer.cpp
@@ -250,6 +256,8 @@ PRIVATE
     settings/sections/settings_sounds.cpp
     settings/sections/settings_storage.cpp
     settings/sections/settings_themes.cpp
+    window/calls_box.cpp
+    window/calls_box.h
     window/starred_box.cpp
     window/starred_box.h
     window/theme.cpp
@@ -308,7 +316,7 @@ PRIVATE
 )
 if (WIN32)
     # Windows Hello (window/user_verify.cpp) through C++/WinRT.
-    target_link_libraries(Whatagram PRIVATE WindowsApp)
+    target_link_libraries(Whatagram PRIVATE WindowsApp elscore)
 endif()
 
 qt_add_resources(Whatagram "whatagram_app_icon"
@@ -577,6 +585,8 @@ add_executable(WhatagramIdentityTests
     SourceFiles/ui/fallback_title.h
     SourceFiles/ui/official_avatar.cpp
     SourceFiles/ui/official_avatar.h
+    SourceFiles/ui/text_match.cpp
+    SourceFiles/ui/text_match.h
     Tests/identity_tests.cpp
 )
 init_target(WhatagramIdentityTests)
@@ -741,6 +751,36 @@ if (WIN32)
     )
 endif()
 add_test(NAME TranslationTests COMMAND WhatagramTranslationTests)
+
+add_executable(WhatagramSpellCheckTests
+    SourceFiles/ui/spell_check.cpp
+    SourceFiles/ui/spell_check.h
+    Tests/spell_check_tests.cpp
+)
+init_target(WhatagramSpellCheckTests)
+set_target_properties(WhatagramSpellCheckTests PROPERTIES AUTOMOC ON)
+target_include_directories(WhatagramSpellCheckTests PRIVATE ${src_loc})
+target_link_libraries(WhatagramSpellCheckTests
+PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Test
+)
+if (WIN32)
+    target_link_libraries(WhatagramSpellCheckTests PRIVATE ole32 WindowsApp elscore)
+    add_custom_command(TARGET WhatagramSpellCheckTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:WhatagramSpellCheckTests> $<TARGET_FILE_DIR:WhatagramSpellCheckTests>
+        COMMAND_EXPAND_LISTS
+    )
+endif()
+# In parts that run at the same time.
+foreach (part words checker windows)
+    add_test(NAME SpellCheckTests.${part} COMMAND WhatagramSpellCheckTests --part ${part})
+    set_tests_properties(SpellCheckTests.${part} PROPERTIES
+        TIMEOUT 60
+        ENVIRONMENT "QT_ASSUME_STDERR_HAS_CONSOLE=1")
+endforeach()
 set_tests_properties(AutoCapitalizeTests PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>")
 
@@ -865,6 +905,8 @@ add_executable(WhatagramSettingsTests
     SourceFiles/settings/widgets/storage_chart.h
     SourceFiles/settings/widgets/theme_preview.cpp
     SourceFiles/settings/widgets/theme_preview.h
+    SourceFiles/ui/fallback_title.cpp
+    SourceFiles/ui/fallback_title.h
     SourceFiles/window/seasonal.cpp
     SourceFiles/window/seasonal.h
     SourceFiles/window/theme.cpp
@@ -936,14 +978,14 @@ add_executable(WhatagramWizardTests
     SourceFiles/settings/widgets/storage_chart.h
     SourceFiles/settings/widgets/theme_preview.cpp
     SourceFiles/settings/widgets/theme_preview.h
+    SourceFiles/ui/fallback_title.cpp
+    SourceFiles/ui/fallback_title.h
     SourceFiles/ui/toggle_row.cpp
     SourceFiles/ui/toggle_row.h
     SourceFiles/window/seasonal.cpp
     SourceFiles/window/seasonal.h
     SourceFiles/window/theme.cpp
     SourceFiles/window/theme.h
-    SourceFiles/window/window_slide_animation.cpp
-    SourceFiles/window/window_slide_animation.h
     Tests/wizard_tests.cpp
 )
 init_target(WhatagramWizardTests)

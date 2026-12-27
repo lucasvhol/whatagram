@@ -87,7 +87,8 @@ struct CallEntry {
 	bool missed = false; // missed or declined
 };
 [[nodiscard]] CallEntry ParseCallEntry(const QString &text);
-// "2:31", "1:02:05"; empty for 0.
+// "45 s", "2 min 31 s", "1 h 2 min"; empty for 0. Beside a call's time of
+// day, "2:31" would read as another one.
 [[nodiscard]] QString CallDuration(int seconds);
 
 // A poll's options and tally.
@@ -834,6 +835,8 @@ public:
 	void pinMessage(const QString &chat, const QString &id, int secs);
 	[[nodiscard]] std::vector<Message> pinnedMessages(const QString &chat) const;
 	[[nodiscard]] std::vector<SearchHit> starredMessages(int limit = 500) const;
+	// Every chat's calls, newest first; the text is for ParseCallEntry().
+	[[nodiscard]] std::vector<SearchHit> callMessages(bool missed, int limit) const;
 	struct Receipt {
 		QString participant;
 		int64_t delivered = 0; // unix seconds, 0 = not yet
@@ -901,6 +904,9 @@ public:
 	[[nodiscard]] UnreadTotals unreadTotals(bool messages) const;
 	[[nodiscard]] bool chatMuted(const QString &id) const;
 	[[nodiscard]] QString chatTitle(const QString &chat) const;
+	// Who "@digits" in a message is, by phone number or privacy id: jid and
+	// name, ours too; both empty for someone we have no name for.
+	[[nodiscard]] Profile mentioned(const QString &digits) const;
 	// A saved contact: a name of its own, not only a WhatsApp profile name.
 	[[nodiscard]] bool contactSaved(const QString &jid) const;
 	// The saved full and first name; empty when not saved.
@@ -965,7 +971,12 @@ public:
 	void downloadThumb(const QString &chat, const QString &id);
 	void prefetchMedia(const QString &chat, const QStringList &ids);
 	[[nodiscard]] std::vector<Sticker> recentStickers() const;
-	[[nodiscard]] std::vector<SearchHit> searchMessages(const QString &query, int limit) const;
+	// Reads in the background; `done` comes later, on the UI thread. A newer
+	// search drops the ones before it.
+	void searchMessages(
+		const QString &query,
+		int limit,
+		std::function<void(std::vector<SearchHit>)> done);
 	[[nodiscard]] std::vector<QString> searchInChat(const QString &chat, const QString &query, int limit) const;
 	void sendSticker(const QString &chat, const Sticker &sticker, const QString &replyTo = QString());
 	struct OutgoingMedia {
@@ -1059,6 +1070,7 @@ private:
 	void drain();
 	void scheduleMuteExpiry();
 	void refreshStatuses(bool reloadItems);
+	[[nodiscard]] std::vector<SearchHit> readSearch(const QString &query, int limit) const;
 
 	std::unique_ptr<Private> _private;
 	bool _lockedVisible = false;

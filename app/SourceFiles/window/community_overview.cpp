@@ -415,11 +415,15 @@ CommunityOverview::CommunityOverview(
 : RpWidget(parent)
 , _core(core)
 , _joins(std::move(joins))
+, _back(this, st::dialogsBack)
 , _more(this, st::historyTopBarMore)
 , _scroll(this, st::dialogsScrollArea) {
 	setMouseTracking(true);
 	setFocusPolicy(Qt::StrongFocus);
 	_inner = _scroll->setOwnedWidget(object_ptr<Inner>(_scroll.data(), this));
+	_back->hide();
+	_back->setAccessibleName(Tr("Back to chats"));
+	_back->setClickedCallback([=] { _closeRequests.fire({}); });
 	_more->setClickedCallback([=] { showMenu(); });
 	// Survives every change while open: it re-reads and keeps its place.
 	_core->chatsChanged() | rpl::on_next([=] {
@@ -618,6 +622,15 @@ QString CommunityOverview::status() const {
 	return parts.join(u" · "_q);
 }
 
+void CommunityOverview::setBackShown(bool shown) {
+	if (_backShown != shown) {
+		_backShown = shown;
+		_back->moveToLeft(0, 0);
+		_back->setVisible(shown);
+		update();
+	}
+}
+
 void CommunityOverview::resizeEvent(QResizeEvent *e) {
 	_more->moveToRight(st::historyTopBarRight, (st::historyTopBarHeight - _more->height()) / 2);
 	_scroll->setGeometry(0, st::historyTopBarHeight, width(), std::max(height() - st::historyTopBarHeight, 0));
@@ -633,8 +646,9 @@ void CommunityOverview::paintEvent(QPaintEvent *e) {
 	p.fillRect(0, st::historyTopBarHeight - st::lineWidth, width(), st::lineWidth, st::shadowFg);
 	const auto photo = st::historyTopBarPhotoSize;
 	const auto title = Communities::CommunityTitle(_data.name);
-	Ui::Whatagram::PaintInitialsUserpic(p, padding.left(), (st::historyTopBarHeight - photo) / 2, photo, _community, title);
-	const auto left = padding.left() + photo + st::historyTopBarPhotoSkip;
+	const auto photoLeft = _backShown ? _back->width() : padding.left();
+	Ui::Whatagram::PaintInitialsUserpic(p, photoLeft, (st::historyTopBarHeight - photo) / 2, photo, _community, title);
+	const auto left = photoLeft + photo + st::historyTopBarPhotoSkip;
 	const auto available = std::max(_more->x() - 8 - left, 1);
 	const auto shown = status();
 	p.setFont(st::historyTopBarNameFont);

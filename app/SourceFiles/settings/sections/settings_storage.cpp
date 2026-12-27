@@ -24,6 +24,9 @@ namespace Window {
 namespace {
 
 QString FormatStorageSize(int64_t bytes) {
+	if (bytes > 0 && bytes < 100 * 1024) { // not "0.0 MB" for something
+		return u"%1 KB"_q.arg(std::max(bytes / 1024, int64_t(1)));
+	}
 	return (bytes >= (int64_t(1) << 30))
 		? u"%1 GB"_q.arg(bytes / double(int64_t(1) << 30), 0, 'f', 1)
 		: u"%1 MB"_q.arg(bytes / double(1 << 20), 0, 'f', 1);
@@ -71,7 +74,7 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 	}, [](bool on) {
 		SetBool(u"data/download_notices"_q, on);
 	});
-	raw->addDescription(u"A small notice when a download fails, at most every two minutes. Files your phone no longer has never get one."_q);
+	raw->addDescription(u"A small notice when a download fails, at most every two minutes. Not for files your phone no longer has."_q);
 	raw->addDivider();
 	raw->addHeader(u"Storage"_q);
 	raw->addRow(&st::menuIconStorage, u"Storage usage"_q, [=] {
@@ -93,7 +96,7 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 		}
 	});
 	raw->setLastEntryId(u"storage.download_path"_q);
-	raw->addToggle(nullptr, u"Ask where to save files"_q, [] { return AskDownloadPath(); }, [](bool on) {
+	raw->addToggle(&st::menuIconDownload, u"Ask where to save files"_q, [] { return AskDownloadPath(); }, [](bool on) {
 		SetBool(u"data/ask_download_path"_q, on);
 	});
 	raw->addDivider();
@@ -118,7 +121,7 @@ void SettingsBox::buildDataPage(not_null<SettingsPage*> raw) {
 		deepHistory->running = status.active;
 		raw->update();
 	}, raw->lifetime());
-	raw->addRow(&st::menuIconSync, u"Download older messages"_q, [=] {
+	raw->addRow(&st::menuIconHistory, u"Download older messages"_q, [=] {
 		return deepHistory->text;
 	}, [=] {
 		_core->setDeepHistory(!deepHistory->running);
@@ -174,6 +177,17 @@ void SettingsBox::buildStorageUsagePage(not_null<SettingsPage*> raw) {
 		}
 	};
 
+	const auto usage = [state](int cat) {
+		if (state->loading) {
+			return QString();
+		}
+		for (const auto &row : state->rows) {
+			if (row.category == cat && row.bytes > 0) {
+				return FormatStorageSize(row.bytes);
+			}
+		}
+		return u"Empty"_q;
+	};
 	for (int cat = 0; cat < 7; ++cat) {
 		raw->addToggle(categoryIcon(cat), StorageChartWidget::CategoryLabel(cat), [state, cat] {
 			return (state->selectedMask & (1u << uint32_t(cat))) != 0;
@@ -185,6 +199,7 @@ void SettingsBox::buildStorageUsagePage(not_null<SettingsPage*> raw) {
 			}
 			syncChart();
 		});
+		raw->setLastEntryValue([usage, cat] { return usage(cat); });
 	}
 
 	raw->addDivider();
@@ -214,13 +229,17 @@ void SettingsBox::buildStorageUsagePage(not_null<SettingsPage*> raw) {
 	// Non-blocking storage scan on a background thread.
 	const auto core = _core;
 	const auto guard = QPointer<SettingsPage>(raw.get());
-	auto *thread = QThread::create([core, state] {
-		state->rows = core->mediaBreakdown();
-		state->loading = false;
+	const auto found = std::make_shared<std::vector<Bridge::Core::StorageCategoryUsage>>();
+	auto *thread = QThread::create([core, found] {
+		*found = core->mediaBreakdown();
 	});
-	connect(thread, &QThread::finished, raw.get(), [guard, syncChart, thread] {
+	connect(thread, &QThread::finished, raw.get(), [guard, state, found, syncChart, thread] {
+		// The page reads these while it paints: only changed on its thread.
+		state->rows = std::move(*found);
+		state->loading = false;
 		if (guard) {
 			syncChart();
+			guard->update();
 		}
 		thread->deleteLater();
 	});

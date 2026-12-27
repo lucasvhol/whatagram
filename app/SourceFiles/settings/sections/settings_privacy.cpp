@@ -99,13 +99,14 @@ void SettingsBox::buildActivityPage(not_null<SettingsPage*> raw) {
 		if (on) {
 			_core->setActive(false);
 		}
+		rebuild();
 	});
 	raw->setLastEntryId(u"privacy.ghost"_q);
 	raw->addToggle(nullptr, u"Hide typing in ghost mode"_q, [] { return GhostHidesTyping(); }, [](bool on) {
 		SetBool(u"privacy/ghost_typing"_q, on);
-	});
+	}, GhostMode());
 	raw->setLastEntryId(u"privacy.ghost_typing"_q);
-	raw->addDescription(u"You never appear online, even while Whatagram is open. With Hide typing on, typing and recording indicators aren't sent either. Read receipts have their own settings."_q);
+	raw->addDescription(u"You never appear online, even while Whatagram is open. With Hide typing in ghost mode on, typing and recording indicators aren't sent either. Read receipts have their own settings."_q);
 	raw->addToggle(nullptr, u"Show when I'm typing"_q, [] { return SendTypingStatus(); }, [](bool on) {
 		SetBool(u"chats/send_typing"_q, on);
 	});
@@ -136,6 +137,8 @@ void SettingsBox::buildScreenPrivacyPage(not_null<SettingsPage*> raw) {
 	using SettingsInternal::PrivacyParts;
 	using SettingsInternal::SetBool;
 
+	raw->addDescription(u"Chats and messages stay covered until you point at them, for people looking over your shoulder."_q);
+	raw->addStretched(new ScreenPrivacyPreview(raw));
 	raw->addToggle(nullptr, u"Screen privacy"_q, [] { return ScreenPrivacy(); }, [=](bool on) {
 		SetScreenPrivacy(on);
 		rebuild();
@@ -154,7 +157,7 @@ void SettingsBox::buildScreenPrivacyPage(not_null<SettingsPage*> raw) {
 			});
 		}
 	}
-	raw->addDescription(u"Chats, names, photos and messages stay covered until you hover over them, for people looking over your shoulder. Ctrl+Shift+H turns it on and off."_q);
+	raw->addDescription(u"Ctrl+Shift+H turns it on and off."_q);
 }
 
 void SettingsBox::buildLinkPreviewsPage(not_null<SettingsPage*> raw) {

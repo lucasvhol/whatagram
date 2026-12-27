@@ -34,11 +34,7 @@ void PaintToggle(QPainter &p, QRectF track, double on);
 
 namespace SettingsInternal {
 
-[[nodiscard]] bool TelegramLook();
-[[nodiscard]] int SettingsPanelWidth();
-[[nodiscard]] int SettingsRowHeight();
-[[nodiscard]] int SettingsCoverHeight();
-[[nodiscard]] crl::time ToggleDuration();
+inline constexpr auto kToggleDuration = crl::time(150);
 
 } // namespace SettingsInternal
 
@@ -104,6 +100,8 @@ public:
 	void relayout();
 
 	void setLastEntryId(const QString &id);
+	// What a switch is about, in gray before it ("1.2 GB").
+	void setLastEntryValue(Fn<QString()> value);
 	// Festive artwork (a FestiveSettingsIconResource) in the icon's place.
 	void setLastFestiveIcon(const QString &resource);
 	[[nodiscard]] std::optional<QRect> entryRectById(const QString &id) const;

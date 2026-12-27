@@ -242,12 +242,6 @@ private:
 
 	bool _sliding = false;
 	QString _pendingTargetId;
-	// Telegram style: tdesktop's SlideWrap when a page changes in place.
-	void startReveal(QPixmap fromContent, int fromHeight);
-	Ui::Animations::Simple _reveal;
-	int _revealFrom = 0;
-	int _revealTo = 0;
-	QPointer<QWidget> _revealOverlay;
 };
 
 } // namespace Window

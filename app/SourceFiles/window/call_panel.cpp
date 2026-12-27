@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/call_panel.h"
 
+#include "core/application.h"
 #include "window/sound.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -22,13 +23,18 @@
 namespace Window {
 namespace {
 
+// As it first opens, and the least it can be resized to.
 constexpr auto kWidth = 340;
 constexpr auto kHeight = 540;
+constexpr auto kMinWidth = 300;
+constexpr auto kMinHeight = 460;
+constexpr auto kResizeEdge = 6;
 constexpr auto kRadius = 14;
 constexpr auto kPhoto = 148;
 constexpr auto kPhotoTop = 120;
 constexpr auto kButton = 62;
-constexpr auto kButtonsTop = kHeight - 132;
+constexpr auto kButtonsBottom = 132; // their top, from the bottom
+constexpr auto kButtonsWidth = 420; // they don't spread further than this
 constexpr auto kPulsePeriod = crl::time(1800);
 constexpr auto kEndedShownFor = 1800;
 // What we send: at most this wide, at most this often.
@@ -57,6 +63,23 @@ QImage DemoPicture(QSize size, QColor top, QColor bottom, QPointF face) {
 	p.drawEllipse(c, r, r);
 	p.drawEllipse(QRectF(c.x() - r * 1.6, c.y() + r * 1.2, r * 3.2, r * 3.));
 	return image;
+}
+
+// A participant's name, in the corner of their tile.
+void PaintTileName(QPainter &p, QRect tile, const QString &name) {
+	const auto &font = st::callStatusFont;
+	const auto text = font->elided(name, tile.width() - 28);
+	const auto pill = QRect(
+		tile.x() + 8,
+		tile.bottom() - 8 - font->height - 6,
+		font->width(text) + 14,
+		font->height + 6);
+	p.setFont(font);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(0, 0, 0, 120));
+	p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
+	p.setPen(QColor(255, 255, 255));
+	p.drawText(pill, Qt::AlignCenter, text);
 }
 
 } // namespace
@@ -125,11 +148,14 @@ CallPanel::CallPanel(QWidget *owner, not_null<Bridge::Core*> core, const Bridge:
 	setAttribute(Qt::WA_DeleteOnClose);
 	setWindowTitle(u"Whatagram call"_q);
 	setMouseTracking(true);
-	resize(kWidth, kHeight);
-	if (const auto screen = QGuiApplication::primaryScreen()) {
-		const auto area = screen->availableGeometry();
-		move(area.x() + (area.width() - kWidth) / 2, area.y() + (area.height() - kHeight) / 2);
-	}
+	setMinimumSize(kMinWidth, kMinHeight);
+	const auto screen = QGuiApplication::primaryScreen();
+	const auto area = screen ? screen->availableGeometry() : QRect(0, 0, kWidth, kHeight);
+	const auto saved = Core::SettingsFile().value(u"call/window_size"_q).toSize();
+	resize((saved.isValid() ? saved : QSize(kWidth, kHeight))
+		.boundedTo(area.size())
+		.expandedTo(QSize(kMinWidth, kMinHeight)));
+	move(area.x() + (area.width() - width()) / 2, area.y() + (area.height() - height()) / 2);
 	_pulse.init([=](crl::time) {
 		RpWidget::update();
 		return ringing();
@@ -218,36 +244,64 @@ void CallPanel::composeGroupVideo() {
 			++i;
 		}
 	}
-	const auto count = int(_groupPictures.size());
-	if (!count) {
+	_ownTile = QRect();
+	if (_groupPictures.empty()) {
 		_remote = QImage();
 		return;
 	}
-	// WhatsApp's grid: one fills, then two columns, then three.
-	const auto columns = (count == 1) ? 1 : (count <= 4) ? 2 : 3;
+	const auto own = ownTileWanted();
+	const auto count = int(_groupPictures.size()) + (own ? 1 : 0);
+	constexpr auto kGap = 3;
+	// Above the buttons, so no name hides under them.
+	const auto area = (count > 1) ? (buttonsTop() - 12) : height();
+	// One fills; more share the window in the columns that leave each the
+	// most room for a person.
+	const auto columns = [&] {
+		auto best = 1;
+		auto bestSize = 0.;
+		for (auto tried = 1; tried <= count; ++tried) {
+			const auto lines = (count + tried - 1) / tried;
+			const auto w = (width() - kGap * (tried - 1)) / double(tried);
+			const auto h = (area - kGap * (lines - 1)) / double(lines);
+			const auto size = std::min(w / 3., h / 4.);
+			if (size > bestSize) {
+				bestSize = size;
+				best = tried;
+			}
+		}
+		return best;
+	}();
 	const auto rows = (count + columns - 1) / columns;
-	const auto ratio = devicePixelRatioF();
+	// The pictures are small (640 px): no need for more than a Full HD canvas,
+	// drawn again with every batch of frames.
+	constexpr auto kMaxPixels = 1920. * 1080.;
+	const auto ratio = std::min(
+		devicePixelRatioF(),
+		std::sqrt(kMaxPixels / std::max(double(width()) * height(), 1.)));
 	auto result = QImage(size() * ratio, QImage::Format_ARGB32_Premultiplied);
 	result.setDevicePixelRatio(ratio);
 	result.fill(QColor(16, 20, 24));
 	auto p = QPainter(&result);
 	auto hq = PainterHighQualityEnabler(p);
-	constexpr auto kGap = 3;
-	// Above the buttons, so no name hides under them.
-	const auto area = (count > 1) ? (kButtonsTop - 12) : height();
 	const auto tileW = (width() - kGap * (columns - 1)) / columns;
 	const auto tileH = (area - kGap * (rows - 1)) / rows;
-	auto index = 0;
-	for (const auto &[sender, picture] : _groupPictures) {
+	const auto tileAt = [&](int index) {
 		const auto row = index / columns;
 		const auto inRow = std::min(columns, count - row * columns);
 		// A last row that is not full is centered.
 		const auto left = (width() - inRow * tileW - (inRow - 1) * kGap) / 2;
-		const auto tile = QRect(
+		return QRect(
 			left + (index % columns) * (tileW + kGap),
 			row * (tileH + kGap),
 			tileW,
 			tileH);
+	};
+	if (own) {
+		_ownTile = tileAt(count - 1); // painted live over this picture
+	}
+	auto index = 0;
+	for (const auto &[sender, picture] : _groupPictures) {
+		const auto tile = tileAt(index);
 		p.save();
 		p.setClipRect(tile);
 		const auto size = QSizeF(picture.image.size()).scaled(QSizeF(tile.size()), Qt::KeepAspectRatioByExpanding);
@@ -263,24 +317,20 @@ void CallPanel::composeGroupVideo() {
 			if (name.isEmpty()) {
 				name = sender.isEmpty() ? u"Participant"_q : Ui::Whatagram::FallbackTitle(sender);
 			}
-			p.setFont(st::callStatusFont);
-			name = st::callStatusFont->elided(name, tile.width() - 28);
-			const auto textW = st::callStatusFont->width(name);
-			const auto pill = QRect(
-				tile.x() + 8,
-				tile.bottom() - 8 - st::callStatusFont->height - 6,
-				textW + 14,
-				st::callStatusFont->height + 6);
-			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(0, 0, 0, 120));
-			p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
-			p.setPen(QColor(255, 255, 255));
-			p.drawText(pill, Qt::AlignCenter, name);
+			PaintTileName(p, tile, name);
 		}
 		++index;
 	}
 	p.end();
 	_remote = std::move(result);
+}
+
+bool CallPanel::ownTileWanted() const {
+	// With one other person ours is in the corner, as in a call of two.
+	return _state.group()
+		&& _state.camera
+		&& !_local.isNull()
+		&& (_groupPictures.size() > 1);
 }
 
 void CallPanel::syncVideoTransition() {
@@ -324,6 +374,9 @@ void CallPanel::syncCamera() {
 		_camera = nullptr;
 		_local = QImage();
 	}
+	if (ownTileWanted() == _ownTile.isEmpty()) {
+		composeGroupVideo();
+	}
 	syncVideoTransition();
 }
 
@@ -334,6 +387,9 @@ void CallPanel::cameraFrame(const QImage &image) {
 	_core->pushCameraFrame(scaled);
 	// We see ourselves as in a mirror, as every call app shows it.
 	_local = scaled.flipped(Qt::Horizontal);
+	if (ownTileWanted() == _ownTile.isEmpty()) {
+		composeGroupVideo();
+	}
 	syncVideoTransition();
 	RpWidget::update();
 }
@@ -372,6 +428,10 @@ void CallPanel::refreshBackdrop() {
 	}
 	const auto bytes = _core->pictureBytes(_state.peer);
 	_photo = bytes.isEmpty() ? QImage() : QImage::fromData(bytes);
+	renderBackdrop();
+}
+
+void CallPanel::renderBackdrop() {
 	if (!_photo.isNull()) {
 		_backdrop = Blurred(_photo, size());
 	} else {
@@ -532,7 +592,9 @@ std::vector<CallPanel::ButtonGeometry> CallPanel::buttons() const {
 		return result;
 	}
 	const auto at = [&](double fraction) {
-		return QRect(int(width() * fraction) - kButton / 2, kButtonsTop, kButton, kButton);
+		const auto band = std::min(width(), kButtonsWidth);
+		const auto center = (width() - band) / 2 + int(band * fraction);
+		return QRect(center - kButton / 2, buttonsTop(), kButton, kButton);
 	};
 	if (s == u"incoming"_q) {
 		result.push_back({ Button::Decline, at(0.27) });
@@ -546,6 +608,66 @@ std::vector<CallPanel::ButtonGeometry> CallPanel::buttons() const {
 		result.push_back({ Button::End, at(0.8) });
 	}
 	return result;
+}
+
+int CallPanel::buttonsTop() const {
+	return height() - kButtonsBottom;
+}
+
+int CallPanel::photoTop() const {
+	// The photo and the name stay in the middle as the window grows.
+	return kPhotoTop + (height() - kHeight) / 2;
+}
+
+Qt::Edges CallPanel::edgesAt(QPoint point) const {
+	auto result = Qt::Edges();
+	if (isMaximized()) {
+		return result;
+	}
+	if (point.x() < kResizeEdge) {
+		result |= Qt::LeftEdge;
+	} else if (point.x() >= width() - kResizeEdge) {
+		result |= Qt::RightEdge;
+	}
+	if (point.y() < kResizeEdge) {
+		result |= Qt::TopEdge;
+	} else if (point.y() >= height() - kResizeEdge) {
+		result |= Qt::BottomEdge;
+	}
+	return result;
+}
+
+void CallPanel::resizeTo(QPoint globalPosition) {
+	const auto delta = globalPosition - _dragFrom;
+	auto result = _resizeFrom;
+	if (_resizing & Qt::LeftEdge) {
+		result.setLeft(std::min(result.left() + delta.x(), result.right() + 1 - kMinWidth));
+	} else if (_resizing & Qt::RightEdge) {
+		result.setWidth(std::max(result.width() + delta.x(), kMinWidth));
+	}
+	if (_resizing & Qt::TopEdge) {
+		result.setTop(std::min(result.top() + delta.y(), result.bottom() + 1 - kMinHeight));
+	} else if (_resizing & Qt::BottomEdge) {
+		result.setHeight(std::max(result.height() + delta.y(), kMinHeight));
+	}
+	setGeometry(result);
+}
+
+void CallPanel::resizeEvent(QResizeEvent *e) {
+	renderBackdrop();
+	if (_state.group()) {
+		composeGroupVideo();
+	}
+}
+
+void CallPanel::mouseDoubleClickEvent(QMouseEvent *e) {
+	if (e->button() != Qt::LeftButton || buttonAt(e->pos()) != Button::None) {
+		mousePressEvent(e); // a quick second click on a button
+	} else if (isMaximized()) {
+		showNormal();
+	} else {
+		showMaximized();
+	}
 }
 
 CallPanel::Button CallPanel::buttonAt(QPoint point) const {
@@ -564,7 +686,8 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
 	auto clip = QPainterPath();
-	clip.addRoundedRect(QRectF(rect()), kRadius, kRadius);
+	const auto radius = isMaximized() ? 0 : kRadius;
+	clip.addRoundedRect(QRectF(rect()), radius, radius);
 	p.setClipPath(clip);
 	p.drawImage(rect(), _backdrop, QRect(
 		(_backdrop.width() - width()) / 2,
@@ -586,7 +709,7 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 		p.fillRect(rect(), shade);
 
 		// The pulse: two rings spreading from the photo while it rings.
-		const auto center = QPointF(width() / 2., kPhotoTop + kPhoto / 2.);
+		const auto center = QPointF(width() / 2., photoTop() + kPhoto / 2.);
 		if (ringing()) {
 			const auto now = crl::now();
 			for (auto i = 0; i != 2; ++i) {
@@ -601,7 +724,7 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 		}
 		// The photo.
 		{
-			const auto photoRect = QRect(width() / 2 - kPhoto / 2, kPhotoTop, kPhoto, kPhoto);
+			const auto photoRect = QRect(width() / 2 - kPhoto / 2, photoTop(), kPhoto, kPhoto);
 			if (!_photo.isNull()) {
 				auto path = QPainterPath();
 				path.addEllipse(QRectF(photoRect));
@@ -616,7 +739,7 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 		// Name and status.
 		p.setPen(QColor(255, 255, 255));
 		p.setFont(st::callNameFont);
-		const auto nameTop = kPhotoTop + kPhoto + 28;
+		const auto nameTop = photoTop() + kPhoto + 28;
 		p.drawText(
 			QRect(16, nameTop, width() - 32, st::callNameFont->height),
 			Qt::AlignHCenter | Qt::AlignTop,
@@ -656,14 +779,29 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 		top.setColorAt(0., QColor(0, 0, 0, 140));
 		top.setColorAt(1., QColor(0, 0, 0, 0));
 		p.fillRect(QRect(0, 0, width(), 110), top);
-		auto bottom = QLinearGradient(0, kButtonsTop - 50, 0, height());
+		auto bottom = QLinearGradient(0, buttonsTop() - 50, 0, height());
 		bottom.setColorAt(0., QColor(0, 0, 0, 0));
 		bottom.setColorAt(1., QColor(0, 0, 0, 160));
-		p.fillRect(QRect(0, kButtonsTop - 50, width(), height() - kButtonsTop + 50), bottom);
-		// Our picture in the corner while the peer's fills the window.
-		if (&video == &_remote && _state.camera && !_local.isNull()) {
-			const auto h = kPreviewWidth * _local.height() / std::max(_local.width(), 1);
-			const auto r = QRect(width() - kPreviewWidth - 14, 52, kPreviewWidth, h);
+		p.fillRect(QRect(0, buttonsTop() - 50, width(), height() - buttonsTop() + 50), bottom);
+		// Our picture: in the grid's place for it, or in the corner while
+		// the peer's fills the window (larger in a larger one).
+		const auto ownShown = (&video == &_remote && _state.camera && !_local.isNull());
+		const auto inCorner = ownShown && _ownTile.isEmpty();
+		const auto previewWidth = std::clamp(width() * kPreviewWidth / kWidth, kPreviewWidth, 2 * kPreviewWidth);
+		if (ownShown && !inCorner) {
+			p.save();
+			p.setClipRect(_ownTile, Qt::IntersectClip);
+			const auto size = QSizeF(_local.size()).scaled(QSizeF(_ownTile.size()), Qt::KeepAspectRatioByExpanding);
+			p.drawImage(QRectF(
+				_ownTile.x() + (_ownTile.width() - size.width()) / 2.,
+				_ownTile.y() + (_ownTile.height() - size.height()) / 2.,
+				size.width(),
+				size.height()), _local);
+			p.restore();
+			PaintTileName(p, _ownTile, u"You"_q);
+		} else if (inCorner) {
+			const auto h = previewWidth * _local.height() / std::max(_local.width(), 1);
+			const auto r = QRect(width() - previewWidth - 14, 52, previewWidth, h);
 			auto path = QPainterPath();
 			path.addRoundedRect(QRectF(r), 10, 10);
 			p.save();
@@ -677,7 +815,7 @@ void CallPanel::paintEvent(QPaintEvent *e) {
 		// Name and status at the top.
 		p.setPen(QColor(255, 255, 255));
 		p.setFont(st::callNameFont);
-		const auto right = (&video == &_remote && _state.camera) ? kPreviewWidth + 28 : 52;
+		const auto right = inCorner ? (previewWidth + 28) : 52;
 		p.drawText(
 			QRect(18, 16, width() - 18 - right, st::callNameFont->height),
 			Qt::AlignLeft | Qt::AlignTop,
@@ -792,7 +930,11 @@ void CallPanel::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	_pressed = buttonAt(e->pos());
-	if (_pressed == Button::None) {
+	_resizing = (_pressed == Button::None) ? edgesAt(e->pos()) : Qt::Edges();
+	if (_resizing) {
+		_resizeFrom = geometry();
+		_dragFrom = e->globalPosition().toPoint();
+	} else if (_pressed == Button::None && !isMaximized()) {
 		// Drag the frameless window around.
 		_dragging = true;
 		_dragFrom = e->globalPosition().toPoint() - frameGeometry().topLeft();
@@ -800,20 +942,40 @@ void CallPanel::mousePressEvent(QMouseEvent *e) {
 }
 
 void CallPanel::mouseMoveEvent(QMouseEvent *e) {
-	if (_dragging) {
+	if (_resizing) {
+		resizeTo(e->globalPosition().toPoint());
+		return;
+	} else if (_dragging) {
 		move(e->globalPosition().toPoint() - _dragFrom);
 		return;
 	}
 	const auto over = buttonAt(e->pos());
+	const auto edges = (over == Button::None) ? edgesAt(e->pos()) : Qt::Edges();
+	const auto across = bool(edges & (Qt::LeftEdge | Qt::RightEdge));
+	const auto along = bool(edges & (Qt::TopEdge | Qt::BottomEdge));
+	setCursor((over != Button::None)
+		? style::cur_pointer
+		: (across && along)
+		? (bool(edges & Qt::LeftEdge) == bool(edges & Qt::TopEdge)
+			? QCursor(Qt::SizeFDiagCursor)
+			: QCursor(Qt::SizeBDiagCursor))
+		: across
+		? QCursor(Qt::SizeHorCursor)
+		: along
+		? QCursor(Qt::SizeVerCursor)
+		: style::cur_default);
 	if (_over != over) {
 		_over = over;
-		setCursor(over != Button::None ? style::cur_pointer : style::cur_default);
 		_buttonHover.setOver((over != Button::None) ? std::optional(over) : std::nullopt, [=] { RpWidget::update(); });
 	}
 }
 
 void CallPanel::mouseReleaseEvent(QMouseEvent *e) {
 	_dragging = false;
+	if (_resizing) {
+		_resizing = Qt::Edges();
+		Core::SettingsFile().setValue(u"call/window_size"_q, size());
+	}
 	const auto pressed = std::exchange(_pressed, Button::None);
 	if (pressed == Button::None || pressed != buttonAt(e->pos())) {
 		return;

@@ -237,6 +237,7 @@ struct Core::Private {
 	QThreadPool sharedMediaStreams;
 	QThreadPool pageReads;
 	std::atomic<int> pageRequest = 0;
+	std::atomic<int> searchRequest = 0;
 	QTimer muteExpiry;
 	QTimer statusExpiry;
 	QString statusSettingsPath;
@@ -267,6 +268,7 @@ Core::Core() : _private(std::make_unique<Private>()) {
 
 Core::~Core() {
 	cancelPage();
+	++_private->searchRequest;
 	_private->pageReads.waitForDone();
 	_private->sharedMediaReads.waitForDone();
 	_private->sharedMediaStreams.waitForDone();
@@ -306,6 +308,9 @@ QString Core::open(
 	try {
 		const auto dir = dataDir.toUtf8();
 		const auto name = deviceName.toUtf8();
+		(*_private->core)->set_twelve_hours(QLocale::system()
+			.timeFormat(QLocale::ShortFormat)
+			.contains(u'a', Qt::CaseInsensitive));
 		(*_private->core)->open_account(R(dir), R(name), offline, uint32_t(account));
 		_private->account = account;
 		_private->statusSettingsPath = accountSettings.isEmpty()
@@ -2362,7 +2367,34 @@ std::vector<SearchHit> Core::starredMessages(int limit) const {
 	}
 }
 
-std::vector<SearchHit> Core::searchMessages(const QString &query, int limit) const {
+std::vector<SearchHit> Core::callMessages(bool missed, int limit) const {
+	try {
+		return ConvertHits((*_private->core)->call_messages(missed, limit));
+	} catch (const rust::Error &e) {
+		qWarning() << "call_messages:" << e.what();
+		return {};
+	}
+}
+
+void Core::searchMessages(
+		const QString &query,
+		int limit,
+		std::function<void(std::vector<SearchHit>)> done) {
+	const auto id = ++_private->searchRequest;
+	runSharedMediaRead([=, this] {
+		if (_private->searchRequest.load() != id) {
+			return;
+		}
+		auto hits = std::make_shared<std::vector<SearchHit>>(readSearch(query, limit));
+		QMetaObject::invokeMethod(this, [=, this] {
+			if (_private->searchRequest.load() == id) {
+				done(std::move(*hits));
+			}
+		}, Qt::QueuedConnection);
+	});
+}
+
+std::vector<SearchHit> Core::readSearch(const QString &query, int limit) const {
 	auto result = std::vector<SearchHit>();
 	try {
 		const auto q = query.toUtf8();
@@ -2550,6 +2582,24 @@ QString Core::chatTitle(const QString &chat) const {
 	} catch (const rust::Error &) {
 		return QString();
 	}
+}
+
+Profile Core::mentioned(const QString &digits) const {
+	for (const auto &server : { u"@s.whatsapp.net"_q, u"@lid"_q }) {
+		const auto jid = digits + server;
+		if (const auto name = chatTitle(jid); !name.isEmpty()) {
+			return { .jid = jid, .name = name };
+		}
+	}
+	try {
+		const auto user = digits.toUtf8();
+		if ((*_private->core)->is_me(R(user))) {
+			const auto me = cachedProfile();
+			return { .jid = me.jid, .name = me.name.isEmpty() ? u"You"_q : me.name };
+		}
+	} catch (const rust::Error &) {
+	}
+	return {};
 }
 
 const StatusSnapshot &Core::statuses() const {
@@ -3018,9 +3068,20 @@ QString CallDuration(int seconds) {
 	if (seconds <= 0) {
 		return QString();
 	}
-	return (seconds >= 3600)
-		? u"%1:%2:%3"_q.arg(seconds / 3600).arg((seconds / 60) % 60, 2, 10, QChar('0')).arg(seconds % 60, 2, 10, QChar('0'))
-		: u"%1:%2"_q.arg(seconds / 60).arg(seconds % 60, 2, 10, QChar('0'));
+	const auto hours = seconds / 3600;
+	const auto minutes = (seconds / 60) % 60;
+	const auto rest = seconds % 60;
+	auto parts = QStringList();
+	if (hours) {
+		parts.push_back(u"%1 h"_q.arg(hours));
+	}
+	if (minutes) {
+		parts.push_back(u"%1 min"_q.arg(minutes));
+	}
+	if (rest && !hours) {
+		parts.push_back(u"%1 s"_q.arg(rest));
+	}
+	return parts.join(u' ');
 }
 
 } // namespace Bridge

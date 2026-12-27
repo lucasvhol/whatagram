@@ -39,6 +39,8 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
+	void mouseDoubleClickEvent(QMouseEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
 private:
@@ -62,6 +64,12 @@ private:
 	[[nodiscard]] QString groupText() const;
 	[[nodiscard]] bool ringing() const;
 	void refreshBackdrop();
+	void renderBackdrop();
+	// The window has no frame: its edges resize it.
+	[[nodiscard]] Qt::Edges edgesAt(QPoint point) const;
+	void resizeTo(QPoint globalPosition);
+	[[nodiscard]] int buttonsTop() const;
+	[[nodiscard]] int photoTop() const;
 	void paintButton(QPainter &p, const ButtonGeometry &button);
 	void finish();
 	void syncCamera();
@@ -70,8 +78,10 @@ private:
 	[[nodiscard]] bool ended() const;
 	[[nodiscard]] const QImage &mainVideo() const;
 	void paintVideo(QPainter &p, const QImage &image, QRect target);
-	// Group video: the participants' newest pictures as one grid picture.
+	// Group video: the participants' newest pictures as one grid picture,
+	// with a place left for ours.
 	void composeGroupVideo();
+	[[nodiscard]] bool ownTileWanted() const;
 
 	const not_null<Bridge::Core*> _core;
 	Bridge::CallState _state;
@@ -83,6 +93,8 @@ private:
 	Ui::Whatagram::HoverAnimator<Button> _buttonHover;
 	QPoint _dragFrom;
 	bool _dragging = false;
+	Qt::Edges _resizing;
+	QRect _resizeFrom; // the window as the resize began
 	Ui::Animations::Basic _pulse;
 	QTimer _ticker;
 	Ui::Animations::Simple _showAnimation;
@@ -100,6 +112,7 @@ private:
 	};
 	std::map<QString, GroupPicture> _groupPictures; // sender -> picture
 	QImage _local; // our camera's newest picture
+	QRect _ownTile; // where it goes in the group's grid; else in a corner
 	QImage _lastVideo; // held briefly while fading back to audio-only view
 	crl::time _lastPush = 0;
 	bool _noCamera = false;

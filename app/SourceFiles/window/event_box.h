@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // New event (WhatsApp's Event, EVT-01): a name, an optional description
-// and location, and when it starts (day and time, stepped).
+// and location, and when it starts (stepped, or picked on a calendar).
 #pragma once
 
 #include "window/group_boxes.h"
@@ -37,7 +37,12 @@ private:
 	void paintContent(QPainter &p, QRect panel) override;
 	// The steppers: day back, day on, time back, time on.
 	[[nodiscard]] QRect stepRect(int index) const;
+	// The day and the time between them: a click opens the calendar.
+	[[nodiscard]] QRect valueRect(int index) const;
+	[[nodiscard]] int valueWidth(int index) const;
+	[[nodiscard]] int hitTest(QPoint point) const; // 0..3 steps, 4..5 values
 	void step(int index);
+	void pick();
 	void submit();
 
 	object_ptr<Ui::InputField> _name;
@@ -47,6 +52,7 @@ private:
 	object_ptr<Ui::RoundButton> _cancel;
 	QDateTime _start;
 	int _whenTop = 0;
+	bool _stacked = false; // the time under the day
 	int _left = 0;
 	int _width = 0;
 	int _over = -1;

@@ -5,6 +5,7 @@
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
+#include "ui/text_match.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/fields/input_field.h"
@@ -48,19 +49,14 @@ public:
 			_number = number;
 			_numberStatus.clear();
 		}
-		const auto words = query.trimmed().split(u' ', Qt::SkipEmptyParts);
+		const auto words = Ui::Whatagram::SearchWords(query);
 		_shown.clear();
 		for (const auto &chat : _all) {
-			const auto title = Title(chat);
-			const auto matches = ranges::all_of(words, [&](const QString &word) {
-				return title.contains(word, Qt::CaseInsensitive)
-					|| chat.id.contains(word, Qt::CaseInsensitive);
-			});
-			if (matches) {
+			if (words.matches(Title(chat), chat.id)) {
 				_shown.push_back(&chat);
 			}
 		}
-	_hover.reset();
+		_hover.reset();
 		_ripple.reset();
 		_pressed = -1;
 		resizeToWidth(width());
@@ -342,9 +338,16 @@ ForwardBox::ForwardBox(
 		}
 	});
 	init(core, std::move(chats));
-	_confirm->setDisabled(true);
+	const auto enableConfirm = [=](bool enabled) {
+		_confirm->setDisabled(!enabled);
+		// The button has no disabled style of its own.
+		_confirm->setTextFgOverride(enabled
+			? std::optional<QColor>()
+			: anim::color(st::boxBg, st::windowSubTextFg, 0.6));
+	};
+	enableConfirm(false);
 	_list->selectionChanges() | rpl::on_next([=] {
-		_confirm->setDisabled(_list->selected().isEmpty());
+		enableConfirm(!_list->selected().isEmpty());
 		update();
 	}, lifetime());
 }

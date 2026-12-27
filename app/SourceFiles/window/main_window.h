@@ -5,6 +5,7 @@
 #include "window/window_placement.h"
 
 #include "bridge/bridge.h"
+#include "dialogs/selection_bar.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
 #include "base/object_ptr.h"
@@ -144,6 +145,9 @@ public:
 	void debugOpenLocked(const QString &chat);
 	void debugSelectText(const QString &id);
 	void debugStarred();
+	void debugCalls();
+	void debugSelectChats(int count, const QString &action = QString());
+	void debugJumpToDate();
 	// "-": the Status list; a JID: that contact's statuses.
 	void debugStatus(const QString &sender);
 	void debugPollBox();
@@ -266,6 +270,18 @@ private:
 	// The info column's width: as dragged, within what the window allows.
 	[[nodiscard]] int infoColumnWidth() const;
 	[[nodiscard]] bool narrowDialogs() const;
+	// Too narrow for the list and a chat side by side: one at a time.
+	[[nodiscard]] bool oneColumn() const;
+	// No chat open. `gone`: the chat was deleted, forget the place in it.
+	void closeConversation(bool gone = false);
+	// The chat list is about to be used: with one column, it has to show.
+	void showListColumn();
+	void updateMinimumSize();
+	void showCalls();
+	// Several chats selected in the list: the bar over its header.
+	void refreshSelectionBar();
+	void selectionAction(Dialogs::SelectionBar::Action action);
+	object_ptr<Dialogs::SelectionBar> _selectionBar = { nullptr };
 	void setupResizeHandle();
 	object_ptr<Ui::ElasticScroll> _dialogsScroll;
 	QPointer<Dialogs::List> _dialogs;
@@ -351,6 +367,7 @@ private:
 	QSet<QString> _settleReloads;
 	FeedbackToast _feedbackToast;
 	rpl::variable<int> _feedbackWindowInset = 0;
+	rpl::variable<int> _feedbackStatusInset = 0;
 	bool _mainShown = false;
 	QPointer<InfoBox> _debugInfo;
 	QPointer<InfoColumn> _infoColumn;

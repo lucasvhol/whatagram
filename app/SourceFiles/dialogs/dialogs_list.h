@@ -6,6 +6,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 
 #include "dialogs/filter_tabs.h"
 #include "history/send_files.h"
@@ -34,11 +35,12 @@ namespace Dialogs {
 	Filter filter,
 	const QString &labelId,
 	const QString &active);
-// Unmuted chats with unread messages in a category (its tab's counter).
-[[nodiscard]] int UnreadChatsIn(
+// How many of `unread` (List::unreadChats) are in each category, given as
+// (filter, label id): the tabs' counters.
+[[nodiscard]] std::vector<int> UnreadChatsIn(
 	not_null<Bridge::Core*> core,
-	Filter filter,
-	const QString &labelId);
+	const std::vector<Bridge::Chat> &unread,
+	const std::vector<std::pair<Filter, QString>> &filters);
 
 // What the list shows: the main chats, or a folder's.
 enum class Folder {
@@ -68,6 +70,8 @@ public:
 	// Inside a folder (archive or locked chats): no search, a back button.
 	[[nodiscard]] bool archiveMode() const;
 	[[nodiscard]] Folder folder() const;
+	// Unmuted chats of the main list with something unread, as last read.
+	[[nodiscard]] const std::vector<Bridge::Chat> &unreadChats() const;
 	[[nodiscard]] rpl::producer<QString> chosen() const;
 	[[nodiscard]] rpl::producer<> archiveChosen() const;
 	[[nodiscard]] rpl::producer<ChatContextRequest> contextRequests() const;
@@ -80,6 +84,14 @@ public:
 	// tdesktop's online dot on a contact's photo (for contacts whose
 	// presence WhatsApp tells us: the chats followed this session).
 	void setOnline(const QString &chat, bool online);
+
+	// Several chats at once (tdesktop): Ctrl+click or the menu starts, then
+	// a click on a row adds or removes it. Ends with the last one.
+	void toggleSelected(const QString &chat);
+	void clearSelection();
+	[[nodiscard]] bool selecting() const;
+	[[nodiscard]] std::vector<Bridge::Chat> selected() const;
+	[[nodiscard]] rpl::producer<> selectionChanges() const;
 
 	// The chat `delta` rows from `id` (or the first one), empty if none.
 	[[nodiscard]] QString neighbour(const QString &id, int delta) const;
@@ -134,6 +146,9 @@ private:
 	QString _labelId;
 	Filter _filter = Filter::All;
 	QString _active;
+	std::set<QString> _selected;
+	std::vector<Bridge::Chat> _unread;
+	rpl::event_stream<> _selectionChanges;
 	std::optional<QPoint> _pointer;
 	std::optional<QString> _over;
 	Ui::Whatagram::HoverAnimator<QString> _hover;
@@ -165,6 +180,7 @@ private:
 	bool _screenPrivacy = false;
 	// Chat -> its dot's animation (0 hidden .. 1 shown) and whether online.
 	std::map<QString, std::pair<std::shared_ptr<Ui::Animations::Simple>, bool>> _online;
+	void paintSelected(QPainter &p, int photoLeft, int photoTop, const QColor &rowBg);
 	void paintOnline(QPainter &p, const QString &chat, int photoLeft, int photoTop, const QColor &rowBg, bool active);
 	Ui::Animations::Simple _collapseAnimation;
 };

@@ -11,10 +11,8 @@
 
 #include "core/application.h"
 #include "dialogs/category_editor.h"
-#include "ui/fade.h"
 #include "ui/ui_utility.h"
 #include "window/seasonal.h"
-#include "window/window_slide_animation.h"
 #include "qrcodegen.hpp" // nayuki QR-Code-generator (MIT)
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -61,9 +59,8 @@ constexpr auto kPersonalizationSteps = 4;
 constexpr auto kOnboardingStageKey = "onboarding/stage";
 
 // One page sliding over to the next, over the part of the wizard that
-// changes. Telegram style: tdesktop's Window::SlideAnimation, with a fade
-// (as its intro steps); otherwise Whatagram's: the new page comes in a
-// third of the way while fading in, the old one drifting the other way.
+// changes: the new page comes in a third of the way while fading in, the
+// old one drifting the other way.
 class StageSlide final : public Ui::RpWidget {
 public:
 	StageSlide(QWidget *parent, QRect area, QPixmap from, QPixmap to, bool forward)
@@ -73,24 +70,12 @@ public:
 	, _forward(forward) {
 		setGeometry(area);
 		setAttribute(Qt::WA_TransparentForMouseEvents);
-		if (Ui::Whatagram::TelegramAnimationProfile()) {
-			_telegram = std::make_unique<Window::SlideAnimation>();
-			_telegram->setDirection(forward
-				? Window::SlideDirection::FromRight
-				: Window::SlideDirection::FromLeft);
-			_telegram->setPixmaps(_from, _to);
-			_telegram->setWithFade(true);
-			_telegram->setRepaintCallback([=] { update(); });
-			_telegram->setFinishedCallback([=] { finish(); });
-			_telegram->start();
-		} else {
-			_progress.start([=] {
-				update();
-				if (!_progress.animating()) {
-					finish();
-				}
-			}, 0., 1., kSlideDuration, anim::easeOutCirc);
-		}
+		_progress.start([=] {
+			update();
+			if (!_progress.animating()) {
+				finish();
+			}
+		}, 0., 1., kSlideDuration, anim::easeOutCirc);
 		show();
 		raise();
 	}
@@ -98,10 +83,6 @@ public:
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
-		if (_telegram) {
-			_telegram->paintContents(p);
-			return;
-		}
 		const auto t = _progress.value(1.);
 		const auto direction = _forward ? 1 : -1;
 		const auto shift = width() / 3.;
@@ -121,7 +102,6 @@ private:
 	QPixmap _from;
 	QPixmap _to;
 	bool _forward = true;
-	std::unique_ptr<Window::SlideAnimation> _telegram;
 	Ui::Animations::Simple _progress;
 };
 

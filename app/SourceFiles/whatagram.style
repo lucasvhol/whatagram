@@ -12,7 +12,10 @@ using "ui/layers/layers.style";
 
 // ---- window
 
-windowMinWidth: 640px;
+// One column below what the chat list and a chat need side by side; the
+// first-run pages need windowIntroMinWidth.
+windowMinWidth: 380px;
+windowIntroMinWidth: 640px;
 windowMinHeight: 480px;
 windowDefaultWidth: 1100px;
 windowDefaultHeight: 720px;
@@ -111,6 +114,15 @@ dialogsFilterFont: font(13px semibold);
 dialogsFilterPadding: 10px;
 dialogsFilterSkip: 6px;
 dialogsFilterBar: 3px;
+// Unread chats after a tab's name.
+dialogsFilterCountFont: font(11px semibold);
+dialogsFilterCountHeight: 16px;
+dialogsFilterCountPadding: 5px;
+dialogsFilterCountSkip: 5px;
+// The dot on a tab with something new: from its right and top edges.
+dialogsFilterDot: 6px;
+dialogsFilterDotRight: 7px;
+dialogsFilterDotTop: 8px;
 dialogsHeaderFont: font(15px semibold);
 dialogsSentIcon: icon {{ "dialogs/dialogs_sent", dialogsSentIconFg, point(10px, 4px) }};
 dialogsSentIconActive: icon {{ "dialogs/dialogs_sent", dialogsSentIconFgActive, point(10px, 4px) }};
@@ -190,7 +202,7 @@ callIconAnswer: icon {{ "calls/call_answer", callIconFg }};
 callIconDiscard: icon {{ "calls/call_discard", callIconFg }};
 callIconMic: icon {{ "calls/call_record_active", callIconFg }};
 callIconMutedDark: icon {{ "calls/call_record_muted", callIconFgActive }};
-menuIconVideoCall: icon {{ "menu/video_chat", menuIconFg }};
+menuIconVideoCall: icon {{ "info/info_media_video", menuIconFg }};
 callIconCamera: icon {{ "calls/call_camera_muted", callIconFg }};
 callIconCameraOn: icon {{ "calls/call_camera_active", callIconFgActive }};
 historyTopBarSearch: IconButton(historyTopBarInfo) {
@@ -608,6 +620,19 @@ dialogsBack: IconButton(defaultIconButton) {
 	rippleAreaSize: 40px;
 	ripple: defaultRippleAnimationBgOver;
 }
+// Over the chat list's header while chats are selected.
+selectionBarCancel: IconButton(dialogsBack) {
+	icon: icon {{ "info/info_close", menuIconFg }};
+	iconOver: icon {{ "info/info_close", menuIconFgOver }};
+}
+selectionBarButton: IconButton(dialogsBack) {
+	width: 40px;
+	rippleAreaPosition: point(0px, 7px);
+}
+selectionBarDelete: IconButton(selectionBarButton) {
+	icon: icon {{ "menu/delete", attentionButtonFg }};
+	iconOver: icon {{ "menu/delete", attentionButtonFg }};
+}
 menuIconReply: icon {{ "menu/reply", menuIconFg }};
 historyHoverReplyIcon: icon {{ "menu/reply", menuIconFg }};
 historyHoverReplyIconOver: icon {{ "menu/reply", menuIconFgOver }};
@@ -623,6 +648,7 @@ menuIconReactions: icon {{ "menu/group_reactions", menuIconFg }};
 menuPeopleHeart: icon {{ "menu/read_react_s", windowSubTextFg }};
 menuIconSoundOn: icon {{ "menu/sound_enable", menuIconFg }};
 menuIconSync: icon {{ "menu/restore", menuIconFg }};
+menuIconHistory: icon {{ "menu/reschedule", menuIconFg }};
 menuIconUnfave: icon {{ "menu/unfavorite", menuIconFg }};
 menuIconInfo: icon {{ "menu/info", menuIconFg }};
 menuIconMarkUnread: icon {{ "menu/unread", menuIconFg }};
@@ -928,7 +954,7 @@ statusReplyField: InputField(defaultInputField) {
 
 forwardWidth: 400px;
 forwardHeight: 520px;
-forwardMargin: 40px;
+forwardMargin: 16px;
 forwardRadius: 8px;
 forwardTitleHeight: 56px;
 forwardTitleFont: font(16px semibold);
@@ -947,11 +973,14 @@ scheduleSmallFont: font(12px);
 
 sendFilesWidth: 400px;
 sendFilesPreviewMax: 300px;
-sendFilesPadding: margins(18px, 0px, 18px, 14px);
+sendFilesPadding: margins(18px, 12px, 18px, 14px);
 sendFilesTitleHeight: 56px;
 sendFilesRowHeight: 44px;
 sendFilesIconSize: 36px;
 sendFilesButtonSkip: 8px;
+// Several photos and videos: tiles instead of rows.
+sendFilesTileSkip: 6px;
+sendFilesTileAction: 24px;
 sendFilesCaption: InputField(defaultInputField) {
 	textBg: boxBg;
 	textBgActive: boxBg;
@@ -1021,14 +1050,14 @@ dialogsSearchClear: IconButton(defaultIconButton) {
 	ripple: defaultRippleAnimationBgOver;
 }
 
+// In boxes and panels: their hover color, since the themes give the chat
+// list's search field the boxes' own background.
 forwardSearchField: InputField(dialogsSearchField) {
-}
-// The emoji search: the panel's hover color, since the themes give the
-// chat list's search field the panel's own background.
-emojiPanSearchField: InputField(dialogsSearchField) {
 	textBg: windowBgOver;
 	textBgActive: windowBgOver;
 	borderFg: windowBgOver;
+}
+emojiPanSearchField: InputField(forwardSearchField) {
 }
 // Settings search: the field draws only its text; the settings box paints
 // its rounded surface in the theme's settings search colors
@@ -1086,7 +1115,6 @@ settingsCoverHeight: 190px;
 settingsCoverPhotoTop: 14px;
 settingsCoverNameSkip: 12px;
 settingsCoverNameFont: font(17px semibold);
-settingsTelegramCoverNameFont: font(16px semibold);
 settingsCoverPhoto: 100px;
 settingsRowHeight: 46px;
 settingsRowTextLeft: 38px;

@@ -154,6 +154,7 @@ private:
 	ToastSink _toastSink;
 	StatusSink _statusSink;
 	std::map<QString, int64_t> _lastShownMs;
+	QString _lastShown;
 	std::map<MediaKey, bool> _failedMedia;
 	QTimer _mediaFlush;
 	QTimer _mediaIdle;

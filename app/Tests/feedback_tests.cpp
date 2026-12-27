@@ -17,6 +17,7 @@ class FeedbackTests final : public QObject {
 private Q_SLOTS:
 	void classifiesAndCategorizesErrors();
 	void deduplicatesRoutineToastsWithinCooldown();
+	void answersEachActionInTurn();
 	void aggregatesUniqueMediaDownloadFailures();
 	void aggregatesUniqueMediaDownloadFailures_data();
 	void clearsMediaFailuresWhenRetried();
@@ -51,6 +52,27 @@ void FeedbackTests::deduplicatesRoutineToastsWithinCooldown() {
 	QVERIFY(!controller.notify(u"Link copied"_q, FeedbackCategory::Clipboard, FeedbackSeverity::RoutineInfo, QString(), 1500));
 	QVERIFY(controller.notify(u"Link copied"_q, FeedbackCategory::Clipboard, FeedbackSeverity::RoutineInfo, QString(), 3000));
 	QCOMPARE(int(emitted.size()), 2);
+}
+
+void FeedbackTests::answersEachActionInTurn() {
+	FeedbackController controller;
+	auto shown = QStringList();
+	controller.setToastSink([&](const ToastRequest &req) {
+		shown.push_back(req.text);
+	});
+	const auto notify = [&](const QString &text, FeedbackCategory category, int64_t now) {
+		return controller.notify(text, category, FeedbackSeverity::RoutineInfo, QString(), now);
+	};
+	// The last one shown is what was done last.
+	QVERIFY(notify(u"Added"_q, FeedbackCategory::Action, 1000));
+	QVERIFY(notify(u"Removed"_q, FeedbackCategory::Action, 1200));
+	QVERIFY(notify(u"Added"_q, FeedbackCategory::Action, 1400));
+	QVERIFY(!notify(u"Added"_q, FeedbackCategory::Action, 1600));
+	QCOMPARE(shown, QStringList({ u"Added"_q, u"Removed"_q, u"Added"_q }));
+	// What happens by itself doesn't take turns.
+	QVERIFY(notify(u"Connected"_q, FeedbackCategory::Connection, 2000));
+	QVERIFY(notify(u"Offline"_q, FeedbackCategory::Connection, 2200));
+	QVERIFY(!notify(u"Connected"_q, FeedbackCategory::Connection, 2400));
 }
 
 void FeedbackTests::aggregatesUniqueMediaDownloadFailures_data() {
