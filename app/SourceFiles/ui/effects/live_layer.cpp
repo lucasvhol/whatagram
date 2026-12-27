@@ -71,8 +71,11 @@ QImage *LiveLayer::target() const {
 	}
 	const auto store = window->backingStore();
 	const auto handle = window->windowHandle();
+	// Without a size the window was never painted: a plain one has no image
+	// yet, and Qt gives an address in it all the same.
 	if (!store
 		|| !handle
+		|| store->size().isEmpty()
 		|| (handle->surfaceType() != QSurface::RasterSurface
 			&& !store->handle()->rhi(handle))
 		|| _widget->nativeParentWidget() != window) {

@@ -785,10 +785,12 @@ void SeasonalTests::framesMatchAFullRepaint() {
 		check(u"nothing above"_q);
 	}
 	for (const auto &run : runs) {
-		QVERIFY(run->waitForFinished(60000));
+		// Waiting for one that has already ended returns false.
+		QVERIFY(run->state() == QProcess::NotRunning || run->waitForFinished(60000));
 		auto log = QFile(run->arguments().back().chopped(4));
-		const auto text = log.open(QIODevice::ReadOnly) ? log.readAll() : QByteArray("no log");
-		QVERIFY2(run->exitCode() == 0, text.constData());
+		const auto opened = log.open(QIODevice::ReadOnly);
+		const auto text = opened ? log.readAll() : QByteArray("no log");
+		QVERIFY2(opened && run->exitStatus() == QProcess::NormalExit && run->exitCode() == 0, text.constData());
 	}
 }
 
