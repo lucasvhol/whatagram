@@ -847,16 +847,31 @@ fn business_text(base: &wa::Message) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// Whether the PC's clock shows AM and PM (set by the app at start).
+static TWELVE_HOURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_twelve_hours(on: bool) {
+    TWELVE_HOURS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A moment as WhatsApp shows it in a message, in local time
-/// ("Sat, Nov 29 at 14:00").
+/// ("Sat, Nov 29 at 14:00", or "at 2:00 PM" where clocks show that).
 fn when(secs: i64) -> Option<String> {
     let at = time::OffsetDateTime::from_unix_timestamp(secs).ok()?;
     let at = match time::UtcOffset::current_local_offset() {
         Ok(offset) => at.to_offset(offset),
         Err(_) => at,
     };
-    let format = time::macros::format_description!("[weekday repr:short], [month repr:short] [day padding:none] at [hour]:[minute]");
-    at.format(&format).ok()
+    if TWELVE_HOURS.load(std::sync::atomic::Ordering::Relaxed) {
+        at.format(time::macros::format_description!(
+            "[weekday repr:short], [month repr:short] [day padding:none] at [hour repr:12 padding:none]:[minute] [period]"
+        ))
+    } else {
+        at.format(time::macros::format_description!(
+            "[weekday repr:short], [month repr:short] [day padding:none] at [hour]:[minute]"
+        ))
+    }
+    .ok()
 }
 
 /// An amount in thousandths (WhatsApp's `amount1000`) with its currency.

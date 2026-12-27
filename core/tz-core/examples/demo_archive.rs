@@ -103,6 +103,15 @@ fn main() -> anyhow::Result<()> {
                 archived: false,
             })?;
         }
+        // WHATAGRAM_DEMO_CONTACTS=1: an address book, with people who have no
+        // chat (they are found by searching, accents or not).
+        if std::env::var("WHATAGRAM_DEMO_CONTACTS").is_ok_and(|v| v == "1") {
+            for (jid, name) in people.iter() {
+                b.set_full_name(jid, name)?;
+            }
+            b.set_full_name("15550000021@s.whatsapp.net", "Zo\u{e9} Ch\u{e2}telet")?;
+            b.set_full_name("15550000022@s.whatsapp.net", "Jo\u{e3}o Silva")?;
+        }
         b.set_business_name(people[1].0, Some("Grace Hopper"), Some(true))?;
         b.upsert_chat(&ChatRow {
             id: "120363000000000001@g.us".into(),

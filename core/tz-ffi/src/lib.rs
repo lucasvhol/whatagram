@@ -380,6 +380,8 @@ mod ffi {
         fn remove_all_data(data_dir: &str) -> Result<()>;
         fn active_statuses(self: &Core) -> Result<Vec<MessageDto>>;
         fn my_jid(self: &Core) -> Result<String>;
+        /// Is this our own phone number or privacy id (the digits alone)?
+        fn is_me(self: &Core, user: &str) -> Result<bool>;
         fn status_muted(self: &Core) -> Result<Vec<String>>;
         fn status_privacy(self: &Core) -> Result<String>;
         fn publish_status(self: &Core, text: &str, color: u32, font: i32, items: Vec<OutgoingMediaDto>);
@@ -504,6 +506,8 @@ mod ffi {
         fn create_community_group(self: &Core, community: &str, name: &str);
         /// Calls: turn the microphone down while the speaker plays speech.
         fn set_echo_suppression(self: &Core, on: bool);
+        /// Times written into messages (events): 2:00 PM instead of 14:00.
+        fn set_twelve_hours(self: &Core, on: bool);
         fn set_call_devices(self: &Core, input: &str, output: &str);
         fn link_community_group(self: &Core, community: &str, group: &str, link: bool);
         /// Adds or removes a label on a chat (synced to the phone).
@@ -684,6 +688,8 @@ mod ffi {
         fn star(self: &Core, chat: &str, id: &str, starred: bool);
         /// Starred messages across chats, newest first.
         fn starred_messages(self: &Core, limit: i64) -> Result<Vec<SearchHitDto>>;
+        /// Calls across chats (or only the missed ones), newest first.
+        fn call_messages(self: &Core, missed: bool, limit: i64) -> Result<Vec<SearchHitDto>>;
         /// Message info: [recipient, delivered, read, played] per recipient
         /// (unix seconds, 0 = not yet).
         fn message_receipts(self: &Core, chat: &str, id: &str) -> Result<Vec<String>>;
@@ -1640,6 +1646,21 @@ fn init_logging(data_dir: &std::path::Path) {
 /// Accounts one data folder can hold (as tdesktop).
 const MAX_ACCOUNTS: u32 = 3;
 
+/// A row of the lists across chats (starred messages, calls).
+fn listed_hit(h: tz_core::store::SearchHit) -> SearchHitDto {
+    SearchHitDto {
+        chat: h.chat,
+        chat_title: h.chat_title.unwrap_or_default(),
+        id: h.id,
+        seq: h.seq,
+        ts: h.ts,
+        from_me: h.from_me,
+        sender: h.sender,
+        sender_name: h.sender_name.unwrap_or_default(),
+        text: h.text,
+    }
+}
+
 impl Core {
     fn open_account(&mut self, data_dir: &str, device_name: &str, offline: bool, id: u32) -> anyhow::Result<()> {
         anyhow::ensure!(self.account.is_none(), "account already open");
@@ -1892,8 +1913,10 @@ impl Core {
         self.with_reader(|r| Ok(r.search_in_chat(chat, query, limit)?.into_iter().map(|h| h.id).collect()))
     }
 
+    /// Reads on the second connection: a long search must not hold up the
+    /// screen's own reads.
     fn search_messages(&self, query: &str, limit: i64) -> anyhow::Result<Vec<SearchHitDto>> {
-        self.with_reader(|r| {
+        self.with_shared_media_reader(|r| {
             Ok(r.search_messages(query, limit)?
                 .into_iter()
                 .map(|h| SearchHitDto {
@@ -2307,6 +2330,10 @@ impl Core {
         tz_core::calls::set_echo_suppression(on);
     }
 
+    fn set_twelve_hours(&self, on: bool) {
+        tz_core::content::set_twelve_hours(on);
+    }
+
     fn set_call_devices(&self, input: &str, output: &str) {
         tz_core::calls::set_call_devices(input, output);
     }
@@ -2632,22 +2659,11 @@ impl Core {
     }
 
     fn starred_messages(&self, limit: i64) -> anyhow::Result<Vec<SearchHitDto>> {
-        self.with_reader(|r| {
-            Ok(r.starred_messages(limit)?
-                .into_iter()
-                .map(|h| SearchHitDto {
-                    chat: h.chat,
-                    chat_title: h.chat_title.unwrap_or_default(),
-                    id: h.id,
-                    seq: h.seq,
-                    ts: h.ts,
-                    from_me: h.from_me,
-                    sender: h.sender,
-                    sender_name: h.sender_name.unwrap_or_default(),
-                    text: h.text,
-                })
-                .collect())
-        })
+        self.with_reader(|r| Ok(r.starred_messages(limit)?.into_iter().map(listed_hit).collect()))
+    }
+
+    fn call_messages(&self, missed: bool, limit: i64) -> anyhow::Result<Vec<SearchHitDto>> {
+        self.with_reader(|r| Ok(r.call_messages(missed, limit)?.into_iter().map(listed_hit).collect()))
     }
 
     fn message_receipts(&self, chat: &str, id: &str) -> anyhow::Result<Vec<String>> {
@@ -3037,6 +3053,10 @@ impl Core {
     fn active_statuses(&self) -> anyhow::Result<Vec<MessageDto>> {
         self.with_reader(|r| Ok(r.active_statuses(now_secs())?.into_iter()
             .map(|m| message_dto(m, self.media.as_deref())).collect()))
+    }
+
+    fn is_me(&self, user: &str) -> anyhow::Result<bool> {
+        self.with_reader(|r| Ok(r.is_me(user)?))
     }
 
     fn my_jid(&self) -> anyhow::Result<String> {

@@ -550,6 +550,8 @@ END;
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, seq);
 -- Our messages not acked by the server yet (the outbox).
 CREATE INDEX IF NOT EXISTS messages_outbox ON messages(ts, seq) WHERE from_me = 1 AND status = 1;
+-- Calls (content::kind::CALL) of every chat, for the calls list.
+CREATE INDEX IF NOT EXISTS messages_calls ON messages(ts, seq) WHERE kind = 13;
 -- Senders still stored under a privacy id, rewritten once the mapping is known.
 CREATE INDEX IF NOT EXISTS messages_lid_sender ON messages(sender) WHERE sender LIKE '%@lid';
 
@@ -1142,6 +1144,21 @@ pub struct SearchHit {
     pub sender: String,
     pub sender_name: Option<String>,
     pub text: String,
+}
+
+/// A row of the lists across chats (starred messages, calls).
+fn listed_hit(r: &rusqlite::Row<'_>) -> rusqlite::Result<SearchHit> {
+    Ok(SearchHit {
+        chat: r.get(0)?,
+        chat_title: r.get(1)?,
+        id: r.get(2)?,
+        seq: r.get(3)?,
+        ts: r.get(4)?,
+        from_me: r.get(5)?,
+        sender: r.get(6)?,
+        sender_name: r.get(7)?,
+        text: r.get(8)?,
+    })
 }
 
 /// FTS5 query from what the user typed: every word must match, each as a
@@ -5820,6 +5837,15 @@ impl Reader {
         Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether `user` (digits, no server) is our own phone number or
+    /// privacy id: a group may mention us by either.
+    pub fn is_me(&self, user: &str) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid')")?;
+        let mine: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(!user.is_empty() && mine.iter().any(|jid| jid.split(['@', ':']).next() == Some(user)))
+    }
+
     pub fn my_jid(&self) -> Result<Option<String>> {
         Ok(self.conn.query_row(
             "SELECT value FROM meta WHERE key IN ('me_pn', 'me_lid') AND value != '' ORDER BY key DESC LIMIT 1",
@@ -6077,21 +6103,27 @@ impl Reader {
                AND coalesce(ch.locked, 0) = 0
              ORDER BY m.ts DESC, m.seq DESC LIMIT ?1"),
         )?;
-        let rows = stmt
-            .query_map(params![limit], |r| {
-                Ok(SearchHit {
-                    chat: r.get(0)?,
-                    chat_title: r.get(1)?,
-                    id: r.get(2)?,
-                    seq: r.get(3)?,
-                    ts: r.get(4)?,
-                    from_me: r.get(5)?,
-                    sender: r.get(6)?,
-                    sender_name: r.get(7)?,
-                    text: r.get(8)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let rows = stmt.query_map(params![limit], listed_hit)?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Calls across chats, newest first (shaped like search hits; the text is
+    /// the call's title, a tab and its seconds). `missed`: only the ones that
+    /// came in and were not taken.
+    pub fn call_messages(&self, missed: bool, limit: i64) -> Result<Vec<SearchHit>> {
+        let mut stmt = self.conn.prepare_cached(
+            concat!("SELECT m.chat, coalesce(nullif(ch.name, ''), ", display_name!("cc", "m.chat"), "), m.id, m.seq, m.ts,
+                    m.from_me, m.sender, ", display_name!("c", "m.sender"), ", coalesce(m.text, '')
+             FROM messages m
+             LEFT JOIN contacts c ON c.jid = m.sender
+             LEFT JOIN chats ch ON ch.id = m.chat
+             LEFT JOIN contacts cc ON cc.jid = m.chat
+             WHERE m.kind = 13 AND m.revoked = 0 AND coalesce(ch.locked, 0) = 0
+               AND (m.expires_at IS NULL OR m.expires_at > unixepoch())
+               AND (NOT ?2 OR (m.from_me = 0 AND (m.text LIKE 'Missed%' OR m.text LIKE 'Declined%')))
+             ORDER BY m.ts DESC, m.seq DESC LIMIT ?1"),
+        )?;
+        let rows = stmt.query_map(params![limit, missed], listed_hit)?.collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }
 
@@ -7360,6 +7392,40 @@ mod tests {
         assert_eq!(reader.search_in_chat("secret", "banana", 10).unwrap().len(), 1, "inside the unlocked chat it works");
         let starred: Vec<String> = reader.starred_messages(10).unwrap().into_iter().map(|h| h.chat).collect();
         assert_eq!(starred, ["open"], "starred messages skip locked chats");
+    }
+
+    #[test]
+    fn the_calls_of_every_chat_are_listed_newest_first() {
+        assert_eq!(content::kind::CALL, 13, "the index and the query name it");
+        let (_d, path, mut store) = open_tmp(42);
+        store
+            .batch(|b| {
+                for chat in ["a", "b", "secret"] {
+                    b.ensure_chat(chat, chat_kind::USER)?;
+                }
+                let call = |chat, id, ts, text| NewMessage { kind: content::kind::CALL, ..msg(chat, id, ts, text) };
+                b.upsert_message(&call("a", "1", 5, "Incoming voice call\t61"))?;
+                b.upsert_message(&call("b", "2", 9, "Missed video call\t0"))?;
+                b.upsert_message(&call("secret", "3", 10, "Missed voice call\t0"))?;
+                b.upsert_message(&msg("a", "4", 11, "not a call"))?;
+                b.set_chat_locked("secret", true)
+            })
+            .unwrap();
+        let reader = Reader::open(&path, &key(42)).unwrap();
+        let calls: Vec<(String, String)> =
+            reader.call_messages(false, 10).unwrap().into_iter().map(|h| (h.chat, h.text)).collect();
+        assert_eq!(calls, [
+            ("b".to_owned(), "Missed video call\t0".to_owned()),
+            ("a".to_owned(), "Incoming voice call\t61".to_owned()),
+        ]);
+        assert_eq!(reader.call_messages(false, 1).unwrap().len(), 1);
+        let missed: Vec<String> = reader.call_messages(true, 10).unwrap().into_iter().map(|h| h.id).collect();
+        assert_eq!(missed, ["2"], "not the one taken, nor the locked chat's");
+        let plan: String = reader
+            .conn
+            .query_row("EXPLAIN QUERY PLAN SELECT id FROM messages m WHERE m.kind = 13 ORDER BY m.ts DESC, m.seq DESC", [], |r| r.get(3))
+            .unwrap();
+        assert!(plan.contains("messages_calls"), "{plan}");
     }
 
     #[test]
@@ -9468,6 +9534,21 @@ mod tests {
             Ok(())
         }).unwrap();
         assert!(played(&store, pn, "v"));
+    }
+
+    #[test]
+    fn our_own_number_and_privacy_id_are_us() {
+        let (_dir, path, mut store) = open_tmp(52);
+        assert!(!Reader::open(&path, &key(52)).unwrap().is_me("15550000000").unwrap(), "not linked yet");
+        store.batch(|b| {
+            b.set_meta("me_pn", "15550000000@s.whatsapp.net")?;
+            b.set_meta("me_lid", "223456789012345:7@lid")
+        }).unwrap();
+        let reader = Reader::open(&path, &key(52)).unwrap();
+        assert!(reader.is_me("15550000000").unwrap());
+        assert!(reader.is_me("223456789012345").unwrap());
+        assert!(!reader.is_me("1555000000").unwrap(), "only the whole number");
+        assert!(!reader.is_me("").unwrap());
     }
 
     #[test]

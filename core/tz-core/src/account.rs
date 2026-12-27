@@ -20,7 +20,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::history_sync::HistorySyncStream;
 use whatsapp_rust::wacore::iq::{spec::IqSpec, usync::{UserInfo, UserInfoSpec}};
-use whatsapp_rust::wacore::request::InfoQuery;
+use whatsapp_rust::wacore::request::{InfoQuery, RequestUtils};
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
@@ -2950,6 +2950,52 @@ mod text_preview_tests {
         let spent = worker.store.counters() - before;
         assert_eq!(spent.statements, 0, "offline ticks ran {spent:?}");
         assert_eq!(spent.commits, 0);
+        Ok(())
+    }
+
+    /// The first moments after the start, before there is a protocol client:
+    /// what is written and forwarded then waits in the outbox. It used to be
+    /// refused, with the text already gone from the message field.
+    #[test]
+    fn sending_before_the_client_is_ready_is_queued() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let dir = tempfile::tempdir()?;
+        let dirs = AccountDirs { root: dir.path().into() };
+        let key = StoreKey::from_bytes([7; 32]);
+        let store = Store::open(&dirs.archive_db(), &key)?;
+        let media = Arc::new(MediaCache::new(dirs.media_dir(), &key));
+        let config = AccountConfig { id: 1, dirs, device_name: "test".into(), offline: true };
+        struct Quiet;
+        impl EventSink for Quiet {
+            fn emit(&self, _: u32, _: Event) {}
+        }
+        let mut worker = Worker::new(config, store, runtime.handle().clone(), Arc::new(Quiet), mpsc::channel().0, media);
+        assert!(worker.client.is_none());
+        let ada = "15550000001@s.whatsapp.net";
+        let grace = "15550000002@s.whatsapp.net";
+        let text = |text: &str| Command::SendText {
+            chat: ada.into(), text: text.into(), reply_to: None, mentions: Vec::new(), preview: None,
+        };
+
+        // Not linked to a phone: there is nobody to send it as.
+        assert!(worker.command(text("Too early")).is_err());
+        assert!(worker.store.outbox()?.is_empty());
+
+        worker.me_pn = Some("15550000009@s.whatsapp.net".into());
+        worker.command(text("First"))?;
+        worker.command(text("Second"))?;
+        let first = worker.store.outbox()?.remove(0);
+        worker.command(Command::Forward { chat: ada.into(), id: first.id.clone(), to: vec![grace.into()] })?;
+
+        let queued = worker.store.outbox()?;
+        assert_eq!(
+            queued.iter().map(|row| (row.chat.as_str(), row.text.as_deref())).collect::<Vec<_>>(),
+            [(ada, Some("First")), (ada, Some("Second")), (grace, Some("First"))]);
+        // The form that the client gives them, each one different.
+        for row in &queued {
+            assert!(row.id.len() == 22 && row.id.starts_with("3EB0"), "{}", row.id);
+        }
+        assert_eq!(queued.iter().map(|row| &row.id).collect::<HashSet<_>>().len(), 3);
         Ok(())
     }
 
@@ -10713,11 +10759,8 @@ impl Worker {
                     return Ok(());
                 }
                 let (wire_text, text, mentioned) = self.format_mentions(&chat, &text, &mentions);
-                // Ids come from the protocol client; before it exists (the
-                // first seconds after start) there is nothing to queue under.
-                let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-                let id = client.generate_message_id().to_string();
+                let id = self.new_message_id()?;
                 let me = self.me();
                 // "group|id": a private reply to a group's message.
                 let (reply_chat, reply_to) = match reply_to {
@@ -10770,7 +10813,6 @@ impl Worker {
                 self.dispatch(chat, id, message);
             }
             Command::ButtonReply { chat, id: target, index, row } => {
-                let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
                 let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
                 let info = self.store.message_info(&chat, &target)?.ok_or_else(|| anyhow!("message not found"))?;
                 let raw = info.raw.clone().ok_or_else(|| anyhow!("message has no content"))?;
@@ -10811,7 +10853,7 @@ impl Worker {
                 let Some((message, text)) = content::button_reply(&raw, index, row, context) else {
                     return Err(anyhow!("this button can't be answered here"));
                 };
-                let id = client.generate_message_id().to_string();
+                let id = self.new_message_id()?;
                 let me = self.me();
                 use whatsapp_rust::waproto::protobuf::Message as _;
                 let raw = message.encode_to_vec();
@@ -11990,12 +12032,11 @@ impl Worker {
                 if info.revoked || info.kind == content::kind::VIEW_ONCE || info.expires_at.is_some() {
                     return Ok(());
                 }
-                let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
                 let me = self.me();
                 for target in to {
                     let Ok(jid) = target.parse::<Jid>() else { continue };
                     let message = forwarded_copy(&info);
-                    let new_id = client.generate_message_id().to_string();
+                    let new_id = self.new_message_id()?;
                     use whatsapp_rust::waproto::protobuf::Message as _;
                     let raw = message.encode_to_vec();
                     self.store.batch(|b| {
@@ -12043,7 +12084,6 @@ impl Worker {
                     }
                     return Ok(());
                 }
-                let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
                 let me = self.me();
                 const ALBUM_MAX: usize = 10;
                 for target in to {
@@ -12057,15 +12097,15 @@ impl Worker {
                             });
                             continue;
                         }
-                        let parent = client.generate_message_id().to_string();
+                        let parent = self.new_message_id()?;
                         let images = chunk.iter().filter(|(_, i)| i.kind == content::kind::IMAGE).count() as u32;
                         let videos = chunk.iter().filter(|(_, i)| i.kind == content::kind::VIDEO).count() as u32;
                         use whatsapp_rust::waproto::protobuf::Message as _;
                         let prepared: Vec<_> = chunk.iter().map(|(_, info)| {
                             let mut message = forwarded_copy(info);
                             attach_album_association(&mut message, &target, &parent);
-                            (client.generate_message_id().to_string(), info, message.encode_to_vec())
-                        }).collect();
+                            Ok((self.new_message_id()?, info, message.encode_to_vec()))
+                        }).collect::<Result<_>>()?;
                         let now = now_secs();
                         let payload = Action::SendAlbumHeader { images, videos }.encode();
                         self.store.batch(|b| {
@@ -12861,13 +12901,21 @@ impl Worker {
         });
     }
 
-    /// Sends one outbox message under its stored id, unless offline or
-    /// already in flight. Re-sending an id is safe: recipients dedupe by id.
+    /// An id for a message of ours. The protocol client exists only some
+    /// moments after the start; what is written before that gets an id of the
+    /// same form and waits in the outbox, like all that is written offline.
+    fn new_message_id(&self) -> Result<String> {
+        if let Some(client) = &self.client {
+            return Ok(client.generate_message_id().to_string());
+        }
+        let me = self.me_pn.as_deref().or(self.me_lid.as_deref()).ok_or_else(|| anyhow!("Link your phone first."))?;
+        Ok(RequestUtils::message_id_at(me.parse::<Jid>().ok().as_ref(), now_secs().max(0) as u64))
+    }
+
     /// Stores a message we built (pending), then sends it.
     fn send_built(&mut self, chat: String, message: wa::Message, kind: i64, text: Option<String>) -> Result<()> {
-        let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
         let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-        let id = client.generate_message_id().to_string();
+        let id = self.new_message_id()?;
         let me = self.me();
         use whatsapp_rust::waproto::protobuf::Message as _;
         let raw = message.encode_to_vec();
@@ -12897,6 +12945,8 @@ impl Worker {
         Ok(())
     }
 
+    /// Sends one outbox message under its stored id, unless offline or
+    /// already in flight. Re-sending an id is safe: recipients dedupe by id.
     fn dispatch(&mut self, chat: String, id: String, mut message: wa::Message) {
         let chat = self.canonical_str(&chat);
         if self.store.meta(&view_once_key(&id)).ok().flatten().is_some() && message.view_once_message_v2.as_option().is_none() {
@@ -13201,12 +13251,12 @@ impl Worker {
 
     fn queue_media(&mut self, chat: &str, items: Vec<OutgoingMedia>) -> Result<()> {
         let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
-        let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
-        let parent = (items.len() > 1).then(|| client.generate_message_id().to_string());
+        let parent = if items.len() > 1 { Some(self.new_message_id()?) } else { None };
         let prepared = items.into_iter().map(|mut item| {
             item.chat = chat.to_owned();
             item.album = parent.clone();
-            self.prepare_media(item, client.generate_message_id().to_string())
+            let id = self.new_message_id()?;
+            self.prepare_media(item, id)
         }).collect::<Result<Vec<_>>>()?;
         let now = now_secs();
         let me = self.me();
@@ -13381,7 +13431,6 @@ impl Worker {
         sticker.file_enc_sha256 = None;
         sticker.media_key_timestamp = None;
         sticker.context_info = Default::default();
-        let client = self.client.clone().ok_or_else(|| anyhow!("still starting, try again"))?;
         let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
         let quoted = match &reply_to {
             Some(target) => self.store.message_info(&chat, target)?.map(|i| (target.clone(), i)),
@@ -13397,7 +13446,7 @@ impl Worker {
         let mut message = wa::Message::default();
         message.sticker_message = sticker.into();
         let raw = message.encode_to_vec();
-        let id = client.generate_message_id().to_string();
+        let id = self.new_message_id()?;
         let me = self.me();
         self.store.batch(|b| {
             b.ensure_chat(&chat, chat_kind_of(&jid))?;
