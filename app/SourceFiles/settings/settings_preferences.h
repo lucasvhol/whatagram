@@ -80,6 +80,14 @@ enum class TrayTooltipStyle {
 };
 [[nodiscard]] TrayTooltipStyle TrayTooltip();
 void SetTrayTooltip(TrayTooltipStyle style);
+// The app's icon while running (window, taskbar, tray). The exe's own icon,
+// which shortcuts show, is always the standard one.
+enum class AppIconStyle {
+	Standard, // the smiling plane
+	Kawaii, // the original drawn plane
+};
+[[nodiscard]] AppIconStyle SelectedAppIcon();
+void SetSelectedAppIcon(AppIconStyle style);
 // Advanced.
 [[nodiscard]] bool StartMinimized();
 [[nodiscard]] bool AutoCheckUpdates();

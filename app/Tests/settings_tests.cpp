@@ -172,6 +172,15 @@ void SettingsTests::preferencesPreserveDefaultsAndRoundTrip() {
 	QCOMPARE(KeepDeletedStatuses(), true);
 	SettingsInternal::Settings().remove(u"chats/keep_deleted"_q);
 	SettingsInternal::Settings().remove(u"privacy/keep_deleted_statuses"_q);
+
+	// The app's icon: the standard one unless the kawaii one was chosen.
+	SettingsInternal::Settings().remove(u"appearance/app_icon"_q);
+	QVERIFY(SelectedAppIcon() == AppIconStyle::Standard);
+	SetSelectedAppIcon(AppIconStyle::Kawaii);
+	QVERIFY(SelectedAppIcon() == AppIconStyle::Kawaii);
+	SetSelectedAppIcon(AppIconStyle::Standard);
+	QVERIFY(SelectedAppIcon() == AppIconStyle::Standard);
+	SettingsInternal::Settings().remove(u"appearance/app_icon"_q);
 }
 
 void SettingsTests::settingsAreReadFromMemoryAndSavedAtOnce() {

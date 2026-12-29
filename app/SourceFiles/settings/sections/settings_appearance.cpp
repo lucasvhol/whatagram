@@ -10,8 +10,11 @@
 #include "window/background.h"
 #include "window/seasonal.h"
 #include "window/theme.h"
+#include "window/tray.h"
 
 #include <QtCore/QTimer>
+#include <QtGui/QIcon>
+#include <QtGui/QPainter>
 
 #include <algorithm>
 #include <array>
@@ -74,6 +77,29 @@ void SettingsBox::buildAppearancePage(not_null<SettingsPage*> raw) {
 	});
 	raw->setLastEntryId(u"appearance.modern_look"_q);
 	raw->addDescription(u"Flat, rounder bubbles with a fine edge."_q);
+	raw->addDivider();
+	raw->addHeader(u"App icon"_q);
+	raw->setLastEntryId(u"appearance.app_icon"_q);
+	const auto iconTile = [=](AppIconStyle style, const QString &label) {
+		return SettingsPage::Tile{
+			.label = label,
+			.paint = [icon = QIcon(AppIconResource(style))](QPainter &p, QRect rect) {
+				p.fillRect(rect, st::windowBgOver);
+				const auto skip = rect.width() / 6;
+				icon.paint(&p, rect.marginsRemoved({ skip, skip, skip, skip }));
+			},
+			.selected = [=] { return SelectedAppIcon() == style; },
+			.choose = [=] {
+				SetSelectedAppIcon(style);
+				update();
+			},
+		};
+	};
+	raw->addTiles({
+		iconTile(AppIconStyle::Standard, u"Standard"_q),
+		iconTile(AppIconStyle::Kawaii, u"Kawaii"_q),
+	});
+	raw->addDescription(u"Used for the window, the taskbar and the tray. Shortcuts keep the standard icon."_q);
 	raw->addDivider();
 	raw->addHeader(u"Title bar"_q);
 	raw->addRadio(u"Integrated title bar"_q, [] { return !NativeWindowFrame(); }, [=] {
