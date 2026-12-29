@@ -97,12 +97,14 @@ Desktop's `Telegram/Resources/night.tdesktop-theme` (a zip) at the same commit, 
 license. The theme's background image is not copied.
 
 `app/Resources/sounds/telegram/` contains WAV adaptations of Telegram Desktop's
-message and call sounds from [`Telegram/Resources/sounds`](https://github.com/telegramdesktop/tdesktop/tree/1fdd0ea143accc8b5d917e95144cfc5f73e06395/Telegram/Resources/sounds),
+message and call sounds (the "Classic" sound pack) from [`Telegram/Resources/sounds`](https://github.com/telegramdesktop/tdesktop/tree/1fdd0ea143accc8b5d917e95144cfc5f73e06395/Telegram/Resources/sounds),
 under the same license.
 
-The Whatagram Day and Night packs incorporate sounds from the
-[KDE Ocean sound theme](https://github.com/KDE/ocean-sound-theme), © 2023
-Guilherme Marçal Silva, adapted to WAV. The adapted KDE sounds are available
+The "Ocean" and "Ethereal" sound packs (`whatagram-day/` and `whatagram-night/`)
+incorporate sounds from the [KDE Ocean sound theme](https://github.com/KDE/ocean-sound-theme),
+© 2023 Guilherme Marçal Silva, adapted to WAV: `message-new-instant` (silence
+trimmed, a little louder) is Ocean's message sound and `outcome-success` is
+Ethereal's. The adapted KDE sounds are available
 under [Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 These packs also include synthesized Whatagram call tones under GPL-3.0-or-later.
 

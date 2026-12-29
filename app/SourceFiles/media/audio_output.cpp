@@ -8,6 +8,7 @@
 #include <QtMultimedia/QAudioDevice>
 #include <QtMultimedia/QAudioOutput>
 #include <QtMultimedia/QMediaDevices>
+#include <QtMultimedia/QSoundEffect>
 
 namespace Media {
 namespace {
@@ -43,6 +44,20 @@ void ApplyOutputDevice(not_null<QAudioOutput*> output) {
 	RefreshOutputDevice(output);
 	QObject::connect(Devices(), &QMediaDevices::audioOutputsChanged, output.get(), [=] {
 		RefreshOutputDevice(output);
+	});
+}
+
+void RefreshOutputDevice(not_null<QSoundEffect*> effect) {
+	const auto device = ChosenOutputDevice();
+	if (!device.isNull() && effect->audioDevice() != device) {
+		effect->setAudioDevice(device);
+	}
+}
+
+void ApplyOutputDevice(not_null<QSoundEffect*> effect) {
+	RefreshOutputDevice(effect);
+	QObject::connect(Devices(), &QMediaDevices::audioOutputsChanged, effect.get(), [=] {
+		RefreshOutputDevice(effect);
 	});
 }
 

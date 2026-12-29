@@ -1759,19 +1759,10 @@ QString Widget::syncText() const {
 }
 
 QString Widget::completeSummary() const {
-	const auto packName = [&] {
-		switch (Window::CurrentSoundPack()) {
-		case Window::SoundPack::Telegram: return u"Telegram"_q;
-		case Window::SoundPack::WhatagramDay: return u"Ocean"_q;
-		case Window::SoundPack::WhatagramNight: return u"Ethereal"_q;
-		case Window::SoundPack::Custom: return u"Custom"_q;
-		}
-		return u"Telegram"_q;
-	}();
 	return u"%1  ·  %2 layout  ·  %3 sounds"_q
 		.arg(Window::Theme::ThemeName(Window::Theme::Current()))
 		.arg(Window::MessagesOnLeft() ? u"Telegram"_q : u"WhatsApp"_q)
-		.arg(packName);
+		.arg(Window::SoundPackName(Window::CurrentSoundPack()));
 }
 
 // The QR code, or what is there instead: loading, the code to type on the

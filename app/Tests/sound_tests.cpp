@@ -169,20 +169,42 @@ private Q_SLOTS:
 		QCOMPARE(_backend.onceCalls.size(), size_t(0));
 	}
 
+	// The Custom list names each sound after the pack it comes from.
+	void soundNamesFollowTheirPack() {
+		QCOMPARE(Window::SoundPackName(Window::SoundPack::Telegram), u"Classic"_q);
+		for (const auto pack : {
+			Window::SoundPack::Telegram,
+			Window::SoundPack::WhatagramDay,
+			Window::SoundPack::WhatagramNight,
+		}) {
+			for (const auto category : {
+				Window::SoundCategory::IncomingMessage,
+				Window::SoundCategory::IncomingCall,
+				Window::SoundCategory::CallRingback,
+				Window::SoundCategory::CallBusy,
+				Window::SoundCategory::CallConnected,
+				Window::SoundCategory::CallEnded,
+			}) {
+				const auto name = Window::SoundName(Window::PackSoundChoice(pack, category));
+				QVERIFY2(name.startsWith(Window::SoundPackName(pack) + u' '), qPrintable(name));
+			}
+		}
+	}
+
 	void packSwitchingAndLegacyMigration() {
 		QSettings s(_tempDir->path() + u"/settings.ini"_q, QSettings::IniFormat);
 		s.setValue(u"notifications/sound_pack"_q, u"whatsapp"_q);
 		s.setValue(u"notifications/wa_message_sound"_q, u"pidgin"_q);
 		s.sync();
 
-		// Removed WhatsApp / legacy Whatagram packs deterministically migrate to Whatagram Day.
+		// Removed WhatsApp / legacy Whatagram packs deterministically migrate to Ocean.
 		QCOMPARE(Window::CurrentSoundPack(), Window::SoundPack::WhatagramDay);
 
 		s.setValue(u"notifications/sound_pack"_q, u"whatagram"_q);
 		s.sync();
 		QCOMPARE(Window::CurrentSoundPack(), Window::SoundPack::WhatagramDay);
 
-		// Legacy WhatsApp custom choices migrate to Whatagram Day equivalents.
+		// Legacy WhatsApp custom choices migrate to their Ocean equivalents.
 		QCOMPARE(Window::ResolveSoundUrl(u"wa-message"_q), Window::ResolveSoundUrl(u"wg-day-message"_q));
 		QCOMPARE(Window::ResolveSoundUrl(u"wa-call-incoming"_q), Window::ResolveSoundUrl(u"wg-day-call-incoming"_q));
 

@@ -26,12 +26,12 @@ SoundPackSelector::SoundPackSelector(
 	setFocusPolicy(Qt::TabFocus);
 	setAccessibleName(u"Sound pack"_q);
 	_items = {
-		{ SoundPack::WhatagramDay, u"Ocean"_q, true },
-		{ SoundPack::WhatagramNight, u"Ethereal"_q, true },
-		{ SoundPack::Telegram, u"Telegram"_q, true },
+		{ SoundPack::WhatagramDay, SoundPackName(SoundPack::WhatagramDay), true },
+		{ SoundPack::WhatagramNight, SoundPackName(SoundPack::WhatagramNight), true },
+		{ SoundPack::Telegram, SoundPackName(SoundPack::Telegram), true },
 	};
 	if (includeCustom) {
-		_items.push_back({ SoundPack::Custom, u"Custom"_q, false });
+		_items.push_back({ SoundPack::Custom, SoundPackName(SoundPack::Custom), false });
 	}
 	resize(width(), naturalHeight());
 }

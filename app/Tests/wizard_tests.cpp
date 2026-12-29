@@ -106,6 +106,7 @@ void MessageLayoutCards::keyPressEvent(QKeyEvent*) {}
 
 namespace Window {
 SoundPack CurrentSoundPack() { return SoundPack::Telegram; }
+QString SoundPackName(SoundPack) { return u"Classic"_q; }
 void StopSoundPreview() {}
 } // namespace Window
 

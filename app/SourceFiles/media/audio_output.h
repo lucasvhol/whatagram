@@ -7,6 +7,7 @@
 #include "base/basic_types.h"
 
 class QAudioOutput;
+class QSoundEffect;
 
 namespace Media {
 
@@ -14,8 +15,10 @@ namespace Media {
 // devices change (a QAudioOutput otherwise stays on the device it was
 // created with).
 void ApplyOutputDevice(not_null<QAudioOutput*> output);
+void ApplyOutputDevice(not_null<QSoundEffect*> effect);
 
 // Re-reads the setting for one output (no change tracking).
 void RefreshOutputDevice(not_null<QAudioOutput*> output);
+void RefreshOutputDevice(not_null<QSoundEffect*> effect);
 
 } // namespace Media

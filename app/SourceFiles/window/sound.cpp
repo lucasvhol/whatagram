@@ -17,8 +17,6 @@
 #include <QtCore/QSettings>
 #include <QtCore/QUrl>
 #include <QtCore/QtEndian>
-#include <QtMultimedia/QAudioOutput>
-#include <QtMultimedia/QMediaPlayer>
 #include <QtMultimedia/QSoundEffect>
 
 #include <algorithm>
@@ -338,21 +336,30 @@ QUrl MaterializeWavUrl(const QString &cacheKey, const QByteArray &wavData) {
 	return QUrl::fromLocalFile(path);
 }
 
+// Plays with QSoundEffect, for one-off sounds too: Qt 6.12's QMediaPlayer drops
+// out for some 14 ms about 90 ms into almost every sound, which cuts a short
+// one audibly. QSoundEffect also reads the compressed files a user can choose.
 class QtSoundBackend final : public SoundBackend {
 public:
-	static QPointer<QMediaPlayer> &PreviewPlayer() {
-		static auto player = [] {
-			const auto result = new QMediaPlayer(qApp);
-			const auto output = new QAudioOutput(result);
-			Media::ApplyOutputDevice(output);
-			output->setVolume(0.55f);
-			result->setAudioOutput(output);
-			QObject::connect(result, &QMediaPlayer::errorOccurred, result, [](QMediaPlayer::Error, const QString &err) {
-				qWarning() << "[sound] playback error:" << err;
+	static QPointer<QSoundEffect> &OnceEffect() {
+		static auto effect = [] {
+			const auto result = new QSoundEffect(qApp);
+			Media::ApplyOutputDevice(result);
+			QObject::connect(result, &QSoundEffect::playingChanged, result, [=] {
+				if (!result->isPlaying()) {
+					PreviewStopped();
+				}
 			});
-			return QPointer<QMediaPlayer>(result);
+			QObject::connect(result, &QSoundEffect::statusChanged, result, [=] {
+				if (result->status() == QSoundEffect::Error) {
+					qWarning() << "[sound] can't play this file";
+					result->stop();
+					PreviewStopped();
+				}
+			});
+			return QPointer<QSoundEffect>(result);
 		}();
-		return player;
+		return effect;
 	}
 
 	static std::function<void()> &PreviewStoppedCallback() {
@@ -360,55 +367,41 @@ public:
 		return cb;
 	}
 
-	static void EnsurePreviewStateConnected(QMediaPlayer *player) {
-		static auto connected = false;
-		if (connected || !player) {
-			return;
+	static void PreviewStopped() {
+		if (const auto cb = std::exchange(PreviewStoppedCallback(), {})) {
+			cb();
 		}
-		connected = true;
-		QObject::connect(player, &QMediaPlayer::playbackStateChanged, player, [](QMediaPlayer::PlaybackState state) {
-			if (state == QMediaPlayer::StoppedState) {
-				if (const auto cb = std::exchange(PreviewStoppedCallback(), {})) {
-					cb();
-				}
-			}
-		});
 	}
 
 	void playOnce(const QUrl &url, bool preview) override {
 		if (url.isEmpty()) {
 			return;
 		}
-		const auto player = PreviewPlayer();
-		if (!player) {
+		const auto effect = OnceEffect();
+		if (!effect) {
 			return;
 		}
-		EnsurePreviewStateConnected(player);
-		if (const auto out = player->audioOutput()) {
-			const auto pct = std::clamp(Settings().value(u"notifications/volume"_q, 100).toInt(), 0, 100);
-			out->setVolume(0.55f * (pct / 100.f));
+		if (effect->isPlaying()) {
+			if (!preview) {
+				return;
+			}
+			effect->stop();
 		}
-		if (!preview && player->playbackState() == QMediaPlayer::PlayingState) {
-			return;
+		Media::RefreshOutputDevice(effect.data());
+		const auto pct = std::clamp(Settings().value(u"notifications/volume"_q, 100).toInt(), 0, 100);
+		effect->setVolume(0.55f * (pct / 100.f));
+		if (effect->source() != url || effect->status() == QSoundEffect::Error) {
+			effect->setSource(QUrl());
+			effect->setSource(url);
 		}
-		if (preview && player->playbackState() == QMediaPlayer::PlayingState) {
-			player->stop();
-		}
-		if (player->source() != url) {
-			player->setSource(url);
-		}
-		player->setPosition(0);
-		player->play();
+		effect->play();
 	}
 
 	void stopOnce() {
-		if (const auto player = PreviewPlayer()) {
-			if (player->playbackState() != QMediaPlayer::StoppedState) {
-				player->stop();
-			} else if (const auto cb = std::exchange(PreviewStoppedCallback(), {})) {
-				cb();
-			}
+		if (const auto effect = OnceEffect()) {
+			effect->stop();
 		}
+		PreviewStopped();
 	}
 
 	void playLoop(const QUrl &url, double volume) override {
@@ -418,6 +411,7 @@ public:
 		}
 		auto &effect = loopEffect();
 		effect = new QSoundEffect(qApp);
+		Media::ApplyOutputDevice(effect.data());
 		effect->setSource(url);
 		effect->setLoopCount(QSoundEffect::Infinite);
 		effect->setVolume(volume);
@@ -511,6 +505,16 @@ void SetCurrentSoundPack(SoundPack pack) {
 		? u"custom"_q
 		: u"telegram"_q;
 	settings.setValue(u"notifications/sound_pack"_q, value);
+}
+
+QString SoundPackName(SoundPack pack) {
+	switch (pack) {
+	case SoundPack::WhatagramDay: return u"Ocean"_q;
+	case SoundPack::WhatagramNight: return u"Ethereal"_q;
+	case SoundPack::Custom: return u"Custom"_q;
+	case SoundPack::Telegram: break;
+	}
+	return u"Classic"_q;
 }
 
 QString PackSoundChoice(SoundPack pack, SoundCategory category) {
@@ -942,24 +946,24 @@ QString SoundName(const QString &choice) {
 		const char *label;
 	};
 	static constexpr NameEntry kNames[] = {
-		{ "tg-message",             "Telegram Message" },
-		{ "tg-call-incoming",       "Telegram Ringtone" },
-		{ "tg-call-ringback",       "Telegram Ringback" },
-		{ "tg-call-busy",           "Telegram Call Busy" },
-		{ "tg-call-connected",      "Telegram Call Connected" },
-		{ "tg-call-ended",          "Telegram Call Ended" },
-		{ "wg-day-message",         "Whatagram Day Message" },
-		{ "wg-day-call-incoming",   "Whatagram Day Ringtone" },
-		{ "wg-day-call-ringback",   "Whatagram Day Ringback" },
-		{ "wg-day-call-busy",       "Whatagram Day Call Busy" },
-		{ "wg-day-call-connected",  "Whatagram Day Call Connected" },
-		{ "wg-day-call-ended",      "Whatagram Day Call Ended" },
-		{ "wg-night-message",       "Whatagram Night Message" },
-		{ "wg-night-call-incoming", "Whatagram Night Ringtone" },
-		{ "wg-night-call-ringback", "Whatagram Night Ringback" },
-		{ "wg-night-call-busy",     "Whatagram Night Call Busy" },
-		{ "wg-night-call-connected","Whatagram Night Call Connected" },
-		{ "wg-night-call-ended",    "Whatagram Night Call Ended" },
+		{ "tg-message",             "Classic message" },
+		{ "tg-call-incoming",       "Classic ringtone" },
+		{ "tg-call-ringback",       "Classic ringback" },
+		{ "tg-call-busy",           "Classic busy tone" },
+		{ "tg-call-connected",      "Classic call connected" },
+		{ "tg-call-ended",          "Classic call ended" },
+		{ "wg-day-message",         "Ocean message" },
+		{ "wg-day-call-incoming",   "Ocean ringtone" },
+		{ "wg-day-call-ringback",   "Ocean ringback" },
+		{ "wg-day-call-busy",       "Ocean busy tone" },
+		{ "wg-day-call-connected",  "Ocean call connected" },
+		{ "wg-day-call-ended",      "Ocean call ended" },
+		{ "wg-night-message",       "Ethereal message" },
+		{ "wg-night-call-incoming", "Ethereal ringtone" },
+		{ "wg-night-call-ringback", "Ethereal ringback" },
+		{ "wg-night-call-busy",     "Ethereal busy tone" },
+		{ "wg-night-call-connected","Ethereal call connected" },
+		{ "wg-night-call-ended",    "Ethereal call ended" },
 		{ "pidgin",                 "Pidgin" },
 		{ "pidgin-alert",           "Pidgin Alert" },
 		{ "synth-current",          "Soft Pop (In-Chat)" },

@@ -439,7 +439,7 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.id = u"notifications.sounds"_q,
 			.title = u"Sounds"_q,
 			.section = u"Notifications and sounds > Sounds"_q,
-			.keywords = u"ocean ethereal telegram custom sound pack preview tone ringtone volume"_q,
+			.keywords = u"ocean ethereal classic telegram custom sound pack preview tone ringtone volume"_q,
 			.page = P::Sounds,
 			.icon = &st::menuIconSoundOn,
 			.depth = 2,

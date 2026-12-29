@@ -29,13 +29,7 @@ QString SoundPackSummary() {
 	if (!NotificationSound()) {
 		return u"Off"_q;
 	}
-	switch (CurrentSoundPack()) {
-	case SoundPack::WhatagramDay: return u"Ocean"_q;
-	case SoundPack::WhatagramNight: return u"Ethereal"_q;
-	case SoundPack::Telegram: return u"Telegram"_q;
-	case SoundPack::Custom: return u"Custom"_q;
-	}
-	return u"Telegram"_q;
+	return SoundPackName(CurrentSoundPack());
 }
 
 // The corner of a taskbar: the tray's Whatagram icon with its badge, the

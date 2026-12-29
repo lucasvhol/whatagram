@@ -121,6 +121,10 @@ public:
 [[nodiscard]] SoundPack CurrentSoundPack();
 void SetCurrentSoundPack(SoundPack pack);
 
+// What the packs are called in the app. The one with Telegram Desktop's sounds
+// is "Classic" (its sounds are credited in docs/THIRD_PARTY.md).
+[[nodiscard]] QString SoundPackName(SoundPack pack);
+
 // Test hooks.
 void SetSoundBackendForTesting(SoundBackend *backend);
 void ResetSoundDeduplicationForTesting();
