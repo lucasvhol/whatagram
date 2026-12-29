@@ -99,7 +99,7 @@ void SettingsBox::buildAppearancePage(not_null<SettingsPage*> raw) {
 		iconTile(AppIconStyle::Standard, u"Standard"_q),
 		iconTile(AppIconStyle::Kawaii, u"Kawaii"_q),
 	});
-	raw->addDescription(u"Used for the window, the taskbar and the tray. Shortcuts keep the standard icon."_q);
+	raw->addDescription(u"Changes the window, taskbar and tray icon, while shortcuts keep the standard one."_q);
 	raw->addDivider();
 	raw->addHeader(u"Title bar"_q);
 	raw->addRadio(u"Integrated title bar"_q, [] { return !NativeWindowFrame(); }, [=] {

@@ -1097,7 +1097,10 @@ void BadgeCounterPreview::paintEvent(QPaintEvent *e) {
 		const auto badgeSize = S(16);
 		auto badge = TaskbarBadge(count, int(std::ceil(badgeSize * ratio)), muted);
 		badge.setDevicePixelRatio(ratio);
-		p.drawImage(QRect(icon.right() + 1 - badgeSize + S(5), icon.bottom() + 1 - badgeSize + S(3), badgeSize, badgeSize), badge);
+		const auto badgeTop = TaskbarBadgeOnTop()
+			? (icon.y() - S(7))
+			: (icon.bottom() + 1 - badgeSize + S(3));
+		p.drawImage(QRect(icon.right() + 1 - badgeSize + S(6), badgeTop, badgeSize, badgeSize), badge);
 	}
 }
 

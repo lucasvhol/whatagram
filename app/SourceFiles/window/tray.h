@@ -29,24 +29,33 @@ namespace Window {
 [[nodiscard]] QString AppIconResource(AppIconStyle style);
 // Picks the base again (the season, its preference or the choice changed).
 void RefreshAppIconSource();
+// Gives the taskbar the icon in the very size it draws, now and whenever the
+// window's icon or scale changes. Qt's own is larger: Windows shrinks it,
+// which blurs it.
+void KeepTaskbarIconSharp(QWidget *window);
+[[nodiscard]] int TaskbarIconSize(int dpi);
 // tdesktop: the unread count over the window's taskbar button (Windows'
 // overlay icon); 0 removes it.
 void SetTaskbarBadge(QWidget *window, int count, bool muted = false);
 // That overlay, `size` pixels square (Settings previews it).
 [[nodiscard]] QImage TaskbarBadge(int count, int size, bool muted = false);
+// Whether this Windows draws it over the icon's top right corner, not the
+// bottom right one (seen on build 26300; older ones use the bottom).
+[[nodiscard]] bool TaskbarBadgeOnTop();
+// The part of it the counter fills, for a text of `length` characters.
+[[nodiscard]] QRect TaskbarBadgeRect(int length, int size);
 
 // The tray's own icon: the plane alone on a transparent canvas, made for
-// tray sizes. With unread messages a dot sits apart from it in the bottom
-// right corner, red, or gray when everything unread is muted; the plane
-// keeps its size and shape either way.
+// tray sizes. With unread messages a dot sits in the bottom right corner,
+// red, or gray when everything unread is muted, with a clear gap around it;
+// the plane keeps its size.
 inline constexpr auto kTrayIconResource = ":/app/tray/whatagram_tray.ico";
 inline constexpr auto kKawaiiIconResource = ":/app/kawaii/whatagram.ico";
 inline constexpr auto kKawaiiTrayIconResource = ":/app/kawaii/whatagram_tray.ico";
-// The dot's diameter and center, as fractions of the canvas: in the empty
-// corner under the plane's right edge, about 8% of the canvas from it at
-// every size (1.3px at 16px), the plane at its full size.
-inline constexpr auto kTrayBadgeDiameter = 0.23;
-inline constexpr auto kTrayBadgeCenter = 0.88;
+// The dot (5px at 16px, about a third of the canvas at every size), and the
+// gap around it, which takes at most the very tip of the plane.
+[[nodiscard]] QRect TrayBadgeRect(int size);
+[[nodiscard]] int TrayBadgeGap(int size);
 [[nodiscard]] QIcon TrayIcon(int unread = 0, bool muted = false);
 // One size of it, as the tray shows it.
 [[nodiscard]] QImage TrayIconImage(int size, int unread = 0, bool muted = false);

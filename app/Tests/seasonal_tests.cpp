@@ -139,6 +139,7 @@ private Q_SLOTS:
 	void everyThemeRenders();
 	void highDpiSprites();
 	void trayBadgeSitsApartInTheBottomRight();
+	void taskbarBadgeLeavesTheIconVisible();
 	void trayIconStyleSettingIsForgotten();
 	void frameCost();
 
@@ -1128,14 +1129,17 @@ void SeasonalTests::trayBadgeSitsApartInTheBottomRight() {
 	QVERIFY(!AppIcon().availableSizes().isEmpty());
 	QVERIFY(!TrayIcon(7).availableSizes().isEmpty());
 
-	for (const auto size : { 16, 20, 24, 32, 48 }) {
+	for (const auto size : { 16, 20, 24, 28, 32, 40, 48 }) {
 		const auto tag = QString::number(size);
 		const auto plain = TrayIconImage(size, 0);
 		const auto unread = TrayIconImage(size, 7);
 		const auto muted = TrayIconImage(size, 7, true);
 		QCOMPARE(plain.size(), QSize(size, size));
-		const auto center = QPointF(size * kTrayBadgeCenter, size * kTrayBadgeCenter);
-		const auto radius = size * kTrayBadgeDiameter / 2.;
+		const auto dot = TrayBadgeRect(size);
+		const auto gap = TrayBadgeGap(size);
+		QVERIFY(dot.width() >= 5 && dot.right() == size - 1 && dot.bottom() == size - 1);
+		const auto center = QRectF(dot).center();
+		const auto radius = dot.width() / 2.;
 		const auto distance = [&](int x, int y) {
 			return std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y());
 		};
@@ -1151,25 +1155,62 @@ void SeasonalTests::trayBadgeSitsApartInTheBottomRight() {
 		QVERIFY2(plain.pixelColor(at).alpha() < 40, qPrintable(tag));
 
 		auto plane = 0;
+		auto cut = 0;
 		for (auto y = 0; y != size; ++y) {
 			for (auto x = 0; x != size; ++x) {
 				const auto d = distance(x, y);
 				// Away from the dot the plane is untouched: not shrunk,
 				// moved or cut into.
-				if (d > radius + 1.) {
+				if (d > radius + gap + 1.) {
 					QVERIFY2(unread.pixel(x, y) == plain.pixel(x, y),
 						qPrintable(u"%1 at %2,%3"_q.arg(tag).arg(x).arg(y)));
 				}
-				// A transparent gap around the dot: the plane keeps clear.
-				if (d <= radius + size * 0.04) {
-					QVERIFY2(qAlpha(plain.pixel(x, y)) < 64,
-						qPrintable(u"%1 plane at %2,%3"_q.arg(tag).arg(x).arg(y)));
+				// A clear gap around the dot.
+				if (d > radius + gap * 0.5 - 0.1 && d < radius + gap * 0.5 + 0.1 && gap > 1) {
+					QVERIFY2(qAlpha(unread.pixel(x, y)) < 64,
+						qPrintable(u"%1 gap at %2,%3"_q.arg(tag).arg(x).arg(y)));
 				}
-				plane += (qAlpha(plain.pixel(x, y)) > 128) ? 1 : 0;
+				const auto solid = (qAlpha(plain.pixel(x, y)) > 128);
+				plane += solid ? 1 : 0;
+				cut += (solid && d <= radius + gap) ? 1 : 0;
 			}
 		}
 		// The plane itself is there, filling most of the canvas.
 		QVERIFY2(plane > size * size / 4, qPrintable(tag));
+		// The dot and its gap take no more than the plane's tip.
+		QVERIFY2(cut * 100 < plane * 6, qPrintable(u"%1: %2 of %3"_q.arg(tag).arg(cut).arg(plane)));
+	}
+}
+
+void SeasonalTests::taskbarBadgeLeavesTheIconVisible() {
+	for (const auto size : { 16, 20, 24, 32 }) {
+		for (const auto count : { 3, 42, 120 }) {
+			const auto length = (count > 99) ? 3 : QString::number(count).size();
+			const auto tag = u"%1 at %2"_q.arg(count).arg(size);
+			const auto badge = TaskbarBadge(count, size);
+			const auto pill = TaskbarBadgeRect(int(length), size);
+			QVERIFY2(QRect(0, 0, size, size).contains(pill), qPrintable(tag));
+			auto white = QRect();
+			for (auto y = 0; y != size; ++y) {
+				for (auto x = 0; x != size; ++x) {
+					const auto color = badge.pixelColor(x, y);
+					if (!pill.contains(x, y)) {
+						QVERIFY2(color.alpha() == 0, qPrintable(tag));
+					} else if (color.alpha() == 255) {
+						// Red to white: no colored edges on the digits.
+						QVERIFY2(std::abs(color.green() - color.blue()) < 24, qPrintable(tag));
+						if (color.green() > 170) {
+							white |= QRect(x, y, 1, 1);
+						}
+					}
+				}
+			}
+			// The count is there, inside the pill and in its middle.
+			QVERIFY2(white.height() * 2 >= pill.height(), qPrintable(tag));
+			QVERIFY2(std::abs((white.top() - pill.top()) - (pill.bottom() - white.bottom())) <= 1, qPrintable(tag));
+			QVERIFY2(std::abs((white.left() - pill.left()) - (pill.right() - white.right())) <= 2, qPrintable(tag));
+			QVERIFY2(white.left() > pill.left() && white.right() < pill.right(), qPrintable(tag));
+		}
 	}
 }
 

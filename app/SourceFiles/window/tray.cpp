@@ -5,12 +5,16 @@
 #include "settings/settings_preferences.h"
 #include "core/application.h"
 
+#include <QtGui/QFontMetrics>
 #include <QtGui/QPainter>
 #include <cmath>
 #include <QtGui/QPainterPath>
+#include <QtCore/QEvent>
 #include <QtCore/QFileInfo>
+#include <QtCore/QAbstractNativeEventFilter>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
+#include <QtCore/QOperatingSystemVersion>
 #include <QtCore/QSettings>
 #include <QtGui/QCursor>
 #include <QtWidgets/QSystemTrayIcon>
@@ -75,8 +79,11 @@ const QIcon &TrayBaseIcon() {
 	return cache.icon;
 }
 
+const auto kUnreadColor = QColor(0xF2, 0x3C, 0x34);
+const auto kMutedColor = QColor(0x8A, 0x8A, 0x8A);
+
 // The plane at its full size (the icon's own frame for this size), and the
-// dot apart from it.
+// dot apart from it, in the corner and on whole pixels.
 QImage PaintTray(int size, int unread, bool muted) {
 	auto image = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
 	image.fill(Qt::transparent);
@@ -88,17 +95,23 @@ QImage PaintTray(int size, int unread, bool muted) {
 		p.drawPixmap(QRect(0, 0, size, size), plane);
 	}
 	if (unread > 0) {
-		const auto d = size * kTrayBadgeDiameter;
-		const auto center = QPointF(size * kTrayBadgeCenter, size * kTrayBadgeCenter);
+		const auto dot = TrayBadgeRect(size);
+		const auto gap = TrayBadgeGap(size);
 		p.setPen(Qt::NoPen);
-		p.setBrush(muted ? QColor(0x88, 0x88, 0x88) : QColor(0xF2, 0x3C, 0x34));
-		p.drawEllipse(center, d / 2., d / 2.);
+		p.setBrush(Qt::black);
+		p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+		p.drawEllipse(dot.marginsAdded({ gap, gap, gap, gap }));
+		p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+		p.setBrush(muted ? kMutedColor : kUnreadColor);
+		p.drawEllipse(dot);
 	}
 	return image;
 }
 
-// tdesktop's taskbar counter: a red circle (gray when muted) with the
-// count in white, as large as the small icons Windows draws there.
+// The taskbar counter: a red pill (gray when muted) with the count in white.
+// Windows puts this square over the icon's top right corner (new builds) or its
+// bottom right one, so the pill takes only the square's own top right corner:
+// there it leaves the plane's face visible in both.
 QImage TaskbarBadgeImage(int count, int size, bool muted) {
 	auto image = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
 	image.fill(Qt::transparent);
@@ -106,25 +119,155 @@ QImage TaskbarBadgeImage(int count, int size, bool muted) {
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setRenderHint(QPainter::TextAntialiasing);
 	p.setPen(Qt::NoPen);
-	p.setBrush(muted ? QColor(0x8A, 0x8A, 0x8A) : QColor(0xF2, 0x3C, 0x34));
-	p.drawEllipse(QRectF(0, 0, size, size));
+	p.setBrush(muted ? kMutedColor : kUnreadColor);
 	const auto text = (count > 99) ? u"99+"_q : QString::number(count);
+	const auto pill = TaskbarBadgeRect(int(text.size()), size);
+	p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
 	auto font = QFont(u"Segoe UI"_q);
 	font.setBold(true);
-	font.setPixelSize(std::max(int(size * (text.size() == 1 ? 0.72 : text.size() == 2 ? 0.6 : 0.44)), 6));
-	p.setFont(font);
-	p.setPen(Qt::white);
-	p.drawText(QRect(0, 0, size, size), Qt::AlignCenter, text);
+	font.setPixelSize(std::max(qRound(size * (text.size() < 3 ? 0.62 : 0.5)), 7));
+	if (text.size() > 2) {
+		font.setLetterSpacing(QFont::AbsoluteSpacing, -size / 24.);
+	}
+	// Windows smooths text with colored edges, which show at this size: the
+	// digits are drawn apart, with room around them, and used as a plain mask.
+	auto digits = QImage(3 * size, 3 * size, QImage::Format_RGB32);
+	digits.fill(Qt::black);
+	auto q = QPainter(&digits);
+	q.setFont(font);
+	q.setPen(Qt::white);
+	q.drawText(size, 2 * size, text);
+	q.end();
+	auto mask = QImage(digits.size(), QImage::Format_ARGB32_Premultiplied);
+	auto ink = QRect();
+	for (auto y = 0; y != digits.height(); ++y) {
+		for (auto x = 0; x != digits.width(); ++x) {
+			const auto pixel = digits.pixel(x, y);
+			const auto shade = (qRed(pixel) + qGreen(pixel) + qBlue(pixel)) / 3;
+			mask.setPixel(x, y, qRgba(shade, shade, shade, shade));
+			if (shade > 127) {
+				ink |= QRect(x, y, 1, 1);
+			}
+		}
+	}
+	// Centered by what was drawn: a font's own measures may be off by
+	// pixels, and here each one shows.
+	p.setClipRect(pill);
+	p.drawImage(
+		pill.x() + qRound((pill.width() - ink.width()) / 2.) - ink.x(),
+		pill.y() + qRound((pill.height() - ink.height()) / 2.) - ink.y(),
+		mask);
 	return image;
 }
 
+// The counter the taskbar shows, and the one it should show.
+struct TaskbarBadgeState {
+	std::pair<int, bool> shown = { -1, false };
+	std::pair<int, bool> wanted = { 0, false };
+};
+
+TaskbarBadgeState &BadgeState() {
+	static auto result = TaskbarBadgeState();
+	return result;
+}
+
+void RepeatTaskbarBadge(QWidget *window) {
+	auto &state = BadgeState();
+	state.shown = { -1, false };
+	SetTaskbarBadge(window, state.wanted.first, state.wanted.second);
+}
+
+#ifdef Q_OS_WIN
+class TaskbarIconKeeper final : public QObject, public QAbstractNativeEventFilter {
+public:
+	explicit TaskbarIconKeeper(QWidget *window)
+	: QObject(window)
+	, _window(window)
+	, _buttonCreated(RegisterWindowMessageW(L"TaskbarButtonCreated")) {
+		window->installEventFilter(this);
+		qApp->installNativeEventFilter(this);
+		schedule();
+	}
+	~TaskbarIconKeeper() {
+		qApp->removeNativeEventFilter(this);
+		if (_icon) {
+			DestroyIcon(_icon);
+		}
+	}
+
+	bool eventFilter(QObject *object, QEvent *e) override {
+		const auto type = e->type();
+		if (type == QEvent::WindowIconChange
+			|| type == QEvent::DevicePixelRatioChange
+			|| type == QEvent::WinIdChange) {
+			schedule();
+		} else if (type == QEvent::Show) {
+			// Still hidden: Windows takes the icon when it makes the button.
+			apply();
+		}
+		return QObject::eventFilter(object, e);
+	}
+
+	// The taskbar has made the window's button, at first or after Explorer
+	// restarted: only now it takes the counter.
+	bool nativeEventFilter(const QByteArray &, void *message, qintptr *) override {
+		const auto msg = static_cast<MSG*>(message);
+		if (_buttonCreated
+			&& msg->message == _buttonCreated
+			&& _window->testAttribute(Qt::WA_WState_Created)
+			&& msg->hwnd == reinterpret_cast<HWND>(_window->winId())) {
+			schedule();
+			QMetaObject::invokeMethod(this, [=] { RepeatTaskbarBadge(_window); }, Qt::QueuedConnection);
+		}
+		return false;
+	}
+
+private:
+	void schedule() { // after Qt has set its own
+		if (!std::exchange(_scheduled, true)) {
+			QMetaObject::invokeMethod(this, [=] { apply(); }, Qt::QueuedConnection);
+		}
+	}
+	void apply() {
+		_scheduled = false;
+		if (!_window->testAttribute(Qt::WA_WState_Created)) {
+			return; // shown later
+		}
+		const auto hwnd = reinterpret_cast<HWND>(_window->winId());
+		const auto side = TaskbarIconSize(int(GetDpiForWindow(hwnd)));
+		const auto icon = AppIcon().pixmap(QSize(side, side), 1.).toImage().toHICON();
+		if (!icon) {
+			return;
+		}
+		SendMessage(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+		if (const auto old = std::exchange(_icon, icon)) {
+			DestroyIcon(old);
+		}
+	}
+
+	QWidget *_window = nullptr;
+	const UINT _buttonCreated = 0;
+	HICON _icon = nullptr;
+	bool _scheduled = false;
+};
+#endif
+
 } // namespace
+
+int TaskbarIconSize(int dpi) {
+	return qRound(24 * std::max(dpi, 96) / 96.);
+}
+
+void KeepTaskbarIconSharp(QWidget *window) {
+#ifdef Q_OS_WIN
+	new TaskbarIconKeeper(window);
+#endif
+}
 
 void SetTaskbarBadge(QWidget *window, int count, bool muted) {
 #ifdef Q_OS_WIN
 	static ITaskbarList3 *list = nullptr;
 	static auto tried = false;
-	static auto shown = std::pair<int, bool>{ -1, false };
 	if (!tried) {
 		tried = true;
 		if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&list)))
@@ -133,10 +276,12 @@ void SetTaskbarBadge(QWidget *window, int count, bool muted) {
 			list = nullptr;
 		}
 	}
+	count = std::max(count, 0);
+	auto &shown = BadgeState().shown;
+	BadgeState().wanted = { count, muted };
 	if (!list || !window) {
 		return;
 	}
-	count = std::max(count, 0);
 	if (shown == std::pair{ count, muted }) {
 		return;
 	}
@@ -155,6 +300,26 @@ void SetTaskbarBadge(QWidget *window, int count, bool muted) {
 	// tries again.
 	shown = SUCCEEDED(result) ? std::pair{ count, muted } : std::pair{ -1, false };
 #endif
+}
+
+QRect TrayBadgeRect(int size) {
+	// Rounded down: a pixel more is a third of a small icon, near its smile.
+	const auto side = std::max(int(size * 0.32), 5);
+	return QRect(size - side, size - side, side, side);
+}
+
+int TrayBadgeGap(int size) {
+	return std::max(qRound(size * 0.06), 1);
+}
+
+QRect TaskbarBadgeRect(int length, int size) {
+	const auto height = qRound(size * 0.6875); // 11 of 16 pixels
+	const auto width = (length <= 1) ? height : (length == 2) ? qRound(size * 0.875) : size;
+	return QRect(size - width, 0, width, height);
+}
+
+bool TaskbarBadgeOnTop() {
+	return QOperatingSystemVersion::current().microVersion() >= 26300;
 }
 
 QImage TaskbarBadge(int count, int size, bool muted) {
@@ -191,7 +356,7 @@ QString TrayTooltipText(int unread, TrayTooltipStyle style) {
 QIcon TrayIcon(int unread, bool muted) {
 	// The sizes Windows asks for at 100% to 200% scale.
 	auto icon = QIcon();
-	for (const auto size : { 16, 20, 24, 32, 40, 48, 64 }) {
+	for (const auto size : { 16, 20, 24, 28, 32, 40, 48, 64 }) {
 		icon.addPixmap(QPixmap::fromImage(PaintTray(size, unread, muted)));
 	}
 	return icon;
