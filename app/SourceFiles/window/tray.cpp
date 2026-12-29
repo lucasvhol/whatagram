@@ -331,12 +331,6 @@ void RefreshAppIconSource() {
 	TrayBaseIconCache() = BaseIconState();
 }
 
-QString AppIconResource(AppIconStyle style) {
-	return QString::fromLatin1((style == AppIconStyle::Kawaii)
-		? kKawaiiIconResource
-		: kStandardIconResource);
-}
-
 QIcon AppIcon() {
 	return BaseIcon();
 }

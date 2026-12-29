@@ -1454,6 +1454,8 @@ introPrefsPatternPad: 2px;
 introPrefsPatternLabelHeight: 20px;
 introPrefsPatternRadius: 8px;
 introPrefsPatternMinWidth: 48px;
+introPrefsIconCardHeight: 60px;
+introPrefsIconCardIcon: 40px;
 layoutCardPadding: 8px;
 layoutCardGap: 10px;
 layoutCardRadius: 10px;

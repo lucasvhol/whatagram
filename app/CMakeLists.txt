@@ -116,6 +116,8 @@ PRIVATE
     intro/category_preview.cpp
     intro/category_preview.h
     intro/intro_widget.cpp
+    intro/app_icon_cards.cpp
+    intro/app_icon_cards.h
     intro/menu_card.cpp
     intro/menu_card.h
     intro/notification_preview.cpp
@@ -974,6 +976,7 @@ add_executable(WhatagramWizardTests
     SourceFiles/intro/category_preview.cpp
     SourceFiles/dialogs/filter_tabs.cpp
     SourceFiles/intro/intro_widget.cpp
+    SourceFiles/intro/app_icon_cards.cpp
     SourceFiles/intro/menu_card.cpp
     SourceFiles/window/auto_download.cpp
     SourceFiles/intro/notification_preview.cpp

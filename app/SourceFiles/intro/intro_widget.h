@@ -63,6 +63,7 @@ void SetOnboardingCompleted(bool completed);
 [[nodiscard]] Stage SavedOnboardingStage();
 void SetSavedOnboardingStage(Stage stage);
 
+class AppIconCards;
 class WallpaperPatternCards;
 
 // The festive row's description on `today` (what it does, what is
@@ -177,7 +178,7 @@ private:
 	bool _syncAutoAdvanced = false;
 	QTimer _syncAdvanceTimer;
 	bool _phoneEntryMode = false;
-	QPixmap _appIcon; // drawn once for its size
+	QPixmap _appIcon; // drawn once for its size and the chosen icon
 	Ui::InfiniteRadialAnimation _spinner;
 	Ui::Animations::Simple _qrFade;
 	Ui::Animations::Simple _syncShown;
@@ -205,6 +206,7 @@ private:
 	QPointer<WallpaperPatternCards> _patternCards;
 	QPointer<Ui::Whatagram::MessageLayoutCards> _layoutCards;
 	QPointer<Ui::ToggleRow> _seasonal;
+	QPointer<AppIconCards> _iconCards;
 	QPointer<Ui::ToggleRow> _categoryBar;
 	QPointer<Ui::RpWidget> _menuCard;
 	std::shared_ptr<Ui::RadiobuttonGroup> _downloadGroup;

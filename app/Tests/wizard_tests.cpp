@@ -3,6 +3,7 @@
 #include "dialogs/category_editor.h"
 #include "ui/widgets/buttons.h"
 #include "intro/phone_number.h"
+#include "intro/app_icon_cards.h"
 #include "intro/category_preview.h"
 #include "intro/intro_widget.h"
 #include "intro/menu_card.h"
@@ -132,6 +133,7 @@ private Q_SLOTS:
 	void toggleRowTogglesOnClickAndSpaceAndEmitsOnce();
 	void festiveRowIsTruthfulInAndOutOfSeason();
 	void wizardAndSettingsStayInSync();
+	void appIconIsChosenInTheFirstStep();
 	void mainMenuTableIsTheOneOrder();
 	void menuLeavesOutWhatHasItsOwnTab();
 	void layoutStepFollowsTheTable();
@@ -492,6 +494,51 @@ void WizardTests::wizardAndSettingsStayInSync() {
 	QVERIFY(FestiveEnabled());
 }
 
+void WizardTests::appIconIsChosenInTheFirstStep() {
+	const auto find = [](QWidget *parent) -> Intro::AppIconCards* {
+		for (const auto child : parent->findChildren<QWidget*>()) {
+			if (const auto cards = dynamic_cast<Intro::AppIconCards*>(child)) {
+				return cards;
+			}
+		}
+		return nullptr;
+	};
+	anim::SetDisabled(true);
+	SetSelectedAppIcon(AppIconStyle::Standard);
+	Intro::Widget widget(nullptr);
+	for (const auto width : { 1280, 700, int(st::windowMinWidth) }) {
+		widget.resize(width, 800);
+		widget.setStage(Intro::Stage::MakeItYours);
+		QVERIFY(!widget.grab().isNull()); // a hidden widget lays out when drawn
+		const auto cards = find(&widget);
+		QVERIFY(cards && cards->isVisibleTo(&widget));
+		const auto standard = cards->cardRect(AppIconStyle::Standard);
+		const auto kawaii = cards->cardRect(AppIconStyle::Kawaii);
+		QVERIFY(cards->rect().contains(standard) && cards->rect().contains(kawaii));
+		QVERIFY(standard.right() < kawaii.left());
+		QVERIFY(standard.width() > 2 * st::introPrefsIconCardIcon);
+
+		// Under nothing else of its step.
+		for (const auto child : cards->parentWidget()->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
+			QVERIFY(child == cards || !child->isVisibleTo(&widget) || !child->geometry().intersects(cards->geometry()));
+		}
+
+		QTest::mouseClick(cards, Qt::LeftButton, {}, kawaii.center());
+		QCOMPARE(SelectedAppIcon(), AppIconStyle::Kawaii);
+		QTest::mouseClick(cards, Qt::LeftButton, {}, standard.center());
+		QCOMPARE(SelectedAppIcon(), AppIconStyle::Standard);
+		QTest::keyClick(cards, Qt::Key_Right);
+		QCOMPARE(SelectedAppIcon(), AppIconStyle::Standard); // only moved there
+		QTest::keyClick(cards, Qt::Key_Space);
+		QCOMPARE(SelectedAppIcon(), AppIconStyle::Kawaii);
+		QTest::keyClick(cards, Qt::Key_Left);
+		QTest::keyClick(cards, Qt::Key_Return);
+		QCOMPARE(SelectedAppIcon(), AppIconStyle::Standard);
+	}
+	widget.setStage(Intro::Stage::ChatYourWay);
+	QVERIFY(!find(&widget)->isVisibleTo(&widget));
+}
+
 void WizardTests::mainMenuTableIsTheOneOrder() {
 	// The side menu's order (MainWindow::showMainMenu walks this table).
 	auto ids = QStringList();
@@ -840,6 +887,7 @@ void WizardTests::keyboardReachesEveryControl() {
 				|| dynamic_cast<Ui::Checkbox*>(child)
 				|| dynamic_cast<Ui::LinkButton*>(child)
 				|| (dynamic_cast<Ui::RoundButton*>(child) && child->parentWidget() == &widget)
+				|| dynamic_cast<Intro::AppIconCards*>(child)
 				|| dynamic_cast<Window::Theme::ThemeFamilyCards*>(child)) {
 				// (MessageLayoutCards is stubbed in this binary.)
 				wanted.insert(child);

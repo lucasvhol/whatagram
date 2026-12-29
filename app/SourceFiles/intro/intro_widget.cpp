@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "intro/intro_widget.h"
 
+#include "intro/app_icon_cards.h"
 #include "intro/category_preview.h"
 #include "intro/menu_card.h"
 #include "window/auto_download.h"
@@ -26,6 +27,7 @@
 #include "window/settings_box.h"
 #include "window/sound.h"
 #include "window/theme.h"
+#include "window/tray.h"
 #include "styles/style_whatagram.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
@@ -697,7 +699,7 @@ void Widget::buildPreferencesScroll() {
 	auto inner = object_ptr<Ui::RpWidget>(_prefsScroll.data());
 	_prefsInner = inner.data();
 
-	// Step 1: Make it yours (Theme + Wallpaper Pattern).
+	// Step 1: Make it yours (Theme + Wallpaper Pattern + App icon).
 	_themeCards = Ui::CreateChild<Window::Theme::ThemeFamilyCards>(_prefsInner);
 	_patternCards = Ui::CreateChild<WallpaperPatternCards>(_prefsInner);
 	_seasonal = Ui::CreateChild<Ui::ToggleRow>(
@@ -706,6 +708,7 @@ void Widget::buildPreferencesScroll() {
 		Window::FestiveEnabled(),
 		FestiveDescription(QDate::currentDate()));
 	_seasonal->setIcon(PaintFestiveRowIcon);
+	_iconCards = Ui::CreateChild<AppIconCards>(_prefsInner);
 
 	// Step 2: Chat your way (Layout + Enter).
 	_layoutCards = Ui::CreateChild<Ui::Whatagram::MessageLayoutCards>(
@@ -821,6 +824,8 @@ void Widget::buildPreferencesScroll() {
 	// Settings changed elsewhere (or by another step) show here too.
 	Window::SettingsChanges() | rpl::on_next([=] {
 		refreshPreferencesUi();
+		_appIcon = QPixmap();
+		update();
 	}, lifetime());
 	_desktopNotify->checkedChanges() | rpl::on_next([](bool on) {
 		Window::SetDesktopNotifications(on);
@@ -973,6 +978,7 @@ void Widget::updateScrollFade() {
 void Widget::refreshPreferencesUi() {
 	if (_themeCards) _themeCards->update();
 	if (_patternCards) _patternCards->update();
+	if (_iconCards) _iconCards->update();
 	if (_layoutCards) _layoutCards->update();
 	if (_seasonal) {
 		_seasonal->setChecked(
@@ -1064,6 +1070,7 @@ void Widget::updateControlsVisibility() {
 	if (_themeCards) _themeCards->setVisible(_stage == Stage::MakeItYours);
 	if (_patternCards) _patternCards->setVisible(_stage == Stage::MakeItYours);
 	if (_seasonal) _seasonal->setVisible(_stage == Stage::MakeItYours);
+	if (_iconCards) _iconCards->setVisible(_stage == Stage::MakeItYours);
 	if (_layoutCards) _layoutCards->setVisible(_stage == Stage::ChatYourWay);
 	if (_menuCard) _menuCard->setVisible(_stage == Stage::Layout);
 	if (_categoryBar) _categoryBar->setVisible(_stage == Stage::Layout);
@@ -1377,8 +1384,13 @@ int Widget::layoutPreferencesStage(int left, int width, int top) {
 		place(_themeCards);
 		section(u"Wallpaper pattern"_q);
 		place(_patternCards);
-		section(u"Holidays"_q);
-		placeRow(_seasonal);
+		pair([&] {
+			section(u"Holidays"_q);
+			placeRow(_seasonal);
+		}, [&] {
+			section(u"App icon"_q);
+			place(_iconCards);
+		});
 	} else if (_stage == Stage::ChatYourWay) {
 		section(u"Message layout"_q);
 		place(_layoutCards);
@@ -1712,7 +1724,7 @@ void Widget::paintAppIcon(QPainter &p, QRect rect) {
 		_appIcon.setDevicePixelRatio(ratio);
 		_appIcon.fill(Qt::transparent);
 		auto q = QPainter(&_appIcon);
-		QIcon(u":/app/whatagram.ico"_q).paint(&q, QRect(QPoint(), rect.size()));
+		QIcon(Window::AppIconResource(Window::SelectedAppIcon())).paint(&q, QRect(QPoint(), rect.size()));
 	}
 	p.drawPixmap(rect.topLeft(), _appIcon);
 }
@@ -1993,7 +2005,7 @@ void Widget::paintPersonalizationChrome(QPainter &p) {
 		? u"Your layout"_q
 		: u"Stay connected"_q;
 	const auto subtitle = (_stage == Stage::MakeItYours)
-		? u"Choose a theme, a wallpaper pattern and holiday extras."_q
+		? u"Choose a theme, a wallpaper pattern, holiday extras and the app icon."_q
 		: (_stage == Stage::ChatYourWay)
 		? u"Pick your message layout and how messages are sent."_q
 		: (_stage == Stage::Layout)

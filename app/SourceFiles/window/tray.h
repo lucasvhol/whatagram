@@ -6,6 +6,7 @@
 #pragma once
 
 #include "settings/settings_preferences.h"
+#include "window/seasonal.h"
 
 #include <QtCore/QObject>
 #include <QtGui/QIcon>
@@ -26,7 +27,12 @@ namespace Window {
 // else the one chosen in Settings. Unread counts go on the taskbar's overlay.
 [[nodiscard]] QIcon AppIcon();
 // The icon of a style, whatever the season and the choice.
-[[nodiscard]] QString AppIconResource(AppIconStyle style);
+inline constexpr auto kKawaiiIconResource = ":/app/kawaii/whatagram.ico";
+[[nodiscard]] inline QString AppIconResource(AppIconStyle style) {
+	return QString::fromLatin1((style == AppIconStyle::Kawaii)
+		? kKawaiiIconResource
+		: kStandardIconResource);
+}
 // Picks the base again (the season, its preference or the choice changed).
 void RefreshAppIconSource();
 // Gives the taskbar the icon in the very size it draws, now and whenever the
@@ -50,7 +56,6 @@ void SetTaskbarBadge(QWidget *window, int count, bool muted = false);
 // red, or gray when everything unread is muted, with a clear gap around it;
 // the plane keeps its size.
 inline constexpr auto kTrayIconResource = ":/app/tray/whatagram_tray.ico";
-inline constexpr auto kKawaiiIconResource = ":/app/kawaii/whatagram.ico";
 inline constexpr auto kKawaiiTrayIconResource = ":/app/kawaii/whatagram_tray.ico";
 // The dot (5px at 16px, about a third of the canvas at every size), and the
 // gap around it, which takes at most the very tip of the plane.
