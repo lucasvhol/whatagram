@@ -2,11 +2,13 @@
 #include "window/chat_notifications_box.h"
 
 #include "window/group_boxes.h"
+#include "ui/box_button.h"
 #include "ui/fade.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
+#include "styles/style_whatagram.h"
 #include "styles/palette.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
@@ -46,14 +48,14 @@ public:
 	, _localStatus(this, st::defaultSubTextLabel)
 	, _synced(this, _scope, Synced, u"Sync with phone"_q)
 	, _syncedStatus(this, st::defaultSubTextLabel)
-	, _unmute(this, rpl::single(u"Unmute"_q), st::defaultBoxButton) {
+	, _unmute(Ui::Whatagram::MakeBoxButton(this, u"Unmute"_q)) {
 		const auto choices = std::array{
 			std::pair{ u"Mute for 8 hours"_q, 8 * 3600 },
 			std::pair{ u"Mute for 1 week"_q, 7 * 24 * 3600 },
 			std::pair{ u"Mute always"_q, -1 },
 		};
 		for (const auto &[label, duration] : choices) {
-			auto button = object_ptr<Ui::RoundButton>(this, rpl::single(label), st::defaultBoxButton);
+			auto button = Ui::Whatagram::MakeBoxButton(this, label);
 			button->setFocusPolicy(Qt::StrongFocus);
 			button->setClickedCallback([=] { apply(duration); });
 			_durations.push_back(std::move(button));
@@ -95,11 +97,11 @@ private:
 		for (const auto &button : _durations) {
 			button->setFullWidth(width);
 			button->moveToLeft(left, top);
-			top += button->height();
+			top += button->height() + st::boxButtonsGap;
 		}
 		_unmute->setFullWidth(width);
 		_unmute->moveToLeft(left, top);
-		return top + _unmute->height() + BottomSkip() - start;
+		return top + _unmute->height() + st::boxButtonsBottom - start;
 	}
 
 	void refresh(const Bridge::Chat &chat) {
@@ -114,14 +116,11 @@ private:
 	void refreshActions() {
 		const auto selected = _scope->hasValue();
 		const auto local = _scope->current() == Local;
-		const auto inactive = std::optional<QColor>(st::windowSubTextFg->c);
 		for (const auto &button : _durations) {
 			button->setDisabled(!selected);
-			button->setTextFgOverride(selected ? std::nullopt : inactive);
 		}
 		const auto canUnmute = selected && IsMuted(local ? _localUntil : _syncedUntil);
 		_unmute->setDisabled(!canUnmute);
-		_unmute->setTextFgOverride(canUnmute ? std::nullopt : inactive);
 		_unmute->setText(rpl::single(!selected
 			? u"Unmute"_q
 			: local ? u"Unmute on this computer"_q : u"Unmute on phone and linked devices"_q));

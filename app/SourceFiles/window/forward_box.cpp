@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/forward_box.h"
 
+#include "ui/box_button.h"
 #include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "ui/helpers.h"
@@ -325,7 +326,7 @@ ForwardBox::ForwardBox(
 , _close(this, st::infoBoxClose)
 , _search(this, st::forwardSearchField, Ui::InputField::Mode::SingleLine, rpl::single(u"Search contacts"_q))
 , _scroll(this)
-, _confirm(this, rpl::single(confirm), st::defaultBoxButton) {
+, _confirm(Ui::Whatagram::MakeBoxButton(this, confirm, Ui::Whatagram::BoxButton::Main)) {
 	auto chats = NewChatEntries(core);
 	chats.erase(ranges::remove_if(chats, [&](const Bridge::Chat &chat) {
 		return exclude.contains(chat.id);
@@ -338,16 +339,9 @@ ForwardBox::ForwardBox(
 		}
 	});
 	init(core, std::move(chats));
-	const auto enableConfirm = [=](bool enabled) {
-		_confirm->setDisabled(!enabled);
-		// The button has no disabled style of its own.
-		_confirm->setTextFgOverride(enabled
-			? std::optional<QColor>()
-			: anim::color(st::boxBg, st::windowSubTextFg, 0.6));
-	};
-	enableConfirm(false);
+	_confirm->setDisabled(true);
 	_list->selectionChanges() | rpl::on_next([=] {
-		enableConfirm(!_list->selected().isEmpty());
+		_confirm->setDisabled(_list->selected().isEmpty());
 		update();
 	}, lifetime());
 }
@@ -435,10 +429,14 @@ void ForwardBox::resizeEvent(QResizeEvent *e) {
 	const auto listTop = searchTop + _search->height() + padding.bottom();
 	auto listBottom = panel.bottom() + 1 - st::forwardRadius;
 	if (_confirm) {
-		// tdesktop's box buttons under the list.
-		const auto buttonsTop = panel.bottom() + 1 - 10 - _confirm->height();
-		_confirm->moveToLeft(panel.right() + 1 - 10 - _confirm->width(), buttonsTop);
-		listBottom = buttonsTop - 10;
+		// The list may go on: closer to the button than other content.
+		const auto buttonsTop = panel.bottom() + 1 - Ui::Whatagram::BoxButtonsHeight();
+		Ui::Whatagram::PlaceBoxButtons(
+			panel.x() + padding.left(),
+			buttonsTop,
+			panel.width() - padding.left() - padding.right(),
+			{ _confirm.data() });
+		listBottom = _confirm->y() - st::boxButtonsGap;
 	}
 	_scroll->setGeometry(panel.x(), listTop, panel.width(), listBottom - listTop);
 	_list->resizeToWidth(panel.width());

@@ -8,6 +8,7 @@
 #include <QtGui/QInputMethod>
 #include "media/audio_output.h"
 
+#include "ui/box_button.h"
 #include "ui/box_chrome.h"
 #include "ui/helpers.h"
 #include "history/schedule_box.h"
@@ -79,10 +80,10 @@ SendFilesBox::SendFilesBox(
 	st::sendFilesCaption,
 	Ui::InputField::Mode::MultiLine,
 	rpl::single(u"Add a caption…"_q))
-, _send(this, rpl::single(u"Send"_q), st::defaultActiveButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultLightButton)
-, _schedule(this, rpl::single(u"Schedule"_q), st::defaultLightButton)
-, _addMore(this, rpl::single(u"+ Add"_q), st::defaultLightButton)
+, _send(Ui::Whatagram::MakeBoxButton(this, u"Send"_q, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q))
+, _schedule(Ui::Whatagram::MakeBoxButton(this, u"Schedule"_q))
+, _addMore(Ui::Whatagram::MakeBoxButton(this, u"+ Add"_q))
 , _close(this, st::infoBoxClose) {
 	_close->setAccessibleName(u"Close"_q);
 	_close->setClickedCallback([=] { close(); });

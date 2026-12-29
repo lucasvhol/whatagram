@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/confirm_box.h"
 
+#include "ui/box_button.h"
 #include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "ui/painter.h"
@@ -15,13 +16,6 @@
 #include <QtGui/QtEvents>
 
 namespace Window {
-namespace {
-
-// tdesktop's box: room above the buttons, and under them.
-constexpr auto kButtonsSkip = 22;
-constexpr auto kButtonsBottom = 10;
-
-} // namespace
 
 ConfirmBox::ConfirmBox(
 	QWidget *parent,
@@ -34,8 +28,11 @@ ConfirmBox::ConfirmBox(
 , _title(title)
 , _text(st::boxTextStyle, text, kDefaultTextOptions, 1)
 , _confirmed(std::move(confirmed))
-, _confirm(this, rpl::single(confirm), attention ? st::attentionBoxButton : st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _confirm(Ui::Whatagram::MakeBoxButton(
+	this,
+	confirm,
+	attention ? Ui::Whatagram::BoxButton::Danger : Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	_confirm->setClickedCallback([=] {
 		const auto callback = _confirmed;
 		close();
@@ -84,17 +81,17 @@ QRect ConfirmBox::panelRect() const {
 	const auto h = titleHeight
 		+ _text.countHeight(textWidth())
 		+ checkboxHeight()
-		+ kButtonsSkip
-		+ _confirm->height()
-		+ kButtonsBottom;
+		+ Ui::Whatagram::BoxButtonsHeight();
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
 
 void ConfirmBox::resizeEvent(QResizeEvent *e) {
 	const auto panel = panelRect();
-	const auto top = panel.bottom() + 1 - kButtonsBottom - _confirm->height();
-	_confirm->moveToLeft(panel.right() + 1 - 10 - _confirm->width(), top);
-	_cancel->moveToLeft(_confirm->x() - _cancel->width(), top);
+	Ui::Whatagram::PlaceBoxButtons(
+		panel.x() + st::forwardPadding.left(),
+		panel.y() + panel.height() - Ui::Whatagram::BoxButtonsHeight(),
+		textWidth(),
+		{ _confirm.data(), _cancel.data() });
 	if (_checkbox) {
 		const auto titleHeight = _title.isEmpty() ? st::forwardPadding.left() : st::forwardTitleHeight;
 		_checkbox->resizeToWidth(textWidth());

@@ -43,6 +43,8 @@ PRIVATE
     ui/preview_decode.h
     ui/userpic_loader.cpp
     ui/userpic_loader.h
+    ui/box_button.cpp
+    ui/box_button.h
     ui/box_chrome.cpp
     ui/box_chrome.h
     ui/toggle_row.cpp
@@ -145,6 +147,8 @@ PRIVATE
     window/community_group_preview.h
     window/communities_list.h
     window/join_requests_box.cpp
+    window/status_board.cpp
+    window/status_board.h
     window/status_box.cpp
     window/status_layout.cpp
     window/photo_view.cpp
@@ -796,6 +800,8 @@ set_tests_properties(AutoCapitalizeTests PROPERTIES ENVIRONMENT
 add_executable(WhatagramThemeTests
     SourceFiles/core/application.cpp
     SourceFiles/core/application.h
+    SourceFiles/ui/box_button.cpp
+    SourceFiles/ui/box_button.h
     SourceFiles/window/seasonal.cpp
     SourceFiles/window/seasonal.h
     SourceFiles/window/theme.cpp

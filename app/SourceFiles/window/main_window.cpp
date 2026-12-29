@@ -43,6 +43,7 @@
 #include "window/theme.h"
 #include "window/calls_box.h"
 #include "window/starred_box.h"
+#include "window/status_board.h"
 #include "window/status_box.h"
 #include "window/poll_box.h"
 #include "window/confirm_box.h"
@@ -434,6 +435,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 		setArchiveMode(false);
 	});
 	_shell->setWindowIcon(AppIcon());
+	KeepTaskbarIconSharp(_shell.get());
 	_core->setEchoSuppression(CallEchoSuppression());
 	_core->setCallDevices(SelectedAudioInputId(), SelectedAudioOutputId());
 	SettingsChanges() | rpl::on_next([=] {
@@ -1869,7 +1871,8 @@ void MainWindow::openLockedChats() {
 				u"Locked chats"_q,
 				u"Locked chats open with Windows Hello (PIN, fingerprint or face). Set up a PIN in Windows Settings › Accounts › Sign-in options, then try again."_q,
 				u"Open Settings"_q,
-				[] { QDesktopServices::openUrl(QUrl(u"ms-settings:signinoptions"_q)); });
+				[] { QDesktopServices::openUrl(QUrl(u"ms-settings:signinoptions"_q)); },
+				false);
 			break;
 		case VerifyResult::Failed:
 			_feedback.notify(
@@ -2373,15 +2376,8 @@ void MainWindow::exportChatTo(const QString &chat, const QString &path) {
 }
 
 void MainWindow::showStatus() {
-	if (StatusTabShown() && _filterTabs->isVisibleTo(this)) {
-		showListColumn();
-		if (_statusLayer) {
-			_statusLayer->dismiss();
-		}
-		clearSearch();
-		_filterTabs->setActive(Dialogs::Filter::Status);
-		_statusList->setFocus(Qt::ShortcutFocusReason);
-	} else if (_statusLayer && !_statusLayer->testAttribute(Qt::WA_TransparentForMouseEvents)) {
+	// The same with and without a Status category in the chat list.
+	if (_statusLayer && !_statusLayer->testAttribute(Qt::WA_TransparentForMouseEvents)) {
 		_statusLayer->focusList();
 	} else {
 		_statusLayer = Ui::CreateChild<StatusLayer>(this, _core);

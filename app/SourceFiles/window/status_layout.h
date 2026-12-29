@@ -52,4 +52,24 @@ struct StatusMetrics {
 	const QString &current,
 	int step);
 
+// The Status popup's cards, in columns. Pixels at 100%, as above.
+struct StatusGridMetrics {
+	int side = 18; // beside the cards
+	int gap = 12; // between them
+	int card = 176; // a card's width, when the window has room
+	int minCard = 144; // narrower than this, one column less instead
+	int minColumns = 3;
+	int maxColumns = 5;
+};
+
+// The width that shows the largest section (this many cards) well.
+[[nodiscard]] int StatusGridWidth(int cards, const StatusGridMetrics &metrics);
+[[nodiscard]] int StatusGridColumns(int width, const StatusGridMetrics &metrics);
+// A section's card: they all have the same size and fill the width.
+[[nodiscard]] QRect StatusGridCard(int index, int top, int width, const StatusGridMetrics &metrics);
+// Where an arrow key goes from an item: left and right in order, up and
+// down to the nearest row. Empty rects are skipped; `from` when there is
+// nothing that way.
+[[nodiscard]] int StatusGridStep(const std::vector<QRect> &items, int from, Qt::Key key);
+
 } // namespace Window

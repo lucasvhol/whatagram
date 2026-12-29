@@ -3,6 +3,7 @@
 
 #include "ui/helpers.h"
 #include "ui/fade.h"
+#include "ui/box_button.h"
 #include "ui/painter.h"
 #include "ui/wa_markup.h"
 #include "ui/widgets/buttons.h"
@@ -34,8 +35,6 @@ constexpr auto kStepWidth = 22;
 constexpr auto kColonWidth = 16;
 constexpr auto kPeriodWidth = 44;
 constexpr auto kSummaryHeight = 34;
-constexpr auto kButtonsSkip = 6;
-constexpr auto kButtonsBottom = 14;
 
 // Hit-test ids, also the hover keys.
 constexpr auto kHitQuick = 0;
@@ -129,8 +128,8 @@ ScheduleBox::ScheduleBox(QWidget *parent, Fn<void(int64_t at)> chosen)
 , _chosen(std::move(chosen))
 , _summary(u"Will be sent"_q)
 , _twelveHour(LocaleUsesTwelveHours())
-, _schedule(this, rpl::single(u"Schedule"_q), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _schedule(Ui::Whatagram::MakeBoxButton(this, u"Schedule"_q, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	const auto now = QDateTime::currentDateTime();
 	const auto at = [&](int days, int hour) {
 		return QDateTime(now.date().addDays(days), QTime(hour, 0));
@@ -155,8 +154,8 @@ ScheduleBox::ScheduleBox(QWidget *parent, Moment moment, Fn<void(int64_t at)> ch
 , _chosen(std::move(chosen))
 , _summary(moment.summary)
 , _twelveHour(LocaleUsesTwelveHours())
-, _schedule(this, rpl::single(moment.confirm), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _schedule(Ui::Whatagram::MakeBoxButton(this, moment.confirm, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	init(moment.start);
 }
 
@@ -164,8 +163,8 @@ ScheduleBox::ScheduleBox(QWidget *parent, PastDay day, Fn<void(QDate)> chosen)
 : LayerPanel(parent, day.title)
 , _dayChosen(std::move(chosen))
 , _firstDay(std::min(day.first, QDate::currentDate())) // a wrong clock
-, _schedule(this, rpl::single(QString()), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _schedule(Ui::Whatagram::MakeBoxButton(this, QString(), Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	_schedule->hide();
 	init(QDateTime(std::clamp(day.shown, _firstDay, QDate::currentDate()), QTime()));
 }
@@ -197,7 +196,7 @@ int ScheduleBox::layoutContent(int left, int top, int width) {
 	const auto room = height()
 		- 2 * st::forwardMargin
 		- titleHeight()
-		- (Px(kButtonsSkip) + _cancel->height() + Px(kButtonsBottom));
+		- Ui::Whatagram::BoxButtonsHeight();
 	_quickShown = true;
 	_cellHeight = Px(kCellHeight);
 	if (count() > room) {
@@ -207,11 +206,11 @@ int ScheduleBox::layoutContent(int left, int top, int width) {
 		_cellHeight = std::max(_cellHeight - (extra + 5) / 6, Px(20));
 	}
 	const auto content = count();
-	const auto buttons = top + content + Px(kButtonsSkip);
-	const auto right = left + width + st::forwardPadding.right() - 10;
-	_schedule->moveToLeft(right - _schedule->width(), buttons);
-	_cancel->moveToLeft((_dayChosen ? right : _schedule->x()) - _cancel->width(), buttons);
-	return content + Px(kButtonsSkip) + _cancel->height() + Px(kButtonsBottom);
+	auto buttons = std::vector<Ui::RoundButton*>{ _cancel.data() };
+	if (!_dayChosen) {
+		buttons.insert(begin(buttons), _schedule.data());
+	}
+	return content + placeButtons(left, top + content, width, buttons);
 }
 
 int ScheduleBox::quickCount() const {

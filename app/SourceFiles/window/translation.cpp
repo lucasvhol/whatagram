@@ -9,6 +9,7 @@
 #include "window/confirm_box.h"
 #include "window/feedback.h"
 #include "window/group_boxes.h"
+#include "ui/box_button.h"
 #include "ui/fade.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/buttons.h"
@@ -154,7 +155,7 @@ public:
 	: LayerPanel(parent, u"Translation"_q)
 	, _text(this, st::communityDescriptionLabel)
 	, _about(this, st::boxAboutLabel)
-	, _copy(this, rpl::single(u"Copy"_q), st::defaultBoxButton) {
+	, _copy(Ui::Whatagram::MakeBoxButton(this, u"Copy"_q, Ui::Whatagram::BoxButton::Main)) {
 		_text->setSelectable(true);
 		_text->setText(u"Translating…"_q);
 		_about->setText(u"Sent to %1.%2"_q.arg(

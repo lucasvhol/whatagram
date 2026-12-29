@@ -2,6 +2,7 @@
 #include "window/event_box.h"
 
 #include "history/schedule_box.h"
+#include "ui/box_button.h"
 #include "ui/fade.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
@@ -45,8 +46,8 @@ EventBox::EventBox(QWidget *parent)
 , _name(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Event name"_q))
 , _description(this, st::pollBoxField, Ui::InputField::Mode::MultiLine, rpl::single(u"Description (optional)"_q))
 , _location(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Location (optional)"_q))
-, _create(this, rpl::single(u"Create"_q), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton)
+, _create(Ui::Whatagram::MakeBoxButton(this, u"Create"_q, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q))
 , _start(DefaultStart()) {
 	setMouseTracking(true);
 	_create->setClickedCallback([=] { submit(); });

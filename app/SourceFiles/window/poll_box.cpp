@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/poll_box.h"
 
+#include "ui/box_button.h"
 #include "ui/fade.h"
 #include "ui/painter.h"
 #include "window/feedback.h"
@@ -25,8 +26,8 @@ PollBox::PollBox(QWidget *parent)
 : LayerPanel(parent, u"New poll"_q)
 , _question(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Ask a question"_q))
 , _multiple(this, u"Allow multiple answers"_q, false)
-, _create(this, rpl::single(u"Create"_q), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _create(Ui::Whatagram::MakeBoxButton(this, u"Create"_q, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	addOption();
 	addOption();
 	_create->setClickedCallback([=] { submit(); });

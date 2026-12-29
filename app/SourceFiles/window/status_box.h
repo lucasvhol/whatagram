@@ -47,22 +47,27 @@ struct StatusAuthor {
 [[nodiscard]] bool HasStatuses(not_null<Bridge::Core*> core, const QString &sender);
 [[nodiscard]] std::map<QString, std::vector<bool>> StatusRings(not_null<Bridge::Core*> core);
 void PaintStatusRing(QPainter &p, QRectF rect, const std::vector<bool> &unseen);
+void PaintStatusRing(QPainter &p, QRectF rect, const std::vector<bool> &unseen, QColor unseenFg, QColor seenFg);
 
+// Ours first, even without any, then everyone's by section, newest first.
+[[nodiscard]] std::vector<StatusAuthor> CollectStatusAuthors(not_null<Bridge::Core*> core);
+// The font a text status was written in.
+[[nodiscard]] QFont StatusFont(int font);
+[[nodiscard]] QColor StatusBackground(const Bridge::Message &status);
+// "5 min ago", or the time of day.
+[[nodiscard]] QString StatusAgo(int64_t ts);
+[[nodiscard]] QString StatusCountText(int count);
+void ShowStatusComposer(QWidget *parent, not_null<Bridge::Core*> core);
+
+// The sidebar's Status tab, looking like the chat list. The popup is a
+// StatusBoard.
 class StatusList final : public Ui::RpWidget {
 public:
-	// Where it is shown: the sidebar's Status tab, looking like the chat
-	// list, or the Status popup, looking like the info panel.
-	enum class Place { Sidebar, Popup };
-
 	StatusList(
 		Ui::ElasticScroll *scroll,
 		QWidget *overlayParent,
-		not_null<Bridge::Core*> core,
-		Place place = Place::Sidebar);
+		not_null<Bridge::Core*> core);
 	void refresh();
-	// The height of all the rows, whatever the visible area.
-	[[nodiscard]] int rowsHeight() const;
-	[[nodiscard]] rpl::producer<> rowsHeightChanges() const;
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -78,13 +83,11 @@ private:
 	void updateHover(QPoint point);
 	[[nodiscard]] int rowAt(QPoint point) const;
 	[[nodiscard]] bool selectable(int row) const;
-	// The part of a row under the band that separates popup sections.
 	[[nodiscard]] QRect rowRect(int row) const;
 
 	const not_null<Ui::ElasticScroll*> _scroll;
 	const not_null<QWidget*> _overlayParent;
 	const not_null<Bridge::Core*> _core;
-	const Place _place;
 	object_ptr<Ui::IconButton> _add;
 	std::vector<StatusAuthor> _rows;
 	std::vector<int> _tops;
@@ -95,21 +98,6 @@ private:
 	Ui::Whatagram::HoverAnimator<int> _hover;
 	Ui::Whatagram::RowRipple<int> _ripple;
 	int _pressed = -1;
-	rpl::event_stream<> _rowsHeightChanges;
-};
-
-class StatusLayer final : public LayerPanel {
-public:
-	StatusLayer(QWidget *parent, not_null<Bridge::Core*> core);
-	void focusList();
-	void dismiss();
-
-private:
-	int layoutContent(int left, int top, int width) override;
-
-	object_ptr<Ui::ElasticScroll> _scroll;
-	object_ptr<Ui::IconButton> _close;
-	QPointer<StatusList> _list;
 };
 
 class StatusViewer final : public Ui::RpWidget {

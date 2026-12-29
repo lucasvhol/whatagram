@@ -18,6 +18,8 @@ private Q_SLOTS:
 	void frameIsClearOfTheCloseButton();
 	void mediaFillsItsFrameWithoutHairlines();
 	void neighboursKeepTheOpeningOrder();
+	void cardsFillTheirColumns();
+	void arrowsMoveBetweenCards();
 };
 
 void StatusLayoutTests::shapeTrustsTheUprightThumbnail() {
@@ -110,6 +112,64 @@ void StatusLayoutTests::neighboursKeepTheOpeningOrder() {
 	// Cat's ran out while watching.
 	QCOMPARE(next({ u"ada"_s, u"bob"_s, u"dan"_s }, u"bob"_s, 1), u"dan"_s);
 	QCOMPARE(next(now, u"eve"_s, 1), u"-"_s);
+}
+
+void StatusLayoutTests::cardsFillTheirColumns() {
+	const auto metrics = StatusGridMetrics();
+	// The width asked for shows that many cards, at their full size.
+	for (auto cards = 1; cards != 9; ++cards) {
+		const auto columns = std::clamp(cards, metrics.minColumns, metrics.maxColumns);
+		const auto width = StatusGridWidth(cards, metrics);
+		QCOMPARE(StatusGridColumns(width, metrics), columns);
+		QCOMPARE(StatusGridCard(0, 0, width, metrics).width(), metrics.card);
+	}
+	for (auto width = 200; width != 1000; ++width) {
+		const auto columns = StatusGridColumns(width, metrics);
+		const auto first = StatusGridCard(0, 10, width, metrics);
+		const auto last = StatusGridCard(columns - 1, 10, width, metrics);
+		QCOMPARE(first.topLeft(), QPoint(metrics.side, 10));
+		QVERIFY(last.right() < width - metrics.side);
+		QVERIFY(last.right() >= width - metrics.side - columns);
+		QVERIFY(columns == 1 || first.width() >= metrics.minCard);
+		for (auto i = 1; i != columns; ++i) {
+			const auto skip = StatusGridCard(i, 10, width, metrics).left()
+				- StatusGridCard(i - 1, 10, width, metrics).right() - 1;
+			QVERIFY(skip == metrics.gap || skip == metrics.gap + 1);
+		}
+		const auto below = StatusGridCard(columns, 10, width, metrics);
+		QCOMPARE(below.left(), first.left());
+		QCOMPARE(below.top(), first.bottom() + 1 + metrics.gap);
+	}
+}
+
+void StatusLayoutTests::arrowsMoveBetweenCards() {
+	const auto metrics = StatusGridMetrics();
+	const auto width = StatusGridWidth(3, metrics);
+	// Five cards in two rows, a heading that is only a label, a card, and a
+	// heading that opens.
+	auto items = std::vector<QRect>();
+	for (auto i = 0; i != 5; ++i) {
+		items.push_back(StatusGridCard(i, 0, width, metrics));
+	}
+	items.push_back(QRect());
+	const auto second = items[4].bottom() + 41;
+	items.push_back(StatusGridCard(0, second, width, metrics));
+	items.push_back(QRect(0, items.back().bottom() + 13, width, 34));
+	QCOMPARE(StatusGridStep(items, 0, Qt::Key_Right), 1);
+	QCOMPARE(StatusGridStep(items, 0, Qt::Key_Left), 0);
+	QCOMPARE(StatusGridStep(items, 0, Qt::Key_Up), 0);
+	QCOMPARE(StatusGridStep(items, 1, Qt::Key_Down), 4);
+	QCOMPARE(StatusGridStep(items, 2, Qt::Key_Down), 4); // no third in that row
+	QCOMPARE(StatusGridStep(items, 4, Qt::Key_Up), 1);
+	QCOMPARE(StatusGridStep(items, 4, Qt::Key_Right), 6); // past the label
+	QCOMPARE(StatusGridStep(items, 6, Qt::Key_Left), 4);
+	QCOMPARE(StatusGridStep(items, 4, Qt::Key_Down), 6);
+	QCOMPARE(StatusGridStep(items, 6, Qt::Key_Down), 7);
+	QCOMPARE(StatusGridStep(items, 7, Qt::Key_Down), 7);
+	QCOMPARE(StatusGridStep(items, 7, Qt::Key_Up), 6);
+	QCOMPARE(StatusGridStep(items, 6, Qt::Key_Up), 3);
+	QCOMPARE(StatusGridStep(items, 0, Qt::Key_Tab), 0);
+	QCOMPARE(StatusGridStep({}, -1, Qt::Key_Down), -1);
 }
 
 QTEST_GUILESS_MAIN(StatusLayoutTests)

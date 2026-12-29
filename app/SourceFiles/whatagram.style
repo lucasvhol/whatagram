@@ -595,8 +595,18 @@ menuIconExpand: icon {{ "menu/expand", menuIconFg }};
 statusDisclosure: icon {{ "intro_country_dropdown", dialogsTextFg }};
 statusRingWidth: 2px;
 statusRingGap: 3px;
-statusAddIcon: icon {{ "menu/add", windowActiveTextFg }};
 statusPopupMaxHeight: 720px;
+// The Status popup's cards.
+statusCardWidth: 176px;
+statusCardMinWidth: 144px;
+statusCardGap: 12px;
+statusCardRadius: 12px;
+statusCardPhoto: 34px;
+statusCardPhotoEmpty: 64px;
+statusCardPadding: 12px;
+statusCardAdd: 32px;
+statusCardInfoFont: font(12px);
+statusComposerWidth: 460px;
 dialogsArchiveCollapsedIcon: icon {{ "menu/archive", dialogsArchiveFg }};
 menuIconUnarchive: icon {{ "menu/unarchive", menuIconFg }};
 menuIconMarkRead: icon {{ "menu/read", menuIconFg }};
@@ -659,6 +669,7 @@ menuIconPoll: icon {{ "menu/create_poll", menuIconFg }};
 menuIconContact: icon {{ "menu/profile", menuIconFg }};
 menuIconInvite: icon {{ "menu/invite", menuIconFg }};
 menuIconStatus: icon {{ "menu/stories_posted", menuIconFg }};
+menuIconAdd: icon {{ "menu/add", menuIconFg }};
 menuIconExport: icon {{ "menu/export", menuIconFg }};
 menuIconLocation: icon {{ "menu/payment_address", menuIconFg }};
 menuIconRetry: icon {{ "menu/send", menuIconFg }};
@@ -950,6 +961,19 @@ statusReplyField: InputField(defaultInputField) {
 	placeholderMargins: margins(0px, 0px, 0px, 0px); // added to textMargins
 }
 
+// ---- dialogs' buttons (ui/box_button.h)
+
+boxButton: RoundButton(defaultActiveButton) {
+	width: -36px;
+	height: 36px;
+	textTop: 8px;
+	radius: 8px;
+	style: defaultBoxButtonTextStyle;
+}
+boxButtonsSkip: 20px;
+boxButtonsBottom: 18px;
+boxButtonsGap: 8px;
+
 // ---- forward box
 
 forwardWidth: 400px;
@@ -1173,7 +1197,7 @@ profileSave: RoundButton(defaultActiveButton) {
 	width: 84px;
 	height: 36px;
 	textTop: 8px;
-	radius: 6px;
+	radius: 8px;
 	style: defaultBoxButtonTextStyle;
 }
 

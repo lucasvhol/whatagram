@@ -3,6 +3,7 @@
 
 #include "bridge/bridge.h"
 #include "window/group_boxes.h"
+#include "ui/box_button.h"
 #include "ui/fade.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/buttons.h"
@@ -29,8 +30,8 @@ public:
 	, _receiptsAbout(this, st::boxAboutLabel)
 	, _typing(this, u"Don't show when I'm typing"_q, (_flags & Bridge::ChatPrivacy::NoTyping) != 0, st::defaultCheckbox)
 	, _typingAbout(this, st::boxAboutLabel)
-	, _save(this, rpl::single(u"Save"_q), st::defaultBoxButton)
-	, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+	, _save(Ui::Whatagram::MakeBoxButton(this, u"Save"_q, Ui::Whatagram::BoxButton::Main))
+	, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 		_receiptsAbout->setText(u"Messages you read here stay read on your phone, but this chat sees no blue ticks and no played voice messages."_q);
 		_typingAbout->setText(u"This chat doesn't see you typing or recording a voice message."_q);
 		_save->setClickedCallback([=] { save(); });

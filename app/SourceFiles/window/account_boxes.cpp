@@ -3,6 +3,7 @@
 #include "window/photo_view.h"
 
 #include "ui/box_chrome.h"
+#include "ui/box_button.h"
 #include "ui/fade.h"
 #include "window/confirm_box.h"
 #include "window/settings_box.h"
@@ -95,8 +96,8 @@ ProfileBox::ProfileBox(
 , _nameLimit(_nameField.data(), st::defaultInputFieldLimit)
 , _aboutLimit(_aboutField.data(), st::defaultInputFieldLimit)
 , _status(this, st::defaultSubTextLabel)
-, _save(this, rpl::single(u"Save"_q), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _save(Ui::Whatagram::MakeBoxButton(this, u"Save"_q, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	setFocusPolicy(Qt::StrongFocus);
 	_back->setAccessibleName(slid ? u"Back to Settings"_q : u"Close"_q);
 	_camera->setAccessibleName(u"Profile photo options"_q);
@@ -197,9 +198,9 @@ void ProfileBox::layout() {
 		panel.y() + (st::forwardTitleHeight - _back->height()) / 2);
 	_scroll->setGeometry(panel.x(), top, w, std::max(footer - top, 0));
 
-	const auto right = panel.right() + 1 - 10; // as every dialog's buttons
+	const auto right = panel.right() + 1 - st::forwardPadding.right(); // as every dialog's buttons
 	_save->moveToLeft(right - _save->width(), footer + (st::profileFooterHeight - _save->height()) / 2);
-	_cancel->moveToLeft(_save->x() - _cancel->width(),
+	_cancel->moveToLeft(_save->x() - st::boxButtonsGap - _cancel->width(),
 		footer + (st::profileFooterHeight - _cancel->height()) / 2);
 	const auto statusLeft = panel.x() + padding.left();
 	_status->resizeToWidth(std::max(_cancel->x() - st::profileButtonSkip - statusLeft, 0));
@@ -318,7 +319,6 @@ void ProfileBox::refreshActions() {
 	_save->setEnabled(canSave);
 	const auto actionForeground = ProfileActionForeground();
 	_camera->setIconColorOverride(photoEnabled ? actionForeground : std::nullopt);
-	_save->setTextFgOverride(canSave ? std::nullopt : std::optional(st::windowSubTextFg->c));
 
 	const auto updateLimit = [](Ui::InputField *field, Ui::FlatLabel *label, int limit, int threshold) {
 		const auto remaining = std::max(0, limit - (field->document()->characterCount() - 1));

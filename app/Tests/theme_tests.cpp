@@ -5,6 +5,7 @@
 #include "styles/palette.h"
 #include "styles/style_widgets.h"
 #include "styles/style_whatagram.h"
+#include "ui/box_button.h"
 #include "ui/box_chrome.h"
 #include "ui/effects/animations.h"
 #include "ui/main_queue_processor.h"
@@ -50,6 +51,7 @@ private Q_SLOTS:
 	void firstRunDefaultsRespectSystemSchemeAndPreserveExistingSettings();
 	void chosenBaseAndSeasonalSeparationOnDec10AndNewYearExpiry();
 	void communityTagsAndButtonsAreReadableInEveryTheme();
+	void dialogButtonsStandOutInEveryTheme();
 };
 
 void ThemeTests::roundTripsAllThemesAndEmitsPaletteChanged() {
@@ -702,6 +704,48 @@ void ThemeTests::communityTagsAndButtonsAreReadableInEveryTheme() {
 		QVERIFY2(Contrast(st::activeButtonFg->c, st::activeButtonBg->c) >= 2.5, name);
 		QVERIFY2(Contrast(st::windowFg->c, st::searchedBarBg->c) >= 4.5, qPrintable(u"bar %1: %2"_q.arg(int(kind)).arg(Contrast(st::windowFg->c, st::searchedBarBg->c))));
 	}
+}
+
+void ThemeTests::dialogButtonsStandOutInEveryTheme() {
+	// Cancel used to be bare text on the box: its shape must show in every
+	// theme, the main button more, and the words read on all of them.
+	using Ui::Whatagram::BoxButton;
+	const auto quiet = &Ui::Whatagram::BoxButtonStyle(BoxButton::Quiet);
+	const auto quietDanger = &Ui::Whatagram::BoxButtonStyle(BoxButton::QuietDanger);
+	const auto main = &Ui::Whatagram::BoxButtonStyle(BoxButton::Main);
+	const auto danger = &Ui::Whatagram::BoxButtonStyle(BoxButton::Danger);
+	for (const auto modern : { false, true }) {
+		gModernLook = modern;
+		for (const auto kind : {
+			Theme::Kind::Day,
+			Theme::Kind::Night,
+			Theme::Kind::Green,
+			Theme::Kind::WhatsAppDark,
+			Theme::Kind::WhatsAppLight,
+			Theme::Kind::OceanDusk,
+			Theme::Kind::Christmas,
+			Theme::Kind::Valentine,
+			Theme::Kind::Halloween,
+			Theme::Kind::NewYear,
+		}) {
+			Theme::SetCurrent(kind);
+			const auto box = st::boxBg->c;
+			const auto check = [&](const char *what, QColor a, QColor b, double least) {
+				const auto ratio = Contrast(a, b);
+				QVERIFY2(ratio >= least, qPrintable(u"theme %1 modern %2, %3: %4"_q
+					.arg(int(kind)).arg(modern).arg(QString::fromLatin1(what)).arg(ratio)));
+			};
+			check("Cancel on the box", quiet->textBg->c, box, 1.2);
+			check("Cancel under the mouse", quiet->textBgOver->c, quiet->textBg->c, 1.08);
+			check("Cancel's word", quiet->textFg->c, quiet->textBgOver->c, 7.);
+			check("quiet Delete's word", quietDanger->textFg->c, quietDanger->textBgOver->c, 4.5);
+			check("main on the box", main->textBg->c, box, 2.5);
+			check("main's word", main->textFg->c, main->textBg->c, 2.5);
+			check("Delete on the box", danger->textBg->c, box, 2.2);
+			check("Delete's word", danger->textFg->c, danger->textBg->c, 4.5);
+		}
+	}
+	gModernLook = false;
 }
 
 #include "theme_tests.moc"

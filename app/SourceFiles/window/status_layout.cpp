@@ -95,4 +95,62 @@ const QString *StatusNeighbour(
 	return nullptr;
 }
 
+int StatusGridWidth(int cards, const StatusGridMetrics &metrics) {
+	const auto columns = std::clamp(cards, metrics.minColumns, metrics.maxColumns);
+	return 2 * metrics.side + columns * (metrics.card + metrics.gap) - metrics.gap;
+}
+
+int StatusGridColumns(int width, const StatusGridMetrics &metrics) {
+	const auto available = width - 2 * metrics.side + metrics.gap;
+	return std::clamp(available / (metrics.minCard + metrics.gap), 1, metrics.maxColumns);
+}
+
+QRect StatusGridCard(int index, int top, int width, const StatusGridMetrics &metrics) {
+	const auto columns = StatusGridColumns(width, metrics);
+	const auto available = std::max(width - 2 * metrics.side + metrics.gap, columns * (metrics.gap + 1));
+	const auto cardWidth = available / columns - metrics.gap;
+	const auto cardHeight = cardWidth * 29 / 20;
+	return QRect(
+		metrics.side + (index % columns) * available / columns,
+		top + (index / columns) * (cardHeight + metrics.gap),
+		cardWidth,
+		cardHeight);
+}
+
+int StatusGridStep(const std::vector<QRect> &items, int from, Qt::Key key) {
+	const auto count = int(items.size());
+	if (from < 0 || from >= count) {
+		return from;
+	}
+	if (key == Qt::Key_Left || key == Qt::Key_Right) {
+		const auto step = (key == Qt::Key_Left) ? -1 : 1;
+		for (auto i = from + step; i >= 0 && i < count; i += step) {
+			if (!items[i].isEmpty()) {
+				return i;
+			}
+		}
+		return from;
+	} else if (key != Qt::Key_Up && key != Qt::Key_Down) {
+		return from;
+	}
+	const auto &current = items[from];
+	auto result = from;
+	auto best = std::pair<int, int>();
+	for (auto i = 0; i != count; ++i) {
+		const auto &item = items[i];
+		const auto distance = (key == Qt::Key_Down)
+			? item.top() - current.bottom()
+			: current.top() - item.bottom();
+		if (item.isEmpty() || distance <= 0) {
+			continue;
+		}
+		const auto rank = std::pair(distance, std::abs(item.left() - current.left()));
+		if (result == from || rank < best) {
+			result = i;
+			best = rank;
+		}
+	}
+	return result;
+}
+
 } // namespace Window

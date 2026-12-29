@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/group_boxes.h"
 
+#include "ui/box_button.h"
 #include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "window/confirm_box.h"
@@ -29,8 +30,6 @@ namespace Window {
 namespace {
 
 // tdesktop's box: room above the buttons, and under them.
-constexpr auto kButtonsSkip = 22;
-constexpr auto kButtonsBottom = 10;
 constexpr auto kFieldSkip = 8;
 
 // Matches tz_core::account::group_setting.
@@ -91,18 +90,7 @@ int LayerPanel::placeButtons(
 		int width,
 		const std::vector<Ui::RoundButton*> &buttons,
 		Ui::RoundButton *apart) {
-	auto height = 0;
-	auto right = left + width + st::forwardPadding.right() - 10;
-	for (const auto button : buttons) {
-		right -= button->width();
-		button->moveToLeft(right, top + kButtonsSkip);
-		height = std::max(height, button->height());
-	}
-	if (apart) {
-		apart->moveToLeft(left - st::forwardPadding.left() + 10, top + kButtonsSkip);
-		height = std::max(height, apart->height());
-	}
-	return kButtonsSkip + height + kButtonsBottom;
+	return Ui::Whatagram::PlaceBoxButtons(left, top, width, buttons, apart);
 }
 
 int LayerPanel::preferredWidth() const {
@@ -194,8 +182,8 @@ InputBox::InputBox(
 : LayerPanel(parent, title)
 , _submitted(std::move(submitted))
 , _field(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(placeholder), initial)
-, _confirm(this, rpl::single(confirm), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _confirm(Ui::Whatagram::MakeBoxButton(this, confirm, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	_field->submits() | rpl::on_next([=] { submit(); }, lifetime());
 	_field->cancelled() | rpl::on_next([=] { close(); }, lifetime());
 	_confirm->setClickedCallback([=] { submit(); });
@@ -241,8 +229,8 @@ ChannelBox::ChannelBox(
 , _submitted(std::move(submitted))
 , _name(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Channel name"_q), name)
 , _description(this, st::pollBoxField, Ui::InputField::Mode::MultiLine, rpl::single(u"Description (optional)"_q), description)
-, _confirm(this, rpl::single(confirm), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _confirm(Ui::Whatagram::MakeBoxButton(this, confirm, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	_name->submits() | rpl::on_next([=] { _description->setFocus(); }, lifetime());
 	_name->cancelled() | rpl::on_next([=] { close(); }, lifetime());
 	_description->heightChanges() | rpl::on_next([=] { relayout(); }, lifetime());
@@ -293,8 +281,8 @@ ContactBox::ContactBox(
 , _first(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"First name"_q))
 , _last(this, st::pollBoxField, Ui::InputField::Mode::SingleLine, rpl::single(u"Last name (optional)"_q))
 , _onPhone(this, u"Also save it on my phone"_q, true)
-, _confirm(this, rpl::single(u"Save"_q), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _confirm(Ui::Whatagram::MakeBoxButton(this, u"Save"_q, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	auto [full, first] = _core->contactSavedNames(jid);
 	if (!_saved) {
 		full = suggested.trimmed();
@@ -314,7 +302,7 @@ ContactBox::ContactBox(
 	_confirm->setClickedCallback([=] { submit(); });
 	_cancel->setClickedCallback([=] { close(); });
 	if (_saved) {
-		_remove.create(this, rpl::single(u"Delete"_q), st::attentionBoxButton);
+		_remove = Ui::Whatagram::MakeBoxButton(this, u"Delete"_q, Ui::Whatagram::BoxButton::QuietDanger);
 		_remove->setClickedCallback([=] { remove(); });
 	}
 	relayout();
@@ -386,8 +374,8 @@ EditGroupBox::EditGroupBox(
 	Ui::InputField::Mode::MultiLine,
 	rpl::single(u"Description (optional)"_q),
 	description)
-, _save(this, rpl::single(u"Save"_q), st::defaultBoxButton)
-, _cancel(this, rpl::single(u"Cancel"_q), st::defaultBoxButton) {
+, _save(Ui::Whatagram::MakeBoxButton(this, u"Save"_q, Ui::Whatagram::BoxButton::Main))
+, _cancel(Ui::Whatagram::MakeBoxButton(this, u"Cancel"_q)) {
 	_nameField->setMaxLength(100);
 	_descriptionField->setMaxLength(2048);
 	if (admin) {
@@ -484,8 +472,8 @@ InviteLinkBox::InviteLinkBox(
 : LayerPanel(parent, u"Invite link"_q)
 , _core(core)
 , _chat(chat)
-, _copy(this, rpl::single(u"Copy link"_q), st::defaultBoxButton)
-, _reset(this, rpl::single(u"Reset link"_q), st::attentionBoxButton) {
+, _copy(Ui::Whatagram::MakeBoxButton(this, u"Copy link"_q, Ui::Whatagram::BoxButton::Main))
+, _reset(Ui::Whatagram::MakeBoxButton(this, u"Reset link"_q, Ui::Whatagram::BoxButton::QuietDanger)) {
 	_reset->setVisible(admin);
 	_copy->setDisabled(true);
 	_copy->setClickedCallback([=] {

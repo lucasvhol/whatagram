@@ -747,8 +747,9 @@ int main(int argc, char *argv[]) {
 	}
 	// --keys "Down;Return;night": key names go one by one to an open menu
 	// or whatever has the focus, anything else is typed; a number waits
-	// that many ms, "@X,Y" clicks there. The window's shortcuts work, and
-	// what has the focus after each one is logged.
+	// that many ms, "@X,Y" clicks there and "#X,Y" opens the menu there. The
+	// window's shortcuts work, and what has the focus after each one is
+	// logged.
 	if (const auto i = args.indexOf(u"--keys"_q); i >= 0 && i + 1 < args.size()) {
 		auto delay = 2400;
 		for (const auto &name : args[i + 1].split(u';')) {
@@ -796,9 +797,17 @@ int main(int argc, char *argv[]) {
 						(focused && focused->hasFocus()) ? "" : " (inactive window)",
 						field ? field->getLastText().toUtf8().constData() : "");
 				});
-				if (const auto at = name.mid(1).split(u','); name.startsWith(u'@') && at.size() == 2) {
+				if (const auto at = name.mid(1).split(u','); (name.startsWith(u'@') || name.startsWith(u'#')) && at.size() == 2) {
 					const auto point = QPoint(at[0].toInt(), at[1].toInt());
 					const auto to = QPointer<QWidget>(window.childAt(point));
+					if (to && name.startsWith(u'#')) {
+						auto event = QContextMenuEvent(
+							QContextMenuEvent::Mouse,
+							to->mapFrom(&window, point),
+							window.mapToGlobal(point));
+						QApplication::sendEvent(to, &event);
+						return;
+					}
 					for (const auto type : { QEvent::MouseMove, QEvent::MouseButtonPress, QEvent::MouseButtonRelease }) {
 						if (to) {
 							const auto button = (type == QEvent::MouseMove) ? Qt::NoButton : Qt::LeftButton;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/join_requests_box.h"
 
+#include "ui/box_button.h"
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -35,7 +36,7 @@ JoinRequestsBox::JoinRequestsBox(QWidget *parent, not_null<Bridge::Core*> core, 
 : LayerPanel(parent, u"Pending requests"_q)
 , _core(core)
 , _chat(chat)
-, _approveAll(this, rpl::single(u"Approve all"_q), st::defaultBoxButton) {
+, _approveAll(Ui::Whatagram::MakeBoxButton(this, u"Approve all"_q, Ui::Whatagram::BoxButton::Main)) {
 	setMouseTracking(true);
 	_approveAll->setClickedCallback([=] {
 		auto all = QStringList();

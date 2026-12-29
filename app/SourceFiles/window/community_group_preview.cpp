@@ -2,6 +2,7 @@
 #include "window/community_group_preview.h"
 
 #include "bridge/bridge.h"
+#include "ui/box_button.h"
 #include "ui/box_chrome.h"
 #include "ui/fade.h"
 #include "ui/helpers.h"
@@ -21,8 +22,6 @@ namespace {
 
 constexpr auto kHeaderSkip = 18;
 constexpr auto kTitleSkip = 12;
-constexpr auto kButtonsSkip = 22;
-constexpr auto kButtonsBottom = 10;
 constexpr auto kDescriptionLines = 8;
 
 [[nodiscard]] QString Tr(const char *text) {
@@ -47,7 +46,7 @@ CommunityGroupPreview::CommunityGroupPreview(
 , _communityName(communityName)
 , _members(members)
 , _join(std::move(join))
-, _cancel(this, rpl::single(Tr("Cancel")), st::defaultBoxButton) {
+, _cancel(Ui::Whatagram::MakeBoxButton(this, Tr("Cancel"))) {
 	refreshButton();
 	_cancel->setClickedCallback([=] { close(); });
 	_core->syncStatus() | rpl::on_next([=](const Bridge::SyncStatus &status) {
@@ -82,7 +81,7 @@ void CommunityGroupPreview::applyPreview(const QString &text, bool ok) {
 void CommunityGroupPreview::refreshButton() {
 	// tdesktop ConfirmInviteBox labels.
 	const auto label = _approval ? Tr("Request to Join") : Tr("Join Group");
-	_confirm.create(this, rpl::single(label), st::defaultBoxButton);
+	_confirm = Ui::Whatagram::MakeBoxButton(this, label, Ui::Whatagram::BoxButton::Main);
 	_confirm->setClickedCallback([=] {
 		const auto callback = _join;
 		close();
@@ -128,9 +127,7 @@ QRect CommunityGroupPreview::panelRect() const {
 		+ st::normalFont->height
 		+ kHeaderSkip
 		+ descriptionHeight()
-		+ kButtonsSkip
-		+ (_confirm ? _confirm->height() : _cancel->height())
-		+ kButtonsBottom;
+		+ Ui::Whatagram::BoxButtonsHeight();
 	return QRect((width() - w) / 2, (height() - h) / 2, w, h);
 }
 
@@ -139,9 +136,12 @@ void CommunityGroupPreview::resizeEvent(QResizeEvent *e) {
 		return;
 	}
 	const auto panel = panelRect();
-	const auto top = panel.bottom() + 1 - kButtonsBottom - _confirm->height();
-	_confirm->moveToLeft(panel.right() + 1 - 10 - _confirm->width(), top);
-	_cancel->moveToLeft(_confirm->x() - _cancel->width() - 6, top);
+	const auto &padding = st::forwardPadding;
+	Ui::Whatagram::PlaceBoxButtons(
+		panel.x() + padding.left(),
+		panel.y() + panel.height() - Ui::Whatagram::BoxButtonsHeight(),
+		panel.width() - padding.left() - padding.right(),
+		{ _confirm.data(), _cancel.data() });
 }
 
 void CommunityGroupPreview::paintEvent(QPaintEvent *e) {

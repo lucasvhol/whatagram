@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window/communities_box.h"
 
+#include "ui/box_button.h"
 #include "ui/fade.h"
 #include "ui/helpers.h"
 #include "ui/painter.h"
@@ -26,7 +27,7 @@ constexpr auto kGroupPhoto = 34;
 CommunitiesBox::CommunitiesBox(QWidget *parent, not_null<Bridge::Core*> core)
 : LayerPanel(parent, u"Communities"_q)
 , _core(core)
-, _create(this, rpl::single(u"New community"_q), st::defaultBoxButton) {
+, _create(Ui::Whatagram::MakeBoxButton(this, u"New community"_q, Ui::Whatagram::BoxButton::Main)) {
 	setMouseTracking(true);
 	_create->setClickedCallback([=] {
 		_createRequests.fire({});
