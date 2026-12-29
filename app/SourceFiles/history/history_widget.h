@@ -149,6 +149,7 @@ public:
 	void debugSendFiles(const QStringList &paths);
 	void showSendFiles(std::vector<PendingFile> files);
 	[[nodiscard]] std::vector<QString> mentionNames() const;
+	[[nodiscard]] std::vector<std::pair<QString, QString>> mentionsIn(const QString &text) const;
 	void setDropActive(bool active);
 	void debugShowStickers();
 
@@ -261,6 +262,14 @@ private:
 	void showReactorsMenu(const QString &id, const QString &emoji, QPoint globalPosition);
 	void startReply(const Bridge::Message &message);
 	void startEdit(const Bridge::Message &message);
+	// A channel: only text can be posted, and only in one we run.
+	[[nodiscard]] bool channel() const;
+	void postToChannel(const QString &text);
+	void channelPostDone(bool ok, const QString &error);
+	// The message field as WhatsApp's markup, and filling it with a stored
+	// text (people by name; send() knows who they are).
+	[[nodiscard]] QString fieldText() const;
+	void setFieldText(const QString &stored);
 	void cancelReplyOrEdit();
 	void setBar(bool edit, const QString &id, const QString &title, const QString &text);
 	void jumpToMessage(const QString &id);
@@ -480,6 +489,8 @@ private:
 	// "Reply Privately" chosen: the sender's chat opens with this quote.
 	std::optional<std::pair<QString, Bridge::Message>> _privateReply;
 	QString _editing;
+	QString _editingText; // the field before anything was changed
+	std::pair<QString, QString> _posting; // channel, text: until it is there
 	QString _barTitle;
 	QString _barText;
 	object_ptr<Ui::InnerDropdown> _emojiDropdown = { nullptr };

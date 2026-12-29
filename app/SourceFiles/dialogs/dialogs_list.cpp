@@ -4,6 +4,7 @@
 #include "window/status_box.h"
 
 #include "ui/helpers.h"
+#include "ui/system_emoji.h"
 #include "window/communities_model.h"
 #include "window/communities_layout.h"
 #include "ui/wa_markup.h"
@@ -1065,9 +1066,11 @@ void List::paintRow(
 	} else {
 		p.setFont(st::dialogsNameFont);
 		p.setPen(active ? st::dialogsNameFgActive : over ? st::dialogsNameFgOver : st::dialogsNameFg);
-		p.drawText(
+		Ui::Whatagram::PaintTextLine(
+			p,
 			nameLeft,
 			top + st::dialogsNameTop + st::dialogsNameFont->ascent,
+			st::dialogsNameFont,
 			shownName);
 		if (chat.verified) {
 			const auto x = nameLeft + st::dialogsNameFont->width(shownName) + st::dialogsVerifiedSkip;
@@ -1236,9 +1239,11 @@ void List::paintRow(
 		: (!draft && !reaction && !label.isEmpty() && chat.lastText.isEmpty())
 		? st::dialogsTextFgService
 		: over ? st::dialogsTextFgOver : st::dialogsTextFg);
-	p.drawText(
+	Ui::Whatagram::PaintTextLine(
+		p,
 		x,
 		baseline,
+		st::dialogsDateFont,
 		st::dialogsDateFont->elided(preview, std::max(textRight - x, 0)));
 }
 

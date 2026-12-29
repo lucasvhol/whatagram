@@ -4,6 +4,7 @@
 #include "dialogs/dialogs_list.h"
 
 #include "ui/helpers.h"
+#include "ui/system_emoji.h"
 #include "ui/text_match.h"
 #include "ui/wa_markup.h"
 #include "ui/painter.h"
@@ -43,27 +44,7 @@ void PaintFound(
 			ranges.push_back({ found.position, found.length, format });
 		}
 	}
-	if (ranges.isEmpty()) {
-		p.drawText(left, baseline, text);
-		return;
-	}
-	auto layout = QTextLayout(text, font->f);
-	auto option = QTextOption();
-	option.setWrapMode(QTextOption::NoWrap);
-	layout.setTextOption(option);
-	layout.setFormats(ranges);
-	layout.beginLayout();
-	auto line = layout.createLine();
-	if (line.isValid()) {
-		line.setLineWidth(1 << 16);
-		line.setPosition(QPointF(0, 0));
-	}
-	layout.endLayout();
-	if (line.isValid()) {
-		// A right-to-left line starts at the end of its width.
-		const auto shift = -line.naturalTextRect().x();
-		layout.draw(&p, QPointF(left + shift, baseline - line.ascent()));
-	}
+	Ui::Whatagram::PaintTextLine(p, left, baseline, font, text, std::move(ranges));
 }
 
 } // namespace
@@ -316,7 +297,7 @@ void SearchResults::paintChat(QPainter &p, const Row &row, const QColor &bg) con
 	p.setFont(st::dialogsDateFont);
 	if (!row.about.isEmpty()) {
 		p.setPen(st::dialogsTextFg);
-		p.drawText(left, row.top + st::dialogsTextTop + st::dialogsDateFont->ascent, st::dialogsDateFont->elided(row.about, available));
+		Ui::Whatagram::PaintTextLine(p, left, row.top + st::dialogsTextTop + st::dialogsDateFont->ascent, st::dialogsDateFont, st::dialogsDateFont->elided(row.about, available));
 		return;
 	}
 	// As in the chat list: a bare "Sticker" or "Location" in the service color.
@@ -338,7 +319,7 @@ void SearchResults::paintChat(QPainter &p, const Row &row, const QColor &bg) con
 		x += st::dialogsDateFont->width(prefix);
 	}
 	p.setPen(labelOnly ? st::dialogsTextFgService : st::dialogsTextFg);
-	p.drawText(x, baseline, st::dialogsDateFont->elided(LastMessagePreview(row.chat), std::max(left + available - x, 0)));
+	Ui::Whatagram::PaintTextLine(p, x, baseline, st::dialogsDateFont, st::dialogsDateFont->elided(LastMessagePreview(row.chat), std::max(left + available - x, 0)));
 }
 
 // Kept in the row: finding the match in a very long text takes a while.
@@ -372,9 +353,11 @@ void SearchResults::paintHit(QPainter &p, const Row &row, const QColor &bg) cons
 	p.drawText(right - dateWidth, row.top + st::dialogsNameTop + st::dialogsDateFont->ascent, date);
 	p.setFont(st::dialogsNameFont);
 	p.setPen(st::dialogsNameFg);
-	p.drawText(
+	Ui::Whatagram::PaintTextLine(
+		p,
 		left,
 		row.top + st::dialogsNameTop + st::dialogsNameFont->ascent,
+		st::dialogsNameFont,
 		st::dialogsNameFont->elided(title, right - dateWidth - st::dialogsDateSkip - left));
 	// "You: …" or the sender in groups, then the matching text.
 	auto prefix = QString();

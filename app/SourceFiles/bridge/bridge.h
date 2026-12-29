@@ -87,6 +87,10 @@ struct CallEntry {
 	bool missed = false; // missed or declined
 };
 [[nodiscard]] CallEntry ParseCallEntry(const QString &text);
+// "@Ada" back to "@15550000001", the way WhatsApp stores a mention.
+[[nodiscard]] QString WithNumbers(
+	QString text,
+	std::vector<std::pair<QString, QString>> mentions);
 // "45 s", "2 min 31 s", "1 h 2 min"; empty for 0. Beside a call's time of
 // day, "2:31" would read as another one.
 [[nodiscard]] QString CallDuration(int seconds);
@@ -915,6 +919,15 @@ public:
 	// shows it as plain text (a chat's lastText and reactionText have them).
 	// `notice`: a group's note, "Ada added Grace".
 	[[nodiscard]] QString withNames(const QString &text, bool notice = false) const;
+	// The same for the message field: who each name is comes along, as
+	// sendText wants it.
+	struct EditableText {
+		QString text;
+		std::vector<std::pair<QString, QString>> mentions;
+	};
+	[[nodiscard]] EditableText forEditing(const QString &text) const;
+	// A message in words, for the clipboard and a text file.
+	[[nodiscard]] QString plainText(const Message &message) const;
 	// A saved contact: a name of its own, not only a WhatsApp profile name.
 	[[nodiscard]] bool contactSaved(const QString &jid) const;
 	// The saved full and first name; empty when not saved.
@@ -964,7 +977,14 @@ public:
 		const QString &replyTo = QString(),
 		const std::vector<std::pair<QString, QString>> &mentions = {},
 		const std::optional<WebPage> &preview = std::nullopt);
-	void editMessage(const QString &chat, const QString &id, const QString &text);
+	void editMessage(
+		const QString &chat,
+		const QString &id,
+		const QString &text,
+		const std::vector<std::pair<QString, QString>> &mentions = {});
+	// A text post in a channel we run; a syncStatus "channel_post" says
+	// whether it is there (a post is not kept anywhere before that).
+	void postToChannel(const QString &chat, const QString &text);
 	void revokeMessage(const QString &chat, const QString &id);
 	void deleteForMe(const QString &chat, const QString &id);
 	// Empty emoji removes our reaction.
@@ -998,6 +1018,7 @@ public:
 		int duration = 0; // seconds (video, voice)
 		QByteArray waveform; // voice: loudness bars 0..100
 		QString caption;
+		std::vector<std::pair<QString, QString>> mentions; // the caption's
 		bool viewOnce = false; // a single photo or video, opened once
 	};
 	[[nodiscard]] const StatusSnapshot &statuses() const;

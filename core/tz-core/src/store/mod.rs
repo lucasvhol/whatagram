@@ -5786,9 +5786,42 @@ impl Reader {
     /// plain text. `me` is our own name. Someone we have no name for stays a
     /// number. `notice`: a group's note reads "Ada added Grace", without "@".
     pub fn with_names(&self, text: &str, me: &str, notice: bool) -> Result<String> {
-        let word = |c: char| c.is_alphanumeric() || c == '_';
         let mut result = String::with_capacity(text.len());
         let mut copied = 0;
+        for (place, user, person) in self.people_in(text)? {
+            let name = person.map(|(_, name)| name.unwrap_or(if me.is_empty() { "You" } else { me }.to_owned()));
+            result.push_str(&text[copied..place.start]);
+            match (name, notice) {
+                (Some(name), true) => result.push_str(&name),
+                (None, true) => result.extend(["+", user]),
+                (name, false) => result.extend(["@", name.as_deref().unwrap_or(user)]),
+            }
+            copied = place.end;
+        }
+        result.push_str(&text[copied..]);
+        Ok(result)
+    }
+
+    /// `text` for the message field: named like `with_names`, and who each
+    /// name is, as sending wants it: ("@Ada", her JID). Someone we have no
+    /// name for stays a number and is not listed.
+    pub fn for_editing(&self, text: &str, me: &str) -> Result<(String, Vec<(String, String)>)> {
+        let mut mentions = Vec::new();
+        for (_, _, person) in self.people_in(text)? {
+            if let Some((jid, name)) = person {
+                let name = name.unwrap_or(if me.is_empty() { "You" } else { me }.to_owned());
+                mentions.push((format!("@{name}"), jid));
+            }
+        }
+        Ok((self.with_names(text, me, false)?, mentions))
+    }
+
+    /// The "@numbers" of a message: where, the number, and the person's JID
+    /// and name (no name: us). No person: nobody we know.
+    #[allow(clippy::type_complexity)]
+    fn people_in<'a>(&self, text: &'a str) -> Result<Vec<(std::ops::Range<usize>, &'a str, Option<(String, Option<String>)>)>> {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut result = Vec::new();
         for (at, _) in text.match_indices('@') {
             let from = at + 1;
             let till = from + text[from..].bytes().take_while(u8::is_ascii_digit).count();
@@ -5799,25 +5832,32 @@ impl Reader {
                 continue;
             }
             let user = &text[from..till];
-            let mut name = None;
+            let mut person = None;
             for server in ["s.whatsapp.net", "lid"] {
-                if name.is_none() {
-                    name = self.chat_title(&format!("{user}@{server}"))?.filter(|n| !n.is_empty());
+                let jid = format!("{user}@{server}");
+                if person.is_none() && let Some(name) = self.chat_title(&jid)?.filter(|n| !n.is_empty()) {
+                    person = Some((self.phone_jid(jid)?, Some(name)));
                 }
             }
-            if name.is_none() && self.is_me(user)? {
-                name = Some(if me.is_empty() { "You" } else { me }.to_owned());
+            if person.is_none() && self.is_me(user)? {
+                let mine = self.my_jid()?.unwrap_or_default();
+                let (mine, server) = mine.split_once('@').unwrap_or_default();
+                let mine = mine.split(':').next().unwrap_or_default();
+                person = Some((format!("{mine}@{server}"), None));
             }
-            result.push_str(&text[copied..at]);
-            match (name, notice) {
-                (Some(name), true) => result.push_str(&name),
-                (None, true) => result.extend(["+", user]),
-                (name, false) => result.extend(["@", name.as_deref().unwrap_or(user)]),
-            }
-            copied = till;
+            result.push((at..till, user, person));
         }
-        result.push_str(&text[copied..]);
         Ok(result)
+    }
+
+    /// A privacy id's phone number, if we know it.
+    fn phone_jid(&self, jid: String) -> Result<String> {
+        let Some(lid) = jid.strip_suffix("@lid") else { return Ok(jid) };
+        let pn: Option<String> = self.conn
+            .prepare_cached("SELECT pn FROM lids WHERE lid = ?1")?
+            .query_row([lid], |r| r.get(0))
+            .optional()?;
+        Ok(pn.map_or(jid, |pn| format!("{pn}@s.whatsapp.net")))
     }
 
     /// People to start a chat with: address-book names first, then names
@@ -9615,6 +9655,16 @@ mod tests {
         let notice = |text: &str| reader.with_names(text, "Lucas", true).unwrap();
         assert_eq!(notice("@15550000001 added @223456789012345"), "Ada added Lucas");
         assert_eq!(notice("@15559999999 left"), "+15559999999 left");
+        // In the message field, with who is who: by phone number if known.
+        let mention = |name: &str, jid: &str| (name.to_owned(), jid.to_owned());
+        assert_eq!(
+            reader.for_editing("@99887766554433, @88776655443322, @223456789012345 and @15559999999", "Lucas").unwrap(),
+            ("@Ada, @~Zo\u{e9}, @Lucas and @15559999999".to_owned(), vec![
+                mention("@Ada", "15550000001@s.whatsapp.net"),
+                mention("@~Zo\u{e9}", "88776655443322@lid"),
+                mention("@Lucas", "15550000000@s.whatsapp.net"),
+            ]),
+        );
     }
 
     #[test]

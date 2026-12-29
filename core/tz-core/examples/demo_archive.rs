@@ -966,6 +966,31 @@ print(bernoulli(n))```"),
                     ..Default::default()
                 })?;
             }
+            // Ours, new enough to edit, and a draft with a mention.
+            b.upsert_message(&NewMessage {
+                chat: people[3].0,
+                id: "MENTION-OURS",
+                sender: "15550000000@s.whatsapp.net",
+                from_me: true,
+                ts: now - 5,
+                kind: kind::TEXT,
+                text: Some("@15550000001 brings *two* drawings"),
+                status: status::SENT,
+                ..Default::default()
+            })?;
+            b.set_draft(group, "@15550000002 and @15550000003, see you at _five_", None, None, now)?;
+            // Flags in a name and in a preview.
+            b.set_chat_name(people[1].0, "Alan \u{1F1E7}\u{1F1F7} Turing")?;
+            b.upsert_message(&NewMessage {
+                chat: people[1].0,
+                id: "FLAGS",
+                sender: people[1].0,
+                ts: now - 4,
+                kind: kind::TEXT,
+                text: Some("\u{1F1E7}\u{1F1F7} 2 x 1 \u{1F1F5}\u{1F1F9} \u{1F600} \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} next"),
+                status: status::NONE,
+                ..Default::default()
+            })?;
             b.set_pin(group, "MENTION0", true, now - 10, now + 86_400)?;
             b.set_starred(group, "MENTION0", true)?;
         }

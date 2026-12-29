@@ -760,7 +760,8 @@ int main(int argc, char *argv[]) {
 			QTimer::singleShot(delay, &window, [&window, name] {
 				const auto send = [&](int key, Qt::KeyboardModifiers modifiers, const QString &text) {
 					const auto menu = QApplication::activePopupWidget();
-					const auto focused = menu ? menu : window.focusWidget();
+					// The frame's: some boxes are not inside the window's body.
+					const auto focused = menu ? menu : window.window()->focusWidget();
 					const auto to = focused ? focused : &window;
 					auto override = QKeyEvent(QEvent::ShortcutOverride, key, modifiers, text);
 					override.ignore();
@@ -781,7 +782,7 @@ int main(int argc, char *argv[]) {
 					QApplication::sendEvent(to, &press);
 				};
 				QTimer::singleShot(190, &window, [&window, name] {
-					const auto focused = window.focusWidget();
+					const auto focused = window.window()->focusWidget();
 					auto field = static_cast<Ui::InputField*>(nullptr);
 					for (auto w = focused; w && !field; w = w->parentWidget()) {
 						field = dynamic_cast<Ui::InputField*>(w);
@@ -1119,6 +1120,12 @@ int main(int argc, char *argv[]) {
 	if (const auto i = args.indexOf(u"--message-menu"_q); i >= 0) {
 		const auto id = args.value(i + 1).startsWith(u"--"_q) ? QString() : args.value(i + 1);
 		QTimer::singleShot(1200, &window, [&window, id] { window.debugShowMessageMenu(id); });
+	}
+	// --export-chat JID FILE: "Export chat" without the file dialog.
+	if (const auto i = args.indexOf(u"--export-chat"_q); i >= 0 && i + 2 < args.size()) {
+		QTimer::singleShot(1200, &window, [&window, chat = args[i + 1], path = args[i + 2]] {
+			window.debugExportChat(chat, path);
+		});
 	}
 	// --react ID EMOJI MS: we react to a message of the open chat, e.g. while
 	// its menu is open ("" takes the reaction back).

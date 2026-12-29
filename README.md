@@ -47,7 +47,7 @@ Whatagram brings a native desktop experience back to WhatsApp on Windows. Built 
 - **Spelling check** — mistakes are underlined as you write, with corrections in the right-click menu. It uses the languages you have in Windows and works on your computer.
 - Voice and video calls, including group video calls, and a list of past calls.
 - Statuses, scheduled messages and events.
-- Groups, channels, communities and business profiles with interactive buttons.
+- Groups, channels, communities and business profiles with interactive buttons, and text posts in the channels you run.
 
 ### Chat organization
 

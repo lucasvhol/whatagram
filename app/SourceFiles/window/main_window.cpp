@@ -817,7 +817,7 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 			Ui::CreateChild<ConfirmBox>(
 				this,
 				u"Follow channel"_q,
-				u"Follow this channel? Its posts appear under Channels (read-only)."_q,
+				u"Follow this channel? Its posts appear under Channels."_q,
 				u"Follow"_q,
 				[=] { _core->joinGroup(url); },
 				false);
@@ -2304,20 +2304,29 @@ void MainWindow::confirmDeleteChat(const QString &chat, const QString &title) {
 }
 
 void MainWindow::exportChat(const QString &chat, const QString &title) {
-	// WhatsApp's "Export chat" text: "dd/MM/yyyy, HH:mm - Name: text",
-	// media as "<Media omitted>", oldest first.
 	const auto folder = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
 	auto name = u"WhatsApp Chat with "_q + title;
 	name.replace(QRegularExpression(u"[\\\\/:*?\"<>|]"_q), u"_"_q);
 	const auto path = QFileDialog::getSaveFileName(this, u"Export chat"_q, folder + u'/' + name + u".txt"_q, u"Text (*.txt)"_q);
-	if (path.isEmpty()) {
-		return;
+	if (!path.isEmpty()) {
+		exportChatTo(chat, path);
 	}
+}
+
+// WhatsApp's "Export chat" text: "dd/MM/yyyy, HH:mm - Name: text", media as
+// "<Media omitted>", oldest first.
+void MainWindow::exportChatTo(const QString &chat, const QString &path) {
 	const auto rows = _core->messagesBefore(chat, std::nullopt, 1000000);
 	auto out = QString();
 	auto exported = 0;
 	for (const auto &m : rows) {
 		if (m.kind == Bridge::Kind::Revoked || m.kind == Bridge::Kind::ViewOnce || m.expiresAt > 0) {
+			continue;
+		}
+		const auto when = QDateTime::fromSecsSinceEpoch(m.ts).toString(u"dd/MM/yyyy, HH:mm"_q) + u" - "_q;
+		if (m.kind == Bridge::Kind::Notice) {
+			out += when + _core->plainText(m) + u'\n'; // nobody wrote it
+			++exported;
 			continue;
 		}
 		const auto who = m.fromMe
@@ -2327,14 +2336,19 @@ void MainWindow::exportChat(const QString &chat, const QString &title) {
 			: !_core->chatTitle(m.sender).isEmpty()
 			? _core->chatTitle(m.sender)
 			: Ui::Whatagram::FallbackTitle(m.sender);
-		auto text = m.text;
+		auto text = _core->plainText(m);
 		if (m.media) {
-			text = text.isEmpty() ? u"<Media omitted>"_q : (u"<Media omitted> "_q + text);
-		} else if (m.kind != Bridge::Kind::Text && text.isEmpty()) {
-			text = Bridge::KindLabel(m.kind);
+			text = m.text.isEmpty() ? u"<Media omitted>"_q : (u"<Media omitted> "_q + text);
+		} else if (m.poll) {
+			text = u"POLL:\n"_q + text;
+			for (auto i = 0; i != int(m.poll->options.size()); ++i) {
+				const auto votes = (i < int(m.poll->counts.size())) ? m.poll->counts[i] : 0;
+				text += u"\nOPTION: %1 (%2)"_q.arg(
+					m.poll->options[i],
+					(votes == 1) ? u"1 vote"_q : u"%1 votes"_q.arg(votes));
+			}
 		}
-		out += QDateTime::fromSecsSinceEpoch(m.ts).toString(u"dd/MM/yyyy, HH:mm"_q)
-			+ u" - "_q + who + u": "_q + text + u'\n';
+		out += when + who + u": "_q + text + u'\n';
 		++exported;
 	}
 	auto file = QFile(path);
@@ -3686,6 +3700,10 @@ void MainWindow::debugSelectLast(int count) {
 
 void MainWindow::debugRingTest() {
 	_history->debugRingTest();
+}
+
+void MainWindow::debugExportChat(const QString &chat, const QString &path) {
+	exportChatTo(chat, path);
 }
 
 void MainWindow::debugReact(const QString &id, const QString &emoji) {

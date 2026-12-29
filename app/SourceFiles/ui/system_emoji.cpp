@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace Ui::Emoji {
 using CustomDrawHook = bool(*)(QPainter &, const One *, int, int, int);
@@ -222,6 +223,79 @@ void DrawEmoji(
 		int y) {
 	if (emoji && size > 0 && p.device()) {
 		Paint(p, emoji, size, x, y);
+	}
+}
+
+void PaintTextLine(
+		QPainter &p,
+		int left,
+		int baseline,
+		const style::font &font,
+		const QString &text,
+		QList<QTextLayout::FormatRange> formats) {
+	struct Flag {
+		const Ui::Emoji::One *emoji = nullptr;
+		int from = 0;
+		int length = 0;
+	};
+	auto flags = std::vector<Flag>();
+	for (auto i = 0; i + 1 < text.size(); ++i) {
+		const auto low = text[i + 1].unicode();
+		if (text[i].unicode() != 0xD83C
+			|| ((low < 0xDDE6 || low > 0xDDFF) && low != 0xDFF4)) {
+			continue;
+		}
+		auto length = 0;
+		const auto emoji = Ui::Emoji::Find(QStringView(text).mid(i), &length);
+		if (emoji && length > 0 && !FlagLetters(emoji->text()).isEmpty()) {
+			flags.push_back({ emoji, i, length });
+			// Its place stays, its letters don't show.
+			auto format = QTextCharFormat();
+			format.setForeground(Qt::transparent);
+			formats.push_back({ i, length, format });
+			i += length - 1;
+		}
+	}
+	p.setFont(font);
+	if (formats.isEmpty()) {
+		p.drawText(left, baseline, text);
+		return;
+	}
+	auto layout = QTextLayout(text, font->f);
+	auto option = QTextOption();
+	option.setWrapMode(QTextOption::NoWrap);
+	layout.setTextOption(option);
+	layout.setFormats(formats);
+	layout.beginLayout();
+	auto line = layout.createLine();
+	if (line.isValid()) {
+		line.setLineWidth(1 << 16);
+		line.setPosition(QPointF(0, 0));
+	}
+	layout.endLayout();
+	if (!line.isValid()) {
+		return;
+	}
+	// A right-to-left line starts at the end of its width.
+	const auto x = left - line.naturalTextRect().x();
+	layout.draw(&p, QPointF(x, baseline - line.ascent()));
+	for (const auto &flag : flags) {
+		const auto end = flag.from + flag.length;
+		const auto from = line.cursorToX(flag.from);
+		const auto till = line.cursorToX(end);
+		// Two letters take less room than an emoji: wider between spaces.
+		const auto alone = (!flag.from || text[flag.from - 1].isSpace())
+			&& (end >= text.size() || text[end].isSpace());
+		const auto size = std::min(
+			std::abs(till - from) + (alone ? font->spacew / 2. : 0.),
+			double(font->height));
+		// Over the capital letters' middle.
+		Paint(
+			p,
+			flag.emoji,
+			size,
+			int(std::lround(x + (from + till - size) / 2.)),
+			int(std::lround(baseline - (font->ascent * 0.72 + size) / 2.)));
 	}
 }
 

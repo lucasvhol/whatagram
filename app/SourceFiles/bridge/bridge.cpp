@@ -69,6 +69,16 @@ constexpr uint32_t kEventBusinessProfile = 31;
 constexpr uint32_t kEventOlderHistoryFinished = 32;
 constexpr uint32_t kEventReaction = 33;
 
+// Each mention's text as typed, then its JID.
+rust::Vec<rust::String> FlatMentions(const std::vector<std::pair<QString, QString>> &mentions) {
+	auto result = rust::Vec<rust::String>();
+	for (const auto &[typed, jid] : mentions) {
+		result.push_back(typed.toStdString());
+		result.push_back(jid.toStdString());
+	}
+	return result;
+}
+
 rust::Vec<rust::String> StringVec(const QStringList &list) {
 	auto result = rust::Vec<rust::String>();
 	for (const auto &one : list) {
@@ -1968,6 +1978,7 @@ void Core::sendMedia(const QString &chat, const OutgoingMedia &media, const QStr
 		uint32_t(media.duration),
 		slice(media.waveform),
 		R(caption),
+		FlatMentions(media.mentions),
 		R(reply),
 		media.viewOnce);
 }
@@ -2132,16 +2143,13 @@ void Core::scheduleMessage(
 			.thumbnail = bytes(media.thumbnail),
 			.duration_secs = uint32_t(media.duration),
 			.caption = rust::String(media.caption.toStdString()),
+			.mentions = FlatMentions(media.mentions),
 		});
-	}
-	auto flat = QStringList();
-	for (const auto &[typed, jid] : mentions) {
-		flat << typed << jid;
 	}
 	const auto c = chat.toUtf8();
 	const auto t = text.toUtf8();
 	const auto r = replyTo.toUtf8();
-	(*_private->core)->schedule_message(R(c), at, R(t), R(r), StringVec(flat), std::move(list));
+	(*_private->core)->schedule_message(R(c), at, R(t), R(r), FlatMentions(mentions), std::move(list));
 }
 
 std::vector<ScheduledEntry> Core::scheduled(const QString &chat) const {
@@ -2230,6 +2238,7 @@ void Core::sendAlbum(const QString &chat, const std::vector<OutgoingMedia> &item
 			.thumbnail = bytes(media.thumbnail),
 			.duration_secs = uint32_t(media.duration),
 			.caption = rust::String(media.caption.toStdString()),
+			.mentions = FlatMentions(media.mentions),
 		});
 	}
 	const auto c = chat.toUtf8();
@@ -2624,7 +2633,39 @@ QString Core::withNames(const QString &text, bool notice) const {
 	}
 }
 
+Core::EditableText Core::forEditing(const QString &text) const {
+	auto result = EditableText{ .text = text };
+	if (!text.contains(u'@')) {
+		return result;
+	}
+	try {
+		const auto raw = text.toUtf8();
+		const auto me = cachedProfile().name.toUtf8();
+		const auto parts = (*_private->core)->for_editing(R(raw), R(me));
+		if (!parts.empty()) {
+			result.text = Q(parts[0]);
+		}
+		for (auto i = size_t(1); i + 1 < parts.size(); i += 2) {
+			result.mentions.push_back({ Q(parts[i]), Q(parts[i + 1]) });
+		}
+	} catch (const rust::Error &e) {
+		qWarning() << "for_editing:" << e.what();
+	}
+	return result;
+}
+
+QString Core::plainText(const Message &message) const {
+	if (message.kind == Kind::Call) {
+		const auto call = ParseCallEntry(message.text);
+		const auto duration = CallDuration(call.seconds);
+		return duration.isEmpty() ? call.title : (call.title + u" ("_q + duration + u')');
+	}
+	const auto text = withNames(message.text, message.kind == Kind::Notice);
+	return text.isEmpty() ? KindLabel(message.kind) : text;
+}
+
 Chat Core::withNames(Chat chat) const {
+	chat.draft = withNames(chat.draft);
 	chat.lastText = withNames(chat.lastText, Kind(chat.lastKind) == Kind::Notice);
 	chat.reactionText = withNames(chat.reactionText);
 	return chat;
@@ -2928,11 +2969,6 @@ void Core::sendText(
 	const auto c = chat.toUtf8();
 	const auto t = text.toUtf8();
 	const auto r = replyTo.toUtf8();
-	auto list = rust::Vec<rust::String>();
-	for (const auto &[typed, jid] : mentions) {
-		list.push_back(rust::String(typed.toStdString()));
-		list.push_back(rust::String(jid.toStdString()));
-	}
 	const auto pu = preview ? preview->url.toUtf8() : QByteArray();
 	const auto pt = preview ? preview->title.toUtf8() : QByteArray();
 	const auto pd = preview ? preview->description.toUtf8() : QByteArray();
@@ -2941,18 +2977,28 @@ void Core::sendText(
 		R(c),
 		R(t),
 		R(r),
-		std::move(list),
+		FlatMentions(mentions),
 		R(pu),
 		R(pt),
 		R(pd),
 		rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t*>(thumb.constData()), size_t(thumb.size())));
 }
 
-void Core::editMessage(const QString &chat, const QString &id, const QString &text) {
+void Core::editMessage(
+		const QString &chat,
+		const QString &id,
+		const QString &text,
+		const std::vector<std::pair<QString, QString>> &mentions) {
 	const auto c = chat.toUtf8();
 	const auto i = id.toUtf8();
 	const auto t = text.toUtf8();
-	(*_private->core)->edit_message(R(c), R(i), R(t));
+	(*_private->core)->edit_message(R(c), R(i), R(t), FlatMentions(mentions));
+}
+
+void Core::postToChannel(const QString &chat, const QString &text) {
+	const auto c = chat.toUtf8();
+	const auto t = text.toUtf8();
+	(*_private->core)->post_to_channel(R(c), R(t));
 }
 
 void Core::revokeMessage(const QString &chat, const QString &id) {
@@ -3090,6 +3136,20 @@ CallEntry ParseCallEntry(const QString &text) {
 	result.video = result.title.contains(u"video"_q);
 	result.missed = result.title.startsWith(u"Missed"_q) || result.title.startsWith(u"Declined"_q);
 	return result;
+}
+
+QString WithNumbers(QString text, std::vector<std::pair<QString, QString>> mentions) {
+	// Longer names first: "@Ada" is also the start of "@Ada Lovelace".
+	ranges::stable_sort(mentions, std::greater<>(), [](const auto &mention) {
+		return mention.first.size();
+	});
+	for (const auto &[typed, jid] : mentions) {
+		const auto at = typed.isEmpty() ? -1 : text.indexOf(typed);
+		if (at >= 0) {
+			text.replace(at, typed.size(), u'@' + jid.section(u'@', 0, 0).section(u':', 0, 0));
+		}
+	}
+	return text;
 }
 
 QString CallDuration(int seconds) {

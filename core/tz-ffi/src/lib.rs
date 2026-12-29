@@ -270,6 +270,8 @@ mod ffi {
         thumbnail: Vec<u8>,
         duration_secs: u32,
         caption: String,
+        /// Of the caption, as in send_text.
+        mentions: Vec<String>,
     }
 
     #[derive(Debug, Clone)]
@@ -385,6 +387,8 @@ mod ffi {
         /// A message's text with names for its "@numbers"; `me`: our name,
         /// `notice`: a group's note, which shows them without "@".
         fn with_names(self: &Core, text: &str, me: &str, notice: bool) -> Result<String>;
+        /// The same for the message field: [text, then "@Ada", her JID, ...].
+        fn for_editing(self: &Core, text: &str, me: &str) -> Result<Vec<String>>;
         fn status_muted(self: &Core) -> Result<Vec<String>>;
         fn status_privacy(self: &Core) -> Result<String>;
         fn publish_status(self: &Core, text: &str, color: u32, font: i32, items: Vec<OutgoingMediaDto>);
@@ -414,7 +418,11 @@ mod ffi {
             preview_thumbnail: &[u8],
         );
         /// Our text messages only; WhatsApp allows about 15 minutes.
-        fn edit_message(self: &Core, chat: &str, id: &str, text: &str);
+        /// `mentions` as in send_text.
+        fn edit_message(self: &Core, chat: &str, id: &str, text: &str, mentions: Vec<String>);
+        /// A text post in a channel we run; a sync status "channel_post"
+        /// follows (not ok: why it was not posted).
+        fn post_to_channel(self: &Core, chat: &str, text: &str);
         /// Delete for everyone (ours, or as a group admin).
         fn revoke_message(self: &Core, chat: &str, id: &str);
         fn delete_for_me(self: &Core, chat: &str, id: &str);
@@ -436,6 +444,7 @@ mod ffi {
             duration_secs: u32,
             waveform: &[u8],
             caption: &str,
+            mentions: Vec<String>,
             reply_to: &str,
             view_once: bool,
         );
@@ -1664,6 +1673,11 @@ fn listed_hit(h: tz_core::store::SearchHit) -> SearchHitDto {
     }
 }
 
+/// [text as typed, JID, ...] of mentions, two by two.
+fn pairs(flat: &[String]) -> Vec<(String, String)> {
+    flat.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect()
+}
+
 impl Core {
     fn open_account(&mut self, data_dir: &str, device_name: &str, offline: bool, id: u32) -> anyhow::Result<()> {
         anyhow::ensure!(self.account.is_none(), "account already open");
@@ -1891,6 +1905,7 @@ impl Core {
         duration_secs: u32,
         waveform: &[u8],
         caption: &str,
+        mentions: Vec<String>,
         reply_to: &str,
         view_once: bool,
     ) {
@@ -1907,7 +1922,7 @@ impl Core {
             waveform: waveform.to_vec(),
             album: None,
             caption: caption.to_owned(),
-            mentions: Vec::new(),
+            mentions: pairs(&mentions),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
             view_once,
         })));
@@ -2438,7 +2453,7 @@ impl Core {
             at,
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
-            mentions: mentions.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(),
+            mentions: pairs(&mentions),
             files,
         });
     }
@@ -2525,7 +2540,7 @@ impl Core {
                 waveform: Vec::new(),
                 album: None,
                 caption: m.caption,
-                mentions: Vec::new(),
+                mentions: pairs(&m.mentions),
                 reply_to: None, view_once: false,
             })
             .collect();
@@ -3067,6 +3082,13 @@ impl Core {
         self.with_reader(|r| r.with_names(text, me, notice))
     }
 
+    fn for_editing(&self, text: &str, me: &str) -> anyhow::Result<Vec<String>> {
+        self.with_reader(|r| {
+            let (text, mentions) = r.for_editing(text, me)?;
+            Ok(std::iter::once(text).chain(mentions.into_iter().flat_map(|(name, jid)| [name, jid])).collect())
+        })
+    }
+
     fn my_jid(&self) -> anyhow::Result<String> {
         self.with_reader(|r| Ok(r.my_jid()?.unwrap_or_default()))
     }
@@ -3132,7 +3154,7 @@ impl Core {
             chat: chat.to_owned(),
             text: text.to_owned(),
             reply_to: (!reply_to.is_empty()).then(|| reply_to.to_owned()),
-            mentions: mentions.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(),
+            mentions: pairs(&mentions),
             preview: (!preview_url.is_empty()).then(|| tz_core::content::LinkPreview {
                 url: preview_url.to_owned(),
                 title: preview_title.to_owned(),
@@ -3142,8 +3164,17 @@ impl Core {
         });
     }
 
-    fn edit_message(&self, chat: &str, id: &str, text: &str) {
-        self.command(Command::Edit { chat: chat.to_owned(), id: id.to_owned(), text: text.to_owned() });
+    fn edit_message(&self, chat: &str, id: &str, text: &str, mentions: Vec<String>) {
+        self.command(Command::Edit {
+            chat: chat.to_owned(),
+            id: id.to_owned(),
+            text: text.to_owned(),
+            mentions: pairs(&mentions),
+        });
+    }
+
+    fn post_to_channel(&self, chat: &str, text: &str) {
+        self.command(Command::PostToChannel { chat: chat.to_owned(), text: text.to_owned() });
     }
 
     fn revoke_message(&self, chat: &str, id: &str) {

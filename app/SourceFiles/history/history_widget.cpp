@@ -1660,6 +1660,11 @@ Widget::Widget(QWidget *parent, not_null<Bridge::Core*> core)
 		}
 	});
 	_core->blockedChanged() | rpl::on_next([=] { updateRestriction(); }, lifetime());
+	_core->syncStatus() | rpl::on_next([=](const Bridge::SyncStatus &status) {
+		if (status.kind == u"channel_post"_q && !status.active) {
+			channelPostDone(status.ok, status.text);
+		}
+	}, lifetime());
 	_core->groupChanged() | rpl::on_next([=](const QString &chat) {
 		if (chat == _chat) {
 			updateRestriction();
@@ -2166,13 +2171,13 @@ void Widget::copySelected() {
 			: !message.senderName.isEmpty()
 			? message.senderName
 			: _group ? Ui::Whatagram::FallbackTitle(message.sender) : _title;
-		const auto label = Bridge::KindLabel(message.kind);
-		const auto text = message.text.isEmpty() ? label : message.text;
-		lines.push_back(u"[%1, %2] %3: %4"_q
+		const auto stamp = u"[%1, %2] "_q
 			.arg(Ui::Whatagram::MessageTime(message.ts))
-			.arg(QLocale().toString(when.date(), QLocale::ShortFormat))
-			.arg(name)
-			.arg(text));
+			.arg(QLocale().toString(when.date(), QLocale::ShortFormat));
+		const auto text = _core->plainText(message);
+		lines.push_back((message.kind == Bridge::Kind::Notice)
+			? (stamp + text) // nobody wrote it
+			: (stamp + name + u": "_q + text));
 	}
 	QGuiApplication::clipboard()->setText(lines.join(u'\n'));
 	_inner->clearSelection();
@@ -2185,7 +2190,7 @@ void Widget::deleteSelected() {
 	}
 	const auto messages = _inner->selectedMessages();
 	// For everyone only when all are ours, sent, and recent enough.
-	const auto everyone = ranges::all_of(messages, CanDeleteForEveryone);
+	const auto everyone = !channel() && ranges::all_of(messages, CanDeleteForEveryone);
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto chat = _chat;
 	AddAttentionAction(_menu.get(), u"Delete for me"_q, [=] {
@@ -2443,9 +2448,11 @@ void Widget::paintPinnedBar(QPainter &p) {
 	}
 	p.setFont(st::normalFont);
 	p.setPen(st::windowFg);
-	p.drawText(
+	Ui::Whatagram::PaintTextLine(
+		p,
 		left,
 		r.height() - padding.bottom() - st::normalFont->descent,
+		st::normalFont,
 		st::normalFont->elided(text, available));
 }
 
@@ -3150,6 +3157,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 				|| message.kind == Bridge::Kind::Video
 				|| message.kind == Bridge::Kind::Document));
 	const auto canEdit = message.fromMe
+		&& !channel()
 		&& !revoked
 		&& !pending
 		&& editable
@@ -3179,9 +3187,11 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			}, &st::menuIconRetry);
 		}
 		if (!revoked && !pending) {
-			_menu->addAction(u"Reply"_q, [=, message = message] {
-				startReply(message);
-			}, &st::menuIconReply);
+			if (!channel()) {
+				_menu->addAction(u"Reply"_q, [=, message = message] {
+					startReply(message);
+				}, &st::menuIconReply);
+			}
 			if (_group && !message.fromMe && message.sender.endsWith(u"@s.whatsapp.net"_q)) {
 				_menu->addAction(u"Reply privately"_q, [=, message = message] {
 					_privateReply = std::make_pair(chat, message);
@@ -3241,13 +3251,13 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 					TextUtilities::SetClipboardText(selected);
 				}, &st::menuIconCopy);
 			} else {
-				_menu->addAction(u"Copy text"_q, [text = message.text] {
+				_menu->addAction(u"Copy text"_q, [text = _core->plainText(message)] {
 					QGuiApplication::clipboard()->setText(text);
 				}, &st::menuIconCopy);
 			}
 			if (Window::Translation::CurrentProvider() != Window::Translation::Provider::Off
 				&& !message.text.trimmed().isEmpty()) {
-				_menu->addAction(u"Translate"_q, [=, text = message.text] {
+				_menu->addAction(u"Translate"_q, [=, text = _core->plainText(message)] {
 					Window::Translation::ShowTranslation(window(), text);
 				}, &st::menuIconTranslate);
 			}
@@ -3298,7 +3308,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			_menu->addAction(u"Unpin"_q, [=] {
 				_core->pinMessage(chat, id, 0);
 			}, &st::menuIconUnpinMessage);
-		} else {
+		} else if (!channel()) {
 			const auto pinAction = _menu->addAction(
 				u"Pin\u2026"_q,
 				[] {},
@@ -3356,7 +3366,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 		}, &st::menuIconDeleteMe);
 	}
 	if (album.size() > 1 && !revoked) {
-		const auto everyone = ranges::all_of(album, [&](const QString &member) {
+		const auto everyone = !channel() && ranges::all_of(album, [&](const QString &member) {
 			const auto row = _inner->find(member);
 			return row && CanDeleteForEveryone(*row);
 		});
@@ -3383,7 +3393,7 @@ void Widget::showMessageMenu(const Bridge::Message &message, QPoint globalPositi
 			}
 		}, &st::menuIconDeleteAttention);
 	}
-	if (CanDeleteForEveryone(message)) {
+	if (!channel() && CanDeleteForEveryone(message)) {
 		const auto deleteAction = AddAttentionAction(
 			_menu.get(),
 			u"Delete"_q,
@@ -3733,6 +3743,9 @@ void Widget::syncPreviewBar(bool animate) {
 }
 
 void Widget::checkLinkPreview() {
+	if (channel()) {
+		return; // a post goes without one
+	}
 	const auto action = _previewController.evaluateText(
 		_field->getLastText(),
 		!_editing.isEmpty(),
@@ -3841,8 +3854,7 @@ void Widget::setBar(bool edit, const QString &id, const QString &title, const QS
 	if (!id.isEmpty()) {
 		// Closing keeps the old text on the bar while it slides away.
 		_barTitle = title;
-		_barText = _core->withNames(text);
-		_barText.replace(u'\n', u' ');
+		_barText = Ui::Whatagram::WhatsAppPlain(text).simplified();
 	}
 	_barCancel->setVisible(!id.isEmpty());
 	const auto shown = !id.isEmpty();
@@ -3862,6 +3874,9 @@ void Widget::setBar(bool edit, const QString &id, const QString &title, const QS
 }
 
 bool Widget::editLastMessage() {
+	if (channel()) {
+		return false;
+	}
 	const auto now = QDateTime::currentSecsSinceEpoch();
 	const auto rows = _core->messagesBefore(_chat, std::nullopt, 40);
 	for (auto i = rows.rbegin(); i != rows.rend(); ++i) {
@@ -3883,6 +3898,9 @@ bool Widget::editLastMessage() {
 }
 
 bool Widget::replyStep(bool older) {
+	if (channel()) {
+		return false;
+	}
 	const auto rows = _core->messagesBefore(_chat, std::nullopt, 200);
 	auto index = -1;
 	for (auto i = 0; i != int(rows.size()); ++i) {
@@ -3917,34 +3935,93 @@ bool Widget::replyStep(bool older) {
 }
 
 void Widget::startReply(const Bridge::Message &message) {
+	if (channel()) {
+		return;
+	}
 	const auto name = message.fromMe
 		? Window::OwnReplyName()
 		: !message.senderName.isEmpty()
 		? message.senderName
 		: Ui::Whatagram::FallbackTitle(message.sender);
-	const auto label = Bridge::KindLabel(message.kind);
-	const auto text = message.text.isEmpty() ? label : message.text;
-	if (!_editing.isEmpty()) {
-		_field->clear();
+	const auto wasEditing = !_editing.isEmpty();
+	setBar(false, message.id, u"Reply to "_q + name, _core->plainText(message));
+	if (wasEditing) {
+		// Back to what was being typed before the edit.
+		setFieldText(_core->draft(_chat).text);
 	}
-	setBar(false, message.id, u"Reply to "_q + name, text);
 	_draftTimer.start();
 	focusField();
 }
 
 void Widget::startEdit(const Bridge::Message &message) {
+	if (channel()) {
+		return;
+	} else if (_editing.isEmpty()) {
+		saveDraft(); // what was typed so far comes back after the edit
+	}
 	_previewTimer.stop();
 	if (_previewFetcher) {
 		_previewFetcher->cancel();
 	}
 	_previewController.onStartEdit();
 	syncPreviewBar(true);
-	setBar(true, message.id, u"Edit message"_q, message.text);
-	_field->setTextWithTags(Ui::Whatagram::TagsFromWhatsApp(message.text));
+	setBar(true, message.id, u"Edit message"_q, _core->plainText(message));
+	setFieldText(message.text);
+	_editingText = fieldText().trimmed();
 	focusField();
+}
+
+bool Widget::channel() const {
+	return _chat.endsWith(u"@newsletter"_q);
+}
+
+QString Widget::fieldText() const {
+	return Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags());
+}
+
+void Widget::setFieldText(const QString &stored) {
+	auto editable = _core->forEditing(stored);
+	_mentionsTyped = std::move(editable.mentions);
+	_field->setTextWithTags(Ui::Whatagram::TagsFromWhatsApp(editable.text));
 	auto cursor = _field->textCursor();
 	cursor.movePosition(QTextCursor::End);
 	_field->setTextCursor(cursor);
+}
+
+void Widget::postToChannel(const QString &text) {
+	if (!_posting.first.isEmpty()) {
+		Window::ShowFeedbackToast(window(), u"Still posting. Wait a moment."_q);
+		return;
+	}
+	// The text stays in the field until the channel has it.
+	_posting = { _chat, text };
+	_core->postToChannel(_chat, text);
+	Window::ShowFeedbackToast(window(), u"Posting\u2026"_q);
+}
+
+void Widget::channelPostDone(bool ok, const QString &error) {
+	const auto [chat, text] = base::take(_posting);
+	if (chat.isEmpty()) {
+		return;
+	} else if (!ok) {
+		Window::ShowFeedbackToast(
+			window(),
+			error,
+			Window::FeedbackCategory::Action,
+			Window::FeedbackSeverity::Warning);
+		return;
+	}
+	// Unless something else was written meanwhile.
+	if (_chat == chat) {
+		if (fieldText().trimmed() == text) {
+			_field->clear();
+			saveDraft();
+		}
+		scrollToBottom();
+	} else if (_core->draft(chat).text.trimmed() == text) {
+		_core->setDraft(chat, QString(), QString());
+	}
+	Window::ShowFeedbackToast(window(), u"Posted."_q);
 }
 
 void Widget::cancelReplyOrEdit() {
@@ -3954,6 +4031,7 @@ void Widget::cancelReplyOrEdit() {
 	const auto wasEditing = !_editing.isEmpty();
 	if (wasEditing) {
 		_field->clear();
+		_mentionsTyped.clear();
 	}
 	setBar(false, QString(), QString(), QString());
 	if (wasEditing) {
@@ -3965,6 +4043,7 @@ void Widget::cancelReplyOrEdit() {
 
 bool Widget::recordMode() const {
 	return !_chat.isEmpty()
+		&& !channel()
 		&& _editing.isEmpty()
 		&& _field->getLastText().trimmed().isEmpty();
 }
@@ -4198,9 +4277,10 @@ void Widget::keyPressEvent(QKeyEvent *e) {
 void Widget::updateRestriction() {
 	auto text = QString();
 	auto clickable = false;
-	if (_chat.endsWith(u"@newsletter"_q)) {
-		// Channels are read-only here (CH-01): posting stays on the phone.
-		text = u"Channels are read-only in Whatagram."_q;
+	if (channel()) {
+		if (_core->channelRole(_chat) < 1) {
+			text = u"Only admins can post in this channel."_q;
+		}
 	} else if (!_chat.isEmpty() && !_group && _core->isBlocked(_chat)) {
 		text = u"UNBLOCK"_q;
 		clickable = true;
@@ -4241,6 +4321,11 @@ void Widget::updateRestriction() {
 		_attachButton->show();
 		_emojiButton->show();
 		_sendButton->show();
+	}
+	const auto attach = !restricted && !channel() && !_recording && !_recordLocked && !_recorded;
+	if (!_chat.isEmpty() && attach == _attachButton->isHidden()) {
+		_attachButton->setVisible(attach);
+		updateControlsGeometry();
 	}
 	if (changed) {
 		_restrictBar->update();
@@ -4284,7 +4369,10 @@ void Widget::setDropActive(bool active) {
 }
 
 void Widget::dragEnterEvent(QDragEnterEvent *e) {
-	if (!_chat.isEmpty() && !PendingFromMime(e->mimeData()).empty()) {
+	if (!_chat.isEmpty()
+		&& !channel()
+		&& _restriction.isEmpty()
+		&& !PendingFromMime(e->mimeData()).empty()) {
 		e->acceptProposedAction();
 		setDropActive(true);
 	}
@@ -4303,6 +4391,12 @@ void Widget::dropEvent(QDropEvent *e) {
 	}
 }
 
+std::vector<std::pair<QString, QString>> Widget::mentionsIn(const QString &text) const {
+	return _mentionsTyped
+		| ranges::views::filter([&](const auto &mention) { return text.contains(mention.first); })
+		| ranges::to_vector;
+}
+
 std::vector<QString> Widget::mentionNames() const {
 	return _mentionsTyped
 		| ranges::views::transform([](const auto &mention) { return mention.first; })
@@ -4312,13 +4406,20 @@ std::vector<QString> Widget::mentionNames() const {
 void Widget::showSendFiles(std::vector<PendingFile> files) {
 	if (files.empty() || _chat.isEmpty()) {
 		return;
+	} else if (channel() || !_restriction.isEmpty()) {
+		Window::ShowFeedbackToast(
+			window(),
+			(!_restriction.isEmpty()
+				? u"You can't send files to this chat."_q
+				: u"Only text can be posted in channels here."_q),
+			Window::FeedbackCategory::Action,
+			Window::FeedbackSeverity::Warning);
+		return;
 	}
 	const auto box = Ui::CreateChild<SendFilesBox>(
 		window(),
 		std::move(files),
-		(_editing.isEmpty()
-			? Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()).trimmed()
-			: QString()),
+		(_editing.isEmpty() ? fieldText().trimmed() : QString()),
 		mentionNames());
 	const auto chat = _chat;
 	box->confirmed() | rpl::on_next([=](SendFilesResult result) {
@@ -4344,6 +4445,7 @@ void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &cap
 	}
 	const auto chat = _chat;
 	const auto replyTo = _replyChat.isEmpty() ? _replyTo : (_replyChat + u'|' + _replyTo);
+	const auto mentions = mentionsIn(caption);
 	++_preparingAttachments;
 	PrepareBatchAsync(this, files, compress, [=](
 			std::vector<Bridge::Core::OutgoingMedia> items,
@@ -4368,8 +4470,9 @@ void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &cap
 			const auto target = ranges::find_if(list, [](const auto &media) { return media.kind != Bridge::Kind::Audio; });
 			if (target != list.end()) {
 				target->caption = caption;
+				target->mentions = mentions;
 			} else if (!caption.trimmed().isEmpty()) {
-				_core->sendText(chat, caption, replyTo);
+				_core->sendText(chat, caption, replyTo, mentions);
 				first = false;
 			}
 			for (auto &media : list) {
@@ -4392,6 +4495,7 @@ void Widget::sendFiles(const std::vector<PendingFile> &files, const QString &cap
 				}
 			}
 			visuals.front().caption = caption;
+			visuals.front().mentions = mentions;
 			_core->sendAlbum(chat, visuals, replyTo);
 			for (auto &media : others) {
 				_core->sendMedia(chat, media);
@@ -4942,6 +5046,9 @@ void Widget::setupEmojiPanel() {
 	_emojiPanel->stickerChosen() | rpl::on_next([=](Bridge::Sticker sticker) {
 		if (_chat.isEmpty()) {
 			return;
+		} else if (channel()) {
+			Window::ShowFeedbackToast(window(), u"Only text can be posted in channels here."_q);
+			return;
 		}
 		_core->sendSticker(_chat, sticker, _replyTo);
 		cancelReplyOrEdit();
@@ -5057,7 +5164,7 @@ void Widget::saveDraft() {
 	}
 	_core->setDraft(
 		_chat,
-		Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()),
+		Bridge::WithNumbers(fieldText(), _mentionsTyped),
 		_replyTo,
 		_previewController.draftSuppressedToSave(_chat));
 }
@@ -5073,7 +5180,7 @@ void Widget::adoptAlias(const QString &alias, const QString &jid) {
 	if (_editing.isEmpty()) {
 		_core->setDraft(
 			jid,
-			Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()),
+			Bridge::WithNumbers(fieldText(), _mentionsTyped),
 			_replyTo,
 			_previewController.draftSuppressedToSave(alias));
 		// The alias's chat is gone: leaving it must not write a draft back.
@@ -5092,10 +5199,7 @@ void Widget::loadDraft() {
 		}
 	}
 	if (!draft.text.isEmpty()) {
-		_field->setTextWithTags(Ui::Whatagram::TagsFromWhatsApp(draft.text));
-		auto cursor = _field->textCursor();
-		cursor.movePosition(QTextCursor::End);
-		_field->setTextCursor(cursor);
+		setFieldText(draft.text);
 		_draftEnd = Ui::Whatagram::KeepAtEnd(_field.get());
 	}
 	_draftTimer.stop(); // loading is not typing
@@ -5757,7 +5861,7 @@ void Widget::announceRecording(bool recording) {
 }
 
 void Widget::composingChanged() {
-	if (_chat.isEmpty()) {
+	if (_chat.isEmpty() || channel()) {
 		return;
 	}
 	const auto empty = _field->getLastText().trimmed().isEmpty();
@@ -5793,10 +5897,10 @@ void Widget::refreshScheduled() {
 }
 
 void Widget::showSendMenu() {
-	if (_chat.isEmpty() || _recording || _recorded || !_editing.isEmpty()) {
+	if (_chat.isEmpty() || channel() || _recording || _recorded || !_editing.isEmpty()) {
 		return;
 	}
-	const auto text = Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()).trimmed();
+	const auto text = fieldText().trimmed();
 	_sendMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	if (!text.isEmpty()) {
 		_sendMenu->addAction(u"Schedule message"_q, [=] {
@@ -5821,12 +5925,7 @@ void Widget::scheduleFiles(const std::vector<PendingFile> &files, const QString 
 	}
 	const auto chat = _chat;
 	const auto replyTo = _replyTo;
-	auto mentions = std::vector<std::pair<QString, QString>>();
-	for (const auto &mention : _mentionsTyped) {
-		if (caption.contains(mention.first)) {
-			mentions.push_back(mention);
-		}
-	}
+	const auto mentions = mentionsIn(caption);
 	++_preparingAttachments;
 	PrepareBatchAsync(this, files, compress, [=](
 			std::vector<Bridge::Core::OutgoingMedia> items,
@@ -5871,19 +5970,19 @@ void Widget::send(int64_t scheduleAt) {
 		}
 		return;
 	}
-	const auto text = Ui::Whatagram::WhatsAppFromTags(_field->getTextWithTags()).trimmed();
+	const auto text = fieldText().trimmed();
 	if (text.isEmpty() || _chat.isEmpty() || !_restriction.isEmpty()) {
 		return;
+	} else if (channel()) {
+		postToChannel(text);
+		return;
 	}
+	const auto mentions = mentionsIn(text);
 	if (!_editing.isEmpty()) {
-		_core->editMessage(_chat, _editing, text);
-	} else {
-		auto mentions = std::vector<std::pair<QString, QString>>();
-		for (const auto &mention : _mentionsTyped) {
-			if (text.contains(mention.first)) {
-				mentions.push_back(mention);
-			}
+		if (text != _editingText) {
+			_core->editMessage(_chat, _editing, text, mentions);
 		}
+	} else {
 		auto page = _previewController.takePayloadForSend(text);
 		if (scheduleAt > 0) {
 			_core->scheduleMessage(_chat, scheduleAt, text, _replyTo, mentions, {});
@@ -5923,7 +6022,8 @@ void Widget::updateControlsGeometry() {
 	const auto &padding = st::historyComposePadding;
 	const auto sendWidth = _sendButton->width();
 	const auto emojiWidth = _emojiButton->width();
-	const auto attachWidth = _attachButton->width();
+	// No files in a channel: the text starts at the edge.
+	const auto attachWidth = channel() ? st::historyComposePadding.right() + 12 : _attachButton->width();
 	const auto scheduled = _hasScheduled && !_emojiButton->isHidden();
 	_scheduledButton->setVisible(scheduled);
 	const auto scheduledWidth = scheduled ? _scheduledButton->width() : 0;
@@ -6074,9 +6174,11 @@ void Widget::paintEvent(QPaintEvent *e) {
 	const auto showBadge = _verified && !selecting;
 	const auto badgeWidth = showBadge ? st::dialogsVerifiedBadge.width() + st::dialogsVerifiedSkip : 0;
 	const auto elidedTitle = st::historyTopBarNameFont->elided(shownTitle, std::max(0, shownWidth - badgeWidth));
-	p.drawText(
+	Ui::Whatagram::PaintTextLine(
+		p,
 		textLeft,
 		nameBaseline,
+		st::historyTopBarNameFont,
 		elidedTitle);
 	if (showBadge) {
 		const auto x = textLeft + st::historyTopBarNameFont->width(elidedTitle) + st::dialogsVerifiedSkip;
@@ -6313,8 +6415,8 @@ void Widget::paintEvent(QPaintEvent *e) {
 			st::historyReplyNameFont->elided(_barTitle, available));
 		p.setFont(st::historyReplyTextFont);
 		p.setPen(st::windowFg);
-		p.drawText(left, replyTop + bar - 6 - st::historyReplyTextFont->descent,
-			st::historyReplyTextFont->elided(_barText, available));
+		Ui::Whatagram::PaintTextLine(p, left, replyTop + bar - 6 - st::historyReplyTextFont->descent,
+			st::historyReplyTextFont, st::historyReplyTextFont->elided(_barText, available));
 		p.restore();
 	}
 	const auto dropAlpha = _dropAnimation.value(_dropActive ? 1. : 0.);

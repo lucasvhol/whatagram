@@ -24,7 +24,7 @@ enum class Filter {
 	Personal,
 	Groups,
 	Favorites, // WhatsApp's Favorites list from the phone
-	Channels, // followed channels (read-only), kept out of the chats
+	Channels, // followed channels, kept out of the chats
 	Status, // contacts' statuses instead of chats (can be hidden)
 	Communities, // the groups of the communities you're in
 	// WhatsApp labels from the phone (FOLD-01): LabelFirst + their index.

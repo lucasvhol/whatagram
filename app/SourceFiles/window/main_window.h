@@ -94,6 +94,7 @@ public:
 	void showStatus();
 	// WhatsApp's Export chat (as text).
 	void exportChat(const QString &chat, const QString &title);
+	void exportChatTo(const QString &chat, const QString &path);
 	void debugInfoColumn();
 	// Quits for real (closing only hides to the tray).
 	void quit();
@@ -137,6 +138,7 @@ public:
 	void debugShowEmojiPanel();
 	void debugShowMessageMenu(const QString &id);
 	void debugReact(const QString &id, const QString &emoji);
+	void debugExportChat(const QString &chat, const QString &path);
 	void debugSelectLast(int count);
 	void debugRingTest();
 	void debugLockChat(const QString &chat);

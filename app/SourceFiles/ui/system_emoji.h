@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "ui/style/style_core_types.h"
+
+#include <QtCore/QList>
 #include <QtCore/QString>
+#include <QtGui/QTextLayout>
 
 class QPainter;
 
@@ -28,5 +32,16 @@ void DrawEmoji(
 	int size,
 	int x,
 	int y);
+
+// One line of plain text (elided by the caller) at `baseline`, in the
+// painter's pen, with the flags of DrawEmoji: Windows' own are two letters
+// in the color of the text. `formats`: parts in another color.
+void PaintTextLine(
+	QPainter &p,
+	int left,
+	int baseline,
+	const style::font &font,
+	const QString &text,
+	QList<QTextLayout::FormatRange> formats = {});
 
 } // namespace Ui::Whatagram

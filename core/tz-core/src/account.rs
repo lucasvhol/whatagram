@@ -487,7 +487,11 @@ pub enum Command {
         preview: Option<content::LinkPreview>,
     },
     /// Edit one of our text messages (WhatsApp allows about 15 minutes).
-    Edit { chat: String, id: String, text: String },
+    /// `mentions` as in SendText.
+    Edit { chat: String, id: String, text: String, mentions: Vec<(String, String)> },
+    /// Post a text in a channel we run. Answers with `SyncStatus { kind:
+    /// "channel_post" }`: sent texts are not kept until the channel has them.
+    PostToChannel { chat: String, text: String },
     /// Delete for everyone: our message, or another's as a group admin.
     Revoke { chat: String, id: String },
     /// Delete on this device (synced to our other devices).
@@ -747,7 +751,8 @@ pub struct OutgoingMedia {
     /// Part of an album: the album header's message id.
     pub album: Option<String>,
     pub caption: String,
-    pub mentions: Vec<String>,
+    /// Of the caption, as in SendText.
+    pub mentions: Vec<(String, String)>,
     pub reply_to: Option<String>,
     /// Photos and videos: "view once" (the recipient opens it once, on
     /// the phone).
@@ -2996,6 +3001,97 @@ mod text_preview_tests {
             assert!(row.id.len() == 22 && row.id.starts_with("3EB0"), "{}", row.id);
         }
         assert_eq!(queued.iter().map(|row| &row.id).collect::<HashSet<_>>().len(), 3);
+        Ok(())
+    }
+
+    /// An edit is sent with its mentions (they used to become plain numbers),
+    /// and names that start alike do not get mixed up.
+    #[test]
+    fn edits_keep_their_mentions() -> Result<()> {
+        use whatsapp_rust::waproto::protobuf::Message as _;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let dir = tempfile::tempdir()?;
+        let dirs = AccountDirs { root: dir.path().into() };
+        let key = StoreKey::from_bytes([7; 32]);
+        let store = Store::open(&dirs.archive_db(), &key)?;
+        let media = Arc::new(MediaCache::new(dirs.media_dir(), &key));
+        let config = AccountConfig { id: 1, dirs, device_name: "test".into(), offline: true };
+        #[derive(Default)]
+        struct Posts(Mutex<Vec<String>>);
+        impl EventSink for Posts {
+            fn emit(&self, _: u32, event: Event) {
+                if let Event::SyncStatus { kind, ok: false, text, .. } = event && kind == "channel_post" {
+                    self.0.lock().unwrap().push(text);
+                }
+            }
+        }
+        let sink = Arc::new(Posts::default());
+        let mut worker = Worker::new(config, store, runtime.handle().clone(), sink.clone(), mpsc::channel().0, media);
+        worker.me_pn = Some("15550000009@s.whatsapp.net".into());
+        worker.lids.insert("99887766554433".into(), "15550000001".into());
+        worker.lids.insert("66554433221100".into(), "15550000003".into());
+        let group = "120363000000000001@g.us";
+        let who = |name: &str, jid: &str| (name.to_owned(), jid.to_owned());
+
+        let mentions = vec![
+            who("@Ada", "15550000002@s.whatsapp.net"),
+            who("@Ada Lovelace", "15550000001@s.whatsapp.net"),
+            who("@~Zoe", "88776655443322@lid"),
+        ];
+        let text = "@Ada Lovelace, @Ada and @~Zoe";
+        let (wire, local, mentioned) = worker.format_mentions(group, text, &mentions);
+        assert_eq!(wire, "@99887766554433, @15550000002 and @88776655443322");
+        assert_eq!(local, "@15550000001, @15550000002 and @88776655443322");
+        assert_eq!(mentioned, ["99887766554433@lid", "88776655443322@lid", "15550000002@s.whatsapp.net"]);
+
+        // Sent with someone we have no name for, then edited.
+        worker.command(Command::SendText {
+            chat: group.into(), text: "@Ada Lovelace and @Someone".into(), reply_to: None, preview: None,
+            mentions: vec![mentions[1].clone(), who("@Someone", "15550000003@s.whatsapp.net")],
+        })?;
+        let sent = worker.store.outbox()?.remove(0);
+        assert_eq!(sent.text.as_deref(), Some("@15550000001 and @15550000003"));
+        let edit = |text: &str| Command::Edit {
+            chat: group.into(), id: sent.id.clone(), text: text.into(), mentions: vec![mentions[1].clone()],
+        };
+        worker.command(edit("@Ada Lovelace and @15550000003"))?;
+        assert!(worker.store.next_action()?.is_none(), "nothing changed");
+        worker.command(edit("@Ada Lovelace and @15550000003, hello"))?;
+        let row = worker.store.next_action()?.expect("an edit is queued");
+        let Some(Action::Edit { text, raw_edit: Some(raw), .. }) = Action::decode(&row.payload) else { panic!("an edit") };
+        assert_eq!(text, "@15550000001 and @15550000003, hello");
+        let message = wa::Message::decode_from_slice(&raw)?;
+        assert_eq!(
+            message.extended_text_message.as_option().and_then(|m| m.text.as_deref()),
+            Some("@99887766554433 and @66554433221100, hello"));
+        assert_eq!(content::mentioned(&message), ["99887766554433@lid", "66554433221100@lid"]);
+
+        // A photo's caption: sent as plain text before.
+        worker.command(Command::SendMedia(Box::new(OutgoingMedia {
+            chat: group.into(), kind: content::kind::IMAGE, bytes: vec![1, 2, 3], file_name: "a.jpg".into(),
+            mime: "image/jpeg".into(), width: 1, height: 1, thumbnail: Vec::new(), duration_secs: 0,
+            waveform: Vec::new(), album: None, caption: " for @Ada Lovelace ".into(), mentions: vec![mentions[1].clone()],
+            reply_to: None, view_once: false,
+        })))?;
+        let photo = worker.store.newest_message(group)?.expect("the photo").0;
+        let info = worker.store.message_info(group, &photo)?.expect("the photo");
+        assert_eq!(info.text.as_deref(), Some("for @15550000001"));
+        let message = wa::Message::decode_from_slice(info.raw.as_deref().expect("its content"))?;
+        assert_eq!(
+            message.image_message.as_option().and_then(|m| m.caption.as_deref()),
+            Some("for @99887766554433"));
+        assert_eq!(content::mentioned(&message), ["99887766554433@lid"]);
+
+        // A channel post is never kept as a message: not ours, then offline.
+        let queued = worker.store.outbox()?.len();
+        let channel = "120363000000000088@newsletter";
+        let post = || Command::PostToChannel { chat: channel.into(), text: "News".into() };
+        worker.command(post())?;
+        worker.store.batch(|b| b.set_meta(&channel_meta_key(channel), "2\t10\tAbout"))?;
+        worker.command(post())?;
+        assert_eq!(*sink.0.lock().unwrap(), [
+            "Only admins can post in this channel.", "Not connected. Post it again once you are online."]);
+        assert_eq!(worker.store.outbox()?.len(), queued);
         Ok(())
     }
 
@@ -6066,7 +6162,6 @@ impl Worker {
             let mut visuals: Vec<OutgoingMedia> = Vec::new();
             let mut others: Vec<OutgoingMedia> = Vec::new();
             for (meta, bytes, thumbnail) in entry.files {
-                let (caption, _, mentions) = self.format_mentions(&chat, &meta.caption, &entry.mentions);
                 let item = OutgoingMedia {
                     chat: chat.clone(),
                     kind: meta.kind,
@@ -6079,8 +6174,8 @@ impl Worker {
                     duration_secs: meta.duration_secs,
                     waveform: Vec::new(),
                     album: None,
-                    caption,
-                    mentions,
+                    caption: meta.caption,
+                    mentions: entry.mentions.clone(),
                     reply_to: None,
                     view_once: false,
                 };
@@ -8842,6 +8937,52 @@ impl Worker {
         });
     }
 
+    /// CH-03: a text post in a channel we run. It is confirmed by reading the
+    /// channel: there the post has the id and time that WhatsApp gave it, and
+    /// a copy kept here before that would show twice.
+    fn post_to_channel(&mut self, chat: String, text: String) -> Result<()> {
+        const CHECKS: [u64; 5] = [1, 2, 3, 5, 8]; // seconds between them
+        let outcome = |ok: bool, text: &str| Event::SyncStatus {
+            kind: "channel_post".into(), active: false, ok, text: text.into(),
+        };
+        let text = text.trim().to_owned();
+        if text.is_empty() || self.channel_facts(&chat).is_none_or(|facts| facts.role < 1) {
+            self.emit(outcome(false, "Only admins can post in this channel."));
+            return Ok(());
+        }
+        let Some(client) = self.client.clone().filter(|_| self.connected) else {
+            self.emit(outcome(false, "Not connected. Post it again once you are online."));
+            return Ok(());
+        };
+        let jid: Jid = chat.parse().map_err(|e| anyhow!("bad chat id {chat}: {e:?}"))?;
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let mut message = wa::Message::default();
+            message.conversation = Some(text);
+            let sent = match client.send_message(jid.clone(), message).await {
+                Ok(sent) => sent.message_id,
+                Err(e) => {
+                    log::warn!("posting in a channel failed: {e:?}");
+                    let _ = tx.send(Input::Emit(outcome(false, "Could not post. Try again.")));
+                    return;
+                }
+            };
+            for wait in CHECKS {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                let Ok(messages) = client.newsletter().get_messages(jid.clone(), 10, None).await else { continue };
+                if messages.iter().any(|m| m.message_id.as_ref() == Some(&sent)) {
+                    let _ = tx.send(Input::ChannelMessages { chat, messages });
+                    let _ = tx.send(Input::Emit(outcome(true, "")));
+                    return;
+                }
+            }
+            log::warn!("a channel post was not confirmed");
+            let _ = tx.send(Input::Emit(outcome(
+                false, "WhatsApp hasn't confirmed your post. Check the channel before you post it again.")));
+        });
+        Ok(())
+    }
+
     fn project_channels(&mut self, channels: Vec<whatsapp_rust::features::NewsletterMetadata>) -> Result<()> {
         use whatsapp_rust::features::NewsletterState;
         let mut fetch = Vec::new();
@@ -11195,7 +11336,8 @@ impl Worker {
                 let text = Some(name.trim().to_owned()).filter(|n| !n.is_empty());
                 self.send_built(chat, message, content::kind::LOCATION, text)?;
             }
-            Command::Edit { chat, id, text } => {
+            Command::PostToChannel { chat, text } => self.post_to_channel(chat, text)?,
+            Command::Edit { chat, id, text, mentions } => {
                 let text = text.trim().to_owned();
                 if text.is_empty() {
                     return Ok(());
@@ -11204,30 +11346,40 @@ impl Worker {
                 if !info.from_me || info.revoked {
                     return Err(anyhow!("only your own messages can be edited"));
                 }
+                let (mut wire_text, text, mut mentioned) = self.format_mentions(&chat, &text, &mentions);
                 if info.text.as_deref() == Some(text.as_str()) {
                     return Ok(());
                 }
+                self.keep_mentions(info.raw.as_deref(), &mut wire_text, &mut mentioned);
                 let raw_edit = match info.kind {
-                    content::kind::TEXT => None,
+                    content::kind::TEXT if mentioned.is_empty() => None,
+                    content::kind::TEXT => {
+                        use whatsapp_rust::waproto::protobuf::Message as _;
+                        Some(build_text_message(&wire_text, None, None, mentioned, None).encode_to_vec())
+                    }
                     content::kind::IMAGE | content::kind::VIDEO | content::kind::DOCUMENT => {
                         let raw = info.raw.as_deref().ok_or_else(|| anyhow!("message has no body"))?;
                         use whatsapp_rust::waproto::protobuf::Message as _;
                         let mut msg = wa::Message::decode_from_slice(raw)
                             .map_err(|_| anyhow!("this message cannot be edited"))?;
                         if let Some(mut m) = msg.image_message.as_option().cloned() {
-                            m.caption = Some(text.clone());
+                            m.caption = Some(wire_text);
                             msg.image_message = m.into();
                         } else if let Some(mut m) = msg.video_message.as_option().cloned() {
-                            m.caption = Some(text.clone());
+                            m.caption = Some(wire_text);
                             msg.video_message = m.into();
                         } else if let Some(mut m) = msg.ptv_message.as_option().cloned() {
-                            m.caption = Some(text.clone());
+                            m.caption = Some(wire_text);
                             msg.ptv_message = m.into();
                         } else if let Some(mut m) = msg.document_message.as_option().cloned() {
-                            m.caption = Some(text.clone());
+                            m.caption = Some(wire_text);
                             msg.document_message = m.into();
                         } else {
                             return Err(anyhow!("this message caption cannot be edited"));
+                        }
+                        // Who the new caption mentions, not who the old one did.
+                        if let Some(context) = context_info_mut(&mut msg) {
+                            context.mentioned_jid = mentioned;
                         }
                         Some(msg.encode_to_vec())
                     }
@@ -12379,24 +12531,57 @@ impl Worker {
         let group = chat.ends_with("@g.us");
         let mut wire_text = text.to_owned();
         let mut local_text = text.to_owned();
-        let mut mentioned = Vec::new();
+        let mut mentioned: Vec<String> = Vec::new();
+        // Longer names first: "@Ada" is also the start of "@Ada Lovelace".
+        let mut mentions: Vec<_> = mentions.iter().collect();
+        mentions.sort_by_key(|(typed, _)| std::cmp::Reverse(typed.len()));
         for (typed, jid) in mentions {
-            let Some(pn) = jid.strip_suffix("@s.whatsapp.net") else { continue };
-            if !text.contains(typed.as_str()) {
+            // Someone in a group whose number we don't know has a privacy id.
+            let (user, unknown) = match (jid.strip_suffix("@s.whatsapp.net"), jid.strip_suffix("@lid")) {
+                (Some(pn), _) => (pn, false),
+                (_, Some(lid)) => (lid, true),
+                _ => continue,
+            };
+            if !wire_text.contains(typed.as_str()) {
                 continue;
             }
-            let lid = group
-                .then(|| self.lids.iter().find(|(_, p)| p.as_str() == pn).map(|(l, _)| l.clone()))
+            let lid = (group && !unknown)
+                .then(|| self.lids.iter().find(|(_, p)| p.as_str() == user).map(|(l, _)| l.clone()))
                 .flatten();
             let (wire_user, wire_jid) = match &lid {
                 Some(l) => (l.clone(), format!("{l}@lid")),
-                None => (pn.to_owned(), jid.clone()),
+                None => (user.to_owned(), jid.clone()),
             };
             wire_text = wire_text.replacen(typed.as_str(), &format!("@{wire_user}"), 1);
-            local_text = local_text.replacen(typed.as_str(), &format!("@{pn}"), 1);
-            mentioned.push(wire_jid);
+            local_text = local_text.replacen(typed.as_str(), &format!("@{user}"), 1);
+            if !mentioned.contains(&wire_jid) {
+                mentioned.push(wire_jid);
+            }
         }
         (wire_text, local_text, mentioned)
+    }
+
+    /// An edit keeps the message's mentions of people we have no name for:
+    /// the message field had their number, as `wire_text` has now.
+    fn keep_mentions(&self, raw: Option<&[u8]>, wire_text: &mut String, mentioned: &mut Vec<String>) {
+        use whatsapp_rust::waproto::protobuf::Message as _;
+        let before = raw
+            .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
+            .map(|message| content::mentioned(&message))
+            .unwrap_or_default();
+        for jid in before {
+            let user = jid.split(['@', ':']).next().unwrap_or_default().to_owned();
+            if user.is_empty() || mentioned.contains(&jid) {
+                continue;
+            }
+            // Our text can have the phone number for a privacy id.
+            if let Some(pn) = self.lids.get(&user) {
+                *wire_text = wire_text.replacen(&format!("@{pn}"), &format!("@{user}"), 1);
+            }
+            if wire_text.contains(&format!("@{user}")) {
+                mentioned.push(jid);
+            }
+        }
     }
 
     fn status_info(&self, id: &str, from_me: bool) -> Result<store::MessageInfo> {
@@ -13313,21 +13498,22 @@ impl Worker {
             Some(target) => self.store.message_info(&m.chat, target)?.map(|info| (target.clone(), info)),
             None => None,
         };
-        let context = if quoted.is_some() || !m.mentions.is_empty() {
+        let (caption, text, mentioned) = self.format_mentions(&m.chat, m.caption.trim(), &m.mentions);
+        let context = if quoted.is_some() || !mentioned.is_empty() {
             let mut context = wa::ContextInfo::default();
             if let Some((target, info)) = &quoted {
                 context.stanza_id = Some(target.clone());
                 context.participant = Some(info.sender.clone());
                 context.quoted_message = quoted_message(info).into();
             }
-            context.mentioned_jid = m.mentions;
+            context.mentioned_jid = mentioned;
             Some(context)
         } else {
             None
         };
-        let caption = (!m.caption.trim().is_empty()).then(|| m.caption.trim().to_owned());
+        let caption = (!caption.is_empty()).then_some(caption);
         let mut message = wa::Message::default();
-        let mut text = caption.clone();
+        let mut text = (!text.is_empty()).then_some(text);
         let stored_kind = match m.kind {
             content::kind::IMAGE | content::kind::VIDEO | content::kind::VOICE | content::kind::AUDIO => m.kind,
             _ => content::kind::DOCUMENT,
