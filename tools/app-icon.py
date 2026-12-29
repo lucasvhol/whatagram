@@ -8,7 +8,8 @@ Outputs, in app/Resources/:
 
 Small frames are redrawn instead of scaled down: up to 48 px the face is a
 little bolder, and up to 24 px the smile goes and the eyes sit on whole
-pixels. The kawaii icon (kawaii/) is original artwork, not built here.
+pixels. The face is white and a thin white outline surrounds the plane, so the
+icon stays visible on any background, blue included. The kawaii icon (kawaii/) is original artwork, not built here.
 
 Needs Pillow and resvg-py; a developer tool, not part of the build.
 """
@@ -72,27 +73,49 @@ def smiling_face(size):
     half = 21 + bolder
     (x1, y1), (x2, y2), (x3, y3) = face(-half, 26), face(0, 48), face(half, 26)
     return eyes + (
-        f'<path d="M{x1} {y1}Q{x2} {y2} {x3} {y3}" fill="none" stroke="#000"'
+        f'<path d="M{x1} {y1}Q{x2} {y2} {x3} {y3}" fill="none" stroke="#fff"'
         f' stroke-width="{10 + bolder}" stroke-linecap="round"/>'
+    )
+
+
+def outline_width(size):
+    """How much wider than the plane its outline is drawn (both sides).
+
+    About one pixel a side on small frames, 7 units a side on large ones;
+    a little less where the plane isn't shrunk, to keep clear of the tray's
+    unread dot (seasonal_tests checks that gap).
+    """
+    if size in PIXEL_EYES:
+        return 1.4 * CANVAS / size
+    return 1.8 * CANVAS / size if size <= 48 else 14
+
+
+def plane(size, paint, extra=0.0):
+    fold, fold_width = (FOLD_SMALL, 14) if size in PIXEL_EYES else (FOLD, 16)
+    return (
+        f'<g fill="{paint}" stroke="{paint}" stroke-linejoin="round">'
+        f'<path d="{PLANE}" stroke-width="{28 + extra:.1f}"/>'
+        f'<path d="{fold}" stroke-width="{fold_width + extra:.1f}"/></g>'
     )
 
 
 def svg(size):
     small = size in PIXEL_EYES
     stops = "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in GRADIENT)
-    fold, fold_width = (FOLD_SMALL, 14) if small else (FOLD, 16)
+    extra = outline_width(size)
+    # Shrunk to make room for the outline; not the smallest frames, whose
+    # eyes would leave the pixel grid (their outline fits as it is).
+    scale = 1 if small else CANVAS / (CANVAS + extra)
+    shift = CANVAS / 2 * (1 - scale)
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}"'
         f' viewBox="0 0 {CANVAS} {CANVAS}"><defs>'
         '<linearGradient id="g" gradientUnits="userSpaceOnUse"'
-        f' x1="40" y1="30" x2="216" y2="230">{stops}</linearGradient>'
-        '<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0"'
-        f' width="{CANVAS}" height="{CANVAS}">'
-        f'<rect width="{CANVAS}" height="{CANVAS}" fill="#fff"/>'
-        f'{pixel_eyes(size) if small else smiling_face(size)}</mask></defs>'
-        '<g mask="url(#m)" fill="url(#g)" stroke="url(#g)" stroke-linejoin="round">'
-        f'<path d="{PLANE}" stroke-width="28"/>'
-        f'<path d="{fold}" stroke-width="{fold_width}"/></g></svg>\n'
+        f' x1="40" y1="30" x2="216" y2="230">{stops}</linearGradient></defs>'
+        f'<g transform="translate({shift:.2f} {shift:.2f}) scale({scale:.4f})">'
+        f'{plane(size, "#fff", extra)}{plane(size, "url(#g)")}'
+        f'<g fill="#fff">{pixel_eyes(size) if small else smiling_face(size)}</g>'
+        '</g></svg>\n'
     )
 
 
