@@ -439,13 +439,26 @@ MainWindow::MainWindow(not_null<Bridge::Core*> core)
 	SettingsChanges() | rpl::on_next([=] {
 		_core->setCallDevices(SelectedAudioInputId(), SelectedAudioOutputId());
 	}, lifetime());
-	// Phase 10G: the seasonal icon follows the date and its preference.
-	SeasonalChanges() | rpl::on_next([=] {
-		refreshSeasonalOverlays();
+	const auto refreshAppIcon = [=] {
 		RefreshAppIconSource();
 		const auto icon = AppIcon();
 		qApp->setWindowIcon(icon);
 		_shell->setWindowIcon(icon);
+		if (_tray) {
+			_tray->refreshIcon();
+		}
+	};
+	// Phase 10G: the seasonal icon follows the date and its preference.
+	SeasonalChanges() | rpl::on_next([=] {
+		refreshSeasonalOverlays();
+		refreshAppIcon();
+	}, lifetime());
+	// The icon chosen in Settings applies at once.
+	SettingsChanges() | rpl::on_next([=, shown = std::make_shared<AppIconStyle>(SelectedAppIcon())] {
+		if (*shown != SelectedAppIcon()) {
+			*shown = SelectedAppIcon();
+			refreshAppIcon();
+		}
 	}, lifetime());
 	refreshSeasonalOverlays();
 	_nativeNotifications = Core::SettingsFile()

@@ -40,24 +40,39 @@ BaseIconState &BaseIconCache() {
 const QIcon &BaseIcon() {
 	auto &cache = BaseIconCache();
 	if (cache.resource.isEmpty()) {
-		cache.resource = CurrentIconResource();
+		const auto standard = QString::fromLatin1(kStandardIconResource);
+		const auto chosen = AppIconResource(SelectedAppIcon());
+		const auto current = CurrentIconResource();
+		// A season's variant wins; without one, the chosen icon.
+		cache.resource = (current == standard) ? chosen : current;
 		cache.icon = QIcon(cache.resource);
 		if (cache.icon.availableSizes().isEmpty()) {
-			// A seasonal variant that can't be read: the standard icon.
-			cache.resource = QString::fromLatin1(kStandardIconResource);
+			// A variant that can't be read: the standard icon.
+			cache.resource = standard;
 			cache.icon = QIcon(cache.resource);
 		}
 	}
 	return cache.icon;
 }
 
-const QIcon &TrayBaseIcon() {
-	static const auto result = [] {
-		auto icon = QIcon(QString::fromLatin1(kTrayIconResource));
-		// Without the tray artwork (a broken build): the app's icon.
-		return icon.availableSizes().isEmpty() ? BaseIcon() : icon;
-	}();
+BaseIconState &TrayBaseIconCache() {
+	static auto result = BaseIconState();
 	return result;
+}
+
+const QIcon &TrayBaseIcon() {
+	auto &cache = TrayBaseIconCache();
+	if (cache.resource.isEmpty()) {
+		cache.resource = QString::fromLatin1((SelectedAppIcon() == AppIconStyle::Kawaii)
+			? kKawaiiTrayIconResource
+			: kTrayIconResource);
+		cache.icon = QIcon(cache.resource);
+		if (cache.icon.availableSizes().isEmpty()) {
+			// Without the tray artwork (a broken build): the app's icon.
+			cache.icon = BaseIcon();
+		}
+	}
+	return cache.icon;
 }
 
 // The plane at its full size (the icon's own frame for this size), and the
@@ -148,6 +163,13 @@ QImage TaskbarBadge(int count, int size, bool muted) {
 
 void RefreshAppIconSource() {
 	BaseIconCache() = BaseIconState();
+	TrayBaseIconCache() = BaseIconState();
+}
+
+QString AppIconResource(AppIconStyle style) {
+	return QString::fromLatin1((style == AppIconStyle::Kawaii)
+		? kKawaiiIconResource
+		: kStandardIconResource);
 }
 
 QIcon AppIcon() {
@@ -223,6 +245,10 @@ void Tray::setUnread(int count, bool muted) {
 	_muted = muted;
 	_tooltipStyle = int(style);
 	_icon->setToolTip(TrayTooltipText(count, style));
+}
+
+void Tray::refreshIcon() {
+	_icon->setIcon(TrayIcon(unread(), _muted));
 }
 
 void Tray::notify(const QString &title, const QString &text, std::function<void()> clicked) {

@@ -332,6 +332,15 @@ qt_add_resources(Whatagram "whatagram_tray_icon"
     FILES "${CMAKE_CURRENT_SOURCE_DIR}/Resources/tray/whatagram_tray.ico"
 )
 
+# The original kawaii icon, an option in Settings, at :/app/kawaii/.
+qt_add_resources(Whatagram "whatagram_kawaii_icons"
+    PREFIX "/app"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Resources"
+    FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/kawaii/whatagram.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/kawaii/whatagram_tray.ico"
+)
+
 # Seasonal icon variants (Phase 10G): Resources/seasonal/whatagram_<season>.ico,
 # served at :/app/seasonal/. Any that are missing fall back to the standard
 # icon at run time, so the set can grow without code changes.
@@ -869,6 +878,8 @@ qt_add_resources(WhatagramSeasonalTests "seasonal_test_icon"
     FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/Resources/whatagram.ico"
         "${CMAKE_CURRENT_SOURCE_DIR}/Resources/tray/whatagram_tray.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/kawaii/whatagram.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Resources/kawaii/whatagram_tray.ico"
 )
 qt_add_resources(WhatagramSeasonalTests "seasonal_test_themes"
     PREFIX "/themes"

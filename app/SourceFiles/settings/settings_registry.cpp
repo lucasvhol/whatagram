@@ -67,6 +67,16 @@ const std::vector<SearchEntry> &AllSearchEntries() {
 			.depth = 1,
 		},
 		{
+			.id = u"appearance.app_icon"_q,
+			.title = u"App icon"_q,
+			.section = u"Appearance"_q,
+			.keywords = u"app icon logo kawaii standard plane taskbar tray"_q,
+			.page = P::Appearance,
+			.targetId = u"appearance.app_icon"_q,
+			.icon = &st::menuIconPalette,
+			.depth = 1,
+		},
+		{
 			.id = u"appearance.window_frame"_q,
 			.title = u"Window appearance"_q,
 			.section = u"Appearance"_q,

@@ -46,6 +46,11 @@ bool ModernLook() {
 TrayTooltipStyle TrayTooltip() {
 	return TrayTooltipStyle::Unread;
 }
+// And its icon choice, set by the tests.
+AppIconStyle TestAppIcon = AppIconStyle::Standard;
+AppIconStyle SelectedAppIcon() {
+	return TestAppIcon;
+}
 } // namespace Window
 
 using namespace Window;
@@ -105,6 +110,7 @@ private Q_SLOTS:
 	void localDateDecidesAcrossTimeZones();
 	void celebrationsAreRateLimited();
 	void iconFallsBackToStandard();
+	void kawaiiIconReplacesTheStandardOne();
 	void menuExtras();
 	void effectsFollowFestiveThemes();
 	void festiveIconPackPolicy();
@@ -345,6 +351,31 @@ void SeasonalTests::iconFallsBackToStandard() {
 	QCOMPARE(CurrentIconResource(), standard);
 	RefreshAppIconSource();
 	QVERIFY(!AppIcon().availableSizes().isEmpty());
+}
+
+void SeasonalTests::kawaiiIconReplacesTheStandardOne() {
+	SetSeasonalPrefs(SeasonalPrefs{ .mode = SeasonalMode::Disabled });
+	const auto app = [] { return AppIcon().pixmap(QSize(48, 48), 1.).toImage(); };
+	const auto restore = gsl::finally([] {
+		TestAppIcon = AppIconStyle::Standard;
+		RefreshAppIconSource();
+	});
+	RefreshAppIconSource();
+	const auto standardApp = app();
+	const auto standardTray = TrayIconImage(32);
+	QVERIFY(!standardApp.isNull());
+
+	TestAppIcon = AppIconStyle::Kawaii;
+	RefreshAppIconSource();
+	QVERIFY(!app().isNull());
+	QVERIFY(app() != standardApp);
+	QVERIFY(TrayIconImage(32) != standardTray);
+	QCOMPARE(app(), QIcon(AppIconResource(AppIconStyle::Kawaii)).pixmap(QSize(48, 48), 1.).toImage());
+
+	TestAppIcon = AppIconStyle::Standard;
+	RefreshAppIconSource();
+	QCOMPARE(app(), standardApp);
+	QCOMPARE(TrayIconImage(32), standardTray);
 }
 
 void SeasonalTests::menuExtras() {

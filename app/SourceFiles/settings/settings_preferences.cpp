@@ -240,6 +240,20 @@ void SetTrayTooltip(TrayTooltipStyle style) {
 	settings.setValue(u"badge/tray_tooltip"_q, int(style));
 	Changes().fire({});
 }
+AppIconStyle SelectedAppIcon() {
+	return (Settings().value(u"appearance/app_icon"_q).toString() == u"kawaii"_q)
+		? AppIconStyle::Kawaii
+		: AppIconStyle::Standard;
+}
+void SetSelectedAppIcon(AppIconStyle style) {
+	{
+		auto settings = Settings();
+		settings.setValue(
+			u"appearance/app_icon"_q,
+			(style == AppIconStyle::Kawaii) ? u"kawaii"_q : u"standard"_q);
+	}
+	Changes().fire({});
+}
 bool StartMinimized() { return Flag(u"advanced/start_minimized"_q, false); }
 bool AutoCheckUpdates() { return Flag(u"advanced/auto_update"_q, true); }
 bool CloseToTray() { return Flag(u"advanced/close_to_tray"_q, true); }

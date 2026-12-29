@@ -23,9 +23,11 @@ namespace Window {
 
 // The Whatagram icon: the app's identity (window, taskbar, launcher). The
 // season's variant when seasonal icons are on and it is bundled (Phase 10G),
-// else the standard icon. Unread counts go on the taskbar's overlay.
+// else the one chosen in Settings. Unread counts go on the taskbar's overlay.
 [[nodiscard]] QIcon AppIcon();
-// Picks the base again (the season or its preference changed).
+// The icon of a style, whatever the season and the choice.
+[[nodiscard]] QString AppIconResource(AppIconStyle style);
+// Picks the base again (the season, its preference or the choice changed).
 void RefreshAppIconSource();
 // tdesktop: the unread count over the window's taskbar button (Windows'
 // overlay icon); 0 removes it.
@@ -38,6 +40,8 @@ void SetTaskbarBadge(QWidget *window, int count, bool muted = false);
 // right corner, red, or gray when everything unread is muted; the plane
 // keeps its size and shape either way.
 inline constexpr auto kTrayIconResource = ":/app/tray/whatagram_tray.ico";
+inline constexpr auto kKawaiiIconResource = ":/app/kawaii/whatagram.ico";
+inline constexpr auto kKawaiiTrayIconResource = ":/app/kawaii/whatagram_tray.ico";
 // The dot's diameter and center, as fractions of the canvas: in the empty
 // corner under the plane's right edge, about 8% of the canvas from it at
 // every size (1.3px at 16px), the plane at its full size.
@@ -63,6 +67,8 @@ public:
 	[[nodiscard]] static bool Available();
 	// `muted`: everything unread is in muted chats (a gray dot).
 	void setUnread(int count, bool muted = false);
+	// Shows the chosen icon again, after RefreshAppIconSource().
+	void refreshIcon();
 	[[nodiscard]] int unread() const { return std::max(_unread, 0); }
 	[[nodiscard]] bool muted() const { return _muted; }
 	// `clicked` runs when the notification is clicked.
