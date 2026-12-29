@@ -1,0 +1,38 @@
+{
+  "comment": "Upstreams Whatagram borrows from. 'reviewed' is the last commit someone read; move it forward after reviewing. 'pin' sources read the pinned commit from the repository instead.",
+  "sources": [
+    {
+      "name": "whatsapp-rust",
+      "url": "https://github.com/oxidezap/whatsapp-rust",
+      "pin": {"cargo": "core/Cargo.toml", "crate": "whatsapp-rust"},
+      "note": "Protocol SDK. Renovate opens the bump PR; this lists what the bump would bring."
+    },
+    {
+      "name": "ZapFast",
+      "url": "https://github.com/crmne/zapfast",
+      "reviewed": "0016be64aeb70e2cb664b19848dfc2cc34220f5f",
+      "note": "Upstream ZapFast (MIT). Reviewed up to v0.22.0."
+    },
+    {
+      "name": "zapfastX",
+      "url": "https://github.com/Goodly58/zapfastX",
+      "reviewed": "5334d30682ea76d68cd7ae95118971e49a601811",
+      "note": "Patch queue on top of ZapFast (MIT). New files under patches/ are new features or fixes."
+    },
+    {
+      "name": "zapfast-plus",
+      "url": "https://github.com/lucasapolinarioo/zapfast-plus",
+      "reviewed": "2bbf5bdfb8ed16b4ff881d5564892429f6dd87d3",
+      "note": "Fork of ZapFast v0.21.3 (MIT)."
+    }
+  ],
+  "releases": [
+    {
+      "name": "Qt",
+      "url": "https://github.com/qt/qtbase",
+      "current": {"file": "tools/bootstrap-win.ps1", "regex": "\\[string\\]\\$Qt = \"[^\"]*?(\\d+\\.\\d+\\.\\d+)\""},
+      "tag_regex": "^v(\\d+\\.\\d+\\.\\d+)$",
+      "note": "Bump by hand: tools/bootstrap-win.ps1 (version and qt6_XYZ paths); the App build workflow re-downloads Qt on its own."
+    }
+  ]
+}

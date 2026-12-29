@@ -1,0 +1,74 @@
+# Weekly: lists what changed in the upstreams Whatagram borrows from
+# (whatsapp-rust, ZapFast and its forks, Qt releases) since the pinned or last
+# reviewed commit, in one rolling issue labelled "upstream-watch".
+# After reviewing, move "reviewed" forward in tools/upstream-watch.json.
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Upstream watch
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LABEL: upstream-watch
+      TITLE: Upstream changes to review
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build report
+        id: report
+        run: |
+          set +e
+          python -I tools/upstream-watch.py --cache "$RUNNER_TEMP/upstream" \
+            --max-commits 30 --output "$RUNNER_TEMP/report.md"
+          status=$?
+          set -e
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          # 0: new upstream changes, 3: nothing new, anything else: a check failed.
+          if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then
+            echo "::warning::Some upstream checks failed; see the report."
+          fi
+
+      - name: Create or update the issue
+        run: |
+          status='${{ steps.report.outputs.status }}'
+          gh label create "$LABEL" --color 0E8A16 \
+            --description "Weekly upstream change report" --force
+          number=$(gh issue list --label "$LABEL" --state open --limit 1 \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            old=$(gh issue view "$number" --json body --jq .body)
+            new=$(cat "$RUNNER_TEMP/report.md")
+            if [ "$old" != "$new" ]; then
+              gh issue edit "$number" --body-file "$RUNNER_TEMP/report.md"
+              # A comment notifies watchers; the body edit alone does not.
+              gh issue comment "$number" --body "Report updated on $(date -u +%F): upstreams moved since last week."
+            fi
+          elif [ "$status" != 3 ]; then
+            gh issue create --title "$TITLE" --label "$LABEL" \
+              --body-file "$RUNNER_TEMP/report.md"
+          fi
+
+      - name: Fail on check errors
+        if: steps.report.outputs.status != '0' && steps.report.outputs.status != '3'
+        run: exit 1

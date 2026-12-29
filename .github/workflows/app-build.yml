@@ -1,0 +1,84 @@
+# Builds the whole app (Qt, lib_ui with Whatagram's patches, the Rust core
+# through Corrosion) and runs the QtTest suites. This is the gate for
+# dependency PRs: a whatsapp-rust, submodule, vcpkg or Qt bump that breaks the
+# FFI, a lib_ui patch or the link fails here.
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: App build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    # The build and bootstrap-win.ps1 use the "Visual Studio 17 2022" generator;
+    # windows-latest now ships Visual Studio 2026 only.
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      # Outside the checkout; Qt and the vcpkg binaries are cached between runs.
+      TOOLS_DIR: C:\ci\tools
+      QT_DIR: C:\ci\Qt
+      VCPKG_DEFAULT_BINARY_CACHE: C:\ci\vcpkg-cache
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # The Qt version and repository path live in bootstrap-win.ps1, so a
+      # Qt bump there invalidates this cache.
+      - name: Cache Qt
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.QT_DIR }}
+            !${{ env.QT_DIR }}\_dl
+          key: qt-${{ runner.os }}-${{ hashFiles('tools/bootstrap-win.ps1') }}
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-app-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-app-${{ runner.os }}-
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+          key: cargo-app-${{ runner.os }}-${{ hashFiles('core/Cargo.lock', 'core/rust-toolchain.toml') }}
+          restore-keys: cargo-app-${{ runner.os }}-
+
+      - name: Bootstrap (Qt, vcpkg, configure)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          ./tools/bootstrap-win.ps1 -Tools $env:TOOLS_DIR -Qt $env:QT_DIR
+
+      - name: Build
+        run: cmake --build out\build --config RelWithDebInfo
+
+      - name: Test
+        run: ctest --test-dir out\build -C RelWithDebInfo --output-on-failure
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-build-logs
+          path: |
+            out/build/Testing/Temporary/LastTest.log
+            out/build/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
