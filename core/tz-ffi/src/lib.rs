@@ -333,12 +333,12 @@ mod ffi {
         fn background_unread(self: &Core, id: u32) -> Result<Vec<i64>>;
         /// A background account's new message, for a notification:
         /// [chat title, sender (groups), preview]; empty when it should
-        /// not notify (muted, locked, ours, gone).
-        fn background_notification(self: &Core, id: u32, chat: &str, message: &str) -> Result<Vec<String>>;
+        /// not notify (muted, locked, ours, gone). `me`: our name there.
+        fn background_notification(self: &Core, id: u32, chat: &str, message: &str, me: &str) -> Result<Vec<String>>;
         /// The same for a reaction to a message of ours: the title, who
         /// reacted (groups), and the message's kind and text (none when it
         /// disappears).
-        fn background_reaction(self: &Core, id: u32, chat: &str, message: &str, reactor: &str) -> Result<Vec<String>>;
+        fn background_reaction(self: &Core, id: u32, chat: &str, message: &str, reactor: &str, me: &str) -> Result<Vec<String>>;
         /// A notification's reply from a background account (then read).
         fn background_reply(self: &Core, id: u32, chat: &str, text: &str);
         /// Drains up to `max` pending events (UI thread).
@@ -382,6 +382,9 @@ mod ffi {
         fn my_jid(self: &Core) -> Result<String>;
         /// Is this our own phone number or privacy id (the digits alone)?
         fn is_me(self: &Core, user: &str) -> Result<bool>;
+        /// A message's text with names for its "@numbers"; `me`: our name,
+        /// `notice`: a group's note, which shows them without "@".
+        fn with_names(self: &Core, text: &str, me: &str, notice: bool) -> Result<String>;
         fn status_muted(self: &Core) -> Result<Vec<String>>;
         fn status_privacy(self: &Core) -> Result<String>;
         fn publish_status(self: &Core, text: &str, color: u32, font: i32, items: Vec<OutgoingMediaDto>);
@@ -1769,17 +1772,18 @@ impl Core {
         })
     }
 
-    fn background_notification(&self, id: u32, chat: &str, message: &str) -> anyhow::Result<Vec<String>> {
+    fn background_notification(&self, id: u32, chat: &str, message: &str, me: &str) -> anyhow::Result<Vec<String>> {
         self.background_reader(id, |r| {
             if r.chat_mutes(chat)?.is_muted(now_secs()) || r.locked_chat_row(chat)?.is_some() {
                 return Ok(Vec::new());
             }
-            let Some(row) = r.messages_by_id(chat, &[message.to_owned()])?.into_iter().next() else {
+            let Some(mut row) = r.messages_by_id(chat, &[message.to_owned()])?.into_iter().next() else {
                 return Ok(Vec::new());
             };
             if row.from_me {
                 return Ok(Vec::new());
             }
+            row.text = row.text.map(|text| r.with_names(&text, me, false)).transpose()?;
             let title = r.chat_title(chat)?.filter(|t| !t.is_empty())
                 .unwrap_or_else(|| chat.split('@').next().unwrap_or_default().to_owned());
             let sender = if chat.ends_with("@g.us") {
@@ -1791,7 +1795,7 @@ impl Core {
         })
     }
 
-    fn background_reaction(&self, id: u32, chat: &str, message: &str, reactor: &str) -> anyhow::Result<Vec<String>> {
+    fn background_reaction(&self, id: u32, chat: &str, message: &str, reactor: &str, me: &str) -> anyhow::Result<Vec<String>> {
         self.background_reader(id, |r| {
             if r.chat_mutes(chat)?.is_muted(now_secs()) || r.locked_chat_row(chat)?.is_some() {
                 return Ok(Vec::new());
@@ -1808,7 +1812,7 @@ impl Core {
             };
             let (kind, text) = match row.expires_at {
                 Some(_) => (tz_core::content::kind::UNSUPPORTED, String::new()),
-                None => (row.kind, row.text.unwrap_or_default()),
+                None => (row.kind, r.with_names(row.text.as_deref().unwrap_or_default(), me, false)?),
             };
             Ok(vec![title, sender, kind.to_string(), text])
         })
@@ -3057,6 +3061,10 @@ impl Core {
 
     fn is_me(&self, user: &str) -> anyhow::Result<bool> {
         self.with_reader(|r| Ok(r.is_me(user)?))
+    }
+
+    fn with_names(&self, text: &str, me: &str, notice: bool) -> anyhow::Result<String> {
+        self.with_reader(|r| r.with_names(text, me, notice))
     }
 
     fn my_jid(&self) -> anyhow::Result<String> {

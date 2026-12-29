@@ -944,6 +944,31 @@ print(bernoulli(n))```"),
         }
         // Group notes name people by number.
         b.insert_notice("120363000000000001@g.us", "NOTICE-demo", people[2].0, now - 30, "@15550000003 added @15550000004")?;
+        // WHATAGRAM_DEMO_MENTIONS=1: chats whose newest message names us, by
+        // privacy id and by number, or someone else; one of them is pinned.
+        if std::env::var("WHATAGRAM_DEMO_MENTIONS").is_ok_and(|v| v == "1") {
+            b.set_meta("me_lid", "223456789012345@lid")?;
+            let group = "120363000000000001@g.us";
+            let texts = [
+                (group, people[1].0, "@223456789012345 can you bring the *punch cards*?"),
+                (people[1].0, people[1].0, "@15550000000 and @15550000003 are on the list"),
+                (people[4].0, people[4].0, "@15559999999 and @15550000000 are invited"),
+            ];
+            for (i, (chat, sender, text)) in texts.into_iter().enumerate() {
+                b.upsert_message(&NewMessage {
+                    chat,
+                    id: &format!("MENTION{i}"),
+                    sender,
+                    ts: now - 20 + i as i64,
+                    kind: kind::TEXT,
+                    text: Some(text),
+                    status: status::NONE,
+                    ..Default::default()
+                })?;
+            }
+            b.set_pin(group, "MENTION0", true, now - 10, now + 86_400)?;
+            b.set_starred(group, "MENTION0", true)?;
+        }
         // Two pinned messages in Ada's chat.
         b.set_pin(people[0].0, "ADA000", true, now - 100, now + 7 * 86400)?;
         b.set_pin(people[0].0, "ADA004", true, now - 50, now + 86400)?;

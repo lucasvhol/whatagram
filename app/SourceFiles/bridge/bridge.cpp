@@ -364,11 +364,13 @@ int Core::backgroundUnread(int account) const {
 std::optional<BackgroundNotification> Core::backgroundNotification(
 		int account,
 		const QString &chat,
-		const QString &id) const {
+		const QString &id,
+		const QString &me) const {
 	try {
 		const auto c = chat.toUtf8();
 		const auto i = id.toUtf8();
-		const auto parts = (*_private->core)->background_notification(uint32_t(account), R(c), R(i));
+		const auto m = me.toUtf8();
+		const auto parts = (*_private->core)->background_notification(uint32_t(account), R(c), R(i), R(m));
 		if (parts.size() < 3) {
 			return std::nullopt;
 		}
@@ -379,12 +381,15 @@ std::optional<BackgroundNotification> Core::backgroundNotification(
 	}
 }
 
-std::optional<BackgroundNotification> Core::backgroundReaction(const BackgroundIncoming &incoming) const {
+std::optional<BackgroundNotification> Core::backgroundReaction(
+		const BackgroundIncoming &incoming,
+		const QString &me) const {
 	try {
 		const auto c = incoming.chat.toUtf8();
 		const auto i = incoming.id.toUtf8();
 		const auto r = incoming.reactor.toUtf8();
-		const auto parts = (*_private->core)->background_reaction(uint32_t(incoming.account), R(c), R(i), R(r));
+		const auto m = me.toUtf8();
+		const auto parts = (*_private->core)->background_reaction(uint32_t(incoming.account), R(c), R(i), R(r), R(m));
 		if (parts.size() < 4) {
 			return std::nullopt;
 		}
@@ -590,9 +595,12 @@ void Core::drain() {
 			const auto jid = Q(e.chat);
 			const auto name = Q(e.text);
 			if (_cachedProfile.jid != jid) {
-				_cachedProfile = { .jid = jid };
+				const auto last = cachedProfile();
+				_cachedProfile = (last.jid == jid) ? last : Profile{ .jid = jid };
 			}
-			if (!name.isEmpty() || e.flag) {
+			// Before there is a connection the answer can lack the name: the
+			// one we remember stays.
+			if (!name.isEmpty()) {
 				_cachedProfile.name = name;
 			}
 			if (e.flag) {
@@ -1816,7 +1824,7 @@ std::vector<Chat> Core::chats(bool archived, int offset, int limit) const {
 		const auto list = (*_private->core)->chat_list(archived, offset, limit);
 		result.reserve(list.size());
 		for (const auto &c : list) {
-			result.push_back(ToChat(c));
+			result.push_back(withNames(ToChat(c)));
 		}
 	} catch (const rust::Error &e) {
 		qWarning() << "chat_list:" << e.what();
@@ -1842,7 +1850,7 @@ std::optional<Chat> Core::chat(const QString &id) const {
 			list = (*_private->core)->locked_chat_by_id(R(bytes));
 		}
 		if (!list.empty()) {
-			return ToChat(list.front());
+			return withNames(ToChat(list.front()));
 		}
 	} catch (const rust::Error &e) {
 		qWarning() << "chat_by_id:" << e.what();
@@ -1869,7 +1877,7 @@ std::vector<Chat> Core::lockedChats() const {
 		const auto list = (*_private->core)->locked_chat_list(0, 10000);
 		result.reserve(list.size());
 		for (const auto &c : list) {
-			result.push_back(ToChat(c));
+			result.push_back(withNames(ToChat(c)));
 		}
 	} catch (const rust::Error &e) {
 		qWarning() << "locked_chat_list:" << e.what();
@@ -2600,6 +2608,26 @@ Profile Core::mentioned(const QString &digits) const {
 	} catch (const rust::Error &) {
 	}
 	return {};
+}
+
+QString Core::withNames(const QString &text, bool notice) const {
+	if (!text.contains(u'@')) {
+		return text;
+	}
+	try {
+		const auto raw = text.toUtf8();
+		const auto me = cachedProfile().name.toUtf8();
+		return Q((*_private->core)->with_names(R(raw), R(me), notice));
+	} catch (const rust::Error &e) {
+		qWarning() << "with_names:" << e.what();
+		return text;
+	}
+}
+
+Chat Core::withNames(Chat chat) const {
+	chat.lastText = withNames(chat.lastText, Kind(chat.lastKind) == Kind::Notice);
+	chat.reactionText = withNames(chat.reactionText);
+	return chat;
 }
 
 const StatusSnapshot &Core::statuses() const {

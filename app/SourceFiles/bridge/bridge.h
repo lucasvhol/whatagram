@@ -567,11 +567,15 @@ public:
 	// Unread chats, not muted, of a background account.
 	[[nodiscard]] int backgroundUnread(int account) const;
 	// Nothing to show (muted, locked, ours): std::nullopt.
-	[[nodiscard]] std::optional<BackgroundNotification> backgroundReaction(const BackgroundIncoming &incoming) const;
+	// `me`: our name in that account, for messages that mention us.
+	[[nodiscard]] std::optional<BackgroundNotification> backgroundReaction(
+		const BackgroundIncoming &incoming,
+		const QString &me) const;
 	[[nodiscard]] std::optional<BackgroundNotification> backgroundNotification(
 		int account,
 		const QString &chat,
-		const QString &id) const;
+		const QString &id,
+		const QString &me) const;
 	[[nodiscard]] int account() const;
 	void backgroundReply(int account, const QString &chat, const QString &text);
 	// Locally sent message acknowledged by the server (once per message).
@@ -907,6 +911,10 @@ public:
 	// Who "@digits" in a message is, by phone number or privacy id: jid and
 	// name, ours too; both empty for someone we have no name for.
 	[[nodiscard]] Profile mentioned(const QString &digits) const;
+	// A message's text with "@Ada" for its "@digits": for everything that
+	// shows it as plain text (a chat's lastText and reactionText have them).
+	// `notice`: a group's note, "Ada added Grace".
+	[[nodiscard]] QString withNames(const QString &text, bool notice = false) const;
 	// A saved contact: a name of its own, not only a WhatsApp profile name.
 	[[nodiscard]] bool contactSaved(const QString &jid) const;
 	// The saved full and first name; empty when not saved.
@@ -1071,6 +1079,7 @@ private:
 	void scheduleMuteExpiry();
 	void refreshStatuses(bool reloadItems);
 	[[nodiscard]] std::vector<SearchHit> readSearch(const QString &query, int limit) const;
+	[[nodiscard]] Chat withNames(Chat chat) const;
 
 	std::unique_ptr<Private> _private;
 	bool _lockedVisible = false;

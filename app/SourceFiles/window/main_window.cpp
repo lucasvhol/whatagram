@@ -1578,7 +1578,7 @@ std::optional<NotificationMessage> MainWindow::notificationMessage(
 		auto result = NotificationMessage{ .text = Bridge::ReactionText(
 			one.emoji,
 			expiring ? Bridge::Kind::Unsupported : m.kind,
-			expiring ? QString() : Ui::Whatagram::WhatsAppPlain(m.text)) };
+			expiring ? QString() : Ui::Whatagram::WhatsAppPlain(_core->withNames(m.text))) };
 		if (info && info->kind == 1) {
 			const auto name = _core->chatTitle(one.reactor);
 			result.sender = name.isEmpty() ? Ui::Whatagram::FallbackTitle(one.reactor) : name;
@@ -1586,7 +1586,7 @@ std::optional<NotificationMessage> MainWindow::notificationMessage(
 		return result;
 	}
 	auto result = NotificationMessage{
-		.text = expiring ? u"New message"_q : m.text,
+		.text = expiring ? u"New message"_q : _core->withNames(m.text),
 		.kindLabel = expiring ? QString() : Bridge::KindLabel(m.kind),
 	};
 	if (info && info->kind == 1) {
@@ -2560,9 +2560,12 @@ void MainWindow::notifyBackground(const Bridge::BackgroundIncoming &incoming) {
 	if (reaction && !NotifyReactions()) {
 		return;
 	}
+	const auto accounts = Core::Accounts();
+	const auto account = ranges::find(accounts, incoming.account, &Core::AccountEntry::id);
+	const auto me = (account != end(accounts)) ? account->name : QString();
 	const auto data = reaction
-		? _core->backgroundReaction(incoming)
-		: _core->backgroundNotification(incoming.account, incoming.chat, incoming.id);
+		? _core->backgroundReaction(incoming, me)
+		: _core->backgroundNotification(incoming.account, incoming.chat, incoming.id, me);
 	if (!data) {
 		return;
 	}

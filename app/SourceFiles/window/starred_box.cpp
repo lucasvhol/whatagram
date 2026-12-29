@@ -560,7 +560,7 @@ void StarredBox::reload() {
 		const auto rawText = entry.hasMessage && !entry.message.text.isEmpty()
 			? entry.message.text
 			: entry.hit.text;
-		entry.previewText = Ui::Whatagram::WhatsAppPlain(rawText).trimmed();
+		entry.previewText = Ui::Whatagram::WhatsAppPlain(_core->withNames(rawText)).trimmed();
 		entry.dateLabel = FormatDateGroup(entry.hit.ts);
 		if (entry.hit.fromMe) {
 			entry.senderLabel = u"You"_q;

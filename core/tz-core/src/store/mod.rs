@@ -5760,7 +5760,8 @@ impl Reader {
         if let Some(lid) = chat.strip_suffix("@lid") {
             let pn: Option<String> = self
                 .conn
-                .query_row("SELECT pn FROM lids WHERE lid = ?1", [lid], |r| r.get(0))
+                .prepare_cached("SELECT pn FROM lids WHERE lid = ?1")?
+                .query_row([lid], |r| r.get(0))
                 .optional()?;
             if let Some(pn) = pn {
                 return self.chat_title(&format!("{pn}@s.whatsapp.net"));
@@ -5768,17 +5769,55 @@ impl Reader {
         }
         Ok(self
             .conn
-            .query_row(
+            .prepare_cached(
                 // A contact without a chat (yet) still has a name.
                 concat!("SELECT coalesce(nullif(ch.name, ''), ", display_name!("c", "k.jid"), ")
                  FROM (SELECT ?1 AS jid) k
                  LEFT JOIN chats ch ON ch.id = k.jid
                  LEFT JOIN contacts c ON c.jid = k.jid"),
-                [chat],
-                |r| r.get(0),
-            )
+            )?
+            .query_row([chat], |r| r.get(0))
             .optional()?
             .flatten())
+    }
+
+    /// `text` with names where WhatsApp puts "@" and a phone number or
+    /// privacy id: for previews and notifications, which show a message as
+    /// plain text. `me` is our own name. Someone we have no name for stays a
+    /// number. `notice`: a group's note reads "Ada added Grace", without "@".
+    pub fn with_names(&self, text: &str, me: &str, notice: bool) -> Result<String> {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut result = String::with_capacity(text.len());
+        let mut copied = 0;
+        for (at, _) in text.match_indices('@') {
+            let from = at + 1;
+            let till = from + text[from..].bytes().take_while(u8::is_ascii_digit).count();
+            if !(5..=20).contains(&(till - from))
+                || text[..at].ends_with(|c| word(c) || c == '@')
+                || text[till..].starts_with(word)
+            {
+                continue;
+            }
+            let user = &text[from..till];
+            let mut name = None;
+            for server in ["s.whatsapp.net", "lid"] {
+                if name.is_none() {
+                    name = self.chat_title(&format!("{user}@{server}"))?.filter(|n| !n.is_empty());
+                }
+            }
+            if name.is_none() && self.is_me(user)? {
+                name = Some(if me.is_empty() { "You" } else { me }.to_owned());
+            }
+            result.push_str(&text[copied..at]);
+            match (name, notice) {
+                (Some(name), true) => result.push_str(&name),
+                (None, true) => result.extend(["+", user]),
+                (name, false) => result.extend(["@", name.as_deref().unwrap_or(user)]),
+            }
+            copied = till;
+        }
+        result.push_str(&text[copied..]);
+        Ok(result)
     }
 
     /// People to start a chat with: address-book names first, then names
@@ -9549,6 +9588,33 @@ mod tests {
         assert!(reader.is_me("223456789012345").unwrap());
         assert!(!reader.is_me("1555000000").unwrap(), "only the whole number");
         assert!(!reader.is_me("").unwrap());
+    }
+
+    #[test]
+    fn previews_name_the_people_in_a_message() {
+        let (_dir, path, mut store) = open_tmp(53);
+        store.batch(|b| {
+            b.set_meta("me_pn", "15550000000@s.whatsapp.net")?;
+            b.set_meta("me_lid", "223456789012345:7@lid")?;
+            b.set_full_name("15550000001@s.whatsapp.net", "Ada")?;
+            b.set_lid("99887766554433", "15550000001")?;
+            b.set_push_name("88776655443322@lid", "Zo\u{e9}").map(|_| ())
+        }).unwrap();
+        let reader = Reader::open(&path, &key(53)).unwrap();
+        let named = |text: &str| reader.with_names(text, "Lucas", false).unwrap();
+        // Us, by privacy id and by number: the numbers used to show.
+        assert_eq!(named("@223456789012345 are you coming?"), "@Lucas are you coming?");
+        assert_eq!(named("Thanks @15550000000!"), "Thanks @Lucas!");
+        assert_eq!(reader.with_names("hi @223456789012345", "", false).unwrap(), "hi @You");
+        // Others, several in one text, and between letters of several bytes.
+        assert_eq!(named("\u{e9} @15550000001, @99887766554433 \u{2764} @88776655443322"), "\u{e9} @Ada, @Ada \u{2764} @~Zo\u{e9}");
+        // Nobody we know, addresses and plain text stay as they are.
+        for same in ["@15559999999 hi", "me@15550000001", "@@15550000001", "@15550000001th", "@1555", "@", "", "ada@example.com"] {
+            assert_eq!(named(same), same);
+        }
+        let notice = |text: &str| reader.with_names(text, "Lucas", true).unwrap();
+        assert_eq!(notice("@15550000001 added @223456789012345"), "Ada added Lucas");
+        assert_eq!(notice("@15559999999 left"), "+15559999999 left");
     }
 
     #[test]

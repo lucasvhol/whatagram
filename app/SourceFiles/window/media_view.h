@@ -103,6 +103,7 @@ private:
 	[[nodiscard]] QRect metadataRect() const;
 	[[nodiscard]] QRect barRect() const;
 	[[nodiscard]] QRect stripRect() const;
+	[[nodiscard]] QString captionText() const;
 	[[nodiscard]] QRect captionRect() const;
 	[[nodiscard]] QRect retryRect() const;
 	[[nodiscard]] QString retryText() const;

@@ -2378,6 +2378,9 @@ int Widget::pinnedBarHeight() const {
 
 void Widget::refreshPins() {
 	_pins = _chat.isEmpty() ? std::vector<Bridge::Message>() : _core->pinnedMessages(_chat);
+	for (auto &pin : _pins) {
+		pin.text = _core->withNames(pin.text);
+	}
 	_pinIndex = _pins.empty() ? 0 : std::min(_pinIndex, int(_pins.size()) - 1);
 	const auto shown = !_pins.empty();
 	if (_pinnedBarShown != shown) {
@@ -2763,7 +2766,11 @@ void Widget::setupInner() {
 	}, _inner->lifetime());
 	_core->fetchProfile();
 	_inner->setEditHistory([=](const QString &id) {
-		return _core->editHistory(_chat, id);
+		auto result = _core->editHistory(_chat, id);
+		for (auto &[ts, text] : result) {
+			text = _core->withNames(text);
+		}
+		return result;
 	});
 	_inner->setNameResolver([=](const QString &jid) {
 		const auto user = [](const QString &j) { return j.section(u'@', 0, 0).section(u':', 0, 0); };
@@ -3834,7 +3841,7 @@ void Widget::setBar(bool edit, const QString &id, const QString &title, const QS
 	if (!id.isEmpty()) {
 		// Closing keeps the old text on the bar while it slides away.
 		_barTitle = title;
-		_barText = text;
+		_barText = _core->withNames(text);
 		_barText.replace(u'\n', u' ');
 	}
 	_barCancel->setVisible(!id.isEmpty());

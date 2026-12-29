@@ -823,6 +823,7 @@ SharedMediaBox::Item SharedMediaBox::makeItem(Bridge::SharedItem m) {
 			_failedDownloads.insert(m.id);
 		}
 	}
+	m.text = _core->withNames(m.text);
 	return SharedMedia::MakeItem(_kind, std::move(m));
 }
 

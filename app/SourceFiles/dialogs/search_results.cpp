@@ -343,26 +343,9 @@ void SearchResults::paintChat(QPainter &p, const Row &row, const QColor &bg) con
 
 // Kept in the row: finding the match in a very long text takes a while.
 QString SearchResults::snippet(const Row &row) const {
-	// Mentions are stored as numbers.
-	const auto withNames = [&](const QString &text) {
-		if (!text.contains(u'@')) {
-			return text;
-		}
-		static const auto kPerson = QRegularExpression(u"@(\\d{5,20})"_q);
-		auto result = QString();
-		auto from = 0;
-		for (auto i = kPerson.globalMatch(text); i.hasNext();) {
-			const auto match = i.next();
-			const auto name = _core->mentioned(match.captured(1)).name;
-			result += QStringView(text).mid(from, match.capturedStart() - from);
-			result += name.isEmpty() ? match.captured() : (u'@' + name);
-			from = match.capturedEnd();
-		}
-		return result + QStringView(text).mid(from);
-	};
 	if (!row.snippet) {
 		constexpr auto kMaxLength = 400;
-		auto text = Ui::Whatagram::WhatsAppPlain(withNames(row.hit.text));
+		auto text = Ui::Whatagram::WhatsAppPlain(_core->withNames(row.hit.text));
 		text.replace(u'\n', u' ');
 		// Start near the first match, so the word is visible in long texts.
 		const auto first = _query.split(u' ', Qt::SkipEmptyParts).value(0);

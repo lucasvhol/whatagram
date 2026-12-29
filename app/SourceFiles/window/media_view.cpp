@@ -762,8 +762,12 @@ int MediaView::stripIndexAt(QPoint point) const {
 	return -1;
 }
 
+QString MediaView::captionText() const {
+	return Ui::Whatagram::WhatsAppPlain(_core->withNames(_message.text)).trimmed();
+}
+
 QRect MediaView::captionRect() const {
-	const auto plain = Ui::Whatagram::WhatsAppPlain(_message.text).trimmed();
+	const auto plain = captionText();
 	if (plain.isEmpty()) {
 		return QRect();
 	}
@@ -1283,7 +1287,7 @@ void MediaView::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(cap, 10, 10);
 		p.setFont(st::normalFont);
 		p.setPen(st::mediaviewCaptionFg);
-		p.drawText(cap.marginsRemoved({ 12, 6, 12, 6 }), Qt::AlignCenter | Qt::TextWordWrap, Ui::Whatagram::WhatsAppPlain(_message.text).trimmed());
+		p.drawText(cap.marginsRemoved({ 12, 6, 12, 6 }), Qt::AlignCenter | Qt::TextWordWrap, captionText());
 		p.restore();
 	}
 
